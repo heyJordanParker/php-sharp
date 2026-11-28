@@ -6487,7 +6487,9 @@ Json.encode([1.5, Math.log(0.0)]);                                              
 import Sharp.Encoding.Json;
 import Sharp.Security.Secret;
 import Sharp.System.Environment;
-public Example(Environment environment) { environment.setVariable("SHARP_KEYS", "spec:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="); }
+public Example(private Environment environment) { }
+private static void keys(Environment environment) { environment.setVariable("SHARP_KEYS", "spec:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="); }
+Example.keys(this.environment);
 -->
 ```csharp
 public class SmtpAccount

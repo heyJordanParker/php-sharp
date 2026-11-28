@@ -32432,6 +32432,7 @@ fn a_static_write_runs_its_set_its_observers_and_its_class_s_initial_values() {
             pure_lambda_refused("Tally.sharp", "17:50", "Tally.total"),
             pure_lambda_refused("Tally.sharp", "19:57", "Tally.total"),
             pure_lambda_refused("Tally.sharp", "21:53", "Tally.seen"),
+            "app/Shop/Tally.sharp:11:35 incompatible-effects: `Tally.level`'s `set` calls `Disk.save`, which has the effect `Database`, and building a `Tally` runs it. A constructor has no effects. Help: Take the value as a parameter, or build it in a static method.".to_owned(),
         ]
     );
 }
@@ -34059,6 +34060,37 @@ fn a_generic_wrapper_of_parse_is_pure() {
         ]),
         [
             "app/Shop/Saved.sharp:7:31 incompatible-effects: `Saved.Saved` calls `Disk.save`, which has the effect `Database`, and a constructor has no effects. Help: Take the value as a parameter, or build it in a static method."
+        ]
+    );
+}
+
+/// Spec sections 6.2 and 29: no observer runs while an object is built, so a constructor that calls a method on `this`
+/// whose write runs an observer with an effect is not refused, as the write runs no observer then.
+#[test]
+fn a_method_a_constructor_calls_on_this_runs_no_observer() {
+    let gauge = (
+        "app/Shop/Gauge.sharp",
+        "namespace App.Shop;\n\nimport Lib.Disk;\n\npublic class Gauge\n{\n    public int level { get; set; didSet => Disk.save(); } = 0;\n\n    public Gauge() { this.bump(); }\n\n    public void bump() { this.level = this.level + 1; }\n}\n",
+    );
+    let [disk, stub, _, _] = BUILT;
+
+    assert_eq!(effect_issues(&[gauge, disk, stub]), Vec::<String>::new());
+}
+
+/// Spec section 29, the program on #1167: everything a construction reaches has no effect, so a `set` body that a
+/// constructor's write runs is refused once, at the effect's call inside it, naming the construction that runs it, and
+/// the constructor is not refused again.
+#[test]
+fn a_set_body_a_construction_runs_has_no_effects() {
+    let order = (
+        "app/Shop/Order.sharp",
+        "namespace App.Shop;\n\nimport Acme.Chrono;\n\npublic class Order\n{\n    public int status { get; set { Chrono.now(); field = value; } } = 0;\n\n    public Order(int status) { this.status = status; }\n}\n",
+    );
+
+    assert_eq!(
+        effect_issues(&[order, NOW, CLOCK_STUB]),
+        [
+            "app/Shop/Order.sharp:7:36 incompatible-effects: `Order.status`'s `set` calls `Chrono.now`, which has the effect `Clock`, and building an `Order` runs it. A constructor has no effects. Help: Take the value as a parameter, or build it in a static method."
         ]
     );
 }

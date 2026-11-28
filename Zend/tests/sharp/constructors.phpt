@@ -8,8 +8,8 @@ require __DIR__ . '/constructors.inc';
 // Each round runs every form, so the JIT runs compiled code before the last round, whose output is printed.
 for ($round = 0; $round < 3; $round++) {
     ob_start();
-    // `: super(id)` runs the plain PHP base class's constructor with the argument.
-    attempt(fn () => (new Demo\SalesReport(1))->all());
+    // A static method builds the plain PHP collection a PHP# class holds, and the constructor stores it.
+    attempt(fn () => Demo\SalesReport::of(1)->rows->all());
     // `new Artifact.fromJson(json)` in PHP# and `Artifact::fromJson($json)` in plain PHP create the same object, and
     // the named constructor's `super.describe()` runs on it.
     attempt(function () {

@@ -5791,16 +5791,18 @@ mod tests {
     }
 
     /// Spec section 29: `defaultValue()` has the effects of every initial value the program declares that is not
-    /// constant, so a default added in another file that creates a `Stamp`, whose constructor reads the clock, refuses
-    /// the pure caller in a watch, as a full analysis refuses it, though the caller's file is unchanged.
+    /// constant, so a static's initial value added in another file that calls `Stamp.now()`, which reads the clock,
+    /// refuses the pure caller in a watch, as a full analysis refuses it, though the caller's file is unchanged. A
+    /// constructor has no effects, so the clock read is a static method's.
     #[test]
     fn test_watch_an_initial_value_with_an_effect_refuses_a_pure_default_reader() {
         let ledger = "namespace App;\n\npublic interface Ledger\n{\n    bool marked(Class<Object> type);\n}\n";
         let values = "namespace App;\n\npublic class Values : Ledger\n{\n    public int count { get; set; } = 0;\n\n    public bool marked(Class<Object> type) => type.properties()[0].defaultValue() is int;\n}\n";
-        let stamp = "namespace App;\n\nimport Acme.Chrono;\n\npublic class Stamp\n{\n    public Stamp()\n    {\n        Chrono.now();\n    }\n}\n";
+        let stamp = "namespace App;\n\nimport Acme.Chrono;\n\npublic class Stamp\n{\n    public static Stamp now()\n    {\n        Chrono.now();\n\n        return new Stamp();\n    }\n}\n";
         let clock = "namespace App.Stubs;\n\nimport Acme.Chrono;\n\nextern Chrono.now uses Clock;\n";
         let now = "<?php\n\nnamespace Acme\\Chrono;\n\nfunction now(): int { return time(); }\n";
-        let kept = "namespace App;\n\npublic class Kept\n{\n    public Stamp stamp { get; set; } = new Stamp();\n}\n";
+        let kept =
+            "namespace App;\n\npublic class Kept\n{\n    public static Stamp stamp { get; set; } = Stamp.now();\n}\n";
         let files = [
             ("src/App/Ledger.sharp", ledger),
             ("src/App/Values.sharp", values),
@@ -5819,7 +5821,7 @@ mod tests {
         assert_eq!(
             incompatible_effects(&service),
             [
-                "`Values.marked` reaches `Stamp.Stamp`, which calls `Chrono.now` with the effect `Clock`, so the pure `Ledger.marked` cannot accept it."
+                "`Values.marked` reaches `Stamp.now`, which calls `Chrono.now` with the effect `Clock`, so the pure `Ledger.marked` cannot accept it."
             ]
         );
         assert_matches_full_with(&service, &db, "an initial value creating a Stamp added", make_library_watch_service);

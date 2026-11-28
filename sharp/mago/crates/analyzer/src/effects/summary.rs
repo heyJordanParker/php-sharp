@@ -217,9 +217,9 @@ pub(crate) fn record_parse<A>(
         scope: Arc::clone(&context.scope),
     };
     // `callee`, a member of an object of `object` that messages name `member`, runs as a written call of it does. A
-    // constructor or a `parse` it reaches is a call, since it has no member effect.
+    // constructor or a `parse`, generated or declared, builds its object and has no member effect, so it is a call.
     let reach = |summary: &mut EffectSummary, object: Word, callee: Body, member: &[u8]| {
-        let constructs = matches!(callee, Body::Method(class, method) if builds(codebase, class, method));
+        let constructs = matches!(member, b"parse" | b"__construct");
         if !constructs && let Some(effect) = effect_class(codebase, object) {
             let class_name = codebase.get_class_like(object).map_or(object, |metadata| metadata.original_name);
             summary.effects.push((Effect::Class(effect), span, (class_name, word(member))));
