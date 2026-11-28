@@ -12009,6 +12009,25 @@ fn an_extern_empty_list_default_fits_a_list_parameter_only() {
     );
 }
 
+/// Spec sections 12 and 23: an `extern` line's `[:]` default is the empty `Map`, checked against the parameter's type as
+/// any default is. A `Map` parameter takes it, and a `List` parameter refuses it as a `Map`, since an empty `List` is
+/// written `[]`.
+#[test]
+fn an_extern_empty_map_default_fits_a_map_parameter_only() {
+    let mailer = "<?php\n\nnamespace Lib;\n\nfinal class Mailer\n{\n    public static function send(string $to, array $headers = []): int\n    {\n        return count($headers);\n    }\n\n    public static function queue(array $ids = []): int\n    {\n        return count($ids);\n    }\n}\n";
+    let stubs = "namespace Stubs;\n\nimport Lib.Mailer;\n\nextern int Mailer.send(string to, Map<string, string> headers = [:]) uses none;\nextern int Mailer.queue(List<int> ids = [:]) uses none;\n";
+    let outbox = "namespace Shop;\n\nimport Lib.Mailer;\n\npublic class Outbox\n{\n    public int run() => Mailer.send(\"a@b.co\") + Mailer.queue();\n}\n";
+
+    assert_eq!(
+        package_errors(&[
+            ("src/Lib/Mailer.php", mailer),
+            ("src/Stubs/Library.sharp", stubs),
+            ("src/Shop/Outbox.sharp", outbox)
+        ]),
+        ["`[:]` is an empty Map. An empty List is written `[]`."]
+    );
+}
+
 /// Spec section 23: an `extern` line states any return type a PHP# method declares: a function type over a native
 /// `\Closure`, a tuple over a native `array` and a nullable union over a native one, as a nullable type over a nullable
 /// one. A call reads each as the line states it, so the function `Factory.make()` returns is called in turn, with no
@@ -25849,6 +25868,35 @@ fn new_from_a_class_value_of_an_interface_and_a_class_is_of_both_and_reads_the_c
     );
 }
 
+/// Spec sections 11 and 25: `new (type)(…)` needs a `required` constructor, and an interface has no constructor. So
+/// `new (type)()` from a `Class<Counted>`, with `Counted` an interface, is refused with a Help that names the form the
+/// language accepts, a `Class<…>` of an abstract class that implements `Counted` with a `required` constructor, which
+/// compiles. A class bound keeps its message, and no message names `class-string<…>`, which users don't write.
+#[test]
+fn new_from_an_interface_class_value_names_the_abstract_base_form() {
+    let counted = ("src/Demo/Counted.sharp", "namespace Demo;\n\ninternal interface Counted\n{\n    int used();\n}\n");
+    let base = (
+        "src/Demo/CountedBase.sharp",
+        "namespace Demo;\n\ninternal abstract class CountedBase : Counted\n{\n    public required CountedBase() {}\n\n    public int used() => 1;\n}\n",
+    );
+    let loose = ("src/Demo/Loose.sharp", "namespace Demo;\n\ninternal class Loose\n{\n}\n");
+    let report = (
+        "src/Demo/Report.sharp",
+        "namespace Demo;\n\ninternal class Report\n{\n    public int count(Class<Counted> type) => new (type)().used();\n\n    public int based(Class<CountedBase> type) => new (type)().used();\n\n    public Loose loose(Class<Loose> type) => new (type)();\n}\n",
+    );
+
+    let issues = worded(report, &[counted, base, loose]);
+
+    assert_eq!(
+        issues,
+        [
+            "5:46 unsafe-instantiation `new (type)(…)` needs a `required` constructor, and `Counted` is an interface, which has no constructor. | Created here. | Hold a `Class<…>` of an abstract class that implements `Counted` and declares a `required` constructor, as in `abstract class CountedBase : Counted { public required CountedBase() {} }`.",
+            "9:46 unsafe-instantiation `new (type)(…)` needs a `required` constructor: a class value can hold any subclass of `Loose`, so every subclass must keep a constructor that `new (type)(…)` can call. | Created here. | Declare the constructor of `Loose` `required`, as in `public required Loose(…)`.",
+        ]
+    );
+    assert!(issues.iter().all(|issue| !issue.contains("class-string")), "{issues:?}");
+}
+
 /// `typeof(Box<Order>)` is a `Class<Box<Order>>`, spec section 25, which carries its type arguments, so it is no
 /// `Class<Box<int>>`. The wrong return shows the type the expression has.
 #[test]
@@ -32323,6 +32371,69 @@ fn a_use_of_a_class_s_statics_has_the_effects_of_their_initial_values() {
     );
 }
 
+/// A refusal of the pure lambda at `at` in `file`, which reaches `callee` and through it `Disk.save`.
+fn pure_lambda_refused(file: &str, at: &str, callee: &str) -> String {
+    format!(
+        "app/Shop/{file}:{at} invalid-argument: This lambda reaches `{callee}`, which calls `Disk.save` with the effect `Database`, so a pure `Function<Any?() uses none>` cannot hold it."
+    )
+}
+
+/// Spec sections 6, 11 and 25: a use of a static runs its class's initial values that are not constant, and its `get`,
+/// whichever way it names the class: `Stamped.at`, `Self.at`, which names the class the code is called on, and
+/// `TItem.at`, which names the class the type argument is. So a pure lambda that reads one is refused each way.
+#[test]
+fn a_static_read_through_self_or_a_type_parameter_has_its_class_s_initial_values_and_its_get() {
+    let stamped = (
+        "app/Shop/Stamped.sharp",
+        "namespace App.Shop;\n\nimport Lib.Disk;\n\npublic class Stamped\n{\n    public static int at { get; } = Stamped.saved();\n\n    public static int hits { get { Disk.save(); return 1; } }\n\n    private static int saved() { Disk.save(); return 1; }\n\n    private static Any? pure(Function<Any?() uses none> work) => work();\n\n    public static Any? initialViaName() => Stamped.pure(() => Stamped.at);\n\n    public static Any? initialViaSelf() => Stamped.pure(() => Self.at);\n\n    public static Any? getViaName() => Stamped.pure(() => Stamped.hits);\n\n    public static Any? getViaSelf() => Stamped.pure(() => Self.hits);\n}\n",
+    );
+    let reads = (
+        "app/Shop/Reads.sharp",
+        "namespace App.Shop;\n\npublic class Reads\n{\n    private static Any? pure(Function<Any?() uses none> work) => work();\n\n    public static Any? viaBound() => Reads.pure(() => Stamped.at);\n\n    public static Any? viaParameter<TItem : Stamped>() => Reads.pure(() => TItem.at);\n}\n",
+    );
+    let [disk, stub, _, _] = BUILT;
+
+    assert_eq!(
+        effect_issues(&[reads, stamped, disk, stub]),
+        [
+            pure_lambda_refused("Reads.sharp", "7:49", "Stamped.saved"),
+            pure_lambda_refused("Reads.sharp", "9:70", "Stamped.saved"),
+            pure_lambda_refused("Stamped.sharp", "15:57", "Stamped.saved"),
+            pure_lambda_refused("Stamped.sharp", "17:57", "Stamped.saved"),
+            pure_lambda_refused("Stamped.sharp", "19:53", "Stamped.hits"),
+            pure_lambda_refused("Stamped.sharp", "21:53", "Stamped.hits"),
+        ]
+    );
+}
+
+/// Spec sections 6, 6.2 and 6.4: a write of a static runs its `set` and its observers on each write after its initial
+/// value, as a write of an instance's property does, and it is a use of its class's statics, which runs their initial
+/// values. So a pure lambda that writes one is refused, through the class's name and through `Self`.
+#[test]
+fn a_static_write_runs_its_set_its_observers_and_its_class_s_initial_values() {
+    let tally = (
+        "app/Shop/Tally.sharp",
+        "namespace App.Shop;\n\nimport Lib.Disk;\n\npublic class Tally\n{\n    public static int total { get; set { Disk.save(); field = value; } } = 0;\n\n    public static int seen { get; set; didSet => Disk.save(); } = 0;\n\n    public int level { get; set { Disk.save(); field = value; } } = 0;\n\n    private static Any? pure(Function<Any?() uses none> work) => work();\n\n    public Any? instanceSet() => Tally.pure(() => this.level = 1);\n\n    public static Any? staticSet() => Tally.pure(() => Tally.total = 1);\n\n    public static Any? staticSetViaSelf() => Tally.pure(() => Self.total = 1);\n\n    public static Any? staticDidSet() => Tally.pure(() => Tally.seen = 1);\n}\n",
+    );
+    let started = (
+        "app/Shop/Started.sharp",
+        "namespace App.Shop;\n\nimport Lib.Disk;\n\npublic class Started\n{\n    public static int at { get; } = Started.saved();\n\n    public static int count { get; set; } = 0;\n\n    private static int saved() { Disk.save(); return 1; }\n\n    private static Any? pure(Function<Any?() uses none> work) => work();\n\n    public static Any? read() => Started.pure(() => Started.count);\n\n    public static Any? written() => Started.pure(() => Started.count = 1);\n}\n",
+    );
+    let [disk, stub, _, _] = BUILT;
+
+    assert_eq!(
+        effect_issues(&[started, tally, disk, stub]),
+        [
+            pure_lambda_refused("Started.sharp", "15:47", "Started.saved"),
+            pure_lambda_refused("Started.sharp", "17:50", "Started.saved"),
+            pure_lambda_refused("Tally.sharp", "15:45", "Tally.level"),
+            pure_lambda_refused("Tally.sharp", "17:50", "Tally.total"),
+            pure_lambda_refused("Tally.sharp", "19:57", "Tally.total"),
+            pure_lambda_refused("Tally.sharp", "21:53", "Tally.seen"),
+        ]
+    );
+}
+
 /// Spec section 2: a `using` local's block calls `dispose()` on the value it holds when it ends, so the value is a
 /// `Disposable`, as `Archive` is. Any other value is refused.
 #[test]
@@ -33341,6 +33452,25 @@ fn new_from_a_class_value_parameter_has_its_required_constructor_s_effects() {
     );
 }
 
+/// Spec sections 11 and 29: `new TItem(…)` builds the type argument, a class its bound names or one below it, whose
+/// constructor below the bound's `required` one may add no effect, so it has the effects of the bound's constructor,
+/// as `new Saved(…)` has them.
+#[test]
+fn new_of_a_type_parameter_has_its_bound_s_required_constructor_s_effects() {
+    let maker = (
+        "app/Shop/Maker.sharp",
+        "namespace App.Shop;\n\npublic class Maker\n{\n    private static Any? pure(Function<Any?() uses none> work) => work();\n\n    public static Any? viaName() => Maker.pure(() => new Saved());\n\n    public static Any? viaParameter<TItem : Saved>() => Maker.pure(() => new TItem());\n}\n",
+    );
+    let [disk, stub, saved, _] = BUILT;
+    let refused = |at: &str| {
+        format!(
+            "app/Shop/Maker.sharp:{at} invalid-argument: This lambda reaches `Saved.Saved`, which calls `Disk.save` with the effect `Database`, so a pure `Function<Any?() uses none>` cannot hold it."
+        )
+    };
+
+    assert_eq!(effect_issues(&[maker, disk, stub, saved]), [refused("7:48"), refused("9:68")]);
+}
+
 /// Spec sections 25 and 29: `new (type)(…)` has the effects of the `required` constructor of the class `type`'s
 /// `Class<T>` names, as `new T(…)` has them. So a pure method that builds a `Saved` through a `Class<Saved>` is refused
 /// as one that writes `new Saved()` is, one whose `uses` lists `Database` compiles, and one that builds a `Note`, whose
@@ -33376,6 +33506,29 @@ fn a_class_value_new_has_its_required_constructors_effects() {
             "app/Shop/DirectMaker.sharp:5:28 incompatible-effects: `DirectMaker.make` reaches `Saved.Saved`, which calls `Disk.save` with the effect `Database`, so the pure `Maker.make` cannot accept it.",
             "app/Shop/ValueMaker.sharp:7:28 incompatible-effects: `ValueMaker.make` reaches `Saved.Saved`, which calls `Disk.save` with the effect `Database`, so the pure `Maker.make` cannot accept it.",
         ]
+    );
+}
+
+/// Spec sections 25 and 29: `new Self(…)` calls the `required` constructor of the class the code is in, below which
+/// no constructor adds an effect, so it has that constructor's effects, as `new Stored(…)` has them, and
+/// `new Self.copy(…)` has those of the named constructor, which runs the main one. So a pure lambda that builds either
+/// is refused, in an open class.
+#[test]
+fn new_self_has_its_required_constructor_s_effects() {
+    let stored = (
+        "app/Shop/Stored.sharp",
+        "namespace App.Shop;\n\nimport Lib.Disk;\n\npublic class Stored\n{\n    public required Stored() { Disk.save(); }\n\n    public required Stored.copy() : this() { }\n\n    private static Any? pure(Function<Any?() uses none> work) => work();\n\n    public static Any? viaName() => Stored.pure(() => new Stored());\n\n    public static Any? viaSelf() => Stored.pure(() => new Self());\n\n    public static Any? viaSelfNamed() => Stored.pure(() => new Self.copy());\n}\n",
+    );
+    let [disk, stub, _, _] = BUILT;
+    let refused = |at: &str, constructor: &str| {
+        format!(
+            "app/Shop/Stored.sharp:{at} invalid-argument: This lambda reaches `{constructor}`, which calls `Disk.save` with the effect `Database`, so a pure `Function<Any?() uses none>` cannot hold it."
+        )
+    };
+
+    assert_eq!(
+        effect_issues(&[stored, disk, stub]),
+        [refused("13:49", "Stored.Stored"), refused("15:49", "Stored.Stored"), refused("17:54", "Stored.Stored")]
     );
 }
 
@@ -33865,6 +34018,60 @@ fn a_parse_into_any_runs_no_reader_and_an_open_class_may_have_every_effect() {
         ]),
         [
             "app/Shop/LooseProbe.sharp:19:30 invalid-argument: This lambda reaches `Json.parse`, which may have every effect, so a pure `Function<int() uses none>` cannot hold it. Help: It runs code no `uses` can name, so call it where no `uses` limits the effects."
+        ]
+    );
+}
+
+/// Spec sections 25 and 29, the program on #1149: a read has the effects of the reader it runs where the checker knows
+/// which one that is, and at each call of a generic method that parses into its own type parameter it knows. So
+/// `Stored.read<Point>`, a wrapper of it and `typeof(T).parse` through `Stored.readValue<Point>` are pure,
+/// `Stored.read<Saved>` has the effect `Database` of `Saved`'s constructor, and a read into a type parameter of the
+/// lambda's own method, which no call gives here, may have every effect.
+#[test]
+fn a_generic_wrapper_of_parse_has_its_call_s_reader_effects() {
+    let point = (
+        "app/Shop/Point.sharp",
+        "namespace App.Shop;\n\npublic struct Point\n{\n    public Point(public int x { get; } = 0) { }\n}\n",
+    );
+    let stored = (
+        "app/Shop/Stored.sharp",
+        "namespace App.Shop;\n\nimport Sharp.Encoding.Json;\n\npublic class Stored\n{\n    public static T read<T>(string json) => Json.parse<T>(json).unwrap();\n\n    public static T readAgain<T>(string json) => Stored.read<T>(json);\n\n    public static Any? readValue<T>(Any? value) => typeof(T).parse(value).unwrap();\n}\n",
+    );
+    let probe = (
+        "app/Shop/ReadProbe.sharp",
+        "namespace App.Shop;\n\npublic class ReadProbe\n{\n    private static Any? pure(Function<Any?() uses none> work) => work();\n\n    private static Any? saving(Function<Any?() uses Database> work) => work();\n\n    public static Any? point() => ReadProbe.pure(() => Stored.read<Point>(\"{}\"));\n\n    public static Any? pointAgain() => ReadProbe.pure(() => Stored.readAgain<Point>(\"{}\"));\n\n    public static Any? pointValue() => ReadProbe.pure(() => Stored.readValue<Point>([:]));\n\n    public static Any? saved() => ReadProbe.saving(() => Stored.read<Saved>(\"{}\"));\n\n    public static Any? savedPure() => ReadProbe.pure(() => Stored.read<Saved>(\"{}\"));\n\n    public static Any? unknown<T : Object>() => ReadProbe.pure(() => Stored.read<T>(\"{}\"));\n}\n",
+    );
+    let [disk, stub, saved, note] = BUILT;
+    let [a, b, c, d, e, f, g] = REFLECTION;
+    let [json, json_value, query, url] = TEXT_READERS;
+
+    assert_eq!(
+        effect_issues(&[
+            point,
+            stored,
+            probe,
+            disk,
+            stub,
+            saved,
+            note,
+            json,
+            json_value,
+            query,
+            url,
+            a,
+            b,
+            c,
+            d,
+            e,
+            f,
+            g,
+            PARSE_LIBRARY[0],
+            PARSE_LIBRARY[1],
+            PARSE_LIBRARY[2],
+        ]),
+        [
+            "app/Shop/ReadProbe.sharp:17:54 invalid-argument: This lambda reaches `Saved.Saved`, which calls `Disk.save` with the effect `Database`, so a pure `Function<Any?() uses none>` cannot hold it.",
+            "app/Shop/ReadProbe.sharp:19:64 invalid-argument: This lambda reaches `Json.parse`, which may have every effect, so a pure `Function<Any?() uses none>` cannot hold it. Help: It runs code no `uses` can name, so call it where no `uses` limits the effects.",
         ]
     );
 }
