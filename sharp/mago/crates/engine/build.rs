@@ -43,6 +43,31 @@ fn main() {
             println!("cargo:rustc-link-lib={name}");
         }
     }
+    // On macOS the engine's C compiles for an older macOS than its SDK, so its availability checks call
+    // `__isPlatformVersionAtLeast`, which clang's runtime holds and clang's own driver links on Darwin (#832).
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rustc-link-search=native={}", clang_runtime_folder().display());
+        println!("cargo:rustc-link-lib=static=clang_rt.osx");
+    }
+}
+
+/// The folder of clang's runtime libraries for Darwin, `lib/darwin` under the resource folder
+/// `xcrun clang -print-resource-dir` prints.
+fn clang_runtime_folder() -> PathBuf {
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "cargo runs this build script as a process of its own with one thread, so no process starts beside it"
+    )]
+    let output =
+        std::process::Command::new("xcrun").args(["clang", "-print-resource-dir"]).output().expect("xcrun runs clang");
+    assert!(
+        output.status.success(),
+        "xcrun clang -print-resource-dir failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let resource = String::from_utf8(output.stdout).expect("clang prints its resource folder in UTF-8");
+
+    PathBuf::from(resource.trim()).join("lib/darwin")
 }
 
 /// The installed engine `MAGO_ENGINE` names, or else the one `sharp/bin/build-mago` installs for this platform:
