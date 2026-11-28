@@ -63,6 +63,7 @@ fn get_prelude_database() -> mago_database::Database<'static> {
         mago_database::DatabaseConfiguration::new(std::path::Path::new("/"), vec![], vec![], vec![], vec![])
             .into_static();
     let mut db = mago_database::Database::new(configuration);
+    let mut added = false;
     for filename in PHPAssets::iter() {
         let Some(embedded) = PHPAssets::get(&filename) else { continue };
 
@@ -90,7 +91,17 @@ fn get_prelude_database() -> mago_database::Database<'static> {
         };
 
         db.add(File::new(name, FileType::Builtin, None, content));
+        added = true;
     }
+
+    // A debug build reads the assets at run time from the folder it compiled against, and the walk drops every read
+    // error, so a folder that is gone gives no file. Writing that empty prelude would surface as thousands of library
+    // errors far from the cause, so the build fails here, naming the folder.
+    assert!(
+        added,
+        "The prelude's assets aren't at `{}`: the tree moved since `mago-prelude` compiled. Run `cargo clean -p mago-prelude` and build again.",
+        concat!(env!("CARGO_MANIFEST_DIR"), "/assets")
+    );
 
     db
 }
