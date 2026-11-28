@@ -7,8 +7,8 @@ use std::process::Command;
 use std::process::Output;
 
 use mago_database::process;
+use mago_sharp_bridge::unit::COMPILED_FOLDER;
 use mago_sharp_bridge::unit::CURRENT_GENERATION;
-use mago_sharp_bridge::unit::GENERATION_PREFIX;
 
 pub const ORDER: &str = "namespace App;\n\npublic class Order\n{\n    public int total(int extra)\n    {\n        return extra + 1;\n    }\n}\n";
 pub const MONEY: &str =
@@ -71,7 +71,8 @@ pub fn printed(output: &Output) -> String {
     format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
 }
 
-/// Every file under `folder`, relative to it, in path order.
+/// Every file under `folder`, relative to it, in path order, each compiled file once, through `.sharp/current`, and not
+/// again in the `.sharp/trees` folder that holds it.
 pub fn files_under(folder: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     let mut folders = vec![folder.to_path_buf()];
@@ -81,7 +82,9 @@ pub fn files_under(folder: &Path) -> Vec<PathBuf> {
         };
         for entry in entries {
             let path = entry.unwrap().path();
-            if path.file_name().is_some_and(|name| name.to_string_lossy().starts_with(GENERATION_PREFIX)) {
+            if path.file_name().is_some_and(|name| name == "trees")
+                && next.file_name().is_some_and(|name| name == COMPILED_FOLDER)
+            {
                 continue;
             }
             if path.is_dir() {

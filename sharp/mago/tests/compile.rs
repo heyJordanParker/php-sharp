@@ -9,7 +9,6 @@ use std::process::Stdio;
 use mago_database::clock::poll_until;
 use mago_database::process;
 use mago_sharp_bridge::unit::GENERATION_LOCK;
-use mago_sharp_bridge::unit::GENERATION_PREFIX;
 use mago_sharp_bridge::unit::Library;
 use mago_sharp_bridge::unit::header;
 use mago_sharp_bridge::unit::inputs_changed;
@@ -2977,12 +2976,13 @@ fn compile_replaces_a_compiled_file_by_rename_so_no_reader_sees_a_partial_file()
     assert_eq!(files_under(&root.join(".sharp/current/app")), [Path::new("Order.sharpc")], "no temporary file is left");
 }
 
-/// A compile writes a new generation of `.sharp` and switches `.sharp/current` to it: each compiled file that didn't
-/// change is a hard link to the last generation's, and only a changed one is written. A generation whose lock file a
-/// process holds shared stays, and the first compile after its lock is let go deletes it.
+/// A compile writes only the changed files and a new tree of `.sharp/trees` for each folder on their paths, and
+/// switches `.sharp/current` to the new root tree: a folder no change reaches is the last generation's tree, and an
+/// unchanged file in a new tree is a hard link to the last generation's. A process that holds the old root tree's lock
+/// reads every compiled file of it unchanged, and the first compile after its lock is let go deletes it.
 #[cfg(unix)]
 #[test]
-fn compile_links_each_unchanged_file_into_a_new_generation_and_deletes_the_old_one_once_no_process_holds_it() {
+fn compile_writes_a_tree_for_each_changed_folder_and_keeps_the_old_one_while_a_process_holds_it() {
     use std::os::unix::fs::MetadataExt;
 
     let directory = project(ORDER, MONEY);
@@ -2992,20 +2992,62 @@ fn compile_links_each_unchanged_file_into_a_new_generation_and_deletes_the_old_o
     let inode = |path: &Path| std::fs::metadata(path).unwrap().ino();
     let money = inode(&old.join("vendor/acme/money/src/Money.sharpc"));
     let order = inode(&old.join("app/Order.sharpc"));
+    let read_old: Vec<(PathBuf, Vec<u8>)> =
+        files_under(&old).into_iter().map(|file| (file.clone(), std::fs::read(old.join(&file)).unwrap())).collect();
     let held = std::fs::File::open(old.join(GENERATION_LOCK)).unwrap();
     held.lock_shared().unwrap();
 
     write(root, "app/Order.sharp", &ORDER.replace("extra + 1", "extra + 2"));
     compile_succeeds(root);
 
-    assert_ne!(std::fs::canonicalize(root.join(".sharp/current")).unwrap(), old, "the compile switched the link");
+    let new = std::fs::canonicalize(root.join(".sharp/current")).unwrap();
+    assert_ne!(new, old, "the compile switched the link");
+    assert_eq!(
+        std::fs::read_link(new.join("vendor")).unwrap(),
+        std::fs::read_link(old.join("vendor")).unwrap(),
+        "a folder no change reaches is the last generation's tree"
+    );
     assert_eq!(inode(&compiled(root, MONEY_PATH)), money, "the unchanged file is the last generation's");
     assert_ne!(inode(&compiled(root, "app/Order.sharp")), order, "the changed file is written anew");
-    assert!(old.is_dir(), "a generation a process holds stays");
+    for (file, bytes) in &read_old {
+        assert_eq!(&std::fs::read(old.join(file)).unwrap(), bytes, "{} of the held generation", file.display());
+    }
 
     drop(held);
     compile_succeeds(root);
     assert!(!old.exists(), "the compile after the lock is let go deletes the old generation");
+}
+
+/// After two edits, the collect leaves only the trees `.sharp/current` reaches.
+#[cfg(unix)]
+#[test]
+fn compile_leaves_no_tree_the_current_generation_does_not_reach() {
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    compile_succeeds(root);
+    for extra in ["extra + 2", "extra + 3"] {
+        write(root, "app/Order.sharp", &ORDER.replace("extra + 1", extra));
+        compile_succeeds(root);
+    }
+
+    let trees = root.join(".sharp/trees");
+    let mut reached = vec![std::fs::canonicalize(root.join(".sharp/current")).unwrap()];
+    let mut next = 0;
+    while next < reached.len() {
+        for entry in std::fs::read_dir(&reached[next]).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_symlink() {
+                reached.push(std::fs::canonicalize(&path).unwrap());
+            }
+        }
+        next += 1;
+    }
+    reached.sort();
+    reached.dedup();
+    let mut kept: Vec<PathBuf> =
+        std::fs::read_dir(&trees).unwrap().map(|entry| std::fs::canonicalize(entry.unwrap().path()).unwrap()).collect();
+    kept.sort();
+    assert_eq!(kept, reached);
 }
 
 /// A PHP# project's tree holds only what its authors wrote: the compile writes every file of its own in the `.sharp`
@@ -3717,8 +3759,8 @@ fn compile_names_the_path_below_the_sharp_folder_it_cannot_open() {
     );
 }
 
-/// A folder of `.sharp` the compile can't create, here the folder of its new generation, is named as the folder, not as
-/// a compiled file it would hold. Root writes into a folder of mode 555, so the test has nothing to show there.
+/// A folder of `.sharp` the compile can't create, here its `trees` folder, is named as the folder, not as a compiled
+/// file it would hold. Root writes into a folder of mode 555, so the test has nothing to show there.
 #[cfg(unix)]
 #[test]
 fn compile_names_the_folder_of_the_sharp_folder_it_cannot_create() {
@@ -3729,6 +3771,7 @@ fn compile_names_the_folder_of_the_sharp_folder_it_cannot_create() {
     compile_succeeds(&root);
     write(&root, "app/Order.sharp", &ORDER.replace("extra + 1", "extra + 2"));
     let compiled = root.join(".sharp");
+    std::fs::remove_dir_all(compiled.join("trees")).unwrap();
     std::fs::set_permissions(&compiled, std::fs::Permissions::from_mode(0o555)).unwrap();
     if std::fs::create_dir(compiled.join("probe")).is_ok() {
         std::fs::remove_dir(compiled.join("probe")).unwrap();
@@ -3741,7 +3784,7 @@ fn compile_names_the_folder_of_the_sharp_folder_it_cannot_create() {
 
     assert!(!output.status.success(), "{}", printed(&output));
     assert!(
-        printed(&output).contains(&format!("can't create the folder `{}", compiled.join(GENERATION_PREFIX).display())),
+        printed(&output).contains(&format!("can't create the folder `{}", compiled.join("trees").display())),
         "{}",
         printed(&output)
     );
