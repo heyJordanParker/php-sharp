@@ -148,19 +148,34 @@ const INPUTS: &str = "inputs.json";
 const COMPILED_FILES: &str = "compiled.bin";
 
 /// The ref, in the `.sharp` folder and in the hosts' folder beside `current`, that names the tree of the last
-/// compile's analysis in the folder's [`OBJECTS`] store, as `Server::persist` stores it under [`analysis_key`]: the
+/// compile's analysis in the project's [`OBJECTS`] store in the hosts' folder, as `Server::persist` stores it under [`analysis_key`]: the
 /// codebase part of each file, the reference graphs and each file's state. A compile whose record holds in all but its
 /// source files restores it and rechecks the files that changed since, as watch mode does. Every other compile
 /// analyzes from scratch, and the compile with nothing to do never reads it.
 const ANALYSIS: &str = "analysis";
 
-/// The content-addressed store of the `.sharp` folder and of the hosts' folder, as Git's object database keeps one,
-/// which holds what the folder's [`ANALYSIS`] ref reaches.
+/// The project's content-addressed store in its hosts' folder, in mago's cache outside the project, as Git's object
+/// database keeps one, which holds what the [`ANALYSIS`] refs of the `.sharp` folder and of the hosts' folder reach.
 const OBJECTS: &str = "objects";
 
-/// The store of `folder`, the `.sharp` folder or the hosts' folder.
-fn objects(folder: &Path) -> Objects {
-    Objects::at(folder.join(OBJECTS))
+/// The store in the hosts' folder `hosts_folder`.
+fn objects(hosts_folder: &Path) -> Objects {
+    Objects::at(hosts_folder.join(OBJECTS))
+}
+
+/// The hosts' folder of the project at `root`, in the cache of `configuration`'s environment.
+///
+/// # Errors
+///
+/// Returns the error of finding mago's cache.
+fn hosts_folder_of(configuration: &Configuration, root: &Path) -> Result<PathBuf, Error> {
+    let project: String =
+        unit::source_hash(root.as_os_str().as_encoded_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
+
+    Ok(mago_sharp_lean::cache_root(&configuration.environment)
+        .map_err(|error| OrchestratorError::General(error.to_string()))?
+        .join("hosts")
+        .join(project))
 }
 
 /// The tree of the analysis the last compile into `folder` stored, which the folder's [`ANALYSIS`] ref names.
@@ -168,21 +183,44 @@ fn stored_analysis(folder: &Path) -> Option<ObjectId> {
     read_ref(&folder.join(ANALYSIS))
 }
 
-/// Stores the analysis `server` holds in the store of `folder` under `key`, points the folder's [`ANALYSIS`] ref at its
-/// tree, and then deletes each object no ref reaches, as `git prune` does, so the store holds one analysis.
-/// Gives whether it stored one, which the server leaves out when its analysis holds state no store keeps.
+/// Stores the analysis `server` holds under `key` in the store of the hosts' folder `hosts_folder`, points the
+/// [`ANALYSIS`] ref of `folder`, the `.sharp` folder or the hosts' folder, at its tree, and then deletes each object
+/// neither that ref nor the one of `other` reaches, as `git gc` keeps what each ref reaches, so the store holds the two
+/// folders' analyses. Gives whether it stored one, which the server leaves out when its analysis holds state no
+/// store keeps. A store mago's cache can't take never fails the compile, as a build cache never fails a build: the
+/// compile warns once, naming the store's folder, and keeps no analysis, so the next one analyzes from scratch.
 ///
 /// # Errors
 ///
-/// Returns the error of encoding or writing the analysis, or of collecting the store.
-fn store_analysis(server: &Server, folder: &Path, key: &[u8]) -> Result<bool, Error> {
-    let objects = objects(folder);
-    let Some(root) = server.persist(key, &objects)? else {
-        return Ok(false);
+/// Returns the error of writing `folder`'s ref.
+fn store_analysis(
+    server: &Server,
+    hosts_folder: &Path,
+    folder: &Path,
+    other: &Path,
+    key: &[u8],
+) -> Result<bool, Error> {
+    let objects = objects(hosts_folder);
+    let root = match server.persist(key, &objects) {
+        Ok(Some(root)) => root,
+        Ok(None) => return Ok(false),
+        Err(error) => {
+            tracing::warn!(
+                "The analysis isn't kept, since mago's cache can't store it in {}: {error}",
+                objects.folder().display()
+            );
+            return Ok(false);
+        }
     };
     let path = folder.join(ANALYSIS);
     write_ref(&path, root).map_err(|error| DatabaseError::io(IOAction::WriteFile, &path, error))?;
-    objects.collect(&[root]).map_err(|error| DatabaseError::io(IOAction::DeleteFile, objects.folder(), error))?;
+    let reached: Vec<ObjectId> = std::iter::once(root).chain(stored_analysis(other)).collect();
+    if let Err(error) = objects.collect(&reached) {
+        tracing::warn!(
+            "The analysis store in {} keeps objects no analysis reaches: {error}",
+            objects.folder().display()
+        );
+    }
 
     Ok(true)
 }
@@ -375,12 +413,7 @@ impl HostsCompile {
         }
 
         let root = workspace.canonicalize().map_err(|error| Error::CanonicalizingPath(workspace.clone(), error))?;
-        let project: String =
-            unit::source_hash(root.as_os_str().as_encoded_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
-        let folder = mago_sharp_lean::cache_root(&configuration.environment)
-            .map_err(|error| OrchestratorError::General(error.to_string()))?
-            .join("hosts")
-            .join(project);
+        let folder = hosts_folder_of(configuration, &root)?;
         for host in extension_hosts.values_mut().filter(|host| host.enabled) {
             host.environment.insert(HOST_ROOT.to_owned(), root.to_string_lossy().into_owned());
             host.environment.insert(HOST_COMPILED.to_owned(), folder.to_string_lossy().into_owned());
@@ -995,7 +1028,8 @@ fn write_hosts(
     written.extend(record.as_ref().and_then(Record::marker_path));
     written.insert(folder.join(COMPILE_LOCK));
     if let Some(record) = record.as_ref() {
-        store_analysis(server, folder, &analysis_key(configuration, record.marker))?;
+        let compiled_folder = root.join(unit::COMPILED_FOLDER);
+        store_analysis(server, folder, folder, &compiled_folder, &analysis_key(configuration, record.marker))?;
     }
     written.insert(folder.join(ANALYSIS));
     written.insert(folder.join(OBJECTS));
@@ -1693,9 +1727,13 @@ fn hosted(
     };
     // The analysis the hosts took over, under the key of the record the compile kept, for the next compile to restore
     // when only source files changed since.
-    let compiled_folder = configuration.source.workspace.join(unit::COMPILED_FOLDER);
+    let workspace = configuration.source.workspace.as_path();
+    let root = workspace.canonicalize().map_err(|error| Error::CanonicalizingPath(workspace.to_path_buf(), error))?;
+    let compiled_folder = root.join(unit::COMPILED_FOLDER);
     if taken_over && let Some(record) = Record::read(&compiled_folder.join(INPUTS)) {
-        store_analysis(&server, &compiled_folder, &analysis_key(&without_hosts(configuration), record.marker))?;
+        let key = analysis_key(&without_hosts(configuration), record.marker);
+        let hosts_folder = hosts_folder_of(configuration, &root)?;
+        store_analysis(&server, &hosts_folder, &compiled_folder, &hosts_folder, &key)?;
     }
 
     Ok((server.database().read_only(), issues))
@@ -2049,8 +2087,8 @@ fn compiled(
         if reports { server.scoped_to(move |file| !included.contains(&file.id)) } else { server.scoped_to(is_lowered) };
     // The analysis the last compile left, restored, rechecks only what changed since. One it can't restore leaves the
     // server to analyze the whole workspace.
-    if let Some((root, key)) = &analysis {
-        server.restore(&objects(&compiled_folder), *root, key)?;
+    if let Some((tree, key)) = &analysis {
+        server.restore(&objects(&hosts_folder_of(configuration, &root)?), *tree, key)?;
     }
     let issues = server.analyze_changed()?.issues;
     // The requests of this analysis alone: a file the compile analyzes again to lower it makes the same ones.
@@ -2249,13 +2287,14 @@ fn compiled(
             Some(record)
                 if keeping == Keeping::Nothing && held.is_none() && logger::warnings() == warnings && outcomes_kept =>
             {
-                store_analysis(&server, &compiled_folder, &analysis_key(configuration, record.marker))?
+                let key = analysis_key(configuration, record.marker);
+                let store = hosts_folder_of(configuration, &root)?;
+                store_analysis(&server, &store, &compiled_folder, &store, &key)?
             }
             _ => false,
         };
         if stored || keeping == Keeping::Hosted {
             written.insert(compiled_folder.join(ANALYSIS));
-            written.insert(compiled_folder.join(OBJECTS));
         }
         written.insert(compiled_folder.join(PROOFS));
         if let Some(bytes) = &codex_bytes {
