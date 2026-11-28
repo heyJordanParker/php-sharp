@@ -875,12 +875,12 @@ fn repository() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// Whether `php` runs. `MAGO_REQUIRE_PHP_SDK_TESTS` makes its absence a failure, as in Mago's PHP SDK tests.
-fn php_is_available(test: &str) -> bool {
-    let available = process::output(Command::new("php").arg("--version")).is_ok_and(|output| output.status.success());
-    assert!(available || std::env::var_os("MAGO_REQUIRE_PHP_SDK_TESTS").is_none(), "PHP is required for {test}");
-
-    available
+/// Fails the test unless `php` runs.
+fn require_php() {
+    assert!(
+        process::output(Command::new("php").arg("--version")).is_ok_and(|output| output.status.success()),
+        "`php` doesn't run: build the engine with `sharp/bin/build-mago`."
+    );
 }
 
 const ZEND_AST_H: &str = "#define ZEND_AST_SPECIAL_SHIFT      6
@@ -954,9 +954,7 @@ fn generated_abi(zend_ast: &str, zend_language_parser: &str, edit: Option<(&str,
 
 #[test]
 fn the_unit_abi_changes_with_the_kind_table_the_tokens_and_the_layouts() {
-    if !php_is_available("the_unit_abi_changes_with_the_kind_table_the_tokens_and_the_layouts") {
-        return;
-    }
+    require_php();
 
     let base = generated_abi(ZEND_AST_H, ZEND_LANGUAGE_PARSER_H, None);
     assert_eq!(generated_abi(ZEND_AST_H, ZEND_LANGUAGE_PARSER_H, None), base);
@@ -1024,9 +1022,7 @@ fn the_unit_abi_changes_with_the_kind_table_the_tokens_and_the_layouts() {
 
 #[test]
 fn each_generated_token_equals_its_value_in_zend_language_parser_h() {
-    if !php_is_available("each_generated_token_equals_its_value_in_zend_language_parser_h") {
-        return;
-    }
+    require_php();
 
     for value in ["347", "512"] {
         let kinds =
@@ -1038,9 +1034,7 @@ fn each_generated_token_equals_its_value_in_zend_language_parser_h() {
 
 #[test]
 fn the_kind_generator_requires_zend_language_parser_h() {
-    if !php_is_available("the_kind_generator_requires_zend_language_parser_h") {
-        return;
-    }
+    require_php();
 
     let (_root, mut command) = generator(ZEND_AST_H, None);
     let output = process::output(&mut command).unwrap();
@@ -1053,9 +1047,7 @@ fn the_kind_generator_requires_zend_language_parser_h() {
 /// The generator reads two headers, so a third argument is an error.
 #[test]
 fn the_kind_generator_takes_only_zend_ast_h_and_zend_language_parser_h() {
-    if !php_is_available("the_kind_generator_takes_only_zend_ast_h_and_zend_language_parser_h") {
-        return;
-    }
+    require_php();
 
     let (root, mut command) = generator(ZEND_AST_H, None);
     fs::write(root.path().join("zend_language_parser.h"), ZEND_LANGUAGE_PARSER_H).unwrap();
@@ -1076,9 +1068,7 @@ fn the_kind_generator_takes_only_zend_ast_h_and_zend_language_parser_h() {
 
 #[test]
 fn the_kind_generator_refuses_a_parser_header_without_a_token_the_lowering_writes() {
-    if !php_is_available("the_kind_generator_refuses_a_parser_header_without_a_token_the_lowering_writes") {
-        return;
-    }
+    require_php();
 
     let (root, mut command) = generator(ZEND_AST_H, None);
     fs::write(root.path().join("zend_language_parser.h"), ZEND_LANGUAGE_PARSER_H.replace("T_FILE", "T_PATH")).unwrap();

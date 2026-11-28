@@ -73,9 +73,7 @@ fn interpreters(entries: &[AuditEntry]) -> usize {
 #[test]
 fn selected_declarations_refresh_every_worker_incrementally() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the external analyzer scan test") {
-        return;
-    }
+    common::require_php_sdk(repository);
 
     let temporary = tempfile::tempdir().expect("temporary scan directory should be created");
     let audit_log = temporary.path().join("audit.jsonl");
@@ -181,12 +179,10 @@ fn twins(pdf: &str) -> Database<'static> {
 }
 
 /// An analysis of `database` whose one worker records each class attribute argument of `src/` it receives in
-/// `audit_log`, or None without PHP and the SDK.
-fn attribute_scan(database: &Database<'static>, audit_log: &Path) -> Option<IncrementalAnalysisService> {
+/// `audit_log`.
+fn attribute_scan(database: &Database<'static>, audit_log: &Path) -> IncrementalAnalysisService {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the external analyzer scan test") {
-        return None;
-    }
+    common::require_php_sdk(repository);
 
     std::fs::write(audit_log, []).expect("scan audit should be initialized");
     let host = common::host(
@@ -200,13 +196,13 @@ fn attribute_scan(database: &Database<'static>, audit_log: &Path) -> Option<Incr
     let mut registry = PluginRegistry::with_library_providers();
     registry.set_external_analyzer(Arc::new(ExternalAnalyzerHandle::ready(analyzer)));
 
-    Some(IncrementalAnalysisService::new(
+    IncrementalAnalysisService::new(
         database.read_only(),
         Default::default,
         Settings::new(PHPVersion::PHP85),
         ParserSettings::default(),
         Arc::new(registry),
-    ))
+    )
 }
 
 /// What the latest scan sent for each argument of `path`'s class: its name, its type, and its value's kind and parts.
@@ -234,9 +230,7 @@ fn a_sharp_attribute_argument_reaches_a_host_as_its_php_twin() {
     let temporary = tempfile::tempdir().expect("temporary scan directory should be created");
     let audit_log = temporary.path().join("audit.jsonl");
     let database = twins("const DEFAULT_DPI = 300;\n\n");
-    let Some(mut service) = attribute_scan(&database, &audit_log) else {
-        return;
-    };
+    let mut service = attribute_scan(&database, &audit_log);
     service.analyze().expect("the analysis should scan both twins");
 
     let order = || value("ClassName", "Lib\\Order".into(), None);
@@ -333,9 +327,7 @@ fn a_sharp_member_read_resolves_again_when_the_file_it_reads_changes() {
     let temporary = tempfile::tempdir().expect("temporary scan directory should be created");
     let audit_log = temporary.path().join("audit.jsonl");
     let database = twins("const DEFAULT_DPI = 300;\n\n");
-    let Some(mut service) = attribute_scan(&database, &audit_log) else {
-        return;
-    };
+    let mut service = attribute_scan(&database, &audit_log);
     service.analyze().expect("the first analysis should scan the twins");
     let dpi = |audit_log: &Path| arguments(audit_log, "src/Sharp/Entity.sharp")[6][2].clone();
     assert_eq!(dpi(&audit_log), value("Constant", "Vendor\\Pdf\\DEFAULT_DPI".into(), None));

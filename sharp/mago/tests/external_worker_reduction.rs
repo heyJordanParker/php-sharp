@@ -162,9 +162,7 @@ $reduced = new ReducedBodies();
 fn a_worker_reducer_reports_a_body_written_in_two_files_once_at_the_second()
 -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the worker-reducer report test") {
-        return Ok(());
-    }
+    common::require_php_sdk(repository);
 
     let temporary = tempfile::tempdir()?;
     let file = temporary.path().join("host.php");
@@ -235,9 +233,7 @@ fn worker_reducers_merge_every_interpreter_in_one() -> Result<(), Box<dyn std::e
     }
 
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the external worker-reduction test") {
-        return Ok(());
-    }
+    common::require_php_sdk(repository);
 
     let temporary = tempfile::tempdir()?;
     let host = common::host(
