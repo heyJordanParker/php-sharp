@@ -17,8 +17,6 @@ use mago_codex::ttype::atomic::array::TArray;
 use mago_codex::ttype::atomic::callable::TCallable;
 use mago_codex::ttype::atomic::callable::TCallableSignature;
 use mago_codex::ttype::atomic::object::TObject;
-use mago_codex::ttype::atomic::scalar::TScalar;
-use mago_codex::ttype::atomic::scalar::class_like_string::TClassLikeString;
 use mago_codex::ttype::get_array_parameters;
 use mago_codex::ttype::union::TUnion;
 use mago_names::CREATES_ATTRIBUTES;
@@ -76,9 +74,9 @@ use crate::effects::FunctionValue;
 use crate::effects::Roots;
 use crate::effects::Runs;
 use crate::effects::TypeArgument;
+use crate::effects::built_by_sharp;
+use crate::effects::check::builds;
 use crate::effects::member_of_effect_class;
-use crate::effects::sharp_attributes;
-use crate::expression::set_members;
 use crate::external::Listing;
 use crate::resolver::class_name::class_value_classes;
 use crate::resolver::class_name::get_class_name_from_atomic;
@@ -120,9 +118,11 @@ pub(crate) fn record<'ast, 'arena, A>(
     summary.function_values = function_values;
     summary.readonly_calls = readonly_calls;
     // Code that reaches an object of an abstract effect class, the real one or a fake, has that effect, whatever its
-    // members do (spec section 29), so each member has it too. A pure declaration then refuses such an implementation,
-    // and a call through an interface or a base class has the effect of the override it reaches.
-    if let Some(effect) = effect_class(context.codebase, class) {
+    // members do (spec section 29), so each member has it too, except a constructor or a `parse`, which builds the
+    // object and has no effect. A pure declaration then refuses such an implementation, and a call through an
+    // interface or a base class has the effect of the override it reaches.
+    let constructs = matches!(body, Body::Method(class, method) if builds(context.codebase, class, method));
+    if !constructs && let Some(effect) = effect_class(context.codebase, class) {
         summary.effects.insert(0, (Effect::Class(effect), code.span(), member_of_effect_class()));
     }
     artifacts.effect_summaries.push(summary);
@@ -175,7 +175,6 @@ pub(crate) fn record_behaviors<A>(
             member,
             effects: Vec::new(),
             attribute_reads: Vec::new(),
-            parses: Vec::new(),
             calls,
             changes: Vec::new(),
             function_values: Vec::new(),
@@ -202,32 +201,26 @@ pub(crate) fn record_parse<A>(
 {
     let codebase = context.codebase;
     let span = class.span;
-    let summary = |body, member: &[u8]| {
-        // Each member of an effect class has its class's effect, as `record` gives a written one.
-        let effects = effect_class(codebase, class.name)
-            .map(|effect| (Effect::Class(effect), span, member_of_effect_class()))
-            .into_iter()
-            .collect();
-
-        EffectSummary {
-            body,
-            member: word(member),
-            effects,
-            attribute_reads: Vec::new(),
-            parses: Vec::new(),
-            calls: Vec::new(),
-            changes: Vec::new(),
-            function_values: Vec::new(),
-            readonly_calls: Vec::new(),
-            undeclared: Vec::new(),
-            uses_none: None,
-            imports: Arc::clone(&context.imported_names),
-            scope: Arc::clone(&context.scope),
-        }
+    // A `parse` builds its object and has no effect, as a constructor has none, spec section 29.
+    let summary = |body, member: &[u8]| EffectSummary {
+        body,
+        member: word(member),
+        effects: Vec::new(),
+        attribute_reads: Vec::new(),
+        calls: Vec::new(),
+        changes: Vec::new(),
+        function_values: Vec::new(),
+        readonly_calls: Vec::new(),
+        undeclared: Vec::new(),
+        uses_none: None,
+        imports: Arc::clone(&context.imported_names),
+        scope: Arc::clone(&context.scope),
     };
-    // `callee`, a member of an object of `object` that messages name `member`, runs as a written call of it does.
+    // `callee`, a member of an object of `object` that messages name `member`, runs as a written call of it does. A
+    // constructor or a `parse` it reaches is a call, since it has no member effect.
     let reach = |summary: &mut EffectSummary, object: Word, callee: Body, member: &[u8]| {
-        if let Some(effect) = effect_class(codebase, object) {
+        let constructs = matches!(callee, Body::Method(class, method) if builds(codebase, class, method));
+        if !constructs && let Some(effect) = effect_class(codebase, object) {
             let class_name = codebase.get_class_like(object).map_or(object, |metadata| metadata.original_name);
             summary.effects.push((Effect::Class(effect), span, (class_name, word(member))));
         } else {
@@ -321,104 +314,6 @@ fn parsed_classes<'codebase>(
 
 /// The standard library's `ClassMembers`, which holds `Class<T>.parse`, spec section 25.
 const CLASS_MEMBERS: &[u8] = b"Sharp\\ClassMembers";
-
-/// The classes whose readers `parse` of a class value of `class_value`'s type runs, spec sections 10 and 29, as
-/// [`readers_of`] finds them in the type it holds, or `None` when one of them may be any class's reader.
-fn decoded_readers<'codebase>(
-    codebase: &'codebase CodebaseMetadata,
-    class_value: &TUnion,
-) -> Option<Vec<&'codebase ClassLikeMetadata>> {
-    let mut readers = Vec::new();
-    for atomic in class_value.types.iter().filter(|atomic| !atomic.is_null()) {
-        match atomic {
-            TAtomic::Scalar(TScalar::ClassLikeString(TClassLikeString::Literal { value })) => {
-                reader_of(codebase, *value, &mut readers)?;
-            }
-            TAtomic::Scalar(TScalar::ClassLikeString(TClassLikeString::OfType { constraint, .. })) => {
-                readers_of(codebase, constraint, &mut readers)?;
-            }
-            _ => return None,
-        }
-    }
-
-    Some(readers)
-}
-
-/// Pushes onto `readers` the class of each reader `parse` of `r#type` runs, once each, spec section 29: a type that is
-/// no class runs only the readers of the classes inside it, so a scalar, an enum and `null` add none, and so does
-/// `Any` and `Any?`, which read only maps, lists, scalars and null, and a `List`, a `Map`, a tuple, a `Set`, a union and a
-/// generic class's type arguments add their classes'. `None` for a type whose reader may be any, as [`reader_of`] says.
-fn readers_of<'codebase>(
-    codebase: &'codebase CodebaseMetadata,
-    r#type: &TUnion,
-    readers: &mut Vec<&'codebase ClassLikeMetadata>,
-) -> Option<()> {
-    for atomic in r#type.types.iter() {
-        match atomic {
-            TAtomic::Null | TAtomic::Mixed(_) | TAtomic::Scalar(_) | TAtomic::Object(TObject::Enum(_)) => {}
-            TAtomic::Array(array) => {
-                let (keys, values) = get_array_parameters(array, codebase);
-                readers_of(codebase, &keys, readers)?;
-                readers_of(codebase, &values, readers)?;
-            }
-            TAtomic::Object(TObject::Named(object)) => {
-                if codebase.class_key(object.name) != codebase.class_key(word(SET_CLASS)) {
-                    reader_of(codebase, object.name, readers)?;
-                }
-                for argument in object.get_type_parameters().unwrap_or_default() {
-                    readers_of(codebase, argument, readers)?;
-                }
-            }
-            _ => return None,
-        }
-    }
-
-    Some(())
-}
-
-/// The prelude's `Set`, a type that is no class, spec section 12, whose readers are its element type's.
-const SET_CLASS: &[u8] = b"Sharp\\Set";
-
-/// The `parse` body of each class in `readers`.
-fn reader_bodies(readers: Vec<&ClassLikeMetadata>) -> Vec<Body> {
-    readers.into_iter().map(|reader| Body::Method(reader.name, reader.method_key(word("parse")))).collect()
-}
-
-/// Pushes onto `readers` the class `name` when `parse` of it runs its own reader, spec section 29: an enum has none of
-/// a project's, and a `final` class, a struct, a family, whose reader reads one of its declared variants, and a class
-/// whose constructor is `required`, below which no constructor adds an effect, each run the `parse` it declares or
-/// the bridge writes. A sealed type without a reader of its own reads one of its permitted cases, the closed set
-/// spec section 20 gives it, so it pushes each case's reader, through a sealed sub-family too. `None` for any other
-/// class, which may be a subclass whose reader differs, and for a sealed type with a case that is one.
-fn reader_of<'codebase>(
-    codebase: &'codebase CodebaseMetadata,
-    name: Word,
-    readers: &mut Vec<&'codebase ClassLikeMetadata>,
-) -> Option<()> {
-    let class = codebase.get_class_like(name)?;
-    if class.kind.is_enum() {
-        return Some(());
-    }
-    let constructor = word("__construct");
-    let required = codebase
-        .get_declaring_method_class(class.name, constructor)
-        .and_then(|declaring| codebase.get_method(declaring, constructor))
-        .is_some_and(|constructor| constructor.flags.is_required());
-    let known = class.flags.is_final() || class.flags.is_struct() || class.tag_key().is_some() || required;
-    let parses = codebase.get_declaring_method_class(class.name, word("parse")) == Some(class.name);
-    if !known || !parses {
-        for case in set_members(class, codebase)? {
-            reader_of(codebase, case.name, readers)?;
-        }
-
-        return Some(());
-    }
-    if !readers.iter().any(|seen| seen.name == class.name) {
-        readers.push(class);
-    }
-
-    Some(())
-}
 
 /// Records each lambda and method value `value` holds where a `.sharp` file gives it the place of type `declared` at
 /// `span`, when `declared`'s function types list effects. Only the solve knows the effects of the body such a value
@@ -557,7 +452,6 @@ where
         member,
         effects: Vec::new(),
         attribute_reads: Vec::new(),
-        parses: Vec::new(),
         calls: Vec::new(),
         changes: Vec::new(),
         function_values: Vec::new(),
@@ -1198,9 +1092,7 @@ where
                     // A read of attributes has the effects of the class its type argument names, spec section 1: none
                     // for a PHP# attribute class, and those each call gives for the body's own type parameter.
                     match self.attributes_read(declaring_class, method_name, span) {
-                        Some(TypeArgument::Type { class: Some(class), .. })
-                            if sharp_attributes(self.codebase(), class) =>
-                        {
+                        Some(TypeArgument::Type { class: Some(class) }) if built_by_sharp(self.codebase(), class) => {
                             continue;
                         }
                         Some(TypeArgument::Parameter(index)) => {
@@ -1213,7 +1105,9 @@ where
                     if self.runs_initial_values(declaring_class, method_name, span) {
                         continue;
                     }
-                    if self.decode_read(declaring_class, method_name, named_class, receiver, span) {
+                    if self.decode_read(declaring_class, method_name, span)
+                        || self.creates_instance(declaring_class, method_name, receiver, span)
+                    {
                         continue;
                     }
                     let class = named_class.unwrap_or(declaring_class);
@@ -1248,8 +1142,8 @@ where
             return None;
         }
 
-        let argument = self.type_arguments(span).pop().unwrap_or(TypeArgument::Type { class: None, readers: None });
-        if let TypeArgument::Type { class: Some(attribute_class), .. } = argument {
+        let argument = self.type_arguments(span).pop().unwrap_or(TypeArgument::Type { class: None });
+        if let TypeArgument::Type { class: Some(attribute_class) } = argument {
             self.listings.insert(Listing::Descendants(attribute_class));
         }
 
@@ -1257,59 +1151,24 @@ where
     }
 
     /// Records the call at `span` of the standard library's `Class<T>.parse`, or of a method it marks
-    /// `ParsesTypeArgument`, as `Json.parse<T>`, as calls of the readers it runs, spec sections 10, 23, 24, 25 and 29:
-    /// the `parse` of each class [`decoded_readers`] finds in the type of the class value `receiver`, or [`readers_of`]
-    /// finds in the call's type argument, when it knows each one. A parse into a type parameter of the body's own
-    /// method runs the readers each call of the body names, so it records it for the solve to give. A marked method
-    /// reads its text first with its class's `read`, which the call also runs. True when it records them. False for any
-    /// other call, and for a type whose reader it can't know, which the call of the member itself gives every effect
-    /// through its `uses any`.
-    fn decode_read(
-        &mut self,
-        class: Word,
-        method: Word,
-        named_class: Option<Word>,
-        receiver: Option<&'ast Expression<'arena>>,
-        span: Span,
-    ) -> bool {
+    /// `ParsesTypeArgument`, as `Json.parse<T>`, spec sections 10, 23, 24, 25 and 29: a parse builds what it reads with
+    /// PHP# readers, which have no effect, so it runs nothing with an effect but a marked method's text read, its
+    /// class's `read`, which the call runs first. True when it records the call, and false for any other call.
+    fn decode_read(&mut self, class: Word, method: Word, span: Span) -> bool {
         let codebase = self.codebase();
-        let unknown = TypeArgument::Type { class: None, readers: None };
-        let (parsed, text_read) =
-            if codebase.class_key(class) == codebase.class_key(word(CLASS_MEMBERS)) && method.as_bytes() == b"parse" {
-                let parsed = receiver
-                    .and_then(|receiver| self.artifacts.get_expression_type(receiver))
-                    .map_or(unknown, |class_value| self.class_value_argument(class_value));
-                (parsed, None)
-            } else if codebase
-                .get_method(class, method)
-                .is_some_and(|metadata| metadata.has_attribute(codebase, word(PARSES_TYPE_ARGUMENT)))
-            {
-                let parsed = self.type_arguments(span).into_iter().next().unwrap_or(unknown);
-                (parsed, codebase.get_class_like(class).map(|metadata| metadata.method_key(word("read"))))
-            } else {
-                return false;
-            };
-        let readers = match parsed {
-            TypeArgument::Type { readers: Some(readers), .. } => readers,
-            TypeArgument::Parameter(index) => {
-                let cause = self.member_cause(class, method, named_class);
-                self.summary.parses.push((index, span, cause));
-                Vec::new()
-            }
-            TypeArgument::Type { readers: None, .. } => return false,
-        };
-        if let Some(read) = text_read {
+        if codebase.class_key(class) == codebase.class_key(word(CLASS_MEMBERS)) && method.as_bytes() == b"parse" {
+            return true;
+        }
+        if !codebase
+            .get_method(class, method)
+            .is_some_and(|metadata| metadata.has_attribute(codebase, word(PARSES_TYPE_ARGUMENT)))
+        {
+            return false;
+        }
+
+        if let Some(read) = codebase.get_class_like(class).map(|metadata| metadata.method_key(word("read"))) {
             self.summary.calls.push(Call {
                 callee: Body::Method(class, read),
-                span,
-                receiver: Roots::new(),
-                arguments: Vec::new(),
-                type_arguments: Vec::new(),
-            });
-        }
-        for reader in readers {
-            self.summary.calls.push(Call {
-                callee: reader,
                 span,
                 receiver: Roots::new(),
                 arguments: Vec::new(),
@@ -1331,10 +1190,9 @@ where
             .unwrap_or_default()
     }
 
-    /// What `argument` is to a read of the attributes of the class it names, spec sections 1 and 25, and to a parse
-    /// into it, spec section 29: a type parameter of the body's own method, which each of its calls gives, or a type,
-    /// with the class-like it names, which [`sharp_attributes`] decides where a read takes it, and the readers
-    /// [`readers_of`] finds in it.
+    /// What `argument` is to a read of the attributes of the class it names, spec sections 1 and 25: a type parameter of
+    /// the body's own method, which each of its calls gives, or a type, with the class-like it names, which
+    /// [`built_by_sharp`] decides where a read takes it.
     fn type_argument(&self, argument: &TUnion) -> TypeArgument {
         if let [TAtomic::GenericParameter(parameter)] = &*argument.types
             && let Some(index) = self.own_type_parameter(parameter.parameter_name, &parameter.defining_entity)
@@ -1342,35 +1200,7 @@ where
             return TypeArgument::Parameter(index);
         }
 
-        let mut readers = Vec::new();
-        TypeArgument::Type {
-            class: argument.get_single_named_object().map(|named| named.name),
-            readers: readers_of(self.codebase(), argument, &mut readers).map(|()| reader_bodies(readers)),
-        }
-    }
-
-    /// What the class value of type `class_value` is to a parse of it, `Class<T>.parse`, spec sections 25 and 29: a
-    /// type parameter of the body's own method when every class it may be is that parameter's, as `typeof(T)` is, or
-    /// the readers [`decoded_readers`] finds in it.
-    fn class_value_argument(&self, class_value: &TUnion) -> TypeArgument {
-        let own = class_value
-            .types
-            .iter()
-            .map(|atomic| match atomic {
-                TAtomic::Scalar(TScalar::ClassLikeString(TClassLikeString::Generic {
-                    parameter_name,
-                    defining_entity,
-                    ..
-                })) => self.own_type_parameter(*parameter_name, defining_entity),
-                _ => None,
-            })
-            .reduce(|first, next| first.filter(|_| first == next))
-            .flatten();
-        if let Some(index) = own {
-            return TypeArgument::Parameter(index);
-        }
-
-        TypeArgument::Type { class: None, readers: decoded_readers(self.codebase(), class_value).map(reader_bodies) }
+        TypeArgument::Type { class: argument.get_single_named_object().map(|named| named.name) }
     }
 
     /// The index of the type parameter `name` that `defining_entity` declares, when that is the body's own method.
@@ -1606,7 +1436,8 @@ where
         if is_prelude_stub(declaring_class) {
             self.prelude_stub_call(metadata, span, receiver);
         } else {
-            let declaration = codebase.extern_of_method(declaring_class, method_name);
+            // The line names the method as plain PHP declares it, as `__construct` for a `: super(…)` that runs it.
+            let declaration = codebase.extern_of_method(declaring_class, metadata.original_name);
             self.plain_php(declaration, span, cause, class_line(codebase, declaring_class));
             self.callbacks(arguments);
         }
@@ -1738,33 +1569,23 @@ where
     fn instantiate(&mut self, instantiation: &'ast Instantiation<'arena>) {
         let resolved_names = self.context.resolved_names;
         let classes: Vec<Word> = match instantiation.class.unparenthesized() {
-            // `new (type)(…)` builds the class `type`'s `Class<T>` names or a subclass, whose constructor below a
-            // `required` one may add no effect to it, so it has the effects of `T`'s constructor, spec sections 25 and
-            // 29, as `new T(…)` has them. A `Class<Owner & Row>` builds a `Row`, since an interface declares no
-            // constructor, spec section 9. The class value's type is its expression's, whichever expression it is, so
-            // a local or a parameter, whose bare name reads as a class's without the parentheses, takes this path too.
-            class_value if matches!(instantiation.class, Expression::Parenthesized(_)) => {
-                let codebase = self.codebase();
-                self.artifacts
-                    .get_expression_type(class_value)
-                    .filter(|class_value_type| class_value_classes(class_value_type).is_some())
-                    .map(|class_value_type| {
-                        class_value_type
-                            .types
-                            .iter()
-                            .filter_map(|atomic| get_class_name_from_atomic(codebase, atomic)?.created_class(codebase))
-                            .collect()
-                    })
-                    .unwrap_or_default()
-            }
-            // `new Self(…)` builds the class the body belongs to or a subclass, whose constructor below a `required`
-            // one may add no effect to it, so it has the effects of the class's own constructor, spec sections 25 and
-            // 29, as `new Saved(…)` has them inside `Saved`. A lambda belongs to the class it is written in.
+            // `new (type)(…)` builds the class `type`'s `Class<T>` names or a class below it, spec section 25, so it
+            // runs the constructor of each, which has no effect when PHP# declares it, spec section 29. A
+            // `Class<Owner & Row>` builds a `Row`, since an interface declares no constructor, spec section 9. The class
+            // value's type is its expression's, whichever expression it is, so a local or a parameter, whose bare name
+            // reads as a class's without the parentheses, takes this path too.
+            class_value if matches!(instantiation.class, Expression::Parenthesized(_)) => self
+                .artifacts
+                .get_expression_type(class_value)
+                .filter(|class_value_type| class_value_classes(class_value_type).is_some())
+                .map(|class_value_type| self.class_value_built(class_value_type))
+                .unwrap_or_default(),
+            // `new Self(…)` builds the class the body belongs to, spec section 25, whose constructor has no effect when
+            // PHP# declares it, spec section 29. A lambda belongs to the class it is written in.
             Expression::Self_(_) => vec![self.class],
-            // `new TItem(…)` builds the type argument, the class its bound names or one below it, whose constructor
-            // below the bound's `required` one may add no effect to it, spec sections 11 and 29. A type parameter's
-            // name resolves to the name as written, which names no class, so the class is the one the type the
-            // analysis gave the `new` holds through its bound.
+            // `new TItem(…)` builds the type argument, the class its bound names or one below it, spec section 11. A
+            // type parameter's name resolves to the name as written, which names no class, so the class is the one the
+            // type the analysis gave the `new` holds through its bound.
             Expression::Identifier(identifier)
                 if matches!(resolved_names.binding(identifier), Some(Binding::TypeParameter { .. })) =>
             {
@@ -1830,20 +1651,83 @@ where
                 type_arguments: Vec::new(),
             });
         } else if !is_prelude_stub(class.name) {
-            // `new` takes the line of the class it creates, as `new ValueError(…)` takes `ValueError`'s, and only plain
-            // PHP takes an `extern` line, so a PHP# class takes its nearest plain PHP parent's.
-            let named = std::iter::successors(Some(class), |class| {
-                class.direct_parent_class.and_then(|parent| codebase.get_class_like(parent))
-            })
-            .find(|class| !class.flags.is_sharp())
-            .unwrap_or(declaring);
-            let declaration = codebase.extern_of_method(named.name, constructor);
-            let line = class_line(codebase, named.name);
-            self.plain_php(declaration, span, (named.original_name, empty_word()), line);
+            self.constructor_line(class.name, declaring.name, constructor, span);
             if let Some(arguments) = &instantiation.argument_list {
                 self.callbacks(arguments);
             }
         }
+    }
+
+    /// Records the run at `span` of the plain PHP `constructor` that `declaring` declares, for an object of `built`,
+    /// which `new` names or a class value builds, spec section 29: it takes the line of the constructor it runs, the
+    /// constructor's own member line, else its class's. The class is `built`, as `new ValueError(…)` takes
+    /// `ValueError`'s, or the nearest plain PHP class a PHP# `built` extends, `declaring`, and a refusal names it.
+    fn constructor_line(&mut self, built: Word, declaring: Word, constructor: Word, span: Span) {
+        let codebase = self.codebase();
+        let Some(built) = codebase.get_class_like(built) else {
+            return;
+        };
+        let named = if built.flags.is_sharp() { declaring } else { built.name };
+        let Some(named) = codebase.get_class_like(named) else {
+            return;
+        };
+
+        let declaration = codebase.extern_of_method(named.name, constructor);
+        let line = class_line(codebase, named.name);
+        self.plain_php(declaration, span, (named.original_name, empty_word()), line);
+    }
+
+    /// Each class a class value of `class_value`'s type may build: each class it names, as `new (type)(…)` builds it,
+    /// and each class below one, which it may hold, spec section 25. The summary depends on each named class's
+    /// descendants, so it records each set.
+    fn class_value_built(&mut self, class_value: &TUnion) -> Vec<Word> {
+        let codebase = self.codebase();
+        let named: Vec<Word> = class_value
+            .types
+            .iter()
+            .filter_map(|atomic| get_class_name_from_atomic(codebase, atomic)?.created_class(codebase))
+            .collect();
+        let mut built = named.clone();
+        for class in named {
+            self.listings.insert(Listing::Descendants(class));
+            built.extend(codebase.get_all_descendants(class).iter().map(|descendant| word(descendant.as_bytes())));
+        }
+
+        built
+    }
+
+    /// Records the call at `span` of the standard library's `Class<T>.createInstance`, spec sections 25 and 29: it runs
+    /// the constructor of a class the class value `receiver` may build, as `new (type)(…)` does, so it takes the line
+    /// of each such constructor plain PHP declares, and a PHP# constructor has no effect. False for any other call.
+    fn creates_instance(
+        &mut self,
+        class: Word,
+        method: Word,
+        receiver: Option<&'ast Expression<'arena>>,
+        span: Span,
+    ) -> bool {
+        let codebase = self.codebase();
+        if codebase.class_key(class) != codebase.class_key(word(CLASS_MEMBERS))
+            || method.as_bytes() != b"createInstance"
+        {
+            return false;
+        }
+        let Some(class_value) = receiver.and_then(|receiver| self.artifacts.get_expression_type(receiver)) else {
+            return true;
+        };
+
+        let constructor = word(b"__construct");
+        for built in self.class_value_built(class_value) {
+            let codebase = self.codebase();
+            let Some(declaring) = codebase.get_declaring_method_class(built, constructor) else {
+                continue;
+            };
+            if codebase.get_class_like(declaring).is_some_and(|declaring| !declaring.flags.is_sharp()) {
+                self.constructor_line(built, declaring, constructor, span);
+            }
+        }
+
+        true
     }
 
     /// Records the `dispose()` a `using` local's block runs on its value when it ends, spec section 2, as a call of

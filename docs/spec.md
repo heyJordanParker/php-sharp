@@ -1476,7 +1476,7 @@ public struct UserId : int { }    // compiles: its constructor takes the int val
 
 **A struct keys a `Map` when every field has `==`, by its whole value with nothing declared, or when it declares `==` with `hash()`, by that pair.** It is the general rule for keys (section 12): a struct whose every field has `==` has `==` and `hash()`, and a struct with a field that has none, such as a function, declares both (section 19). Two structs are one key when they are `==`. A struct gets JSON key text only from its value, when it is backed by `int` or `string`, so `Json.encode` of a `Map` keyed by any other struct is a compile error, because a JSON object key is text.
 
-**Every struct has a static `parse`,** which takes a `Map<string, Any?>|Object`, reads the `Map`'s keys or the object's public properties and gives a `Result<RenewRequest, ParseError>` (section 31): the struct, or one `ParseError` that lists every bad field. A bad field is an expected failure, so `parse` returns it as a value. The name follows `Int.parse` (section 24). Every class gets one the same way, and `methods()` (section 25) gives it with that parameter type. A type that declares its own `parse` declares `static Result<Self, ParseError> parse(Any? value)`, and any other static `parse` it declares is a compile error, so a method of another job takes another name.
+**Every struct has a static `parse`,** which takes a `Map<string, Any?>|Object`, reads the `Map`'s keys or the object's public properties and gives a `Result<RenewRequest, ParseError>` (section 31): the struct, or one `ParseError` that lists every bad field. A bad field is an expected failure, so `parse` returns it as a value. The name follows `Int.parse` (section 24). Every class gets one the same way, and `methods()` (section 25) gives it with that parameter type. A type that declares its own `parse` declares `static Result<Self, ParseError> parse(Any? value)`, and any other static `parse` it declares is a compile error, so a method of another job takes another name. A `parse`, generated or declared, builds an object, so it has no effects, as a constructor has none (section 29).
 
 <!-- example struct-parse: statements
 Map<string, Any?> payload = ["customerId": "abc"];
@@ -6872,7 +6872,7 @@ constants[2].declaringClass == typeof(Limits);                // true
 constants[2].value();                                         // throws Error
 ```
 
-**`constructor()` and `createInstance` reach a class's constructor through its class value.** `constructor()` gives a `Constructor`, with its `visibility`, `parameters()` and `attributes<TAttribute : Object>()`, or null for a class without one. `createInstance(arguments)` creates an object of the class, with the class value's type arguments, by its constructor with the `List<Any?>` of arguments, which the calling code reaches as a direct `new` would. It throws `InvalidArgumentException` for an abstract class, an interface or an enum, and for arguments the constructor's parameters don't take. Its arguments are a list built while the code runs, so it may have every effect (section 29). A `Property` reads the state of such an object:
+**`constructor()` and `createInstance` reach a class's constructor through its class value.** `constructor()` gives a `Constructor`, with its `visibility`, `parameters()` and `attributes<TAttribute : Object>()`, or null for a class without one. `createInstance(arguments)` creates an object of the class, with the class value's type arguments, by its constructor with the `List<Any?>` of arguments, which the calling code reaches as a direct `new` would. It throws `InvalidArgumentException` for an abstract class, an interface or an enum, and for arguments the constructor's parameters don't take. Building an object has no effect, so it is pure for a class PHP# constructors build, and takes the constructor lines of the plain PHP classes its class value can name (section 29). A `Property` reads the state of such an object:
 
 - **`isInitialized(receiver)`** holds when the property holds a value, so it is false for a `late` property no code has set. A `late` property is set once, so there is no reset.
 - **`getter()` and `setter()`** give the property's `get` and `set` accessors as a `Method`, named `$name::get` and `$name::set` as PHP names a property hook, or null for a plain stored property. That is how code tells a property with accessors apart. Their `createDelegate` and `createInvoker` give a function that reads or writes the property, as `get` and `set` do.
@@ -6968,7 +6968,7 @@ typeof(Card).tag();                                 // "card", from [Key("card")
 typeof(JourneyStatus).tag();                        // null: the machine is no variant
 ```
 
-**`parse(value)` builds a `T` from a stored value, as `T`'s `parse` reads it (section 10),** lists, maps and scalars already read, and gives a `Result<T, ParseError>` whose one `ParseError` lists every bad part. It has the effects of the reader it runs where the checker knows which one that is (section 29): `T`'s own `parse` for a `final` class, a struct or a class whose constructor is `required`, below which no constructor adds an effect, and each declared variant's for a family. A type that is no class runs only the readers of the classes it holds, so `typeof(int).parse(5)` is pure and `typeof(List<Saved>).parse(rows)` has `Saved`'s reader's effects. `parse` of any other class may build a subclass whose constructor differs, so it may have every effect, as `createInstance` may:
+**`parse(value)` builds a `T` from a stored value, as `T`'s `parse` reads it (section 10),** lists, maps and scalars already read, and gives a `Result<T, ParseError>` whose one `ParseError` lists every bad part. It builds an object, which has no effect (section 29), so it runs only pure readers and has only its own text read's effects: `T`'s own `parse`, each declared variant's for a family, and the readers of the classes a type that is no class holds, so `typeof(int).parse(5)` and `typeof(List<Saved>).parse(rows)` are pure, and so is `parse` through a `Class<Object>`. A class plain PHP can build takes the effects of the constructor lines it runs, as `new` does:
 
 <!-- example class-decode: statements
 public machine LinkStatus : string
@@ -6989,50 +6989,30 @@ typeof(Page).parse(row).unwrap();                       // a Page whose status i
 typeof(Page).parse(["title": 5]).unwrap();              // throws LogicException: title: expected string, got int 5
 ```
 
-<!-- example decode-effects
-extern Disk uses Database;
--->
+<!-- example decode-effects -->
 ```csharp
 namespace App.Shop;
 
-import Vendor.Storage.Disk;
+import Sharp.Time.Clock;
+import Sharp.Time.Instant;
 
-public class Saved { public required Saved() { Disk.save(); } }          // effect: Database
-public final class Note { public Note(public string text { get; }) { } }
-public class Ledger { public Ledger(public int total { get; }) { } }     // open, constructor not required
-public final class Tally { public Tally(public int total { get; }) { } }
+public final class Label { public Label(public string text { get; }) { } }
 
-public interface Reader { Any? read(Any? row); }                         // pure
-public interface Storing { Any? read(Any? row) uses Database; }
-
-public class SavedReader : Reader
+public final class Order
 {
-    public Any? read(Any? row) => typeof(Saved).parse(row).unwrap();            // compile error: reaches Saved.Saved, which calls Disk.save with the effect Database
+    public Instant placedAt { get; }
+    public Order(Clock clock) { this.placedAt = clock.now(); }                  // compile error: Order.Order calls Clock.now, which has the effect Clock, and a constructor has no effects
 }
 
-public class StoredReader : Storing
-{
-    public Any? read(Any? row) => typeof(Saved).parse(row).unwrap();            // compiles
-}
+public interface Reading { Object load(Map<string, Any?> fields); }             // pure
 
-public class NoteReader : Reader
+public final class Rows : Reading
 {
-    public Any? read(Any? row) => typeof(Note).parse(row).unwrap();             // compiles: Note's reader has no effects
-}
-
-public class LedgerReader : Reader
-{
-    public Any? read(Any? row) => typeof(Ledger).parse(row).unwrap();           // compile error: parse of Ledger may have every effect, since a subclass's constructor may differ
-}
-
-public class TallyReader : Reader
-{
-    public Any? read(Any? row) => typeof(Tally).parse(row).unwrap();            // compiles: no class extends Tally
-}
-
-public class NotesReader : Reader
-{
-    public Any? read(Any? row) => typeof(List<Note>).parse(row).unwrap();       // compiles: a list runs its elements' readers
+    public Object load(Map<string, Any?> fields)
+    {
+        Class<Object> kind = typeof(Label);
+        return kind.parse(fields).unwrap();                                      // compiles: every reader is pure
+    }
 }
 ```
 
@@ -7258,61 +7238,56 @@ type.defaultTag();                               // compile error: a class value
 new (kind)(key);                                 // compile error: kind is a string, not a Class
 ```
 
-**`new (type)(…)` has the effects of the `required` constructor of the class `type`'s `Class<T>` names,** as `new T(…)` has them (section 29). `type` may hold a subclass, and a constructor below a `required` one adds no effect to it, so every class `type` holds builds with those effects. A class nothing can extend, `final` or a struct, has its own constructor's effects. `createInstance` takes a list of arguments built while the code runs, so it may have every effect, as `Property.get` does:
+**`new (type)(…)` and `createInstance` are pure for a class PHP# constructors build,** as `new T(…)` is (section 29), whichever subclass `type` holds, since a constructor has no effects and is refused where it calls one. A class value that can name a class plain PHP declares, or a PHP# class plain PHP extends, takes the effects of those classes' constructor lines:
 
-<!-- example class-value-effects
-extern Disk uses Database;
-extern Mail uses Mailer;
-public effect abstract class Mailer { public abstract void deliver(); }
--->
+<!-- example class-value-effects -->
 ```csharp
 namespace App.Shop;
 
-import Vendor.Outbox.Mail;
-import Vendor.Storage.Disk;
+import Illuminate.Database.Eloquent.Model;
+import Sharp.Time.Clock;
+import Sharp.Time.Instant;
 
-public class Saved { public required Saved() { Disk.save(); } }          // effect: Database
-public class Note { public required Note() { } }                         // no effects
+extern Model.__construct uses none;                                              // `new` takes the constructor's own line, so building a model is pure
 
-public interface Maker { Saved make(); }                                 // pure
-public interface Storing { Saved make() uses Database; }
-public interface Noting { Note make(); }
-
-public class StoringMaker : Storing
+public final class Post : Model
 {
-    public StoringMaker(private Class<Saved> type) { }
-    public Saved make() => new (this.type)();                            // compiles
+    public Post() : super() { }
 }
+
+public interface Posting { Post post(); }                                        // pure
+
+public class Poster : Posting
+{
+    public Post post() => new Post();                                            // compiles
+}
+
+public final class Draft
+{
+    public Draft(Clock clock) { clock.now(); }                                   // compile error: Draft.Draft calls Clock.now, which has the effect Clock, and a constructor has no effects
+}
+
+public class Order
+{
+    public required Order(public Instant placedAt { get; }) { }                  // compiles: it stores what it is given
+    public static Order place(Clock clock) => new Order(clock.now());            // effect: Clock, as any method has it
+}
+
+public interface Maker { Order make(Instant at); }                               // pure
 
 public class ValueMaker : Maker
 {
-    public ValueMaker(private Class<Saved> type) { }
-    public Saved make() => new (this.type)();                            // compile error: reaches Saved.Saved, which has the effect Database
-}
-
-public class NoteMaker : Noting
-{
-    public NoteMaker(private Class<Note> notes) { }
-    public Note make() => new (this.notes)();                            // compiles: Note's constructor has no effects
-}
-
-public class Building
-{
-    public Saved build() => typeof(Saved).createInstance([]);           // compiles: a Saved, where no uses limits the method
+    public ValueMaker(private Class<Order> type) { }
+    public Order make(Instant at) => new (this.type)(at);                        // compiles: building an Order has no effect
 }
 
 public class Making : Maker
 {
-    public Saved make() => typeof(Saved).createInstance([]);            // compile error: createInstance may have every effect
-}
-
-public class Archived : Saved
-{
-    public required Archived() : super() { Mail.send(); }               // compile error: Archived's constructor adds the effect Mailer, which Saved's doesn't have
+    public Order make(Instant at) => typeof(Order).createInstance([at]);         // compiles
 }
 ```
 
-**`attributeData<TAttribute : Object>()` reads each attribute as written, and builds none.** Each member that has `attributes<TAttribute : Object>()`, `Class<T>`, `Method`, `Property`, `Field`, `Parameter`, `Constant`, `Constructor` and `EnumCase`, has it beside, and it selects the same attributes in declaration order. Each is an `AttributeData`: its `type`, the attribute's class, and its `arguments`, the call of its constructor, one value for each parameter in parameter order, with a named argument at its parameter's place and a left-out parameter's default filled in, so `[Access(level: Level.Edit)]` reads as `[Access(Level.Edit)]` does. Each value is the argument as written, an enum case as the case and `typeof(System)` as the class value. No attribute's constructor runs, so it is pure (section 29), and a build step saves an attribute as data that a later run rebuilds with `createInstance`, which may have every effect:
+**`attributeData<TAttribute : Object>()` reads each attribute as written, and builds none.** Each member that has `attributes<TAttribute : Object>()`, `Class<T>`, `Method`, `Property`, `Field`, `Parameter`, `Constant`, `Constructor` and `EnumCase`, has it beside, and it selects the same attributes in declaration order. Each is an `AttributeData`: its `type`, the attribute's class, and its `arguments`, the call of its constructor, one value for each parameter in parameter order, with a named argument at its parameter's place and a left-out parameter's default filled in, so `[Access(level: Level.Edit)]` reads as `[Access(Level.Edit)]` does. Each value is the argument as written, an enum case as the case and `typeof(System)` as the class value. No attribute's constructor runs, so it is pure (section 29), and a build step saves an attribute as data that a later run rebuilds with `createInstance`, which is pure for a PHP# attribute:
 
 <!-- example attributes-as-written -->
 ```csharp
@@ -7346,7 +7321,7 @@ const written = method.attributeData<Access>();
 written[0].type == typeof(Access);                                   // true
 written[0].arguments == [Level.Edit];                                // true
 written[1].arguments == [typeof(System)];                            // true
-const access = written[0].type.createInstance(written[0].arguments); // the same Access(Level.Edit), which may have every effect
+const access = written[0].type.createInstance(written[0].arguments); // the same Access(Level.Edit), built with no effect
 const review = typeof(Actions).methods().first((Method declared) => declared.name == "review");
 review.attributeData<Access>()[0].arguments == [Level.Edit];         // true, the same as for [Access(Level.Edit)]
 ```
@@ -8241,10 +8216,10 @@ extern now uses Clock;               // compile error: a bare name names a class
 - **Each class, method or function has at most one `extern` declaration in the whole project.** A second one is a compile error, as declaring a class twice is.
 - **Every plain PHP class, interface, trait and function PHP# code reaches has an `extern` line.** A call, a `new`, a static call or a property read of plain PHP that no line declares is a compile error that names the line to write: "`Mailchimp` has no `extern` line.", with `extern Mailchimp uses any;` as the line. PHP's built-ins the standard library declares are declared already.
 - **One line for a class covers its members, and a method's own line overrides its class's line.** After `extern CarbonImmutable uses none;` and `extern CarbonImmutable.now uses Clock;`, `CarbonImmutable.now()` has the effect `Clock` and `date.addDays(1)` is pure.
-- **A call has the effects of the line of the class, trait or interface that declares the method it calls,** and nothing passes from the class a call goes through or from the call that returned the object. A facade's docblock `@method` declares the method on the facade, so `DB.table(…)` takes `DB`'s line. `new` takes the line of the class it creates, as `new ValueError("empty")` takes `ValueError`'s, or of the nearest plain PHP class a PHP# class extends, and a read of a property takes the line of the class that declares it. `StripeClient.charges().create(…)` has the effects of `StripeClient`'s line for `charges()`, and of the line of the class `charges()` returns for `create(…)`, which a project declares on its own, so `Order.all().sum("total")` has only `Database` from `all()` after `extern Collection uses none;`.
+- **A call has the effects of the line of the class, trait or interface that declares the method it calls,** and nothing passes from the class a call goes through or from the call that returned the object. A facade's docblock `@method` declares the method on the facade, so `DB.table(…)` takes `DB`'s line. `new` takes the line of the constructor it runs: the constructor's own member line, else its class's, and a read of a property takes the line of the class that declares it. `StripeClient.charges().create(…)` has the effects of `StripeClient`'s line for `charges()`, and of the line of the class `charges()` returns for `create(…)`, which a project declares on its own, so `Order.all().sum("total")` has only `Database` from `all()` after `extern Collection uses none;`.
 - **A plain PHP trait's member is one body, so its `extern` line covers every class that takes the member from the trait.** After `extern Dispatchable.dispatch uses Database;`, `ReceiveEvent.dispatch(…)` has the effect `Database` where `ReceiveEvent` lists `Dispatchable` in its header. A class that writes `dispatch` itself runs its own body, which the line does not cover.
-- **Reflection has the effects of the code it runs** (section 25). `Property.get` and `Property.set` run an accessor no `uses` can name, so each may have every effect, and so may `createInstance`, which takes a list of arguments built while the code runs and may build any subclass. `new (type)(…)` has the effects of the `required` constructor of the class `type`'s `Class<T>` names, as `new T(…)` has them. `Class<T>.parse` has the effects of the reader it runs, a class's own `parse` (section 10), where the checker knows which one that is: a `final` class's, a struct's, a family's declared variants' or a class's whose constructor is `required`. A type that is no class runs only the readers of the classes it holds, so `typeof(int).parse(…)` is pure, and `parse` of any other class may have every effect, as `createInstance` may. `Parameter.defaultValue()` reads only a default that runs no code and refuses any other, so it is pure. `Property.defaultValue()` and `Field.defaultValue()` run the initial value they read, so they have the effects of each one the program declares that is not constant. A constant initial value, as `null`, `0`, `[]` or an enum case, runs no code, so in a program whose initial values are all constant a method held to `uses Database` reads one. `Method.createDelegate` and `Method.createInvoker` are pure, and a call of the value each gives has the effects its function type lists, which the method's own must fit. `Field.get`, `Field.set` and every `isInitialized` run no code a project wrote, so each is pure. `attributes<T>()` creates attributes, so it is pure when `T` is a PHP# class that no plain PHP class extends, whose constructor and initial values have no effects (section 1), and may have every effect for a plain PHP `T` or for `Object`. `attributeData<T>()` builds no attribute, so it is pure.
-- **A constructor below a `required` one adds no effect to it,** as an implementation adds none to its interface method, since `new (type)(…)` of a `Class<Saved>` may build any subclass of `Saved` with the effects of `Saved`'s constructor alone (section 25). A subclass constructor that also sends mail is a compile error that names the effect it adds.
+- **Reflection has the effects of the code it runs** (section 25). `Property.get` and `Property.set` run an accessor no `uses` can name, so each may have every effect. Building an object has no effect, so `new (type)(…)`, `createInstance` and `Class<T>.parse` of a class PHP# constructors build are pure, as `new T(…)` is, whichever subclass the class value holds. A class value that can name a class plain PHP declares, or a PHP# class plain PHP extends, takes the effects of those classes' constructor lines. `Parameter.defaultValue()` reads only a default that runs no code and refuses any other, so it is pure. `Property.defaultValue()` and `Field.defaultValue()` run the initial value they read, so they have the effects of each one the program declares that is not constant. A constant initial value, as `null`, `0`, `[]` or an enum case, runs no code, so in a program whose initial values are all constant a method held to `uses Database` reads one. `Method.createDelegate` and `Method.createInvoker` are pure, and a call of the value each gives has the effects its function type lists, which the method's own must fit. `Field.get`, `Field.set` and every `isInitialized` run no code a project wrote, so each is pure. `attributes<T>()` creates attributes, so it is pure when `T` is a PHP# class that no plain PHP class extends, whose constructor and initial values have no effects (section 1), and may have every effect for a plain PHP `T` or for `Object`. `attributeData<T>()` builds no attribute, so it is pure.
+- **A constructor has no effects,** so building an object never has one. A PHP# constructor body, a named constructor, the property initial values and `: super(…)` and `: this(…)` arguments a constructor runs, and a type's own declared `parse` may store an effect object they are given, but call none, call no plain PHP whose `extern` line gives the member an effect, and emit no event. The refusal is at the first call that reaches the effect: "`Order.Order` calls `Clock.now`, which has the effect `Clock`, and a constructor has no effects.", with "Take the value as a parameter, or build it in a static method." as the help. A static method keeps its effects, so `Order.place(clock)`, which calls `clock.now()` and passes the `Instant` to `new Order(…)`, has the effect `Clock`. A `: super(…)` to a plain PHP class runs that class's constructor line, so `extern Model.__construct uses none;` makes it pure, and with only `extern Model uses Database;` it is refused, with the constructor line to write as the help. `new` of a PHP# class is pure, since its constructor is refused where it has an effect. An effect class's constructor has none either, so `SystemDatabase` connects on its first query, as Doctrine DBAL's `Connection` does.
 - **A project declares the effects of every library it uses,** conventionally in `app/Stubs`. PHP# ships declarations for no framework, so every library is declared the same way. `mago convert` writes `extern X uses any;` there for each plain PHP class a converted file reaches that has no line, so the converted file compiles, and the project narrows each `uses any` to the effects it knows.
 - **An `extern` line takes any attribute, which the class, method or function it declares carries as its own,** as every declaration takes one (section 1). The checker reads it as the declaration's, so a `[DynamicallyAccessed]` written on a class's line marks a library's attribute class or base class whose source carries no mark, as `[DynamicallyAccessed] extern Model uses Database;` marks Eloquent's `Model` (section 5). At run time PHP#'s `typeof(X).attributes<T>()` and `Method.attributes<T>()`, and plain PHP's `ReflectionClass`, `ReflectionMethod` and `ReflectionFunction` `getAttributes()`, give the declaration's own attributes and then the line's, though no code loads the file that holds the line. A method takes them on the line of the class that declares it, so an attributed line of a method the class only inherits is a compile error that names that class. An `extern namespace` line (section 23) declares nothing, so an attribute on it is a compile error. `import` and `extern` stay separate lines.
 
