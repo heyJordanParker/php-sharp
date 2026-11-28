@@ -2,7 +2,11 @@ namespace Demo;
 
 import Illuminate.Support.Collection;
 
-public class SalesReport : Collection<int, int>
+// A PHP# class that holds its rows in a plain PHP collection. The collection's constructor runs its items' own
+// conversion, so a static method builds it, and the constructor only stores it.
+public class SalesReport
 {
-    public SalesReport(int id) : super([id]) { }
+    public SalesReport(public Collection<int, int> rows { get; }) { }
+
+    public static SalesReport of(int id) => new SalesReport(new Collection([id]));
 }

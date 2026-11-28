@@ -169,32 +169,22 @@ pub(crate) struct Call {
 }
 
 /// What a call's type argument is to a read of the attributes of the class it names, `attributes<TAttribute>()`, spec
-/// sections 1 and 25, and to a parse into it, as `Json.parse<T>`, spec sections 25 and 29.
+/// sections 1 and 25.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum TypeArgument {
     /// A type. `class` is the class-like it names, if it names one, whose attributes a read creates with no effects
-    /// when [`sharp_attributes`] holds for it in the codebase the effects are solved against, and with every effect
-    /// otherwise. `readers` is the `parse` of each class a parse of it runs, or `None` when one may be any class's
-    /// reader, so a parse may have every effect.
-    Type { class: Option<Word>, readers: Option<Vec<Body>> },
+    /// when [`built_by_sharp`] holds for it in the codebase the effects are solved against, and with every effect
+    /// otherwise.
+    Type { class: Option<Word> },
     /// The type parameter at this index of the calling body's own method, which its callers give in turn.
     Parameter(u32),
 }
 
-impl TypeArgument {
-    /// The `parse` of each class a parse into the type runs, when the type is known and so is each of them.
-    fn readers(&self) -> Option<&[Body]> {
-        match self {
-            TypeArgument::Type { readers: Some(readers), .. } => Some(readers),
-            TypeArgument::Type { readers: None, .. } | TypeArgument::Parameter(_) => None,
-        }
-    }
-}
-
-/// Whether a read creates the attributes of `class` with no effects, spec sections 1 and 25: a PHP# class-like that no
-/// plain PHP class extends or implements, since the attributes a read creates are of the class or of one that extends
-/// or implements it, and whose constructor, each one's own or inherited, PHP# declares.
-pub(crate) fn sharp_attributes(codebase: &CodebaseMetadata, class: Word) -> bool {
+/// Whether building a value of `class` has no effect, spec sections 1, 25 and 29: a PHP# class-like that no plain PHP
+/// class extends or implements, since the value built is of the class or of one that extends or implements it, and
+/// whose constructor, each one's own or inherited, PHP# declares, so it has no effect. An attribute read,
+/// `new (type)(…)` and `createInstance` build such a value.
+pub(crate) fn built_by_sharp(codebase: &CodebaseMetadata, class: Word) -> bool {
     let is_sharp = |class: Word| codebase.get_class_like(class).is_some_and(|class| class.flags.is_sharp());
     let written_in_sharp = |class: Word| {
         is_sharp(class)
@@ -205,6 +195,24 @@ pub(crate) fn sharp_attributes(codebase: &CodebaseMetadata, class: Word) -> bool
 
     written_in_sharp(class)
         && codebase.get_all_descendants(class).iter().all(|descendant| written_in_sharp(word(descendant.as_bytes())))
+}
+
+/// Whether `body` builds an object of a class that PHP# declares, as each class it extends is: its constructor, a named
+/// constructor, a declared `parse`, a default of one of them, or an initial value, spec section 29.
+fn builds_in_sharp(codebase: &CodebaseMetadata, body: Body) -> bool {
+    let generated_parse = |class: Word, method: Word| {
+        codebase.get_class_like(class).is_some_and(|metadata| method == metadata.method_key(word("parse")))
+    };
+    let class = match (check::building(codebase, body), body) {
+        (Some((class, _)), _) => class,
+        (None, Body::Method(class, method)) if generated_parse(class, method) => class,
+        _ => return false,
+    };
+    let is_sharp = |class: Word| codebase.get_class_like(class).is_some_and(|class| class.flags.is_sharp());
+
+    codebase.get_class_like(class).is_some_and(|metadata| {
+        is_sharp(class) && metadata.all_parent_classes.iter().all(|parent| is_sharp(codebase.class_key(*parent)))
+    })
 }
 
 /// What one PHP# body does by itself: the effects of the plain PHP it calls, the PHP# bodies it calls, and the state
@@ -221,9 +229,6 @@ pub struct EffectSummary {
     /// `type.attributes<TAttribute>()` in `has<TAttribute>`, with the call and its callee: each call of the body gives
     /// it the effects of the class it names.
     pub(crate) attribute_reads: Vec<(u32, Span, (Word, Word))>,
-    /// Each parse into the body's own type parameter at an index, as `Json.parse<T>(json)` in `read<T>`, with the call
-    /// and its callee: each call of the body gives it the effects of the readers its type argument runs.
-    pub(crate) parses: Vec<(u32, Span, (Word, Word))>,
     pub(crate) calls: Vec<Call>,
     /// Each change, with the write and the place written as the source writes it.
     pub(crate) changes: Vec<(Changed, Span, Word)>,
@@ -339,24 +344,23 @@ fn written((class, member): (Word, Word), class_name: &dyn Fn(Word) -> String) -
     }
 }
 
-/// What a body does: an effect, a change of a root, or a read of the attributes of, or a parse into, the type the type
-/// parameter at an index of the body's own method names, whose effects each call gives, as [`through`] and
-/// [`Effects::solve`] substitute them.
+/// What a body does: an effect, a change of a root, or a read of the attributes of the type the type parameter at an
+/// index of the body's own method names, whose effects each call gives, as [`through`] and [`Effects::solve`] substitute
+/// them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Item {
     Effect(Effect),
     Changed(Changed),
     AttributesOf(u32),
-    ParsedInto(u32),
 }
 
 impl Item {
-    /// The effect the item has where it is, `None` for a change. A read of attributes, or a parse, that no call has
-    /// named the type of may have every effect, as a read of a plain PHP class's does.
+    /// The effect the item has where it is, `None` for a change. A read of attributes that no call has named the type
+    /// of may have every effect, as a read of a plain PHP class's does.
     fn effect(self) -> Option<Effect> {
         match self {
             Item::Effect(effect) => Some(effect),
-            Item::AttributesOf(_) | Item::ParsedInto(_) => Some(Effect::Any),
+            Item::AttributesOf(_) => Some(Effect::Any),
             Item::Changed(_) => None,
         }
     }
@@ -368,21 +372,6 @@ struct Origin {
     span: Span,
     cause: (Word, Word),
     via: Option<(usize, Item)>,
-}
-
-/// A constructor below a `required` one that adds an effect to it, as [`Effects::widened_constructors`] finds it.
-struct WidenedConstructor<'effects> {
-    /// The constructor's class and member, as messages name them.
-    member: (Word, Word),
-    /// The `required` constructor's class and member, as messages name them.
-    required: (Word, Word),
-    /// The effects of the `required` constructor.
-    allowed: Vec<Word>,
-    /// The imports and the scope of the constructor's file, which name the classes of a message about it.
-    imports: &'effects WordMap<Word>,
-    scope: &'effects NamespaceScope,
-    /// The first call that leads to the effect the constructor adds.
-    impurity: Impurity,
 }
 
 /// The solved effects and changes of every PHP# body.
@@ -411,6 +400,8 @@ pub struct Effects {
     uses_none: Vec<(Span, usize)>,
     /// The file of each call, with the position of each body it reaches.
     calls: Vec<(FileId, Vec<usize>)>,
+    /// Each `set` body a construction of a PHP# class runs, by its position, with the class that construction builds.
+    constructed_setters: HashMap<usize, Word>,
 }
 
 impl Effects {
@@ -462,83 +453,105 @@ impl Effects {
             .map(|summary| summary.calls.iter().map(|call| bodies_of(&call.callee)).collect())
             .collect();
 
-        // A parse into a callee's type parameter runs the readers the call's type argument names, spec section 25, so
-        // a caller is solved after each reader any of its calls names.
-        let successors: Vec<Vec<usize>> = targets
-            .iter()
-            .zip(summaries)
-            .map(|(calls, summary)| {
-                let readers = summary
-                    .calls
-                    .iter()
-                    .flat_map(|call| &call.type_arguments)
-                    .filter_map(TypeArgument::readers)
-                    .flatten()
-                    .flat_map(bodies_of);
+        let successors: Vec<Vec<usize>> =
+            targets.iter().map(|calls| calls.iter().flatten().copied().collect()).collect();
 
-                calls.iter().flatten().copied().chain(readers).collect()
-            })
-            .collect();
+        // Building an object of a class PHP# declares, with every parent, has no effect, spec section 29: a call of its
+        // constructor, a named constructor, a declared `parse`, one of their defaults or an initial value brings in
+        // the changes it makes but no effect, which the check refuses in the body itself.
+        let built_in_sharp: Vec<bool> =
+            summaries.iter().map(|summary| builds_in_sharp(codebase, summary.body)).collect();
 
-        let mut solved: Vec<Vec<(Item, Origin)>> = summaries.iter().map(own_items).collect();
-        for part in strongly_connected_parts(&successors) {
-            loop {
-                let mut grew = false;
-                for &body in &part {
-                    for (call, call_targets) in summaries[body].calls.iter().zip(&targets[body]) {
-                        for &target in call_targets {
-                            let mut reached: Vec<(usize, Item, Item)> = solved[target]
-                                .iter()
-                                .flat_map(|(item, _)| {
-                                    through(codebase, *item, call).map(move |mapped| (target, *item, mapped))
-                                })
-                                .collect();
-                            // The call runs each reader of the type argument a parse in the callee takes, with nothing
-                            // of the caller's passed.
-                            for (item, _) in &solved[target] {
-                                let Item::ParsedInto(parameter) = *item else {
-                                    continue;
-                                };
-                                let parsed = call.type_arguments.get(parameter as usize);
-                                for &callee in parsed.and_then(TypeArgument::readers).unwrap_or_default() {
-                                    let read = Call {
-                                        callee,
-                                        span: call.span,
-                                        receiver: Roots::new(),
-                                        arguments: Vec::new(),
-                                        type_arguments: Vec::new(),
-                                    };
-                                    for reader in bodies_of(&callee) {
-                                        reached.extend(solved[reader].iter().flat_map(|(read_item, _)| {
-                                            through(codebase, *read_item, &read)
-                                                .map(move |mapped| (reader, *read_item, mapped))
-                                        }));
-                                    }
-                                }
-                            }
-
-                            for (source, callee_item, item) in reached {
-                                if !solved[body].iter().any(|(known, _)| *known == item) {
-                                    let origin = Origin {
-                                        span: call.span,
-                                        cause: (empty_word(), empty_word()),
-                                        via: Some((source, callee_item)),
-                                    };
-                                    solved[body].push((item, origin));
-                                    grew = true;
-                                }
-                            }
-                        }
+        // A `set` body such a construction runs, as a constructor's or a `parse`'s write, is reached by it, so the check
+        // refuses its effect once, at the effect's call in the `set` body, and the construction brings in its changes
+        // but not its effects. Each one keeps the class of the first construction that runs it.
+        let mut constructed_setters: HashMap<usize, Word> = HashMap::default();
+        for (body, calls) in targets.iter().enumerate() {
+            let (Body::Method(built, _) | Body::Default(built, _, _) | Body::InitialValue(built, _)) =
+                summaries[body].body
+            else {
+                continue;
+            };
+            if !built_in_sharp[body] {
+                continue;
+            }
+            for (call, call_targets) in summaries[body].calls.iter().zip(calls) {
+                if matches!(call.callee, Body::Accessor(_, _, kind) if kind.as_bytes() == b"set") {
+                    for &target in call_targets {
+                        constructed_setters.entry(target).or_insert(built);
                     }
-                }
-
-                if !grew {
-                    break;
                 }
             }
         }
 
+        // A body's items through every call, iterated over each strongly connected part, callees first, until
+        // nothing grows. `quiet` is the solve for a body that builds `this`, spec section 6.2: no observer runs while
+        // an object is built, so a write of `this` there or in a method it calls on `this` adds no observer, and a
+        // call on `this` brings in the callee's quiet items, while any other call brings in its full ones.
+        let fixpoint = |full: Option<&[Vec<(Item, Origin)>]>| {
+            let mut solved: Vec<Vec<(Item, Origin)>> = summaries.iter().map(own_items).collect();
+            for part in strongly_connected_parts(&successors) {
+                loop {
+                    let mut grew = false;
+                    for &body in &part {
+                        for (call, call_targets) in summaries[body].calls.iter().zip(&targets[body]) {
+                            let on_this = call.receiver.contains(&Changed::This);
+                            if full.is_some()
+                                && on_this
+                                && matches!(call.callee, Body::Accessor(_, _, kind)
+                                    if matches!(kind.as_bytes(), b"willSet" | b"didSet"))
+                            {
+                                continue;
+                            }
+                            for &target in call_targets {
+                                let source = match full {
+                                    Some(full) if !on_this => &full[target],
+                                    _ => &solved[target],
+                                };
+                                let reached: Vec<(usize, Item, Item)> = source
+                                    .iter()
+                                    .filter(|(item, _)| {
+                                        let constructed = built_in_sharp[target]
+                                            || (built_in_sharp[body] && constructed_setters.contains_key(&target));
+                                        !(constructed && matches!(item, Item::Effect(_)))
+                                    })
+                                    .flat_map(|(item, _)| {
+                                        through(codebase, *item, call).map(move |mapped| (target, *item, mapped))
+                                    })
+                                    .collect();
+                                for (source, callee_item, item) in reached {
+                                    if !solved[body].iter().any(|(known, _)| *known == item) {
+                                        let origin = Origin {
+                                            span: call.span,
+                                            cause: (empty_word(), empty_word()),
+                                            via: Some((source, callee_item)),
+                                        };
+                                        solved[body].push((item, origin));
+                                        grew = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if !grew {
+                        break;
+                    }
+                }
+            }
+
+            solved
+        };
+        let mut solved = fixpoint(None);
+        let quiet = fixpoint(Some(&solved));
+        for (body, quiet) in quiet.into_iter().enumerate() {
+            if built_in_sharp[body] {
+                solved[body] = quiet;
+            }
+        }
+
         Effects {
+            constructed_setters,
             bodies: summaries.iter().map(|summary| summary.body).collect(),
             names: summaries
                 .iter()
@@ -729,7 +742,8 @@ impl Effects {
         issues.extend(check::function_values_must_fit_their_types(self, codebase));
         issues.extend(check::implementations_must_fit_their_declarations(self, codebase));
         issues.extend(check::bodies_write_no_uses_none(self, codebase));
-        issues.extend(check::required_constructors_add_no_effect(self, codebase));
+        issues.extend(check::constructors_have_no_effects(self, codebase));
+        issues.extend(check::constructed_setters_have_no_effects(self, codebase));
         issues.extend(check::readonly_values_call_readonly_methods(self, codebase));
         issues.extend(check::values_have_no_effects(self, codebase));
         issues.extend(check::attributes_have_no_effects(self, codebase));
@@ -799,9 +813,9 @@ impl Effects {
             }
         }
 
-        // A read of attributes, or a parse, that no call named the type of reaches the standard library member it calls,
-        // as `ClassMembers.attributes` or `Json.parse`, which may have every effect.
-        if let Item::AttributesOf(_) | Item::ParsedInto(_) = item {
+        // A read of attributes that no call named the type of reaches the standard library member it calls, as
+        // `ClassMembers.attributes`, which may have every effect.
+        if let Item::AttributesOf(_) = item {
             path.push(origin.cause);
             every_effect = true;
         }
@@ -918,51 +932,6 @@ impl Effects {
         )
     }
 
-    /// Each PHP# constructor below a `required` one that has an effect that one doesn't have, spec section 29, as a
-    /// [`WidenedConstructor`]. A `required` constructor that may have every effect, through plain PHP whose `extern`
-    /// line says `uses any`, takes any constructor below it.
-    fn widened_constructors<'effects>(
-        &'effects self,
-        codebase: &'effects CodebaseMetadata,
-    ) -> impl Iterator<Item = WidenedConstructor<'effects>> + 'effects {
-        let constructor = word(b"__construct");
-        self.bodies.iter().enumerate().filter(|(position, body)| self.index.get(body) == Some(position)).filter_map(
-            move |(position, body)| {
-                let Body::Method(class, method) = *body else {
-                    return None;
-                };
-                let metadata = codebase.get_class_like(class)?;
-                if !metadata.flags.is_sharp() || method != metadata.method_key(constructor) {
-                    return None;
-                }
-                let required = std::iter::successors(metadata.direct_parent_class, |parent| {
-                    codebase.get_class_like(*parent)?.direct_parent_class
-                })
-                .find_map(|parent| {
-                    let declaring = codebase.class_key(codebase.get_declaring_method_class(parent, constructor)?);
-                    let declared = codebase.get_class_like(declaring)?.method_key(constructor);
-
-                    codebase
-                        .get_method(declaring, declared)
-                        .is_some_and(|metadata| metadata.flags.is_required())
-                        .then_some(Body::Method(declaring, declared))
-                })?;
-                let required_position = *self.index.get(&required)?;
-                let allowed = self.effects_of(&[required_position])?;
-                let impurity = self.effect_outside(codebase, *body, &allowed)?;
-
-                Some(WidenedConstructor {
-                    member: self.names[position],
-                    required: self.names[required_position],
-                    allowed,
-                    imports: &self.imports[position],
-                    scope: &self.scopes[position],
-                    impurity,
-                })
-            },
-        )
-    }
-
     /// Each body that `find` gives a reason for, with its member as messages name it, the imports and the scope of its
     /// file, and that reason.
     fn bodies_with<'effects>(
@@ -986,6 +955,12 @@ impl Effects {
 
     /// Each body that has an effect, a plain PHP call whose `extern` line says `uses any` included, and the first call
     /// that leads to one, as [`Self::bodies_with`] gives them. A change of state is no effect.
+    /// The class a construction builds when it runs the `set` body `body`, spec section 29, or `None` when no
+    /// construction runs it.
+    pub(crate) fn built_by_running(&self, body: Body) -> Option<Word> {
+        self.constructed_setters.get(self.index.get(&body)?).copied()
+    }
+
     fn bodies_with_effects(
         &self,
     ) -> impl Iterator<Item = (Body, Word, &WordMap<Word>, &NamespaceScope, Impurity)> + '_ {
@@ -1078,10 +1053,9 @@ fn own_items(summary: &EffectSummary) -> Vec<(Item, Origin)> {
     let effects = summary.effects.iter().map(|(effect, span, cause)| (Item::Effect(*effect), *span, *cause));
     let attribute_reads =
         summary.attribute_reads.iter().map(|(index, span, cause)| (Item::AttributesOf(*index), *span, *cause));
-    let parses = summary.parses.iter().map(|(index, span, cause)| (Item::ParsedInto(*index), *span, *cause));
     let changes =
         summary.changes.iter().map(|(changed, span, place)| (Item::Changed(*changed), *span, (empty_word(), *place)));
-    for (item, span, cause) in effects.chain(attribute_reads).chain(parses).chain(changes) {
+    for (item, span, cause) in effects.chain(attribute_reads).chain(changes) {
         if !items.iter().any(|(known, _)| *known == item) {
             items.push((item, Origin { span, cause, via: None }));
         }
@@ -1092,13 +1066,12 @@ fn own_items(summary: &EffectSummary) -> Vec<(Item, Origin)> {
 }
 
 /// What a callee's item is in the caller: an effect stays, a change maps through the roots the call passes, and a read
-/// of attributes through a type parameter maps through the type argument the call gives it: none for a PHP# attribute
-/// class, spec section 1, as `codebase` holds its descendants now, the caller's own type parameter for one it passes on,
-/// and every effect for any other type. A parse through a type parameter maps the same way, but a type whose readers
-/// the call knows gives what those readers do, which [`Effects::solve`] adds, so it gives no item here.
+/// of attributes through a type parameter maps through the type argument the call gives it: none for a class
+/// [`built_by_sharp`], spec sections 1 and 29, as `codebase` holds its descendants now, the caller's own type parameter
+/// for one it passes on, and every effect for any other type.
 fn through<'call>(codebase: &CodebaseMetadata, item: Item, call: &'call Call) -> impl Iterator<Item = Item> + 'call {
     let roots: Vec<Changed> = match item {
-        Item::Effect(_) | Item::AttributesOf(_) | Item::ParsedInto(_) => Vec::new(),
+        Item::Effect(_) | Item::AttributesOf(_) => Vec::new(),
         Item::Changed(Changed::This) => call.receiver.iter().copied().collect(),
         Item::Changed(Changed::HeldByThis) => call.receiver.iter().map(|root| root.held()).collect(),
         Item::Changed(Changed::Parameter(index)) => {
@@ -1110,16 +1083,11 @@ fn through<'call>(codebase: &CodebaseMetadata, item: Item, call: &'call Call) ->
     let effect = match item {
         Item::Effect(_) => Some(item),
         Item::AttributesOf(index) => match call.type_arguments.get(index as usize) {
-            Some(TypeArgument::Type { class: Some(class), .. }) => {
-                (!sharp_attributes(codebase, *class)).then_some(Item::Effect(Effect::Any))
+            Some(TypeArgument::Type { class: Some(class) }) => {
+                (!built_by_sharp(codebase, *class)).then_some(Item::Effect(Effect::Any))
             }
             Some(TypeArgument::Parameter(own)) => Some(Item::AttributesOf(*own)),
-            Some(TypeArgument::Type { class: None, .. }) | None => Some(Item::Effect(Effect::Any)),
-        },
-        Item::ParsedInto(index) => match call.type_arguments.get(index as usize) {
-            Some(TypeArgument::Type { readers: Some(_), .. }) => None,
-            Some(TypeArgument::Parameter(own)) => Some(Item::ParsedInto(*own)),
-            Some(TypeArgument::Type { readers: None, .. }) | None => Some(Item::Effect(Effect::Any)),
+            Some(TypeArgument::Type { class: None }) | None => Some(Item::Effect(Effect::Any)),
         },
         Item::Changed(_) => None,
     };

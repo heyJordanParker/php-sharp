@@ -10,6 +10,7 @@ require __DIR__ . '/vendor/autoload.php';
 // The initial values fill the storage without `set` or an observer, a computed one included, and the static's too.
 // The constructor's writes, a method's it calls included, run `set` and no observer.
 $account = new Observed\Account('Ada');
+echo $account->taken();
 echo $account->name, ' ', $account->balance, "\n";
 
 // A write once the object is built runs both observers, and `field` in `willSet` reads the value it replaces.
@@ -19,16 +20,19 @@ echo "unchanged\n";
 $account->balance = 6;
 echo "plain PHP\n";
 $account->name = '  Bo  ';
+echo $account->taken();
 echo $account->name, ' ', $account->balance, "\n";
 
 // A named constructor's body still builds the object.
 echo "named\n";
 $opened = Observed\Account::opening('Cy');
+echo $opened->taken();
 echo $opened->balance, "\n";
 
 // A `with` copy is built from its values, so they run `set` and no observer.
 echo "copy\n";
 $copy = $account->copied();
+echo $copy->taken();
 echo $copy->name, ' ', $copy->balance, ' ', $account->balance, "\n";
 
 // The object is built once the constructor and its object initializer have finished, so the initializer's write runs
@@ -77,8 +81,8 @@ unchanged
 will 6 from 6
 did 6
 plain PHP
-set [  Bo  ]
 named Bo
+set [  Bo  ]
 Bo 6
 named
 constructor [  start  ] [  ]

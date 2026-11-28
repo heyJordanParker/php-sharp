@@ -75,7 +75,6 @@ use crate::effects::Effect;
 use crate::effects::Effects;
 use crate::effects::Impurity;
 use crate::effects::Runs;
-use crate::effects::WidenedConstructor;
 use crate::effects::events;
 use crate::effects::holding_declaration;
 use crate::effects::is_effect;
@@ -399,52 +398,122 @@ pub(crate) fn bodies_write_no_uses_none(effects: &Effects, codebase: &CodebaseMe
         .collect()
 }
 
-/// Spec section 29: `new (type)(…)` of a `Class<Saved>` may build any subclass of `Saved` with the effects of `Saved`'s
-/// `required` constructor alone, spec section 25, so a constructor below a `required` one may add no effect to it, as an
-/// implementation adds none to its interface method. The refusal names the effect it adds and the `required`
-/// constructor's effects.
-pub(crate) fn required_constructors_add_no_effect(effects: &Effects, codebase: &CodebaseMetadata) -> IssueCollection {
+/// Spec section 29: building an object never has an effect, so a PHP# constructor, a named one included, its
+/// parameters' defaults, its class's initial values and a type's own declared `parse` reach no effect: they may store
+/// an effect object they are given, but call none, call no plain PHP whose `extern` line gives the member an effect,
+/// and emit no event. The refusal stands at the first call that reaches the effect: "`Order.Order` calls `Clock.now`,
+/// which has the effect `Clock`, and a constructor has no effects", with the static-method form as the help, or the
+/// constructor line to write when the call runs a plain PHP constructor. An attribute's constructor and initial values,
+/// and a value's members, are refused by [`attributes_have_no_effects`] and [`values_have_no_effects`].
+pub(crate) fn constructors_have_no_effects(effects: &Effects, codebase: &CodebaseMetadata) -> IssueCollection {
     effects
-        .widened_constructors(codebase)
-        .map(|WidenedConstructor { member: (class, member), required, allowed, imports, scope, impurity }| {
-            let (required_class, required_member) = required;
-            let class_name = |class| sharp_class_like_name(codebase, imports, class);
-            let effect_name = |effect| sharp_effect_name(codebase, imports, effect);
-            let code_class_name = |class| sharp_code_class_name(codebase, imports, scope, class);
-            let file = impurity.span.file_id;
-            let missing_import = |class| sharp_missing_imports(codebase, file, imports, scope, [class]);
-            let required_class = class_name(required_class);
-            let required = display_sharp_member(&required_class, required_member);
-            let allowed: Vec<String> = allowed.iter().map(|effect| effect_name(*effect)).collect();
-            let has = match allowed.as_slice() {
-                [] => "has no effect".to_owned(),
-                [effect] => format!("has the effect `{effect}`"),
-                effects => format!("has the effects `{}`", effects.join("`, `")),
-            };
-            let issue = impure(
-                IssueCode::IncompatibleEffects,
-                format!(
-                    "`{}` {}, so it adds an effect to the `required` constructor `{required}`, which {has}.",
-                    display_sharp_member(class_name(class), member),
-                    impurity.describe(&class_name, &effect_name)
-                ),
-                impurity.span,
-                "constructor",
-                &impurity,
-                &allowed,
-                &code_class_name,
-                &missing_import,
-            );
-            if issue.help.is_some() {
-                return issue;
+        .bodies_with_effects()
+        .filter_map(|(body, member, imports, _, impurity)| {
+            let (class, runs_constructor) = building(codebase, body)?;
+            let declaring = codebase.get_class_like(class)?;
+            if !declaring.flags.is_sharp()
+                || created_attribute(codebase, declaring, runs_constructor).is_some()
+                || (matches!(body, Body::Method(..))
+                    && (declaring.flags.is_struct()
+                        || declaring.kind.is_enum()
+                        || data_enum(codebase, declaring).is_some()))
+            {
+                return None;
             }
 
-            issue.with_help(format!(
-                "`new (type)(…)` of a `Class<{}>` runs a subclass's constructor with the effects of `{required}` alone, so a subclass's constructor adds none. Do this work outside the constructor.",
-                short_name(&required_class)
-            ))
+            let class_name = |class| sharp_class_like_name(codebase, imports, class);
+            let effect_name = |effect| sharp_effect_name(codebase, imports, effect);
+            let built = display_sharp_member(class_name(declaring.original_name), member);
+            let (plain, plain_member) = impurity.cause;
+            let runs_plain_constructor = !plain.is_empty()
+                && (plain_member.is_empty() || plain_member.as_bytes().eq_ignore_ascii_case(b"__construct"))
+                && codebase.get_class_like(plain).is_some_and(|plain| !plain.flags.is_sharp());
+            let help = if runs_plain_constructor {
+                let plain = class_name(plain);
+                format!("Write `extern {plain}.__construct uses none;` when `{plain}`'s constructor calls no effect.")
+            } else {
+                "Take the value as a parameter, or build it in a static method.".to_owned()
+            };
+
+            Some(
+                Issue::error(format!(
+                    "`{built}` {}, and a constructor has no effects.",
+                    impurity.describe(&class_name, &effect_name)
+                ))
+                .with_code(IssueCode::IncompatibleEffects.as_str())
+                .with_annotation(Annotation::primary(impurity.span).with_message("The effect comes from here."))
+                .with_help(help),
+            )
         })
         .collect()
+}
+
+/// Spec section 29: everything a construction reaches has no effect, so a `set` body that a construction of a PHP#
+/// class runs, a constructor's or a `parse`'s write, is refused once, at the effect's call in the `set` body: "`Order.status`'s
+/// `set` calls `Audit.record`, which has the effect `Audit`, and building an `Order` runs it. A constructor has no
+/// effects." The construction itself takes none of that effect, so it is not refused again.
+pub(crate) fn constructed_setters_have_no_effects(effects: &Effects, codebase: &CodebaseMetadata) -> IssueCollection {
+    effects
+        .bodies_with_effects()
+        .filter_map(|(body, member, imports, _, impurity)| {
+            let Body::Accessor(class, _, _) = body else {
+                return None;
+            };
+            let built = effects.built_by_running(body)?;
+            let class_name = |class| sharp_class_like_name(codebase, imports, class);
+            let effect_name = |effect| sharp_effect_name(codebase, imports, effect);
+            let declaring = class_name(codebase.get_class_like(class)?.original_name);
+            let built = class_name(codebase.get_class_like(built)?.original_name);
+            let short = built.rsplit('.').next().unwrap_or(&built);
+            let article = if short.starts_with(['A', 'E', 'I', 'O', 'U']) { "an" } else { "a" };
+
+            Some(
+                Issue::error(format!(
+                    "`{declaring}.{}`'s `set` {}, and building {article} `{built}` runs it. A constructor has no effects.",
+                    member,
+                    impurity.describe(&class_name, &effect_name)
+                ))
+                .with_code(IssueCode::IncompatibleEffects.as_str())
+                .with_annotation(Annotation::primary(impurity.span).with_message("The effect comes from here."))
+                .with_help("Take the value as a parameter, or build it in a static method."),
+            )
+        })
+        .collect()
+}
+
+/// The class whose object `body` builds, with whether the body runs as the constructor: its constructor, a named
+/// constructor, a declared `parse` or a default of one of them, or an instance property's initial value, which runs in
+/// the constructor. A static's initial value runs on the first use of the statics, and builds none.
+pub(crate) fn building(codebase: &CodebaseMetadata, body: Body) -> Option<(Word, bool)> {
+    match body {
+        Body::Method(class, method) | Body::Default(class, method, _) if builds(codebase, class, method) => {
+            Some((class, true))
+        }
+        Body::InitialValue(class, property) => codebase
+            .get_class_like(class)?
+            .properties
+            .get(&property)
+            .is_some_and(|property| !property.flags.is_static())
+            .then_some((class, false)),
+        _ => None,
+    }
+}
+
+/// Whether `method` of `class` builds a value of it, spec section 29: its constructor, a named constructor, or the
+/// `parse` it declares as its reader: no extension member, and spanning less than the class, as the one the bridge
+/// writes does not.
+pub(crate) fn builds(codebase: &CodebaseMetadata, class: Word, method: Word) -> bool {
+    let Some(metadata) = codebase.get_class_like(class) else {
+        return false;
+    };
+
+    method == metadata.method_key(word("__construct"))
+        || (method == metadata.method_key(word("parse"))
+            && codebase.get_declaring_method_class(class, word("parse")) == Some(metadata.name)
+            && codebase
+                .get_method(class, word("parse"))
+                .is_some_and(|parse| parse.span != metadata.span && !parse.flags.is_extension_method()))
+        || codebase.get_method(class, method).is_some_and(|method| method.flags.is_named_constructor())
 }
 
 /// What the declaration `declared` with the effects `uses` allows, as a message names it: "the pure `Pinger.ping`" or

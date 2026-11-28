@@ -36,8 +36,9 @@ try {
 } catch (RuntimeException $e) {
     echo $e::class, "\n";
 }
+// The database connects on its first query, since building it has no effect, so the bad connection throws there.
 try {
-    new Sharp\Data\SystemDatabase('nosuchdriver:x');
+    (new Sharp\Data\SystemDatabase('nosuchdriver:x'))->scalar('SELECT 1');
 } catch (RuntimeException $e) {
     echo $e::class, ': ', strtok($e->getMessage(), ':'), "\n";
 }
