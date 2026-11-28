@@ -1,0 +1,7 @@
+namespace App.Probe;
+
+// A final class, whose parse reads its fields, spec section 10.
+public final class Money
+{
+    public Money(public int cents { get; }) { }
+}

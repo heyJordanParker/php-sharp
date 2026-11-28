@@ -51,9 +51,7 @@ final class ConcreteTest extends FrameworkTestCase
 #[test]
 fn declarative_entry_points_reference_inherited_trait_and_attributed_methods_without_callbacks()
 -> Result<(), Box<dyn std::error::Error>> {
-    let Some(mut service) = service(&[("src/entry-points.php", SOURCE)])? else {
-        return Ok(());
-    };
+    let mut service = service(&[("src/entry-points.php", SOURCE)])?;
 
     let result = service.analyze()?;
     let unused_methods = result
@@ -88,9 +86,7 @@ fn declarative_entry_points_reference_inherited_trait_and_attributed_methods_wit
 fn an_entry_point_of_a_sharp_method_reaches_it_and_not_its_twin() -> Result<(), Box<dyn std::error::Error>> {
     const BOX: &str =
         "namespace Demo;\n\npublic class Box\n{\n    public int total() => 1;\n\n    public int Total() => 2;\n}\n";
-    let Some(mut service) = service(&[("src/Box.sharp", BOX)])? else {
-        return Ok(());
-    };
+    let mut service = service(&[("src/Box.sharp", BOX)])?;
 
     service.analyze()?;
     let reached = |method: &[u8]| {
@@ -109,9 +105,7 @@ fn an_entry_point_of_a_class_prefix_reaches_a_sharp_class_by_its_written_name() 
 {
     const BOX: &str = "namespace Demo;\n\npublic class Box\n{\n    public int run() => 1;\n}\n";
     const TWIN: &str = "namespace Demo;\n\npublic class BOX\n{\n    public int run() => 2;\n}\n";
-    let Some(mut service) = service(&[("src/Box.sharp", BOX), ("src/BOX.sharp", TWIN)])? else {
-        return Ok(());
-    };
+    let mut service = service(&[("src/Box.sharp", BOX), ("src/BOX.sharp", TWIN)])?;
 
     service.analyze()?;
     let reached =
@@ -122,15 +116,10 @@ fn an_entry_point_of_a_class_prefix_reaches_a_sharp_class_by_its_written_name() 
     Ok(())
 }
 
-/// A service that analyzes `files`, each a path and its source, with the entry-point fixture worker, or none when the
-/// PHP SDK is not available.
-fn service(
-    files: &[(&'static str, &'static str)],
-) -> Result<Option<IncrementalAnalysisService>, Box<dyn std::error::Error>> {
+/// A service that analyzes `files`, each a path and its source, with the entry-point fixture worker.
+fn service(files: &[(&'static str, &'static str)]) -> Result<IncrementalAnalysisService, Box<dyn std::error::Error>> {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the external analyzer entry-point test") {
-        return Ok(None);
-    }
+    common::require_php_sdk(repository);
 
     let host = common::host(
         &repository.join("composer/tests/Sdk/Fixtures/analyzer-entry-point-worker.php"),
@@ -153,11 +142,11 @@ fn service(
     settings.find_unused_expressions = false;
     settings.find_unused_parameters = false;
 
-    Ok(Some(IncrementalAnalysisService::new(
+    Ok(IncrementalAnalysisService::new(
         database.read_only(),
         Default::default,
         settings,
         ParserSettings::default(),
         Arc::new(registry),
-    )))
+    ))
 }

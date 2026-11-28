@@ -30219,14 +30219,14 @@ fn uses_none_on_a_method_with_a_body_warns_with_the_first_effect_the_body_has() 
     let row = ("app/Shop/Row.sharp", "namespace App.Shop;\n\npublic final class Row { }\n");
     let probe = (
         "app/Shop/Probe.sharp",
-        "namespace App.Shop;\n\npublic class Probe\n{\n    public static Any? direct(Class<Row> row) uses none => row.createInstance([]);\n\n    public static int one() uses none => 1;\n}\n",
+        "namespace App.Shop;\n\npublic class Probe\n{\n    public static Any? direct(Row row) uses none => typeof(Row).properties()[0].get(row);\n\n    public static int one() uses none => 1;\n}\n",
     );
     let [a, b, c, d, e, f, g] = REFLECTION;
 
     assert_eq!(
         effect_issues(&[probe, row, a, b, c, d, e, f, g]),
         [
-            "app/Shop/Probe.sharp:5:52 invalid-effect: `Probe.direct` reaches `ClassMembers.createInstance`, which may have every effect, so delete `uses none`.",
+            "app/Shop/Probe.sharp:5:45 invalid-effect: `Probe.direct` reaches `Property.get`, which may have every effect, so delete `uses none`.",
             "app/Shop/Probe.sharp:7:34 invalid-effect: A method without `uses` is pure already, so delete `uses none`.",
         ]
     );
@@ -31071,7 +31071,7 @@ fn a_call_through_a_returned_object_takes_the_line_of_the_returned_class() {
     );
     let client_sender = (
         "app/Shop/ClientSender.sharp",
-        "namespace App.Shop;\n\nimport Lib.Client;\nimport Lib.Session;\n\npublic class ClientSender : Sender\n{\n    private Session session = Client.make();\n\n    public void chain() { Client.make().send(); }\n\n    public void local()\n    {\n        const session = Client.make();\n        session.send();\n    }\n\n    public void field() { this.session.send(); }\n\n    public void next() { Client.make().next().send(); }\n}\n",
+        "namespace App.Shop;\n\nimport Lib.Client;\nimport Lib.Session;\n\npublic class ClientSender : Sender\n{\n    public ClientSender(private Session session) { }\n\n    public void chain() { Client.make().send(); }\n\n    public void local()\n    {\n        const session = Client.make();\n        session.send();\n    }\n\n    public void field() { this.session.send(); }\n\n    public void next() { Client.make().next().send(); }\n}\n",
     );
     let desk = (
         "app/Shop/DeskSender.sharp",
@@ -31342,8 +31342,9 @@ fn creating_a_built_in_exception_is_pure() {
 
 /// Spec section 29: a date is a value once created, so the standard library declares `DateTimeImmutable` pure, but
 /// each member that can read the clock is declared `uses Clock`: `modify`, the constructor and `createFromFormat`,
-/// whose text may say "now". Reading a date it is given keeps a method pure. Only the standard library names the
-/// class (decision 83), so its own files show it.
+/// whose text may say "now". Reading a date it is given keeps a method pure. A constructor has no effects, so `Stamped`'s
+/// `: super("now")` is refused too, with the constructor line to write. Only the standard library names the class
+/// (decision 83), so its own files show it.
 #[test]
 fn a_date_member_that_can_read_the_clock_has_the_effect_clock() {
     let reading = (
@@ -31365,6 +31366,7 @@ fn a_date_member_that_can_read_the_clock_has_the_effect_clock() {
         [
             "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Time/PureReading.sharp:7:50 incompatible-effects: `PureReading.moved` calls `DateTimeImmutable.modify`, which has the effect `Clock`, so the pure `Reading.moved` cannot accept it.",
             "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Time/PureReading.sharp:9:26 incompatible-effects: `PureReading.made` reaches `Stamped.Stamped`, which calls `DateTimeImmutable.__construct` with the effect `Clock`, so the pure `Reading.made` cannot accept it.",
+            "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Time/Stamped.sharp:7:22 incompatible-effects: `Stamped.Stamped` calls `DateTimeImmutable.__construct`, which has the effect `Clock`, and a constructor has no effects. Help: Write `extern DateTimeImmutable.__construct uses none;` when `DateTimeImmutable`'s constructor calls no effect.",
         ]
     );
 }
@@ -32430,6 +32432,7 @@ fn a_static_write_runs_its_set_its_observers_and_its_class_s_initial_values() {
             pure_lambda_refused("Tally.sharp", "17:50", "Tally.total"),
             pure_lambda_refused("Tally.sharp", "19:57", "Tally.total"),
             pure_lambda_refused("Tally.sharp", "21:53", "Tally.seen"),
+            "app/Shop/Tally.sharp:11:35 incompatible-effects: `Tally.level`'s `set` calls `Disk.save`, which has the effect `Database`, and building a `Tally` runs it. A constructor has no effects. Help: Take the value as a parameter, or build it in a static method.".to_owned(),
         ]
     );
 }
@@ -32845,10 +32848,11 @@ fn a_getter_changing_what_a_function_value_returns_for_this_is_refused() {
     );
 }
 
-/// `: super(…)` runs in the constructor, so `new` reaches the effects of its arguments and of the base class's
-/// constructor, as it reaches the constructor body's.
+/// Spec section 29: `: super(…)` runs in the constructor, which has no effects, so `Late`'s `super(Chrono.now())` is
+/// refused at the argument, and `Timed`'s body once, in `Timed`, not again in `Child`, whose `: super()` runs it. The
+/// laws that build a `Late` and a `Child` are pure.
 #[test]
-fn creating_an_object_whose_super_call_has_an_effect_has_that_effect() {
+fn a_super_call_has_no_effects() {
     let stamp = (
         "app/Shop/Stamp.sharp",
         "namespace App.Shop;\n\npublic class Stamp\n{\n    public Stamp(public int at { get; }) { }\n}\n",
@@ -32873,15 +32877,17 @@ fn creating_an_object_whose_super_call_has_an_effect_has_that_effect() {
     assert_eq!(
         effect_issues(&[stamp, late, timed, child, card, CLOCK_STUB, NOW]),
         [
-            "app/Shop/Card.sharp:9:29 impure-law: Law `dated` reaches `Late.Late`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code.",
-            "app/Shop/Card.sharp:11:28 impure-law: Law `born` reaches `Timed.Timed`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code.",
+            "app/Shop/Late.sharp:7:27 incompatible-effects: `Late.Late` calls `Chrono.now`, which has the effect `Clock`, and a constructor has no effects. Help: Take the value as a parameter, or build it in a static method.",
+            "app/Shop/Timed.sharp:7:22 incompatible-effects: `Timed.Timed` calls `Chrono.now`, which has the effect `Clock`, and a constructor has no effects. Help: Take the value as a parameter, or build it in a static method.",
         ]
     );
 }
 
-/// `new Stamp.now()` runs the named constructor's body, so a getter reaches its effects, and those of its `: this(…)`.
+/// Spec section 29: a named constructor is a constructor, so it has no effects, in its `: this(…)` arguments or its body.
+/// `Stamp.current` and `Stamp.logged` are refused at their `Chrono.now()`, and the laws that build a `Stamp` through
+/// them are pure.
 #[test]
-fn creating_an_object_whose_named_constructor_has_an_effect_has_that_effect() {
+fn a_named_constructor_has_no_effects() {
     let stamps = (
         "app/Shop/Stamp.sharp",
         "namespace App.Shop;\n\nimport Acme.Chrono;\n\npublic class Stamp\n{\n    public Stamp(public int at { get; }) { }\n\n    public Stamp.zero() : this(0) { }\n    public Stamp.current() : this(Chrono.now()) { }\n    public Stamp.logged() : this(0) { Chrono.now(); }\n}\n",
@@ -32894,8 +32900,8 @@ fn creating_an_object_whose_named_constructor_has_an_effect_has_that_effect() {
     assert_eq!(
         effect_issues(&[stamps, card, CLOCK_STUB, NOW]),
         [
-            "app/Shop/Card.sharp:13:29 impure-law: Law `dated` reaches `Stamp.current`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code.",
-            "app/Shop/Card.sharp:15:29 impure-law: Law `noted` reaches `Stamp.logged`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code.",
+            "app/Shop/Stamp.sharp:10:35 incompatible-effects: `Stamp.current` calls `Chrono.now`, which has the effect `Clock`, and a constructor has no effects. Help: Take the value as a parameter, or build it in a static method.",
+            "app/Shop/Stamp.sharp:11:39 incompatible-effects: `Stamp.logged` calls `Chrono.now`, which has the effect `Clock`, and a constructor has no effects. Help: Take the value as a parameter, or build it in a static method.",
         ]
     );
 }
@@ -33429,54 +33435,47 @@ const BUILT: [(&str, &str); 4] = [
 const MAKER: (&str, &str) =
     ("app/Shop/Maker.sharp", "namespace App.Shop;\n\npublic interface Maker\n{\n    Saved make();\n}\n");
 
-/// Spec sections 25 and 29: `new (type)(…)` has the effects of the `required` constructor of the class `type`'s
-/// `Class<T>` names, whichever expression gives the class value. So a pure lambda that builds a `Saved`, whose
-/// `required` constructor writes to the database, is refused through a parameter, a local and a property as through
-/// `typeof(Saved)`, and one that builds a `Note`, whose constructor has no effect, compiles.
+/// Spec sections 25 and 29: building a PHP# class has no effect, so `new (type)(…)` is pure whichever expression gives
+/// the class value. A pure lambda builds a `Saved` through a parameter, a local, a property and `typeof(Saved)`, and a
+/// `Note`, and `Saved`'s constructor, which writes to the database, is refused once.
 #[test]
-fn new_from_a_class_value_parameter_has_its_required_constructor_s_effects() {
+fn new_from_a_class_value_is_pure_whichever_expression_gives_it() {
     let maker = (
         "app/Shop/Maker.sharp",
         "namespace App.Shop;\n\npublic class Maker\n{\n    private Class<Saved> saved { get; } = typeof(Saved);\n\n    private static Any? pure(Function<Any?() uses none> work) => work();\n\n    public Any? viaParameter(Class<Saved> type) => Maker.pure(() => new (type)());\n\n    public Any? viaLocal()\n    {\n        Class<Saved> type = typeof(Saved);\n        return Maker.pure(() => new (type)());\n    }\n\n    public Any? viaProperty() => Maker.pure(() => new (this.saved)());\n\n    public Any? viaTypeof() => Maker.pure(() => new (typeof(Saved))());\n\n    public Any? pureNote(Class<Note> note) => Maker.pure(() => new (note)());\n}\n",
     );
     let [disk, stub, saved, note] = BUILT;
-    let refused = |at: &str| {
-        format!(
-            "app/Shop/Maker.sharp:{at} invalid-argument: This lambda reaches `Saved.Saved`, which calls `Disk.save` with the effect `Database`, so a pure `Function<Any?() uses none>` cannot hold it."
-        )
-    };
-
     assert_eq!(
         effect_issues(&[maker, disk, stub, saved, note]),
-        [refused("9:63"), refused("14:27"), refused("17:45"), refused("19:43")]
+        [
+            "app/Shop/Saved.sharp:7:31 incompatible-effects: `Saved.Saved` calls `Disk.save`, which has the effect `Database`, and a constructor has no effects. Help: Take the value as a parameter, or build it in a static method."
+        ]
     );
 }
 
-/// Spec sections 11 and 29: `new TItem(…)` builds the type argument, a class its bound names or one below it, whose
-/// constructor below the bound's `required` one may add no effect, so it has the effects of the bound's constructor,
-/// as `new Saved(…)` has them.
+/// Spec sections 11 and 29: `new TItem(…)` builds the type argument, a class its bound names or one below it, and
+/// building a PHP# class has no effect, so it is pure, as `new Saved(…)` is. `Saved`'s constructor, which writes to the
+/// database, is refused once.
 #[test]
-fn new_of_a_type_parameter_has_its_bound_s_required_constructor_s_effects() {
+fn new_of_a_type_parameter_is_pure() {
     let maker = (
         "app/Shop/Maker.sharp",
         "namespace App.Shop;\n\npublic class Maker\n{\n    private static Any? pure(Function<Any?() uses none> work) => work();\n\n    public static Any? viaName() => Maker.pure(() => new Saved());\n\n    public static Any? viaParameter<TItem : Saved>() => Maker.pure(() => new TItem());\n}\n",
     );
     let [disk, stub, saved, _] = BUILT;
-    let refused = |at: &str| {
-        format!(
-            "app/Shop/Maker.sharp:{at} invalid-argument: This lambda reaches `Saved.Saved`, which calls `Disk.save` with the effect `Database`, so a pure `Function<Any?() uses none>` cannot hold it."
-        )
-    };
-
-    assert_eq!(effect_issues(&[maker, disk, stub, saved]), [refused("7:48"), refused("9:68")]);
+    assert_eq!(
+        effect_issues(&[maker, disk, stub, saved]),
+        [
+            "app/Shop/Saved.sharp:7:31 incompatible-effects: `Saved.Saved` calls `Disk.save`, which has the effect `Database`, and a constructor has no effects. Help: Take the value as a parameter, or build it in a static method."
+        ]
+    );
 }
 
-/// Spec sections 25 and 29: `new (type)(…)` has the effects of the `required` constructor of the class `type`'s
-/// `Class<T>` names, as `new T(…)` has them. So a pure method that builds a `Saved` through a `Class<Saved>` is refused
-/// as one that writes `new Saved()` is, one whose `uses` lists `Database` compiles, and one that builds a `Note`, whose
-/// constructor has no effect, compiles.
+/// Spec sections 25 and 29: building an object of a PHP# class has no effect, so `new (type)(…)` through a `Class<T>` is
+/// pure, as `new T(…)` is. A `Saved` constructor that calls `Disk.save` is refused once, in the constructor, and a pure
+/// method that builds a `Saved` directly or through a `Class<Saved>` compiles, as one that builds a `Note` does.
 #[test]
-fn a_class_value_new_has_its_required_constructors_effects() {
+fn a_class_value_new_of_a_php_sharp_class_is_pure() {
     let storing = (
         "app/Shop/Storing.sharp",
         "namespace App.Shop;\n\npublic interface Storing\n{\n    Saved make() uses Database;\n}\n",
@@ -33503,40 +33502,35 @@ fn a_class_value_new_has_its_required_constructors_effects() {
     assert_eq!(
         effect_issues(&[direct, value, stored, noted, MAKER, storing, noting, disk, stub, saved, note]),
         [
-            "app/Shop/DirectMaker.sharp:5:28 incompatible-effects: `DirectMaker.make` reaches `Saved.Saved`, which calls `Disk.save` with the effect `Database`, so the pure `Maker.make` cannot accept it.",
-            "app/Shop/ValueMaker.sharp:7:28 incompatible-effects: `ValueMaker.make` reaches `Saved.Saved`, which calls `Disk.save` with the effect `Database`, so the pure `Maker.make` cannot accept it.",
+            "app/Shop/Saved.sharp:7:31 incompatible-effects: `Saved.Saved` calls `Disk.save`, which has the effect `Database`, and a constructor has no effects. Help: Take the value as a parameter, or build it in a static method."
         ]
     );
 }
 
-/// Spec sections 25 and 29: `new Self(…)` calls the `required` constructor of the class the code is in, below which
-/// no constructor adds an effect, so it has that constructor's effects, as `new Stored(…)` has them, and
-/// `new Self.copy(…)` has those of the named constructor, which runs the main one. So a pure lambda that builds either
-/// is refused, in an open class.
+/// Spec sections 25 and 29: `new Self(…)` calls the `required` constructor of the class the code is in, and
+/// `new Self.copy(…)` the named constructor, which runs the main one. Building a PHP# class has no effect, so a pure
+/// lambda builds through either, as through `new Stored(…)`, in an open class, and `Stored`'s constructor, which
+/// writes to the database, is refused once.
 #[test]
-fn new_self_has_its_required_constructor_s_effects() {
+fn new_self_is_pure() {
     let stored = (
         "app/Shop/Stored.sharp",
         "namespace App.Shop;\n\nimport Lib.Disk;\n\npublic class Stored\n{\n    public required Stored() { Disk.save(); }\n\n    public required Stored.copy() : this() { }\n\n    private static Any? pure(Function<Any?() uses none> work) => work();\n\n    public static Any? viaName() => Stored.pure(() => new Stored());\n\n    public static Any? viaSelf() => Stored.pure(() => new Self());\n\n    public static Any? viaSelfNamed() => Stored.pure(() => new Self.copy());\n}\n",
     );
     let [disk, stub, _, _] = BUILT;
-    let refused = |at: &str, constructor: &str| {
-        format!(
-            "app/Shop/Stored.sharp:{at} invalid-argument: This lambda reaches `{constructor}`, which calls `Disk.save` with the effect `Database`, so a pure `Function<Any?() uses none>` cannot hold it."
-        )
-    };
-
     assert_eq!(
         effect_issues(&[stored, disk, stub]),
-        [refused("13:49", "Stored.Stored"), refused("15:49", "Stored.Stored"), refused("17:54", "Stored.Stored")]
+        [
+            "app/Shop/Stored.sharp:7:32 incompatible-effects: `Stored.Stored` calls `Disk.save`, which has the effect `Database`, and a constructor has no effects. Help: Take the value as a parameter, or build it in a static method."
+        ]
     );
 }
 
 /// Spec sections 9, 25 and 29: `new (type)(…)` of a `Class<Marked & Saved>` builds a `Saved`, the class the
-/// intersection joins, since an interface declares no constructor, so it has the effects of `Saved`'s `required`
-/// constructor, and a pure method that builds one through it is refused as one that writes `new Saved()` is.
+/// intersection joins, since an interface declares no constructor, and building a PHP# class has no effect. So a pure
+/// method that builds one through it compiles, and only `Saved`'s constructor, which calls `Disk.save`, is refused.
 #[test]
-fn a_class_value_new_of_an_interface_and_a_class_has_the_class_s_constructors_effects() {
+fn a_class_value_new_of_an_interface_and_a_class_is_pure() {
     let marked = ("app/Shop/Marked.sharp", "namespace App.Shop;\n\npublic interface Marked\n{\n}\n");
     let value = (
         "app/Shop/MarkedMaker.sharp",
@@ -33547,17 +33541,16 @@ fn a_class_value_new_of_an_interface_and_a_class_has_the_class_s_constructors_ef
     assert_eq!(
         effect_issues(&[value, marked, MAKER, disk, stub, saved]),
         [
-            "app/Shop/MarkedMaker.sharp:7:28 incompatible-effects: `MarkedMaker.make` reaches `Saved.Saved`, which calls `Disk.save` with the effect `Database`, so the pure `Maker.make` cannot accept it.",
+            "app/Shop/Saved.sharp:7:31 incompatible-effects: `Saved.Saved` calls `Disk.save`, which has the effect `Database`, and a constructor has no effects. Help: Take the value as a parameter, or build it in a static method."
         ]
     );
 }
 
-/// Spec section 29: a constructor below a `required` one may add no effect to it, as an implementation adds none to
-/// its interface method, since `new (type)(…)` of a `Class<Saved>` may build any subclass with the effects of `Saved`'s
-/// constructor alone. So `Archived`, whose constructor also sends mail, is refused naming the effect it adds, and so is
-/// `Stamped`, which gives `Note`'s pure constructor the effect `Database`. `Kept`, with `Saved`'s own effect, compiles.
+/// Spec section 29: a constructor has no effects, so a `required` constructor below another is refused as any
+/// constructor is, at its first call that has one: `Archived`'s `Outbox.send`, and `Disk.save` in `Stamped`, `Kept` and
+/// the `Saved` they extend.
 #[test]
-fn a_subclass_required_constructor_adds_no_effect() {
+fn a_subclass_required_constructor_has_no_effects() {
     let outbox = (
         "src/Lib/Outbox.php",
         "<?php\n\nnamespace Lib;\n\nfinal class Outbox\n{\n    public static function send(): void\n    {\n    }\n}\n",
@@ -33581,17 +33574,19 @@ fn a_subclass_required_constructor_adds_no_effect() {
     assert_eq!(
         effect_issues(&[archived, stamped, kept, outbox, outbox_stub, disk, stub, saved, note]),
         [
-            "app/Shop/Archived.sharp:7:44 incompatible-effects: `Archived.Archived` calls `Outbox.send`, which has the effect `Mail`, so it adds an effect to the `required` constructor `Saved.Saved`, which has the effect `Database`. Help: `new (type)(…)` of a `Class<Saved>` runs a subclass's constructor with the effects of `Saved.Saved` alone, so a subclass's constructor adds none. Do this work outside the constructor.",
-            "app/Shop/Stamped.sharp:7:43 incompatible-effects: `Stamped.Stamped` calls `Disk.save`, which has the effect `Database`, so it adds an effect to the `required` constructor `Note.Note`, which has no effect. Help: `new (type)(…)` of a `Class<Note>` runs a subclass's constructor with the effects of `Note.Note` alone, so a subclass's constructor adds none. Do this work outside the constructor.",
+            "app/Shop/Archived.sharp:7:44 incompatible-effects: `Archived.Archived` calls `Outbox.send`, which has the effect `Mail`, and a constructor has no effects. Help: Take the value as a parameter, or build it in a static method.",
+            "app/Shop/Stamped.sharp:7:43 incompatible-effects: `Stamped.Stamped` calls `Disk.save`, which has the effect `Database`, and a constructor has no effects. Help: Take the value as a parameter, or build it in a static method.",
+            "app/Shop/Kept.sharp:7:40 incompatible-effects: `Kept.Kept` calls `Disk.save`, which has the effect `Database`, and a constructor has no effects. Help: Take the value as a parameter, or build it in a static method.",
+            "app/Shop/Saved.sharp:7:31 incompatible-effects: `Saved.Saved` calls `Disk.save`, which has the effect `Database`, and a constructor has no effects. Help: Take the value as a parameter, or build it in a static method.",
         ]
     );
 }
 
-/// Spec sections 25 and 29: `createInstance` takes its arguments as a runtime list and may build any subclass, so it may
-/// have every effect, as `Property.get` does. A method that implements the pure `Maker.make` can't call it, and a
-/// method with no `uses` to keep may.
+/// Spec sections 25 and 29: `createInstance` takes its arguments as a runtime list and may build any subclass, and
+/// building a PHP# class has no effect, so it is pure, as `new (type)(…)` is. A method that implements the pure
+/// `Maker.make` calls it, and `Saved`'s constructor, which writes to the database, is refused.
 #[test]
-fn create_instance_may_have_every_effect() {
+fn create_instance_of_a_php_sharp_class_is_pure() {
     let making = (
         "app/Shop/Making.sharp",
         "namespace App.Shop;\n\npublic class Making : Maker\n{\n    public Saved make() => typeof(Saved).createInstance([]);\n}\n",
@@ -33606,7 +33601,7 @@ fn create_instance_may_have_every_effect() {
     assert_eq!(
         effect_issues(&[making, building, MAKER, disk, stub, saved, note, a, b, c, d, e, f, g]),
         [
-            "app/Shop/Making.sharp:5:28 incompatible-effects: `Making.make` reaches `ClassMembers.createInstance`, which may have every effect, so the pure `Maker.make` cannot accept it. Help: It runs code no `uses` can name, so call it where no `uses` limits the effects.",
+            "app/Shop/Saved.sharp:7:31 incompatible-effects: `Saved.Saved` calls `Disk.save`, which has the effect `Database`, and a constructor has no effects. Help: Take the value as a parameter, or build it in a static method.",
         ]
     );
 }
@@ -33631,10 +33626,10 @@ fn parsing(name: &str, interface: &str, parse: &str) -> (&'static str, &'static 
 }
 
 /// Spec sections 10, 25 and 29: `Class<T>.parse` runs the reader of the class its class value holds, its own `parse`,
-/// which runs its constructor, so a pure method that parses a `Saved`, whose `required` constructor writes to the database, is
-/// refused as `new Saved()` is, and one whose `uses` lists `Database` compiles.
+/// which runs its constructor, and building an object has no effect. So a pure method that parses a `Saved` compiles, as
+/// one whose `uses` lists `Database` does, and `Saved`'s constructor, which writes to the database, is refused.
 #[test]
-fn class_parse_has_the_effects_of_the_reader_it_runs() {
+fn class_parse_is_pure() {
     let pure = parsing("SavedReader", "Reading", "typeof(Saved).parse(row).unwrap()");
     let storing = parsing("StoredReader", "Storing", "typeof(Saved).parse(row).unwrap()");
     let [disk, stub, saved, note] = BUILT;
@@ -33663,7 +33658,7 @@ fn class_parse_has_the_effects_of_the_reader_it_runs() {
             PARSE_LIBRARY[2]
         ]),
         [
-            "app/Shop/SavedReader.sharp:5:35 incompatible-effects: `SavedReader.read` reaches `Saved.Saved`, which calls `Disk.save` with the effect `Database`, so the pure `Reading.read` cannot accept it."
+            "app/Shop/Saved.sharp:7:31 incompatible-effects: `Saved.Saved` calls `Disk.save`, which has the effect `Database`, and a constructor has no effects. Help: Take the value as a parameter, or build it in a static method."
         ]
     );
 }
@@ -33702,10 +33697,10 @@ fn class_parse_of_a_final_class_with_no_effects_is_pure() {
     );
 }
 
-/// Spec section 29: an open class whose constructor is not `required` may be any subclass whose constructor differs, so
-/// `parse` of it may have every effect, as `createInstance` may. Once the class is `final` its reader is known.
+/// Spec section 29: an open class whose constructor is not `required` may be any subclass whose constructor differs, and
+/// building any of them has no effect, so `parse` of it is pure, as `parse` of a `final` class is.
 #[test]
-fn class_parse_of_an_open_class_may_have_every_effect() {
+fn class_parse_of_an_open_or_a_final_class_is_pure() {
     let ledger_reader = parsing("LedgerReader", "Reading", "typeof(Ledger).parse(row).unwrap()");
     let open = (
         "app/Shop/Ledger.sharp",
@@ -33734,9 +33729,7 @@ fn class_parse_of_an_open_class_may_have_every_effect() {
             PARSE_LIBRARY[1],
             PARSE_LIBRARY[2]
         ]),
-        [
-            "app/Shop/LedgerReader.sharp:5:35 incompatible-effects: `LedgerReader.read` reaches `ClassMembers.parse`, which may have every effect, so the pure `Reading.read` cannot accept it. Help: It runs code no `uses` can name, so call it where no `uses` limits the effects."
-        ]
+        Vec::<String>::new()
     );
     assert_eq!(
         effect_issues(&[
@@ -33758,11 +33751,11 @@ fn class_parse_of_an_open_class_may_have_every_effect() {
     );
 }
 
-/// Spec section 10: a family's `parse` reads one of its declared variants, so `Class<T>.parse` of the family has the
-/// effects of each variant's reader, and a variant whose constructor writes to the database makes a pure method's parse of the
-/// family refused.
+/// Spec sections 10 and 29: a family's `parse` reads one of its declared variants, and building a variant has no effect,
+/// so `Class<T>.parse` of the family is pure. A variant whose constructor writes to the database is refused, in the
+/// constructor, and a pure method's parse of the family compiles.
 #[test]
-fn class_parse_of_a_family_has_its_variants_readers_effects() {
+fn class_parse_of_a_family_is_pure() {
     let entry =
         ("app/Shop/Entry.sharp", "namespace App.Shop;\n\n[Tag(\"type\")]\npublic sealed interface Entry\n{\n}\n");
     let stored = (
@@ -33799,17 +33792,16 @@ fn class_parse_of_a_family_has_its_variants_readers_effects() {
             PARSE_LIBRARY[2]
         ]),
         [
-            "app/Shop/EntryReader.sharp:5:35 incompatible-effects: `EntryReader.read` reaches `StoredEntry.StoredEntry`, which calls `Disk.save` with the effect `Database`, so the pure `Reading.read` cannot accept it."
+            "app/Shop/StoredEntry.sharp:8:28 incompatible-effects: `StoredEntry.StoredEntry` calls `Disk.save`, which has the effect `Database`, and a constructor has no effects. Help: Take the value as a parameter, or build it in a static method."
         ]
     );
 }
 
-/// Spec sections 20, 25 and 29: a sealed type's cases are a closed set the checker sees, so `parse` on a class value
-/// bounded by one has the effects of each permitted case's reader, through a sealed sub-family too. Two pure cases,
-/// one below the sealed `Rounded`, keep a pure lambda pure. A case whose constructor reaches the database needs
-/// `uses Database`. A `Class<Object>` may hold any class, so its `parse` may have every effect.
+/// Spec sections 20, 25 and 29: a `parse` builds its object, which has no effect, so `parse` on a class value is pure,
+/// bounded by a sealed family, by a sealed sub-family, or by `Object`, which may hold any class. A case whose constructor
+/// calls `Disk.save` is refused once, in the constructor, and a pure lambda that parses into its family compiles.
 #[test]
-fn a_parse_on_a_sealed_family_s_class_value_has_its_cases_reader_effects() {
+fn a_parse_on_a_class_value_is_pure() {
     let shape = ("app/Shop/Shape.sharp", "namespace App.Shop;\n\npublic sealed interface Shape { }\n");
     let rounded = ("app/Shop/Rounded.sharp", "namespace App.Shop;\n\npublic sealed interface Rounded : Shape { }\n");
     let circle = (
@@ -33860,16 +33852,16 @@ fn a_parse_on_a_sealed_family_s_class_value_has_its_cases_reader_effects() {
             PARSE_LIBRARY[2]
         ]),
         [
-            "app/Shop/Probe.sharp:12:20 invalid-argument: This lambda reaches `Kept.Kept`, which calls `Disk.save` with the effect `Database`, so a pure `Function<Any?() uses none>` cannot hold it.",
-            "app/Shop/Probe.sharp:14:27 invalid-argument: This lambda reaches `ClassMembers.parse`, which may have every effect, so a pure `Function<Any?() uses none>` cannot hold it. Help: It runs code no `uses` can name, so call it where no `uses` limits the effects."
+            "app/Shop/Kept.sharp:7:21 incompatible-effects: `Kept.Kept` calls `Disk.save`, which has the effect `Database`, and a constructor has no effects. Help: Take the value as a parameter, or build it in a static method."
         ]
     );
 }
 
-/// Spec sections 10 and 29: a type that is no class runs only the readers of the classes inside it, so `parse` of a
-/// `List<Memo>` or of an `int` keeps a pure method pure, and `parse` of a `List<Saved>` has `Saved`'s reader's effects.
+/// Spec sections 10 and 29: a type that is no class runs only the readers of the classes inside it, which build objects
+/// with no effect, so `parse` of a `List<Memo>`, of an `int` and of a `List<Saved>` keeps a pure method pure. `Saved`'s
+/// constructor, which writes to the database, is refused.
 #[test]
-fn class_parse_of_a_list_takes_its_elements_readers_effects() {
+fn class_parse_of_a_list_is_pure() {
     let memos = parsing("MemosReader", "Reading", "typeof(List<Memo>).parse(row).unwrap()");
     let count = parsing("CountReader", "Reading", "typeof(int).parse(row).unwrap()");
     let saved_list = parsing("SavedListReader", "Reading", "typeof(List<Saved>).parse(row).unwrap()");
@@ -33900,7 +33892,7 @@ fn class_parse_of_a_list_takes_its_elements_readers_effects() {
             PARSE_LIBRARY[2]
         ]),
         [
-            "app/Shop/SavedListReader.sharp:5:35 incompatible-effects: `SavedListReader.read` reaches `Saved.Saved`, which calls `Disk.save` with the effect `Database`, so the pure `Reading.read` cannot accept it."
+            "app/Shop/Saved.sharp:7:31 incompatible-effects: `Saved.Saved` calls `Disk.save`, which has the effect `Database`, and a constructor has no effects. Help: Take the value as a parameter, or build it in a static method."
         ]
     );
 }
@@ -33926,11 +33918,11 @@ const TEXT_READERS: [(&str, &str); 4] = [
 ];
 
 /// Spec sections 23, 24 and 29, the program on #1090: `Json.parse<T>` and `Query.parse<T>` read their text, then
-/// build `T` as `typeof(T).parse` does, so each has the effects of its text read and of the readers `T` holds. A
-/// struct, which has no effects, calls them for a `Map<string, string>`. A pure method that parses a `Saved`, whose
-/// constructor writes to the database, is refused as `typeof(Saved).parse` is.
+/// build `T` as `typeof(T).parse` does, which has no effect, so each has only its text read's effects. A struct, which
+/// has no effects, calls them for a `Map<string, string>`, and a pure method parses a `Saved`. `Saved`'s constructor,
+/// which writes to the database, is refused.
 #[test]
-fn json_and_query_parse_have_the_effects_of_the_readers_their_type_argument_holds() {
+fn json_and_query_parse_have_only_their_text_read_s_effects() {
     let probe = (
         "app/Shop/DecodeProbe.sharp",
         "namespace App.Shop;\n\nimport Sharp.Encoding.Json;\nimport Sharp.Encoding.Query;\n\ninternal struct DecodeProbe\n{\n    internal int count() => this.byJson().count() + this.byType().count() + this.byQuery().count();\n\n    private Map<string, string> byJson() => Json.parse<Map<string, string>>(\"{\\\"name\\\":\\\"ada\\\"}\").unwrap();\n\n    private Map<string, string> byType() => typeof(Map<string, string>).parse([\"name\": \"ada\"]).unwrap() as Map<string, string> ?? throw new LogicException(\"decode built no map.\");\n\n    private Map<string, string> byQuery() => Query.parse<Map<string, string>>(\"name=ada\").unwrap();\n}\n",
@@ -33969,7 +33961,7 @@ fn json_and_query_parse_have_the_effects_of_the_readers_their_type_argument_hold
             PARSE_LIBRARY[2],
         ]),
         [
-            "app/Shop/SavedJsonReader.sharp:7:35 incompatible-effects: `SavedJsonReader.read` reaches `Saved.Saved`, which calls `Disk.save` with the effect `Database`, so the pure `Reading.read` cannot accept it."
+            "app/Shop/Saved.sharp:7:31 incompatible-effects: `Saved.Saved` calls `Disk.save`, which has the effect `Database`, and a constructor has no effects. Help: Take the value as a parameter, or build it in a static method."
         ]
     );
 }
@@ -33977,10 +33969,10 @@ fn json_and_query_parse_have_the_effects_of_the_readers_their_type_argument_hold
 /// Spec sections 12 and 29, the program on #1122: a `parse` into `Any?` builds only maps, lists, strings, numbers,
 /// booleans and null, and runs no class's reader, so `Json.parse<T>`, `Query.parse<T>` and `typeof(T).parse` of an
 /// `Any?`, or of a `Map` or `List` of it, have only their text read's effects, as of a struct and a
-/// `Map<string, string>`. Each lambda is a `Function<int() uses none>`. An open class whose constructor isn't
-/// `required` may be any subclass, whose reader may have any effect, so its parse still may.
+/// `Map<string, string>`. Each lambda is a `Function<int() uses none>`. A parse into an open class builds it or a
+/// subclass, which has no effect either, so every lambda compiles.
 #[test]
-fn a_parse_into_any_runs_no_reader_and_an_open_class_may_have_every_effect() {
+fn a_parse_into_any_or_an_open_class_is_pure() {
     let point = (
         "app/Shop/Point.sharp",
         "namespace App.Shop;\n\npublic struct Point\n{\n    public Point(public int x { get; } = 0) { }\n}\n",
@@ -34016,19 +34008,16 @@ fn a_parse_into_any_runs_no_reader_and_an_open_class_may_have_every_effect() {
             PARSE_LIBRARY[1],
             PARSE_LIBRARY[2],
         ]),
-        [
-            "app/Shop/LooseProbe.sharp:19:30 invalid-argument: This lambda reaches `Json.parse`, which may have every effect, so a pure `Function<int() uses none>` cannot hold it. Help: It runs code no `uses` can name, so call it where no `uses` limits the effects."
-        ]
+        Vec::<String>::new()
     );
 }
 
-/// Spec sections 25 and 29, the program on #1149: a read has the effects of the reader it runs where the checker knows
-/// which one that is, and at each call of a generic method that parses into its own type parameter it knows. So
-/// `Stored.read<Point>`, a wrapper of it and `typeof(T).parse` through `Stored.readValue<Point>` are pure,
-/// `Stored.read<Saved>` has the effect `Database` of `Saved`'s constructor, and a read into a type parameter of the
-/// lambda's own method, which no call gives here, may have every effect.
+/// Spec sections 25 and 29, the programs on #1149 and #1167: a `parse` builds its object, which has no effect, so a
+/// generic method that parses into its own type parameter is pure whatever type a call gives it. `Stored.read<Point>`,
+/// a wrapper of it, `typeof(T).parse` through `Stored.readValue<Point>`, `Stored.read<Saved>` and a read into a type
+/// parameter no call names all fit a pure lambda. Only `Saved`'s constructor, which calls `Disk.save`, is refused.
 #[test]
-fn a_generic_wrapper_of_parse_has_its_call_s_reader_effects() {
+fn a_generic_wrapper_of_parse_is_pure() {
     let point = (
         "app/Shop/Point.sharp",
         "namespace App.Shop;\n\npublic struct Point\n{\n    public Point(public int x { get; } = 0) { }\n}\n",
@@ -34070,17 +34059,157 @@ fn a_generic_wrapper_of_parse_has_its_call_s_reader_effects() {
             PARSE_LIBRARY[2],
         ]),
         [
-            "app/Shop/ReadProbe.sharp:17:54 invalid-argument: This lambda reaches `Saved.Saved`, which calls `Disk.save` with the effect `Database`, so a pure `Function<Any?() uses none>` cannot hold it.",
-            "app/Shop/ReadProbe.sharp:19:64 invalid-argument: This lambda reaches `Json.parse`, which may have every effect, so a pure `Function<Any?() uses none>` cannot hold it. Help: It runs code no `uses` can name, so call it where no `uses` limits the effects.",
+            "app/Shop/Saved.sharp:7:31 incompatible-effects: `Saved.Saved` calls `Disk.save`, which has the effect `Database`, and a constructor has no effects. Help: Take the value as a parameter, or build it in a static method."
+        ]
+    );
+}
+
+/// Spec sections 6.2 and 29: no observer runs while an object is built, so a constructor that calls a method on `this`
+/// whose write runs an observer with an effect is not refused, as the write runs no observer then.
+#[test]
+fn a_method_a_constructor_calls_on_this_runs_no_observer() {
+    let gauge = (
+        "app/Shop/Gauge.sharp",
+        "namespace App.Shop;\n\nimport Lib.Disk;\n\npublic class Gauge\n{\n    public int level { get; set; didSet => Disk.save(); } = 0;\n\n    public Gauge() { this.bump(); }\n\n    public void bump() { this.level = this.level + 1; }\n}\n",
+    );
+    let [disk, stub, _, _] = BUILT;
+
+    assert_eq!(effect_issues(&[gauge, disk, stub]), Vec::<String>::new());
+}
+
+/// Spec section 29, the program on #1167: everything a construction reaches has no effect, so a `set` body that a
+/// constructor's write runs is refused once, at the effect's call inside it, naming the construction that runs it, and
+/// the constructor is not refused again.
+#[test]
+fn a_set_body_a_construction_runs_has_no_effects() {
+    let order = (
+        "app/Shop/Order.sharp",
+        "namespace App.Shop;\n\nimport Acme.Chrono;\n\npublic class Order\n{\n    public int status { get; set { Chrono.now(); field = value; } } = 0;\n\n    public Order(int status) { this.status = status; }\n}\n",
+    );
+
+    assert_eq!(
+        effect_issues(&[order, NOW, CLOCK_STUB]),
+        [
+            "app/Shop/Order.sharp:7:36 incompatible-effects: `Order.status`'s `set` calls `Chrono.now`, which has the effect `Clock`, and building an `Order` runs it. A constructor has no effects. Help: Take the value as a parameter, or build it in a static method."
+        ]
+    );
+}
+
+/// Spec section 29, the program on #1167: building an object never has an effect, so a constructor that calls one is
+/// refused at the call, naming the effect, with the static-method form as the help.
+#[test]
+fn a_constructor_that_calls_an_effect_is_refused() {
+    let order = (
+        "app/Shop/Order.sharp",
+        "namespace App.Shop;\n\nimport Sharp.Time.Clock;\nimport Sharp.Time.Instant;\n\ninternal final class Order\n{\n    internal Instant placedAt { get; }\n\n    internal Order(Clock clock) { this.placedAt = clock.now(); }\n}\n",
+    );
+
+    assert_eq!(
+        effect_issues(&[order]),
+        [
+            "app/Shop/Order.sharp:10:51 incompatible-effects: `Order.Order` calls `Clock.now`, which has the effect `Clock`, and a constructor has no effects. Help: Take the value as a parameter, or build it in a static method.",
+        ]
+    );
+}
+
+/// Spec sections 10, 25 and 29, the program on #1167: building an object never has an effect, so a parse through a
+/// `Class<Object>` value runs only pure readers, and the pure `Reading.load` takes `Rows.load`.
+#[test]
+fn a_parse_through_a_class_object_value_is_pure() {
+    let label = (
+        "app/Shop/Label.sharp",
+        "namespace App.Shop;\n\npublic final class Label\n{\n    public Label(public string text { get; } = \"\") { }\n}\n",
+    );
+    let reading = (
+        "app/Shop/Reading.sharp",
+        "namespace App.Shop;\n\ninternal interface Reading\n{\n    Object load(Map<string, Any?> fields);\n}\n",
+    );
+    let rows = (
+        "app/Shop/Rows.sharp",
+        "namespace App.Shop;\n\ninternal final class Rows : Reading\n{\n    public Object load(Map<string, Any?> fields)\n    {\n        Class<Object> kind = typeof(Label);\n        return kind.parse(fields).unwrap();\n    }\n}\n",
+    );
+    let [a, b, c, d, e, f, g] = REFLECTION;
+
+    assert_eq!(
+        effect_issues(&[
+            label,
+            reading,
+            rows,
+            a,
+            b,
+            c,
+            d,
+            e,
+            f,
+            g,
+            PARSE_LIBRARY[0],
+            PARSE_LIBRARY[1],
+            PARSE_LIBRARY[2],
+        ]),
+        Vec::<String>::new()
+    );
+}
+
+/// A plain PHP `Model` whose class line has the effect `Database`.
+const DATABASE_MODEL: [(&str, &str); 2] = [
+    (
+        "src/Lib/Model.php",
+        "<?php\n\nnamespace Lib;\n\nabstract class Model\n{\n    public function __construct()\n    {\n    }\n}\n",
+    ),
+    ("app/Stubs/Model.sharp", "namespace App.Stubs;\n\nimport Lib.Model;\n\nextern Model uses Database;\n"),
+];
+
+/// Spec section 29, the program on #1167: `new` and `: super(…)` take the line of the constructor they run, the
+/// constructor's own member line, else its class's, so `extern Model.__construct uses none;` makes building a PHP# class
+/// that extends `Model` pure, and with the class line alone the PHP# constructor is refused, naming the line to write.
+#[test]
+fn a_plain_php_parent_constructor_line_makes_construction_pure() {
+    let post = (
+        "app/Shop/Post.sharp",
+        "namespace App.Shop;\n\nimport Lib.Model;\n\npublic class Post : Model\n{\n    public Post() : super() { }\n}\n",
+    );
+    let maker = (
+        "app/Shop/Maker.sharp",
+        "namespace App.Shop;\n\npublic class Maker\n{\n    private static Any? pure(Function<Any?() uses none> work) => work();\n\n    public static Any? post() => Maker.pure(() => new Post());\n}\n",
+    );
+    let constructor_line = (
+        "app/Stubs/ModelConstructor.sharp",
+        "namespace App.Stubs;\n\nimport Lib.Model;\n\nextern Model.__construct uses none;\n",
+    );
+    let [model, model_line] = DATABASE_MODEL;
+
+    assert_eq!(effect_issues(&[model, model_line, constructor_line, post, maker]), Vec::<String>::new());
+    assert_eq!(
+        effect_issues(&[model, model_line, post, maker]),
+        [
+            "app/Shop/Maker.sharp:7:45 invalid-argument: This lambda reaches `Post.Post`, which calls `Model.__construct` with the effect `Database`, so a pure `Function<Any?() uses none>` cannot hold it.",
+            "app/Shop/Post.sharp:7:19 incompatible-effects: `Post.Post` calls `Model.__construct`, which has the effect `Database`, and a constructor has no effects. Help: Write `extern Model.__construct uses none;` when `Model`'s constructor calls no effect.",
+        ]
+    );
+}
+
+/// Spec section 29, the program on #1167: a static method keeps its effects, so `Ticket.place`, which builds a `Ticket`
+/// from what an effect gives, has the effect `Clock`, and a pure lambda cannot hold a call of it.
+#[test]
+fn a_static_method_keeps_its_effects() {
+    let ticket = (
+        "app/Shop/Ticket.sharp",
+        "namespace App.Shop;\n\nimport Sharp.Time.Clock;\nimport Sharp.Time.Instant;\n\ninternal final class Ticket\n{\n    internal Ticket(public Instant placedAt { get; }) { }\n\n    internal static Ticket place(Clock clock) => new Ticket(clock.now());\n\n    private static Any? pure(Function<Any?() uses none> work) => work();\n\n    public static Any? placed(Clock clock) => Ticket.pure(() => Ticket.place(clock));\n}\n",
+    );
+
+    assert_eq!(
+        effect_issues(&[ticket]),
+        [
+            "app/Shop/Ticket.sharp:14:59 invalid-argument: This lambda reaches `Ticket.place`, which calls `Clock.now` with the effect `Clock`, so a pure `Function<Any?() uses none>` cannot hold it.",
         ]
     );
 }
 
 /// Spec sections 25 and 29: `attributeData<T>()` reads attributes as written and builds none, so the pure `Counting.count`
-/// accepts a method that reads them, and rebuilding one from its data goes through `createInstance`, which may have
-/// every effect, so the pure `Rebuilding.rebuild` refuses a method that does it and a method no `uses` limits does it.
+/// accepts a method that reads them. Rebuilding one from its data goes through `createInstance`, which builds a PHP#
+/// class here, with no effect, so the pure `Rebuilding.rebuild` accepts it too.
 #[test]
-fn attribute_data_is_pure_and_rebuilding_from_it_may_have_every_effect() {
+fn attribute_data_and_rebuilding_from_it_are_pure() {
     let attribute_data = (
         "vendor/heyjordanparker/php-sharp-composer/library/Sharp/AttributeData.sharp",
         include_str!("../../../../composer/library/Sharp/AttributeData.sharp"),
@@ -34107,9 +34236,7 @@ fn attribute_data_is_pure_and_rebuilding_from_it_may_have_every_effect() {
 
     assert_eq!(
         effect_issues(&[reading, pure, free, counting, rebuilding, attribute_data, a, b, c, d, e, f, g]),
-        [
-            "app/Shop/PureRebuild.sharp:5:50 incompatible-effects: `PureRebuild.rebuild` reaches `ClassMembers.createInstance`, which may have every effect, so the pure `Rebuilding.rebuild` cannot accept it. Help: It runs code no `uses` can name, so call it where no `uses` limits the effects.",
-        ]
+        Vec::<String>::new()
     );
 }
 
@@ -34265,11 +34392,11 @@ fn a_field_read_or_write_runs_no_project_code() {
 }
 
 /// Spec sections 25 and 29: `Parameter.defaultValue()` reads only a default that runs no code, and the engine refuses
-/// any other, so it and `hasConstantDefault` are pure whatever defaults the program declares, a `new Stamp()` whose
-/// constructor has the effect `Clock` and a plain PHP `new` included. `Property.defaultValue()` and
-/// `Field.defaultValue()` run the initial value they read, so they have the effects of every initial value the program
-/// declares that is not constant: with only constant ones a method held to `uses none` reads one, and
-/// an initial value that creates a `Stamp` gives each read `Clock`.
+/// any other, so it and `hasConstantDefault` are pure whatever defaults the program declares, a `Stamp.now()` with the
+/// effect `Clock` and a plain PHP `new` included. `Property.defaultValue()` and `Field.defaultValue()` run the initial
+/// value they read, so they have the effects of every initial value the program declares that is not constant: with
+/// only constant ones a method held to `uses none` reads one, and a static's initial value `Stamp.now()` gives each
+/// read `Clock`. An instance property's initial value runs in the constructor, which has no effects.
 #[test]
 fn a_parameter_default_read_is_pure_and_an_initial_value_read_has_the_effects_it_can_run() {
     let ledger = (
@@ -34294,15 +34421,15 @@ fn a_parameter_default_read_is_pure_and_an_initial_value_read_has_the_effects_it
     );
     let stamp = (
         "app/Shop/Stamp.sharp",
-        "namespace App.Shop;\n\nimport Acme.Chrono;\n\npublic class Stamp\n{\n    public Stamp()\n    {\n        Chrono.now();\n    }\n}\n",
+        "namespace App.Shop;\n\nimport Acme.Chrono;\n\npublic class Stamp\n{\n    public static Stamp now()\n    {\n        Chrono.now();\n\n        return new Stamp();\n    }\n}\n",
     );
     let stamped_call = (
         "app/Shop/Stamped.sharp",
-        "namespace App.Shop;\n\npublic class Stamped\n{\n    public void touch(Stamp stamp = new Stamp()) { }\n}\n",
+        "namespace App.Shop;\n\npublic class Stamped\n{\n    public void touch(Stamp stamp = Stamp.now()) { }\n}\n",
     );
     let stamped_value = (
         "app/Shop/Kept.sharp",
-        "namespace App.Shop;\n\npublic class Kept\n{\n    public Stamp stamp { get; set; } = new Stamp();\n}\n",
+        "namespace App.Shop;\n\npublic class Kept\n{\n    public static Stamp stamp { get; set; } = Stamp.now();\n}\n",
     );
     let plain_default = (
         "src/Lib/Calendar.php",
@@ -34323,8 +34450,8 @@ fn a_parameter_default_read_is_pure_and_an_initial_value_read_has_the_effects_it
     assert_eq!(
         effect_issues(&with(&[stamp, stamped_value, NOW, CLOCK_STUB])),
         [
-            "app/Shop/PropertyRead.sharp:7:28 incompatible-effects: `PropertyRead.check` reaches `Stamp.Stamp`, which calls `Chrono.now` with the effect `Clock`, so `uses none` on `Ledger.check` cannot accept it.",
-            "app/Shop/FieldRead.sharp:7:47 incompatible-effects: `FieldRead.check` reaches `Stamp.Stamp`, which calls `Chrono.now` with the effect `Clock`, so `uses none` on `Ledger.check` cannot accept it.",
+            "app/Shop/PropertyRead.sharp:7:28 incompatible-effects: `PropertyRead.check` reaches `Stamp.now`, which calls `Chrono.now` with the effect `Clock`, so `uses none` on `Ledger.check` cannot accept it.",
+            "app/Shop/FieldRead.sharp:7:47 incompatible-effects: `FieldRead.check` reaches `Stamp.now`, which calls `Chrono.now` with the effect `Clock`, so `uses none` on `Ledger.check` cannot accept it.",
         ]
     );
     assert_eq!(effect_issues(&with(&[plain_default])), Vec::<String>::new());
@@ -34332,10 +34459,11 @@ fn a_parameter_default_read_is_pure_and_an_initial_value_read_has_the_effects_it
 
 /// Spec sections 7 and 29: a default runs each time a call leaves its argument out, so the call has the default's
 /// effects, as if it wrote the default itself, and a call that passes the argument has only the argument's. A method's
-/// call, a constructor's and a `: super()` leave out a `Stamp` default, whose constructor has the effect `Clock`, and
-/// each is refused at the call that reaches it. A call through a class runs the default of the override it reaches, of a parameter the override adds
-/// too, and an implementation's default is held to the `uses` of the declaration it implements. A constant default adds
-/// nothing.
+/// call leaves out a `Stamp.now()` default, which has the effect `Clock`, and is refused at the call that reaches it. A
+/// constructor has no effects, so a constructor's `Stamp.now()` default is refused once, at the default, and `new Shelf()`
+/// and a `: super()` that leave it out are pure. A call through a class runs the default of the override it reaches, of a parameter the override
+/// adds too, and an implementation's default is held to the `uses` of the declaration it implements. A constant default
+/// adds nothing.
 #[test]
 fn a_call_that_leaves_an_argument_out_has_the_effects_of_its_default() {
     let ledger = (
@@ -34344,15 +34472,15 @@ fn a_call_that_leaves_an_argument_out_has_the_effects_of_its_default() {
     );
     let stamp = (
         "app/Shop/Stamp.sharp",
-        "namespace App.Shop;\n\nimport Acme.Chrono;\n\npublic class Stamp\n{\n    public Stamp()\n    {\n        Chrono.now();\n    }\n}\n",
+        "namespace App.Shop;\n\nimport Acme.Chrono;\n\npublic class Stamp\n{\n    public static Stamp now()\n    {\n        Chrono.now();\n\n        return new Stamp();\n    }\n}\n",
     );
     let stamped = (
         "app/Shop/Stamped.sharp",
-        "namespace App.Shop;\n\npublic class Stamped\n{\n    public void touch(Stamp stamp = new Stamp(), int times = 1) { }\n}\n",
+        "namespace App.Shop;\n\npublic class Stamped\n{\n    public void touch(Stamp stamp = Stamp.now(), int times = 1) { }\n}\n",
     );
     let shelf = (
         "app/Shop/Shelf.sharp",
-        "namespace App.Shop;\n\npublic class Shelf\n{\n    public Shelf(Stamp stamp = new Stamp()) { }\n}\n",
+        "namespace App.Shop;\n\npublic class Shelf\n{\n    public Shelf(Stamp stamp = Stamp.now()) { }\n}\n",
     );
     let plain = (
         "app/Shop/Plain.sharp",
@@ -34360,7 +34488,7 @@ fn a_call_that_leaves_an_argument_out_has_the_effects_of_its_default() {
     );
     let timed = (
         "app/Shop/Timed.sharp",
-        "namespace App.Shop;\n\npublic class Timed : Plain\n{\n    public override void touch(Stamp? stamp = new Stamp()) { }\n}\n",
+        "namespace App.Shop;\n\npublic class Timed : Plain\n{\n    public override void touch(Stamp? stamp = Stamp.now()) { }\n}\n",
     );
     let toucher = (
         "app/Shop/Toucher.sharp",
@@ -34368,7 +34496,7 @@ fn a_call_that_leaves_an_argument_out_has_the_effects_of_its_default() {
     );
     let stamping = (
         "app/Shop/Stamping.sharp",
-        "namespace App.Shop;\n\npublic class Stamping : Toucher\n{\n    public void touch(Stamp? stamp = new Stamp()) { }\n}\n",
+        "namespace App.Shop;\n\npublic class Stamping : Toucher\n{\n    public void touch(Stamp? stamp = Stamp.now()) { }\n}\n",
     );
     let leaving = (
         "app/Shop/Leaving.sharp",
@@ -34396,7 +34524,7 @@ fn a_call_that_leaves_an_argument_out_has_the_effects_of_its_default() {
     );
     let wider = (
         "app/Shop/Wider.sharp",
-        "namespace App.Shop;\n\npublic class Wider : Wide\n{\n    public override void touch(Stamp stamp, Stamp? extra = new Stamp()) { }\n}\n",
+        "namespace App.Shop;\n\npublic class Wider : Wide\n{\n    public override void touch(Stamp stamp, Stamp? extra = Stamp.now()) { }\n}\n",
     );
     let across = (
         "app/Shop/Across.sharp",
@@ -34407,15 +34535,14 @@ fn a_call_that_leaves_an_argument_out_has_the_effects_of_its_default() {
         "namespace App.Shop;\n\npublic class Passing : Ledger\n{\n    public bool check(Stamp given)\n    {\n        new Stamped().touch(given);\n        new Stamped().touch(stamp: given);\n        new Stamped().touch(...[given, 2]);\n        new Shelf(given);\n        new Plain().touch(given);\n\n        return true;\n    }\n}\n",
     );
 
-    assert_eq!(
-        effect_issues(&[passing, ledger, stamp, stamped, shelf, plain, wide, NOW, CLOCK_STUB]),
-        Vec::<String>::new()
-    );
+    let shelf_default = "app/Shop/Shelf.sharp:5:32 incompatible-effects: `Shelf.Shelf(stamp)` reaches `Stamp.now`, which calls `Chrono.now` with the effect `Clock`, and a constructor has no effects. Help: Take the value as a parameter, or build it in a static method.";
+
+    assert_eq!(effect_issues(&[passing, ledger, stamp, stamped, shelf, plain, wide, NOW, CLOCK_STUB]), [shelf_default]);
     assert_eq!(
         effect_issues(&[across, opening, ledger, stamp, wide, wider, shelf, kiosk, NOW, CLOCK_STUB]),
         [
-            "app/Shop/Across.sharp:7:9 incompatible-effects: `Across.check` reaches `Stamp.Stamp`, which calls `Chrono.now` with the effect `Clock`, so `uses Database` on `Ledger.check` cannot accept it.",
-            "app/Shop/Opening.sharp:7:9 incompatible-effects: `Opening.check` reaches `Stamp.Stamp`, which calls `Chrono.now` with the effect `Clock`, so `uses Database` on `Ledger.check` cannot accept it.",
+            "app/Shop/Across.sharp:7:9 incompatible-effects: `Across.check` reaches `Stamp.now`, which calls `Chrono.now` with the effect `Clock`, so `uses Database` on `Ledger.check` cannot accept it.",
+            shelf_default,
         ]
     );
     assert_eq!(
@@ -34423,10 +34550,10 @@ fn a_call_that_leaves_an_argument_out_has_the_effects_of_its_default() {
             leaving, building, through, stamping, ledger, stamp, stamped, shelf, plain, timed, toucher, NOW, CLOCK_STUB
         ]),
         [
-            "app/Shop/Leaving.sharp:7:9 incompatible-effects: `Leaving.check` reaches `Stamp.Stamp`, which calls `Chrono.now` with the effect `Clock`, so `uses Database` on `Ledger.check` cannot accept it.",
-            "app/Shop/Building.sharp:7:9 incompatible-effects: `Building.check` reaches `Stamp.Stamp`, which calls `Chrono.now` with the effect `Clock`, so `uses Database` on `Ledger.check` cannot accept it.",
-            "app/Shop/Through.sharp:7:9 incompatible-effects: `Through.check` reaches `Stamp.Stamp`, which calls `Chrono.now` with the effect `Clock`, so `uses Database` on `Ledger.check` cannot accept it.",
-            "app/Shop/Stamping.sharp:5:38 incompatible-effects: `Stamping.touch(stamp)` reaches `Stamp.Stamp`, which calls `Chrono.now` with the effect `Clock`, so the pure `Toucher.touch` cannot accept it.",
+            "app/Shop/Leaving.sharp:7:9 incompatible-effects: `Leaving.check` reaches `Stamp.now`, which calls `Chrono.now` with the effect `Clock`, so `uses Database` on `Ledger.check` cannot accept it.",
+            "app/Shop/Through.sharp:7:9 incompatible-effects: `Through.check` reaches `Stamp.now`, which calls `Chrono.now` with the effect `Clock`, so `uses Database` on `Ledger.check` cannot accept it.",
+            "app/Shop/Stamping.sharp:5:38 incompatible-effects: `Stamping.touch(stamp)` reaches `Stamp.now`, which calls `Chrono.now` with the effect `Clock`, so the pure `Toucher.touch` cannot accept it.",
+            shelf_default,
         ]
     );
 }
@@ -34438,11 +34565,11 @@ fn a_call_that_leaves_an_argument_out_has_the_effects_of_its_default() {
 fn an_attribute_constructor_s_default_has_no_effects() {
     let stamp = (
         "app/Shop/Stamp.sharp",
-        "namespace App.Shop;\n\nimport Acme.Chrono;\n\npublic class Stamp\n{\n    public Stamp()\n    {\n        Chrono.now();\n    }\n}\n",
+        "namespace App.Shop;\n\nimport Acme.Chrono;\n\npublic class Stamp\n{\n    public static Stamp now()\n    {\n        Chrono.now();\n\n        return new Stamp();\n    }\n}\n",
     );
     let column = (
         "app/Shop/Column.sharp",
-        "namespace App.Shop;\n\n[Attribute]\npublic class Column\n{\n    public Column(string name = \"\", Stamp? stamp = new Stamp()) { }\n}\n",
+        "namespace App.Shop;\n\n[Attribute]\npublic class Column\n{\n    public Column(string name = \"\", Stamp? stamp = Stamp.now()) { }\n}\n",
     );
     let label = (
         "app/Shop/Label.sharp",
@@ -34453,7 +34580,7 @@ fn an_attribute_constructor_s_default_has_no_effects() {
     assert_eq!(
         effect_issues(&[column, stamp, NOW, CLOCK_STUB]),
         [
-            "app/Shop/Column.sharp:6:52 incompatible-effects: The default of `stamp` in the constructor of `Column` reaches `Stamp.Stamp`, which calls `Chrono.now` with the effect `Clock`, and an attribute has no effects. Help: Give the attribute constants, and do the work in the code that reads it.",
+            "app/Shop/Column.sharp:6:52 incompatible-effects: The default of `stamp` in the constructor of `Column` reaches `Stamp.now`, which calls `Chrono.now` with the effect `Clock`, and an attribute has no effects. Help: Give the attribute constants, and do the work in the code that reads it.",
         ]
     );
 }

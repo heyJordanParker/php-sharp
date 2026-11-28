@@ -340,7 +340,7 @@ impl<'input> Converter<'input, '_> {
 
     /// Records `class` when it is plain PHP no `extern` line declares: a call, a `new` or a property read through it
     /// needs a line (spec section 29).
-    pub(super) fn undeclared_class(&mut self, class: Word) {
+    pub(crate) fn undeclared_class(&mut self, class: Word) {
         let codebase = self.input.codebase;
         let Some(class) = codebase.get_class_like(class) else {
             return;

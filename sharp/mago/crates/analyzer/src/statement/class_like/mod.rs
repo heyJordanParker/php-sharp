@@ -1326,7 +1326,8 @@ where
     }
 
     context.prepare_class_initializers(class_like_metadata)?;
-    if context.codebase.parses(class_like_metadata.name) {
+    // A backed struct's `parse` reads its value, and runs its constructor as any struct's does, so it records one too.
+    if context.codebase.generates_parse(class_like_metadata.name) {
         record_parse(context, artifacts, class_like_metadata);
     }
     if class_like_metadata.flags.is_sharp() {

@@ -209,6 +209,18 @@ impl Converter<'_, '_> {
         let constructor = self.input.codebase.get_declaring_method(parent, word("__construct"));
         let arguments = match (first, constructor) {
             (Some((statement, call)), Some(constructor)) => {
+                // The `: super(…)` runs the nearest plain PHP ancestor's constructor, whose `extern` line it takes, as a
+                // `new` does (spec section 29), so a class no line declares needs one.
+                let codebase = self.input.codebase;
+                let plain = std::iter::successors(codebase.get_class_like(parent), |class| {
+                    class.direct_parent_class.and_then(|parent| codebase.get_class_like(parent))
+                })
+                .find(|class| !class.flags.is_sharp());
+                if let Some(plain) = plain
+                    && codebase.extern_of_method(plain.name, word("__construct")).is_none()
+                {
+                    self.undeclared_class(plain.name);
+                }
                 self.arguments(&call.argument_list, Some(constructor));
                 let list = call.argument_list.span();
                 let arguments = self.edits.render(self.source, list.start.offset, list.end.offset);

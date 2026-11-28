@@ -927,12 +927,11 @@ fn every_class_like_directly_in_sharp_is_a_default_name() {
 #[test]
 fn the_default_class_likes_are_generated_from_the_standard_library_and_the_prelude() {
     let mago = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let available = mago_database::process::output(std::process::Command::new("php").arg("--version"))
-        .is_ok_and(|output| output.status.success());
-    assert!(available || std::env::var_os("MAGO_REQUIRE_PHP_SDK_TESTS").is_none(), "PHP is required to generate");
-    if !available {
-        return;
-    }
+    assert!(
+        mago_database::process::output(std::process::Command::new("php").arg("--version"))
+            .is_ok_and(|output| output.status.success()),
+        "`php` doesn't run: build the engine with `sharp/bin/build-mago`."
+    );
 
     let output = mago_database::process::output(
         std::process::Command::new("php")

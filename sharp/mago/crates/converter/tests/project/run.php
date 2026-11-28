@@ -11,6 +11,7 @@ use Proof\Shop\Feed;
 use Proof\Shop\Label;
 use Proof\Shop\Ledger;
 use Proof\Shop\Note;
+use Proof\Shop\Visit;
 use Proof\Shop\Order;
 use Proof\Shop\Pair;
 use Proof\Shop\Reply;
@@ -162,6 +163,8 @@ foreach ($through as $key => $item) {
     echo var_export($key, true), '=', $item, ' ';
 }
 echo get_debug_type($through), "\n";
+
+echo (new Visit('ada'))->guest, "\n";
 
 $cat = new Cat('tom');
 $bird = new Bird('tweety');

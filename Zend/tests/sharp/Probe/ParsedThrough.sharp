@@ -1,0 +1,13 @@
+namespace App.Probe;
+
+// Binds the parse of a backed struct and of a final class, found through methods(), with createInvoker, spec sections
+// 10, 25 and 29: neither has an effect, so each fits a function type with no uses.
+public static class ParsedThrough
+{
+    static Function<Any?(List<Any?>)> invoker(Class<Object> type)
+        => type.methods().first(method => method.name == "parse").createInvoker<Function<Any?(List<Any?>)>>();
+
+    public static Any? userId() => ParsedThrough.invoker(typeof(UserId))([7]);
+
+    public static Any? money() => ParsedThrough.invoker(typeof(Money))([["cents": 7]]);
+}

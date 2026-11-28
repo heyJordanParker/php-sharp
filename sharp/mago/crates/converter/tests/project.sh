@@ -8,7 +8,9 @@ set -uo pipefail
 # - each file mago convert refuses stays plain PHP, and every other file converts
 # - the report names the selection by a string fixed at compile time that keeps src/Shop/Reply.php plain PHP
 # - src/Stubs/Externs.sharp holds the one `extern namespace` line the converted files need, for acme/format's
-#   `shout()`, and a `uses any` line for each plain PHP class and function they reach that no `extern` line declares
+#   `shout()`, and a `uses any` line for each plain PHP class and function they reach that no `extern` line declares,
+#   with a `__construct uses none` line for each such class whose constructor only stores what it is given
+# - a subclass whose plain PHP parent's constructor does more, src/Shop/Visit.php, stays plain PHP with the refusal
 # - the index holds each conversion as a rename alone, `R100`, and `git log --follow` reaches the plain PHP file
 # - `mago compile` accepts every file, the plain PHP subclasses of converted classes included
 # - `mago analyze` has no new error, and only the warnings decision 9 expects
@@ -24,7 +26,8 @@ mago=("${TEST_MAGO_EXECUTABLE:-$build/mago/debug/mago}" --no-version-check --col
 project="$1"
 converted=(src/Box.php src/Spec.php src/Shop/Coupon.php src/Shop/Crate.php src/Shop/Label.php src/Shop/Note.php src/Shop/Order.php
     src/Shop/Shelf.php src/Shop/Source.php src/Shop/Stock.php src/Shop/Tagged.php src/Shop/Tally.php)
-plain=(src/Factory.php src/Shop/Counter.php src/Shop/Feed.php src/Shop/Ledger.php src/Shop/Pair.php src/Shop/Reply.php)
+plain=(src/Factory.php src/Shop/Counter.php src/Shop/Feed.php src/Shop/Ledger.php src/Shop/Pair.php src/Shop/Reply.php
+    src/Shop/Visit.php)
 expected_warnings='redundant-docblock-type'
 
 # Prints the command on stderr, so a file its output is saved in holds the output alone.
@@ -67,6 +70,8 @@ for file in "${plain[@]}"; do
 done
 grep -qF "src/Shop/Reply.php:11, in Reply::agreed(), at line 9 of its PHP#: error invalid-operand: \`==\` compares \`answer\` with \`'yes'\`, a string fixed at compile time" ../convert ||
     fail "the report doesn't name the selection that keeps src/Shop/Reply.php plain PHP"
+grep -qF "\`Visit.Visit\` calls \`Stamped.__construct\`, which may have any effect, and a constructor has no effects." ../convert ||
+    fail "the report doesn't name the parent constructor that keeps src/Shop/Visit.php plain PHP"
 for file in "${converted[@]}"; do
     [ -f "${file%.php}.sharp" ] || fail "$file did not convert"
     [ ! -f "$file" ] || fail "$file is still there"
@@ -74,7 +79,8 @@ done
 grep -q "Converted ${#converted[@]} files to PHP#, and ${#plain[@]} files stay plain PHP." ../convert || fail "the summary"
 grep -qx 'namespace Proof.Stubs;' src/Stubs/Externs.sharp && grep -qx 'extern namespace Acme.Format for shout;' src/Stubs/Externs.sharp ||
     fail "src/Stubs/Externs.sharp lacks the extern namespace line shout() needs"
-grep '^extern ' src/Stubs/Externs.sharp | grep -vE '^extern (namespace Acme\.Format for shout|[A-Za-z]+(\.[a-z_]+)? uses any);$' &&
+grep '^extern ' src/Stubs/Externs.sharp |
+    grep -vE '^extern (namespace Acme\.Format for shout|[A-Za-z]+(\.[a-z_]+)? uses any|[A-Za-z]+\.__construct uses none);$' &&
     fail "src/Stubs/Externs.sharp holds an extern line mago convert doesn't write"
 
 step git diff --cached -M --stat

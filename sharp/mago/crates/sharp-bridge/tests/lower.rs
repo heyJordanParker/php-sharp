@@ -35714,11 +35714,12 @@ fn a_class_parses_as_a_struct_does() {
     );
 }
 
-/// Spec sections 10 and 29: the `parse` a class gets carries its whole type, as a declared method does,
-/// with the effects of what `parse` runs: the main constructor, the `set` accessor of a property it writes, and the
-/// `parse` of a class a field holds, here a fake of an abstract effect class.
+/// Spec sections 10 and 29: the `parse` a class gets carries its whole type, as a declared method does, and building
+/// an object has no effect, so it lists none: not the main constructor's, which calls `Ledger.opened()` and is
+/// refused where it calls it, not the `set` accessor's of a property it writes, which records into a field, and not the
+/// `parse`'s of a class a field holds, here a member of an abstract effect class.
 #[test]
-fn a_generated_parse_lists_the_effects_of_what_it_runs() {
+fn a_generated_parse_is_pure() {
     let files = lowered_each(
         &[
             (
@@ -35736,7 +35737,7 @@ fn a_generated_parse_lists_the_effects_of_what_it_runs() {
             ),
             (
                 "src/App/Order.sharp",
-                "namespace App;\n\npublic class Order\n{\n    public Order(int id)\n    {\n        this.id = id + Ledger.opened();\n    }\n\n    public int id { get; }\n\n    public string note { get; set => field = Audit.cleaned(value); } = \"\";\n\n    public List<Line> lines { get; init; } = [];\n}\n",
+                "namespace App;\n\npublic class Order\n{\n    public Order(int id)\n    {\n        this.id = id + Ledger.opened();\n    }\n\n    public int id { get; }\n\n    public string record { get; private set; } = \"\";\n\n    public string note { get; set { this.record = this.record + value; field = value; } } = \"\";\n\n    public List<Line> lines { get; init; } = [];\n}\n",
             ),
         ],
         &[],
@@ -35749,7 +35750,7 @@ fn a_generated_parse_lists_the_effects_of_what_it_runs() {
         indoc! {r#"
             SHARP_TYPE_ARGS
               ZVAL "Sharp\\Result"
-              ZVAL "Function<Sharp.Result<App.Order, Sharp.ParseError>(Map<string, Any?>|Object) uses App.Audit, App.Ledger, App.Lines>"
+              ZVAL "Function<Sharp.Result<App.Order, Sharp.ParseError>(Map<string, Any?>|Object)>"
         "#}
     );
 }
@@ -37067,7 +37068,7 @@ fn a_backed_struct_with_no_fields_holds_the_value_its_constructor_takes() {
                         ZVAL "value"
               SHARP_TYPE_ARGS
                 ZVAL "Sharp\\Result"
-                ZVAL ": Sharp.Result<App.UserId, Sharp.ParseError>"
+                ZVAL "Function<Sharp.Result<App.UserId, Sharp.ParseError>(int)>"
               null
         "##}
     );

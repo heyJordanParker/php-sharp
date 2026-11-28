@@ -462,9 +462,7 @@ final class DynamicProxy
 
 #[test]
 fn external_providers_receive_complete_invocation_context() -> Result<(), Box<dyn std::error::Error>> {
-    if !php_sdk_is_available() {
-        return Ok(());
-    }
+    require_php_sdk();
 
     let observation = analyze_with_fixture("src/invocation.php", SOURCE, &[])?;
     let mut codes: Vec<&str> = observation.issues.iter().filter_map(|(code, _)| code.as_deref()).collect();
@@ -529,9 +527,7 @@ fn external_providers_receive_complete_invocation_context() -> Result<(), Box<dy
 
 #[test]
 fn analyzer_without_method_providers_sends_no_method_request() -> Result<(), Box<dyn std::error::Error>> {
-    if !php_sdk_is_available() {
-        return Ok(());
-    }
+    require_php_sdk();
 
     let observation =
         analyze_with_fixture("src/invocation.php", NO_METHOD_PROVIDER_SOURCE, &["MAGO_INVOCATION_FUNCTION_ONLY"])?;
@@ -543,9 +539,7 @@ fn analyzer_without_method_providers_sends_no_method_request() -> Result<(), Box
 
 #[test]
 fn declined_dynamic_methods_preserve_non_documented_method_diagnostics() -> Result<(), Box<dyn std::error::Error>> {
-    if !php_sdk_is_available() {
-        return Ok(());
-    }
+    require_php_sdk();
 
     let observation =
         analyze_with_fixture("src/invocation.php", UNDOCUMENTED_METHOD_SOURCE, &["MAGO_INVOCATION_FUNCTION_ONLY"])?;
@@ -572,9 +566,7 @@ fn declined_dynamic_methods_preserve_non_documented_method_diagnostics() -> Resu
 #[test]
 fn a_forwarded_call_reaches_the_magic_method_of_the_object_it_is_forwarded_to() -> Result<(), Box<dyn std::error::Error>>
 {
-    if !php_sdk_is_available() {
-        return Ok(());
-    }
+    require_php_sdk();
 
     let observation =
         analyze_with_fixture("src/invocation.php", FORWARDED_METHOD_SOURCE, &["MAGO_INVOCATION_FUNCTION_ONLY"])?;
@@ -593,9 +585,7 @@ fn a_forwarded_call_reaches_the_magic_method_of_the_object_it_is_forwarded_to() 
 
 #[test]
 fn declined_missing_methods_preserve_non_existent_method_diagnostics() -> Result<(), Box<dyn std::error::Error>> {
-    if !php_sdk_is_available() {
-        return Ok(());
-    }
+    require_php_sdk();
 
     let observation = analyze_with_fixture("src/invocation.php", MISSING_METHOD_SOURCE, &[])?;
     assert_eq!(
@@ -612,9 +602,7 @@ fn declined_missing_methods_preserve_non_existent_method_diagnostics() -> Result
 
 #[test]
 fn declined_property_initialization_preserves_uninitialized_diagnostic() -> Result<(), Box<dyn std::error::Error>> {
-    if !php_sdk_is_available() {
-        return Ok(());
-    }
+    require_php_sdk();
 
     let observation = analyze_with_fixture(
         "src/invocation.php",
@@ -630,9 +618,7 @@ fn declined_property_initialization_preserves_uninitialized_diagnostic() -> Resu
 
 #[test]
 fn external_issue_filters_batch_and_remove_selected_native_diagnostics() -> Result<(), Box<dyn std::error::Error>> {
-    if !php_sdk_is_available() {
-        return Ok(());
-    }
+    require_php_sdk();
 
     let observation = analyze_with_fixture(
         "src/invocation.php",
@@ -651,9 +637,7 @@ fn external_issue_filters_batch_and_remove_selected_native_diagnostics() -> Resu
 #[test]
 fn effective_signatures_name_the_logical_callable_and_parameter_in_diagnostics()
 -> Result<(), Box<dyn std::error::Error>> {
-    if !php_sdk_is_available() {
-        return Ok(());
-    }
+    require_php_sdk();
 
     let observation = analyze_with_fixture("src/invocation.php", EFFECTIVE_SIGNATURE_DIAGNOSTIC_SOURCE, &[])?;
     assert_eq!(
@@ -690,9 +674,7 @@ const REPORT: (&str, &str) = (
 
 #[test]
 fn node_hooks_see_a_sharp_static_call_as_static_as_in_php() -> Result<(), Box<dyn std::error::Error>> {
-    if !php_sdk_is_available() {
-        return Ok(());
-    }
+    require_php_sdk();
 
     const PHP: &str = "<?php\n\nnamespace Demo;\n\nclass Calc\n{\n    public static function make(Calc $calc): Calc\n    {\n        return $calc;\n    }\n\n    public function add(int $value): int\n    {\n        return $value;\n    }\n}\n\nclass Report\n{\n    public static function total(Calc $calc): int\n    {\n        return Calc::make($calc)->add(1);\n    }\n}\n";
 
@@ -717,9 +699,7 @@ fn node_hooks_see_a_sharp_static_call_as_static_as_in_php() -> Result<(), Box<dy
 #[test]
 fn node_hooks_see_a_sharp_call_of_a_global_function_as_a_function_call_as_in_php()
 -> Result<(), Box<dyn std::error::Error>> {
-    if !php_sdk_is_available() {
-        return Ok(());
-    }
+    require_php_sdk();
 
     const LARGEST: (&str, &str) = (
         "src/Tools/largest.php",
@@ -755,9 +735,7 @@ fn node_hooks_see_a_sharp_call_of_a_global_function_as_a_function_call_as_in_php
 #[test]
 fn node_hooks_see_a_sharp_call_of_self_a_case_and_a_local_as_the_php_that_means_it()
 -> Result<(), Box<dyn std::error::Error>> {
-    if !php_sdk_is_available() {
-        return Ok(());
-    }
+    require_php_sdk();
 
     const RESULT: (&str, &str) = (
         "src/PaymentResult.sharp",
@@ -790,9 +768,7 @@ fn node_hooks_see_a_sharp_call_of_self_a_case_and_a_local_as_the_php_that_means_
 /// refused it with "A call node has no argument list." and stopped the analysis of the file.
 #[test]
 fn node_hooks_read_each_sharp_call_form_and_its_type_arguments() -> Result<(), Box<dyn std::error::Error>> {
-    if !php_sdk_is_available() {
-        return Ok(());
-    }
+    require_php_sdk();
 
     const BOX: (&str, &str) =
         ("src/Box.sharp", "namespace Demo;\n\npublic class Box<T>\n{\n    public Box(public T item { get; }) { }\n}\n");
@@ -835,9 +811,7 @@ fn node_hooks_read_each_sharp_call_form_and_its_type_arguments() -> Result<(), B
 #[test]
 fn node_hooks_see_a_sharp_call_of_a_namespace_function_as_a_call_of_that_function()
 -> Result<(), Box<dyn std::error::Error>> {
-    if !php_sdk_is_available() {
-        return Ok(());
-    }
+    require_php_sdk();
 
     const PDF: (&str, &str) = (
         "src/pdf.php",
@@ -874,9 +848,7 @@ fn node_hooks_see_a_sharp_call_of_a_namespace_function_as_a_call_of_that_functio
 /// as the compile resolves it, `Sharp\Equatable`, never as a class of the file's own namespace.
 #[test]
 fn node_hooks_read_a_built_in_bound_as_the_compile_resolves_it() -> Result<(), Box<dyn std::error::Error>> {
-    if !php_sdk_is_available() {
-        return Ok(());
-    }
+    require_php_sdk();
 
     const SHARP: (&str, &str) = (
         "src/FieldMapping.sharp",
@@ -895,9 +867,7 @@ fn node_hooks_read_a_built_in_bound_as_the_compile_resolves_it() -> Result<(), B
 /// A release gave the machine in a pattern. A value pattern's expression has the case's type, where that release gave it none.
 #[test]
 fn node_hooks_read_a_case_s_dotted_name_and_value_as_the_case() -> Result<(), Box<dyn std::error::Error>> {
-    if !php_sdk_is_available() {
-        return Ok(());
-    }
+    require_php_sdk();
 
     const STATUS: (&str, &str) = (
         "src/JourneyStatus.sharp",
@@ -933,9 +903,7 @@ fn node_hooks_read_a_case_s_dotted_name_and_value_as_the_case() -> Result<(), Bo
 /// method that carries it.
 #[test]
 fn a_method_search_finds_a_method_by_a_sharp_attribute_as_by_a_plain_one() -> Result<(), Box<dyn std::error::Error>> {
-    if !php_sdk_is_available() {
-        return Ok(());
-    }
+    require_php_sdk();
 
     // The analysis here runs without PHP's stubs, so neither class is marked `Attribute`, and each use is reported as
     // one: a method search reads the name of each attribute a method carries, whatever class it names.
@@ -969,9 +937,7 @@ fn a_method_search_finds_a_method_by_a_sharp_attribute_as_by_a_plain_one() -> Re
 /// `total` or a plain override that carries no attribute.
 #[test]
 fn a_method_search_finds_each_matrix_method_a_sharp_attribute_marks() -> Result<(), Box<dyn std::error::Error>> {
-    if !php_sdk_is_available() {
-        return Ok(());
-    }
+    require_php_sdk();
 
     const MARKED: (&str, &str) = ("src/Probe/Marked.sharp", "namespace Probe;\n\npublic class Marked\n{\n}\n");
     const LEDGER: (&str, &str) = (
@@ -1008,9 +974,7 @@ fn a_method_search_finds_each_matrix_method_a_sharp_attribute_marks() -> Result<
 
 #[test]
 fn a_hook_that_targets_static_calls_receives_a_sharp_static_call() -> Result<(), Box<dyn std::error::Error>> {
-    if !php_sdk_is_available() {
-        return Ok(());
-    }
+    require_php_sdk();
 
     const PHP: &str = "<?php\n\nnamespace Demo;\n\nclass Calc\n{\n    public static function make(Calc $calc): Calc\n    {\n        return $calc;\n    }\n\n    public function add(int $value): int\n    {\n        return $value;\n    }\n}\n\nclass Report\n{\n    public static function total(Calc $calc): int\n    {\n        return Calc::make($calc)->add(1);\n    }\n}\n";
 
@@ -1026,9 +990,7 @@ fn a_hook_that_targets_static_calls_receives_a_sharp_static_call() -> Result<(),
 
 #[test]
 fn a_method_call_hook_receives_a_sharp_static_call() -> Result<(), Box<dyn std::error::Error>> {
-    if !php_sdk_is_available() {
-        return Ok(());
-    }
+    require_php_sdk();
 
     const SHARP: [(&str, &str); 2] = [
         (
@@ -1054,9 +1016,7 @@ fn a_method_call_hook_receives_a_sharp_static_call() -> Result<(), Box<dyn std::
 
 #[test]
 fn hooks_without_the_subtree_split_php_method_and_static_calls() -> Result<(), Box<dyn std::error::Error>> {
-    if !php_sdk_is_available() {
-        return Ok(());
-    }
+    require_php_sdk();
 
     const PHP: &str = "<?php\n\nnamespace Demo;\n\nclass Calc\n{\n    public static function make(Calc $calc): Calc\n    {\n        return $calc;\n    }\n\n    public function add(int $value): int\n    {\n        return $value;\n    }\n}\n\nclass Report\n{\n    public static function total(Calc $calc): int\n    {\n        return Calc::make($calc)->add(1);\n    }\n}\n";
 
@@ -1073,9 +1033,7 @@ fn hooks_without_the_subtree_split_php_method_and_static_calls() -> Result<(), B
 
 #[test]
 fn hooks_without_the_subtree_split_sharp_method_and_static_calls() -> Result<(), Box<dyn std::error::Error>> {
-    if !php_sdk_is_available() {
-        return Ok(());
-    }
+    require_php_sdk();
 
     let observation = analyze_files_with_fixture(&[CALC, REPORT], &["MAGO_INVOCATION_BARE_CALL_HOOKS"])?;
 
@@ -1096,9 +1054,7 @@ fn hooks_without_the_subtree_split_sharp_method_and_static_calls() -> Result<(),
 /// the twins are two methods, spec section 24.
 #[test]
 fn a_provider_and_a_hook_of_a_sharp_method_reach_it_and_not_its_twin() -> Result<(), Box<dyn std::error::Error>> {
-    if !php_sdk_is_available() {
-        return Ok(());
-    }
+    require_php_sdk();
 
     const BOX: (&str, &str) = (
         "src/Box.sharp",
@@ -1126,9 +1082,7 @@ fn a_provider_and_a_hook_of_a_sharp_method_reach_it_and_not_its_twin() -> Result
 /// lowering, the compile analyzes each file again, which asks the provider again and runs no hook.
 #[test]
 fn a_compile_runs_each_provider_and_hook_of_a_sharp_file_once() -> Result<(), Box<dyn std::error::Error>> {
-    if !php_sdk_is_available() {
-        return Ok(());
-    }
+    require_php_sdk();
 
     const BOX: (&str, &str) = (
         "src/Box.sharp",
@@ -1273,8 +1227,8 @@ fn fixture_settings() -> Settings {
     settings
 }
 
-fn php_sdk_is_available() -> bool {
-    common::php_sdk_is_available(Path::new(env!("CARGO_MANIFEST_DIR")), "the external analyzer invocation tests")
+fn require_php_sdk() {
+    common::require_php_sdk(Path::new(env!("CARGO_MANIFEST_DIR")));
 }
 
 struct AnalysisObservation {

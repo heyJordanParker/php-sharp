@@ -128,6 +128,9 @@ struct FileState {
     entry_keys: CodebaseEntryKeys,
     unreconciled_analysis_issues: IssueCollection,
     analysis_issues: IssueCollection,
+    /// The file's parse errors, which `analysis_issues` holds too, and which are all a scan reports of the file, so a
+    /// scan from an analysis's state reports what a scan from scratch does.
+    parse_issues: IssueCollection,
     codebase_issues: IssueCollection,
     late_symbol_references: SymbolReferences,
     /// What the file's analysis read from the codebase, kept apart from the references it contributes: a read only
@@ -170,10 +173,6 @@ struct Persisted<'state> {
     /// The codebase without the parts the tree's other blobs hold: what no file owns and no copy of a codebase shares,
     /// as the derived maps and the prelude's constants.
     codebase: Cow<'state, CodebaseMetadata>,
-    symbol_references: Cow<'state, SymbolReferences>,
-    native_symbol_references: Cow<'state, SymbolReferences>,
-    external_symbol_references: Cow<'state, SymbolReferences>,
-    late_symbol_references: Cow<'state, SymbolReferences>,
     before_analysis_reads: Cow<'state, ExtensionReads>,
     codebase_issues: Cow<'state, IssueCollection>,
     lifecycle_issues: Cow<'state, IssueCollection>,
@@ -189,8 +188,22 @@ struct Persisted<'state> {
     autoloaded: Vec<PathBuf>,
 }
 
+/// The reference graphs of the state the last analysis left, which [`IncrementalAnalysisService::persist`] encodes into
+/// the [`REFERENCES`] blob of its tree, and which a scan-only service's [`IncrementalAnalysisService::restore`] never
+/// reads, since a scan analyzes no file.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ReferenceGraphs<'state> {
+    all: Cow<'state, SymbolReferences>,
+    native: Cow<'state, SymbolReferences>,
+    external: Cow<'state, SymbolReferences>,
+    late: Cow<'state, SymbolReferences>,
+}
+
 /// The name of the blob of an analysis's tree that holds its [`Persisted`] state, after the key it was stored under.
 const STATE: &[u8] = b"state";
+
+/// The name of the blob of an analysis's tree that holds its [`ReferenceGraphs`].
+const REFERENCES: &[u8] = b"references";
 
 /// The name of the blob of an analysis's tree that holds the class-likes and function-likes no file owns: the prelude's,
 /// the standard library's and those of each vendor file the autoloader served.
@@ -257,6 +270,8 @@ struct SelectiveAnalysisOutput {
     /// The entries of the workers' class logs the analysis's responses reported.
     class_logs: ClassLogs,
     per_file_issues: HashMap<FileId, IssueCollection>,
+    /// The parse errors of each file the analysis analyzed, which its issues hold too.
+    per_file_parse_issues: HashMap<FileId, IssueCollection>,
     snapshots: Vec<Arc<FileAnalysisSnapshot>>,
     codebase_issues: IssueCollection,
     per_file_effect_summaries: HashMap<FileId, Vec<EffectSummary>>,
@@ -636,10 +651,6 @@ impl IncrementalAnalysisService {
 
         let state = Persisted {
             codebase: Cow::Owned(rest),
-            symbol_references: Cow::Borrowed(&self.symbol_references),
-            native_symbol_references: Cow::Borrowed(&self.native_symbol_references),
-            external_symbol_references: Cow::Borrowed(&self.external_symbol_references),
-            late_symbol_references: Cow::Borrowed(&self.late_symbol_references),
             before_analysis_reads: Cow::Borrowed(&self.before_analysis_reads),
             codebase_issues: Cow::Borrowed(&self.codebase_issues),
             lifecycle_issues: Cow::Borrowed(&self.lifecycle_issues),
@@ -664,8 +675,15 @@ impl IncrementalAnalysisService {
             stored.len(),
             bytes.len()
         );
+        let references = ReferenceGraphs {
+            all: Cow::Borrowed(&self.symbol_references),
+            native: Cow::Borrowed(&self.native_symbol_references),
+            external: Cow::Borrowed(&self.external_symbol_references),
+            late: Cow::Borrowed(&self.late_symbol_references),
+        };
         let mut tree = Tree::new();
         tree.insert(STATE, Kind::Blob, objects.write_blob(&bytes).map_err(not_stored)?);
+        tree.insert(REFERENCES, Kind::Blob, objects.write_blob(&encode(&references)?).map_err(not_stored)?);
         for (name, part, _) in &stored {
             tree.insert(name.clone(), Kind::Blob, part.id);
         }
@@ -703,8 +721,26 @@ impl IncrementalAnalysisService {
         }) else {
             return Ok(false);
         };
-        let named: Vec<(Vec<u8>, ObjectId)> =
-            tree.iter().filter(|(name, ..)| *name != STATE).map(|(name, _, id)| (name.to_vec(), id)).collect();
+        let references = if self.scan_only {
+            None
+        } else {
+            let Some(Ok((references, _))) =
+                tree.get(REFERENCES).and_then(|(_, id)| objects.read_blob(id).ok()).map(|bytes| {
+                    bincode::serde::decode_from_slice::<ReferenceGraphs<'static>, _>(
+                        &bytes,
+                        bincode::config::standard(),
+                    )
+                })
+            else {
+                return Ok(false);
+            };
+            Some(references)
+        };
+        let named: Vec<(Vec<u8>, ObjectId)> = tree
+            .iter()
+            .filter(|(name, ..)| *name != STATE && *name != REFERENCES)
+            .map(|(name, _, id)| (name.to_vec(), id))
+            .collect();
         let Some(parts) = named
             .into_par_iter()
             .map(|(name, id)| {
@@ -745,10 +781,12 @@ impl IncrementalAnalysisService {
         codebase.populate_derived_maps();
         self.codebase = codebase;
         *self.stored.get_mut().unwrap_or_else(PoisonError::into_inner) = stored;
-        self.symbol_references = state.symbol_references.into_owned();
-        self.native_symbol_references = state.native_symbol_references.into_owned();
-        self.external_symbol_references = state.external_symbol_references.into_owned();
-        self.late_symbol_references = state.late_symbol_references.into_owned();
+        if let Some(references) = references {
+            self.symbol_references = references.all.into_owned();
+            self.native_symbol_references = references.native.into_owned();
+            self.external_symbol_references = references.external.into_owned();
+            self.late_symbol_references = references.late.into_owned();
+        }
         self.before_analysis_reads = state.before_analysis_reads.into_owned();
         self.codebase_issues = state.codebase_issues.into_owned();
         self.lifecycle_issues = state.lifecycle_issues.into_owned();
@@ -1037,8 +1075,20 @@ impl IncrementalAnalysisService {
 
     /// Assembles the full issue list from codebase-level issues + all per-file cached issues.
     ///
-    /// This avoids storing a separate snapshot by reconstructing on demand.
+    /// This avoids storing a separate snapshot by reconstructing on demand. A scan reports the before-analysis hooks'
+    /// issues and each file's parse errors alone, whichever analysis left the state it rechecked.
     fn collect_all_issues(&self) -> IssueCollection {
+        let mut states = self.file_states.iter().collect::<Vec<_>>();
+        states.sort_unstable_by_key(|(file_id, _)| **file_id);
+        if self.scan_only {
+            let mut issues = self.lifecycle_issues.clone();
+            for (_, state) in states {
+                issues.extend(state.parse_issues.iter().cloned());
+            }
+
+            return issues;
+        }
+
         let total: usize = self.codebase_issues.len()
             + self.lifecycle_issues.len()
             + self
@@ -1046,9 +1096,6 @@ impl IncrementalAnalysisService {
                 .values()
                 .map(|s| s.analysis_issues.len() + s.project_issues.len() + s.codebase_issues.len())
                 .sum::<usize>();
-
-        let mut states = self.file_states.iter().collect::<Vec<_>>();
-        states.sort_unstable_by_key(|(file_id, _)| **file_id);
 
         let mut issues = IssueCollection::default();
         issues.reserve(total);
@@ -1091,9 +1138,21 @@ impl IncrementalAnalysisService {
         }
     }
 
+    /// Caches the parse errors of each file this run analyzed, writing each only where it changed.
+    fn store_parse_issues(&mut self, issues: HashMap<FileId, IssueCollection>) {
+        for (file_id, file_issues) in issues {
+            if let Some(state) = self.file_states.get_mut(&file_id)
+                && state.parse_issues != file_issues
+            {
+                state.parse_issues = file_issues;
+            }
+        }
+    }
+
     /// Takes `state` as the state of the file `file_id`, as its analysis this run left it, writing into the state the
     /// service holds only each field whose value changed, so a state equal to it stays the entry a store last held.
-    /// The effect summaries and project issues stay, since this run's project passes give each analyzed file both.
+    /// The effect summaries, project issues and parse issues stay, since this run's project passes and
+    /// [`Self::store_parse_issues`] give each analyzed file all three.
     fn take_file_state(&mut self, file_id: FileId, state: FileState) {
         let Some(held) = self.file_states.get_mut(&file_id) else {
             self.file_states.insert(file_id, Shared::new(state));
@@ -1406,6 +1465,7 @@ impl IncrementalAnalysisService {
                     entry_keys,
                     unreconciled_analysis_issues: IssueCollection::default(),
                     analysis_issues: IssueCollection::default(),
+                    parse_issues: IssueCollection::default(),
                     codebase_issues: IssueCollection::default(),
                     late_symbol_references: SymbolReferences::new(),
                     reads: AnalysisReads::default(),
@@ -1431,6 +1491,7 @@ impl IncrementalAnalysisService {
             before_analysis_reads,
             class_logs,
             per_file_issues,
+            per_file_parse_issues,
             snapshots,
             codebase_issues: all_codebase_issues,
             per_file_effect_summaries,
@@ -1478,6 +1539,7 @@ impl IncrementalAnalysisService {
         }
         self.store_project_passes(per_file_effect_summaries, per_file_project_issues);
         self.store_package_errors(per_file_package_errors);
+        self.store_parse_issues(per_file_parse_issues);
 
         self.codebase = merged_codebase;
         self.symbol_references = std::mem::take(&mut analysis_result.symbol_references);
@@ -1611,7 +1673,8 @@ impl IncrementalAnalysisService {
             }
         }
 
-        if changed_files.is_empty() && deleted_count == 0 {
+        // A restored state's first analysis runs the hooks over it, which this process's extension hosts never saw.
+        if changed_files.is_empty() && deleted_count == 0 && !self.codebase_scan_unsent {
             scan_phase.end();
             tracing::debug!("No files changed, reconstructing cached issues");
             let mut result = AnalysisResult::new(SymbolReferences::new());
@@ -2106,6 +2169,7 @@ impl IncrementalAnalysisService {
                 before_analysis_reads,
                 class_logs,
                 mut per_file_issues,
+                per_file_parse_issues,
                 snapshots,
                 codebase_issues: new_codebase_issues,
                 per_file_effect_summaries,
@@ -2191,6 +2255,7 @@ impl IncrementalAnalysisService {
                         entry_keys,
                         unreconciled_analysis_issues: analysis_issues.clone(),
                         analysis_issues,
+                        parse_issues: IssueCollection::default(),
                         codebase_issues,
                         late_symbol_references,
                         reads: reads_by_file.remove(&file_id).unwrap_or_default(),
@@ -2205,6 +2270,7 @@ impl IncrementalAnalysisService {
             }
             self.store_project_passes(per_file_effect_summaries, per_file_project_issues);
             self.store_package_errors(per_file_package_errors);
+            self.store_parse_issues(per_file_parse_issues);
 
             self.codebase = merged_codebase;
             if self.dropped_a_read(&extension_reads) {
@@ -2410,6 +2476,7 @@ impl IncrementalAnalysisService {
             before_analysis_reads,
             class_logs,
             mut per_file_issues,
+            per_file_parse_issues,
             snapshots,
             codebase_issues: new_codebase_issues,
             per_file_effect_summaries,
@@ -2495,6 +2562,7 @@ impl IncrementalAnalysisService {
                     entry_keys,
                     unreconciled_analysis_issues: analysis_issues.clone(),
                     analysis_issues,
+                    parse_issues: IssueCollection::default(),
                     codebase_issues,
                     late_symbol_references,
                     reads: reads_by_file.remove(&file_id).unwrap_or_default(),
@@ -2509,6 +2577,7 @@ impl IncrementalAnalysisService {
         }
         self.store_project_passes(per_file_effect_summaries, per_file_project_issues);
         self.store_package_errors(per_file_package_errors);
+        self.store_parse_issues(per_file_parse_issues);
 
         self.codebase = merged_codebase;
         if self.dropped_a_read(&extension_reads) {
@@ -3036,11 +3105,12 @@ impl IncrementalAnalysisService {
 
                 let program = parse_file_with_settings(arena, &source_file, parser_settings);
                 // A parse error is an error in every mode, so a scan, which analyzes no file, still reports it.
+                let parse_issues: IssueCollection = program.errors.iter().map(Issue::from).collect();
                 if self.scan_only {
-                    analysis_result.issues.extend(program.errors.iter().map(Issue::from));
+                    analysis_result.issues.extend(parse_issues.iter().cloned());
                     arena.reset();
 
-                    return Ok((file_id, analysis_result, None, Vec::new(), HashSet::default(), None));
+                    return Ok((file_id, analysis_result, parse_issues, None, Vec::new(), HashSet::default(), None));
                 }
                 let resolved_names = NameResolver::new(arena).resolve_in(
                     program,
@@ -3064,10 +3134,9 @@ impl IncrementalAnalysisService {
                 if summarized_files.contains(&file_id) {
                     let mut artifacts = analyzer.analyze_with_artifacts(program, &mut analysis_result)?;
                     let mut errors = AnalysisResult::new(SymbolReferences::new());
-                    errors.issues = program
-                        .errors
+                    errors.issues = parse_issues
                         .iter()
-                        .map(Issue::from)
+                        .cloned()
                         .chain(analysis_result.issues)
                         .filter(|issue| issue.level == Level::Error)
                         .collect();
@@ -3079,6 +3148,7 @@ impl IncrementalAnalysisService {
                     return Ok((
                         file_id,
                         errors,
+                        parse_issues,
                         None,
                         std::mem::take(&mut artifacts.effect_summaries),
                         HashSet::default(),
@@ -3093,12 +3163,12 @@ impl IncrementalAnalysisService {
                     let analyzer_issues = std::mem::take(&mut analysis_result.issues);
                     let analyzer_issues =
                         drop_follow_on_issues(&source_file, program.errors, &semantic_issues, analyzer_issues);
-                    analysis_result.issues.extend(program.errors.iter().map(Issue::from));
+                    analysis_result.issues.extend(parse_issues.iter().cloned());
                     analysis_result.issues.extend(semantic_issues);
                     analysis_result.issues.extend(analyzer_issues);
                     artifacts
                 } else {
-                    analysis_result.issues.extend(program.errors.iter().map(Issue::from));
+                    analysis_result.issues.extend(parse_issues.iter().cloned());
                     analysis_result.issues.extend(semantic_issues);
                     analyzer.analyze_with_artifacts(program, &mut analysis_result)?
                 };
@@ -3154,7 +3224,7 @@ impl IncrementalAnalysisService {
                     (artifacts.into_lowering_input(), reaches_extension(codebase, &analysis_result.symbol_references))
                 });
 
-                Ok((file_id, analysis_result, snapshot, effect_summaries, listings, lowering_input))
+                Ok((file_id, analysis_result, parse_issues, snapshot, effect_summaries, listings, lowering_input))
             })
             .collect::<Result<Vec<_>, OrchestratorError>>()?;
         if let Some(analyzing_bar) = analyzing_bar {
@@ -3181,6 +3251,7 @@ impl IncrementalAnalysisService {
         let mut aggregated_result = AnalysisResult::new(current_symbol_references);
         aggregated_result.issues = before.issues.into_iter().filter(in_project).collect();
         let mut per_file_issues: HashMap<FileId, IssueCollection> = HashMap::default();
+        let mut per_file_parse_issues: HashMap<FileId, IssueCollection> = HashMap::default();
         let mut snapshots = Vec::new();
         let mut per_file_effect_summaries: HashMap<FileId, Vec<EffectSummary>> = HashMap::default();
         // The sets each file's analysis read whole, which join what its extensions read from the codebase.
@@ -3188,7 +3259,7 @@ impl IncrementalAnalysisService {
         let mut lowering_inputs: HashMap<FileId, (LoweringInput, bool)> = HashMap::default();
         let mut per_file_package_errors: HashMap<FileId, IssueCollection> = HashMap::default();
 
-        for (file_id, result, snapshot, effect_summaries, listings, lowering_input) in results {
+        for (file_id, result, parse_issues, snapshot, effect_summaries, listings, lowering_input) in results {
             per_file_effect_summaries.insert(file_id, effect_summaries);
             if summarized_files.contains(&file_id) {
                 per_file_package_errors.insert(file_id, result.issues);
@@ -3199,6 +3270,7 @@ impl IncrementalAnalysisService {
             }
             aggregated_result.symbol_references.extend(result.symbol_references);
             per_file_issues.insert(file_id, result.issues);
+            per_file_parse_issues.insert(file_id, parse_issues);
             if !listings.is_empty() {
                 reads_by_file.insert(file_id, AnalysisReads { listings: listings.into(), ..AnalysisReads::default() });
             }
@@ -3392,6 +3464,7 @@ impl IncrementalAnalysisService {
             before_analysis_reads: before_analysis,
             class_logs,
             per_file_issues,
+            per_file_parse_issues,
             snapshots,
             codebase_issues,
             per_file_effect_summaries,
@@ -4189,7 +4262,7 @@ mod tests {
         let tree = objects.read_tree(root).expect("the tree reads");
 
         let mut differing = Vec::new();
-        for (name, _, id) in tree.iter().filter(|(name, ..)| *name != STATE) {
+        for (name, _, id) in tree.iter().filter(|(name, ..)| *name != STATE && *name != REFERENCES) {
             let stored = objects.read_blob(id).expect("the part reads");
             let (part, _) = bincode::serde::decode_from_slice::<PartBlob, _>(&stored, bincode::config::standard())
                 .expect("the part decodes");
@@ -4198,6 +4271,16 @@ mod tests {
             if once != stored || twice != stored {
                 differing.push(String::from_utf8_lossy(name).into_owned());
             }
+        }
+        let (_, id) = tree.get(REFERENCES).expect("the tree holds the reference graphs");
+        let stored = objects.read_blob(id).expect("the reference graphs read");
+        let (references, _) =
+            bincode::serde::decode_from_slice::<ReferenceGraphs<'static>, _>(&stored, bincode::config::standard())
+                .expect("the reference graphs decode");
+        let once = encode(&references).expect("the reference graphs encode");
+        let twice = encode(&references).expect("the reference graphs encode");
+        if once != stored || twice != stored {
+            differing.push(String::from_utf8_lossy(REFERENCES).into_owned());
         }
 
         assert_eq!(differing, Vec::<String>::new());
@@ -5791,16 +5874,18 @@ mod tests {
     }
 
     /// Spec section 29: `defaultValue()` has the effects of every initial value the program declares that is not
-    /// constant, so a default added in another file that creates a `Stamp`, whose constructor reads the clock, refuses
-    /// the pure caller in a watch, as a full analysis refuses it, though the caller's file is unchanged.
+    /// constant, so a static's initial value added in another file that calls `Stamp.now()`, which reads the clock,
+    /// refuses the pure caller in a watch, as a full analysis refuses it, though the caller's file is unchanged. A
+    /// constructor has no effects, so the clock read is a static method's.
     #[test]
     fn test_watch_an_initial_value_with_an_effect_refuses_a_pure_default_reader() {
         let ledger = "namespace App;\n\npublic interface Ledger\n{\n    bool marked(Class<Object> type);\n}\n";
         let values = "namespace App;\n\npublic class Values : Ledger\n{\n    public int count { get; set; } = 0;\n\n    public bool marked(Class<Object> type) => type.properties()[0].defaultValue() is int;\n}\n";
-        let stamp = "namespace App;\n\nimport Acme.Chrono;\n\npublic class Stamp\n{\n    public Stamp()\n    {\n        Chrono.now();\n    }\n}\n";
+        let stamp = "namespace App;\n\nimport Acme.Chrono;\n\npublic class Stamp\n{\n    public static Stamp now()\n    {\n        Chrono.now();\n\n        return new Stamp();\n    }\n}\n";
         let clock = "namespace App.Stubs;\n\nimport Acme.Chrono;\n\nextern Chrono.now uses Clock;\n";
         let now = "<?php\n\nnamespace Acme\\Chrono;\n\nfunction now(): int { return time(); }\n";
-        let kept = "namespace App;\n\npublic class Kept\n{\n    public Stamp stamp { get; set; } = new Stamp();\n}\n";
+        let kept =
+            "namespace App;\n\npublic class Kept\n{\n    public static Stamp stamp { get; set; } = Stamp.now();\n}\n";
         let files = [
             ("src/App/Ledger.sharp", ledger),
             ("src/App/Values.sharp", values),
@@ -5819,7 +5904,7 @@ mod tests {
         assert_eq!(
             incompatible_effects(&service),
             [
-                "`Values.marked` reaches `Stamp.Stamp`, which calls `Chrono.now` with the effect `Clock`, so the pure `Ledger.marked` cannot accept it."
+                "`Values.marked` reaches `Stamp.now`, which calls `Chrono.now` with the effect `Clock`, so the pure `Ledger.marked` cannot accept it."
             ]
         );
         assert_matches_full_with(&service, &db, "an initial value creating a Stamp added", make_library_watch_service);
