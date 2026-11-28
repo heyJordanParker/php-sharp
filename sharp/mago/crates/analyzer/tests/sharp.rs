@@ -32906,6 +32906,36 @@ fn a_named_constructor_has_no_effects() {
     );
 }
 
+/// Spec sections 10 and 29: a member is a type's `parse` by its whole signature, `static Result<Self, ParseError>
+/// parse(Any? value)`, so `Reader`'s instance `parse` is an ordinary method, which calls `Chrono.now` as `read` does,
+/// and a lambda that calls it is passed where `uses Clock` is allowed (#1204).
+#[test]
+fn a_method_named_parse_that_is_not_a_declared_parse_keeps_its_effects() {
+    let reader = (
+        "app/Shop/Reader.sharp",
+        "namespace App.Shop;\n\nimport Acme.Chrono;\n\ninternal final class Reader\n{\n    internal int parse() => Chrono.now();\n\n    internal int read() => Chrono.now();\n\n    internal static int run(Function<int() uses Clock> work) => work();\n\n    internal static int timed(Reader reader) => Reader.run(() => reader.parse() + reader.read());\n}\n",
+    );
+
+    assert_eq!(effect_issues(&[reader, CLOCK_STUB, NOW]), Vec::<String>::new());
+}
+
+/// Spec sections 10 and 29: a type's declared `parse` builds a value of it, so it has no effects, as a constructor has
+/// none.
+#[test]
+fn a_declared_parse_that_calls_an_effect_is_refused() {
+    let stamp = (
+        "app/Shop/Stamp.sharp",
+        "namespace App.Shop;\n\nimport Acme.Chrono;\n\npublic class Stamp\n{\n    public Stamp(public int at { get; }) { }\n\n    public static Result<Stamp, ParseError> parse(Any? value) => Result.Ok(new Stamp(Chrono.now()));\n}\n",
+    );
+
+    assert_eq!(
+        effect_issues(&[stamp, CLOCK_STUB, NOW]),
+        [
+            "app/Shop/Stamp.sharp:9:86 incompatible-effects: `Stamp.parse` calls `Chrono.now`, which has the effect `Clock`, and a constructor has no effects. Help: Take the value as a parameter, or build it in a static method.",
+        ]
+    );
+}
+
 /// A write runs the property's `set` or `init` body with the written value as `value`, so a body that changes `value`
 /// changes the object the caller wrote. Here that object is the getter's `this`, which a getter never writes.
 #[test]
