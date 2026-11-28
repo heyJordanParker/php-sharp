@@ -5330,3 +5330,55 @@ fn a_standard_library_compiled_file_of_another_release_is_refused() {
         printed(&output)
     );
 }
+
+/// The refusal of a standard library whose codex was compiled from other sources than the library beside it.
+fn other_sources_refusal() -> String {
+    format!(
+        "This project's PHP# standard library doesn't match its compiled codex: the codex was compiled from other sources. Reinstall heyjordanparker/php-sharp-composer {}.",
+        env!("MAGO_RELEASE")
+    )
+}
+
+/// A codex names the hash of the library sources it was compiled from, so a library file changed after it was written
+/// is refused, by a compile after one that passed and by a compile with no `.sharp/` folder, as a crate whose hash
+/// differs from the one its dependent recorded is (#1202).
+#[test]
+fn a_codex_compiled_from_other_library_sources_is_refused() {
+    let directory = library_project(&[("app/Order.sharp", ORDER)]);
+    let root = directory.path();
+    compile_succeeds(root);
+    let int = root.join("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Int.sharp");
+    let source = std::fs::read_to_string(&int).unwrap();
+    std::fs::write(&int, format!("{source}\n")).unwrap();
+
+    let incremental = compile(root);
+    std::fs::remove_dir_all(root.join(".sharp")).unwrap();
+    let cold = compile(root);
+
+    for output in [incremental, cold] {
+        assert!(!output.status.success(), "{}", printed(&output));
+        assert!(printed(&output).contains(&other_sources_refusal()), "{}", printed(&output));
+    }
+}
+
+/// The codex is an input of the compile, so a codex that doesn't match the library is refused by the next compile, and
+/// putting the matching one back makes the compile after it pass (#1202).
+#[test]
+fn a_corrected_codex_clears_the_refusal_incrementally() {
+    let directory = library_project(&[("app/Order.sharp", ORDER)]);
+    let root = directory.path();
+    compile_succeeds(root);
+    let codex = root.join("vendor/heyjordanparker/php-sharp-composer/.sharp/library.codex");
+    let matching = std::fs::read(&codex).unwrap();
+    let mut other = matching.clone();
+    let sources = matching.iter().position(|byte| *byte == b'\n').unwrap() + 1;
+    other[sources] ^= 0xff;
+    std::fs::write(&codex, other).unwrap();
+
+    let refused = compile(root);
+    std::fs::write(&codex, matching).unwrap();
+
+    assert!(!refused.status.success(), "{}", printed(&refused));
+    assert!(printed(&refused).contains(&other_sources_refusal()), "{}", printed(&refused));
+    compile_succeeds(root);
+}

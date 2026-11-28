@@ -12,7 +12,8 @@ use crate::error::OrchestratorError;
 /// The file of the standard library's `.sharp` folder that holds its codex.
 pub const LIBRARY_CODEX: &str = "library.codex";
 
-/// What a codex starts with, before the release that wrote it and a newline, which no release holds.
+/// What a codex starts with, before the release that wrote it, a newline and the hash of the sources it was compiled
+/// from, which no release holds.
 const MAGIC: &[u8; 8] = b"SHARPCDX";
 
 /// The standard library as one release compiled it.
@@ -47,15 +48,17 @@ impl LibraryCodex {
         }
     }
 
-    /// The bytes [`Self::decode`] reads back, which name `release`, the PHP# release that wrote them.
+    /// The bytes [`Self::decode`] reads back, which name `release`, the PHP# release that wrote them, and `sources`, the
+    /// hash of the library sources it was compiled from, as a crate's metadata names the hash of the crate it holds.
     ///
     /// # Errors
     ///
     /// Returns [`OrchestratorError`] when the codex does not encode.
-    pub fn encode(&self, release: &str) -> Result<Vec<u8>, OrchestratorError> {
+    pub fn encode(&self, release: &str, sources: [u8; 16]) -> Result<Vec<u8>, OrchestratorError> {
         let mut bytes = MAGIC.to_vec();
         bytes.extend(release.as_bytes());
         bytes.push(b'\n');
+        bytes.extend(sources);
         bytes.extend(
             bincode::serde::encode_to_vec(self, bincode::config::standard()).map_err(|error| {
                 OrchestratorError::General(format!("The library's codex does not encode: {error}."))
@@ -65,13 +68,13 @@ impl LibraryCodex {
         Ok(bytes)
     }
 
-    /// The codex `bytes` hold, when `release` wrote them.
+    /// The codex `bytes` hold, when `release` wrote them, and the hash of the library sources it was compiled from.
     ///
     /// # Errors
     ///
     /// Returns [`CodexError::OtherRelease`] when another release wrote them, and [`CodexError::Unreadable`] when they
     /// hold no codex.
-    pub fn decode(bytes: &[u8], release: &str) -> Result<Self, CodexError> {
+    pub fn decode(bytes: &[u8], release: &str) -> Result<(Self, [u8; 16]), CodexError> {
         let rest = bytes.strip_prefix(MAGIC.as_slice()).ok_or(CodexError::Unreadable)?;
         let end = rest.iter().position(|byte| *byte == b'\n').ok_or(CodexError::Unreadable)?;
         let (written, rest) = rest.split_at(end);
@@ -79,9 +82,10 @@ impl LibraryCodex {
         if written != release.as_bytes() {
             return Err(CodexError::OtherRelease(String::from_utf8_lossy(written).into_owned()));
         }
+        let (sources, rest) = rest.split_first_chunk::<16>().ok_or(CodexError::Unreadable)?;
 
         bincode::serde::decode_from_slice(rest, bincode::config::standard())
-            .map(|(codex, _)| codex)
+            .map(|(codex, _)| (codex, *sources))
             .map_err(|_| CodexError::Unreadable)
     }
 }
@@ -93,9 +97,9 @@ mod tests {
 
     #[test]
     fn a_codex_decodes_for_the_release_that_wrote_it_and_names_that_release_to_any_other() {
-        let bytes = LibraryCodex::default().encode("1.2.3").unwrap();
+        let bytes = LibraryCodex::default().encode("1.2.3", [7; 16]).unwrap();
 
-        LibraryCodex::decode(&bytes, "1.2.3").unwrap();
+        assert_eq!(LibraryCodex::decode(&bytes, "1.2.3").unwrap().1, [7; 16]);
         assert_eq!(LibraryCodex::decode(&bytes, "1.2.4").unwrap_err(), CodexError::OtherRelease("1.2.3".to_owned()));
         assert_eq!(LibraryCodex::decode(b"not a codex", "1.2.3").unwrap_err(), CodexError::Unreadable);
     }
