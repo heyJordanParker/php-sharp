@@ -506,9 +506,7 @@ final class ReadsTheCompiledFile implements Plugin, BeforeAnalysisHook
 #[test]
 fn a_host_sees_each_php_sharp_file_compiled_from_its_current_source() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the host compile test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     let word = |word: &str| {
@@ -593,9 +591,7 @@ final class RequestsAUrl implements Plugin, BeforeAnalysisHook
 #[test]
 fn an_extension_host_requests_a_url_through_curl() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the host curl test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     std::thread::spawn(move || {
@@ -674,9 +670,7 @@ const SYSTEM_FILES: &str =
 #[test]
 fn a_host_that_constructs_a_standard_library_class_starts_on_a_tree_compiled_without_hosts() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the host compile test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project_with_a_host_constructing_system_files();
     let root = directory.path();
     let without_hosts = process::output(
@@ -697,9 +691,7 @@ fn a_host_that_constructs_a_standard_library_class_starts_on_a_tree_compiled_wit
 #[test]
 fn a_host_that_constructs_a_standard_library_class_starts_on_a_clean_tree_and_the_next_compile_writes_nothing() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the host compile test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project_with_a_host_constructing_system_files();
     let root = directory.path();
 
@@ -803,9 +795,7 @@ fn analyze_with_cache(root: &Path, cache: &Path) -> Output {
 #[test]
 fn a_host_starts_on_the_edited_rule_it_asks_as_it_loads_on_the_first_analyze_after_the_edit() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the edited rule host test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project_with_a_host_asking_a_rule();
     let root = directory.path();
     let cache = tempfile::tempdir().unwrap();
@@ -859,9 +849,7 @@ fn project_with_a_host_scanning(host: &str, rules: &str, root: &str) -> tempfile
 #[test]
 fn a_host_that_finds_its_rules_by_scanning_a_folder_under_its_own_gets_every_rule_s_result_on_a_clean_tree() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the scanning host test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project_with_a_host_scanning("app/Rules/host.php", "__DIR__", "dirname(__DIR__, 2)");
     let root = directory.path();
     let cache = tempfile::tempdir().unwrap();
@@ -878,9 +866,7 @@ fn a_host_that_finds_its_rules_by_scanning_a_folder_under_its_own_gets_every_rul
 #[test]
 fn a_host_that_loads_a_class_outside_its_folder_that_nothing_names_fails_naming_the_class_the_host_and_the_rule() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the outside class host test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory =
         project_with_a_host_scanning("tools/host.php", "dirname(__DIR__) . '/app/Rules'", "dirname(__DIR__)");
     let root = directory.path();
@@ -905,9 +891,7 @@ fn a_host_that_loads_a_class_outside_its_folder_that_nothing_names_fails_naming_
 #[test]
 fn a_compile_error_in_a_file_no_host_reaches_reports_that_file_and_every_host_runs() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the unreached error host test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project_with_a_host_asking_a_rule();
     let root = directory.path();
     let broken = "namespace App;\n\npublic class Broken\n{\n    public int count() => \"none\";\n}\n";
@@ -928,9 +912,7 @@ fn a_compile_error_in_a_file_no_host_reaches_reports_that_file_and_every_host_ru
 #[test]
 fn a_host_that_loads_a_refused_rule_gets_its_errors_on_the_first_compile_with_an_empty_cache() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the refused rule host test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project_with_a_host_asking_a_rule();
     let root = directory.path();
     let refused = "namespace App.Rules;\n\npublic class Naming\n{\n    public static string message()\n    {\n        nope = 1 + 2;\n        return \"x\";\n    }\n}\n";
@@ -978,9 +960,7 @@ fn a_project_with_a_host_and_a_standard_library_of_another_release_is_told_to_ma
 #[test]
 fn a_host_starts_on_a_rule_that_calls_an_extern_declared_helper_on_the_first_compile() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the extern helper host test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let host = HOST_ASKING_A_RULE_AS_IT_LOADS.replace(
         "spl_autoload_register(",
         "require dirname(__DIR__) . '/vendor/acme/framework/helpers.php';\n\nspl_autoload_register(",
@@ -1027,9 +1007,7 @@ fn a_host_starts_on_a_rule_that_calls_an_extern_declared_helper_on_the_first_com
 #[test]
 fn analyze_compiles_the_sharp_folder_and_the_hosts_folder_from_one_lowering() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the one lowering test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     write(
@@ -1133,9 +1111,7 @@ final class SleepsOnEachFile implements Plugin, AfterFileAnalysisHook
 #[test]
 fn analyze_logs_each_host_rule_s_time_slowest_first_at_the_debug_level() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the host rule times test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     write(root, "tools/host.php", HOST_OF_A_SLOW_RULE_AND_A_QUICK_ONE);
@@ -1259,9 +1235,7 @@ final class SleepsOnEachCall implements Plugin, FunctionReturnTypeProvider
 #[test]
 fn analyze_logs_a_slow_host_provider_before_a_quick_one_at_the_debug_level() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the host provider times test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     write(
@@ -1308,9 +1282,7 @@ fn analyze_logs_a_slow_host_provider_before_a_quick_one_at_the_debug_level() {
 #[test]
 fn analyses_that_start_together_after_an_edit_each_give_their_hosts_the_current_tree() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the hosts compile race test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     write(root, "tools/host.php", HOST_READING_THE_COMPILED_FILE);
@@ -1416,9 +1388,7 @@ final class ReadsTheCompiledFileTwice implements Plugin, BeforeAnalysisHook
 #[test]
 fn a_later_run_rewrites_the_hosts_folder_only_once_the_hosts_reading_it_are_done() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the hosts folder reader test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     let word = |word: &str| {
@@ -1468,9 +1438,7 @@ fn a_later_run_rewrites_the_hosts_folder_only_once_the_hosts_reading_it_are_done
 #[test]
 fn a_compile_with_a_host_enabled_runs_every_time() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the compile with a host test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     write(
@@ -1530,9 +1498,7 @@ final class DeletesASource implements Plugin, BeforeAnalysisHook
 #[test]
 fn a_source_deleted_while_the_compile_runs_fails_nothing_and_the_next_compile_leaves_it_out() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the deleted source compile test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let with_host = |root: &Path| {
         write(root, "tools/host.php", HOST_DELETING_A_SOURCE);
         write(
@@ -1565,9 +1531,7 @@ fn a_source_deleted_while_the_compile_runs_fails_nothing_and_the_next_compile_le
 #[test]
 fn the_hosts_compile_keeps_its_record_whatever_its_worker_threads_log() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the hosts compile record test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     write(root, "tools/host.php", HOST_READING_THE_COMPILED_FILE);
@@ -1642,9 +1606,7 @@ final class ReadsTheCompiledFile implements Rule
 #[test]
 fn a_linter_host_sees_each_php_sharp_file_compiled_on_a_fresh_tree() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the linter host compile test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     write(
@@ -1733,9 +1695,7 @@ final class SleepsOnEachClass implements Rule
 #[test]
 fn lint_logs_a_slow_host_linter_rule_before_a_quick_one_at_the_debug_level() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the host linter rule times test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     write(root, "app/Plain.php", "<?php\n\nnamespace App;\n\nfinal class Plain {}\n");
@@ -1817,9 +1777,7 @@ final class LogsItsProcess implements Plugin, BeforeAnalysisHook
 #[test]
 fn a_watch_starts_the_hosts_again_when_a_php_sharp_file_changes() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the host watch test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     let word = |word: &str| {
@@ -1904,9 +1862,7 @@ final class LogsEachFile implements Plugin, AfterFileAnalysisHook
 #[test]
 fn a_watch_keeps_a_worker_that_never_loaded_the_edited_class() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the worker keeping watch test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     let word = |word: &str| {
@@ -2085,9 +2041,7 @@ fn a_watch_reports_the_vendor_files_the_autoload_maps_served_through_deletes_cre
 #[test]
 fn a_watch_whose_changes_hold_a_deleted_file_reports_its_dependents_and_keeps_watching() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the deleted file watch test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     let price =
@@ -2142,9 +2096,7 @@ fn a_watch_whose_changes_hold_a_deleted_file_reports_its_dependents_and_keeps_wa
 #[test]
 fn a_watch_starts_the_hosts_again_when_another_run_compiled_an_edit_while_it_waited() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the host watch test after another run") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     let word = |word: &str| {
@@ -2220,9 +2172,7 @@ fn a_watch_starts_the_hosts_again_when_another_run_compiled_an_edit_while_it_wai
 #[test]
 fn a_typing_host_loads_a_class_only_its_typing_makes_correct_on_a_fresh_tree() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the typing host compile test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     write(
@@ -2300,9 +2250,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
 #[test]
 fn a_whole_analyze_with_a_return_type_host_reports_what_an_analysis_of_every_file_with_the_host_reports() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the return-type host analyze test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     write(
@@ -2348,9 +2296,7 @@ fn a_whole_analyze_with_a_return_type_host_reports_what_an_analysis_of_every_fil
 #[test]
 fn analyze_logs_each_phase_s_time_at_the_debug_level() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the phase times test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     write(root, "tools/host.php", BOX_HOST);
@@ -2445,9 +2391,7 @@ final class Stubs implements Plugin, InitializationHook
 #[test]
 fn a_whole_analyze_with_a_stub_host_or_a_hook_host_reports_what_an_analysis_of_every_file_with_the_host_reports() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the stub and hook host analyze test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     for (host, reported) in [
         (
             STUB_HOST,
@@ -2534,9 +2478,7 @@ final class MarkerRule implements Plugin, AfterFileAnalysisHook
 #[test]
 fn compile_hides_the_host_errors_an_ignore_entry_or_the_baseline_hides_from_analyze() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the host error suppression compile test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     write(
@@ -2622,9 +2564,7 @@ final class SharpOnlyRule implements Plugin, NodeAnalysisHook
 #[test]
 fn compile_runs_the_node_hooks_only_in_the_php_sharp_files_it_lowers() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the scoped node hooks compile test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     write(root, "tools/host.php", SHARP_ONLY_HOST);
@@ -2645,9 +2585,7 @@ fn compile_runs_the_node_hooks_only_in_the_php_sharp_files_it_lowers() {
 #[test]
 fn compile_reports_a_hosts_issue_only_on_the_projects_own_files() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the host issue scope compile test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project(ORDER, &MONEY.replace("return 100;", "return 100; // host-error-here"));
     let root = directory.path();
     write(
@@ -2677,9 +2615,7 @@ fn compile_reports_a_hosts_issue_only_on_the_projects_own_files() {
 #[test]
 fn compile_reports_a_hosts_issue_on_a_file_of_an_includes_folder_outside_vendor() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the host issue in an includes folder compile test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     write(
@@ -2814,9 +2750,7 @@ final class Signing implements Plugin, MethodReturnTypeProvider, CallableSignatu
 #[test]
 fn a_missing_collection_method_names_the_collection_type_when_a_host_signs_methods() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the collection method message test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     write(
@@ -5099,9 +5033,7 @@ fn a_compile_after_a_body_edit_gives_what_a_full_compile_gives() {
 #[test]
 fn a_compile_with_an_extension_host_after_a_body_edit_gives_what_a_full_compile_gives() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the compile with a host after an edit") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let hosted = |root: &Path| {
         write(root, "app/Cart.sharp", CART);
         write(root, MONEY_PATH, &MONEY.replace("return 100;", "return \"100\";"));

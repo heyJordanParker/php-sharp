@@ -1772,14 +1772,12 @@ final class CountsWorkers implements Plugin, BeforeAnalysisHook, AfterAnalysisHo
 ])))->run();
 "#;
 
-    /// Whether the PHP SDK's Composer dependencies are installed, which `MAGO_REQUIRE_PHP_SDK_TESTS` requires.
-    fn php_sdk() -> bool {
-        let available = Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/autoload.php").is_file();
+    /// Fails the test unless the PHP SDK's Composer dependencies are installed, which `sharp/bin/build-mago` installs.
+    fn require_php_sdk() {
         assert!(
-            available || std::env::var_os("MAGO_REQUIRE_PHP_SDK_TESTS").is_none(),
-            "vendor dependencies are required for the extension host tests"
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/autoload.php").is_file(),
+            "The PHP SDK isn't installed: run `composer install` in sharp/mago."
         );
-        available
     }
 
     /// The configuration of a project at `root` of `files`, as [`project`] builds it, with an extension host `counter` of
@@ -1836,9 +1834,7 @@ final class CountsWorkers implements Plugin, BeforeAnalysisHook, AfterAnalysisHo
     /// proofs of three sinks, each split kept with its hosts while it proved its parts, had 1, 2, 3, 4, 3 and 2.
     #[test]
     fn each_proof_stops_its_hosts_before_the_next_proof_starts_its_own() {
-        if !php_sdk() {
-            return;
-        }
+        require_php_sdk();
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().canonicalize().unwrap();
         let mut files: Vec<(String, String)> = (0..5).map(clean).collect();
@@ -1860,9 +1856,7 @@ final class CountsWorkers implements Plugin, BeforeAnalysisHook, AfterAnalysisHo
     /// on top of the five clean interfaces accepted, and the host's after-analysis hooks make no progress there.
     #[test]
     fn a_proof_that_cannot_finish_keeps_its_files_plain_php_and_the_run_reports_the_rest() {
-        if !php_sdk() {
-            return;
-        }
+        require_php_sdk();
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().canonicalize().unwrap();
         let mut files: Vec<(String, String)> = (0..5).map(clean).collect();
@@ -1904,9 +1898,7 @@ final class CountsWorkers implements Plugin, BeforeAnalysisHook, AfterAnalysisHo
     /// when those hosts find an issue.
     #[test]
     fn a_proof_of_the_written_files_that_cannot_finish_still_reports_them_and_fails() {
-        if !php_sdk() {
-            return;
-        }
+        require_php_sdk();
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().canonicalize().unwrap();
         let configuration = hosted(&root, &[clean(0), clean(1)], Some("the proof of the written files"));
@@ -1937,9 +1929,7 @@ final class CountsWorkers implements Plugin, BeforeAnalysisHook, AfterAnalysisHo
     /// the run still names them, logs the error, and fails as when those hosts find an issue.
     #[test]
     fn a_compile_of_the_written_files_for_the_hosts_that_fails_still_reports_them_and_fails() {
-        if !php_sdk() {
-            return;
-        }
+        require_php_sdk();
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().canonicalize().unwrap();
         let configuration = hosted(&root, &[clean(0), clean(1)], None);

@@ -358,6 +358,15 @@ if [[ $mode == engine ]]; then
   exit 0
 fi
 
+# Every test that runs a PHP SDK worker needs sharp/mago's Composer dependencies, so a build of mago installs them, as
+# the engine's install above runs only when one of its inputs is newer: when vendor/autoload.php is missing, or
+# composer.lock is newer than it (#1177).
+autoload="$root/sharp/mago/vendor/autoload.php"
+if [[ ! -f $autoload || "$root/sharp/mago/composer.lock" -nt $autoload ]]; then
+  "$record" "composer install in sharp/mago" -- composer install --no-interaction --no-progress --quiet \
+    --working-dir="$root/sharp/mago"
+fi
+
 # Each kind of build keeps cargo's messages about it in a file of its own under $target, one JSON object per line, among
 # them every file it made or found fresh and the folder each build script wrote, while the diagnostics print as cargo
 # prints them: build.json, whose test binaries sharp/bin/test runs, as a CI job does on another job's build with

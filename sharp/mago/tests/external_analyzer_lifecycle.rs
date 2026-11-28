@@ -219,9 +219,7 @@ fn external_analyzer_lifecycle_is_exact_across_workers_and_incremental_runs() {
     }
 
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the external analyzer lifecycle test") {
-        return;
-    }
+    common::require_php_sdk(repository);
 
     let temporary = tempfile::tempdir().expect("temporary lifecycle directory should be created");
     let audit_log = temporary.path().join("audit.jsonl");
@@ -378,9 +376,7 @@ fn external_analyzer_lifecycle_is_exact_across_workers_and_incremental_runs() {
 #[test]
 fn orchestrator_loads_initialization_stubs_into_the_source_database() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the external analyzer initialization-stub test") {
-        return;
-    }
+    common::require_php_sdk(repository);
 
     let temporary = tempfile::tempdir().expect("temporary lifecycle directory should be created");
     let audit_log = temporary.path().join("audit.jsonl");
@@ -730,9 +726,7 @@ fn deadline_database() -> Database<'static> {
 #[test]
 fn an_after_analysis_hook_that_never_finishes_fails_at_the_deadline_naming_its_hook() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the after-analysis deadline test") {
-        return;
-    }
+    common::require_php_sdk(repository);
 
     let temporary = tempfile::tempdir().expect("temporary host directory should be created");
     let registry = deadline_registry(HOST_WHOSE_SECOND_AFTER_ANALYSIS_HOOK_NEVER_FINISHES, temporary.path(), BACKSTOP);
@@ -758,9 +752,7 @@ fn an_after_analysis_hook_that_never_finishes_fails_at_the_deadline_naming_its_h
 #[test]
 fn an_issue_filter_that_never_finishes_fails_at_the_deadline_naming_its_file() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the issue-filter deadline test") {
-        return;
-    }
+    common::require_php_sdk(repository);
 
     let temporary = tempfile::tempdir().expect("temporary host directory should be created");
     let registry = deadline_registry(HOST_WHOSE_ISSUE_FILTER_NEVER_FINISHES, temporary.path(), BACKSTOP);
@@ -786,9 +778,7 @@ fn an_issue_filter_that_never_finishes_fails_at_the_deadline_naming_its_file() {
 #[test]
 fn an_after_file_hook_that_never_finishes_fails_at_the_deadline_naming_its_hook_and_file() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the after-file deadline test") {
-        return;
-    }
+    common::require_php_sdk(repository);
 
     let temporary = tempfile::tempdir().expect("temporary host directory should be created");
     let registry = deadline_registry(HOST_WHOSE_AFTER_FILE_HOOK_NEVER_FINISHES, temporary.path(), BACKSTOP);
@@ -816,9 +806,7 @@ fn an_after_file_hook_that_never_finishes_fails_at_the_deadline_naming_its_hook_
 #[test]
 fn an_after_file_hook_that_computes_forever_fails_at_its_deadline_of_cpu_time() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the CPU deadline test") {
-        return;
-    }
+    common::require_php_sdk(repository);
 
     let temporary = tempfile::tempdir().expect("temporary host directory should be created");
     let registry = deadline_registry(HOST_WHOSE_AFTER_FILE_HOOK_COMPUTES_FOREVER, temporary.path(), UNREACHED_BACKSTOP);
@@ -847,9 +835,7 @@ fn an_after_file_hook_that_computes_forever_fails_at_its_deadline_of_cpu_time() 
 #[test]
 fn a_file_whose_hook_looked_up_a_class_is_analyzed_again_when_the_class_changes() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the class reload test") {
-        return;
-    }
+    common::require_php_sdk(repository);
 
     let temporary = tempfile::tempdir().expect("temporary host directory should be created");
     let registry = deadline_registry(HOST_LOOKING_UP_A_CLASS, temporary.path(), UNREACHED_BACKSTOP);
@@ -887,9 +873,7 @@ fn a_file_whose_hook_looked_up_a_class_is_analyzed_again_when_the_class_changes(
 #[test]
 fn a_class_a_before_analysis_hook_looked_up_rechecks_the_file_that_declares_it() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the before-analysis class reload test") {
-        return;
-    }
+    common::require_php_sdk(repository);
 
     let temporary = tempfile::tempdir().expect("temporary host directory should be created");
     let registry = deadline_registry(HOST_LOOKING_UP_A_CLASS_BEFORE_ANALYSIS, temporary.path(), UNREACHED_BACKSTOP);

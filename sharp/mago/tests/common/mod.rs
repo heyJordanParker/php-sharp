@@ -101,13 +101,12 @@ impl Drop for Watch {
     }
 }
 
-pub fn php_sdk_is_available(repository: &std::path::Path, test: &str) -> bool {
-    let available = repository.join("vendor/autoload.php").is_file();
+/// Fails the test unless the PHP SDK's Composer dependencies are installed, which `sharp/bin/build-mago` installs.
+pub fn require_php_sdk(repository: &std::path::Path) {
     assert!(
-        available || std::env::var_os("MAGO_REQUIRE_PHP_SDK_TESTS").is_none(),
-        "vendor dependencies are required for {test}"
+        repository.join("vendor/autoload.php").is_file(),
+        "The PHP SDK isn't installed: run `composer install` in sharp/mago."
     );
-    available
 }
 
 /// The extension host `acme` whose worker `file` registers, as mago runs it from the repository: in each thread's

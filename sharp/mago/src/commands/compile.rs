@@ -3502,14 +3502,12 @@ mod tests {
         (directory, root, configuration)
     }
 
-    /// Whether the PHP SDK's Composer dependencies are installed, which `MAGO_REQUIRE_PHP_SDK_TESTS` requires.
-    fn php_sdk() -> bool {
-        let available = Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/autoload.php").is_file();
+    /// Fails the test unless the PHP SDK's Composer dependencies are installed, which `sharp/bin/build-mago` installs.
+    fn require_php_sdk() {
         assert!(
-            available || std::env::var_os("MAGO_REQUIRE_PHP_SDK_TESTS").is_none(),
-            "vendor dependencies are required for the extension host tests"
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/autoload.php").is_file(),
+            "The PHP SDK isn't installed: run `composer install` in sharp/mago."
         );
-        available
     }
 
     /// An extension host whose return-type provider types each call of `App\Box::value()` as `string`.
@@ -3619,9 +3617,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
     /// whole `mago analyze` runs each leave what the other wrote, in either order.
     #[test]
     fn a_compile_and_a_whole_analyze_s_compile_of_a_tree_the_other_left_current_write_nothing() {
-        if !php_sdk() {
-            return;
-        }
+        require_php_sdk();
         let (_directory, root, configuration) = boxed_project();
         let folder = root.join(unit::COMPILED_FOLDER);
         let mago_compile = || {
@@ -3641,9 +3637,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
     /// a `.sharp` folder whose record holds.
     #[test]
     fn a_compile_whose_hosts_folder_alone_is_stale_writes_nothing_under_sharp() {
-        if !php_sdk() {
-            return;
-        }
+        require_php_sdk();
         let (_directory, root, configuration) = boxed_project();
         let hosts = HostsCompile::new(&configuration).unwrap().folder;
         let mago_compile = || {
@@ -3660,9 +3654,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
     /// files, so the hosts' folder keeps its record, and a compile with nothing changed compiles nothing into it.
     #[test]
     fn a_hosts_folder_with_a_refused_file_keeps_its_record_and_a_compile_with_no_change_writes_nothing_there() {
-        if !php_sdk() {
-            return;
-        }
+        require_php_sdk();
         let (_directory, root, configuration) = boxed_project();
         write(&root, "app/Broken.sharp", "namespace App;\n\npublic class Broken\n{\n    public int count( => 1;\n}\n");
         let hosts = HostsCompile::new(&configuration).unwrap().folder;
@@ -3680,9 +3672,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
     /// the edited files from scratch leaves.
     #[test]
     fn a_hosts_compile_after_an_edit_restores_its_analysis_and_compiles_what_a_compile_from_scratch_compiles() {
-        if !php_sdk() {
-            return;
-        }
+        require_php_sdk();
         const BROKEN: &str = "namespace App;\n\npublic class Broken\n{\n    public int count( => 1;\n}\n";
         const FIXED: &str = "namespace App;\n\npublic class Broken\n{\n    public int count() => 1;\n}\n";
         let hosts_folder = |root: &Path, configuration: &Configuration| {

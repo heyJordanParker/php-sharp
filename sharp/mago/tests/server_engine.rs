@@ -85,9 +85,7 @@ fn codes(issues: &IssueCollection) -> BTreeMap<String, Vec<String>> {
 #[test]
 fn a_scan_only_server_reports_only_the_before_analysis_issues() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the scan-only server test") {
-        return;
-    }
+    common::require_php_sdk(repository);
 
     let files = [
         ("src/marker.php", "<?php\nconst PROOF_BEFORE = 1;\n"),
@@ -104,9 +102,7 @@ fn a_scan_only_server_reports_only_the_before_analysis_issues() {
 #[test]
 fn a_failed_analysis_resets_the_server_so_the_next_answers_like_a_fresh_one() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the server reset test") {
-        return;
-    }
+    common::require_php_sdk(repository);
 
     let mut warm = server(
         repository,
@@ -145,9 +141,7 @@ fn a_failed_analysis_resets_the_server_so_the_next_answers_like_a_fresh_one() {
 #[test]
 fn a_warm_pass_whose_before_analysis_references_changed_reports_what_a_fresh_pass_reports() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the changed references test") {
-        return;
-    }
+    common::require_php_sdk(repository);
 
     let broken = "<?php\nfinal class Broken { public function value(): int { return 'text'; } }\n";
     let watch = || AnalyzerSettings { diff: true, ..AnalyzerSettings::new(PHPVersion::PHP85) };
@@ -184,9 +178,7 @@ fn a_warm_pass_whose_before_analysis_references_changed_reports_what_a_fresh_pas
 #[test]
 fn a_warm_pass_that_edits_one_file_keeps_every_whole_run_rule_s_errors() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the whole-run rule test") {
-        return;
-    }
+    common::require_php_sdk(repository);
 
     let watch = || AnalyzerSettings { diff: true, ..AnalyzerSettings::new(PHPVersion::PHP85) };
     let unedited = [
@@ -253,9 +245,7 @@ fn a_warm_pass_that_edits_one_file_keeps_every_whole_run_rule_s_errors() {
 #[test]
 fn an_after_file_error_in_another_file_stays_until_its_hook_s_file_drops_it() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the audit test") {
-        return;
-    }
+    common::require_php_sdk(repository);
 
     let watch = || AnalyzerSettings { diff: true, ..AnalyzerSettings::new(PHPVersion::PHP85) };
     let audit = |body: &str| format!("<?php\n{body}\nfunction audit(): int {{ return 1; }}\n");
@@ -308,9 +298,7 @@ fn reads(issues: &IssueCollection, code: &str) -> Vec<String> {
 #[test]
 fn a_hook_that_read_a_class_runs_again_when_the_class_signature_changes_and_not_after_a_body_edit() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the recorded reads test") {
-        return;
-    }
+    common::require_php_sdk(repository);
 
     let mut server =
         server(repository, database(&[("src/reader.php", "<?php\n// reads: Box::value\n"), ("src/box.php", BOX)]));
@@ -336,9 +324,7 @@ fn a_hook_that_read_a_class_runs_again_when_the_class_signature_changes_and_not_
 #[test]
 fn a_hook_reads_a_method_that_takes_a_function_with_every_flag() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the function parameter reads test") {
-        return;
-    }
+    common::require_php_sdk(repository);
 
     let calls =
         "namespace App;\n\npublic class Calls\n{\n    public static int apply(Function<int(int)> f) => f(1);\n}\n";
@@ -355,9 +341,7 @@ fn a_hook_reads_a_method_that_takes_a_function_with_every_flag() {
 #[test]
 fn a_hook_reads_whether_the_compiler_generated_a_method() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the generated method reads test") {
-        return;
-    }
+    common::require_php_sdk(repository);
 
     let outcome = "namespace App;\n\nimport Sharp.Tag;\n\n[Tag(\"status\")]\npublic enum Outcome\n{\n    case Paid(string transaction);\n\n    public static Outcome settled(string transaction) => Outcome.Paid(transaction);\n}\n";
     let mut server = server(
@@ -384,9 +368,7 @@ fn a_hook_reads_whether_the_compiler_generated_a_method() {
 #[test]
 fn a_hook_that_listed_classes_sees_a_new_class_on_the_next_run_and_does_not_run_after_a_body_edit() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the listing reads test") {
-        return;
-    }
+    common::require_php_sdk(repository);
 
     let mut server =
         server(repository, database(&[("src/lister.php", "<?php\n// lists: classes\n"), ("src/box.php", BOX)]));
@@ -449,9 +431,7 @@ fn models(invoice: &str) -> String {
 #[test]
 fn every_file_a_kept_listing_answered_runs_again_when_the_listing_changes_and_none_when_it_stays() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the kept listing reads test") {
-        return;
-    }
+    common::require_php_sdk(repository);
 
     let mut server = server(
         repository,
@@ -502,9 +482,7 @@ fn owned_models(order: bool, invoice: bool) -> String {
 /// file, which reports what a cold run reports.
 fn a_kept_listing_reaches_the_other_file_after_its_reader(lose: fn(&mut Server, FileId)) {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the lost listing reads test") {
-        return;
-    }
+    common::require_php_sdk(repository);
 
     let marked = [
         ("src/orders.php", "<?php\n// owners: Order\nfinal class OrderReport {}\n", "Order"),
@@ -579,9 +557,7 @@ fn order_of(parent: &str, returned: &str) -> String {
 #[test]
 fn every_file_a_kept_class_answered_runs_again_when_the_class_changes_parent_and_none_after_a_body_edit() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the kept class reads test") {
-        return;
-    }
+    common::require_php_sdk(repository);
 
     let mut server = server(
         repository,
@@ -624,9 +600,7 @@ fn comparisons(issues: &IssueCollection) -> Vec<String> {
 #[test]
 fn hooks_that_compared_a_class_run_again_when_the_class_changes_parent_and_not_after_a_body_edit() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the comparison reads test") {
-        return;
-    }
+    common::require_php_sdk(repository);
 
     let mut server = server(
         repository,
@@ -675,9 +649,7 @@ fn shop(order: &str) -> Database<'static> {
 #[test]
 fn a_file_whose_type_a_provider_read_from_a_class_is_analyzed_again_when_the_class_signature_changes() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the provider reads test") {
-        return;
-    }
+    common::require_php_sdk(repository);
 
     let mut warm = server(repository, shop(&order("int")));
     let first = codes(&warm.analyze().expect("initial analysis").issues);
@@ -733,9 +705,7 @@ fn compiled(server: &mut Server) -> (BTreeMap<String, Option<Input>>, Vec<u8>) {
 #[test]
 fn a_sharp_file_whose_type_a_provider_read_from_a_model_lists_the_model_among_its_inputs() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the provider reads compile test") {
-        return;
-    }
+    common::require_php_sdk(repository);
 
     let mut server = server(repository, shop(&order("int")));
     server.analyze().expect("initial analysis");
@@ -756,9 +726,7 @@ fn a_sharp_file_whose_type_a_provider_read_from_a_model_lists_the_model_among_it
 #[test]
 fn changing_a_property_type_of_the_model_a_provider_read_gives_the_sharp_file_a_new_key() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the provider reads key test") {
-        return;
-    }
+    common::require_php_sdk(repository);
 
     let mut server = server(repository, shop(&order("int")));
     server.analyze().expect("initial analysis");
@@ -776,9 +744,7 @@ fn changing_a_property_type_of_the_model_a_provider_read_gives_the_sharp_file_a_
 #[test]
 fn changing_a_property_type_of_the_parent_of_the_model_a_provider_read_gives_the_sharp_file_a_new_key() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the provider reads parent key test") {
-        return;
-    }
+    common::require_php_sdk(repository);
 
     let parent = "<?php\n\nnamespace App\\Models;\n\nclass Model\n{\n    public int $count = 0;\n}\n";
     let order = order("int").replace("final class Order\n", "final class Order extends Model\n");
@@ -811,9 +777,7 @@ const CATALOG: &str = "namespace App;\n\nimport App.Models.Query;\n\nextern Quer
 #[test]
 fn adding_a_class_to_the_classes_a_provider_listed_gives_the_sharp_file_a_new_key() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the provider listing key test") {
-        return;
-    }
+    common::require_php_sdk(repository);
 
     let mut server = server(repository, database(&[("app/Models/Query.php", QUERY), ("app/Catalog.sharp", CATALOG)]));
     server.analyze().expect("initial analysis");
@@ -842,9 +806,7 @@ const BILLING: &str = "namespace App;\n\nimport App.Models.Query;\n\nextern Quer
 #[test]
 fn changing_the_parent_of_a_model_a_provider_compared_changes_the_sharp_file_inputs_and_key() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the comparator reads compile test") {
-        return;
-    }
+    common::require_php_sdk(repository);
 
     let mut server = server(
         repository,
@@ -887,9 +849,7 @@ const ORDERS: &str = "namespace App;\n\nimport App.Models.Order;\n\nextern Order
 #[test]
 fn a_sharp_file_whose_type_a_provider_answered_from_a_method_search_lists_the_class_it_read_among_its_inputs() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the provider plugin reads compile test") {
-        return;
-    }
+    common::require_php_sdk(repository);
 
     let mut server = server(
         repository,
@@ -954,9 +914,7 @@ fn compiled_report(repository: &Path, invoice: &str) -> (Vec<String>, [u8; 16], 
 #[test]
 fn a_compile_keys_the_listing_its_hooks_read_and_lists_none_of_its_files_among_the_inputs() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the hook reads compile test") {
-        return;
-    }
+    common::require_php_sdk(repository);
 
     let (inputs, key, reports) = compiled_report(repository, "");
     let (same_inputs, same_key, _) = compiled_report(repository, "    public function total(): int { return 2; }\n");
