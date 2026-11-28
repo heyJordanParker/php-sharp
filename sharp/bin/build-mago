@@ -127,7 +127,8 @@ build_engine() {
   # state their parameters, so it compiles as C23, as GCC 15 compiles by default: Debian ships no archive of it, and
   # Homebrew's declares the macOS Homebrew built it for. On a Mac, ICU, OpenSSL and libsodium build here too, as each
   # Homebrew archive declares its build machine's macOS, so every object mago links declares the deployment target
-  # (#1169, #1178). OpenSSL builds first, since curl and libzip build against it.
+  # (#1169, #1178), and so does SQLite, in place of the system's (#1203). OpenSSL builds first, since curl and libzip
+  # build against it.
   # Each release's archive is in sharp/engine-deps, as its project publishes it, so a build reaches no network: a CI
   # job's download of one failed with "Failed to connect to github.com" on run 45189982815.
   deps="$root/sharp/build/$platform-engine-deps"
@@ -183,6 +184,18 @@ build_engine() {
       adbdd8f16149e81ac6078a03aca6fc03b592b89ef7b5ed83841c086191be3349 \
       sh -c "./configure --prefix='$deps/install' --disable-shared --enable-static --with-pic \
         && make -j\$jobs && make install"
+    # From https://www.sqlite.org/2026/sqlite-autoconf-3540100.tar.gz, whose SHA3-256 the download page publishes, with
+    # Homebrew's sqlite options. The system's libsqlite3 logs through os_log, which crashed a child process that forked
+    # after its parent opened a database (#1203). The sqlite3 shell builds without readline, as the engine links only
+    # the library.
+    static_library sqlite 3.54.1 sqlite-autoconf-3540100.tar.gz \
+      926ef8d3eab93fbf6e06011901273eec076b25594a4e1cdadd50c987f4f6d64e \
+      sh -c "CPPFLAGS='-DSQLITE_ENABLE_API_ARMOR=1 -DSQLITE_ENABLE_COLUMN_METADATA=1 -DSQLITE_ENABLE_DBSTAT_VTAB=1 \
+        -DSQLITE_ENABLE_FTS3=1 -DSQLITE_ENABLE_FTS3_PARENTHESIS=1 -DSQLITE_ENABLE_FTS5=1 -DSQLITE_ENABLE_GEOPOLY=1 \
+        -DSQLITE_ENABLE_JSON1=1 -DSQLITE_ENABLE_MEMORY_MANAGEMENT=1 -DSQLITE_ENABLE_RTREE=1 -DSQLITE_ENABLE_STAT4=1 \
+        -DSQLITE_ENABLE_UNLOCK_NOTIFY=1 -DSQLITE_MAX_VARIABLE_NUMBER=250000 -DSQLITE_USE_URI=1' \
+        ./configure --prefix='$deps/install' --disable-shared --enable-static --enable-session --disable-readline \
+        --disable-editline && make -j\$jobs && make install"
   fi
   # From https://curl.se/download/curl-8.11.1.tar.xz. Only libcurl builds, as static-php-cli builds it: curl's CMake
   # build skips the curl tool with BUILD_CURL_EXE=OFF, where its autotools build compiled the tool's 44 C files and
@@ -328,7 +341,7 @@ build_engine() {
       system=(c m pthread rt dl util stdc++ gcc_s)
       folders+=("/usr/lib/$(gcc -print-multiarch)" /usr/lib)
     else
-      system=(c m pthread stdc++ c++ resolv z iconv xml2 icucore sqlite3 edit ncurses)
+      system=(c m pthread stdc++ c++ resolv z iconv xml2 icucore edit ncurses)
     fi
     archives=()
     : > "$library/system-libs.part.$$"
