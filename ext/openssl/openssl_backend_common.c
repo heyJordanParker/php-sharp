@@ -26,6 +26,16 @@
 /* Common */
 #include <time.h>
 
+/* OpenSSL's own openssl.cnf, which sharp/bin/build-mago embeds where it builds OpenSSL from its release */
+#if defined(__has_include)
+# if __has_include("openssl_stock_conf.h")
+#  include "openssl_stock_conf.h"
+#  include <sys/stat.h>
+#  include <unistd.h>
+#  define PHP_OPENSSL_STOCK_CONF 1
+# endif
+#endif
+
 #if (defined(PHP_WIN32) && defined(_MSC_VER))
 #define timezone _timezone	/* timezone is called _timezone in LibC */
 #endif
@@ -475,6 +485,48 @@ zend_result php_openssl_write_rand_file(const char * file, int egdsocket, int se
 	return SUCCESS;
 }
 
+#ifdef PHP_OPENSSL_STOCK_CONF
+/* The embedded openssl.cnf, in mago's cache folder under its content hash, written there when it isn't, so each
+ * release writes its own. The folder is $XDG_CACHE_HOME/mago, else Library/Caches/mago in $HOME. */
+static void php_openssl_stock_conf_filename(void)
+{
+	char folder[MAXPATHLEN];
+	const char *cache = getenv("XDG_CACHE_HOME");
+	if (cache != NULL && *cache != '\0') {
+		snprintf(folder, sizeof(folder), "%s/mago", cache);
+	} else {
+		const char *home = getenv("HOME");
+		snprintf(folder, sizeof(folder), "%s/Library/Caches/mago", home != NULL ? home : "");
+	}
+	snprintf(default_ssl_conf_filename, sizeof(default_ssl_conf_filename), "%s/openssl-%s.cnf", folder,
+			PHP_OPENSSL_STOCK_CONF_SHA256);
+	if (access(default_ssl_conf_filename, R_OK) == 0) {
+		return;
+	}
+
+	for (char *slash = folder + 1; *slash != '\0'; slash++) {
+		if (*slash == '/') {
+			*slash = '\0';
+			mkdir(folder, 0777);
+			*slash = '/';
+		}
+	}
+	mkdir(folder, 0777);
+	char part[MAXPATHLEN];
+	snprintf(part, sizeof(part), "%s.%ld", default_ssl_conf_filename, (long) getpid());
+	FILE *file = fopen(part, "wb");
+	if (file == NULL) {
+		return;
+	}
+	size_t written = fwrite(php_openssl_stock_conf, 1, sizeof(php_openssl_stock_conf), file);
+	if (fclose(file) == 0 && written == sizeof(php_openssl_stock_conf)) {
+		rename(part, default_ssl_conf_filename);
+	} else {
+		unlink(part);
+	}
+}
+#endif
+
 void php_openssl_backend_init_common(void)
 {
 	/* Determine default SSL configuration file */
@@ -482,6 +534,13 @@ void php_openssl_backend_init_common(void)
 	if (config_filename == NULL) {
 		config_filename = getenv("SSLEAY_CONF");
 	}
+
+#ifdef PHP_OPENSSL_STOCK_CONF
+	if (config_filename == NULL) {
+		php_openssl_stock_conf_filename();
+		return;
+	}
+#endif
 
 	/* default to 'openssl.cnf' if no environment variable is set */
 	if (config_filename == NULL) {
