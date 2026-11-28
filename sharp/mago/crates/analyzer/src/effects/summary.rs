@@ -1,5 +1,6 @@
 //! Records a PHP# body's [`EffectSummary`] from its syntax, after the analysis has resolved its calls.
 
+use std::collections::hash_map::Entry;
 use std::sync::Arc;
 
 use foldhash::HashMap;
@@ -682,8 +683,9 @@ where
     effect_taking_parameters: Vec<Span>,
     /// The roots of each local and lambda parameter, by where it is declared.
     locals: HashMap<Span, Roots>,
-    /// The lambda literal each local holds, by where the local is declared.
-    lambdas: HashMap<Span, &'ast Expression<'arena>>,
+    /// The lambda literal each local holds, by where the local is declared: `None` once the local is assigned any other
+    /// value, so a call through it has its declared type's effects.
+    lambdas: HashMap<Span, Option<&'ast Expression<'arena>>>,
     /// The roots of each value an enclosing pattern tests, innermost last.
     subjects: Vec<Roots>,
     /// The lambdas being walked as part of a call, so a lambda that reaches itself is walked once.
@@ -813,9 +815,22 @@ where
         self.grew |= known.len() != before;
     }
 
+    /// Records a value stored in a local. A local holds its lambda only while that lambda literal is the one value it is
+    /// ever assigned, as a lambda may treat only an effectively final local as fixed: a second assignment walks the
+    /// body again, so its calls before the assignment lose the lambda too.
     fn store(&mut self, declaration: Span, value: &'ast Expression<'arena>) {
-        if let Some(lambda) = lambda_literal(value) {
-            self.lambdas.insert(declaration, lambda);
+        let lambda = lambda_literal(value);
+        match self.lambdas.entry(declaration) {
+            Entry::Vacant(entry) => {
+                entry.insert(lambda);
+            }
+            Entry::Occupied(mut entry) => {
+                let held = entry.get().map(Expression::span);
+                if held.is_some() && held != lambda.map(Expression::span) {
+                    entry.insert(None);
+                    self.grew = true;
+                }
+            }
         }
 
         let roots = self.stored_roots(value);
@@ -1063,7 +1078,7 @@ where
             return Some(lambda);
         }
 
-        self.lambdas.get(&self.local(callee)?.declaration).copied()
+        self.lambdas.get(&self.local(callee)?.declaration).copied().flatten()
     }
 
     /// The local or parameter an expression names.

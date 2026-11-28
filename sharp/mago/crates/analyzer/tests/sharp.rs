@@ -33410,6 +33410,40 @@ fn a_reflection_call_read_or_write_may_have_every_effect() {
     );
 }
 
+/// Spec section 29: a call through a local runs the lambda it holds only while that lambda is the one value the local is
+/// ever assigned. A local assigned another function value, or a second lambda on one branch, has the effects its type
+/// declares, so a pure lambda can't reach `Database` through it, as it can't through the parameter itself (#1192).
+#[test]
+fn a_reassigned_function_local_has_its_declared_effects() {
+    let runner = (
+        "app/Shop/Runner.sharp",
+        "namespace App.Shop;\n\nimport Lib.Disk;\n\npublic class Runner\n{\n    private static Any? pure(Function<Any?() uses none> work) => work();\n\n    public static Any? direct(Function<Any?() uses Database> other) => Runner.pure(() => other());\n\n    public static Any? reassigned(Function<Any?() uses Database> other) => Runner.pure(() => {\n        Function<Any?() uses Database> run = () => null;\n        run = other;\n        return run();\n    });\n\n    public static Any? lastLambda(bool fast) => Runner.pure(() => {\n        Function<Any?() uses Database> run = () => { Disk.save(); return null; };\n        if (fast) { run = () => null; }\n        return run();\n    });\n}\n",
+    );
+    let [disk, stub, _, _] = BUILT;
+
+    assert_eq!(
+        effect_issues(&[runner, disk, stub]),
+        [
+            "app/Shop/Runner.sharp:9:84 invalid-argument: This lambda calls `other`, which has the effect `Database`, so a pure `Function<Any?() uses none>` cannot hold it.",
+            "app/Shop/Runner.sharp:11:88 invalid-argument: This lambda calls `run`, which has the effect `Database`, so a pure `Function<Any?() uses none>` cannot hold it.",
+            "app/Shop/Runner.sharp:17:61 invalid-argument: This lambda calls `run`, which has the effect `Database`, so a pure `Function<Any?() uses none>` cannot hold it.",
+        ]
+    );
+}
+
+/// Spec section 29: a local assigned one lambda literal, and nothing else, passes that lambda, so passing it to a pure
+/// parameter compiles although the local's type declares `Database`.
+#[test]
+fn a_function_local_assigned_once_keeps_its_lambdas_effects() {
+    let runner = (
+        "app/Shop/Runner.sharp",
+        "namespace App.Shop;\n\npublic class Runner\n{\n    private static Any? pure(Function<Any?() uses none> work) => work();\n\n    public static Any? once()\n    {\n        Function<Any?() uses Database> run = () => null;\n        return Runner.pure(run);\n    }\n}\n",
+    );
+    let [disk, stub, _, _] = BUILT;
+
+    assert_eq!(effect_issues(&[runner, disk, stub]), Vec::<String>::new());
+}
+
 /// A plain PHP `Disk.save()` with the effect `Database`, the `extern` line that declares it, and `Saved`, whose `required`
 /// constructor calls it, beside `Note`, whose `required` constructor has no effect.
 const BUILT: [(&str, &str); 4] = [
