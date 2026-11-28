@@ -8375,7 +8375,7 @@ IpAddress.parse("127.0.0.1").unwrap().family == IpFamily.V4;                    
 IpAddress.parse("example.com").ok();                                              // null
 ```
 
-**`Process.start(program, arguments)` starts a program and returns while it runs,** where `Process.run` waits for it. The `ChildProcess` it gives writes the program's input with `writeInput(text)` and closes it with `closeInput()`. `readOutput()` and `readError()` give everything the program writes to its output and to its error output, once it ends. `wait()` closes the input, waits for the program to end and gives its exit code, and `kill()` ends the program at once. The output goes to temporary files, so a program that writes a lot never waits for a reader. A `ChildProcess` runs through the `Process` that started it, so code that holds one has the effect `Process`:
+**`Process.start(program, arguments)` starts a program and returns while it runs,** where `Process.run` waits for it. The `ChildProcess` it gives writes the program's input with `writeInput(text)` and closes it with `closeInput()`. `readOutput()` and `readError()` give everything the program writes to its output and to its error output, once it ends. `wait(timeout)` closes the input, waits for the program to end and gives its exit code. Past `timeout`, a `Duration`, it ends the program as `Process.run` does and throws `RuntimeException`, and `readOutput()` and `readError()` still give what the program wrote. With no `timeout` it waits as long as the program runs. `kill()` ends the program at once. The output goes to temporary files, so a program that writes a lot never waits for a reader. A `ChildProcess` runs through the `Process` that started it, so code that holds one has the effect `Process`:
 
 <!-- example process-start -->
 ```csharp
@@ -8383,6 +8383,7 @@ IpAddress.parse("example.com").ok();                                            
 namespace App;
 
 import Sharp.System.Process;
+import Sharp.Time.Duration;
 
 public class Echo
 {
@@ -8393,6 +8394,7 @@ public class Echo
         const cat = this.process.start("cat");
         cat.writeInput(line);
         cat.closeInput();
+        cat.wait(Duration.ofSeconds(5));   // past 5 seconds, it ends cat and throws RuntimeException
 
         return cat.readOutput();   // compiles: Echo holds a Process, so it has the effect Process
     }
