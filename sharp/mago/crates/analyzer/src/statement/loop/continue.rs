@@ -186,18 +186,16 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Continue<'arena> {
             }
 
             for (var_id, var_type) in redefined_vars {
-                loop_scope.possibly_redefined_loop_variables.insert(
-                    var_id,
-                    match loop_scope.possibly_redefined_loop_variables.get(&var_id) {
-                        Some(existing_type) => Rc::new(combine_union_types(
-                            existing_type,
-                            &var_type,
-                            context.codebase,
-                            CombinerOptions::default(),
-                        )),
-                        None => Rc::clone(&var_type),
-                    },
-                );
+                let possibly_redefined = match loop_scope.possibly_redefined_loop_variables.get(&var_id) {
+                    Some(existing_type) => Rc::new(combine_union_types(
+                        existing_type,
+                        &var_type,
+                        context.codebase,
+                        CombinerOptions::default(),
+                    )),
+                    None => Rc::clone(&var_type),
+                };
+                loop_scope.possibly_redefined_loop_variables.insert(var_id, possibly_redefined);
             }
         }
 

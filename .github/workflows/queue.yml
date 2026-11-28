@@ -4,9 +4,10 @@ name: Queue
 # staging, whose run runs every check, the Mac's among them, on that tree. That run's LAND moves master to its commit,
 # so each landed tree crosses the Mac's tests once: #828 crossed them twice, in pull request run 45570037780 for 55
 # minutes, then in push run 45600915642 for 87. It then starts release.yml's release of master's tip when no pull
-# request waits to land, or once 3 landings are unreleased, as continuous deployment ships the newest commit: the one
+# request waits to land, or once 2 landings are unreleased, as continuous deployment ships the newest commit: the one
 # Mac ran each landing's tests and its 33-minute release build in series, so batches landed 47 to 50 minutes apart
-# where their checks take about 26, and the queue's wait grew with each batch (#1023). A pull request is ready once its
+# where their checks take about 26, and the queue's wait grew with each batch (#1023). With the nightly profile reused
+# (#1134), v0.8.60's Mac build took 17 minutes, so every second landing ships. A pull request is ready once its
 # auto-merge is on and its head passed every check master merge gate requires, which are the Linux checks of its own
 # run. The gate also requires QUEUE, a check no run reports, so GitHub never merges a pull request itself, and LAND,
 # pushing with the deploy key the gate lets past, is the only way onto master.
@@ -54,16 +55,18 @@ jobs:
       # staging holds master's tip and the last batch merged onto it. While a staging run of it hasn't landed, the batch
       # waits. A run has landed once its LAND job ended, which moved master, or was skipped, as the run failed: the next
       # batch's run then starts, as GitHub's merge queue starts the next group once a group's required checks pass
-      # (#1023). A batch master doesn't
-      # hold failed: one that held one pull request leaves that pull request out, with a
-      # comment, until its head moves, and one that held more takes its oldest pull request alone, so one broken change
-      # never holds the others, unless that pull request is no longer ready, as a draft or with auto-merge off, which
-      # stopped every batch while staging held the failed one (#875). A batch whose run failed only because a runner
-      # stopped answering, as sharp/bin/queue-lost-runner decides, tested no change that failed, so it goes to staging
-      # once more, with the same pull requests at the same heads merged onto the same master, as Zuul's `attempts`
-      # rerun a job whose node failed. A batch that already went once more fails as any batch does (#915). Every other
-      # batch takes every ready pull request, oldest first, as bors-ng's and GitHub's merge queue go on without a pull
-      # request that left the queue.
+      # (#1023). A batch whose run passed and whose LAND left master where it was held a pull request that got a push
+      # while the batch was on staging, as sharp.yml's LAND explains, so it failed nothing, and the next batch takes
+      # every ready pull request at its head, as GitHub's merge queue rebuilds a group without a pushed pull request
+      # (#1116). Any other batch master doesn't hold failed: one that held one pull request leaves that pull request
+      # out, with a comment, until its head moves, and one that held more takes its oldest pull request alone, so one
+      # broken change never holds the others, unless that pull request is no longer ready, as a draft or with auto-merge
+      # off, which stopped every batch while staging held the failed one (#875). A batch whose run failed only because
+      # a runner stopped answering, as sharp/bin/queue-lost-runner decides, tested no change that failed, so it goes to
+      # staging once more, with the same pull requests at the same heads merged onto the same master, as Zuul's
+      # `attempts` rerun a job whose node failed. A batch that already went once more fails as any batch does (#915).
+      # Every other batch takes every ready pull request, oldest first, as bors-ng's and GitHub's merge queue go on
+      # without a pull request that left the queue.
       - name: Merge the ready pull requests onto master and push them to staging
         shell: bash
         run: |
@@ -76,10 +79,12 @@ jobs:
               | jq '[.[].jobs[] | select(.name == "LAND" and .status == "completed")] | length')
             ((ended > 0))
           }
-          # Starts release.yml's run of master's tip once $1 landings since the newest tag are unreleased. A tip a tag
-          # names is released, and a run of it that hasn't ended releases it. Each staging run's commit that master
-          # holds past the newest tag is one landing, since only LAND moves master, to its staging run's commit. The
-          # release group keeps the run in progress, and the newest run waiting replaces an older one.
+          # Starts release.yml's run of master's tip once $1 landings since the newest public release are unreleased.
+          # A tip a tag names is released, and a run of it that hasn't ended releases it. Each staging run's commit that
+          # master holds past the newest public release's tag is one landing, since only LAND moves master, to its
+          # staging run's commit. A tag whose release stayed a draft shipped nothing: counted from the newest tag,
+          # v0.8.55's, whose PUBLISH failed (#1111), master held 2 landings where 3 were unreleased, and no release
+          # started. The release group keeps the run in progress, and the newest run waiting replaces an older one.
           release() {
             local tags newest commit landings
             tags=$(git ls-remote --tags origin 'refs/tags/v*')
@@ -92,8 +97,8 @@ jobs:
               echo "release.yml's run of master's tip $master hasn't ended, so it releases it."
               return
             fi
-            newest=$(sed -n 's#.*refs/tags/v\([0-9]*\.[0-9]*\.[0-9]*\)$#\1#p' <<< "$tags" \
-              | sort -t . -k 1,1n -k 2,2n -k 3,3n | tail -n 1)
+            newest=$(gh release list --limit 1000 --json tagName,isDraft --jq '.[] | select(.isDraft | not) | .tagName' \
+              | sed -n 's#^v\([0-9]*\.[0-9]*\.[0-9]*\)$#\1#p' | sort -t . -k 1,1n -k 2,2n -k 3,3n | tail -n 1)
             commit=$(awk -v tag="refs/tags/v$newest" '$2 == tag || $2 == tag "^{}" { commit = $1 } END { print commit }' \
               <<< "$tags")
             landings=$(comm -12 \
@@ -102,6 +107,19 @@ jobs:
                 --jq '.[].headSha' | sort -u) | wc -l)
             if ((landings < $1)); then
               echo "master holds $landings landings since v$newest, fewer than $1, so its release waits."
+              return
+            fi
+            # As release-please releases only when a change since the last release is a feat or a fix, a release
+            # starts only when a pull request master holds since the newest public release has a ## Changelog entry:
+            # sharp/bin/release-notes prints the same for them as for none, its empty case, when none has. v0.8.57
+            # held only #1114, which has none, and its Mac build held the next batch's MAC_TESTS 32.4 minutes (#1125).
+            # The batch above may have left HEAD on its merges, and sharp/bin/check --release reads HEAD's pull
+            # requests.
+            git checkout --quiet --detach "$master"
+            pulls=$(sharp/bin/check --release | sed -n 's/^pulls=//p')
+            # shellcheck disable=SC2086 # pulls is a list of pull request numbers.
+            if [[ $(sharp/bin/release-notes $pulls) == "$(sharp/bin/release-notes)" ]]; then
+              echo "No pull request master holds since v$newest has a ## Changelog entry, so no release starts, and they ship with the next release that changes what users see."
               return
             fi
             echo "master holds $landings landings since v$newest, so release.yml releases its tip $master."
@@ -141,7 +159,9 @@ jobs:
                   retried=true
                 fi
               done < failed-batch.tsv
-              if [[ $(sharp/bin/queue-lost-runner jobs.json annotations) == lost ]] && ! $retried; then
+              if (($(jq '[.[].jobs[] | select(.name == "LAND" and .conclusion == "success")] | length' jobs.json) > 0)); then
+                echo "$run passed, and its LAND left master where it was, since a pull request of its batch got a push, so this batch takes every ready pull request."
+              elif [[ $(sharp/bin/queue-lost-runner jobs.json annotations) == lost ]] && ! $retried; then
                 while read -r number head; do
                   gh pr comment "$number" --body "$run failed only because a runner stopped answering, so the queue sends this pull request's batch to staging once more, at $head.
           <!-- queue: retried at $head -->"
@@ -237,4 +257,4 @@ jobs:
           fi
           git push --force origin HEAD:refs/heads/staging
           echo "staging is $(git rev-parse HEAD): master $master with pull requests ${batch[*]/#/#} merged onto it."
-          release 3
+          release 2

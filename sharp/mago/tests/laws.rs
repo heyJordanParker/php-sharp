@@ -2401,13 +2401,13 @@ fn compile_proves_a_law_that_orders_two_values_through_their_interface_s_compari
 }
 
 /// Spec section 28: a standard library member a law can't reach is refused where the law reaches it, with the reason
-/// project code gives, as `Instant.tryParse`, which calls plain PHP.
+/// project code gives, as `Instant.parse`, whose `Instant.read` calls plain PHP.
 #[test]
 fn a_law_reaching_a_standard_library_member_that_calls_plain_php_is_refused_naming_the_call() {
     assert_unmodeled_beside(
-        "namespace App.Shared;\n\nimport Sharp.Time.Instant;\n\npublic class Shape\n{\n    law parses(string text) => Instant.tryParse(text) != null;\n}\n",
+        "namespace App.Shared;\n\nimport Sharp.Time.Instant;\n\npublic class Shape\n{\n    law parses(string text) => Instant.parse(text).ok() != null;\n}\n",
         &[],
-        "Law parses reaches the plain PHP function `global.preg_match` in Instant.tryParse. Write the code the law reaches in PHP#, or pass the value plain PHP computes to the law as a parameter.",
+        "Law parses reaches the plain PHP function `global.preg_match` in Instant.read. Write the code the law reaches in PHP#, or pass the value plain PHP computes to the law as a parameter.",
     );
 }
 
@@ -2754,6 +2754,147 @@ fn compile_proves_a_law_over_an_interface_that_extends_equatable() {
             printed(&output)
         );
     }
+}
+
+/// Spec sections 19, 20.1 and 28: `==` on two values of a sealed interface that extends `Equatable` runs the `==` of the
+/// implementer both are, the one a struct gets with no code or the one a class declares, so a law over the family
+/// proves when that `==` holds, one that holds only by a class's own `==`, which takes every two of its values as
+/// equal, included, and a claim it breaks names the implementers it is broken for.
+#[test]
+fn a_law_over_a_sealed_equatable_family_of_structs_and_classes_proves() {
+    let card =
+        "namespace App.Pay;\n\npublic struct Card : Tender\n{\n    public Card(public string last4 { get; }) { }\n}\n";
+    let cash_struct =
+        "namespace App.Pay;\n\npublic struct Cash : Tender\n{\n    public Cash(public int cents { get; }) { }\n}\n";
+    let cash_class = "namespace App.Pay;\n\npublic final class Cash : Tender\n{\n    public Cash(public int cents { get; }) { }\n\n    public static bool operator ==(Cash a, Cash b) => a.cents == b.cents;\n\n    public int hash() => this.cents;\n}\n";
+    let cash_all_equal = "namespace App.Pay;\n\npublic final class Cash : Tender\n{\n    public Cash(public int cents { get; }) { }\n\n    public static bool operator ==(Cash a, Cash b) => true;\n\n    public int hash() => 0;\n}\n";
+    let compiled_with = |law: &str, cash: &str| {
+        let tender = format!("namespace App.Pay;\n\npublic sealed interface Tender : Equatable\n{{\n    {law}\n}}\n");
+        let directory = lawful_project(&[
+            ("app/Pay/Tender.sharp", &tender),
+            ("app/Pay/Card.sharp", card),
+            ("app/Pay/Cash.sharp", cash),
+        ]);
+        let output = compile(directory.path());
+
+        (directory, output)
+    };
+
+    for cash in [cash_struct, cash_class] {
+        let (directory, output) = compiled_with("law sameIsSame(Tender a) => a == a;", cash);
+
+        assert!(output.status.success(), "{}", printed(&output));
+        assert!(compiled(directory.path(), "app/Pay/Tender.sharp").exists());
+    }
+
+    let (directory, output) =
+        compiled_with("law cashAreOne(Tender a, Tender b) => !(a is Cash && b is Cash) || a == b;", cash_all_equal);
+
+    assert!(output.status.success(), "{}", printed(&output));
+    assert!(compiled(directory.path(), "app/Pay/Tender.sharp").exists());
+
+    let (_directory, output) = compiled_with("law anyTwoAreOne(Tender a, Tender b) => a == b;", cash_class);
+
+    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert!(printed(&output).contains("`Card` breaks `Tender.anyTwoAreOne`"), "{}", printed(&output));
+    assert!(printed(&output).contains("when a is Card && b is Cash"), "{}", printed(&output));
+}
+
+/// Spec sections 19, 20.1 and 22: a class compares with the `operator ==` it or a parent declares, so an implementer
+/// of a sealed interface that extends `Equatable`, or a struct's field, that inherits its `==` from a base class runs
+/// the base class's, and a law over each proves.
+#[test]
+fn a_law_over_a_sealed_equatable_family_runs_an_implementer_s_inherited_equality() {
+    let tender = "namespace App.Pay;\n\npublic sealed interface Tender : Equatable\n{\n    law sameIsSame(Tender a) => a == a;\n}\n";
+    let card =
+        "namespace App.Pay;\n\npublic struct Card : Tender\n{\n    public Card(public string last4 { get; }) { }\n}\n";
+    let money = "namespace App.Pay;\n\npublic class Money\n{\n    public Money(public int cents { get; }) { }\n\n    public static bool operator ==(Money a, Money b) => a.cents == b.cents;\n\n    public int hash() => this.cents;\n}\n";
+    let cash = "namespace App.Pay;\n\npublic final class Cash : Money, Tender\n{\n    public Cash(int cents) : super(cents) { }\n}\n";
+    let wallet = "namespace App.Pay;\n\npublic struct Wallet\n{\n    public Wallet(public Cash cash { get; }) { }\n\n    law sameWallet(Wallet w) => w == w;\n}\n";
+    let directory = lawful_project(&[
+        ("app/Pay/Tender.sharp", tender),
+        ("app/Pay/Card.sharp", card),
+        ("app/Pay/Money.sharp", money),
+        ("app/Pay/Cash.sharp", cash),
+        ("app/Pay/Wallet.sharp", wallet),
+    ]);
+
+    let output = compile(directory.path());
+
+    assert!(output.status.success(), "{}", printed(&output));
+    assert!(compiled(directory.path(), "app/Pay/Tender.sharp").exists());
+    assert!(compiled(directory.path(), "app/Pay/Wallet.sharp").exists());
+}
+
+/// An implementer's inherited `==` runs the base class's body with the implementer's own methods, spec section 19, so a
+/// method the implementer overrides gives the law its override's result: every two `Cash` values weigh one, and are
+/// equal.
+#[test]
+fn an_inherited_equality_runs_the_implementer_s_override() {
+    let tender = "namespace App.Till;\n\npublic sealed interface Tender : Equatable\n{\n}\n";
+    let money = "namespace App.Till;\n\npublic class Money\n{\n    public Money(public int cents { get; }) { }\n\n    public virtual int weight() readonly => this.cents;\n\n    public static bool operator ==(Money a, Money b) => a.weight() == b.weight();\n\n    public int hash() => this.weight();\n}\n";
+    let cash = "namespace App.Till;\n\npublic final class Cash : Money, Tender\n{\n    public Cash(int cents) : super(cents) { }\n\n    public override int weight() readonly => 1;\n\n    law anyTwoCashAreEqual(Cash a, Cash b) => a == b;\n}\n";
+    let directory = lawful_project(&[
+        ("app/Till/Tender.sharp", tender),
+        ("app/Till/Money.sharp", money),
+        ("app/Till/Cash.sharp", cash),
+    ]);
+
+    let output = compile(directory.path());
+
+    assert!(output.status.success(), "{}", printed(&output));
+    assert!(compiled(directory.path(), "app/Till/Cash.sharp").exists());
+}
+
+/// Two classes of one sealed family that inherit one `operator ==` compare as the runtime compares them, spec section
+/// 19, by the narrowest operator that takes both, here the base class's: a `Coin` and a `Cash` of one amount are equal,
+/// so the law that says so proves and the one that says they never are is refused.
+#[test]
+fn an_inherited_equality_between_two_classes_runs_as_the_runtime_runs_it() {
+    let money = "namespace App.Purse;\n\npublic class Money\n{\n    public Money(public int cents { get; }) { }\n\n    public static bool operator ==(Money a, Money b) => a.cents == b.cents;\n\n    public int hash() => this.cents;\n}\n";
+    let probe = "namespace App.Purse;\n\npublic class Probe\n{\n    public static bool same(Tender a, Tender b) => a == b;\n\n    law coinAndCashOfOneAmountAreEqual(int n) => Probe.same(new Coin(n), new Cash(n));\n    law coinAndCashAreNeverEqual(int n) => !Probe.same(new Coin(n), new Cash(n));\n}\n";
+    let directory = lawful_project(&[
+        ("app/Purse/Tender.sharp", "namespace App.Purse;\n\npublic sealed interface Tender : Equatable\n{\n}\n"),
+        ("app/Purse/Money.sharp", money),
+        (
+            "app/Purse/Coin.sharp",
+            "namespace App.Purse;\n\npublic final class Coin : Money, Tender\n{\n    public Coin(int cents) : super(cents) { }\n}\n",
+        ),
+        (
+            "app/Purse/Cash.sharp",
+            "namespace App.Purse;\n\npublic final class Cash : Money, Tender\n{\n    public Cash(int cents) : super(cents) { }\n}\n",
+        ),
+        ("app/Purse/Probe.sharp", probe),
+    ]);
+
+    let printed = printed(&compile(directory.path()));
+
+    assert!(printed.contains("coinAndCashAreNeverEqual is not proven"), "{printed}");
+    assert!(!printed.contains("coinAndCashOfOneAmountAreEqual is not proven"), "{printed}");
+}
+
+/// The base class's `==` on a value of each of two classes runs each value's own methods, spec section 19, as the
+/// runtime calls it with both objects: a `Coin` weighs one by its override, a `Cash` by its cents, so a `Coin` equals a
+/// `Cash` of one cent whatever its own cents.
+#[test]
+fn an_inherited_equality_between_two_classes_runs_each_side_s_override() {
+    let money = "namespace App.Scale;\n\npublic class Money\n{\n    public Money(public int cents { get; }) { }\n\n    public virtual int weight() readonly => this.cents;\n\n    public static bool operator ==(Money a, Money b) => a.weight() == b.weight();\n\n    public int hash() => this.weight();\n}\n";
+    let coin = "namespace App.Scale;\n\npublic final class Coin : Money, Tender\n{\n    public Coin(int cents) : super(cents) { }\n\n    public override int weight() readonly => 1;\n}\n";
+    let probe = "namespace App.Scale;\n\npublic class Probe\n{\n    public static bool same(Tender a, Tender b) => a == b;\n\n    law aCoinEqualsCashOfOne(int n) => Probe.same(new Coin(n), new Cash(1));\n}\n";
+    let directory = lawful_project(&[
+        ("app/Scale/Tender.sharp", "namespace App.Scale;\n\npublic sealed interface Tender : Equatable\n{\n}\n"),
+        ("app/Scale/Money.sharp", money),
+        ("app/Scale/Coin.sharp", coin),
+        (
+            "app/Scale/Cash.sharp",
+            "namespace App.Scale;\n\npublic final class Cash : Money, Tender\n{\n    public Cash(int cents) : super(cents) { }\n}\n",
+        ),
+        ("app/Scale/Probe.sharp", probe),
+    ]);
+
+    let output = compile(directory.path());
+
+    assert!(output.status.success(), "{}", printed(&output));
 }
 
 /// A type test over an interface that is not sealed is refused: its implementers are open, so a law cannot tell them apart.
@@ -4482,6 +4623,55 @@ fn a_law_reaching_a_type_that_holds_itself_is_refused() {
     );
 }
 
+/// Spec sections 20 and 28: a case of an enum that carries data runs as a class, so an enum whose case holds the enum
+/// in a `List` or a `Map` holds itself, and a law over it is refused as a class that holds itself is.
+#[test]
+fn a_law_over_an_enum_that_holds_itself_in_a_list_or_a_map_is_refused() {
+    for case in ["Items(List<Doc> items)", "Fields(Map<string, Doc> fields)"] {
+        let source = format!(
+            "namespace App.Shared;\n\npublic enum Doc\n{{\n    case Text(string text);\n    case {case};\n\n    law sameIsSame(Doc a) => a == a;\n}}\n"
+        );
+        let directory = library_project(&[("app/Shared/Doc.sharp", &source)]);
+        let root = directory.path();
+
+        let output = compile_without_lean(root);
+
+        assert_eq!(output.status.code(), Some(1), "{case}: {}", printed(&output));
+        assert!(
+            printed(&output).contains("error - unmodeled-construct: Law sameIsSame reaches a type that holds itself in Doc. A law reasons only about a class whose properties never hold a value of the class itself."),
+            "{case}: {}",
+            printed(&output)
+        );
+        assert!(!compiled(root, "app/Shared/Doc.sharp").exists());
+    }
+}
+
+/// Spec section 28: the small values that break a law are built at most two classes deep, so a law over a class that
+/// holds a class that holds an enum whose cases hold only ints names the case that breaks it, as the deepest class.
+#[test]
+fn a_law_over_a_class_that_holds_a_data_case_two_classes_down_names_the_case_that_breaks_it() {
+    let cart = "namespace App.Shop;\n\npublic class Cart\n{\n    public Cart(public Order order { get; }) { }\n\n    law paidIsZero(Cart c) => c.order.status == Status.Paid(0);\n}\n";
+    let order =
+        "namespace App.Shop;\n\npublic class Order\n{\n    public Order(public Status status { get; }) { }\n}\n";
+    let status =
+        "namespace App.Shop;\n\npublic enum Status\n{\n    case Paid(int cents);\n    case Owed(int cents);\n}\n";
+    let directory = library_project(&[
+        ("app/Shop/Cart.sharp", cart),
+        ("app/Shop/Order.sharp", order),
+        ("app/Shop/Status.sharp", status),
+    ]);
+
+    let output = compile(directory.path());
+
+    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert!(printed(&output).contains("error[law-unproven]: law paidIsZero is not proven\n"), "{}", printed(&output));
+    assert!(
+        printed(&output).contains(" = fails for: c = new Cart(new Order(Status.Paid(1)))\n"),
+        "{}",
+        printed(&output)
+    );
+}
+
 /// A value pattern tests a List by `==`, which a `when` guard writes, so the refusal says to write it there.
 #[test]
 fn a_law_reaching_a_value_pattern_on_a_list_is_refused() {
@@ -4991,7 +5181,7 @@ fn a_law_over_two_cases_of_a_machine_holds_for_each_pair_of_their_values() {
     assert!(compiled(root, "app/Store/OrderStatus.sharp").exists());
 }
 
-/// Spec section 20.2: `Json.decode` builds a case that keeps its invariants, whatever value a move gives, so a law
+/// Spec section 20.2: `Json.parse` builds a case that keeps its invariants, whatever value a move gives, so a law
 /// true of the one value every move builds, `Paid(5)`, is not proven, and the small values that break it keep the
 /// case's invariants: `Paid(0)` breaks `paidIsPositive`, so it names `Paid(1)`.
 #[test]

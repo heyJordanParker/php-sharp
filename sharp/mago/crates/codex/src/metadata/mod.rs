@@ -4,6 +4,7 @@ use std::collections::hash_map::Entry;
 
 use foldhash::HashMap;
 use foldhash::HashSet;
+use mago_word::StableMap;
 
 use mago_database::file::DevPackage;
 use mago_database::file::File;
@@ -85,7 +86,7 @@ pub mod version_constraint;
 /// Used by the incremental engine to efficiently remove a file's contributions from the
 /// merged codebase without keeping a full `CodebaseMetadata` clone per file.
 /// Created via [`CodebaseMetadata::extract_keys()`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct CodebaseEntryKeys {
     /// Class-like FQCN atoms (also used for symbol removal).
@@ -142,7 +143,7 @@ pub struct CodebaseMetadata {
     /// Map from a function/method identifier tuple `(scope_id, function_id)` to its metadata (`FunctionLikeMetadata`).
     /// `scope_id` is the FQCN for methods or often `Word::empty()` for global functions. Each copy of the codebase
     /// shares an entry until it changes it.
-    pub function_likes: HashMap<(Word, Word), Shared<FunctionLikeMetadata>>,
+    pub function_likes: StableMap<(Word, Word), Shared<FunctionLikeMetadata>, foldhash::fast::RandomState>,
     /// Stores the kind (Class, Interface, etc.) for every known symbol FQCN.
     pub symbols: Symbols,
     /// Map from global constant FQN (`Word`) to its metadata (`ConstantMetadata`).
@@ -151,12 +152,12 @@ pub struct CodebaseMetadata {
     /// of it in the order [`ExternMetadata`] sorts them. The first one declares the target, and each later one is a
     /// duplicate.
     #[cfg_attr(feature = "serde", serde(default))]
-    pub externs: HashMap<(Word, Word), Vec<ExternMetadata>>,
+    pub externs: StableMap<(Word, Word), Vec<ExternMetadata>, foldhash::fast::RandomState>,
     /// The method or function a PHP# caller sees for each plain PHP method and function whose `extern` line states its
     /// signature, spec section 23: its own, with the line's parameters and return type. Keyed as `function_likes` keys
     /// it, and made again on each population.
     #[cfg_attr(feature = "serde", serde(default))]
-    pub extern_signatures: HashMap<(Word, Word), Shared<FunctionLikeMetadata>>,
+    pub extern_signatures: StableMap<(Word, Word), Shared<FunctionLikeMetadata>, foldhash::fast::RandomState>,
     /// Every PHP# module, spec section 32, in the order [`ModuleMetadata`] sorts them.
     #[cfg_attr(feature = "serde", serde(default))]
     pub modules: Vec<ModuleMetadata>,

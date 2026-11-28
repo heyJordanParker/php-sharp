@@ -1,8 +1,11 @@
 use foldhash::HashMap;
 use foldhash::HashSet;
+use foldhash::fast::RandomState;
 use mago_word::ascii_lowercase_word;
 use mago_word::empty_word;
 
+use mago_word::StableMap;
+use mago_word::StableSet;
 use mago_word::Word;
 use mago_word::WordSet;
 
@@ -84,7 +87,7 @@ impl Referrer for Word {
 #[derive(Debug, Clone)]
 pub struct References<K: Referrer> {
     /// Each source's targets.
-    to: HashMap<K, HashSet<SymbolIdentifier>>,
+    to: StableMap<K, StableSet<SymbolIdentifier, RandomState>, RandomState>,
     /// Each target's sources.
     referrers: HashMap<SymbolIdentifier, HashSet<K>>,
     /// The sources that are a class-like or one of its members, by the class-like.
@@ -93,7 +96,7 @@ pub struct References<K: Referrer> {
 
 impl<K: Referrer> Default for References<K> {
     fn default() -> Self {
-        Self { to: HashMap::default(), referrers: HashMap::default(), by_class: HashMap::default() }
+        Self { to: StableMap::default(), referrers: HashMap::default(), by_class: HashMap::default() }
     }
 }
 
@@ -108,7 +111,7 @@ impl<K: Referrer> Eq for References<K> {}
 #[cfg(feature = "serde")]
 impl<K> serde::Serialize for References<K>
 where
-    K: Referrer + serde::Serialize,
+    K: Referrer + serde::Serialize + Ord,
 {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -165,7 +168,7 @@ impl<K: Referrer> References<K> {
 
     /// What `source` references.
     #[must_use]
-    pub fn get(&self, source: &K) -> Option<&HashSet<SymbolIdentifier>> {
+    pub fn get(&self, source: &K) -> Option<&StableSet<SymbolIdentifier, RandomState>> {
         self.to.get(source)
     }
 
@@ -175,7 +178,7 @@ impl<K: Referrer> References<K> {
     }
 
     /// Forgets every reference `source` makes, and gives them.
-    pub fn remove(&mut self, source: &K) -> Option<HashSet<SymbolIdentifier>> {
+    pub fn remove(&mut self, source: &K) -> Option<StableSet<SymbolIdentifier, RandomState>> {
         let targets = self.to.remove(source)?;
         for target in &targets {
             if let Some(sources) = self.referrers.get_mut(target) {
@@ -198,7 +201,7 @@ impl<K: Referrer> References<K> {
     }
 
     /// Keeps only the sources `keep` accepts, with their references.
-    pub fn retain(&mut self, mut keep: impl FnMut(&K, &HashSet<SymbolIdentifier>) -> bool) {
+    pub fn retain(&mut self, mut keep: impl FnMut(&K, &StableSet<SymbolIdentifier, RandomState>) -> bool) {
         let dropped: Vec<K> =
             self.to.iter().filter(|(source, targets)| !keep(source, targets)).map(|(source, _)| *source).collect();
         for source in dropped {
@@ -216,11 +219,11 @@ impl<K: Referrer> References<K> {
         self.by_class.get(class).into_iter().flatten()
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = (&K, &HashSet<SymbolIdentifier>)> {
+    pub fn iter(&self) -> impl Iterator<Item = (&K, &StableSet<SymbolIdentifier, RandomState>)> {
         self.to.iter()
     }
 
-    pub fn values(&self) -> impl Iterator<Item = &HashSet<SymbolIdentifier>> {
+    pub fn values(&self) -> impl Iterator<Item = &StableSet<SymbolIdentifier, RandomState>> {
         self.to.values()
     }
 
@@ -236,7 +239,7 @@ impl<K: Referrer> References<K> {
 }
 
 impl<K: Referrer> std::ops::Index<&K> for References<K> {
-    type Output = HashSet<SymbolIdentifier>;
+    type Output = StableSet<SymbolIdentifier, RandomState>;
 
     fn index(&self, source: &K) -> &Self::Output {
         &self.to[source]
@@ -244,8 +247,8 @@ impl<K: Referrer> std::ops::Index<&K> for References<K> {
 }
 
 impl<'references, K: Referrer> IntoIterator for &'references References<K> {
-    type Item = (&'references K, &'references HashSet<SymbolIdentifier>);
-    type IntoIter = std::collections::hash_map::Iter<'references, K, HashSet<SymbolIdentifier>>;
+    type Item = (&'references K, &'references StableSet<SymbolIdentifier, RandomState>);
+    type IntoIter = std::collections::hash_map::Iter<'references, K, StableSet<SymbolIdentifier, RandomState>>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.to.iter()
@@ -253,8 +256,8 @@ impl<'references, K: Referrer> IntoIterator for &'references References<K> {
 }
 
 impl<K: Referrer> IntoIterator for References<K> {
-    type Item = (K, HashSet<SymbolIdentifier>);
-    type IntoIter = std::collections::hash_map::IntoIter<K, HashSet<SymbolIdentifier>>;
+    type Item = (K, StableSet<SymbolIdentifier, RandomState>);
+    type IntoIter = std::collections::hash_map::IntoIter<K, StableSet<SymbolIdentifier, RandomState>>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.to.into_iter()
@@ -306,11 +309,13 @@ pub struct SymbolReferences {
 
     /// Maps a referencing symbol/member `(RefSymbol, RefMember)` to a set of *overridden* members `(ParentSymbol, Member)`
     /// that it directly references (e.g., via `parent::method()`).
-    symbol_references_to_overridden_members: HashMap<SymbolIdentifier, HashSet<SymbolIdentifier>>,
+    symbol_references_to_overridden_members:
+        StableMap<SymbolIdentifier, StableSet<SymbolIdentifier, RandomState>, RandomState>,
 
     /// Maps a referencing function/method (`FunctionLikeIdentifier`) to a set of functions/methods (`FunctionLikeIdentifier`)
     /// whose return values it references/uses. Used for dead code analysis on return values.
-    functionlike_references_to_functionlike_returns: HashMap<FunctionLikeIdentifier, HashSet<FunctionLikeIdentifier>>,
+    functionlike_references_to_functionlike_returns:
+        StableMap<FunctionLikeIdentifier, StableSet<FunctionLikeIdentifier, RandomState>, RandomState>,
 
     /// Maps a logical file name to a set of referenced symbols/members `(Symbol, Member)`
     /// found within the file's global scope (outside any symbol). This tracks references from top-level code.
@@ -324,18 +329,18 @@ pub struct SymbolReferences {
     /// Maps a referencing symbol/member to a set of properties that are *written* (assigned to).
     /// This is separate from read references to enable detection of write-only properties.
     /// The key is the referencing symbol/member, the value is the set of properties being written.
-    property_write_references: HashMap<SymbolIdentifier, HashSet<SymbolIdentifier>>,
+    property_write_references: StableMap<SymbolIdentifier, StableSet<SymbolIdentifier, RandomState>, RandomState>,
 
     /// Maps a referencing symbol/member to a set of properties that are *read* (accessed for value).
     /// This is separate from write references to enable accurate read/write tracking.
     /// The key is the referencing symbol/member, the value is the set of properties being read.
-    property_read_references: HashMap<SymbolIdentifier, HashSet<SymbolIdentifier>>,
+    property_read_references: StableMap<SymbolIdentifier, StableSet<SymbolIdentifier, RandomState>, RandomState>,
 
     /// Maps a logical file name to properties written from top-level code or a file-scoped closure.
-    file_property_write_references: HashMap<Word, HashSet<SymbolIdentifier>>,
+    file_property_write_references: StableMap<Word, StableSet<SymbolIdentifier, RandomState>, RandomState>,
 
     /// Maps a logical file name to properties read from top-level code or a file-scoped closure.
-    file_property_read_references: HashMap<Word, HashSet<SymbolIdentifier>>,
+    file_property_read_references: StableMap<Word, StableSet<SymbolIdentifier, RandomState>, RandomState>,
 }
 
 impl SymbolReferences {
@@ -366,18 +371,20 @@ impl SymbolReferences {
 
     /// Counts the total number of body references from symbols and files.
     #[inline]
+    #[must_use]
     pub fn count_body_references(&self) -> usize {
-        self.symbol_references_to_symbols.values().map(std::collections::HashSet::len).sum::<usize>()
-            + self.attribute_references.values().map(std::collections::HashSet::len).sum::<usize>()
-            + self.file_references_to_symbols.values().map(std::collections::HashSet::len).sum::<usize>()
+        self.symbol_references_to_symbols.values().map(|targets| targets.len()).sum::<usize>()
+            + self.attribute_references.values().map(|targets| targets.len()).sum::<usize>()
+            + self.file_references_to_symbols.values().map(|targets| targets.len()).sum::<usize>()
     }
 
     /// Counts the total number of signature references from symbols and files.
     #[inline]
+    #[must_use]
     pub fn count_signature_references(&self) -> usize {
-        self.symbol_references_to_symbols_in_signature.values().map(std::collections::HashSet::len).sum::<usize>()
-            + self.attribute_references_in_signature.values().map(std::collections::HashSet::len).sum::<usize>()
-            + self.file_references_to_symbols_in_signature.values().map(std::collections::HashSet::len).sum::<usize>()
+        self.symbol_references_to_symbols_in_signature.values().map(|targets| targets.len()).sum::<usize>()
+            + self.attribute_references_in_signature.values().map(|targets| targets.len()).sum::<usize>()
+            + self.file_references_to_symbols_in_signature.values().map(|targets| targets.len()).sum::<usize>()
     }
 
     /// Returns the total number of map entries (keys) across all reference maps.
@@ -1217,14 +1224,14 @@ impl SymbolReferences {
         // Restore body references for safe symbols
         for (key, refs) in &previous.symbol_references_to_symbols {
             if is_safe(key) && !self.symbol_references_to_symbols.contains_key(key) {
-                self.symbol_references_to_symbols.insert_set(*key, refs.clone());
+                self.symbol_references_to_symbols.insert_set(*key, refs.clone().into_inner());
             }
         }
 
         // Restore the body references of the attributes of safe symbols
         for (key, refs) in &previous.attribute_references {
             if is_safe(key) && !self.attribute_references.contains_key(key) {
-                self.attribute_references.insert_set(*key, refs.clone());
+                self.attribute_references.insert_set(*key, refs.clone().into_inner());
             }
         }
 

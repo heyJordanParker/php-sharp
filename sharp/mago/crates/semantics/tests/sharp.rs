@@ -150,6 +150,32 @@ fn an_extern_signature_names_a_member() {
     );
 }
 
+/// Spec section 23: `[]` is a literal an `extern` line's `List` parameter may default to, nullable or not, as plain
+/// PHP's `array $bindings = []` does, so a call that leaves it out passes an empty array. A list that holds a value is no
+/// literal. The analyzer checks `[]` against the parameter's type, as any default.
+#[test]
+fn an_extern_list_parameter_may_default_to_an_empty_list() {
+    let code = "namespace App.Stubs;\n\nimport Illuminate.Support.Facades.DB;\n\nextern List<Any?> DB.select(string query, List<Any?> bindings = []) uses none;\nextern void DB.maybe(List<int>? ids = []) uses none;\nextern void DB.find(List<int> ids = [1]) uses none;\n";
+
+    assert_eq!(
+        issues(code),
+        ["7:37 An `extern` line's default is a literal, which a call that leaves `ids` out passes to plain PHP."]
+    );
+}
+
+/// Spec section 23: `[:]` is a literal an `extern` line's `Map` parameter may default to, as `[]` is a `List`
+/// parameter's, so a call that leaves it out passes an empty array. A map that holds a value is no literal. The analyzer
+/// checks `[:]` against the parameter's type, as any default.
+#[test]
+fn an_extern_map_parameter_may_default_to_an_empty_map() {
+    let code = "namespace App.Stubs;\n\nimport Lib.Mailer;\n\nextern void Mailer.send(string to, Map<string, string> headers = [:]) uses none;\nextern void Mailer.tagged(Map<string, int> tags = [\"a\": 1]) uses none;\n";
+
+    assert_eq!(
+        issues(code),
+        ["6:51 An `extern` line's default is a literal, which a call that leaves `tags` out passes to plain PHP."]
+    );
+}
+
 /// Spec sections 7 and 23: `callable` is only the type of an `extern` line's parameter, nullable there as any type is,
 /// and every other place that writes it, a return type, a union, a property, a PHP# parameter, a type argument and a
 /// local, is refused. An `extern` line's parameter takes a default as a method's does, a literal, which a call that
@@ -4233,7 +4259,8 @@ fn an_extern_method_is_static_in_a_static_or_effect_class_with_no_body_in_any_na
 }
 
 /// Spec section 29 works a body's effects out from its code, so only a method without a body, an interface's or an
-/// abstract class's, names effects in `uses`. A function parameter in `uses` is the parser's error.
+/// abstract class's, names effects in `uses`. Its `uses none` changes nothing, which the analyzer's effect rules warn
+/// about. A function parameter in `uses` is the parser's error.
 #[test]
 fn a_method_with_a_body_names_no_effect_in_uses() {
     let refused = |name: &str| format!("A method with a body takes no effect in `uses`, and it names `{name}`.");
@@ -4250,6 +4277,7 @@ fn a_method_with_a_body_names_no_effect_in_uses() {
             "public class Gateway\n{\n    public int charge(int cents, Function<int(int)> prepare) uses cents, Http => prepare(cents);\n}\n",
             vec![format!("5:67 {}", refused("cents")), format!("5:74 {}", refused("Http"))],
         ),
+        ("public class Gateway\n{\n    public int charge(int cents) uses none => cents;\n}\n", vec![]),
         ("public interface Gateway\n{\n    int charge(int cents) uses Http;\n}\n", vec![]),
         ("public abstract class Gateway\n{\n    public abstract int charge(int cents) uses Http;\n}\n", vec![]),
     ] {
@@ -7536,31 +7564,38 @@ fn readonly_that_cannot_matter_is_an_error() {
     );
 }
 
-/// Spec section 27: a class's `main` runs it as a program, and the engine calls it with no arguments, so it is
-/// `public int main()` or `public void main()`.
+/// Spec section 27: a class's `main` runs it as a program, and the engine calls it with no arguments and exits with the
+/// code it returns, so it is `public void main()`, `public ExitCode main()` or `public Result<ExitCode, TError> main()`.
+/// An `int` is no exit code, so `int main` is refused.
 #[test]
-fn a_class_main_is_public_and_takes_nothing_and_returns_int_or_void() {
-    let exits = "namespace App.Console;\n\nclass Import\n{\n    public int main() => 0;\n}\n";
+fn a_class_main_is_public_and_takes_nothing_and_returns_void_an_exit_code_or_a_result_of_one() {
+    let exits = "namespace App.Console;\n\nimport Sharp.System.ExitCode;\n\nclass Import\n{\n    public ExitCode main() => ExitCode.success;\n}\n";
+    let results = "namespace App.Console;\n\nimport Sharp.Result;\nimport Sharp.System.ExitCode;\n\nclass Import\n{\n    public Result<ExitCode, ImportError> main() => Result.Ok(ExitCode.success);\n}\n";
     let returns = "namespace App.Http;\n\nclass Boot\n{\n    public void main() { }\n}\n";
+    let integer = "namespace App.Console;\n\nclass Import\n{\n    public int main() => 0;\n}\n";
+    let result_of_int = "namespace App.Console;\n\nimport Sharp.Result;\n\nclass Import\n{\n    public Result<int, ImportError> main() => Result.Ok(0);\n}\n";
     let code = "namespace App.Console;\n\nclass Import\n{\n    public int main(int x) => x;\n}\n";
     let text = "namespace App.Console;\n\nclass Import\n{\n    public string main() => \"done\";\n}\n";
-    let hidden = "namespace App.Console;\n\nclass Import\n{\n    private int main() => 0;\n}\n";
-    let shared = "namespace App.Console;\n\nclass Import\n{\n    public static int main() => 0;\n}\n";
-    let refusal = "A class's `main` runs it as a program: declare it `public int main()` or `public void main()`.";
+    let hidden = "namespace App.Console;\n\nclass Import\n{\n    private void main() { }\n}\n";
+    let shared = "namespace App.Console;\n\nclass Import\n{\n    public static void main() { }\n}\n";
+    let refusal = "A class's `main` runs it as a program: declare it `public void main()`, `public ExitCode main()` or `public Result<ExitCode, TError> main()`.";
 
     assert_eq!(issues(exits), Vec::<String>::new());
+    assert_eq!(issues(results), Vec::<String>::new());
     assert_eq!(issues(returns), Vec::<String>::new());
+    assert_eq!(issues(integer), [format!("5:16 {refusal}")]);
+    assert_eq!(issues(result_of_int), [format!("7:37 {refusal}")]);
     assert_eq!(issues(code), [format!("5:16 {refusal}")]);
     assert_eq!(issues(text), [format!("5:19 {refusal}")]);
-    assert_eq!(issues(hidden), [format!("5:17 {refusal}")]);
-    assert_eq!(issues(shared), [format!("5:23 {refusal}")]);
+    assert_eq!(issues(hidden), [format!("5:18 {refusal}")]);
+    assert_eq!(issues(shared), [format!("5:24 {refusal}")]);
 }
 
 /// Spec section 27: a `#!` line runs a `.sharp` file as a program from a shell, which reads only the file's first line.
 #[test]
 fn a_hash_bang_line_is_a_files_first_line_only() {
-    let first = "#!/usr/bin/env php\nnamespace App.Console;\n\nclass Import\n{\n    public int main() => 0;\n}\n";
-    let second = "namespace App.Console;\n#!/usr/bin/env php\n\nclass Import\n{\n    public int main() => 0;\n}\n";
+    let first = "#!/usr/bin/env php\nnamespace App.Console;\n\nclass Import\n{\n    public void main() { }\n}\n";
+    let second = "namespace App.Console;\n#!/usr/bin/env php\n\nclass Import\n{\n    public void main() { }\n}\n";
 
     assert_eq!(issues(first), Vec::<String>::new());
     assert_eq!(issues(second), ["2:1 A `#!` line is a `.sharp` file's first line, where a shell reads it."]);

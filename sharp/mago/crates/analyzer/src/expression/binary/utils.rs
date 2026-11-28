@@ -8,6 +8,7 @@ use mago_codex::metadata::function_like::FunctionLikeMetadata;
 use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::array::TArray;
 use mago_codex::ttype::atomic::object::TObject;
+use mago_codex::ttype::atomic::object::named::TNamedObject;
 use mago_codex::ttype::atomic::scalar::TScalar;
 use mago_codex::ttype::atomic::scalar::float::TFloat;
 use mago_codex::ttype::comparator::ComparisonResult;
@@ -104,6 +105,63 @@ pub fn chosen_operator(codebase: &CodebaseMetadata, name: Word, operand_types: &
     let method = get_operator_method(codebase, name, operand_types)?.chosen()?;
 
     can_take_operands(codebase, method, operand_types).then(|| method.0.get_class_name())
+}
+
+/// The class-like whose operator named `name` the runtime runs on operands of `operand_types`, spec section 19.
+///
+/// `sharp_object_equality` in `ext/sharp` chooses it: of the operators the operands' classes declare, with their
+/// parents and interfaces, the first whose parameters take every operand and each take no more than those of every
+/// other that does. A parameter that names no type, as a struct's generated `==` has, takes the class that declares
+/// it. None where no operator takes every operand, and the runtime runs none.
+#[must_use]
+pub fn taking_operator(codebase: &CodebaseMetadata, name: Word, operand_types: &[&TUnion]) -> Option<Word> {
+    let fitting: Vec<(MethodIdentifier, Vec<TUnion>)> = declared_operators(codebase, name, operand_types)
+        .into_iter()
+        .map(|method| (method.0, taken_types(codebase, method)))
+        .filter(|(_, taken)| contains_all(codebase, operand_types.iter().copied(), taken))
+        .collect();
+
+    fitting
+        .iter()
+        .find(|(_, taken)| fitting.iter().all(|(_, other)| contains_all(codebase, taken.iter(), other)))
+        .map(|(method, _)| method.get_class_name())
+}
+
+/// The types of the values each parameter of the static method `method` takes as the runtime reads it: the type it
+/// names, or, for one that names none or takes `mixed`, the class that declares the method.
+fn taken_types(
+    codebase: &CodebaseMetadata,
+    (method, metadata): (MethodIdentifier, &FunctionLikeMetadata),
+) -> Vec<TUnion> {
+    metadata
+        .parameters
+        .iter()
+        .map(|parameter| match parameter.get_type_metadata() {
+            Some(declared) if !declared.type_union.is_mixed() => {
+                expand_in_class(codebase, &method, &declared.type_union)
+            }
+            _ => TUnion::from_atomic(TAtomic::Object(TObject::Named(TNamedObject::new(method.get_class_name())))),
+        })
+        .collect()
+}
+
+/// Whether each of `values` is always a value of the type of `types` in its position.
+fn contains_all<'value>(
+    codebase: &CodebaseMetadata,
+    values: impl IntoIterator<Item = &'value TUnion>,
+    types: &[TUnion],
+) -> bool {
+    values.into_iter().zip(types).all(|(value, r#type)| {
+        union_comparator::is_contained_by(
+            codebase,
+            value,
+            r#type,
+            true,
+            true,
+            false,
+            &mut ComparisonResult::for_dialect(Dialect::Sharp),
+        )
+    })
 }
 
 /// The operators named `name` that the class-like types of `operand_types` declare, with their parent classes and
