@@ -86,6 +86,12 @@ def proposed_red_checks(text: str) -> int:
 def main() -> None:
     event = json.load(sys.stdin)
     path = event.get("tool_input", {}).get("file_path", "")
+    # The language owner, 11-28: "Your SOPs are the ONLY source of truth." A memory file is gone or stale after the
+    # next compactions, so a rule written there is lost; every rule goes into the SOP files.
+    if "/memory/" in path and "/.claude/projects/" in path:
+        deny("Nothing goes in memory. Write the rule into the SOP file that governs it (.claude/skills/maintain/*.md), "
+             "or the record into intake.md, state.md, log.md or the rulings record, and commit it this turn.")
+        return
     if path == str(INTAKE):
         require_one_in_progress(event)
         return
