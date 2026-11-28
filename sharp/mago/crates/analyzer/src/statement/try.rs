@@ -353,15 +353,13 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Try<'arena> {
                     if end_action_only {
                         block_context.locals.insert(*variable_id, Rc::clone(variable_type));
                     } else if let Some(existing_type) = block_context.locals.get(variable_id) {
-                        block_context.locals.insert(
-                            *variable_id,
-                            Rc::new(ttype::combine_union_types(
-                                existing_type.as_ref(),
-                                variable_type.as_ref(),
-                                context.codebase,
-                                CombinerOptions::default(),
-                            )),
-                        );
+                        let combined = Rc::new(ttype::combine_union_types(
+                            existing_type.as_ref(),
+                            variable_type.as_ref(),
+                            context.codebase,
+                            CombinerOptions::default(),
+                        ));
+                        block_context.locals.insert(*variable_id, combined);
                     }
                 }
 

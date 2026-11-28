@@ -142,50 +142,44 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Break<'arena> {
                 if !redefined_vars.contains_key(var_id)
                     && let Some(current_type) = block_context.locals.get(var_id)
                 {
-                    loop_scope.possibly_redefined_loop_parent_variables.insert(
-                        *var_id,
-                        Rc::new(add_optional_union_type(
-                            (**current_type).clone(),
-                            loop_scope
-                                .possibly_redefined_loop_parent_variables
-                                .get(var_id)
-                                .map(std::convert::AsRef::as_ref),
-                            context.codebase,
-                        )),
-                    );
+                    let possibly_redefined = Rc::new(add_optional_union_type(
+                        (**current_type).clone(),
+                        loop_scope
+                            .possibly_redefined_loop_parent_variables
+                            .get(var_id)
+                            .map(std::convert::AsRef::as_ref),
+                        context.codebase,
+                    ));
+                    loop_scope.possibly_redefined_loop_parent_variables.insert(*var_id, possibly_redefined);
                 }
             }
 
             for (var_id, var_type) in redefined_vars {
-                loop_scope.possibly_redefined_loop_parent_variables.insert(
-                    var_id,
-                    match loop_scope.possibly_redefined_loop_parent_variables.get(&var_id) {
-                        Some(existing_type) => Rc::new(combine_union_types(
-                            existing_type,
-                            &var_type,
-                            context.codebase,
-                            CombinerOptions::default(),
-                        )),
-                        None => Rc::clone(&var_type),
-                    },
-                );
+                let possibly_redefined = match loop_scope.possibly_redefined_loop_parent_variables.get(&var_id) {
+                    Some(existing_type) => Rc::new(combine_union_types(
+                        existing_type,
+                        &var_type,
+                        context.codebase,
+                        CombinerOptions::default(),
+                    )),
+                    None => Rc::clone(&var_type),
+                };
+                loop_scope.possibly_redefined_loop_parent_variables.insert(var_id, possibly_redefined);
             }
 
             if loop_scope.iteration_count == 0 {
                 for (var_id, var_type) in &block_context.locals {
                     if !loop_scope.parent_context_variables.contains_key(var_id) {
-                        loop_scope.possibly_defined_loop_parent_variables.insert(
-                            *var_id,
-                            match loop_scope.possibly_defined_loop_parent_variables.get(var_id) {
-                                Some(existing_type) => Rc::new(combine_union_types(
-                                    existing_type,
-                                    var_type,
-                                    context.codebase,
-                                    CombinerOptions::default(),
-                                )),
-                                None => Rc::clone(var_type),
-                            },
-                        );
+                        let possibly_defined = match loop_scope.possibly_defined_loop_parent_variables.get(var_id) {
+                            Some(existing_type) => Rc::new(combine_union_types(
+                                existing_type,
+                                var_type,
+                                context.codebase,
+                                CombinerOptions::default(),
+                            )),
+                            None => Rc::clone(var_type),
+                        };
+                        loop_scope.possibly_defined_loop_parent_variables.insert(*var_id, possibly_defined);
                     }
                 }
             }
