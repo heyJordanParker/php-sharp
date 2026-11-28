@@ -540,6 +540,17 @@ static zend_string *get_valid_arg_string(zval *zv, uint32_t elem_num) {
 	return str;
 }
 
+/* Get a boolean option from the `other_options` array which can be passed to `proc_open`.
+ * `create_process_group` applies on every platform, and the others on Windows only. */
+static bool get_option(zval *other_options, char *opt_name, size_t opt_name_len)
+{
+	HashTable *opt_ary = Z_ARRVAL_P(other_options);
+	zval *item = zend_hash_str_find_deref(opt_ary, opt_name, opt_name_len);
+	return item != NULL &&
+		(Z_TYPE_P(item) == IS_TRUE ||
+		((Z_TYPE_P(item) == IS_LONG) && Z_LVAL_P(item)));
+}
+
 #ifdef PHP_WIN32
 static void append_backslashes(smart_str *str, size_t num_bs)
 {
@@ -665,17 +676,6 @@ static zend_string *create_win_command_from_args(HashTable *args)
 	} ZEND_HASH_FOREACH_END();
 	smart_str_0(&str);
 	return str.s;
-}
-
-/* Get a boolean option from the `other_options` array which can be passed to `proc_open`.
- * (Currently, all options apply on Windows only.) */
-static bool get_option(zval *other_options, char *opt_name, size_t opt_name_len)
-{
-	HashTable *opt_ary = Z_ARRVAL_P(other_options);
-	zval *item = zend_hash_str_find_deref(opt_ary, opt_name, opt_name_len);
-	return item != NULL &&
-		(Z_TYPE_P(item) == IS_TRUE ||
-		((Z_TYPE_P(item) == IS_LONG) && Z_LVAL_P(item)));
 }
 
 /* Initialize STARTUPINFOW struct, used on Windows when spawning a process.
@@ -1239,11 +1239,12 @@ PHP_FUNCTION(proc_open)
 	bool suppress_errors = 0;
 	bool bypass_shell = 0;
 	bool blocking_pipes = 0;
-	bool create_process_group = 0;
 	bool create_new_console = 0;
 #else
 	char **argv = NULL;
 #endif
+	/* The child leads a process group of its own, so a signal to the group reaches every program it starts. */
+	bool create_process_group = 0;
 	int pty_master_fd = -1, pty_slave_fd = -1;
 	php_process_id_t child;
 	php_process_handle *proc;
@@ -1291,10 +1292,12 @@ PHP_FUNCTION(proc_open)
 		/* TODO: Deprecate in favor of array command? */
 		bypass_shell         = bypass_shell || get_option(other_options, "bypass_shell", strlen("bypass_shell"));
 		blocking_pipes       = get_option(other_options, "blocking_pipes", strlen("blocking_pipes"));
-		create_process_group = get_option(other_options, "create_process_group", strlen("create_process_group"));
 		create_new_console   = get_option(other_options, "create_new_console", strlen("create_new_console"));
 	}
 #endif
+	if (other_options) {
+		create_process_group = get_option(other_options, "create_process_group", strlen("create_process_group"));
+	}
 
 	if (environment) {
 		env = php_array_to_envp(environment);
@@ -1416,13 +1419,22 @@ PHP_FUNCTION(proc_open)
 		}
 	}
 
+	/* A process group of its own is set before the child runs, so no program it starts escapes it. */
+	posix_spawnattr_t attributes;
+	posix_spawnattr_init(&attributes);
+	if (create_process_group) {
+		posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP);
+		posix_spawnattr_setpgroup(&attributes, 0);
+	}
+
 	if (argv) {
-		r = posix_spawnp(&child, ZSTR_VAL(command_str), &factions, NULL, argv, (env.envarray ? env.envarray : environ));
+		r = posix_spawnp(&child, ZSTR_VAL(command_str), &factions, &attributes, argv, (env.envarray ? env.envarray : environ));
 	} else {
-		r = posix_spawn(&child, "/bin/sh" , &factions, NULL,
+		r = posix_spawn(&child, "/bin/sh" , &factions, &attributes,
 				(char * const[]) {"sh", "-c", ZSTR_VAL(command_str), NULL},
 				env.envarray ? env.envarray : environ);
 	}
+	posix_spawnattr_destroy(&attributes);
 	posix_spawn_file_actions_destroy(&factions);
 	if (r != 0) {
 		php_error_docref(NULL, E_WARNING, "posix_spawn() failed: %s", strerror(r));
@@ -1444,6 +1456,10 @@ PHP_FUNCTION(proc_open)
 
 		if (cwd) {
 			php_ignore_value(chdir(cwd));
+		}
+
+		if (create_process_group) {
+			php_ignore_value(setpgid(0, 0));
 		}
 
 		if (argv) {
