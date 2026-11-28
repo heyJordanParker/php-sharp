@@ -124,6 +124,9 @@ pub(crate) struct Body<'body, 'program> {
     /// The interface whose values the body reads as values of one PHP# implementer, and that implementer, each by its
     /// full name, as [`Body::reads_as`] says.
     reading: Option<(Word, Word)>,
+    /// The class whose method the body translates for a class that inherits it, and that inheriting class, each by its
+    /// full name, as [`Body::inherits_as`] says.
+    inheriting: Option<(Word, Word)>,
 }
 
 impl<'body, 'program> Body<'body, 'program> {
@@ -147,7 +150,15 @@ impl<'body, 'program> Body<'body, 'program> {
             accumulators: Vec::new(),
             exact: false,
             reading: None,
+            inheriting: None,
         }
+    }
+
+    /// Translates a method `declaring` declares as the method of `inheritor`, a class that inherits it: each value of
+    /// `declaring` is one of `inheritor`, whose type it has, and whose methods and properties it reads, so a call of a
+    /// method `inheritor` overrides runs the override.
+    pub(crate) fn inherits_as(&mut self, declaring: Word, inheritor: Word) {
+        self.inheriting = Some((declaring, inheritor));
     }
 
     /// Reads each value of `interface` as a value of its PHP# implementer `implementer`, as the implementer's proof of
@@ -158,11 +169,15 @@ impl<'body, 'program> Body<'body, 'program> {
         self.reading = Some((interface, implementer));
     }
 
-    /// The class a value of `class` is read as: the implementer the body reads `class` as, or `class`.
+    /// The class a value of `class` is read as: the implementer the body reads `class` as, the class that inherits the
+    /// method the body translates from `class`, or `class`.
     fn read_as(&self, class: Word) -> Word {
-        match self.reading {
-            Some((interface, implementer)) if self.reach.same_class(class.as_bytes(), interface.as_bytes()) => {
+        match (self.reading, self.inheriting) {
+            (Some((interface, implementer)), _) if self.reach.same_class(class.as_bytes(), interface.as_bytes()) => {
                 implementer
+            }
+            (_, Some((declaring, inheritor))) if self.reach.same_class(class.as_bytes(), declaring.as_bytes()) => {
+                inheritor
             }
             _ => class,
         }
@@ -839,6 +854,7 @@ impl<'body, 'program> Body<'body, 'program> {
             Equality::Identical if negated => return format!("({lhs} != {rhs})"),
             Equality::Identical => return format!("({lhs} == {rhs})"),
             Equality::Declared(owner, name) => {
+                let owner = self.inheriting_class(types.0, name).unwrap_or(owner);
                 if !self.is_translated_class(span, owner.as_bytes()) {
                     return "default".to_owned();
                 }
@@ -874,6 +890,18 @@ impl<'body, 'program> Body<'body, 'program> {
         };
 
         if negated { format!("(!{equal})") } else { equal }
+    }
+
+    /// The class of the values of `r#type`, null aside, when it inherits the reached operator `name` from a PHP# parent,
+    /// so a comparison of its values runs the method the translation gives it of its own.
+    fn inheriting_class(&self, r#type: &TUnion, name: &[u8]) -> Option<Word> {
+        let mut classes = r#type.types.iter().filter(|atomic| !atomic.is_null());
+        let (Some(TAtomic::Object(TObject::Named(class))), None) = (classes.next(), classes.next()) else {
+            return None;
+        };
+        self.reach.inherited_from(class.name.as_bytes(), name)?;
+
+        Some(self.reach.class(class.name.as_bytes())?.name)
     }
 
     /// The one interface that extends `Equatable` whose Lean type holds the values of both `types`, null aside, by its

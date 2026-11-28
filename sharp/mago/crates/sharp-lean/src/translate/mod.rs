@@ -974,10 +974,13 @@ impl Translator<'_, '_> {
                     }
                 }
                 ClassLikeMember::Operator(operator) => {
-                    if let Some(name) = php_operator_name(&operator.symbol, operator.parameter_list.parameters.len())
-                        && self.reach.reaches(full, name)
-                    {
-                        self.operator(full, lean, short, operator, name);
+                    if let Some(name) = php_operator_name(&operator.symbol, operator.parameter_list.parameters.len()) {
+                        if self.reach.reaches(full, name) {
+                            self.operator(full, operator, name, None);
+                        }
+                        for inheritor in self.reach.inheritors(full, name).to_vec() {
+                            self.operator(full, operator, name, Some(inheritor));
+                        }
                     }
                 }
                 ClassLikeMember::Extension(extension) => self.extension(full, lean, short, extension),
@@ -1126,9 +1129,14 @@ impl Translator<'_, '_> {
     }
 
     /// An operator a class declares, spec section 19, as the static method `name` it runs as, which takes its operands.
-    fn operator(&mut self, full: &[u8], lean: &str, short: &str, operator: &Operator, name: &[u8]) {
+    fn operator(&mut self, full: &[u8], operator: &Operator, name: &[u8], inheritor: Option<Word>) {
+        let owner = inheritor.map_or_else(|| full.to_vec(), |inheritor| inheritor.as_bytes().to_vec());
+        let (lean, short) = (names::full_name(&owner), names::short_name(&owner));
         let place = format!("{short}.operator {}", String::from_utf8_lossy(operator.symbol.as_bytes()));
         let mut body = Body::new(self.checked, self.reach, full, place.clone());
+        if let Some(inheritor) = inheritor {
+            body.inherits_as(word(full), inheritor);
+        }
         body.takes(operator.parameter_list.parameters.iter());
         let parameters: Vec<String> =
             operator.parameter_list.parameters.iter().map(|parameter| binder(&mut body, parameter)).collect();
@@ -1141,7 +1149,7 @@ impl Translator<'_, '_> {
                 body.finish()
             }
         };
-        self.define(names::member(lean, name), operator.operator.span, &parameters, &returns, translated, None);
+        self.define(names::member(&lean, name), operator.operator.span, &parameters, &returns, translated, None);
     }
 
     /// The reached members of an extension, spec section 26, each the static method it runs as.

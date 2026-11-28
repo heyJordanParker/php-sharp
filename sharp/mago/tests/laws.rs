@@ -2826,6 +2826,26 @@ fn a_law_over_a_sealed_equatable_family_runs_an_implementer_s_inherited_equality
     assert!(compiled(directory.path(), "app/Pay/Wallet.sharp").exists());
 }
 
+/// An implementer's inherited `==` runs the base class's body with the implementer's own methods, spec section 19, so a
+/// method the implementer overrides gives the law its override's result: every two `Cash` values weigh one, and are
+/// equal.
+#[test]
+fn an_inherited_equality_runs_the_implementer_s_override() {
+    let tender = "namespace App.Till;\n\npublic sealed interface Tender : Equatable\n{\n}\n";
+    let money = "namespace App.Till;\n\npublic class Money\n{\n    public Money(public int cents { get; }) { }\n\n    public virtual int weight() readonly => this.cents;\n\n    public static bool operator ==(Money a, Money b) => a.weight() == b.weight();\n\n    public int hash() => this.weight();\n}\n";
+    let cash = "namespace App.Till;\n\npublic final class Cash : Money, Tender\n{\n    public Cash(int cents) : super(cents) { }\n\n    public override int weight() readonly => 1;\n\n    law anyTwoCashAreEqual(Cash a, Cash b) => a == b;\n}\n";
+    let directory = lawful_project(&[
+        ("app/Till/Tender.sharp", tender),
+        ("app/Till/Money.sharp", money),
+        ("app/Till/Cash.sharp", cash),
+    ]);
+
+    let output = compile(directory.path());
+
+    assert!(output.status.success(), "{}", printed(&output));
+    assert!(compiled(directory.path(), "app/Till/Cash.sharp").exists());
+}
+
 /// A type test over an interface that is not sealed is refused: its implementers are open, so a law cannot tell them apart.
 #[test]
 fn a_law_reaching_a_type_test_over_an_open_interface_is_refused() {
