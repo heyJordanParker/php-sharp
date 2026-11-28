@@ -100,6 +100,13 @@ pub struct Reach {
     /// The invariants of each case of a machine, spec section 20.2, by the key of the case's class: each law of the
     /// machine whose one parameter is the case, by its name as written, in the order the machine states them.
     invariants: HashMap<Word, Vec<Word>>,
+    /// Each reached `==` a class inherits from a PHP# parent, spec section 19, by the inheriting class's key and the
+    /// method as it keys it: the full name of the class that declares the body.
+    inherited: HashMap<SymbolIdentifier, Word>,
+    /// The classes that inherit each reached `==`, by the declaring class's key and the method as it keys it: each one
+    /// by its full name, in name order, which the translation gives the method of its own, from the declaring class's
+    /// body.
+    inheritors: HashMap<SymbolIdentifier, Vec<Word>>,
 }
 
 impl Reach {
@@ -208,6 +215,18 @@ impl Reach {
                     pending.push((next.0, empty_word()));
                     pending.extend(field_equalities(codebase, next));
                     pending.extend(sharp_declaration(codebase, next));
+                    // An inherited `==` runs the declaring class's body with the inheritor's own members, so it
+                    // reaches each member of the declaring class that body uses as the inheritor's.
+                    if let Some((_, declaring)) = inherited_equality(codebase, next) {
+                        pending.extend(
+                            edges
+                                .get(&declaring)
+                                .into_iter()
+                                .flatten()
+                                .filter(|used| used.0 == declaring.0 && !used.1.is_empty())
+                                .map(|used| (next.0, used.1)),
+                        );
+                    }
                     if next.0 == codebase.class_key(class.name) {
                         pending.extend(implementers.iter().map(|implementer| keyed(codebase, (*implementer, next.1))));
                     }
@@ -232,10 +251,7 @@ impl Reach {
                             .extend(inheritors.iter().map(|inheritor| (codebase.class_key(*inheritor), empty_word())));
                         if is_equatable_interface(next.0, codebase) {
                             pending.extend(
-                                inheritors
-                                    .iter()
-                                    .map(|inheritor| keyed(codebase, (*inheritor, word("op_Equality"))))
-                                    .filter(|(class, method)| codebase.get_method(*class, *method).is_some()),
+                                inheritors.iter().filter_map(|inheritor| declared_equality(codebase, *inheritor)),
                             );
                         }
                         let mut implementers: Vec<Word> = inheritors
@@ -306,6 +322,14 @@ impl Reach {
                     reach.record_member(codebase, class, metadata.method_key(word("__construct")));
                 } else {
                     reach.record_member(codebase, class, member);
+                }
+                if let Some(declaring) = inherited_equality(codebase, (class, member)) {
+                    reach.inherited.insert((class, member), declaring.0);
+                    let inheritors = reach.inheritors.entry(declaring.1).or_default();
+                    if !inheritors.contains(&metadata.original_name) {
+                        inheritors.push(metadata.original_name);
+                        inheritors.sort_unstable_by(|left, right| left.as_bytes().cmp(right.as_bytes()));
+                    }
                 }
             }
 
@@ -459,6 +483,36 @@ impl Reach {
         interfaces
     }
 
+    /// Whether the classes `left` and `right` both implement one reached sealed interface, spec section 20.1, so a law
+    /// compares a value of one with a value of the other.
+    pub(crate) fn same_family(&self, left: &[u8], right: &[u8]) -> bool {
+        self.implementers.values().any(|implementers| {
+            [left, right]
+                .iter()
+                .all(|class| implementers.iter().any(|implementer| self.same_class(implementer.as_bytes(), class)))
+        })
+    }
+
+    /// Each pair of two classes that implement one reached sealed interface, spec section 20.1, each by its full name,
+    /// once in each order.
+    pub(crate) fn family_pairs(&self) -> Vec<(Word, Word)> {
+        let mut pairs: Vec<(Word, Word)> = self
+            .implementers
+            .values()
+            .flat_map(|implementers| {
+                implementers.iter().flat_map(move |left| {
+                    implementers.iter().filter(move |right| right != &left).map(move |right| (*left, *right))
+                })
+            })
+            .collect();
+        pairs.sort_unstable_by(|left, right| {
+            (left.0.as_bytes(), left.1.as_bytes()).cmp(&(right.0.as_bytes(), right.1.as_bytes()))
+        });
+        pairs.dedup();
+
+        pairs
+    }
+
     /// The full names of the interfaces the reached class `class` names in its own header, in name order.
     pub(crate) fn interfaces(&self, class: &[u8]) -> &[Word] {
         self.interfaces.get(&self.class_key(class)).map_or(&[], Vec::as_slice)
@@ -484,6 +538,17 @@ impl Reach {
     /// What the analysis knows about the reached method `method` of `class`.
     pub(crate) fn method(&self, class: &[u8], method: &[u8]) -> Option<ReachedMethod> {
         self.methods.get(&self.member_key(class, method)).copied()
+    }
+
+    /// The full name of the PHP# parent that declares the reached `==` `method` of `class` inherits, spec section 19,
+    /// or none when `class` declares its own or a law reaches none.
+    pub(crate) fn inherited_from(&self, class: &[u8], method: &[u8]) -> Option<Word> {
+        self.inherited.get(&self.member_key(class, method)).copied()
+    }
+
+    /// The classes that inherit the reached `==` `method` of `class`, each by its full name, in name order.
+    pub(crate) fn inheritors(&self, class: &[u8], method: &[u8]) -> &[Word] {
+        self.inheritors.get(&self.member_key(class, method)).map_or(&[], Vec::as_slice)
     }
 
     /// `class`'s member `member` as the reach keys it: a method by its exact name on a class that finds its methods so,
@@ -535,9 +600,32 @@ fn field_equalities(codebase: &CodebaseMetadata, equality: SymbolIdentifier) -> 
         .keys()
         .filter_map(|property| codebase.get_declaring_property(equality.0, *property)?.type_metadata.as_ref())
         .flat_map(|r#type| compared_classes(codebase, &r#type.type_union))
-        .map(|class| keyed(codebase, (class, word("op_Equality"))))
-        .filter(|(class, method)| codebase.get_method(*class, *method).is_some())
+        .filter_map(|class| declared_equality(codebase, class))
         .collect()
+}
+
+/// The `==` of `class`, keyed under `class`, when it or a parent declares one, spec section 19, or none when no class
+/// declares one. A class that inherits its `==` gets a method of its own, translated from the declaring class's body,
+/// and [`sharp_declaration`] reaches that body.
+fn declared_equality(codebase: &CodebaseMetadata, class: Word) -> Option<SymbolIdentifier> {
+    let declared = codebase.get_declaring_method_identifier(&MethodIdentifier::new(class, word("op_Equality")));
+    let (declaring, method) = (declared.get_class_name(), declared.get_method_name());
+
+    codebase.get_method(declaring, method).map(|_| keyed(codebase, (class, method)))
+}
+
+/// The class that declares the reached `==` of `class`, a PHP# parent of `class`, as its full name and the method keyed
+/// under it, or none when `member` is no `==` or `class` declares its own.
+fn inherited_equality(
+    codebase: &CodebaseMetadata,
+    (class, member): SymbolIdentifier,
+) -> Option<(Word, SymbolIdentifier)> {
+    if member != keyed(codebase, (class, word("op_Equality"))).1 {
+        return None;
+    }
+    let declaring = sharp_declaration(codebase, (class, member))?;
+
+    Some((codebase.get_class_like(declaring.0)?.original_name, declaring))
 }
 
 /// Each class-like of `reach` whose every value keeps a precondition a law reads, spec section 28, by its key: each one
