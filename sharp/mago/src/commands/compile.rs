@@ -2285,6 +2285,11 @@ fn compiled(
             && file.file_type == FileType::Host
             && library_package(&root, &file).is_ok_and(|package| package == root)
     });
+    let released_sources = releases_library.then(|| {
+        let library: Vec<Arc<File>> =
+            database.files().filter(|file| file.is_standard_library && file.file_type == FileType::Host).collect();
+        library_sources(&root, &root, &library)
+    });
     let checker = if releases_library { unit::release_checker(VERSION) } else { BUILD_ID };
     let mut reach = None;
     if let Some((hosts, ..)) = &hosts {
@@ -2420,10 +2425,11 @@ fn compiled(
     if !outcomes_kept {
         compiled_files.forget_law_refusals();
     }
-    let codex_bytes = if releases_library {
-        Some(server.library_codex(|issues| hidden.shown(issues, &read_database))?.encode(VERSION)?)
-    } else {
-        None
+    let codex_bytes = match released_sources {
+        Some(sources) => {
+            Some(server.library_codex(|issues| hidden.shown(issues, &read_database))?.encode(VERSION, sources)?)
+        }
+        None => None,
     };
     let write_phase = Phase::start("write");
     let database = server.database();
@@ -2875,8 +2881,9 @@ impl Record {
     /// `sources`, and stamps each input the loader and the compile read apart from the analysis. Those are the
     /// `composer.json` of each PHP# source's folder, or of the nearest folder above it that holds one, as the loader
     /// reads it, each absent one below it, Composer's `installed.json`, the autoload maps of `autoloader`, the baseline,
-    /// and the `.sharp` folder of each folder that holds a package's PHP# file but the standard library's, whose package
-    /// holds the one PHP# compiled it into, absent unless the compile refuses it. `filesystems` tells which
+    /// the `.sharp` folder of each folder that holds a package's PHP# file but the standard library's, whose package
+    /// holds the one PHP# compiled it into, absent unless the compile refuses it, and that package's codex, so a codex
+    /// that changes makes the next compile check it again, as cargo's fingerprint of a dependency does. `filesystems` tells which
     /// filesystems record every write, for the outputs' statuses. Gives none when the temp file can't be created or an
     /// input can't be stamped, and the compile then keeps no record.
     fn start(
@@ -2893,6 +2900,7 @@ impl Record {
         let stamp = |path: &[u8]| unit::stamp(root, path).ok().map(|input| recorded(path, input.as_ref()));
         let mut inputs = Vec::new();
         let mut folders = HashSet::new();
+        let mut library_codex_stamped = false;
         for name in sources.keys().filter(|name| name.ends_with(".sharp")) {
             for folder in root.join(name).ancestors().skip(1) {
                 if !folders.insert(folder.to_path_buf()) {
@@ -2904,10 +2912,20 @@ impl Record {
                     break;
                 }
             }
-            if name.starts_with("vendor/") && package_of(name.as_bytes()).as_deref() != Some(STANDARD_LIBRARY_PACKAGE) {
-                for folder in package_compiled_folders_of(name) {
-                    inputs.push(stamp(folder.as_bytes())?);
+            match package_of(name.as_bytes()) {
+                Some(package) if package == STANDARD_LIBRARY_PACKAGE => {
+                    let codex = format!("vendor/{package}/{}/{LIBRARY_CODEX}", unit::COMPILED_FOLDER);
+                    if !library_codex_stamped {
+                        inputs.push(stamp(codex.as_bytes())?);
+                        library_codex_stamped = true;
+                    }
                 }
+                Some(_) => {
+                    for folder in package_compiled_folders_of(name) {
+                        inputs.push(stamp(folder.as_bytes())?);
+                    }
+                }
+                None => {}
             }
         }
         inputs.push(stamp(b"vendor/composer/installed.json")?);
@@ -3336,8 +3354,9 @@ fn library_package(root: &Path, file: &File) -> Result<PathBuf, String> {
 /// engine runs. None when the project installs no standard library, or holds the library's own sources, as the
 /// library's package does.
 ///
-/// Fails when the folder lacks the codex or a compiled file of a library file, or when another release wrote one, since
-/// the library's code is the code of the release that compiled it.
+/// Fails when the folder lacks the codex or a compiled file of a library file, when another release wrote one, since
+/// the library's code is the code of the release that compiled it, or when the codex was compiled from other sources
+/// than the library's files beside it, as a crate whose hash differs from the one its dependent recorded is refused.
 pub(crate) fn library_codex(root: &Path, database: &impl DatabaseReader) -> Result<Option<Arc<LibraryCodex>>, String> {
     let library: Vec<Arc<File>> =
         database.files().filter(|file| file.is_standard_library && file.file_type == FileType::Builtin).collect();
@@ -3351,12 +3370,18 @@ pub(crate) fn library_codex(root: &Path, database: &impl DatabaseReader) -> Resu
     let Ok(bytes) = std::fs::read(&path) else {
         return Err(format!("{} is missing, so the PHP# standard library can't be read. {reinstall}", path.display()));
     };
-    let mut codex = LibraryCodex::decode(&bytes, VERSION).map_err(|error| match error {
+    let (mut codex, sources) = LibraryCodex::decode(&bytes, VERSION).map_err(|error| match error {
         CodexError::OtherRelease(release) => format!(
             "This project's PHP# standard library was compiled by PHP# {release}, and mago is {VERSION}. {reinstall}"
         ),
         CodexError::Unreadable => format!("{} is damaged. {reinstall}", path.display()),
     })?;
+    if sources != library_sources(root, &package, &library) {
+        return Err(format!(
+            "This project's PHP# standard library doesn't match its compiled codex: the codex was compiled from other \
+             sources. {reinstall}"
+        ));
+    }
     let release = unit::release_checker(VERSION);
     // The release named each library file from the package's folder, and the project names it from its own.
     let mut moved: HashMap<FileId, (FileId, Vec<u8>)> = HashMap::default();
@@ -3380,6 +3405,27 @@ pub(crate) fn library_codex(root: &Path, database: &impl DatabaseReader) -> Resu
     codex.relocate(|file_id| moved.get(&file_id).cloned());
 
     Ok(Some(Arc::new(codex)))
+}
+
+/// The hash of `library`, the standard library's PHP# files of the project at `root`, whose package is the folder
+/// `package`: each file's name in the package and its bytes, in name order, so the codex a release writes names the
+/// sources it was compiled from, and a project's compile finds whether the library beside the codex is those sources.
+#[allow(clippy::little_endian_bytes)]
+fn library_sources(root: &Path, package: &Path, library: &[Arc<File>]) -> [u8; 16] {
+    let mut sources: Vec<(Vec<u8>, &[u8])> = library
+        .iter()
+        .map(|file| (File::logical_name(package, &source_path(root, file)), file.contents.as_ref()))
+        .collect();
+    sources.sort_unstable();
+    let mut bytes = Vec::new();
+    for (name, contents) in sources {
+        bytes.extend((name.len() as u64).to_le_bytes());
+        bytes.extend(name);
+        bytes.extend((contents.len() as u64).to_le_bytes());
+        bytes.extend(contents);
+    }
+
+    unit::source_hash(&bytes)
 }
 
 /// The inputs of the listener table, stamped as the engine reads them, which it checks only while it compiles on
