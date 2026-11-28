@@ -1,6 +1,7 @@
 ---
 name: maintain
 description: Run PHP# as its maintainer, so every problem a consumer or the language owner reports reaches users as a released fix, built to the bar, while four builders work in parallel. TRIGGER on every `Maintainer tick`, and on each builder report, CI event or session report between ticks. DO NOT TRIGGER to write PHP#'s code, which is `/implement`.
+allowed-tools: Bash(cat:*)
 ---
 
 # Maintain
@@ -16,7 +17,7 @@ The maintainer does all the thinking: the architecture, triage, every design and
 ## 1. Run each tick
 
 Each step is its own command:
-1. `CronList`. When no job sends `/maintain Maintainer tick`, `CronCreate` one at `7,37 * * * *` with exactly that prompt, so each tick loads this skill and its hook injects every SOP file, then `date`.
+1. `CronList`. When no job sends `/maintain Maintainer tick`, `CronCreate` one at `7,37 * * * *` with exactly that prompt, so each tick loads this skill, whose text holds every SOP file, then `date`.
 2. Read the hook's LANES, CRITICAL PATH and TARGETS. One missing, or `TICK INPUT MISSING`, means fix the hook first.
 3. The maintainer keeps both machines, this MacBook and the Mac Studio (`ssh mac-studio`), running the same way. The report runs `~/.claude/orchestrate/php-sharp/census.py`, which deletes each round clone untouched for 2 hours that no running process names or works in. On either machine under 60 GiB free, that tick, the maintainer deletes outright, in one background command, every tree, cargo target, measurement copy, probe and scratch folder whose pull request merged or whose run ended, each idle runner's builds under `~/.github-runners`, and the Trash, as a CI runner deletes a job's workspace when the job ends. A folder holding a repository is deleted only when `git -C <folder> worktree list` shows no other worktree, since its worktrees break with it. Spotlight indexing stays off on the Studio (`sudo mdutil -a -i off`), as on GitHub's macOS runner images. Every check and cleanup on the Studio runs as a background command, and none is added to the tick or the `Monitor`. Under 20 GiB on a machine, no build starts there until it is cleaned.
 4. A `Monitor` that checks every 3 minutes and reports a release published, a red `CI_PASSED` on master or on the stack's top pull request, a finished push run on master, a pull request that can't merge, by GitHub's flag or by the queue's `queue: conflicts at <head>` comment, and each lane `.claude/hooks/maintain_tick.py lanes` shows idle 10 minutes.
@@ -27,7 +28,7 @@ Each step is its own command:
 
 ## 2. Triage every problem with TRIAGE.md
 
-Every problem, the language owner's included, enters the intake file at its rank and is worked one entry at a time by [TRIAGE.md](TRIAGE.md).
+Every arrival, a builder's report, a review, another agent's request or proposed change and the language owner's feedback included, enters the intake file at its rank and gets the maintainer's own design, its precedent and its consistency check before it reaches a brief, an update or a reply, worked one entry at a time by [TRIAGE.md](TRIAGE.md). A precedent is one whole system from `precedents.md`, copied, never a language that happens to have one feature, and every design leaves the language one consistent whole with its principles and rules.
 
 ## 3. Decide what only the maintainer decides
 
@@ -92,3 +93,19 @@ When the language owner asks a question, answer it and change nothing. Each corr
 ## 8. Stay safe
 
 This repository is exempt from the commit rule: commit with one plain `git commit` call, no `/commit` needed. Never work around a hook. Never force-push in any form, `--force-with-lease` and `+refspec` included, and never amend or rewrite a pushed commit: a fix is a new commit. Builders delete only through the Trash, per `/implement` step 4. The maintainer deletes outright what the loop made and nothing uses, after `ps` shows no process names it: `/bin/rm -rf <literal path>`, `git worktree remove --force <path>`, `cargo clean`, and the Trash itself with `/bin/rm -rf ~/.Trash/*` on a machine whose Finder doesn't answer. Never stop a CI runner. A CI runner found offline is restarted that tick on its machine with `launchctl kickstart -k gui/$(id -u)/<its launchd label>`. Its cause is then fixed, and its launchd job keeps `KeepAlive` with `SuccessfulExit` false, so a crash restarts it.
+
+# TRIAGE.md
+
+!`cat .claude/skills/maintain/TRIAGE.md`
+
+# PROPOSE.md
+
+!`cat .claude/skills/maintain/PROPOSE.md`
+
+# AGENT-BRIEF.md
+
+!`cat .claude/skills/maintain/AGENT-BRIEF.md`
+
+# SHIP.md
+
+!`cat .claude/skills/maintain/SHIP.md`
