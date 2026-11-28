@@ -4,3 +4,9 @@
 # sharp/mago, so the split mirror heyJordanParker/mago-sharp never ships it.
 [build]
 target-dir = "build/darwin-arm64/mago"
+
+# Every Mac build compiles for macOS 12.0, the oldest macOS mago supports: cargo gives it to each rustc, linker and
+# build script, so each crate's C declares it too, and sharp/bin/build-mago reads it here for the engine's C. With no
+# target, clang declares the build machine's macOS, and the linker writes the old fixup format a start pays for (#832).
+[env]
+MACOSX_DEPLOYMENT_TARGET = "12.0"

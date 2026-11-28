@@ -45,6 +45,16 @@ cargo="$(cd "$root/ext/sharp" && rustup which cargo)"
 # so every cargo run names the pinned toolchain.
 toolchain="$(cd "$root/ext/sharp" && rustup show active-toolchain)"
 toolchain=${toolchain%% *}
+# On a Mac, the engine's C compiles for the macOS sharp/.cargo/config.toml's [env] names, which cargo gives every crate
+# (#832).
+if [[ "$(uname -s)" == Darwin ]]; then
+  MACOSX_DEPLOYMENT_TARGET="$(sed -n 's/^MACOSX_DEPLOYMENT_TARGET = "\(.*\)"$/\1/p' "$root/sharp/.cargo/config.toml")"
+  if [[ -z $MACOSX_DEPLOYMENT_TARGET ]]; then
+    echo "sharp/.cargo/config.toml names no MACOSX_DEPLOYMENT_TARGET" >&2
+    exit 1
+  fi
+  export MACOSX_DEPLOYMENT_TARGET
+fi
 target="$root/sharp/build/$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)/mago"
 # Every file a rename publishes is written under a name with this process's id first, so two builds in one checkout
 # never rename each other's: two builders writing build.json.part both renamed it, and the second rename failed with
@@ -122,12 +132,16 @@ build_engine() {
   export PKG_CONFIG="pkg-config --static" PKG_CONFIG_PATH="$deps/install/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
   # Builds the library `name` at `version` from its release's archive `file` in sharp/engine-deps, whose SHA-256 is
   # `sha256`, into $deps/install, with the commands after them, run in its source folder. A finished build leaves
-  # $deps/<name>-<version>.built, so each version builds once, and a build of a new version builds the engine again from
-  # nothing.
+  # $deps/<name>-<version>.built, which holds what the build's output depends on beside its sources, as the engine's
+  # configured-from does: the install prefix, which the library's pkg-config file names, and the macOS its objects
+  # declare. So each version builds once for each of them, a tree moved to a new folder or a new deployment target
+  # builds it again, and a new build of a library builds the engine again from nothing.
   static_library() {
     local name=$1 version=$2 archive="$root/sharp/engine-deps/$3" sha256=$4
+    local built="$deps/$name-$version.built"
+    local key="prefix=$deps/install MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-}"
     shift 4
-    if [[ -f "$deps/$name-$version.built" ]]; then
+    if [[ -f "$built" && "$(< "$built")" == "$key" ]]; then
       return
     fi
     if [[ "$(shasum -a 256 "$archive" | cut -d' ' -f1)" != "$sha256" ]]; then
@@ -141,7 +155,7 @@ build_engine() {
     (cd "$folder" && "$@") </dev/null >/dev/null
     rm -rf "$folder"
     clear_engine
-    touch "$deps/$name-$version.built"
+    printf '%s\n' "$key" > "$built"
   }
   # From https://curl.se/download/curl-8.11.1.tar.xz. Only libcurl builds, as static-php-cli builds it: curl's CMake
   # build skips the curl tool with BUILD_CURL_EXE=OFF, where its autotools build compiled the tool's 44 C files and
@@ -186,12 +200,13 @@ build_engine() {
     (cd "$root" && "$record" buildconf -- ./buildconf --force)
   fi
   # The build configures again when what configure reads changed, as in sharp/bin/build: its options, the compilers in
-  # CC and CXX, which configure writes into the Makefile, so ccache joins a build only through a configure, and the
-  # content of each tracked file configure reads, such as an extension's Makefile.frag, which configure copies into the
-  # Makefile. The content counts, not the time, since a checkout gives every file it rewrites a new time.
+  # CC and CXX, which configure writes into the Makefile, so ccache joins a build only through a configure, the macOS
+  # every object declares, MACOSX_DEPLOYMENT_TARGET, which the compiler reads, and the content of each tracked file
+  # configure reads, such as an extension's Makefile.frag, which configure copies into the Makefile. The content counts,
+  # not the time, since a checkout gives every file it rewrites a new time.
   inputs=(configure.ac '*.m4' '*.in' '*Makefile.frag' '*Makefile.global' Zend/zend_modules.h ':(exclude)sharp')
   configured="$(
-    printf '%s\n' "${options[@]}" "CC=${CC:-}" "CXX=${CXX:-}"
+    printf '%s\n' "${options[@]}" "CC=${CC:-}" "CXX=${CXX:-}" "MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-}"
     cd "$root"
     git ls-files -- "${inputs[@]}"
     git ls-files -z -- "${inputs[@]}" | xargs -0 git hash-object --
