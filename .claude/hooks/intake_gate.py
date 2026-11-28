@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 INTAKE = Path.home() / ".claude/orchestrate/php-sharp/intake.md"
+STATE = INTAKE.parent / "state.md"
 # Reruns the `## Facts` a design rests on: two landing designs failed on facts nobody ran on 11-23 (GitHub's merge
 # queue on a user-owned repository, and next and master holding one tree).
 FACTS = INTAKE.parent / "facts.py"
@@ -85,6 +86,15 @@ def proposed_red_checks(text: str) -> int:
 
 def main() -> None:
     event = json.load(sys.stdin)
+    # SKILL.md's dispatch rule: a builder gets `/implement #<issue>@<HH:MM>` and nothing else, so it reloads its skill and
+    # reads the ruling from the issue. The language owner, 11-28: "just submit your requests with implement".
+    if event.get("tool_name") == "SendMessage":
+        given = event.get("tool_input", {})
+        lanes = re.findall(r"agent ([0-9a-f]{17})", STATE.read_text()) if STATE.is_file() else []
+        if given.get("to") in lanes and not re.fullmatch(r"/implement( #\d+@\d\d:\d\d)+", given.get("message", "").strip()):
+            deny("A builder gets `/implement #<issue>@<HH:MM>` and nothing else. Post the ruling or correction on the "
+                 "issue as a `Brief update:`, or change .claude/skills/implement/SKILL.md, then send the dispatch.")
+        return
     path = event.get("tool_input", {}).get("file_path", "")
     # The language owner, 11-28: "Your SOPs are the ONLY source of truth." A memory file is gone or stale after the
     # next compactions, so a rule written there is lost; every rule goes into the SOP files.

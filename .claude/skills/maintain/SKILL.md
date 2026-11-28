@@ -62,7 +62,7 @@ At most 4 agents run at once, builders and their subagents included. The engine 
 4. Everything else: an approved change consumers rewrite code for, cleanup, PHP# used for its own tooling.
 ### Dispatch `/implement #<issue>@<its newest comment's HH:MM> …` once per batch, and nothing else
 The batch is every ready issue in the lane, in rank order, with a red check the lane's own commit caused first. A `blocking` issue is a batch of its own, sent the tick it is briefed. Read each issue's thread first: no dispatch breaks its rulings. A correction is a `Brief update:` comment of its own on the issue, then the same dispatch again. Rule on a builder's pushback, and on any public name it invents, in the issue, from the code and the spec.
-Never: a message that carries instructions, rulings or context.
+Never: a message that carries instructions, rulings or context. A change to how builders work goes into `.claude/skills/implement/SKILL.md`, then the dispatch. The intake gate refuses any other message to a lane builder.
 
 ## 5. Verify what a builder returns
 
