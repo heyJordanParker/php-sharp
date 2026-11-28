@@ -1819,7 +1819,7 @@ PHP_ADD_BUILD_DIR([
 ])
 
 AC_CONFIG_FILES([
-  main/build-defs.h
+  main/build-defs.h.tmp:main/build-defs.h.in
   scripts/man1/php-config.1
   scripts/man1/phpize.1
   scripts/php-config
@@ -1828,22 +1828,34 @@ AC_CONFIG_FILES([
 
 AC_CONFIG_COMMANDS_PRE([PHP_PATCH_CONFIG_HEADERS([main/php_config.h.in])])
 
+dnl PHP#: written through a temporary file and kept when its content is the same, as config.status keeps
+dnl main/php_config.h, so a configure from the same inputs leaves the 560 objects that include it current (#815).
 AC_CONFIG_COMMANDS([Zend/zend_config.h], [
-cat >Zend/zend_config.h <<FEO
+cat >Zend/zend_config.h.tmp <<FEO
 #include <../main/php_config.h>
 FEO
+if cmp -s Zend/zend_config.h.tmp Zend/zend_config.h; then rm -f Zend/zend_config.h.tmp; else mv -f Zend/zend_config.h.tmp Zend/zend_config.h; fi
+])
+
+dnl PHP#: config.status writes main/build-defs.h.tmp from main/build-defs.h.in, as AC_CONFIG_FILES writes any file, and
+dnl this moves it over main/build-defs.h only when its content differs, so the 426 objects that include it stay current
+dnl after a configure from the same inputs (#815).
+AC_CONFIG_COMMANDS([main/build-defs.h], [
+if cmp -s main/build-defs.h.tmp main/build-defs.h; then rm -f main/build-defs.h.tmp; else mv -f main/build-defs.h.tmp main/build-defs.h; fi
 ])
 
 AC_CONFIG_COMMANDS([main/internal_functions.c], [], [
   AWK="$AWK" $SHELL $srcdir/build/genif.sh \
     $srcdir/main/internal_functions.c.in \
-    "$EXT_STATIC" > main/internal_functions.c
+    "$EXT_STATIC" > main/internal_functions.c.tmp
+  if cmp -s main/internal_functions.c.tmp main/internal_functions.c; then rm -f main/internal_functions.c.tmp; else mv -f main/internal_functions.c.tmp main/internal_functions.c; fi
 ])
 
 AC_CONFIG_COMMANDS([main/internal_functions_cli.c], [], [
   AWK="$AWK" $SHELL $srcdir/build/genif.sh \
     $srcdir/main/internal_functions.c.in \
-    "$EXT_CLI_STATIC" > main/internal_functions_cli.c
+    "$EXT_CLI_STATIC" > main/internal_functions_cli.c.tmp
+  if cmp -s main/internal_functions_cli.c.tmp main/internal_functions_cli.c; then rm -f main/internal_functions_cli.c.tmp; else mv -f main/internal_functions_cli.c.tmp main/internal_functions_cli.c; fi
 ])
 
 AC_CONFIG_COMMANDS([default], [

@@ -169,9 +169,16 @@ if test "$PHP_MBSTRING" != "no"; then
     out="$abs_builddir/config.h"
   fi
 
-  cat > $ext_builddir/libmbfl/config.h <<EOF
+  dnl PHP#: written through a temporary file and kept when its content is the same, so a configure from the same
+  dnl inputs leaves the objects that include it current (#815).
+  cat > $ext_builddir/libmbfl/config.h.tmp <<EOF
 #include "$out"
 EOF
+  if cmp -s $ext_builddir/libmbfl/config.h.tmp $ext_builddir/libmbfl/config.h; then
+    rm -f $ext_builddir/libmbfl/config.h.tmp
+  else
+    mv -f $ext_builddir/libmbfl/config.h.tmp $ext_builddir/libmbfl/config.h
+  fi
 
   PHP_INSTALL_HEADERS([ext/mbstring], [mbstring.h])
 
