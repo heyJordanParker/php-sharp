@@ -1752,12 +1752,26 @@ fn write_tree(
 /// `git gc` deletes what no ref reaches. A generation reaches its root tree and every tree its symbolic links name. The
 /// generations are the current one and each other root tree whose lock file a process holds shared: one whose
 /// exclusive lock the compile gets without waiting is no generation, and the compile holds that lock while it deletes,
-/// so no process takes the shared one meanwhile.
+/// so no process takes the shared one meanwhile. A generation folder an earlier release wrote, which [`old_generations`]
+/// lists, goes by the same lock check, so a process still reading one keeps its files.
 ///
 /// # Errors
 ///
 /// Returns the error of reading the folder or a tree, or of opening a lock file or deleting an entry.
 fn collect_generations(compiled_folder: &Path) -> Result<(), DatabaseError> {
+    for path in old_generations(compiled_folder)? {
+        let lock_path = path.join(unit::GENERATION_LOCK);
+        let lock = match std::fs::File::open(&lock_path) {
+            Ok(lock) => Some(lock),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(DatabaseError::io(IOAction::ReadFile, &lock_path, error)),
+        };
+        if lock.as_ref().is_some_and(|lock| lock.try_lock().is_err()) {
+            continue;
+        }
+        std::fs::remove_dir_all(&path).map_err(|error| DatabaseError::io(IOAction::DeleteFolder, &path, error))?;
+        drop(lock);
+    }
     let trees = compiled_folder.join(TREES);
     let listed = match std::fs::read_dir(&trees) {
         Ok(listed) => listed,
@@ -1811,6 +1825,29 @@ fn collect_generations(compiled_folder: &Path) -> Result<(), DatabaseError> {
     drop(held);
 
     Ok(())
+}
+
+/// The first part of the name of each generation folder an earlier release wrote in the `.sharp` folder, a whole copy
+/// of the compiled files, before generations were trees of [`TREES`].
+const OLD_GENERATION_PREFIX: &str = "generation-";
+
+/// Each generation folder an earlier release wrote in the `.sharp` folder `compiled_folder`.
+///
+/// # Errors
+///
+/// Returns the error of reading `compiled_folder`.
+fn old_generations(compiled_folder: &Path) -> Result<Vec<PathBuf>, DatabaseError> {
+    let mut folders = Vec::new();
+    for entry in std::fs::read_dir(compiled_folder)
+        .map_err(|error| DatabaseError::io(IOAction::OpenFolder, compiled_folder, error))?
+    {
+        let entry = entry.map_err(|error| DatabaseError::io(IOAction::WalkFolder, compiled_folder, error))?;
+        if entry.file_name().to_string_lossy().starts_with(OLD_GENERATION_PREFIX) && entry.path().is_dir() {
+            folders.push(entry.path());
+        }
+    }
+
+    Ok(folders)
 }
 
 /// Whether the compile lowers `file`, a PHP# file of the project, which is the scope of its analysis. The compile
@@ -2532,6 +2569,7 @@ fn compiled(
                 compiled_folder.join(unit::CURRENT_GENERATION),
                 compiled_folder.join(TREES),
             ])
+            .chain(old_generations(&compiled_folder)?)
             .collect();
         delete_all_but(&compiled_folder, &kept, &compiled_folder.join(PACKAGE_FOLDER))?;
     }

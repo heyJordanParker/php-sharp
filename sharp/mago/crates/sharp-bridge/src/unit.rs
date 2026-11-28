@@ -34,16 +34,14 @@ pub const SHARP_UNIT_MAGIC: [u8; 8] = *b"SHARPC\0\0";
 /// The folder at the workspace root, and at each package root, that holds every compiled file.
 pub const COMPILED_FOLDER: &str = ".sharp";
 
-/// The link in [`COMPILED_FOLDER`] that names the generation every reader reads the compiled files of.
+/// The link in [`COMPILED_FOLDER`] that names the generation every reader reads the compiled files of: the root tree of
+/// the folder's `trees` folder.
 ///
-/// Each compile writes a generation anew beside it and switches the link to it, so a running process keeps the one it
-/// started on.
+/// Each compile writes a new tree for each folder its changed files are in, and switches the link to the new root tree,
+/// so a running process keeps the generation it started on.
 pub const CURRENT_GENERATION: &str = "current";
 
-/// The first part of the name of each generation's folder in [`COMPILED_FOLDER`].
-pub const GENERATION_PREFIX: &str = "generation-";
-
-/// The file in a generation's folder that each process reading the generation holds a shared `flock` on, so no compile
+/// The file in a generation's root tree that each process reading the generation holds a shared `flock` on, so no compile
 /// deletes the generation while it runs.
 pub const GENERATION_LOCK: &str = "generation.lock";
 

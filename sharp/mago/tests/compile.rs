@@ -3050,6 +3050,30 @@ fn compile_leaves_no_tree_the_current_generation_does_not_reach() {
     assert_eq!(kept, reached);
 }
 
+/// A generation folder an earlier release wrote, a whole copy of the compiled files, stays while a process holds its
+/// lock, so the process keeps its files, and the first compile after its lock is let go deletes it.
+#[cfg(unix)]
+#[test]
+fn compile_keeps_an_earlier_release_s_generation_folder_while_a_process_holds_it() {
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    compile_succeeds(root);
+    let old = root.join(".sharp/generation-1-1");
+    std::fs::create_dir_all(old.join("app")).unwrap();
+    std::fs::write(old.join("app/Order.sharpc"), b"compiled").unwrap();
+    std::fs::write(old.join(GENERATION_LOCK), b"").unwrap();
+    let held = std::fs::File::open(old.join(GENERATION_LOCK)).unwrap();
+    held.lock_shared().unwrap();
+
+    write(root, "app/Order.sharp", &ORDER.replace("extra + 1", "extra + 2"));
+    compile_succeeds(root);
+    assert_eq!(std::fs::read(old.join("app/Order.sharpc")).unwrap(), b"compiled", "a held generation keeps its files");
+
+    drop(held);
+    compile_succeeds(root);
+    assert!(!old.exists(), "the compile after the lock is let go deletes the old generation");
+}
+
 /// A PHP# project's tree holds only what its authors wrote: the compile writes every file of its own in the `.sharp`
 /// folder, and no PHP file and no `.gitignore` beside a source, in the project's folders or in `vendor/`.
 #[test]
