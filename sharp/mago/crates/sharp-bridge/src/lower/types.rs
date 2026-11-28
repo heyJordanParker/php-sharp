@@ -10,6 +10,7 @@ use mago_analyzer::collection_member;
 use mago_analyzer::collection_member_kind;
 use mago_analyzer::effects::Effects;
 use mago_analyzer::is_collection_member;
+use mago_analyzer::taking_operator;
 use mago_codex::SECRET_CLASS;
 use mago_codex::defaults_trait_name;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
@@ -2711,6 +2712,16 @@ impl<'analysis> Types<'analysis> {
     /// run none.
     pub(crate) fn operator_owner(&self, name: Word, operands: &[&TUnion]) -> Option<Word> {
         chosen_operator(self.codebase, name, operands).map(|owner| self.scanned(owner).original_name)
+    }
+
+    /// The class-like that declares the `op_Equality` the runtime runs on a value of `lhs` and one of `rhs`, spec
+    /// section 19: of the operators that take both, the narrowest, as `sharp_object_equality` in `ext/sharp` chooses
+    /// it. None where the runtime runs none, as on two values of unrelated classes, and their `==` is false.
+    #[must_use]
+    pub fn taking_equality(&self, lhs: &TUnion, rhs: &TUnion) -> Option<Word> {
+        let name = php_operator_name(&BinaryOperator::Equal(Span::zero()), 2)?;
+
+        taking_operator(self.codebase, word(name), &[lhs, rhs]).map(|owner| self.scanned(owner).original_name)
     }
 
     /// How `==` compares a value of `lhs` with one of `rhs`, spec section 19, as the lowering writes it and the law

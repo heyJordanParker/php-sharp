@@ -124,9 +124,9 @@ pub(crate) struct Body<'body, 'program> {
     /// The interface whose values the body reads as values of one PHP# implementer, and that implementer, each by its
     /// full name, as [`Body::reads_as`] says.
     reading: Option<(Word, Word)>,
-    /// The class whose method the body translates for a class that inherits it, and that inheriting class, each by its
-    /// full name, as [`Body::inherits_as`] says.
-    inheriting: Option<(Word, Word)>,
+    /// Each parameter the body reads as a value of a class other than its declared type, by its name without `$`, and
+    /// that class by its full name, as [`Body::reads_parameters_as`] says.
+    parameter_classes: Vec<(Vec<u8>, Word)>,
 }
 
 impl<'body, 'program> Body<'body, 'program> {
@@ -150,15 +150,29 @@ impl<'body, 'program> Body<'body, 'program> {
             accumulators: Vec::new(),
             exact: false,
             reading: None,
-            inheriting: None,
+            parameter_classes: Vec::new(),
         }
     }
 
-    /// Translates a method `declaring` declares as the method of `inheritor`, a class that inherits it: each value of
-    /// `declaring` is one of `inheritor`, whose type it has, and whose methods and properties it reads, so a call of a
-    /// method `inheritor` overrides runs the override.
-    pub(crate) fn inherits_as(&mut self, declaring: Word, inheritor: Word) {
-        self.inheriting = Some((declaring, inheritor));
+    /// Reads each parameter of `classes`, by its name without `$`, as a value of its class, as the runtime runs an
+    /// operator on the objects it compares, spec section 19: a read of its property and a call of its method run that
+    /// class's, so a method the class overrides runs the override.
+    pub(crate) fn reads_parameters_as(&mut self, classes: Vec<(Vec<u8>, Word)>) {
+        self.parameter_classes = classes;
+    }
+
+    /// The class `object`'s value is read as, of the class `class` its type names: the class of a parameter the body
+    /// reads as one, else as [`Body::read_as`] gives it.
+    fn read_receiver(&self, object: &Expression, class: Word) -> Word {
+        let Expression::ConstantAccess(access) = object else {
+            return self.read_as(class);
+        };
+        let name = access.name.value();
+
+        self.parameter_classes
+            .iter()
+            .find(|(parameter, _)| parameter.as_slice() == name)
+            .map_or_else(|| self.read_as(class), |(_, read)| *read)
     }
 
     /// Reads each value of `interface` as a value of its PHP# implementer `implementer`, as the implementer's proof of
@@ -169,15 +183,11 @@ impl<'body, 'program> Body<'body, 'program> {
         self.reading = Some((interface, implementer));
     }
 
-    /// The class a value of `class` is read as: the implementer the body reads `class` as, the class that inherits the
-    /// method the body translates from `class`, or `class`.
+    /// The class a value of `class` is read as: the implementer the body reads `class` as, or `class`.
     fn read_as(&self, class: Word) -> Word {
-        match (self.reading, self.inheriting) {
-            (Some((interface, implementer)), _) if self.reach.same_class(class.as_bytes(), interface.as_bytes()) => {
+        match self.reading {
+            Some((interface, implementer)) if self.reach.same_class(class.as_bytes(), interface.as_bytes()) => {
                 implementer
-            }
-            (_, Some((declaring, inheritor))) if self.reach.same_class(class.as_bytes(), declaring.as_bytes()) => {
-                inheritor
             }
             _ => class,
         }
@@ -853,14 +863,18 @@ impl<'body, 'program> Body<'body, 'program> {
         let equal = match self.checked.types().equality(types.0, types.1) {
             Equality::Identical if negated => return format!("({lhs} != {rhs})"),
             Equality::Identical => return format!("({lhs} == {rhs})"),
-            Equality::Declared(owner, name) => {
-                let owner = self.inheriting_class(types.0, name).unwrap_or(owner);
-                if !self.is_translated_class(span, owner.as_bytes()) {
-                    return "default".to_owned();
-                }
+            Equality::Declared(owner, name) => match self.dispatched(types, owner, name) {
+                None => self.lifted(nullable, (lhs, rhs), |_, _| "false".to_owned()),
+                Some((owner, method)) => {
+                    if !self.is_translated_class(span, owner.as_bytes()) {
+                        return "default".to_owned();
+                    }
 
-                self.lifted(nullable, (lhs, rhs), |body, sides| body.operator(owner.as_bytes(), name, "==", sides))
-            }
+                    self.lifted(nullable, (lhs, rhs), |body, sides| {
+                        body.operator(owner.as_bytes(), &method, "==", sides)
+                    })
+                }
+            },
             Equality::Elements => {
                 let elements = (element_type(types.0), element_type(types.1));
 
@@ -892,14 +906,35 @@ impl<'body, 'program> Body<'body, 'program> {
         if negated { format!("(!{equal})") } else { equal }
     }
 
-    /// The class of the values of `r#type`, null aside, when it inherits the reached operator `name` from a PHP# parent,
-    /// so a comparison of its values runs the method the translation gives it of its own.
-    fn inheriting_class(&self, r#type: &TUnion, name: &[u8]) -> Option<Word> {
+    /// The class and the method the operator `name`, which the checker chose from `owner`, runs as on values of
+    /// `types`, as the runtime calls it with each side's own object, spec section 19: two values of one class that
+    /// inherits it run the class's own method, and two values of two classes of one reached sealed family run the
+    /// method for that pair, which [`pair_method`] names, of the class the runtime chooses, or none where the runtime
+    /// runs none. Any other values run `owner`'s.
+    fn dispatched(&self, types: (&TUnion, &TUnion), owner: Word, name: &'static [u8]) -> Option<(Word, Vec<u8>)> {
+        let (Some(left), Some(right)) = (self.single_class(types.0), self.single_class(types.1)) else {
+            return Some((owner, name.to_vec()));
+        };
+        if self.reach.same_class(left.as_bytes(), right.as_bytes()) {
+            return Some(match self.reach.inherited_from(left.as_bytes(), name) {
+                Some(_) => (left, name.to_vec()),
+                None => (owner, name.to_vec()),
+            });
+        }
+        if self.reach.same_family(left.as_bytes(), right.as_bytes()) {
+            let taking = self.checked.types().taking_equality(types.0, types.1)?;
+            return Some((taking, pair_method(name, left.as_bytes(), right.as_bytes())));
+        }
+
+        Some((owner, name.to_vec()))
+    }
+
+    /// The one class the values of `r#type` have, null aside, by its full name as the reach knows it.
+    fn single_class(&self, r#type: &TUnion) -> Option<Word> {
         let mut classes = r#type.types.iter().filter(|atomic| !atomic.is_null());
         let (Some(TAtomic::Object(TObject::Named(class))), None) = (classes.next(), classes.next()) else {
             return None;
         };
-        self.reach.inherited_from(class.name.as_bytes(), name)?;
 
         Some(self.reach.class(class.name.as_bytes())?.name)
     }
@@ -931,12 +966,12 @@ impl<'body, 'program> Body<'body, 'program> {
             .then_some(first)
     }
 
-    /// `==` of `lhs` and `rhs`, two values of `interface`, an interface that extends `Equatable`, spec section 19: equal
-    /// when they are values of one implementer and its own `==` holds. A sealed interface's value is one of its
-    /// implementers' values, spec section 20.1, so `==` splits on each implementer, and else is false. Each branch runs
-    /// the implementer's `==` on `lhs` and `rhs` themselves, since an implementer's value is the interface's, as its
-    /// `==` takes it. Lean knows nothing about the values of any other interface, so `==` on them is Lean's equality of
-    /// the values.
+    /// `==` of `lhs` and `rhs`, two values of `interface`, an interface that extends `Equatable`, spec section 19, as
+    /// the runtime compares two objects: of the operators each side's class has, the narrowest that takes both, and
+    /// false when none does. A sealed interface's value is one of its implementers' values, spec section 20.1, so `==`
+    /// splits on the implementer of each side. Each branch runs on `lhs` and `rhs` themselves, since an implementer's
+    /// value is the interface's, as its `==` takes it. Lean knows nothing about the values of any other interface, so
+    /// `==` on them is Lean's equality of the values.
     fn own_type_equal(&mut self, span: Span, interface: &[u8], (lhs, rhs): (&str, &str)) -> String {
         self.reads(interface);
         let reach = self.reach;
@@ -947,17 +982,19 @@ impl<'body, 'program> Body<'body, 'program> {
 
         let lean = names::full_name(&self.reached_name(interface));
         let mut alternatives = Vec::new();
-        for implementer in implementers {
-            let held = TUnion::from_atomic(match self.checked.types().class_declaration(*implementer).kind {
-                DeclarationKind::Enum { .. } => TAtomic::Object(TObject::new_enum(*implementer)),
-                _ => TAtomic::Object(TObject::Named(TNamedObject::new(*implementer))),
-            });
-            let constructor = names::member(&lean, names::short_name(implementer.as_bytes()).as_bytes());
-            let equal = self.nested_lines(|body| body.equal(span, (&held, &held), (lhs, rhs), false));
-            alternatives.push((format!("({constructor} _), ({constructor} _)"), Choice::Branch(equal)));
-        }
-        if implementers.len() > 1 {
-            alternatives.push(("_, _".to_owned(), Choice::Branch(vec!["pure false".to_owned()])));
+        for left in implementers {
+            for right in implementers {
+                let types = (class_value(self.checked, *left), class_value(self.checked, *right));
+                let compares = left == right || self.checked.types().taking_equality(&types.0, &types.1).is_some();
+                let equal = if compares {
+                    self.nested_lines(|body| body.equal(span, (&types.0, &types.1), (lhs, rhs), false))
+                } else {
+                    vec!["pure false".to_owned()]
+                };
+                let constructors =
+                    [left, right].map(|class| names::member(&lean, names::short_name(class.as_bytes()).as_bytes()));
+                alternatives.push((format!("({} _), ({} _)", constructors[0], constructors[1]), Choice::Branch(equal)));
+            }
         }
 
         self.choose(&Choice::Match(format!("{lhs}, {rhs}"), alternatives))
@@ -1880,7 +1917,7 @@ impl<'body, 'program> Body<'body, 'program> {
         let Some(target) = self.checked.types().call_target(expression) else {
             return "default".to_owned();
         };
-        let read = self.read_as(word(class));
+        let read = self.read_receiver(call.object, word(class));
         match target.kind {
             DeclarationKind::Method { overridable: false } => {}
             // Spec sections 22 and 28: a body that reads an interface as one implementer runs that implementer's
@@ -2508,7 +2545,8 @@ impl<'body, 'program> Body<'body, 'program> {
         };
         let object = self.value(access.object);
 
-        self.field(object, word(class), word(member.value), expression)
+        let class = self.read_receiver(access.object, word(class));
+        self.field(object, class, word(member.value), expression)
     }
 
     /// The read of `class`'s property `property` from `object`: a field of the object's structure, or a backed enum's
@@ -3071,6 +3109,20 @@ fn names_values(pattern: &Pattern) -> bool {
         }),
         Pattern::Value(_) | Pattern::Comparison(_) => false,
     }
+}
+
+/// The name of the method an operator `name` runs as on a value of the class `left` and one of the class `right`, two
+/// classes of one sealed family, spec section 19: `op_Equality$Coin$Cash`, under the class that declares the operator.
+pub(crate) fn pair_method(name: &[u8], left: &[u8], right: &[u8]) -> Vec<u8> {
+    format!("{}${}${}", String::from_utf8_lossy(name), names::short_name(left), names::short_name(right)).into_bytes()
+}
+
+/// The type of a value of the class-like `class`: its enum's, or the class's own.
+pub(crate) fn class_value(checked: &CheckedProgram<'_>, class: Word) -> TUnion {
+    TUnion::from_atomic(match checked.types().class_declaration(class).kind {
+        DeclarationKind::Enum { .. } => TAtomic::Object(TObject::new_enum(class)),
+        _ => TAtomic::Object(TObject::Named(TNamedObject::new(class))),
+    })
 }
 
 /// `lines`, each `by` spaces further in.

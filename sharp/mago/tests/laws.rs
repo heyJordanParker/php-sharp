@@ -2846,6 +2846,57 @@ fn an_inherited_equality_runs_the_implementer_s_override() {
     assert!(compiled(directory.path(), "app/Till/Cash.sharp").exists());
 }
 
+/// Two classes of one sealed family that inherit one `operator ==` compare as the runtime compares them, spec section
+/// 19, by the narrowest operator that takes both, here the base class's: a `Coin` and a `Cash` of one amount are equal,
+/// so the law that says so proves and the one that says they never are is refused.
+#[test]
+fn an_inherited_equality_between_two_classes_runs_as_the_runtime_runs_it() {
+    let money = "namespace App.Purse;\n\npublic class Money\n{\n    public Money(public int cents { get; }) { }\n\n    public static bool operator ==(Money a, Money b) => a.cents == b.cents;\n\n    public int hash() => this.cents;\n}\n";
+    let probe = "namespace App.Purse;\n\npublic class Probe\n{\n    public static bool same(Tender a, Tender b) => a == b;\n\n    law coinAndCashOfOneAmountAreEqual(int n) => Probe.same(new Coin(n), new Cash(n));\n    law coinAndCashAreNeverEqual(int n) => !Probe.same(new Coin(n), new Cash(n));\n}\n";
+    let directory = lawful_project(&[
+        ("app/Purse/Tender.sharp", "namespace App.Purse;\n\npublic sealed interface Tender : Equatable\n{\n}\n"),
+        ("app/Purse/Money.sharp", money),
+        (
+            "app/Purse/Coin.sharp",
+            "namespace App.Purse;\n\npublic final class Coin : Money, Tender\n{\n    public Coin(int cents) : super(cents) { }\n}\n",
+        ),
+        (
+            "app/Purse/Cash.sharp",
+            "namespace App.Purse;\n\npublic final class Cash : Money, Tender\n{\n    public Cash(int cents) : super(cents) { }\n}\n",
+        ),
+        ("app/Purse/Probe.sharp", probe),
+    ]);
+
+    let printed = printed(&compile(directory.path()));
+
+    assert!(printed.contains("coinAndCashAreNeverEqual is not proven"), "{printed}");
+    assert!(!printed.contains("coinAndCashOfOneAmountAreEqual is not proven"), "{printed}");
+}
+
+/// The base class's `==` on a value of each of two classes runs each value's own methods, spec section 19, as the
+/// runtime calls it with both objects: a `Coin` weighs one by its override, a `Cash` by its cents, so a `Coin` equals a
+/// `Cash` of one cent whatever its own cents.
+#[test]
+fn an_inherited_equality_between_two_classes_runs_each_side_s_override() {
+    let money = "namespace App.Scale;\n\npublic class Money\n{\n    public Money(public int cents { get; }) { }\n\n    public virtual int weight() readonly => this.cents;\n\n    public static bool operator ==(Money a, Money b) => a.weight() == b.weight();\n\n    public int hash() => this.weight();\n}\n";
+    let coin = "namespace App.Scale;\n\npublic final class Coin : Money, Tender\n{\n    public Coin(int cents) : super(cents) { }\n\n    public override int weight() readonly => 1;\n}\n";
+    let probe = "namespace App.Scale;\n\npublic class Probe\n{\n    public static bool same(Tender a, Tender b) => a == b;\n\n    law aCoinEqualsCashOfOne(int n) => Probe.same(new Coin(n), new Cash(1));\n}\n";
+    let directory = lawful_project(&[
+        ("app/Scale/Tender.sharp", "namespace App.Scale;\n\npublic sealed interface Tender : Equatable\n{\n}\n"),
+        ("app/Scale/Money.sharp", money),
+        ("app/Scale/Coin.sharp", coin),
+        (
+            "app/Scale/Cash.sharp",
+            "namespace App.Scale;\n\npublic final class Cash : Money, Tender\n{\n    public Cash(int cents) : super(cents) { }\n}\n",
+        ),
+        ("app/Scale/Probe.sharp", probe),
+    ]);
+
+    let output = compile(directory.path());
+
+    assert!(output.status.success(), "{}", printed(&output));
+}
+
 /// A type test over an interface that is not sealed is refused: its implementers are open, so a law cannot tell them apart.
 #[test]
 fn a_law_reaching_a_type_test_over_an_open_interface_is_refused() {

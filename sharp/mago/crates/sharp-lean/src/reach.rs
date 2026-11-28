@@ -483,6 +483,36 @@ impl Reach {
         interfaces
     }
 
+    /// Whether the classes `left` and `right` both implement one reached sealed interface, spec section 20.1, so a law
+    /// compares a value of one with a value of the other.
+    pub(crate) fn same_family(&self, left: &[u8], right: &[u8]) -> bool {
+        self.implementers.values().any(|implementers| {
+            [left, right]
+                .iter()
+                .all(|class| implementers.iter().any(|implementer| self.same_class(implementer.as_bytes(), class)))
+        })
+    }
+
+    /// Each pair of two classes that implement one reached sealed interface, spec section 20.1, each by its full name,
+    /// once in each order.
+    pub(crate) fn family_pairs(&self) -> Vec<(Word, Word)> {
+        let mut pairs: Vec<(Word, Word)> = self
+            .implementers
+            .values()
+            .flat_map(|implementers| {
+                implementers.iter().flat_map(move |left| {
+                    implementers.iter().filter(move |right| right != &left).map(move |right| (*left, *right))
+                })
+            })
+            .collect();
+        pairs.sort_unstable_by(|left, right| {
+            (left.0.as_bytes(), left.1.as_bytes()).cmp(&(right.0.as_bytes(), right.1.as_bytes()))
+        });
+        pairs.dedup();
+
+        pairs
+    }
+
     /// The full names of the interfaces the reached class `class` names in its own header, in name order.
     pub(crate) fn interfaces(&self, class: &[u8]) -> &[Word] {
         self.interfaces.get(&self.class_key(class)).map_or(&[], Vec::as_slice)

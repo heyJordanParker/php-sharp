@@ -60,7 +60,9 @@ use mago_word::word;
 use crate::issues;
 use crate::reach::Reach;
 use crate::translate::body::Body;
+use crate::translate::body::class_value;
 use crate::translate::body::indented;
+use crate::translate::body::pair_method;
 use crate::translate::machine::case_class;
 use crate::translate::proof::Fact;
 use crate::translate::proof::Proof;
@@ -976,10 +978,19 @@ impl Translator<'_, '_> {
                 ClassLikeMember::Operator(operator) => {
                     if let Some(name) = php_operator_name(&operator.symbol, operator.parameter_list.parameters.len()) {
                         if self.reach.reaches(full, name) {
-                            self.operator(full, operator, name, None);
+                            self.operator(full, operator, (full, name), None);
                         }
                         for inheritor in self.reach.inheritors(full, name).to_vec() {
-                            self.operator(full, operator, name, Some(inheritor));
+                            self.operator(full, operator, (inheritor.as_bytes(), name), Some([inheritor, inheritor]));
+                        }
+                        for (left, right) in self.reach.family_pairs().into_iter().filter(|_| name == b"op_Equality") {
+                            let types = (class_value(self.checked, left), class_value(self.checked, right));
+                            if let Some(owner) = self.checked.types().taking_equality(&types.0, &types.1)
+                                && self.reach.same_class(owner.as_bytes(), full)
+                            {
+                                let method = pair_method(name, left.as_bytes(), right.as_bytes());
+                                self.operator(full, operator, (full, &method), Some([left, right]));
+                            }
                         }
                     }
                 }
@@ -1129,17 +1140,49 @@ impl Translator<'_, '_> {
     }
 
     /// An operator a class declares, spec section 19, as the static method `name` it runs as, which takes its operands.
-    fn operator(&mut self, full: &[u8], operator: &Operator, name: &[u8], inheritor: Option<Word>) {
-        let owner = inheritor.map_or_else(|| full.to_vec(), |inheritor| inheritor.as_bytes().to_vec());
-        let (lean, short) = (names::full_name(&owner), names::short_name(&owner));
+    fn operator(
+        &mut self,
+        full: &[u8],
+        operator: &Operator,
+        (owner, name): (&[u8], &[u8]),
+        classes: Option<[Word; 2]>,
+    ) {
+        let (lean, short) = (names::full_name(owner), names::short_name(owner));
         let place = format!("{short}.operator {}", String::from_utf8_lossy(operator.symbol.as_bytes()));
         let mut body = Body::new(self.checked, self.reach, full, place.clone());
-        if let Some(inheritor) = inheritor {
-            body.inherits_as(word(full), inheritor);
-        }
         body.takes(operator.parameter_list.parameters.iter());
-        let parameters: Vec<String> =
-            operator.parameter_list.parameters.iter().map(|parameter| binder(&mut body, parameter)).collect();
+        let parameters: Vec<String> = match classes {
+            Some(classes) => {
+                body.reads_parameters_as(
+                    operator
+                        .parameter_list
+                        .parameters
+                        .iter()
+                        .zip(classes)
+                        .map(|(parameter, class)| {
+                            (
+                                parameter.variable.name.strip_prefix(b"$").unwrap_or(parameter.variable.name).to_vec(),
+                                class,
+                            )
+                        })
+                        .collect(),
+                );
+                operator
+                    .parameter_list
+                    .parameters
+                    .iter()
+                    .zip(classes)
+                    .map(|(parameter, class)| {
+                        format!(
+                            "({} : {})",
+                            parameter_name(parameter),
+                            body.class_type(parameter.span(), class.as_bytes())
+                        )
+                    })
+                    .collect()
+            }
+            None => operator.parameter_list.parameters.iter().map(|parameter| binder(&mut body, parameter)).collect(),
+        };
         let returns = body.r#type(&operator.return_type_hint.hint);
         let translated = match &operator.body {
             MethodBody::Concrete(block) => body.block_body(block, false),
