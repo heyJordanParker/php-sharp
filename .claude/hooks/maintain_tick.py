@@ -331,7 +331,7 @@ def main():
     except ValueError:
         return 0
     hook = event.get("hook_event_name", "UserPromptSubmit")
-    tick = event.get("prompt", "").strip() == TICK
+    tick = event.get("prompt", "").strip() in (TICK, f"/maintain {TICK}")
     # A compaction drops the SOP from the context, so it goes in again whole right after one.
     if not tick and hook != "SessionStart":
         return 0
@@ -362,7 +362,9 @@ def main():
             # into a brief without its own design.
             context = (f"{missing}TRIAGE EVERYTHING: every arrival, a builder's report, a review, another agent's request "
                        f"or proposed change and the language owner's feedback, enters intake and gets the maintainer's own "
-                       f"design, its precedent and its consistency check before it reaches a brief, an update or a reply.\n\n"
+                       f"design, its precedent and its consistency check before it reaches a brief, an update or a reply. A precedent is "
+                       f"one whole system from precedents.md, copied, never a language that happens to have one feature, and every "
+                       f"design leaves the language one consistent whole with its principles and rules.\n\n"
                        f"Run by the maintain SOP, in {len(parts)} parts:\n\n{context}")
     json.dump({"hookSpecificOutput": {"hookEventName": hook, "additionalContext": context}}, sys.stdout)
     return 0
