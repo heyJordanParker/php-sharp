@@ -1094,8 +1094,10 @@ fi
 # once an added example changes the slices, 8 s for each example it holds. The first slice also compares the list's
 # entries that name no example.
 spec_batch=10
+# The count is a bare number: macOS wc pads it with spaces, which POSIX allows, and a padded weight made run_pool read
+# the self-test's unit number as empty, so the self-test never ran and unit 1 ran twice at once (#1080).
 count_examples() {
-  grep -h '^<!-- example ' "$@" | sed 's/^<!-- example \([a-z0-9-]*\).*/\1/' | LC_ALL=C sort -u | wc -l
+  echo $(($(grep -h '^<!-- example ' "$@" | sed 's/^<!-- example \([a-z0-9-]*\).*/\1/' | LC_ALL=C sort -u | wc -l)))
 }
 # Adds the self-test of sharp/bin/spec and the slices of the examples, in part_slices parts, or the n of
 # --examples --shard <i>/<n>, which adds only its i-th. Each, heaviest first, goes to the part that weighs least so far,
