@@ -354,6 +354,8 @@ def main():
         number = int(sys.argv[2])
         if number > len(parts):
             return 0
+        # Claude Code runs an event's hooks in parallel, so the parts arrive in any order and each one names its place.
+        label = f"=== The maintain SOP, part {number} of {len(parts)}, read in part order ===\n\n"
         context = parts[number - 1]
         if number == 1:
             missing = (f"TICK INPUT MISSING: the SOP is {len(parts)} parts and settings.json runs {SOP_PARTS}. Add hook "
@@ -365,7 +367,8 @@ def main():
                        f"design, its precedent and its consistency check before it reaches a brief, an update or a reply. A precedent is "
                        f"one whole system from precedents.md, copied, never a language that happens to have one feature, and every "
                        f"design leaves the language one consistent whole with its principles and rules.\n\n"
-                       f"Run by the maintain SOP, in {len(parts)} parts:\n\n{context}")
+                       f"{context}")
+        context = f"{label}{context}"
     json.dump({"hookSpecificOutput": {"hookEventName": hook, "additionalContext": context}}, sys.stdout)
     return 0
 
