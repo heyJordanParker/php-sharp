@@ -17,8 +17,16 @@ try {
     echo get_class($e), ': ', $e->getMessage(), "\n";
 }
 var_dump($hung->readError(), $hung->wait());
-// No program of the group is left, the `sleep` that `sh` started included.
-var_dump(posix_kill(-$group, 0));
+// No program of the group is left, the `sleep` that `sh` started included. A signalled program exits on its own
+// schedule, so the test polls the group, with a ceiling of 2 seconds.
+$left = true;
+for ($polls = 0; $left && $polls < 200; $polls++) {
+    $left = posix_kill(-$group, 0);
+    if ($left) {
+        usleep(10_000);
+    }
+}
+var_dump($left);
 
 $quick = $process->start('sh', ['-c', 'exit 3']);
 var_dump($quick->wait());
