@@ -136,15 +136,18 @@ build_engine() {
   # `sha256`, into $deps/install, with the commands after them, run in its source folder. A finished build leaves
   # $deps/<name>-<version>.built, which holds what the build's output depends on beside its sources, as the engine's
   # configured-from does: the install prefix, which the library's pkg-config file names, the macOS its objects declare,
-  # and the commands that configure and build it. So each version builds once for each of them, a tree moved to a new
-  # folder, a new deployment target or a new configure flag builds it again, and a new build of a library builds the
-  # engine again from nothing. The commands read the job count from $jobs, which the build's output doesn't depend on, so
-  # the key holds none.
+  # and the commands that configure and build it. So each version builds once for each of them, and a tree moved to a
+  # new folder, a new deployment target or a new configure flag builds it again. The commands read the job count from
+  # $jobs, which the build's output doesn't depend on, so the key holds none. Each library's file name and key join what
+  # the engine's configure is stamped with, below, so a new version or key configures every engine again, and a library
+  # built again with the same key leaves the engine as it is (#815).
+  dependencies=()
   static_library() {
     local name=$1 version=$2 archive="$root/sharp/engine-deps/$3" sha256=$4
     local built="$deps/$name-$version.built"
     shift 4
     local key="prefix=$deps/install MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-} build=$*"
+    dependencies+=("$name-$version.built $key")
     if [[ -f "$built" && "$(< "$built")" == "$key" ]]; then
       return
     fi
@@ -158,7 +161,6 @@ build_engine() {
     tar -xf "$archive" -C "$folder" --strip-components 1
     (cd "$folder" && jobs="$("$root/sharp/bin/jobs")" "$@") </dev/null >/dev/null
     rm -rf "$folder"
-    clear_engine
     printf '%s\n' "$key" > "$built"
   }
   if [[ "$(uname -s)" == Darwin ]]; then
@@ -235,13 +237,13 @@ build_engine() {
   # The build configures again when what configure reads changed, as in sharp/bin/build: its options, the compilers in
   # CC and CXX, which configure writes into the Makefile, so ccache joins a build only through a configure, the macOS
   # every object declares, MACOSX_DEPLOYMENT_TARGET, which the compiler reads, the libraries in LIBS, which configure
-  # writes into php-config, and the content of each tracked file configure reads, such as an extension's
-  # Makefile.frag, which configure copies into the Makefile. The content counts, not the time, since a checkout gives
-  # every file it rewrites a new time.
+  # writes into php-config, each library static_library built with its .built key, and the content of each
+  # tracked file configure reads, such as an extension's Makefile.frag, which configure copies into the Makefile. The
+  # content counts, not the time, since a checkout gives every file it rewrites a new time.
   inputs=(configure.ac '*.m4' '*.in' '*Makefile.frag' '*Makefile.global' Zend/zend_modules.h ':(exclude)sharp')
   configured="$(
     printf '%s\n' "${options[@]}" "CC=${CC:-}" "CXX=${CXX:-}" "MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-}" \
-      "LIBS=${LIBS:-}"
+      "LIBS=${LIBS:-}" "${dependencies[@]}"
     cd "$root"
     git ls-files -- "${inputs[@]}"
     git ls-files -z -- "${inputs[@]}" | xargs -0 git hash-object --
