@@ -150,7 +150,7 @@ struct FileState {
 }
 
 /// What one file's analysis read from the codebase.
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct AnalysisReads {
     /// The sets the file's own analysis read whole.
     listings: HashSet<Listing>,
@@ -877,13 +877,8 @@ impl IncrementalAnalysisService {
         };
         hosts.end();
         let again: Vec<FileId> = answered.into_iter().chain(selected).collect();
-        for file_id in &again {
-            if let Some(state) = self.file_states.get_mut(file_id) {
-                state.content_hash = 0;
-            }
-        }
 
-        self.analyze_incremental(Some(&again))
+        self.recheck(Some(&again), &again.iter().copied().collect())
     }
 
     /// Gives each method of the populated `codebase` that takes its return from its body, unless a file of `skipped`
@@ -1090,6 +1085,49 @@ impl IncrementalAnalysisService {
             if state.project_issues != file_issues {
                 state.project_issues = file_issues;
             }
+        }
+    }
+
+    /// Takes `state` as the state of the file `file_id`, as its analysis this run left it, writing into the state the
+    /// service holds only each field whose value changed, so a state equal to it stays the entry a store last held.
+    /// The effect summaries and project issues stay, since this run's project passes give each analyzed file both.
+    fn take_file_state(&mut self, file_id: FileId, state: FileState) {
+        let Some(held) = self.file_states.get_mut(&file_id) else {
+            self.file_states.insert(file_id, Shared::new(state));
+            return;
+        };
+        if held.content_hash != state.content_hash {
+            held.content_hash = state.content_hash;
+        }
+        if held.entry_keys != state.entry_keys {
+            held.entry_keys = state.entry_keys;
+        }
+        if held.unreconciled_analysis_issues != state.unreconciled_analysis_issues {
+            held.unreconciled_analysis_issues = state.unreconciled_analysis_issues;
+        }
+        if held.analysis_issues != state.analysis_issues {
+            held.analysis_issues = state.analysis_issues;
+        }
+        if held.codebase_issues != state.codebase_issues {
+            held.codebase_issues = state.codebase_issues;
+        }
+        if held.late_symbol_references != state.late_symbol_references {
+            held.late_symbol_references = state.late_symbol_references;
+        }
+        if held.reads != state.reads {
+            held.reads = state.reads;
+        }
+        if held.package_errors != state.package_errors {
+            held.package_errors = state.package_errors;
+        }
+        if held.lowering_input.is_some() || state.lowering_input.is_some() {
+            held.lowering_input = state.lowering_input;
+        }
+        if held.reaches_extension != state.reaches_extension {
+            held.reaches_extension = state.reaches_extension;
+        }
+        if held.named_namespace_classes != state.named_namespace_classes {
+            held.named_namespace_classes = state.named_namespace_classes;
         }
     }
 
@@ -1469,6 +1507,15 @@ impl IncrementalAnalysisService {
         &mut self,
         changed_hint: Option<&[FileId]>,
     ) -> Result<AnalysisResult, OrchestratorError> {
+        self.recheck(changed_hint, &HashSet::default())
+    }
+
+    /// [`Self::analyze_incremental`], which also checks again each file of `again`, whose content may be unchanged.
+    fn recheck(
+        &mut self,
+        changed_hint: Option<&[FileId]>,
+        again: &HashSet<FileId>,
+    ) -> Result<AnalysisResult, OrchestratorError> {
         if !self.initialized {
             return Err(OrchestratorError::General(
                 "analyze() must be called before analyze_incremental()".to_string(),
@@ -1511,7 +1558,7 @@ impl IncrementalAnalysisService {
                     file_hashes.insert(file.id, hash);
 
                     if let Some(prev_state) = self.file_states.get(&file.id) {
-                        if prev_state.content_hash == hash {
+                        if prev_state.content_hash == hash && !again.contains(&file.id) {
                             unchanged_file_ids.push(file.id);
                             tracing::trace!(
                                 "File unchanged (hash match despite watcher hint): {}",
@@ -1547,7 +1594,7 @@ impl IncrementalAnalysisService {
                 file_hashes.insert(file.id, current_hash);
 
                 if let Some(prev_state) = self.file_states.get(&file.id) {
-                    if prev_state.content_hash == current_hash {
+                    if prev_state.content_hash == current_hash && !again.contains(&file.id) {
                         unchanged_file_ids.push(file.id);
                         tracing::trace!("File unchanged (cached): {}", mago_bytes::BytesDisplay(&file.name));
                     } else {
@@ -2108,10 +2155,20 @@ impl IncrementalAnalysisService {
                 if let Some(issues) = per_file_issues.remove(&file_id)
                     && let Some(state) = self.file_states.get_mut(&file_id)
                 {
-                    state.unreconciled_analysis_issues = issues.clone();
-                    state.analysis_issues = issues;
-                    state.late_symbol_references = late_symbol_references_by_file.remove(&file_id).unwrap_or_default();
-                    state.reads = reads_by_file.remove(&file_id).unwrap_or_default();
+                    let late_symbol_references = late_symbol_references_by_file.remove(&file_id).unwrap_or_default();
+                    let reads = reads_by_file.remove(&file_id).unwrap_or_default();
+                    if state.unreconciled_analysis_issues != issues {
+                        state.unreconciled_analysis_issues = issues.clone();
+                    }
+                    if state.analysis_issues != issues {
+                        state.analysis_issues = issues;
+                    }
+                    if state.late_symbol_references != late_symbol_references {
+                        state.late_symbol_references = late_symbol_references;
+                    }
+                    if state.reads != reads {
+                        state.reads = reads;
+                    }
                 }
             }
 
@@ -2124,9 +2181,9 @@ impl IncrementalAnalysisService {
                 let codebase_issues =
                     self.file_states.get(&file_id).map(|s| s.codebase_issues.clone()).unwrap_or_default();
                 let late_symbol_references = late_symbol_references_by_file.remove(&file_id).unwrap_or_default();
-                self.file_states.insert(
+                self.take_file_state(
                     file_id,
-                    Shared::new(FileState {
+                    FileState {
                         content_hash,
                         entry_keys,
                         unreconciled_analysis_issues: analysis_issues.clone(),
@@ -2140,7 +2197,7 @@ impl IncrementalAnalysisService {
                         lowering_input: None,
                         reaches_extension: false,
                         named_namespace_classes: named_by_file.remove(&file_id).unwrap_or_default(),
-                    }),
+                    },
                 );
             }
             self.store_project_passes(per_file_effect_summaries, per_file_project_issues);
@@ -2403,10 +2460,20 @@ impl IncrementalAnalysisService {
             if let Some(issues) = per_file_issues.remove(&file_id)
                 && let Some(state) = self.file_states.get_mut(&file_id)
             {
-                state.unreconciled_analysis_issues = issues.clone();
-                state.analysis_issues = issues;
-                state.late_symbol_references = late_symbol_references_by_file.remove(&file_id).unwrap_or_default();
-                state.reads = reads_by_file.remove(&file_id).unwrap_or_default();
+                let late_symbol_references = late_symbol_references_by_file.remove(&file_id).unwrap_or_default();
+                let reads = reads_by_file.remove(&file_id).unwrap_or_default();
+                if state.unreconciled_analysis_issues != issues {
+                    state.unreconciled_analysis_issues = issues.clone();
+                }
+                if state.analysis_issues != issues {
+                    state.analysis_issues = issues;
+                }
+                if state.late_symbol_references != late_symbol_references {
+                    state.late_symbol_references = late_symbol_references;
+                }
+                if state.reads != reads {
+                    state.reads = reads;
+                }
             }
         }
 
@@ -2418,9 +2485,9 @@ impl IncrementalAnalysisService {
             let entry_keys = metadata.extract_owned_keys(&merged_codebase);
             let codebase_issues = self.file_states.get(&file_id).map(|s| s.codebase_issues.clone()).unwrap_or_default();
             let late_symbol_references = late_symbol_references_by_file.remove(&file_id).unwrap_or_default();
-            self.file_states.insert(
+            self.take_file_state(
                 file_id,
-                Shared::new(FileState {
+                FileState {
                     content_hash,
                     entry_keys,
                     unreconciled_analysis_issues: analysis_issues.clone(),
@@ -2434,7 +2501,7 @@ impl IncrementalAnalysisService {
                     lowering_input: None,
                     reaches_extension: false,
                     named_namespace_classes: named_by_file.remove(&file_id).unwrap_or_default(),
-                }),
+                },
             );
         }
         self.store_project_passes(per_file_effect_summaries, per_file_project_issues);
