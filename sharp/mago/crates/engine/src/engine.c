@@ -12,6 +12,57 @@
 
 _Static_assert(sizeof(zval) == 16, "mago-engine's Zval holds a zval in 16 bytes");
 
+#ifdef __APPLE__
+#include <dlfcn.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+/* curl's archive calls these two framework functions, to read the system's proxy settings. mago links no framework,
+ * so a start loads none: each loads its framework on its first call, and a framework that fails to load stops mago
+ * with an error that names it (#832). */
+static void *engine_framework_function(const char *framework, const char *name)
+{
+	void *library = dlopen(framework, RTLD_NOW | RTLD_LOCAL);
+	void *function = library != NULL ? dlsym(library, name) : NULL;
+	if (function == NULL) {
+		fprintf(stderr, "mago could not load %s from %s: %s\n", name, framework, dlerror());
+		abort();
+	}
+
+	return function;
+}
+
+static void *engine_loaded(_Atomic(void *) *slot, const char *framework, const char *name)
+{
+	void *function = atomic_load_explicit(slot, memory_order_acquire);
+	if (function == NULL) {
+		function = engine_framework_function(framework, name);
+		atomic_store_explicit(slot, function, memory_order_release);
+	}
+
+	return function;
+}
+
+void CFRelease(const void *object)
+{
+	static _Atomic(void *) release;
+	void (*function)(const void *) = (void (*)(const void *)) engine_loaded(
+		&release, "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", "CFRelease");
+	function(object);
+}
+
+const void *SCDynamicStoreCopyProxies(const void *store)
+{
+	static _Atomic(void *) copy;
+	const void *(*function)(const void *) = (const void *(*)(const void *)) engine_loaded(
+		&copy, "/System/Library/Frameworks/SystemConfiguration.framework/SystemConfiguration",
+		"SCDynamicStoreCopyProxies");
+
+	return function(store);
+}
+#endif
+
 enum engine_status {
 	ENGINE_DONE = 0,
 	ENGINE_THREW = 1,

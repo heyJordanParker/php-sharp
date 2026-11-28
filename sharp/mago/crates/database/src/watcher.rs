@@ -23,7 +23,6 @@ use notify::Config;
 use notify::Event;
 use notify::EventHandler;
 use notify::EventKind;
-use notify::RecommendedWatcher;
 use notify::RecursiveMode;
 use notify::Watcher as NotifyWatcher;
 use notify::event::MetadataKind;
@@ -50,6 +49,16 @@ use crate::loader::read_listed;
 use crate::loader::resolve_file_type;
 use crate::utils::bytes_to_path;
 use crate::utils::file_from;
+
+#[cfg(target_os = "macos")]
+mod fsevents;
+
+/// The operating system's watcher: on macOS mago's own FSEvents watcher, which loads CoreServices when it starts, so
+/// mago links no framework (#832), and elsewhere notify's.
+#[cfg(target_os = "macos")]
+type SystemWatcher = fsevents::FsEventWatcher;
+#[cfg(not(target_os = "macos"))]
+type SystemWatcher = notify::RecommendedWatcher;
 
 const DEFAULT_POLL_INTERVAL_MS: u64 = 1000;
 const WAIT_INTERNAL_MS: u64 = 100;
@@ -131,7 +140,7 @@ impl<'config> DatabaseWatcher<'config> {
     /// - Directories cannot be watched
     #[inline]
     pub fn watch(&mut self, options: WatchOptions) -> Result<(), DatabaseError> {
-        self.watch_of::<RecommendedWatcher>(options, &unique_cookie(), remote_filesystem)
+        self.watch_of::<SystemWatcher>(options, &unique_cookie(), remote_filesystem)
     }
 
     /// [`Self::watch`] with a watcher of type `W`, which [`start_watcher_of`] starts with `cookie`, polling each path
@@ -669,7 +678,7 @@ pub fn start_watcher<H>(
 where
     H: EventHandler + Clone,
 {
-    start_watcher_of::<RecommendedWatcher, H, _>(
+    start_watcher_of::<SystemWatcher, H, _>(
         handler,
         paths,
         &unique_cookie(),
@@ -689,7 +698,7 @@ impl NotifyWatcher for StopsAside {
     where
         F: EventHandler,
     {
-        Ok(Self(Some(Box::new(RecommendedWatcher::new(event_handler, config)?))))
+        Ok(Self(Some(Box::new(SystemWatcher::new(event_handler, config)?))))
     }
 
     fn watch(&mut self, path: &Path, recursive_mode: RecursiveMode) -> notify::Result<()> {
@@ -701,7 +710,7 @@ impl NotifyWatcher for StopsAside {
     }
 
     fn kind() -> notify::WatcherKind {
-        RecommendedWatcher::kind()
+        SystemWatcher::kind()
     }
 }
 
@@ -1041,7 +1050,7 @@ impl NotifyWatcher for Watching {
     }
 
     fn kind() -> notify::WatcherKind {
-        RecommendedWatcher::kind()
+        SystemWatcher::kind()
     }
 }
 
@@ -1238,9 +1247,9 @@ mod tests {
 
     /// An operating system watcher of `folder` that reports every change, cookies included, from the time it returns: it
     /// returns once it reported a file it wrote there.
-    fn live_watcher(folder: &Path) -> (RecommendedWatcher, Receiver<notify::Result<Event>>) {
+    fn live_watcher(folder: &Path) -> (SystemWatcher, Receiver<notify::Result<Event>>) {
         let (events, received) = mpsc::channel();
-        let mut watcher = RecommendedWatcher::new(events, Config::default()).expect("the watcher should start");
+        let mut watcher = SystemWatcher::new(events, Config::default()).expect("the watcher should start");
         watcher.watch(folder, RecursiveMode::Recursive).expect("the folder should be watched");
         let ready = folder.join("ready");
         let reported = poll_until(Duration::from_mins(1), || {
@@ -2187,5 +2196,32 @@ mod tests {
         assert!(before_the_cookie.is_err(), "a change reached the handler before the cookie: {before_the_cookie:?}");
         assert!(!log.text().contains("checks the files"), "{}", log.text());
         assert!(paths.contains(&edited), "the walk at the cookie reported no edit of app/a.php: {paths:?}");
+    }
+
+    /// An edit the operating system's watcher reports, mago's own FSEvents watcher on macOS (#832), gives one round
+    /// that holds the edited file, and no round follows it.
+    #[test]
+    fn an_edit_the_operating_system_reports_gives_one_round() {
+        let (_directory, root) = project();
+        write(&root, "app/a.php", "<?php echo 1;\n");
+        let configuration = DatabaseConfiguration::new(&root, vec![b"app"], vec![], vec![], vec![b"php"]).into_static();
+        let database = DatabaseLoader::new(configuration).load().expect("the database should read the files");
+        let mut watcher = DatabaseWatcher::new(database);
+        watcher.watch(WatchOptions::default()).expect("the watcher should start");
+
+        write(&root, "app/a.php", "<?php echo 2;\n");
+        let mut round = Vec::new();
+        let reported = poll_until(Duration::from_mins(1), || {
+            round = watcher.wait().expect("the watcher should report its changes");
+            !round.is_empty()
+        });
+        let later: Vec<Vec<FileId>> =
+            std::iter::repeat_with(|| watcher.wait().expect("the watcher should report its changes"))
+                .take(10)
+                .collect();
+
+        assert!(reported, "the watcher reported no round within a minute");
+        assert_eq!(round, vec![FileId::new(b"app/a.php")]);
+        assert!(later.iter().all(Vec::is_empty), "a second round followed the edit's: {later:?}");
     }
 }

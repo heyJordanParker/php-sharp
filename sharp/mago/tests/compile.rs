@@ -547,6 +547,88 @@ fn a_host_sees_each_php_sharp_file_compiled_from_its_current_source() {
     assert_eq!(std::fs::read(compiled(root, "app/Word.sharp")).unwrap(), compiled_by_analyze);
 }
 
+/// An extension host that requests the URL `tools/url.txt` names through curl as its analysis starts, and appends the
+/// body it gets to `host.log`.
+const HOST_REQUESTING_A_URL: &str = r#"<?php
+
+declare(strict_types=1);
+
+use Mago\Sdk\Analyzer\BeforeAnalysisContext;
+use Mago\Sdk\Analyzer\BeforeAnalysisHook;
+use Mago\Sdk\Analyzer\Plugin;
+use Mago\Sdk\Analyzer\PluginDefinition;
+use Mago\Sdk\Analyzer\PluginRegistry;
+use Mago\Sdk\Extension;
+use Mago\Sdk\Worker;
+
+final class RequestsAUrl implements Plugin, BeforeAnalysisHook
+{
+    public function getDefinition(): PluginDefinition
+    {
+        return new PluginDefinition('requests-a-url', 'Requests a URL', 'Requests the URL tools/url.txt names.');
+    }
+
+    public function register(PluginRegistry $registry): void
+    {
+        $registry->registerBeforeAnalysisHook($this);
+    }
+
+    public function beforeAnalysis(BeforeAnalysisContext $context): void
+    {
+        $request = curl_init(trim((string) file_get_contents('tools/url.txt')));
+        curl_setopt($request, CURLOPT_RETURNTRANSFER, true);
+        $body = curl_exec($request);
+        file_put_contents('host.log', ($body === false ? 'failed: ' . curl_error($request) : $body) . "\n", FILE_APPEND);
+    }
+}
+
+(new Worker(new Extension('requester', 'Requester', '0.0.0', analyzerPlugins: [new RequestsAUrl()])))->run();
+"#;
+
+/// An extension host requests a URL through curl and gets its body: `curl_init` runs curl's global init, which on
+/// macOS reads the system's proxy settings through `SCDynamicStoreCopyProxies`, which mago loads from
+/// SystemConfiguration on its first call, as it links no framework (#832). The URL is a listener the test starts on
+/// 127.0.0.1, so the request reaches no network.
+#[test]
+fn an_extension_host_requests_a_url_through_curl() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    if !common::php_sdk_is_available(repository, "the host curl test") {
+        return;
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        use std::io::Read;
+        use std::io::Write;
+
+        if let Ok((mut connection, _)) = listener.accept() {
+            let mut request = [0; 4096];
+            let _ = connection.read(&mut request);
+            let _ = connection.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\ncurled");
+        }
+    });
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    write(root, "tools/host.php", HOST_REQUESTING_A_URL);
+    write(root, "tools/url.txt", &format!("http://{address}/"));
+    write(
+        root,
+        "mago.toml",
+        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.requester]\nfile = \"tools/host.php\"\n",
+    );
+
+    let analyzed = process::output(
+        Command::new(env!("CARGO_BIN_EXE_mago"))
+            .args(["--no-version-check", "--colors", "never", "analyze"])
+            .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
+            .current_dir(root),
+    )
+    .unwrap();
+
+    assert!(analyzed.status.success(), "{}", printed(&analyzed));
+    assert_eq!(std::fs::read_to_string(root.join("host.log")).unwrap(), "curled\n");
+}
+
 /// An extension host whose file constructs the standard library's `SystemFiles` as it loads, through an autoloader that
 /// maps `Sharp\` to the installed library and `App\` to `app/`, as a host that builds the project's services at its
 /// start does.

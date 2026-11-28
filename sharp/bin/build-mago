@@ -186,7 +186,8 @@ build_engine() {
 
   if [[ "$(uname -s)" == Darwin ]]; then
     # PHP's configure keeps only the -l and -L flags of a library's pkg-config flags, so the frameworks curl's archive
-    # needs reach the engine through LIBS, which php-config --libs names too.
+    # needs reach configure's check that libcurl links through LIBS. mago's own link names none of them: system-libs
+    # leaves them out, and mago-engine's engine.c loads the two functions curl calls on their first call (#832).
     LIBS="$($PKG_CONFIG --libs-only-other libcurl)"
     export LIBS
   fi
@@ -201,12 +202,14 @@ build_engine() {
   fi
   # The build configures again when what configure reads changed, as in sharp/bin/build: its options, the compilers in
   # CC and CXX, which configure writes into the Makefile, so ccache joins a build only through a configure, the macOS
-  # every object declares, MACOSX_DEPLOYMENT_TARGET, which the compiler reads, and the content of each tracked file
-  # configure reads, such as an extension's Makefile.frag, which configure copies into the Makefile. The content counts,
-  # not the time, since a checkout gives every file it rewrites a new time.
+  # every object declares, MACOSX_DEPLOYMENT_TARGET, which the compiler reads, the libraries in LIBS, which configure
+  # writes into php-config, and the content of each tracked file configure reads, such as an extension's
+  # Makefile.frag, which configure copies into the Makefile. The content counts, not the time, since a checkout gives
+  # every file it rewrites a new time.
   inputs=(configure.ac '*.m4' '*.in' '*Makefile.frag' '*Makefile.global' Zend/zend_modules.h ':(exclude)sharp')
   configured="$(
-    printf '%s\n' "${options[@]}" "CC=${CC:-}" "CXX=${CXX:-}" "MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-}"
+    printf '%s\n' "${options[@]}" "CC=${CC:-}" "CXX=${CXX:-}" "MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-}" \
+      "LIBS=${LIBS:-}"
     cd "$root"
     git ls-files -- "${inputs[@]}"
     git ls-files -z -- "${inputs[@]}" | xargs -0 git hash-object --
@@ -299,7 +302,8 @@ build_engine() {
     for ((index = 0; index < ${#libs[@]}; index++)); do
       flag=${libs[index]}
       case "$flag" in
-        -framework) echo "framework=${libs[++index]}" >> "$library/system-libs.part.$$"; continue ;;
+        # A framework stays out of mago's link, which loads each framework it calls on first use (#832).
+        -framework) index=$((index + 1)); continue ;;
         # -l:<file> names the archive's own file, as OpenSSL 3.5's libcrypto names jitterentropy's.
         -l:*) name='' file=${flag#-l:} ;;
         -l*) name=${flag#-l} file=lib${flag#-l}.a ;;
