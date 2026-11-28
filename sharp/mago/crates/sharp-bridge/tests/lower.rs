@@ -37067,7 +37067,7 @@ fn a_backed_struct_with_no_fields_holds_the_value_its_constructor_takes() {
                         ZVAL "value"
               SHARP_TYPE_ARGS
                 ZVAL "Sharp\\Result"
-                ZVAL ": Sharp.Result<App.UserId, Sharp.ParseError>"
+                ZVAL "Function<Sharp.Result<App.UserId, Sharp.ParseError>(int)>"
               null
         "##}
     );
