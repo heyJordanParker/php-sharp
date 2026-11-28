@@ -5125,9 +5125,7 @@ fn scan_only(root: &Path, cache: &Path) -> Output {
 #[test]
 fn a_scan_only_run_after_a_compile_restores_the_stored_analysis_and_gives_its_hooks_the_same_codebase() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the scan-only restore test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = library_project(&[
         ("app/Shapes/Shape.sharp", "namespace App.Shapes;\n\npublic class Shape\n{\n    public int sides() => 0;\n}\n"),
         (
