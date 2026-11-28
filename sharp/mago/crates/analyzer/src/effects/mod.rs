@@ -197,6 +197,12 @@ pub(crate) fn built_by_sharp(codebase: &CodebaseMetadata, class: Word) -> bool {
         && codebase.get_all_descendants(class).iter().all(|descendant| written_in_sharp(word(descendant.as_bytes())))
 }
 
+/// Whether `body` runs as a property's write, spec section 6.1: a `set` body, which an `init` body and a behavior's
+/// `set` run as, or an observer.
+pub(crate) fn is_write(body: Body) -> bool {
+    matches!(body, Body::Accessor(_, _, accessor) if matches!(accessor.as_bytes(), b"set" | b"willSet" | b"didSet"))
+}
+
 /// Whether `body` builds an object of a class that PHP# declares, as each class it extends is: its constructor, a named
 /// constructor, a declared `parse`, a default of one of them, or an initial value, spec section 29.
 fn builds_in_sharp(codebase: &CodebaseMetadata, body: Body) -> bool {
@@ -400,8 +406,6 @@ pub struct Effects {
     uses_none: Vec<(Span, usize)>,
     /// The file of each call, with the position of each body it reaches.
     calls: Vec<(FileId, Vec<usize>)>,
-    /// Each `set` body a construction of a PHP# class runs, by its position, with the class that construction builds.
-    constructed_setters: HashMap<usize, Word>,
 }
 
 impl Effects {
@@ -462,27 +466,9 @@ impl Effects {
         let built_in_sharp: Vec<bool> =
             summaries.iter().map(|summary| builds_in_sharp(codebase, summary.body)).collect();
 
-        // A `set` body such a construction runs, as a constructor's or a `parse`'s write, is reached by it, so the check
-        // refuses its effect once, at the effect's call in the `set` body, and the construction brings in its changes
-        // but not its effects. Each one keeps the class of the first construction that runs it.
-        let mut constructed_setters: HashMap<usize, Word> = HashMap::default();
-        for (body, calls) in targets.iter().enumerate() {
-            let (Body::Method(built, _) | Body::Default(built, _, _) | Body::InitialValue(built, _)) =
-                summaries[body].body
-            else {
-                continue;
-            };
-            if !built_in_sharp[body] {
-                continue;
-            }
-            for (call, call_targets) in summaries[body].calls.iter().zip(calls) {
-                if matches!(call.callee, Body::Accessor(_, _, kind) if kind.as_bytes() == b"set") {
-                    for &target in call_targets {
-                        constructed_setters.entry(target).or_insert(built);
-                    }
-                }
-            }
-        }
+        // A property's write has no effect, spec section 6.1: a call of its `set`, `init` or a behavior's `set`, or of
+        // an observer, brings in the changes it makes but no effect, which the check refuses in the write's body.
+        let writes: Vec<bool> = summaries.iter().map(|summary| is_write(summary.body)).collect();
 
         // A body's items through every call, iterated over each strongly connected part, callees first, until
         // nothing grows. `quiet` is the solve for a body that builds `this`, spec section 6.2: no observer runs while
@@ -511,9 +497,8 @@ impl Effects {
                                 let reached: Vec<(usize, Item, Item)> = source
                                     .iter()
                                     .filter(|(item, _)| {
-                                        let constructed = built_in_sharp[target]
-                                            || (built_in_sharp[body] && constructed_setters.contains_key(&target));
-                                        !(constructed && matches!(item, Item::Effect(_)))
+                                        let effectless = built_in_sharp[target] || writes[target];
+                                        !(effectless && matches!(item, Item::Effect(_)))
                                     })
                                     .flat_map(|(item, _)| {
                                         through(codebase, *item, call).map(move |mapped| (target, *item, mapped))
@@ -551,7 +536,6 @@ impl Effects {
         }
 
         Effects {
-            constructed_setters,
             bodies: summaries.iter().map(|summary| summary.body).collect(),
             names: summaries
                 .iter()
@@ -743,7 +727,7 @@ impl Effects {
         issues.extend(check::implementations_must_fit_their_declarations(self, codebase));
         issues.extend(check::bodies_write_no_uses_none(self, codebase));
         issues.extend(check::constructors_have_no_effects(self, codebase));
-        issues.extend(check::constructed_setters_have_no_effects(self, codebase));
+        issues.extend(check::writes_have_no_effects(self, codebase));
         issues.extend(check::readonly_values_call_readonly_methods(self, codebase));
         issues.extend(check::values_have_no_effects(self, codebase));
         issues.extend(check::attributes_have_no_effects(self, codebase));
@@ -955,12 +939,6 @@ impl Effects {
 
     /// Each body that has an effect, a plain PHP call whose `extern` line says `uses any` included, and the first call
     /// that leads to one, as [`Self::bodies_with`] gives them. A change of state is no effect.
-    /// The class a construction builds when it runs the `set` body `body`, spec section 29, or `None` when no
-    /// construction runs it.
-    pub(crate) fn built_by_running(&self, body: Body) -> Option<Word> {
-        self.constructed_setters.get(self.index.get(&body)?).copied()
-    }
-
     fn bodies_with_effects(
         &self,
     ) -> impl Iterator<Item = (Body, Word, &WordMap<Word>, &NamespaceScope, Impurity)> + '_ {

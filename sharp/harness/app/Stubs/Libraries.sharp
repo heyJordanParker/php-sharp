@@ -20,6 +20,7 @@ import App.Settings;
 import App.SpecException;
 import App.UnknownElement;
 import App.UnknownPlan;
+import Audit;
 import Cache.Key;
 import PHPUnit.Framework.Attributes.Test;
 import PHPUnit.Framework.TestCase;
@@ -28,6 +29,7 @@ import Psr.EventDispatcher.ListenerProviderInterface;
 import Sharp.Psr.ListenerProvider;
 import Vendor.Events.EventDispatcher;
 
+extern Audit uses Database;
 extern BadPayload uses none;
 extern Cell uses any;
 extern Copies uses any;
