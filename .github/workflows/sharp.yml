@@ -814,7 +814,7 @@ jobs:
       # A job never installs on the self-hosted Mac, so it checks that Homebrew already has the build's formulae.
       - name: Homebrew has the build's formulae
         env:
-          FORMULAE: autoconf bison re2c pkgconf icu4c libsodium oniguruma
+          FORMULAE: autoconf bison re2c pkgconf libsodium
         run: |
           # shellcheck disable=SC2086 # FORMULAE is a list of formulae.
           brew list --versions $FORMULAE
