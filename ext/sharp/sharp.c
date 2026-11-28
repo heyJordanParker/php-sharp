@@ -12041,13 +12041,37 @@ static bool sharp_disposable(const zval *service)
 	return Z_TYPE_P(service) == IS_OBJECT && instanceof_function(Z_OBJCE_P(service), sharp_ce_disposable);
 }
 
+static zend_internal_function sharp_container_dispose;
+
+/* Registers the container's disposal as the request's last shutdown function, after the ones registered so far. */
+static bool sharp_container_dispose_last(void)
+{
+	php_shutdown_function_entry entry = {
+		.fci_cache = empty_fcall_info_cache,
+		.params = NULL,
+		.param_count = 0,
+	};
+	entry.fci_cache.function_handler = (zend_function *) &sharp_container_dispose;
+	return append_user_shutdown_function(&entry);
+}
+
 /* Spec section 32: the request's scope ends, disposing each Disposable service it built, and then each Disposable
- * singleton disposes, newest first. A throw is an uncaught exception's fatal error, as one in any shutdown function is,
- * and after a fatal error no PHP# code runs. */
+ * singleton disposes, newest first. It runs after every other shutdown function, which may still use the services, as
+ * a framework's terminate step does: while another follows it, it registers itself again, and PHP runs a shutdown
+ * function registered during shutdown after the others. A throw is an uncaught exception's fatal error, as one in any
+ * shutdown function is, and after a fatal error no PHP# code runs. */
 static ZEND_FUNCTION(sharp_container_dispose)
 {
 	ZEND_PARSE_PARAMETERS_NONE();
 	if (CG(unclean_shutdown)) {
+		return;
+	}
+	const php_shutdown_function_entry *last = NULL;
+	ZEND_HASH_REVERSE_FOREACH_PTR(BG(user_shutdown_function_names), last) {
+		break;
+	} ZEND_HASH_FOREACH_END();
+	if (last == NULL || last->fci_cache.function_handler != (zend_function *) &sharp_container_dispose) {
+		sharp_container_dispose_last();
 		return;
 	}
 	sharp_scope_end(SHARP_G(container_main_scopes).started_in, true);
@@ -12068,13 +12092,7 @@ static void sharp_container_kept(const zval *service)
 	if (SHARP_G(container_disposes) || !sharp_disposable(service)) {
 		return;
 	}
-	php_shutdown_function_entry entry = {
-		.fci_cache = empty_fcall_info_cache,
-		.params = NULL,
-		.param_count = 0,
-	};
-	entry.fci_cache.function_handler = (zend_function *) &sharp_container_dispose;
-	SHARP_G(container_disposes) = append_user_shutdown_function(&entry);
+	SHARP_G(container_disposes) = sharp_container_dispose_last();
 }
 
 static void sharp_scope_release(sharp_scope *scope)
