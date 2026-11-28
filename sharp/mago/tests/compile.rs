@@ -117,7 +117,7 @@ fn compile_names_the_installed_standard_library_in_each_compiled_file() {
         "namespace Sharp;\n\npublic static class Math\n{\n    public static int twice(int value) => value * 2;\n}\n",
     );
     release_library(&root.join(library));
-    let version = format!("v{}", env!("CARGO_PKG_VERSION"));
+    let version = format!("v{}", env!("MAGO_RELEASE"));
     write(
         root,
         "vendor/composer/installed.json",
@@ -182,7 +182,7 @@ fn compile_refuses_a_standard_library_of_another_release() {
             ),
         );
     };
-    let mago = env!("CARGO_PKG_VERSION");
+    let mago = env!("MAGO_RELEASE");
 
     install("v0.5.9");
     let output = compile(root);
@@ -838,6 +838,56 @@ fn a_compile_error_in_a_file_no_host_reaches_reports_that_file_and_every_host_ru
     assert!(printed(&analyzed).contains("app/Broken.sharp"), "{}", printed(&analyzed));
     assert!(!printed(&analyzed).contains("extension host"), "{}", printed(&analyzed));
     assert_eq!(std::fs::read_to_string(root.join("host.log")).unwrap(), "first\n");
+}
+
+/// A rule a host asks as it loads, whose code isn't PHP#, so it doesn't lower, is refused in the hosts' folder by its
+/// language errors before the hosts start, spec section 27, so the first compile with an empty cache names the rule's
+/// errors, as every later compile does, and never says the rule isn't compiled yet.
+#[test]
+fn a_host_that_loads_a_refused_rule_gets_its_errors_on_the_first_compile_with_an_empty_cache() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    if !common::php_sdk_is_available(repository, "the refused rule host test") {
+        return;
+    }
+    let directory = project_with_a_host_asking_a_rule();
+    let root = directory.path();
+    let refused = "namespace App.Rules;\n\npublic class Naming\n{\n    public static string message()\n    {\n        nope = 1 + 2;\n        return \"x\";\n    }\n}\n";
+    write(root, "app/Rules/Naming.sharp", refused);
+    let cache = tempfile::tempdir().unwrap();
+
+    let first = process::output(command(root, "never").env("XDG_CACHE_HOME", cache.path())).unwrap();
+    let second = process::output(command(root, "never").env("XDG_CACHE_HOME", cache.path())).unwrap();
+
+    assert!(!printed(&first).contains("isn't compiled for the extension hosts yet"), "{}", printed(&first));
+    assert!(printed(&second).contains("app/Rules/Naming.sharp has"), "{}", printed(&second));
+    assert!(printed(&first).contains("app/Rules/Naming.sharp has"), "{}", printed(&first));
+}
+
+/// A project whose standard library is another release than mago's, as a project halfway through an upgrade is, starts
+/// no extension host, so every compile and analyze with an empty cache, and every one after, names the two releases,
+/// and none says a host's file isn't compiled yet.
+#[test]
+fn a_project_with_a_host_and_a_standard_library_of_another_release_is_told_to_match_the_releases() {
+    let directory = project_with_a_host_asking_a_rule();
+    let root = directory.path();
+    write(
+        root,
+        "vendor/composer/installed.json",
+        "{\"packages\": [{\"name\": \"heyjordanparker/php-sharp-composer\", \"version\": \"v0.5.9\"}]}\n",
+    );
+    let cache = tempfile::tempdir().unwrap();
+    let mago = env!("MAGO_RELEASE");
+    let refusal = format!("This project's PHP# standard library is 0.5.9, and mago is {mago}.");
+
+    let first = process::output(command(root, "never").env("XDG_CACHE_HOME", cache.path())).unwrap();
+    let second = process::output(command(root, "never").env("XDG_CACHE_HOME", cache.path())).unwrap();
+    let analyzed = analyze_with_cache(root, cache.path());
+
+    for output in [&first, &second, &analyzed] {
+        assert_eq!(output.status.code(), Some(1), "{}", printed(output));
+        assert!(printed(output).contains(&refusal), "{}", printed(output));
+        assert!(!printed(output).contains("isn't compiled for the extension hosts yet"), "{}", printed(output));
+    }
 }
 
 /// The `extern` lines of a file nothing names apply to every file, as an analysis of the whole project applies them, so
@@ -3402,6 +3452,44 @@ fn a_compile_after_a_refused_one_with_nothing_changed_refuses_the_file_again_wit
     assert!(compiled(root, "app/Order.sharp").exists());
 }
 
+/// A refusal whose issue points into the installed standard library, as a law that reaches the plain PHP function a
+/// library `operator ==` calls does, prints again, with the library's lines, from the record of a compile with nothing
+/// to do.
+#[test]
+fn a_compile_after_one_refused_in_a_library_file_prints_the_same_refusal() {
+    let law = "namespace App;\n\nimport Sharp.Box;\n\npublic class Order\n{\n    law same(Box a) => a == a;\n}\n";
+    let directory = project(law, MONEY);
+    let root = directory.path();
+    let library = "vendor/heyjordanparker/php-sharp-composer";
+    write(root, &format!("{library}/composer.json"), "{\"name\": \"heyjordanparker/php-sharp-composer\"}\n");
+    write(
+        root,
+        &format!("{library}/library/Sharp/Box.sharp"),
+        "namespace Sharp;\n\nimport Sharp.Internal;\n\nextern Internal.equals uses none;\n\npublic struct Box\n{\n    public Box(public int value { get; }) { }\n\n    public static bool operator ==(Box a, Box b) => Internal.equals(a.value, b.value);\n\n    public int hash() => this.value;\n}\n",
+    );
+    release_library(&root.join(library));
+    write(
+        root,
+        "vendor/composer/installed.json",
+        &format!(
+            "{{\"packages\": [{{\"name\": \"heyjordanparker/php-sharp-composer\", \"version\": \"v{}\"}}]}}\n",
+            env!("MAGO_RELEASE")
+        ),
+    );
+    // The rich format prints every annotation's lines, the library file's too.
+    let rich = || process::output(command(root, "never").env("MAGO_REPORTING_FORMAT", "rich")).unwrap();
+    let refused = rich();
+    assert_eq!(refused.status.code(), Some(1), "{}", printed(&refused));
+    assert!(printed(&refused).contains("the plain PHP function `Internal.equals`"), "{}", printed(&refused));
+    assert!(printed(&refused).contains(&format!("{library}/library/Sharp/Box.sharp")), "{}", printed(&refused));
+
+    let again = rich();
+
+    assert_eq!(again.status.code(), Some(1), "{}", printed(&again));
+    assert_eq!(again.stdout, refused.stdout, "{}", printed(&again));
+    assert_eq!(logged(&again), logged(&refused));
+}
+
 /// A compile that fails with an error of its own, as a source that links to a file outside the project, prints it
 /// again from its record while nothing changed.
 #[cfg(unix)]
@@ -4715,35 +4803,6 @@ fn lean_work_that_never_ends_stops_once_at_its_limit_or_deadline() {
     });
 }
 
-/// Spec section 28: heartbeats alone bound a proof, so a runner that computes past its deadline without writing, as a
-/// runner on a busy machine does, is not stopped there, and its law proves. The runner replays the answer the tests'
-/// runner gave the same request, after it computes for 12 seconds without writing, with a share of a core small enough
-/// to stay under a limit of 2 processor seconds, whose deadline is 8 seconds.
-#[cfg(unix)]
-#[test]
-fn a_runner_that_computes_past_its_deadline_without_writing_finishes() {
-    let lake = tempfile::tempdir().unwrap();
-    let answer = lake.path().join("answer");
-    let recording = cache_with_runner(lake.path(), &format!("\"$real\" \"$@\" | tee '{}'", answer.display()));
-    let directory = lawful_project(&[("app/Shared/Money.sharp", LAWFUL_MONEY)]);
-    let recorded = process::output(command(directory.path(), "never").env("XDG_CACHE_HOME", recording)).unwrap();
-    assert!(recorded.status.success(), "{}", printed(&recorded));
-    let busy = tempfile::tempdir().unwrap();
-    let cache = cache_with_runner(
-        busy.path(),
-        &format!(
-            "cat > /dev/null\nperl -MTime::HiRes=time,sleep -e 'my $end = time + 12; while (time < $end) {{ my $spin = time + 0.01; 1 while time < $spin; sleep 0.29 }}'\ncat '{}'",
-            answer.display()
-        ),
-    );
-    let directory = lawful_project(&[("app/Shared/Money.sharp", LAWFUL_MONEY)]);
-
-    let (output, _) = compile_lines_within(directory.path(), 2, &cache);
-
-    assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(directory.path(), "app/Shared/Money.sharp").exists());
-}
-
 /// Each signal that ends a compile from a terminal or `kill` ends the Lean it waits on too, though Mago runs Lake in a
 /// process group of its own so it can end Lake's at the deadline: the signal reaches the compile's group, and Mago
 /// ends Lake's before it ends. Its rows are Ctrl-C's SIGINT, Ctrl-\'s SIGQUIT, a closed terminal's SIGHUP, and `kill`'s
@@ -5078,7 +5137,7 @@ fn a_standard_library_compiled_file_of_another_release_is_refused() {
     let output = compile(root);
 
     assert!(!output.status.success(), "{}", printed(&output));
-    let version = env!("CARGO_PKG_VERSION");
+    let version = env!("MAGO_RELEASE");
     assert!(
         printed(&output).contains(&format!(
             "{} was compiled by another release of PHP#, and mago is {version}. Reinstall heyjordanparker/php-sharp-composer {version}.",

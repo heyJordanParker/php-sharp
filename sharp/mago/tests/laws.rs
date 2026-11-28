@@ -2401,13 +2401,13 @@ fn compile_proves_a_law_that_orders_two_values_through_their_interface_s_compari
 }
 
 /// Spec section 28: a standard library member a law can't reach is refused where the law reaches it, with the reason
-/// project code gives, as `Instant.tryParse`, which calls plain PHP.
+/// project code gives, as `Instant.parse`, whose `Instant.read` calls plain PHP.
 #[test]
 fn a_law_reaching_a_standard_library_member_that_calls_plain_php_is_refused_naming_the_call() {
     assert_unmodeled_beside(
-        "namespace App.Shared;\n\nimport Sharp.Time.Instant;\n\npublic class Shape\n{\n    law parses(string text) => Instant.tryParse(text) != null;\n}\n",
+        "namespace App.Shared;\n\nimport Sharp.Time.Instant;\n\npublic class Shape\n{\n    law parses(string text) => Instant.parse(text).ok() != null;\n}\n",
         &[],
-        "Law parses reaches the plain PHP function `global.preg_match` in Instant.tryParse. Write the code the law reaches in PHP#, or pass the value plain PHP computes to the law as a parameter.",
+        "Law parses reaches the plain PHP function `global.preg_match` in Instant.read. Write the code the law reaches in PHP#, or pass the value plain PHP computes to the law as a parameter.",
     );
 }
 
@@ -2754,6 +2754,42 @@ fn compile_proves_a_law_over_an_interface_that_extends_equatable() {
             printed(&output)
         );
     }
+}
+
+/// Spec sections 19, 20.1 and 28: `==` on two values of a sealed interface that extends `Equatable` runs the `==` of the
+/// implementer both are, the one a struct gets with no code or the one a class declares, so a law over the family
+/// proves when that `==` holds, and a claim it breaks names the implementers it is broken for.
+#[test]
+fn a_law_over_a_sealed_equatable_family_of_structs_and_classes_proves() {
+    let card =
+        "namespace App.Pay;\n\npublic struct Card : Tender\n{\n    public Card(public string last4 { get; }) { }\n}\n";
+    let cash_struct =
+        "namespace App.Pay;\n\npublic struct Cash : Tender\n{\n    public Cash(public int cents { get; }) { }\n}\n";
+    let cash_class = "namespace App.Pay;\n\npublic final class Cash : Tender\n{\n    public Cash(public int cents { get; }) { }\n\n    public static bool operator ==(Cash a, Cash b) => a.cents == b.cents;\n\n    public int hash() => this.cents;\n}\n";
+    let compiled_with = |law: &str, cash: &str| {
+        let tender = format!("namespace App.Pay;\n\npublic sealed interface Tender : Equatable\n{{\n    {law}\n}}\n");
+        let directory = lawful_project(&[
+            ("app/Pay/Tender.sharp", &tender),
+            ("app/Pay/Card.sharp", card),
+            ("app/Pay/Cash.sharp", cash),
+        ]);
+        let output = compile(directory.path());
+
+        (directory, output)
+    };
+
+    for cash in [cash_struct, cash_class] {
+        let (directory, output) = compiled_with("law sameIsSame(Tender a) => a == a;", cash);
+
+        assert!(output.status.success(), "{}", printed(&output));
+        assert!(compiled(directory.path(), "app/Pay/Tender.sharp").exists());
+    }
+
+    let (_directory, output) = compiled_with("law anyTwoAreOne(Tender a, Tender b) => a == b;", cash_class);
+
+    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert!(printed(&output).contains("`Card` breaks `Tender.anyTwoAreOne`"), "{}", printed(&output));
+    assert!(printed(&output).contains("when a is Card && b is Cash"), "{}", printed(&output));
 }
 
 /// A type test over an interface that is not sealed is refused: its implementers are open, so a law cannot tell them apart.
@@ -4482,6 +4518,55 @@ fn a_law_reaching_a_type_that_holds_itself_is_refused() {
     );
 }
 
+/// Spec sections 20 and 28: a case of an enum that carries data runs as a class, so an enum whose case holds the enum
+/// in a `List` or a `Map` holds itself, and a law over it is refused as a class that holds itself is.
+#[test]
+fn a_law_over_an_enum_that_holds_itself_in_a_list_or_a_map_is_refused() {
+    for case in ["Items(List<Doc> items)", "Fields(Map<string, Doc> fields)"] {
+        let source = format!(
+            "namespace App.Shared;\n\npublic enum Doc\n{{\n    case Text(string text);\n    case {case};\n\n    law sameIsSame(Doc a) => a == a;\n}}\n"
+        );
+        let directory = library_project(&[("app/Shared/Doc.sharp", &source)]);
+        let root = directory.path();
+
+        let output = compile_without_lean(root);
+
+        assert_eq!(output.status.code(), Some(1), "{case}: {}", printed(&output));
+        assert!(
+            printed(&output).contains("error - unmodeled-construct: Law sameIsSame reaches a type that holds itself in Doc. A law reasons only about a class whose properties never hold a value of the class itself."),
+            "{case}: {}",
+            printed(&output)
+        );
+        assert!(!compiled(root, "app/Shared/Doc.sharp").exists());
+    }
+}
+
+/// Spec section 28: the small values that break a law are built at most two classes deep, so a law over a class that
+/// holds a class that holds an enum whose cases hold only ints names the case that breaks it, as the deepest class.
+#[test]
+fn a_law_over_a_class_that_holds_a_data_case_two_classes_down_names_the_case_that_breaks_it() {
+    let cart = "namespace App.Shop;\n\npublic class Cart\n{\n    public Cart(public Order order { get; }) { }\n\n    law paidIsZero(Cart c) => c.order.status == Status.Paid(0);\n}\n";
+    let order =
+        "namespace App.Shop;\n\npublic class Order\n{\n    public Order(public Status status { get; }) { }\n}\n";
+    let status =
+        "namespace App.Shop;\n\npublic enum Status\n{\n    case Paid(int cents);\n    case Owed(int cents);\n}\n";
+    let directory = library_project(&[
+        ("app/Shop/Cart.sharp", cart),
+        ("app/Shop/Order.sharp", order),
+        ("app/Shop/Status.sharp", status),
+    ]);
+
+    let output = compile(directory.path());
+
+    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert!(printed(&output).contains("error[law-unproven]: law paidIsZero is not proven\n"), "{}", printed(&output));
+    assert!(
+        printed(&output).contains(" = fails for: c = new Cart(new Order(Status.Paid(1)))\n"),
+        "{}",
+        printed(&output)
+    );
+}
+
 /// A value pattern tests a List by `==`, which a `when` guard writes, so the refusal says to write it there.
 #[test]
 fn a_law_reaching_a_value_pattern_on_a_list_is_refused() {
@@ -4991,7 +5076,7 @@ fn a_law_over_two_cases_of_a_machine_holds_for_each_pair_of_their_values() {
     assert!(compiled(root, "app/Store/OrderStatus.sharp").exists());
 }
 
-/// Spec section 20.2: `Json.decode` builds a case that keeps its invariants, whatever value a move gives, so a law
+/// Spec section 20.2: `Json.parse` builds a case that keeps its invariants, whatever value a move gives, so a law
 /// true of the one value every move builds, `Paid(5)`, is not proven, and the small values that break it keep the
 /// case's invariants: `Paid(0)` breaks `paidIsPositive`, so it names `Paid(1)`.
 #[test]

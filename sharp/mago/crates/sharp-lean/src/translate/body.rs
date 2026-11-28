@@ -800,7 +800,7 @@ impl<'body, 'program> Body<'body, 'program> {
         if !self.reach.same_class(class, right.name.as_bytes()) {
             return None;
         }
-        let owner = types.call_target(expression).class;
+        let owner = types.call_target(expression)?.class;
         let owner = owner.as_bytes();
         let held = self.reach.same_class(owner, class) || self.implements(class, owner);
         if !held || self.reach.method(owner, comparison).is_none() {
@@ -905,8 +905,10 @@ impl<'body, 'program> Body<'body, 'program> {
 
     /// `==` of `lhs` and `rhs`, two values of `interface`, an interface that extends `Equatable`, spec section 19: equal
     /// when they are values of one implementer and its own `==` holds. A sealed interface's value is one of its
-    /// implementers' values, spec section 20.1, so `==` splits on each implementer, and else is false. Lean knows nothing
-    /// about the values of any other interface, so `==` on them is Lean's equality of the values.
+    /// implementers' values, spec section 20.1, so `==` splits on each implementer, and else is false. Each branch runs
+    /// the implementer's `==` on `lhs` and `rhs` themselves, since an implementer's value is the interface's, as its
+    /// `==` takes it. Lean knows nothing about the values of any other interface, so `==` on them is Lean's equality of
+    /// the values.
     fn own_type_equal(&mut self, span: Span, interface: &[u8], (lhs, rhs): (&str, &str)) -> String {
         self.reads(interface);
         let reach = self.reach;
@@ -923,9 +925,8 @@ impl<'body, 'program> Body<'body, 'program> {
                 _ => TAtomic::Object(TObject::Named(TNamedObject::new(*implementer))),
             });
             let constructor = names::member(&lean, names::short_name(implementer.as_bytes()).as_bytes());
-            let (a, b) = (self.fresh(), self.fresh());
-            let equal = self.nested_lines(|body| body.equal(span, (&held, &held), (&a, &b), false));
-            alternatives.push((format!("({constructor} {a}), ({constructor} {b})"), Choice::Branch(equal)));
+            let equal = self.nested_lines(|body| body.equal(span, (&held, &held), (lhs, rhs), false));
+            alternatives.push((format!("({constructor} _), ({constructor} _)"), Choice::Branch(equal)));
         }
         if implementers.len() > 1 {
             alternatives.push(("_, _".to_owned(), Choice::Branch(vec!["pure false".to_owned()])));
@@ -1759,7 +1760,9 @@ impl<'body, 'program> Body<'body, 'program> {
 
                 return self.held(expression.span(), class, format!("({})", constructor.join(" ")));
             }
-            let target = self.checked.types().call_target(expression);
+            let Some(target) = self.checked.types().call_target(expression) else {
+                return "default".to_owned();
+            };
             if target.kind != DeclarationKind::StaticMethod {
                 return self.unmodeled(expression.span(), "a call through a class value".to_owned(), issues::TYPE_TEST);
             }
@@ -1794,7 +1797,9 @@ impl<'body, 'program> Body<'body, 'program> {
                 let Some(method) = self.method_name(&call.method) else {
                     return "default".to_owned();
                 };
-                let target = self.checked.types().call_target(expression);
+                let Some(target) = self.checked.types().call_target(expression) else {
+                    return "default".to_owned();
+                };
                 let receiver = (target.kind != DeclarationKind::StaticMethod).then(|| "this".to_owned());
 
                 return self.call(
@@ -1844,7 +1849,9 @@ impl<'body, 'program> Body<'body, 'program> {
         let Some(class) = self.receiver_class(call.object) else {
             return "default".to_owned();
         };
-        let target = self.checked.types().call_target(expression);
+        let Some(target) = self.checked.types().call_target(expression) else {
+            return "default".to_owned();
+        };
         let read = self.read_as(word(class));
         match target.kind {
             DeclarationKind::Method { overridable: false } => {}
@@ -2157,7 +2164,9 @@ impl<'body, 'program> Body<'body, 'program> {
         let Some(method) = self.method_name(&call.method) else {
             return "default".to_owned();
         };
-        let target = self.checked.types().call_target(expression);
+        let Some(target) = self.checked.types().call_target(expression) else {
+            return "default".to_owned();
+        };
         if target.kind != (DeclarationKind::Method { overridable: false }) {
             return self.overridable(expression, word(class), target.name.as_bytes());
         }

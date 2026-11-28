@@ -62,8 +62,8 @@ pub const DYNAMICALLY_ACCESSED: &str = "Sharp\\DynamicallyAccessed";
 
 /// The method of a class that runs as a program, spec section 27.
 ///
-/// PHP runs the `.sharp` file of a class that declares `public int main()` or `public void main()` as its script, and
-/// the engine builds the class and calls it.
+/// PHP runs the `.sharp` file of a class that declares `public void main()`, `public ExitCode main()` or
+/// `public Result<ExitCode, TError> main()` as its script, and the engine builds the class and calls it.
 pub const PROGRAM_ENTRY: &str = "main";
 
 /// The mark of a parameter whose argument a method writes as JSON text.
@@ -115,7 +115,7 @@ pub const DISPATCHES_EMITS: &str = "Sharp\\Internal\\DispatchesEmits";
 
 /// The mark of a generic method that parses a value into its type argument.
 ///
-/// The method reads its text with its class's `read`, then runs the type's `parse`, as `Json.decode<T>` does, so each
+/// The method reads its text with its class's `read`, then runs the type's `parse`, as `Json.parse<T>` does, so each
 /// call's type argument gets the struct parse check, and the call has the effects of that `read` and of the readers the
 /// type argument holds.
 pub const PARSES_TYPE_ARGUMENT: &str = "Sharp\\Internal\\ParsesTypeArgument";

@@ -67,7 +67,6 @@ use crate::artifacts::CallTarget;
 use crate::code::IssueCode;
 use crate::context::Context;
 use crate::context::block::BlockContext;
-use crate::effects::AttributeArgument;
 use crate::effects::Body;
 use crate::effects::Call;
 use crate::effects::Changed;
@@ -76,10 +75,13 @@ use crate::effects::EffectSummary;
 use crate::effects::FunctionValue;
 use crate::effects::Roots;
 use crate::effects::Runs;
+use crate::effects::TypeArgument;
 use crate::effects::member_of_effect_class;
 use crate::effects::sharp_attributes;
+use crate::expression::set_members;
 use crate::external::Listing;
 use crate::resolver::class_name::class_value_classes;
+use crate::resolver::class_name::get_class_name_from_atomic;
 use crate::resolver::static_property::StaticProperty;
 use crate::statement::function_like::FunctionLikeBody;
 use crate::utils::names::display_function_holder;
@@ -127,6 +129,14 @@ pub(crate) fn record<'ast, 'arena, A>(
     artifacts.effect_summaries.append(&mut lambdas);
 }
 
+/// Records the `none` that the method with a body `body`, whose summary [`record`] recorded, writes after `uses` at
+/// `none`, which changes nothing, spec section 29, so the effect rules warn with the body's first effect.
+pub(crate) fn record_uses_none(artifacts: &mut AnalysisArtifacts, body: Body, none: Span) {
+    if let Some(summary) = artifacts.effect_summaries.iter_mut().rev().find(|summary| summary.body == body) {
+        summary.uses_none = Some(none);
+    }
+}
+
 /// Records the `get` and `set` accessors of the property `property` of the class `block_context` is in, which runs
 /// through `behaviors`, each a class and where `via` names it, spec section 6.4. A behavior's `get` and `set` are the
 /// property's accessors, so a read calls each behavior's `get` and a write each one's `set`, on the behavior the object
@@ -165,22 +175,23 @@ pub(crate) fn record_behaviors<A>(
             member,
             effects: Vec::new(),
             attribute_reads: Vec::new(),
+            parses: Vec::new(),
             calls,
             changes: Vec::new(),
             function_values: Vec::new(),
             readonly_calls: Vec::new(),
             undeclared: Vec::new(),
+            uses_none: None,
             imports: Arc::clone(&context.imported_names),
             scope: Arc::clone(&context.scope),
         });
     }
 }
 
-/// Records the `parse` and `tryParse` spec section 10 gives the struct or PHP# class `class`, whose bodies the bridge
-/// writes, so each one's function type lists the effects of what it runs. `parse` calls the main constructor, writes
-/// each property field through its `set` accessor, and calls the `parse` of each struct or class a field's type holds,
-/// and `tryParse` calls `parse`. The `parse` of a family calls the `parse` of one of its variants. Each
-/// makes the object it gives, so neither changes state. A call that reaches an effect object has its class's effect,
+/// Records the `parse` spec section 10 gives the struct or PHP# class `class`, whose body the bridge writes, so its
+/// function type lists the effects of what it runs. It calls the main constructor, writes each property field through
+/// its `set` accessor, and calls the `parse` of each struct or class a field's type holds. The `parse` of a family calls
+/// the `parse` of one of its variants. It makes the object it gives, so it changes no state. A call that reaches an effect object has its class's effect,
 /// as a written call does.
 pub(crate) fn record_parse<A>(
     context: &Context<'_, '_, A>,
@@ -203,11 +214,13 @@ pub(crate) fn record_parse<A>(
             member: word(member),
             effects,
             attribute_reads: Vec::new(),
+            parses: Vec::new(),
             calls: Vec::new(),
             changes: Vec::new(),
             function_values: Vec::new(),
             readonly_calls: Vec::new(),
             undeclared: Vec::new(),
+            uses_none: None,
             imports: Arc::clone(&context.imported_names),
             scope: Arc::clone(&context.scope),
         }
@@ -230,8 +243,6 @@ pub(crate) fn record_parse<A>(
     let parse = Body::Method(class.name, class.method_key(word("parse")));
 
     let mut parsing = summary(parse, b"parse");
-    let mut trying = summary(Body::Method(class.name, class.method_key(word("tryParse"))), b"tryParse");
-    reach(&mut trying, class.name, parse, b"parse");
     if class.tag_key().is_some() {
         for (_, variant) in codebase.variants(class) {
             // A case that carries no data is one object, which the family's `parse` gives as it is. A case is no
@@ -245,7 +256,6 @@ pub(crate) fn record_parse<A>(
             reach(&mut parsing, variant.name, Body::Method(variant.name, variant.method_key(word("parse"))), b"parse");
         }
         artifacts.effect_summaries.push(parsing);
-        artifacts.effect_summaries.push(trying);
 
         return;
     }
@@ -279,7 +289,6 @@ pub(crate) fn record_parse<A>(
     }
 
     artifacts.effect_summaries.push(parsing);
-    artifacts.effect_summaries.push(trying);
 }
 
 /// Pushes onto `parsed` each struct or PHP# class `r#type` holds, also as a collection's element, once each, whose
@@ -310,10 +319,10 @@ fn parsed_classes<'codebase>(
     }
 }
 
-/// The standard library's `ClassMembers`, which holds `Class<T>.decode`, spec section 25.
+/// The standard library's `ClassMembers`, which holds `Class<T>.parse`, spec section 25.
 const CLASS_MEMBERS: &[u8] = b"Sharp\\ClassMembers";
 
-/// The classes whose readers `decode` of a class value of `class_value`'s type runs, spec sections 10 and 29, as
+/// The classes whose readers `parse` of a class value of `class_value`'s type runs, spec sections 10 and 29, as
 /// [`readers_of`] finds them in the type it holds, or `None` when one of them may be any class's reader.
 fn decoded_readers<'codebase>(
     codebase: &'codebase CodebaseMetadata,
@@ -335,10 +344,10 @@ fn decoded_readers<'codebase>(
     Some(readers)
 }
 
-/// Pushes onto `readers` the class of each reader `decode` of `r#type` runs, once each, spec section 29: a type that is
-/// no class runs only the readers of the classes inside it, so a scalar, an enum and `null` add none, and a `List`, a
-/// `Map`, a tuple, a `Set`, a union and a generic class's type arguments add their classes'. `None` for a type whose
-/// reader may be any, as [`reader_of`] says.
+/// Pushes onto `readers` the class of each reader `parse` of `r#type` runs, once each, spec section 29: a type that is
+/// no class runs only the readers of the classes inside it, so a scalar, an enum and `null` add none, and so does
+/// `Any` and `Any?`, which read only maps, lists, scalars and null, and a `List`, a `Map`, a tuple, a `Set`, a union and a
+/// generic class's type arguments add their classes'. `None` for a type whose reader may be any, as [`reader_of`] says.
 fn readers_of<'codebase>(
     codebase: &'codebase CodebaseMetadata,
     r#type: &TUnion,
@@ -346,7 +355,7 @@ fn readers_of<'codebase>(
 ) -> Option<()> {
     for atomic in r#type.types.iter() {
         match atomic {
-            TAtomic::Null | TAtomic::Scalar(_) | TAtomic::Object(TObject::Enum(_)) => {}
+            TAtomic::Null | TAtomic::Mixed(_) | TAtomic::Scalar(_) | TAtomic::Object(TObject::Enum(_)) => {}
             TAtomic::Array(array) => {
                 let (keys, values) = get_array_parameters(array, codebase);
                 readers_of(codebase, &keys, readers)?;
@@ -370,10 +379,17 @@ fn readers_of<'codebase>(
 /// The prelude's `Set`, a type that is no class, spec section 12, whose readers are its element type's.
 const SET_CLASS: &[u8] = b"Sharp\\Set";
 
-/// Pushes onto `readers` the class `name` when `decode` of it runs its own reader, spec section 29: an enum has none of
+/// The `parse` body of each class in `readers`.
+fn reader_bodies(readers: Vec<&ClassLikeMetadata>) -> Vec<Body> {
+    readers.into_iter().map(|reader| Body::Method(reader.name, reader.method_key(word("parse")))).collect()
+}
+
+/// Pushes onto `readers` the class `name` when `parse` of it runs its own reader, spec section 29: an enum has none of
 /// a project's, and a `final` class, a struct, a family, whose reader reads one of its declared variants, and a class
 /// whose constructor is `required`, below which no constructor adds an effect, each run the `parse` it declares or
-/// the bridge writes. `None` for any other class, which may be a subclass whose reader differs.
+/// the bridge writes. A sealed type without a reader of its own reads one of its permitted cases, the closed set
+/// spec section 20 gives it, so it pushes each case's reader, through a sealed sub-family too. `None` for any other
+/// class, which may be a subclass whose reader differs, and for a sealed type with a case that is one.
 fn reader_of<'codebase>(
     codebase: &'codebase CodebaseMetadata,
     name: Word,
@@ -391,7 +407,11 @@ fn reader_of<'codebase>(
     let known = class.flags.is_final() || class.flags.is_struct() || class.tag_key().is_some() || required;
     let parses = codebase.get_declaring_method_class(class.name, word("parse")) == Some(class.name);
     if !known || !parses {
-        return None;
+        for case in set_members(class, codebase)? {
+            reader_of(codebase, case.name, readers)?;
+        }
+
+        return Some(());
     }
     if !readers.iter().any(|seen| seen.name == class.name) {
         readers.push(class);
@@ -537,11 +557,13 @@ where
         member,
         effects: Vec::new(),
         attribute_reads: Vec::new(),
+        parses: Vec::new(),
         calls: Vec::new(),
         changes: Vec::new(),
         function_values: Vec::new(),
         readonly_calls: Vec::new(),
         undeclared: Vec::new(),
+        uses_none: None,
         imports: Arc::clone(&imports),
         scope: Arc::clone(&scope),
     };
@@ -826,19 +848,23 @@ where
                 }
             }
             Expression::Access(Access::Property(access)) => {
-                if StaticProperty::from_property_access(access, self.context.resolved_names).is_some() {
-                    self.change(Roots::from([Changed::Shared]), span, place);
-                    return;
-                }
-
-                let receiver = self.roots(access.object);
+                // A static is shared state, and a write of it is a use of its class's statics, spec section 6, which
+                // runs its `set` and its observers as an instance's write does, spec sections 6.2 and 6.4.
+                let receiver = if StaticProperty::from_property_access(access, self.context.resolved_names).is_some() {
+                    Roots::from([Changed::Shared])
+                } else {
+                    self.roots(access.object)
+                };
                 self.change(receiver.clone(), span, place);
+                if let ClassLikeMemberSelector::Identifier(name) = &access.property {
+                    self.use_statics_at(name.value, access.span());
+                }
                 let arguments = vec![value.map(|value| self.roots(value)).unwrap_or_default()];
                 // A write of `this` while a constructor builds it runs no observer, spec section 6.2.
                 let builds_this = self.builds_this
                     && matches!(access.object.unparenthesized(), Expression::ConstantAccess(name)
                         if self.context.resolved_names.binding(&name.name) == Some(Binding::This));
-                for set in self.accessors(access.object, &access.property, b"set") {
+                for set in self.accessors(access.object, &access.property, access.span(), b"set") {
                     // The write runs the observers inside the `set` hook too, spec section 6.2. A property without one
                     // has no such body, and a call of a body without a summary adds nothing.
                     let Body::Accessor(class, property, _) = set else {
@@ -885,31 +911,32 @@ where
             .collect()
     }
 
-    /// The `accessor` bodies a read or write of `object.property` runs. For `Class.property`, a static's, they are the
-    /// class's own.
+    /// The `accessor` bodies a read or write at `span` of `object.property` runs. For a static's, they are its class's
+    /// own.
     fn accessors(
         &self,
         object: &Expression<'arena>,
         property: &ClassLikeMemberSelector<'arena>,
+        span: Span,
         accessor: &[u8],
     ) -> Vec<Body> {
         let ClassLikeMemberSelector::Identifier(name) = property else {
             return Vec::new();
         };
 
-        self.member_classes(object).into_iter().filter_map(|class| self.accessor(class, name.value, accessor)).collect()
+        self.member_classes(object, span)
+            .into_iter()
+            .filter_map(|class| self.accessor(class, name.value, accessor))
+            .collect()
     }
 
-    /// The classes a member read through `object` reaches: the class `Class.member` names, for a static, or each class
-    /// the value may hold an object of.
-    fn member_classes(&self, object: &Expression<'arena>) -> Vec<Word> {
-        match object.unparenthesized() {
-            Expression::ConstantAccess(class)
-                if self.context.resolved_names.binding(&class.name) == Some(Binding::Class) =>
-            {
-                vec![word(self.context.resolved_names.get(&class.name))]
-            }
-            _ => self.object_classes(object),
+    /// The classes the member access at `span` through `object` reaches: for a static, the class the analysis resolved
+    /// its name to, whichever way it names it, `Class.member`, `Self.member`, `TItem.member` or `Counter<Order>.member`,
+    /// and else each class the value may hold an object of.
+    fn member_classes(&self, object: &Expression<'arena>, span: Span) -> Vec<Word> {
+        match self.artifacts.get_static_classes(span) {
+            Some(classes) => classes.to_vec(),
+            None => self.object_classes(object),
         }
     }
 
@@ -937,14 +964,14 @@ where
                 self.summary.effects.push((Effect::Class(effect), span, (class, member)));
             }
         }
-        for class in self.member_classes(object) {
+        for class in self.member_classes(object, span) {
             if codebase.get_class_like(class).is_some_and(|metadata| !metadata.flags.is_sharp()) {
                 self.plain_property(class, php_variable_name(name.value), span);
             }
         }
 
         let receiver = self.roots(object);
-        for callee in self.accessors(object, property, b"get") {
+        for callee in self.accessors(object, property, span, b"get") {
             self.summary.calls.push(Call {
                 callee,
                 span,
@@ -954,10 +981,15 @@ where
             });
         }
 
-        if let Expression::ConstantAccess(class) = object.unparenthesized()
-            && self.context.resolved_names.binding(&class.name) == Some(Binding::Class)
-        {
-            self.use_statics(word(self.context.resolved_names.get(&class.name)), name.value, span);
+        self.use_statics_at(name.value, span);
+    }
+
+    /// Records a use at `span` of the static `property` of each class the static access there names, as
+    /// [`Self::use_statics`] records it. An access of an instance's property names none.
+    fn use_statics_at(&mut self, property: &[u8], span: Span) {
+        let classes = self.artifacts.get_static_classes(span).map(<[Word]>::to_vec).unwrap_or_default();
+        for class in classes {
+            self.use_statics(class, property, span);
         }
     }
 
@@ -1166,18 +1198,22 @@ where
                     // A read of attributes has the effects of the class its type argument names, spec section 1: none
                     // for a PHP# attribute class, and those each call gives for the body's own type parameter.
                     match self.attributes_read(declaring_class, method_name, span) {
-                        Some(AttributeArgument::Class(class)) if sharp_attributes(self.codebase(), class) => continue,
-                        Some(AttributeArgument::Parameter(index)) => {
+                        Some(TypeArgument::Type { class: Some(class), .. })
+                            if sharp_attributes(self.codebase(), class) =>
+                        {
+                            continue;
+                        }
+                        Some(TypeArgument::Parameter(index)) => {
                             let cause = self.member_cause(declaring_class, method_name, named_class);
                             self.summary.attribute_reads.push((index, span, cause));
                             continue;
                         }
-                        Some(AttributeArgument::Class(_) | AttributeArgument::Other) | None => {}
+                        Some(TypeArgument::Type { .. }) | None => {}
                     }
                     if self.runs_initial_values(declaring_class, method_name, span) {
                         continue;
                     }
-                    if self.decode_read(declaring_class, method_name, receiver, span) {
+                    if self.decode_read(declaring_class, method_name, named_class, receiver, span) {
                         continue;
                     }
                     let class = named_class.unwrap_or(declaring_class);
@@ -1200,10 +1236,10 @@ where
 
     /// What the call at `span` of `method` of `class` reads, when the standard library marks the method
     /// `CreatesAttributes`, as `Class<T>.attributes<TAttribute>()`: the attributes of the class its own type argument
-    /// names, the last the checker inferred, after an extension block's, as [`Self::attribute_argument`] gives it. The
+    /// names, the last the checker inferred, after an extension block's, as [`Self::type_argument`] gives it. The
     /// summary decides what the read does from every descendant of a class it names, so it records that set. None for
     /// any other method.
-    fn attributes_read(&mut self, class: Word, method: Word, span: Span) -> Option<AttributeArgument> {
+    fn attributes_read(&mut self, class: Word, method: Word, span: Span) -> Option<TypeArgument> {
         let codebase = self.codebase();
         if !codebase
             .get_method(class, method)
@@ -1212,53 +1248,55 @@ where
             return None;
         }
 
-        let argument = self.attribute_arguments(span).last().copied().unwrap_or(AttributeArgument::Other);
-        if let AttributeArgument::Class(attribute_class) = argument {
+        let argument = self.type_arguments(span).pop().unwrap_or(TypeArgument::Type { class: None, readers: None });
+        if let TypeArgument::Type { class: Some(attribute_class), .. } = argument {
             self.listings.insert(Listing::Descendants(attribute_class));
         }
 
         Some(argument)
     }
 
-    /// Records the call at `span` of the standard library's `Class<T>.decode`, or of a method it marks
-    /// `ParsesTypeArgument`, as `Json.decode<T>`, as calls of the readers it runs, spec sections 10, 23, 24, 25 and 29:
+    /// Records the call at `span` of the standard library's `Class<T>.parse`, or of a method it marks
+    /// `ParsesTypeArgument`, as `Json.parse<T>`, as calls of the readers it runs, spec sections 10, 23, 24, 25 and 29:
     /// the `parse` of each class [`decoded_readers`] finds in the type of the class value `receiver`, or [`readers_of`]
-    /// finds in the call's type argument, when it knows each one. A marked method reads its text first with its class's
-    /// `read`, which the call also runs. True when it records them. False for any other call, and for a type whose
-    /// reader it can't know, which the call of the member itself gives every effect through its `uses any`.
+    /// finds in the call's type argument, when it knows each one. A parse into a type parameter of the body's own
+    /// method runs the readers each call of the body names, so it records it for the solve to give. A marked method
+    /// reads its text first with its class's `read`, which the call also runs. True when it records them. False for any
+    /// other call, and for a type whose reader it can't know, which the call of the member itself gives every effect
+    /// through its `uses any`.
     fn decode_read(
         &mut self,
         class: Word,
         method: Word,
+        named_class: Option<Word>,
         receiver: Option<&'ast Expression<'arena>>,
         span: Span,
     ) -> bool {
         let codebase = self.codebase();
-        let (readers, text_read) =
-            if codebase.class_key(class) == codebase.class_key(word(CLASS_MEMBERS)) && method.as_bytes() == b"decode" {
-                let readers = receiver
+        let unknown = TypeArgument::Type { class: None, readers: None };
+        let (parsed, text_read) =
+            if codebase.class_key(class) == codebase.class_key(word(CLASS_MEMBERS)) && method.as_bytes() == b"parse" {
+                let parsed = receiver
                     .and_then(|receiver| self.artifacts.get_expression_type(receiver))
-                    .and_then(|class_value| decoded_readers(codebase, class_value));
-                (readers, None)
+                    .map_or(unknown, |class_value| self.class_value_argument(class_value));
+                (parsed, None)
             } else if codebase
                 .get_method(class, method)
                 .is_some_and(|metadata| metadata.has_attribute(codebase, word(PARSES_TYPE_ARGUMENT)))
             {
-                let readers = self
-                    .artifacts
-                    .inferred_type_arguments
-                    .get(&(span.start.offset, span.end.offset))
-                    .and_then(|arguments| arguments.first())
-                    .and_then(|parsed| {
-                        let mut readers = Vec::new();
-                        readers_of(codebase, parsed, &mut readers).map(|()| readers)
-                    });
-                (readers, codebase.get_class_like(class).map(|metadata| metadata.method_key(word("read"))))
+                let parsed = self.type_arguments(span).into_iter().next().unwrap_or(unknown);
+                (parsed, codebase.get_class_like(class).map(|metadata| metadata.method_key(word("read"))))
             } else {
                 return false;
             };
-        let Some(readers) = readers else {
-            return false;
+        let readers = match parsed {
+            TypeArgument::Type { readers: Some(readers), .. } => readers,
+            TypeArgument::Parameter(index) => {
+                let cause = self.member_cause(class, method, named_class);
+                self.summary.parses.push((index, span, cause));
+                Vec::new()
+            }
+            TypeArgument::Type { readers: None, .. } => return false,
         };
         if let Some(read) = text_read {
             self.summary.calls.push(Call {
@@ -1271,7 +1309,7 @@ where
         }
         for reader in readers {
             self.summary.calls.push(Call {
-                callee: Body::Method(reader.name, reader.method_key(word("parse"))),
+                callee: reader,
                 span,
                 receiver: Roots::new(),
                 arguments: Vec::new(),
@@ -1283,35 +1321,72 @@ where
     }
 
     /// The type arguments the checker inferred for the call at `span`, by the callee's own type parameter index, each as
-    /// [`Self::attribute_argument`] gives it, which [`super::through`] substitutes for a read of attributes.
-    fn attribute_arguments(&self, span: Span) -> Vec<AttributeArgument> {
+    /// [`Self::type_argument`] gives it, which [`super::through`] and the solve substitute for a read of attributes and
+    /// a parse.
+    fn type_arguments(&self, span: Span) -> Vec<TypeArgument> {
         self.artifacts
             .inferred_type_arguments
             .get(&(span.start.offset, span.end.offset))
-            .map(|arguments| arguments.iter().map(|argument| self.attribute_argument(argument)).collect())
+            .map(|arguments| arguments.iter().map(|argument| self.type_argument(argument)).collect())
             .unwrap_or_default()
     }
 
-    /// What `argument` is to a read of the attributes of the class it names, spec sections 1 and 25: the class-like it
-    /// names, which [`sharp_attributes`] decides where a read takes it, a type parameter of the body's own method, which
-    /// each of its calls gives, or any other type, which may have every effect.
-    fn attribute_argument(&self, argument: &TUnion) -> AttributeArgument {
-        let codebase = self.codebase();
+    /// What `argument` is to a read of the attributes of the class it names, spec sections 1 and 25, and to a parse
+    /// into it, spec section 29: a type parameter of the body's own method, which each of its calls gives, or a type,
+    /// with the class-like it names, which [`sharp_attributes`] decides where a read takes it, and the readers
+    /// [`readers_of`] finds in it.
+    fn type_argument(&self, argument: &TUnion) -> TypeArgument {
         if let [TAtomic::GenericParameter(parameter)] = &*argument.types
-            && let GenericParent::FunctionLike((class, method)) = &parameter.defining_entity
-            && let Body::Method(own_class, own_method) = self.summary.body
-            && codebase.class_key(*class) == own_class
-            && codebase.method_key(own_class, *method) == own_method
-            && let Some(index) = codebase
-                .get_method(own_class, own_method)
-                .and_then(|metadata| metadata.template_types.get_index_of(&parameter.parameter_name))
+            && let Some(index) = self.own_type_parameter(parameter.parameter_name, &parameter.defining_entity)
         {
-            return AttributeArgument::Parameter(index as u32);
+            return TypeArgument::Parameter(index);
         }
 
-        argument
-            .get_single_named_object()
-            .map_or(AttributeArgument::Other, |named| AttributeArgument::Class(named.name))
+        let mut readers = Vec::new();
+        TypeArgument::Type {
+            class: argument.get_single_named_object().map(|named| named.name),
+            readers: readers_of(self.codebase(), argument, &mut readers).map(|()| reader_bodies(readers)),
+        }
+    }
+
+    /// What the class value of type `class_value` is to a parse of it, `Class<T>.parse`, spec sections 25 and 29: a
+    /// type parameter of the body's own method when every class it may be is that parameter's, as `typeof(T)` is, or
+    /// the readers [`decoded_readers`] finds in it.
+    fn class_value_argument(&self, class_value: &TUnion) -> TypeArgument {
+        let own = class_value
+            .types
+            .iter()
+            .map(|atomic| match atomic {
+                TAtomic::Scalar(TScalar::ClassLikeString(TClassLikeString::Generic {
+                    parameter_name,
+                    defining_entity,
+                    ..
+                })) => self.own_type_parameter(*parameter_name, defining_entity),
+                _ => None,
+            })
+            .reduce(|first, next| first.filter(|_| first == next))
+            .flatten();
+        if let Some(index) = own {
+            return TypeArgument::Parameter(index);
+        }
+
+        TypeArgument::Type { class: None, readers: decoded_readers(self.codebase(), class_value).map(reader_bodies) }
+    }
+
+    /// The index of the type parameter `name` that `defining_entity` declares, when that is the body's own method.
+    fn own_type_parameter(&self, name: Word, defining_entity: &GenericParent) -> Option<u32> {
+        let codebase = self.codebase();
+        let GenericParent::FunctionLike((class, method)) = defining_entity else {
+            return None;
+        };
+        let Body::Method(own_class, own_method) = self.summary.body else {
+            return None;
+        };
+        if codebase.class_key(*class) != own_class || codebase.method_key(own_class, *method) != own_method {
+            return None;
+        }
+
+        codebase.get_method(own_class, own_method)?.template_types.get_index_of(&name).map(|index| index as u32)
     }
 
     /// The callee of a call of `method` of `declaring_class`, through `named_class` when the call names another, as
@@ -1520,7 +1595,7 @@ where
                 span,
                 receiver: receiver_roots,
                 arguments: roots,
-                type_arguments: self.attribute_arguments(span),
+                type_arguments: self.type_arguments(span),
             });
 
             return;
@@ -1663,14 +1738,50 @@ where
     fn instantiate(&mut self, instantiation: &'ast Instantiation<'arena>) {
         let resolved_names = self.context.resolved_names;
         let classes: Vec<Word> = match instantiation.class.unparenthesized() {
-            Expression::Identifier(identifier) => resolved_names.resolve(identifier).map(word).into_iter().collect(),
-            Expression::ConstantAccess(name) => resolved_names.resolve(&name.name).map(word).into_iter().collect(),
             // `new (type)(…)` builds the class `type`'s `Class<T>` names or a subclass, whose constructor below a
             // `required` one may add no effect to it, so it has the effects of `T`'s constructor, spec sections 25 and
-            // 29, as `new T(…)` has them.
+            // 29, as `new T(…)` has them. A `Class<Owner & Row>` builds a `Row`, since an interface declares no
+            // constructor, spec section 9. The class value's type is its expression's, whichever expression it is, so
+            // a local or a parameter, whose bare name reads as a class's without the parentheses, takes this path too.
             class_value if matches!(instantiation.class, Expression::Parenthesized(_)) => {
-                self.artifacts.get_expression_type(class_value).and_then(class_value_classes).unwrap_or_default()
+                let codebase = self.codebase();
+                self.artifacts
+                    .get_expression_type(class_value)
+                    .filter(|class_value_type| class_value_classes(class_value_type).is_some())
+                    .map(|class_value_type| {
+                        class_value_type
+                            .types
+                            .iter()
+                            .filter_map(|atomic| get_class_name_from_atomic(codebase, atomic)?.created_class(codebase))
+                            .collect()
+                    })
+                    .unwrap_or_default()
             }
+            // `new Self(…)` builds the class the body belongs to or a subclass, whose constructor below a `required`
+            // one may add no effect to it, so it has the effects of the class's own constructor, spec sections 25 and
+            // 29, as `new Saved(…)` has them inside `Saved`. A lambda belongs to the class it is written in.
+            Expression::Self_(_) => vec![self.class],
+            // `new TItem(…)` builds the type argument, the class its bound names or one below it, whose constructor
+            // below the bound's `required` one may add no effect to it, spec sections 11 and 29. A type parameter's
+            // name resolves to the name as written, which names no class, so the class is the one the type the
+            // analysis gave the `new` holds through its bound.
+            Expression::Identifier(identifier)
+                if matches!(resolved_names.binding(identifier), Some(Binding::TypeParameter { .. })) =>
+            {
+                let codebase = self.codebase();
+                self.artifacts
+                    .get_expression_type(instantiation)
+                    .map(|created| {
+                        created
+                            .types
+                            .iter()
+                            .filter_map(|atomic| get_class_name_from_atomic(codebase, atomic)?.created_class(codebase))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            }
+            Expression::Identifier(identifier) => resolved_names.resolve(identifier).map(word).into_iter().collect(),
+            Expression::ConstantAccess(name) => resolved_names.resolve(&name.name).map(word).into_iter().collect(),
             _ => Vec::new(),
         };
         for class in classes {

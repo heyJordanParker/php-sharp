@@ -389,7 +389,7 @@ const ANY: &[u8] = b"Any";
 ///   `exit()`, which spec section 8 keeps as PHP 8.4's built-in function, and `typeof(X)` on a class written by its
 ///   short name, without a member read or called on it. `new` and each method call, `super.` and
 ///   `Self.` calls included, take type arguments, as in `new PaginatedList<Order>(rows)` and
-///   `Json.decode<WebhookPayload>(body)`, each a method body's type but `void`. `new Self(...)` in an enum is an error,
+///   `Json.parse<WebhookPayload>(body)`, each a method body's type but `void`. `new Self(...)` in an enum is an error,
 ///   because an enum has no constructor. `Self.name` reads and writes a constant, an enum case or a static member of
 ///   the class the code is called on, as `Class.name` does, except in a constant expression, and `super` is only the
 ///   object of a method call, spec section 22.
@@ -436,7 +436,7 @@ const ANY: &[u8] = b"Any";
 ///   `(Int)` as the class `Int` in parentheses, as in `typeof(Int)`.
 /// - A bare `Int`, `Float`, `Bool`, `Position`, `Environment` or `List` names the class `Sharp\<Name>` of the
 ///   standard library wherever a class is named, unless the file imports or declares a class-like of that name, spec
-///   section 23. So `Int.parse(text)`, `Bool.tryParse(value)`, `Position.current()`, `new Environment()` and
+///   section 23. So `Int.parse(text)`, `Bool.parse(value)`, `Position.current()`, `new Environment()` and
 ///   `List.wrap(value)` call it. PHP reserves `Int`, `Float`, `Bool` and
 ///   `List`, so no file declares or imports a class of those, except the standard library's own `Sharp.Int`,
 ///   `Sharp.Float` and `Sharp.Bool`: a file whose namespace is exactly `Sharp` declares them, as the engine allows,
@@ -3421,25 +3421,16 @@ fn is_extern(method: &Method) -> bool {
     method.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Extern(_)))
 }
 
-/// Refuses every name in the `uses` of a method with a body, spec section 29: the checker works a body's effects out
-/// from its code, so only a method without a body states the effects its implementations may have. A method is pure
-/// without `uses`, so its `none` changes nothing and warns that it can go, as Swift compiles `throws(Never)`. A
+/// Refuses every effect in the `uses` of a method with a body, spec section 29: the checker works a body's effects out
+/// from its code, so only a method without a body states the effects its implementations may have. Its `none` changes
+/// nothing, and the analyzer's effect rules warn that it can go, naming the body's first effect when it has one. A
 /// function parameter in `uses`, as the old `charge(…) uses prepare => …` wrote it, is the parser's error.
 fn check_method_uses(method: &Method, context: &mut Context<'_, '_, '_>) {
     if method.is_abstract() {
         return;
     }
 
-    for name in MethodParts::of_method(method).uses_effects() {
-        if name.value == b"none" {
-            context.report(
-                Issue::warning("A method without `uses` is pure already, so delete `uses none`.")
-                    .with_annotation(Annotation::primary(name.span).with_message("Written here.")),
-            );
-
-            continue;
-        }
-
+    for name in MethodParts::of_method(method).uses_effects().filter(|name| name.value != b"none") {
         context.report(
             Issue::error(format!(
                 "A method with a body takes no effect in `uses`, and it names `{}`.",
@@ -3545,6 +3536,7 @@ fn check_extern_signature(r#extern: &Extern, context: &mut Context<'_, '_, '_>) 
     for parameter in r#extern.parameter_list.iter().flat_map(|list| list.parameters.iter()) {
         if let Some(default) = &parameter.default_value
             && !is_literal(default.value)
+            && !is_empty_collection(default.value)
         {
             context.report(
                 Issue::error(format!(
@@ -3553,7 +3545,7 @@ fn check_extern_signature(r#extern: &Extern, context: &mut Context<'_, '_, '_>) 
                 ))
                 .with_annotation(Annotation::primary(default.value.span()).with_message("Written here."))
                 .with_note(
-                    "A literal is a string shorter than 1000 bytes, an `int`, a `float`, `true`, `false` or `null`.",
+                    "A literal is a string shorter than 1000 bytes, an `int`, a `float`, `true`, `false`, `null`, `[]` for a `List` parameter, or `[:]` for a `Map` parameter.",
                 )
                 .with_help("Write the value, as in `int priority = 10`."),
             );
@@ -3583,6 +3575,13 @@ fn is_literal(expression: &Expression) -> bool {
         ),
         _ => false,
     }
+}
+
+/// Whether `expression` is `[]` or `[:]`, the empty `List` and the empty `Map`, spec section 23's collection literals.
+/// The analyzer checks each against the parameter's type, as any default, so a `Map` parameter refuses `[]` as an empty
+/// `List`, and a `List` parameter refuses `[:]` as an empty `Map`.
+fn is_empty_collection(expression: &Expression) -> bool {
+    matches!(expression.unparenthesized(), Expression::Array(array) if array.elements.is_empty())
 }
 
 /// Decides an `extern event`, which marks a plain PHP class as an event, spec section 15: it names a class, whose
@@ -6497,7 +6496,7 @@ fn supported(place: Place) -> &'static str {
         | Place::SuperCall
         | Place::SelfCall
         | Place::RefusedPart(_) => {
-            "In a method body, PHP# supports blocks, expression statements, `return`, `let` and `const`, which may unpack a tuple, and typed locals, `if` with `else if` and `else`, `while`, `do … while`, `for` and `for … of`, each with an optional name as in `orders: for (…)`, `break` and `continue` with an optional loop name as in `break orders;`, `try` with `catch` and `finally`, and `yield value;` and `yield ...other;` in a method that returns `Iterable<T>`, with literals, list and map literals, index reads, templates, parentheses, bare names, assignment, arithmetic, comparison and logical operators, `??`, the ternary `c ? a : b`, `(int)`, `(float)` and `(string)`, `++` and `--`, method calls, with optional type arguments as in `Json.decode<WebhookPayload>(body)`, and property reads written with `.` or `?.`, lambdas as in `x => x.id`, `new Class(...)` with optional type arguments as in `new PaginatedList<Order>(rows)`, `new Class.name(...)`, with a `required` constructor `new Self(...)`, with a `required` named constructor `new Self.name(...)` and `new TItem.name(...)` of a type parameter, and `new (type)(...)` of a class value, calls of global functions and of a local that holds a lambda, `super.method(...)`, `Self.method(...)` and `Self.name`, each with positional, named and spread arguments as in `max(...prices)`, `throw`, `try` before a `Result`, `exit(code)`, `typeof(Class)`, `nameof(Class.property)`, `is`, `as` and `match`."
+            "In a method body, PHP# supports blocks, expression statements, `return`, `let` and `const`, which may unpack a tuple, and typed locals, `if` with `else if` and `else`, `while`, `do … while`, `for` and `for … of`, each with an optional name as in `orders: for (…)`, `break` and `continue` with an optional loop name as in `break orders;`, `try` with `catch` and `finally`, and `yield value;` and `yield ...other;` in a method that returns `Iterable<T>`, with literals, list and map literals, index reads, templates, parentheses, bare names, assignment, arithmetic, comparison and logical operators, `??`, the ternary `c ? a : b`, `(int)`, `(float)` and `(string)`, `++` and `--`, method calls, with optional type arguments as in `Json.parse<WebhookPayload>(body)`, and property reads written with `.` or `?.`, lambdas as in `x => x.id`, `new Class(...)` with optional type arguments as in `new PaginatedList<Order>(rows)`, `new Class.name(...)`, with a `required` constructor `new Self(...)`, with a `required` named constructor `new Self.name(...)` and `new TItem.name(...)` of a type parameter, and `new (type)(...)` of a class value, calls of global functions and of a local that holds a lambda, `super.method(...)`, `Self.method(...)` and `Self.name`, each with positional, named and spread arguments as in `max(...prices)`, `throw`, `try` before a `Result`, `exit(code)`, `typeof(Class)`, `nameof(Class.property)`, `is`, `as` and `match`."
         }
         Place::Attribute => {
             "A PHP# attribute is a class name with optional positional and named arguments, as in `[Field(\"Name\", searchable: true)]`."
@@ -7673,27 +7672,45 @@ fn enclosing_iterator_method<'ast, 'arena>(program: &'ast Program<'arena>, span:
     (returns_iterable(method) && !in_lambda).then_some(method)
 }
 
-/// Reports a class's `main` that isn't `public int main()` or `public void main()`. Spec section 27: PHP runs the
-/// class's file as a program, the engine builds the class and calls `main` with no arguments, and an `int` it returns
-/// is the process's exit code.
+/// Reports a class's `main` that isn't `public void main()`, `public ExitCode main()` or
+/// `public Result<ExitCode, TError> main()`. Spec section 27: PHP runs the class's file as a program, the engine builds
+/// the class and calls `main` with no arguments, and exits with the code it returns, after Rust's `Termination`.
 fn check_program_entry(method: &Method, context: &mut Context<'_, '_, '_>) {
-    let returns = method.return_type_hint.as_ref().map(|returned| &returned.hint);
+    let is_exit_code = |hint: &Hint| matches!(hint, Hint::Identifier(identifier) if context.names.get(identifier).eq_ignore_ascii_case(EXIT_CODE));
+    let returns_status = match method.return_type_hint.as_ref().map(|returned| &returned.hint) {
+        Some(Hint::Void(_)) => true,
+        Some(hint @ Hint::Identifier(_)) => is_exit_code(hint),
+        Some(Hint::Generic(generic)) => {
+            context.names.resolve(&generic.name).unwrap_or(generic.name.value).eq_ignore_ascii_case(RESULT)
+                && generic.type_arguments.arguments.len() == 2
+                && generic.type_arguments.arguments.first().is_some_and(is_exit_code)
+        }
+        _ => false,
+    };
     if method.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Public(_)))
         && !method.modifiers.contains_static()
         && !method.modifiers.contains_abstract()
         && method.type_parameters.is_none()
         && method.parameter_list.parameters.is_empty()
-        && matches!(returns, Some(Hint::Integer(_) | Hint::Void(_)))
+        && returns_status
     {
         return;
     }
 
     context.report(
-        Issue::error("A class's `main` runs it as a program: declare it `public int main()` or `public void main()`.")
-            .with_annotation(Annotation::primary(method.name.span).with_message("Declared here."))
-            .with_note("The engine calls `main` with no arguments, and exits with the `int` it returns."),
+        Issue::error(
+            "A class's `main` runs it as a program: declare it `public void main()`, `public ExitCode main()` or `public Result<ExitCode, TError> main()`.",
+        )
+        .with_annotation(Annotation::primary(method.name.span).with_message("Declared here."))
+        .with_note("The engine calls `main` with no arguments, and exits with the code it returns: 0 for `void`, the `ExitCode`'s code, and 1 for an `Err`."),
     );
 }
+
+/// The `ExitCode` a program's `main` returns, spec section 27.
+const EXIT_CODE: &[u8] = b"Sharp\\System\\ExitCode";
+
+/// The `Result` a program's `main` may return, spec section 31.
+const RESULT: &[u8] = b"Sharp\\Result";
 
 /// Whether a method's declared return type is `Iterable<T>`. A method that yields gives one, which is never null, so
 /// `Iterable<T>?` is not one.

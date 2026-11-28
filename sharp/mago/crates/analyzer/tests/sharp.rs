@@ -599,7 +599,7 @@ fn a_class_with_an_exported_method_is_used() {
 fn a_program_class_is_used_and_neither_it_nor_its_main_is_too_wide() {
     let import = (
         "src/App/Console/Import.sharp",
-        "namespace App.Console;\n\npublic class Import\n{\n    public int main() => 0;\n\n    public int size() => 1;\n}\n",
+        "namespace App.Console;\n\npublic class Import\n{\n    public void main() { }\n\n    public int size() => 1;\n}\n",
     );
 
     assert_eq!(unused_classes(&[import]), Vec::<String>::new());
@@ -834,9 +834,9 @@ fn a_case_is_never_too_wide() {
     );
 }
 
-/// Spec sections 5 and 10: `Json.encode` writes a struct by the fields its `parse` reads, and `parse` and `Json.decode`
+/// Spec sections 5 and 10: `Json.encode` writes a struct by the fields its `parse` reads, and `parse` and `Json.parse<T>`
 /// read them, so each uses every field of the struct from the namespace of the code that encodes or parses it, inside a
-/// `List` too. `Row`, encoded, `Line`, parsed, and `Item`, decoded as a `List`, report nothing for their fields. A
+/// `List` too. `Row`, encoded, `Line`, parsed, and `Item`, parsed as a `List`, report nothing for their fields. A
 /// member the wire never holds and nothing reads by name, as `Row`'s computed `unused`, which stores nothing, is still
 /// too wide.
 #[test]
@@ -844,7 +844,7 @@ fn a_struct_s_fields_are_used_where_it_is_encoded_or_parsed() {
     let row = "namespace Demo;\n\npublic struct Row\n{\n    public int id { get; init; }\n    public string name { get; init; }\n    public int unused => 0;\n}\n";
     let line = "namespace Demo;\n\npublic struct Line\n{\n    public int amount { get; init; }\n}\n";
     let item = "namespace Demo;\n\npublic struct Item\n{\n    public int cents { get; init; }\n}\n";
-    let wire = "namespace Other;\n\nimport Demo.Item;\nimport Demo.Line;\nimport Demo.Row;\nimport Sharp.Encoding.Json;\n\ninternal class Wire\n{\n    internal string sent(Row row) => Json.encode(row);\n\n    internal Line got(Map<string, Any?> input) => Line.parse(input);\n\n    internal List<Item> items(string text) => Json.decode<List<Item>>(text);\n}\n";
+    let wire = "namespace Other;\n\nimport Demo.Item;\nimport Demo.Line;\nimport Demo.Row;\nimport Sharp.Encoding.Json;\n\ninternal class Wire\n{\n    internal string sent(Row row) => Json.encode(row);\n\n    internal Line got(Map<string, Any?> input) => Line.parse(input).unwrap();\n\n    internal List<Item> items(string text) => Json.parse<List<Item>>(text).unwrap();\n}\n";
 
     assert_eq!(
         too_wide(&[
@@ -1354,7 +1354,7 @@ fn an_internal_class_or_member_a_framework_reaches_is_too_narrow() {
     let hooks = "namespace App.Payments;\n\nimport Symfony.Component.EventDispatcher.Attribute.AsEventListener;\n\npublic class Hooks\n{\n    [AsEventListener]\n    internal void paid() { }\n}\n";
     let offer = "namespace App.Store;\n\nimport Illuminate.Database.Eloquent.Casts.Attribute;\nimport Illuminate.Database.Eloquent.Model;\n\npublic final class CartOffer : Model\n{\n    internal string offer() => \"offer\";\n\n    private Attribute label() => Attribute.make(get: (string value) => value.trim());\n}\n";
     let overrides = "namespace App.Hooks;\n\nimport Sharp.Interop.Export;\n\npublic static class Overrides\n{\n    [Export(\"app_title\")]\n    internal static string title(string text) => text;\n}\n";
-    let import = "namespace App.Console;\n\nclass Import\n{\n    public int main() => 0;\n}\n";
+    let import = "namespace App.Console;\n\nclass Import\n{\n    public void main() { }\n}\n";
     let mut files = PHPUNIT.to_vec();
     files.extend(ELOQUENT_MODEL);
     files.extend([
@@ -1379,6 +1379,60 @@ fn an_internal_class_or_member_a_framework_reaches_is_too_narrow() {
             "src/App/Store/CartOffer.sharp 10:23 `CartOffer.label` is private, and the framework that `Model` declares reaches it from outside `CartOffer`, so it throws when it runs. | Declare it protected.",
             "src/App/Hooks/Overrides.sharp 8:28 `Overrides.title` is internal, and plain PHP's call of its `[Export]` function reaches it from outside `App.Hooks`, so it throws when it runs. | Declare it public.",
             "src/App/Console/Import.sharp 3:7 `Import` is internal, and the engine that runs the program reaches it from outside `App.Console`, so it throws when it runs. | Declare it public."
+        ]
+    );
+}
+
+/// Spec section 5: a `public` member of an `internal` class is internal, "unless it replaces a member of a parent class
+/// or an interface that reaches further, since code reaches it through that member". So the framework of a marked
+/// attribute that reaches such a member of an `internal` base, through the subclass that carries the attribute, reaches
+/// it through the interface, and nothing throws. A public member of the base that replaces nothing is still the base's
+/// own, and its reach refuses the base.
+#[test]
+fn a_framework_reaches_a_public_member_of_an_internal_base_through_the_interface_it_implements() {
+    let marker = (
+        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/DynamicallyAccessed.sharp",
+        include_str!("../../../../composer/library/Sharp/DynamicallyAccessed.sharp"),
+    );
+    let model = "namespace App.Repro;\n\npublic abstract class Model { }\n";
+    let page = "namespace App.Repro;\n\npublic final class Page : Model { }\n";
+    let projects = "namespace App.Repro;\n\nimport Attribute;\n\n[Attribute(Attribute.TARGET_CLASS)]\n[DynamicallyAccessed]\npublic final class Projects\n{\n    public Projects(public Class<Model> source { get; }) { }\n}\n";
+    let projection = "namespace App.Repro;\n\npublic interface Projection\n{\n    List<Model> dependencies(Model source);\n\n    void sync(Model source);\n}\n";
+    let base = "namespace App.Repro;\n\ninternal abstract class Base : Projection\n{\n    public List<Model> dependencies(Model source) => [];\n}\n";
+    let leaf = "namespace App.Repro;\n\n[Projects(typeof(Page))]\npublic final class Leaf : Base\n{\n    public void sync(Model source) { }\n}\n";
+    let project = |base: &'static str| {
+        [
+            marker,
+            ("src/App/Repro/Model.sharp", model),
+            ("src/App/Repro/Page.sharp", page),
+            ("src/App/Repro/Projects.sharp", projects),
+            ("src/App/Repro/Projection.sharp", projection),
+            ("src/App/Repro/Base.sharp", base),
+            ("src/App/Repro/Leaf.sharp", leaf),
+        ]
+    };
+    // The `internal-access` errors alone: in one namespace, the public types and `Projects.source` are also too wide.
+    let internal_access = |files: &[(&'static str, &'static str)]| {
+        let test_files = test_files(files);
+        project_errors(
+            files,
+            |codebase, references| {
+                mago_analyzer::too_wide_members(codebase, references, &test_files)
+                    .into_iter()
+                    .filter(|issue| issue.code.as_deref() == Some("internal-access"))
+                    .collect()
+            },
+            |issue| format!("{} | {}", issue.message, issue.help.as_deref().unwrap_or_default()),
+        )
+    };
+
+    assert_eq!(internal_access(&project(base)), Vec::<String>::new());
+
+    let sized = "namespace App.Repro;\n\ninternal abstract class Base : Projection\n{\n    public List<Model> dependencies(Model source) => [];\n\n    public int size() => 0;\n}\n";
+    assert_eq!(
+        internal_access(&project(sized)),
+        [
+            "src/App/Repro/Base.sharp 3:25 `Base` is internal, and the framework that reads `Projects` reaches it from outside `App.Repro`, so it throws when it runs. | Declare it public."
         ]
     );
 }
@@ -6557,10 +6611,15 @@ fn die_compact_extract_and_clone_are_functions_php_sharp_has_not() {
 }
 
 /// The standard library's `Int` and `Float`, with the library's signatures, which a project reads from `vendor/`.
-const LIBRARY_TYPE_CLASSES: [(&str, &str); 1] = [(
-    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Float.sharp",
-    include_str!("../../../../composer/library/Sharp/Float.sharp"),
-)];
+const LIBRARY_TYPE_CLASSES: [(&str, &str); 4] = [
+    (
+        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Float.sharp",
+        include_str!("../../../../composer/library/Sharp/Float.sharp"),
+    ),
+    PARSE_LIBRARY[0],
+    PARSE_LIBRARY[1],
+    PARSE_LIBRARY[2],
+];
 
 /// The semantic checks let any file whose namespace is `Sharp` declare `Int`, `Float` and `Bool`, as the engine does,
 /// and only the analyzer knows the file is not the standard library's. So it refuses `namespace Sharp` and every
@@ -6575,7 +6634,7 @@ fn a_namespace_of_the_standard_library_in_a_project_file_is_a_reserved_name() {
     };
     let bool_class = (
         "src/Sharp/Bool.sharp",
-        "namespace Sharp;\n\npublic static class Bool\n{\n    public static bool? tryParse(Any? value) => null;\n}\n",
+        "namespace Sharp;\n\npublic static class Bool\n{\n    public static bool? parse(Any? value) => null;\n}\n",
     );
     let int_enum = ("src/Sharp/Int.sharp", "namespace Sharp;\n\npublic enum Int\n{\n    case One;\n}\n");
     let [order_event, order_paid] = ORDER_EVENTS;
@@ -6702,8 +6761,8 @@ fn a_class_that_shares_its_full_name_with_a_namespace_is_an_error() {
 
 #[test]
 fn int_and_float_parse_have_the_types_of_the_sharp_library_classes() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static int count(string text, string fallback)\n    {\n        const price = Float.parse(text) + (Float.tryParse(fallback) ?? 0.0);\n        const count = Int.parse(text) + (Int.tryParse(fallback) ?? 0);\n        return price > 1.0 ? count : Int.tryParse(text);\n    }\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nclass Report\n{\n    public static function count(string $text, string $fallback): int\n    {\n        $price = \\Sharp\\Float::parse($text) + (\\Sharp\\Float::tryParse($fallback) ?? 0.0);\n        $count = \\Sharp\\Int::parse($text) + (\\Sharp\\Int::tryParse($fallback) ?? 0);\n        return $price > 1.0 ? $count : \\Sharp\\Int::tryParse($text);\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static int count(string text, string fallback)\n    {\n        const price = Float.parse(text).unwrap() + (Float.parse(fallback).ok() ?? 0.0);\n        const count = Int.parse(text).unwrap() + (Int.parse(fallback).ok() ?? 0);\n        return price > 1.0 ? count : Int.parse(text).ok();\n    }\n}\n";
+    let php = "<?php\n\nnamespace Demo;\n\nclass Report\n{\n    public static function count(string $text, string $fallback): int\n    {\n        $price = \\Sharp\\Float::parse($text)->unwrap() + (\\Sharp\\Float::parse($fallback)->ok() ?? 0.0);\n        $count = \\Sharp\\Int::parse($text)->unwrap() + (\\Sharp\\Int::parse($fallback)->ok() ?? 0);\n        return $price > 1.0 ? $count : \\Sharp\\Int::parse($text)->ok();\n    }\n}\n";
 
     // `check_throws` skips `.sharp` files, so the PHP twin is analyzed without it.
     let sharp_issues = issues(("src/Demo/Report.sharp", sharp), &LIBRARY_TYPE_CLASSES);
@@ -11928,6 +11987,47 @@ fn an_extern_callable_parameter_takes_a_function_value_and_an_extern_default_fit
     );
 }
 
+/// Spec sections 12 and 23: an `extern` line's `[]` default is the empty `List`, checked against the parameter's type as
+/// any default is. A `List` parameter takes it, a `Map` parameter refuses it as a `List`, since an empty `Map` is
+/// written `[:]`, and an `int` parameter refuses it as any default of another type.
+#[test]
+fn an_extern_empty_list_default_fits_a_list_parameter_only() {
+    let db = "<?php\n\nnamespace Lib;\n\nfinal class Db\n{\n    public static function select(string $query, array $bindings = []): array\n    {\n        return $bindings;\n    }\n\n    public static function configure(array $options = []): int\n    {\n        return count($options);\n    }\n\n    public static function total(int $total = 0): int\n    {\n        return $total;\n    }\n}\n";
+    let stubs = "namespace Stubs;\n\nimport Lib.Db;\n\nextern List<Any?> Db.select(string query, List<Any?> bindings = []) uses none;\nextern int Db.configure(Map<string, int> options = []) uses none;\nextern int Db.total(int total = []) uses none;\n";
+    let reports = "namespace Shop;\n\nimport Lib.Db;\n\npublic class Reports\n{\n    public int run() => Db.select(\"select 1\").count() + Db.configure() + Db.total();\n}\n";
+
+    assert_eq!(
+        package_errors(&[
+            ("src/Lib/Db.php", db),
+            ("src/Stubs/Library.sharp", stubs),
+            ("src/Shop/Reports.sharp", reports)
+        ]),
+        [
+            "`[]` is an empty List. An empty Map is written `[:]`.",
+            "Default value for parameter `total` is not assignable to its declared type.",
+        ]
+    );
+}
+
+/// Spec sections 12 and 23: an `extern` line's `[:]` default is the empty `Map`, checked against the parameter's type as
+/// any default is. A `Map` parameter takes it, and a `List` parameter refuses it as a `Map`, since an empty `List` is
+/// written `[]`.
+#[test]
+fn an_extern_empty_map_default_fits_a_map_parameter_only() {
+    let mailer = "<?php\n\nnamespace Lib;\n\nfinal class Mailer\n{\n    public static function send(string $to, array $headers = []): int\n    {\n        return count($headers);\n    }\n\n    public static function queue(array $ids = []): int\n    {\n        return count($ids);\n    }\n}\n";
+    let stubs = "namespace Stubs;\n\nimport Lib.Mailer;\n\nextern int Mailer.send(string to, Map<string, string> headers = [:]) uses none;\nextern int Mailer.queue(List<int> ids = [:]) uses none;\n";
+    let outbox = "namespace Shop;\n\nimport Lib.Mailer;\n\npublic class Outbox\n{\n    public int run() => Mailer.send(\"a@b.co\") + Mailer.queue();\n}\n";
+
+    assert_eq!(
+        package_errors(&[
+            ("src/Lib/Mailer.php", mailer),
+            ("src/Stubs/Library.sharp", stubs),
+            ("src/Shop/Outbox.sharp", outbox)
+        ]),
+        ["`[:]` is an empty Map. An empty List is written `[]`."]
+    );
+}
+
 /// Spec section 23: an `extern` line states any return type a PHP# method declares: a function type over a native
 /// `\Closure`, a tuple over a native `array` and a nullable union over a native one, as a nullable type over a nullable
 /// one. A call reads each as the line states it, so the function `Factory.make()` returns is called in turn, with no
@@ -14838,16 +14938,22 @@ fn never_is_a_method_return_type() {
     );
 
     // The standard library's `Process.exit` is a `never` method too.
-    let stopper = "namespace App.Probe;\n\nimport Sharp.System.Process;\n\npublic class Stopper\n{\n    public Stopper(private Process process) { }\n\n    public int ends() { this.process.exit(1); }\n\n    public int after()\n    {\n        this.process.exit(1);\n        return 0;\n    }\n}\n";
+    let stopper = "namespace App.Probe;\n\nimport Sharp.System.ExitCode;\nimport Sharp.System.Process;\n\npublic class Stopper\n{\n    public Stopper(private Process process) { }\n\n    public int ends() { this.process.exit(ExitCode.failure); }\n\n    public int after()\n    {\n        this.process.exit(ExitCode.failure);\n        return 0;\n    }\n}\n";
     assert_eq!(
         issues(
             ("src/App/Probe/Stopper.sharp", stopper),
-            &[(
-                "vendor/heyjordanparker/php-sharp-composer/library/Sharp/System/Process.sharp",
-                include_str!("../../../../composer/library/Sharp/System/Process.sharp"),
-            )]
+            &[
+                (
+                    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/System/Process.sharp",
+                    include_str!("../../../../composer/library/Sharp/System/Process.sharp"),
+                ),
+                (
+                    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/System/ExitCode.sharp",
+                    include_str!("../../../../composer/library/Sharp/System/ExitCode.sharp"),
+                ),
+            ]
         ),
-        ["14:9 unevaluated-code"]
+        ["15:9 unevaluated-code"]
     );
 }
 
@@ -17912,11 +18018,11 @@ fn a_struct_declares_a_built_in_backing_type_and_the_value_and_parse_its_stored_
         ),
         (
             "src/Demo/Spot.sharp",
-            "namespace Demo;\n\npublic struct Spot : int\n{\n    public Spot(public int x { get; }) { }\n\n    public static Spot parse(int value) => new Spot(value);\n}\n",
+            "namespace Demo;\n\npublic struct Spot : int\n{\n    public Spot(public int x { get; }) { }\n\n    public static Result<Spot, ParseError> parse(Any? value) => value is int x ? Result.Ok(new Spot(x)) : Result.Err(new ParseError([\"\": \"expected int\"]));\n}\n",
         ),
         (
             "src/Demo/Money.sharp",
-            "namespace Demo;\n\npublic class Money\n{\n    public Money(public int cents { get; }) { }\n\n    public static Money parse(string text) => new Money(Int.parse(text));\n\n    public string toString() => `${this.cents}`;\n}\n",
+            "namespace Demo;\n\npublic class Money\n{\n    public Money(public int cents { get; }) { }\n\n    public static Money parse(string text) => new Money(Int.parse(text).unwrap());\n\n    public string toString() => `${this.cents}`;\n}\n",
         ),
         (
             "src/Demo/Price.sharp",
@@ -17927,12 +18033,12 @@ fn a_struct_declares_a_built_in_backing_type_and_the_value_and_parse_its_stored_
         ("src/Demo/UserId.sharp", "namespace Demo;\n\npublic struct UserId : int\n{\n}\n"),
         (
             "src/Demo/Users.sharp",
-            "namespace Demo;\n\npublic static class Users\n{\n    public static int first() => new UserId(7).value;\n\n    public static UserId read() => UserId.parse(3);\n}\n",
+            "namespace Demo;\n\npublic static class Users\n{\n    public static int first() => new UserId(7).value;\n\n    public static UserId read() => UserId.parse(3).unwrap();\n}\n",
         ),
     ];
 
     assert_eq!(
-        each_file(reported, &sharp, &[]),
+        each_file(reported, &sharp, &PARSE_LIBRARY),
         [
             vec![],
             vec![],
@@ -17940,12 +18046,14 @@ fn a_struct_declares_a_built_in_backing_type_and_the_value_and_parse_its_stored_
                 "3:22 invalid-struct `Address` is a struct, and a struct is stored as `string`, `int`, `float` or `bool`."
             ],
             vec![
-                "3:15 invalid-struct `Point` has fields, so it declares `public static Point parse(string value)`, which builds it back from the `string` it is stored as."
+                "3:15 invalid-struct `Point` has fields, so it declares `public static Result<Point, ParseError> parse(Any? value)`, which builds it back from the `string` it is stored as."
             ],
             vec![
                 "3:15 invalid-struct `Spot` has fields, so it declares `public int value`, the `int` it is stored as."
             ],
-            vec![],
+            vec![
+                "7:25 invalid-parse `Money.parse` is `static Result<Money, ParseError> parse(Any? value)`: the engine reads each `Money` through it."
+            ],
             vec![
                 "5:25 invalid-struct `Money` has `parse(string)` and `toString()`, which store nothing: declare `: string` on it, with the `value` it is stored as and the `parse` that reads it back."
             ],
@@ -18144,7 +18252,7 @@ fn a_generic_struct_takes_its_type_arguments_for_equality_keys_and_parse() {
             "namespace Demo;\n\nstruct Pair<TFirst, TSecond>\n{\n    public Pair(public TFirst first { get; }, public TSecond second { get; }) { }\n\n    public TFirst left() => this.first;\n}\n",
         ),
     ];
-    let sharp = "namespace Demo;\n\nclass Compare\n{\n    public bool numbers(Pair<int, string> a, Pair<int, string> b) => a == b;\n\n    public bool plans(Pair<Plan, int> a, Pair<Plan, int> b) => a == b;\n\n    public int keyed(Map<Pair<int, string>, int> counts) => counts.count();\n\n    public int parsed(Map<string, Any> input) => Pair<int, string>.parse(input).first;\n\n    public string? tried(Map<string, Any> input) => Pair<int, string>.tryParse(input)?.second;\n\n    public int left(Pair<int, string> pair) => pair.left();\n\n    public Any spots(Map<string, Any> input) => Pair<Spot, int>.parse(input);\n\n    public Any maps(Map<string, Any> input) => Pair<Map<string, int>, int>.parse(input);\n\n    public Any sets(Map<string, Any> input) => Pair<List<Set<int>>, int>.parse(input);\n\n    public Any sizes(Map<string, Any> input) => Pair<Size, int>.parse(input);\n\n    public Any lists(Map<string, Any> input) => Pair<List<int>, string?>.parse(input);\n}\n";
+    let sharp = "namespace Demo;\n\nclass Compare\n{\n    public bool numbers(Pair<int, string> a, Pair<int, string> b) => a == b;\n\n    public bool plans(Pair<Plan, int> a, Pair<Plan, int> b) => a == b;\n\n    public int keyed(Map<Pair<int, string>, int> counts) => counts.count();\n\n    public int parsed(Map<string, Any> input) => Pair<int, string>.parse(input).unwrap().first;\n\n    public string? tried(Map<string, Any> input) => Pair<int, string>.parse(input).ok()?.second;\n\n    public int left(Pair<int, string> pair) => pair.left();\n\n    public Any spots(Map<string, Any> input) => Pair<Spot, int>.parse(input).unwrap();\n\n    public Any maps(Map<string, Any> input) => Pair<Map<string, int>, int>.parse(input).unwrap();\n\n    public Any sets(Map<string, Any> input) => Pair<List<Set<int>>, int>.parse(input).unwrap();\n\n    public Any sizes(Map<string, Any> input) => Pair<Size, int>.parse(input).unwrap();\n\n    public Any lists(Map<string, Any> input) => Pair<List<int>, string?>.parse(input).unwrap();\n}\n";
 
     let built = |line_column: &str, argument: &str| {
         format!(
@@ -18152,9 +18260,9 @@ fn a_generic_struct_takes_its_type_arguments_for_equality_keys_and_parse() {
         )
     };
 
-    assert_eq!(each_file(issues, &declared, &[]), vec![Vec::<String>::new(); 4]);
+    assert_eq!(each_file(issues, &declared, &PARSE_LIBRARY), vec![Vec::<String>::new(); 4]);
     assert_eq!(
-        worded(("src/Demo/Compare.sharp", sharp), &declared),
+        worded(("src/Demo/Compare.sharp", sharp), &[declared.as_slice(), PARSE_LIBRARY.as_slice()].concat()),
         [
             "7:64 invalid-operand `Pair` can't compare by value: `first` is a `Plan`, which declares no `operator ==`. | This is `Pair<Plan, int>`. | This is `Pair<Plan, int>`. | A struct compares by value, property by property, with each property's own `==`.".to_owned(),
             built("17:49", "Spot"),
@@ -18191,11 +18299,11 @@ fn a_struct_that_declares_equality_compares_and_keys_by_it() {
             "namespace Demo;\n\nstruct Cents\n{\n    public Cents(public int amount { get; }) { }\n\n    public static bool operator ==(Cents a, int amount) => a.amount == amount;\n\n    public int hash() => this.amount;\n\n    public bool costs(int amount) => this == amount;\n}\n",
         ),
     ];
-    let sharp = "namespace Demo;\n\nclass Rules\n{\n    protected Set<Rule> seen = [];\n    protected Map<Rule, int> counts = [:];\n    protected Map<Step, int> steps = [:];\n    protected Set<Hook> hooks = [];\n    protected Map<Hook, int> hooked = [:];\n\n    public bool same(Rule a, Rule b) => a == b;\n\n    public bool other(Rule a, Rule b) => a != b;\n\n    public bool hookSame(Hook a, Hook b) => a == b;\n\n    public bool identical(Rule a, Rule b) => a === b;\n\n    public int count(Rule rule)\n    {\n        this.counts[rule] = 1;\n        return this.counts[rule] ?? 0;\n    }\n\n    public bool has(List<Rule> rules, Rule rule) => rules.contains(rule);\n\n    public bool hasHook(List<Hook> hooks, Hook hook) => hooks.contains(hook);\n\n    public void group(List<Rule> rules)\n    {\n        const byRule = rules.groupBy(rule => rule);\n    }\n\n    public Rule read(Map<string, Any?> input) => Rule.parse(input);\n}\n";
+    let sharp = "namespace Demo;\n\nclass Rules\n{\n    protected Set<Rule> seen = [];\n    protected Map<Rule, int> counts = [:];\n    protected Map<Step, int> steps = [:];\n    protected Set<Hook> hooks = [];\n    protected Map<Hook, int> hooked = [:];\n\n    public bool same(Rule a, Rule b) => a == b;\n\n    public bool other(Rule a, Rule b) => a != b;\n\n    public bool hookSame(Hook a, Hook b) => a == b;\n\n    public bool identical(Rule a, Rule b) => a === b;\n\n    public int count(Rule rule)\n    {\n        this.counts[rule] = 1;\n        return this.counts[rule] ?? 0;\n    }\n\n    public bool has(List<Rule> rules, Rule rule) => rules.contains(rule);\n\n    public bool hasHook(List<Hook> hooks, Hook hook) => hooks.contains(hook);\n\n    public void group(List<Rule> rules)\n    {\n        const byRule = rules.groupBy(rule => rule);\n    }\n\n    public Rule read(Map<string, Any?> input) => Rule.parse(input).unwrap();\n}\n";
 
-    assert_eq!(each_file(issues, &declared, &[]), vec![Vec::<String>::new(); 4]);
+    assert_eq!(each_file(issues, &declared, &PARSE_LIBRARY), vec![Vec::<String>::new(); 4]);
     assert_eq!(
-        reported(("src/Demo/Rules.sharp", sharp), &declared),
+        reported(("src/Demo/Rules.sharp", sharp), &[declared.as_slice(), PARSE_LIBRARY.as_slice()].concat()),
         [
             "8:15 template-constraint-violation `Hook` can't be in a `Set`: `check` is a function.",
             "9:15 template-constraint-violation `Hook` can't key a `Map`: `check` is a function.",
@@ -18207,13 +18315,13 @@ fn a_struct_that_declares_equality_compares_and_keys_by_it() {
     );
 }
 
-/// Spec section 24: `Json.decode<T>` reads any type a field `parse` reads can hold, so each call gives its type argument
+/// Spec section 24: `Json.parse<T>` reads any type a field `parse` reads can hold, so each call gives its type argument
 /// the struct parse check: a field `parse` can't read is refused as `Rule.parse` refuses it, and a part no field can
 /// hold, as a function in a `List`, is refused. A struct, a generic struct with its type arguments and a `List<int>`
 /// compile. A class that doesn't exist is the unknown-class error alone, and the caller's own type parameter is the
 /// caller's to bound.
 #[test]
-fn json_decode_gives_its_type_argument_the_struct_parse_check() {
+fn json_parse_gives_its_type_argument_the_struct_parse_check() {
     let json = (
         "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Encoding/Json.sharp",
         include_str!("../../../../composer/library/Sharp/Encoding/Json.sharp"),
@@ -18229,15 +18337,18 @@ fn json_decode_gives_its_type_argument_the_struct_parse_check() {
         ),
         ("src/Demo/Box.sharp", "namespace Demo;\n\nstruct Box<T>\n{\n    public Box(public T value { get; }) { }\n}\n"),
     ];
-    let sharp = "namespace Demo;\n\nimport Sharp.Encoding.Json;\n\nclass Reader\n{\n    public Point point(string json) => Json.decode<Point>(json);\n\n    public Rule rule(string json) => Json.decode<Rule>(json);\n\n    public List<Function<void()>> checks(string json) => Json.decode<List<Function<void()>>>(json);\n\n    public Box<int> box(string json) => Json.decode<Box<int>>(json);\n\n    public List<int> numbers(string json) => Json.decode<List<int>>(json);\n\n    public Missing missing(string json) => Json.decode<Missing>(json);\n\n    public TRead read<TRead>(string json) => Json.decode<TRead>(json);\n}\n";
+    let sharp = "namespace Demo;\n\nimport Sharp.Encoding.Json;\n\nclass Reader\n{\n    public Point point(string json) => Json.parse<Point>(json).unwrap();\n\n    public Rule rule(string json) => Json.parse<Rule>(json).unwrap();\n\n    public List<Function<void()>> checks(string json) => Json.parse<List<Function<void()>>>(json).unwrap();\n\n    public Box<int> box(string json) => Json.parse<Box<int>>(json).unwrap();\n\n    public List<int> numbers(string json) => Json.parse<List<int>>(json).unwrap();\n\n    public Missing missing(string json) => Json.parse<Missing>(json).unwrap();\n\n    public TRead read<TRead>(string json) => Json.parse<TRead>(json).unwrap();\n}\n";
 
     assert_eq!(
-        reported(("src/Demo/Reader.sharp", sharp), &[json, declared[0], declared[1], declared[2]]),
+        reported(
+            ("src/Demo/Reader.sharp", sharp),
+            &[json, declared[0], declared[1], declared[2], PARSE_LIBRARY[0], PARSE_LIBRARY[1], PARSE_LIBRARY[2]]
+        ),
         [
             "9:38 invalid-struct `Rule.parse` can't read `check`: `Function<bool(int)>` is a function.",
-            "11:58 invalid-struct `Json.decode` can't read `List<Function<void()>>`: `Function<void()>` is a function.",
+            "11:58 invalid-struct `Json.parse` can't read `List<Function<void()>>`: `Function<void()>` is a function.",
             "17:12 non-existent-class-like Cannot find type `Demo.Missing`.",
-            "17:56 non-existent-class-like Cannot find type `Demo.Missing`.",
+            "17:55 non-existent-class-like Cannot find type `Demo.Missing`.",
         ]
     );
     assert_eq!(each_file(issues, &declared, &[]), vec![Vec::<String>::new(); 3]);
@@ -18285,15 +18396,15 @@ fn with_and_an_object_initializer_set_init_and_set_properties() {
     );
 }
 
-/// Spec section 10: every struct has a static `parse` and `tryParse`. `[Key]` renames the key a struct's main
+/// Spec section 10: every struct has a static `parse`, which gives a `Result`. `[Key]` renames the key a struct's main
 /// constructor parameter reads, and two fields may not read one key, which is refused where `parse` is called, so a
 /// struct nothing parses compiles. A bare `Key` is the standard attribute, spec
 /// section 23. A property the main constructor sets is read once, by
 /// the parameter of its name, or not at all. Any other property a parameter's key names is read twice, whether `[Key]`
 /// or the parameter's own name gives that key, and the help renames the parameter's key, which then compiles.
 /// A struct with a field no value can give, a pure enum or a function, also in a list or a nested struct, compiles, and
-/// its `parse` and `tryParse` are refused where they are called, while its other static methods are not. A struct that
-/// holds itself parses. A struct that declares its own `parse` reads no key, so none is read twice.
+/// its `parse` is refused where it is called, while its other static methods are not. A struct that holds itself
+/// parses. A struct that declares its own `parse` reads no key, so none is read twice.
 #[test]
 fn every_struct_parses() {
     let sharp = [
@@ -18308,7 +18419,7 @@ fn every_struct_parses() {
         ),
         (
             "src/Demo/Twice.sharp",
-            "namespace Demo;\n\nstruct Twice\n{\n    public Twice([Key(\"code\")] public string plan { get; }, public string code { get; }) { }\n\n    public static Twice read(Map<string, Any?> input) => Twice.parse(input);\n}\n",
+            "namespace Demo;\n\nstruct Twice\n{\n    public Twice([Key(\"code\")] public string plan { get; }, public string code { get; }) { }\n\n    public static Twice read(Map<string, Any?> input) => Twice.parse(input).unwrap();\n}\n",
         ),
         (
             "src/Demo/Feeling.sharp",
@@ -18336,15 +18447,15 @@ fn every_struct_parses() {
         ),
         (
             "src/Demo/Reads.sharp",
-            "namespace Demo;\n\nclass Reads\n{\n    public Ticket ticket(Map<string, Any?> input) => Ticket.parse(input);\n\n    public Ticket? maybe(Map<string, Any?> input) => Ticket.tryParse(input);\n\n    public Feeling feeling(Map<string, Any?> input) => Feeling.parse(input);\n\n    public Feeling? mood(Map<string, Any?> input) => Feeling.tryParse(input);\n\n    public Rule rule(Map<string, Any?> input) => Rule.parse(input);\n\n    public Mind mind(Map<string, Any?> input) => Mind.parse(input);\n\n    public Chain chain(Map<string, Any?> input) => Chain.parse(input);\n\n    public Feeling calm() => Feeling.calm();\n\n    public Temp temp(Map<string, Any?> input) => Temp.parse(input);\n\n    public Gauge gauge(Map<string, Any?> input) => Gauge.parse(input);\n}\n",
+            "namespace Demo;\n\nclass Reads\n{\n    public Ticket ticket(Map<string, Any?> input) => Ticket.parse(input).unwrap();\n\n    public Ticket? maybe(Map<string, Any?> input) => Ticket.parse(input).ok();\n\n    public Feeling feeling(Map<string, Any?> input) => Feeling.parse(input).unwrap();\n\n    public Feeling? mood(Map<string, Any?> input) => Feeling.parse(input).ok();\n\n    public Rule rule(Map<string, Any?> input) => Rule.parse(input).unwrap();\n\n    public Mind mind(Map<string, Any?> input) => Mind.parse(input).unwrap();\n\n    public Chain chain(Map<string, Any?> input) => Chain.parse(input).unwrap();\n\n    public Feeling calm() => Feeling.calm();\n\n    public Temp temp(Map<string, Any?> input) => Temp.parse(input).unwrap();\n\n    public Gauge gauge(Map<string, Any?> input) => Gauge.parse(input).unwrap();\n}\n",
         ),
         (
             "src/Demo/Clash.sharp",
-            "namespace Demo;\n\nstruct Clash\n{\n    public Clash([Key(\"y\")] public int x { get; }) { }\n\n    public int y { get; init; }\n\n    public static Clash read(Map<string, Any?> input) => Clash.parse(input);\n}\n",
+            "namespace Demo;\n\nstruct Clash\n{\n    public Clash([Key(\"y\")] public int x { get; }) { }\n\n    public int y { get; init; }\n\n    public static Clash read(Map<string, Any?> input) => Clash.parse(input).unwrap();\n}\n",
         ),
         (
             "src/Demo/Split.sharp",
-            "namespace Demo;\n\nstruct Split\n{\n    public Split(int celsius) { this.reading = celsius; }\n\n    public int celsius { get; init; }\n\n    public int reading { get; init; }\n\n    public static Split read(Map<string, Any?> input) => Split.parse(input);\n}\n",
+            "namespace Demo;\n\nstruct Split\n{\n    public Split(int celsius) { this.reading = celsius; }\n\n    public int celsius { get; init; }\n\n    public int reading { get; init; }\n\n    public static Split read(Map<string, Any?> input) => Split.parse(input).unwrap();\n}\n",
         ),
         (
             "src/Demo/Renamed.sharp",
@@ -18356,11 +18467,11 @@ fn every_struct_parses() {
         ),
         (
             "src/Demo/Reading.sharp",
-            "namespace Demo;\n\nstruct Reading\n{\n    public Reading(int celsius) { this.reading = celsius; }\n\n    public int celsius { get; init; }\n\n    public int reading { get; init; }\n\n    public static Reading? parse(string text) => null;\n}\n",
+            "namespace Demo;\n\nstruct Reading\n{\n    public Reading(int celsius) { this.reading = celsius; }\n\n    public int celsius { get; init; }\n\n    public int reading { get; init; }\n\n    public static Result<Reading, ParseError> parse(Any? value) => Result.Err(new ParseError([\"\": \"unread\"]));\n}\n",
         ),
     ];
     let key = "namespace Sharp;\n\nimport Attribute;\n\n[Attribute(Attribute.TARGET_PARAMETER | Attribute.TARGET_PROPERTY)]\npublic class Key\n{\n    public Key(public string name { get; }) { }\n}\n";
-    let others = [("src/Sharp/Key.sharp", key)];
+    let others = [("src/Sharp/Key.sharp", key), PARSE_LIBRARY[0], PARSE_LIBRARY[1], PARSE_LIBRARY[2]];
     let helps = |analyzed: (&'static str, &'static str), others: &[(&'static str, &'static str)]| -> Vec<String> {
         analyze(&PLUGIN_REGISTRY, settings(), analyzed, others).into_iter().filter_map(|issue| issue.help).collect()
     };
@@ -18370,7 +18481,7 @@ fn every_struct_parses() {
         [
             "7:58 invalid-struct `code` is read twice in `Twice`: by the main constructor parameter `plan` and the main constructor parameter `code`.",
             "9:56 invalid-struct `Feeling.parse` can't read `moods`: `Mood` has no backing value.",
-            "11:54 invalid-struct `Feeling.tryParse` can't read `moods`: `Mood` has no backing value.",
+            "11:54 invalid-struct `Feeling.parse` can't read `moods`: `Mood` has no backing value.",
             "13:50 invalid-struct `Rule.parse` can't read `check`: `Function<bool(int)>` is a function.",
             "15:50 invalid-struct `Mind.parse` can't read `feeling`: `Mood` has no backing value.",
             "9:58 invalid-struct `y` is read twice in `Clash`: by the main constructor parameter `x` and the property `y`.",
@@ -18404,17 +18515,17 @@ fn a_property_the_parents_constructor_sets_through_super_is_read_by_the_paramete
         ),
         (
             "src/Demo/UploadTarget.sharp",
-            "namespace Demo;\n\npublic struct UploadTarget\n{\n    public UploadTarget(public Url url { get; }) { }\n\n    public static UploadTarget read(Map<string, Any?> input) => UploadTarget.parse(input);\n}\n",
+            "namespace Demo;\n\npublic struct UploadTarget\n{\n    public UploadTarget(public Url url { get; }) { }\n\n    public static UploadTarget read(Map<string, Any?> input) => UploadTarget.parse(input).unwrap();\n}\n",
         ),
     ];
 
-    assert_eq!(each_file(reported, &sharp, &[]).concat(), Vec::<String>::new());
+    assert_eq!(each_file(reported, &sharp, &PARSE_LIBRARY).concat(), Vec::<String>::new());
 }
 
 /// Spec section 10: a PHP# class that can be created parses the same way a struct does, as C#'s `System.Text.Json`
 /// reads a class. It reads the main constructor's parameters, a parameter that declares its property once, then each
 /// other stored property, a private one included, with the same `[Key]`, the same refusal of a key read twice and the same
-/// `tryParse`, and builds a nested class through that class's own `parse`. A class that declares its own `parse` keeps
+/// `Result`, and builds a nested class through that class's own `parse`. A class that declares its own `parse` keeps
 /// it, a class whose parent declares one inherits it, as a subclass of a plain PHP class does, and an abstract class
 /// has none, so `[Key]` on its constructor is refused as on any other parameter, and no key of it is read twice. A
 /// field `parse` can't build is refused where `parse` is called, with why: a function, an abstract class, an interface, a
@@ -18437,7 +18548,7 @@ fn a_class_parses_as_a_struct_does() {
         ),
         (
             "src/Demo/Bill.sharp",
-            "namespace Demo;\n\nclass Bill\n{\n    public Bill([Key(\"total\")] public int amount { get; }) { }\n\n    public int total { get; set; } = 0;\n\n    public static Bill read(Map<string, Any?> input) => Bill.parse(input);\n}\n",
+            "namespace Demo;\n\nclass Bill\n{\n    public Bill([Key(\"total\")] public int amount { get; }) { }\n\n    public int total { get; set; } = 0;\n\n    public static Bill read(Map<string, Any?> input) => Bill.parse(input).unwrap();\n}\n",
         ),
         (
             "src/Demo/Money.sharp",
@@ -18465,7 +18576,7 @@ fn a_class_parses_as_a_struct_does() {
         ),
         (
             "src/Demo/Reads.sharp",
-            "namespace Demo;\n\nclass Reads\n{\n    public Note note(Map<string, Any?> input) => Note.parse(input);\n\n    public Note? maybe(Map<string, Any?> input) => Note.tryParse(input);\n\n    public Letter letter(Map<string, Any?> input) => Letter.parse(input);\n\n    public Money money() => Money.parse(\"1\");\n\n    public Hook hook(Map<string, Any?> input) => Hook.parse(input);\n\n    public Drawing drawing(Map<string, Any?> input) => Drawing.parse(input);\n\n    public Badge badge(Map<string, Any?> input) => Badge.parse(input);\n\n    public Receipt receipt(Map<string, Any?> input) => Receipt.parse(input);\n\n    public Wallet wallet(Map<string, Any?> input) => Wallet.parse(input);\n\n    public void shape(Map<string, Any?> input)\n    {\n        Shape.parse(input);\n    }\n\n    public void keyed([Key(\"other\")] Map<string, Any?> input) { }\n}\n",
+            "namespace Demo;\n\nclass Reads\n{\n    public Note note(Map<string, Any?> input) => Note.parse(input).unwrap();\n\n    public Note? maybe(Map<string, Any?> input) => Note.parse(input).ok();\n\n    public Letter letter(Map<string, Any?> input) => Letter.parse(input).unwrap();\n\n    public Money money() => Money.parse(\"1\");\n\n    public Hook hook(Map<string, Any?> input) => Hook.parse(input).unwrap();\n\n    public Drawing drawing(Map<string, Any?> input) => Drawing.parse(input).unwrap();\n\n    public Badge badge(Map<string, Any?> input) => Badge.parse(input).unwrap();\n\n    public Receipt receipt(Map<string, Any?> input) => Receipt.parse(input).unwrap();\n\n    public Wallet wallet(Map<string, Any?> input) => Wallet.parse(input).unwrap();\n\n    public void shape(Map<string, Any?> input)\n    {\n        Shape.parse(input).unwrap();\n    }\n\n    public void keyed([Key(\"other\")] Map<string, Any?> input) { }\n}\n",
         ),
         (
             "src/Demo/Deadline.sharp",
@@ -18473,11 +18584,11 @@ fn a_class_parses_as_a_struct_does() {
         ),
         (
             "src/Demo/Holder.sharp",
-            "namespace Demo;\n\nclass Holder\n{\n    public Holder(public Object thing { get; }) { }\n\n    public static Holder held(Map<string, Any?> input) => Holder.parse(input);\n}\n",
+            "namespace Demo;\n\nclass Holder\n{\n    public Holder(public Object thing { get; }) { }\n\n    public static Holder held(Map<string, Any?> input) => Holder.parse(input).unwrap();\n}\n",
         ),
         (
             "src/Demo/Gate.sharp",
-            "namespace Demo;\n\nclass Gate\n{\n    public Gate(public int id { get; }) { }\n\n    private Function<bool(int)> check = (int x) => x > 0;\n\n    public bool opens(int x) => this.check(x);\n\n    public static Gate read(Map<string, Any?> input) => Gate.parse(input);\n}\n",
+            "namespace Demo;\n\nclass Gate\n{\n    public Gate(public int id { get; }) { }\n\n    private Function<bool(int)> check = (int x) => x > 0;\n\n    public bool opens(int x) => this.check(x);\n\n    public static Gate read(Map<string, Any?> input) => Gate.parse(input).unwrap();\n}\n",
         ),
     ];
     let key = "namespace Sharp;\n\nimport Attribute;\n\n[Attribute(Attribute.TARGET_PARAMETER | Attribute.TARGET_PROPERTY)]\npublic class Key\n{\n    public Key(public string name { get; }) { }\n}\n";
@@ -18485,6 +18596,9 @@ fn a_class_parses_as_a_struct_does() {
     let others = [
         ("src/Sharp/Key.sharp", key),
         ("src/Lib/Stamp.php", php),
+        PARSE_LIBRARY[0],
+        PARSE_LIBRARY[1],
+        PARSE_LIBRARY[2],
         (
             "src/Lib/Clock.php",
             "<?php namespace Lib; class Clock { public static function parse(string $text): static { return new static(); } }",
@@ -18496,6 +18610,7 @@ fn a_class_parses_as_a_struct_does() {
         [
             "5:19 invalid-struct `Key` renames the key `parse` reads, and only a struct's or a class's main constructor parameters are read.",
             "9:57 invalid-struct `total` is read twice in `Bill`: by the main constructor parameter `amount` and the property `total`.",
+            "7:25 invalid-parse `Money.parse` is `static Result<Money, ParseError> parse(Any? value)`: the engine reads each `Money` through it.",
             "13:50 invalid-struct `Hook.parse` can't read `check`: `Function<bool(int)>` is a function.",
             "15:56 invalid-struct `Drawing.parse` can't read `shape`: `Shape` is abstract.",
             "17:52 invalid-struct `Badge.parse` can't read `owner`: `Named` is an interface.",
@@ -18509,12 +18624,12 @@ fn a_class_parses_as_a_struct_does() {
     );
 }
 
-/// Spec section 10: a key two fields of a class's stored form read is refused where `Json.encode` or `Json.decode` of
+/// Spec section 10: a key two fields of a class's stored form read is refused where `Json.encode` or `Json.parse<T>` of
 /// the class is called, also inside a collection, at the call, and a class that nothing stores compiles.
 #[test]
 fn a_key_read_twice_is_refused_where_the_class_is_stored() {
     let label = "namespace Demo;\n\nclass Label\n{\n    public Label(public string text { get; }, string tone) { this.shade = tone; }\n\n    private string tone = \"\";\n\n    public string shade { get; private set; } = \"\";\n\n    public string mood() => this.tone;\n}\n";
-    let wire = "namespace Demo;\n\nimport Sharp.Encoding.Json;\n\nclass Wire\n{\n    public string sent(Label label) => Json.encode(label);\n\n    public List<Label> got(string text) => Json.decode<List<Label>>(text);\n}\n";
+    let wire = "namespace Demo;\n\nimport Sharp.Encoding.Json;\n\nclass Wire\n{\n    public string sent(Label label) => Json.encode(label);\n\n    public List<Label> got(string text) => Json.parse<List<Label>>(text).unwrap();\n}\n";
     let files = [("src/Demo/Label.sharp", label), ("src/Demo/Wire.sharp", wire)];
 
     assert_eq!(each_file(reported, &files[..1], &[JSON, JSON_VALUE]).concat(), Vec::<String>::new());
@@ -18528,13 +18643,19 @@ fn a_key_read_twice_is_refused_where_the_class_is_stored() {
 }
 
 /// Spec section 10: a field whose type is a union of scalars holds plain data, which JSON and a stored row carry, so
-/// `parse` and `Json.decode<T>` read it, trying each member in the order the field writes them: every one of `string`,
+/// `parse` and `Json.parse<T>` read it, trying each member in the order the field writes them: every one of `string`,
 /// `int`, `float` and `bool`, nullable, and `int` with `string`.
 #[test]
 fn a_struct_parse_reads_a_field_of_a_union_of_scalars() {
-    let property = "namespace Demo;\n\nimport Sharp.Encoding.Json;\n\npublic struct ComponentProperty\n{\n    public ComponentProperty(public (string|int|float|bool)? default { get; }, public int|string size { get; } = 0) { }\n\n    public static ComponentProperty read(Map<string, Any?> input) => ComponentProperty.parse(input);\n\n    public static ComponentProperty decoded(string json) => Json.decode<ComponentProperty>(json);\n}\n";
+    let property = "namespace Demo;\n\nimport Sharp.Encoding.Json;\n\npublic struct ComponentProperty\n{\n    public ComponentProperty(public (string|int|float|bool)? default { get; }, public int|string size { get; } = 0) { }\n\n    public static ComponentProperty read(Map<string, Any?> input) => ComponentProperty.parse(input).unwrap();\n\n    public static ComponentProperty decoded(string json) => Json.parse<ComponentProperty>(json).unwrap();\n}\n";
 
-    assert_eq!(reported(("src/Demo/ComponentProperty.sharp", property), &[JSON]), Vec::<String>::new());
+    assert_eq!(
+        reported(
+            ("src/Demo/ComponentProperty.sharp", property),
+            &[JSON, PARSE_LIBRARY[0], PARSE_LIBRARY[1], PARSE_LIBRARY[2]]
+        ),
+        Vec::<String>::new()
+    );
 }
 
 /// `\Sharp\Struct` is the engine interface the bridge gives each struct, spec section 10, and no PHP# type, so a
@@ -21099,7 +21220,7 @@ fn a_required_named_constructor_passes_down() {
     let compiled = [
         (
             "src/Demo/Record.sharp",
-            "namespace Demo;\n\npublic class Record\n{\n    public Record() { }\n\n    public required Record.fromJson(string json) : this() { }\n\n    public static Record parse(string json) => new Self.fromJson(json);\n}\n",
+            "namespace Demo;\n\npublic class Record\n{\n    public Record() { }\n\n    public required Record.fromJson(string json) : this() { }\n\n    public static Record read(string json) => new Self.fromJson(json);\n}\n",
         ),
         (
             "src/Demo/Entity.sharp",
@@ -21120,7 +21241,7 @@ fn a_required_named_constructor_passes_down() {
     ];
     let plain = (
         "src/Demo/Plain.sharp",
-        "namespace Demo;\n\npublic class Plain\n{\n    public Plain() { }\n\n    public Plain.fromJson(string json) : this() { }\n\n    public static Plain parse() => new Self.fromJson(\"{}\");\n}\n",
+        "namespace Demo;\n\npublic class Plain\n{\n    public Plain() { }\n\n    public Plain.fromJson(string json) : this() { }\n\n    public static Plain read() => new Self.fromJson(\"{}\");\n}\n",
     );
 
     assert_eq!(each_file(messages, &compiled, &[plain]), vec![Vec::<String>::new(); 5]);
@@ -21128,7 +21249,7 @@ fn a_required_named_constructor_passes_down() {
         plain,
         &compiled,
         &[
-            "9:36 unsafe-instantiation: `new Self.fromJson(…)` needs a `required` named constructor: `Self` can be any subclass of `Plain`, so every subclass must declare a `fromJson` that `new Self.fromJson(…)` can call.",
+            "9:35 unsafe-instantiation: `new Self.fromJson(…)` needs a `required` named constructor: `Self` can be any subclass of `Plain`, so every subclass must declare a `fromJson` that `new Self.fromJson(…)` can call.",
         ],
     );
 }
@@ -25715,6 +25836,67 @@ fn new_through_a_class_value_gives_the_object_the_type_arguments_it_names_or_the
     );
 }
 
+/// Spec sections 24, 9 and 25: `new (owner)(…)` from a `Class<Owner & Row>` creates an object of every type the
+/// intersection joins, so it is an `Owner & Row`, and `Row`'s members are its own. An interface declares no
+/// constructor, so the `required` constructor the creation needs is the class part's, `Row`'s, and the refusal of one
+/// that isn't names `Row`. The wrong return shows the type the `new` gives.
+#[test]
+fn new_from_a_class_value_of_an_interface_and_a_class_is_of_both_and_reads_the_class_s_constructor() {
+    let owner = ("src/Demo/Owner.sharp", "namespace Demo;\n\ninternal interface Owner\n{\n}\n");
+    let owned_row =
+        ("src/Demo/OwnedRow.sharp", "namespace Demo;\n\ninternal final class OwnedRow : Row, Owner\n{\n}\n");
+    let report = (
+        "src/Demo/Report.sharp",
+        "namespace Demo;\n\ninternal class Report\n{\n    public static string tableOf(Class<Owner & Row> owner) => new (owner)().table();\n\n    public static int typed(Class<Owner & Row> owner) => new (owner)();\n}\n",
+    );
+    let required = (
+        "src/Demo/Row.sharp",
+        "namespace Demo;\n\ninternal class Row\n{\n    public required Row() { }\n\n    public string table() => \"rows\";\n}\n",
+    );
+    let loose =
+        ("src/Demo/Row.sharp", "namespace Demo;\n\ninternal class Row\n{\n    public string table() => \"rows\";\n}\n");
+    let typed = "7:58 invalid-return-statement Invalid return type for method `Report.typed`: expected `int`, but found `Owner & Row`. | This has type `Owner & Row` | The type `Owner & Row` returned here is not compatible with the declared return type `int`. | Change the return value to match `int`, or update the method's return type declaration.";
+
+    assert_eq!(worded(report, &[owner, owned_row, required]), [typed]);
+    assert_eq!(
+        worded(report, &[owner, owned_row, loose]),
+        [
+            "5:63 unsafe-instantiation `new (owner)(…)` needs a `required` constructor: a class value can hold any subclass of `Row`, so every subclass must keep a constructor that `new (owner)(…)` can call. | Created here. | Declare the constructor of `Row` `required`, as in `public required Row(…)`.",
+            "7:58 unsafe-instantiation `new (owner)(…)` needs a `required` constructor: a class value can hold any subclass of `Row`, so every subclass must keep a constructor that `new (owner)(…)` can call. | Created here. | Declare the constructor of `Row` `required`, as in `public required Row(…)`.",
+            typed,
+        ]
+    );
+}
+
+/// Spec sections 11 and 25: `new (type)(…)` needs a `required` constructor, and an interface has no constructor. So
+/// `new (type)()` from a `Class<Counted>`, with `Counted` an interface, is refused with a Help that names the form the
+/// language accepts, a `Class<…>` of an abstract class that implements `Counted` with a `required` constructor, which
+/// compiles. A class bound keeps its message, and no message names `class-string<…>`, which users don't write.
+#[test]
+fn new_from_an_interface_class_value_names_the_abstract_base_form() {
+    let counted = ("src/Demo/Counted.sharp", "namespace Demo;\n\ninternal interface Counted\n{\n    int used();\n}\n");
+    let base = (
+        "src/Demo/CountedBase.sharp",
+        "namespace Demo;\n\ninternal abstract class CountedBase : Counted\n{\n    public required CountedBase() {}\n\n    public int used() => 1;\n}\n",
+    );
+    let loose = ("src/Demo/Loose.sharp", "namespace Demo;\n\ninternal class Loose\n{\n}\n");
+    let report = (
+        "src/Demo/Report.sharp",
+        "namespace Demo;\n\ninternal class Report\n{\n    public int count(Class<Counted> type) => new (type)().used();\n\n    public int based(Class<CountedBase> type) => new (type)().used();\n\n    public Loose loose(Class<Loose> type) => new (type)();\n}\n",
+    );
+
+    let issues = worded(report, &[counted, base, loose]);
+
+    assert_eq!(
+        issues,
+        [
+            "5:46 unsafe-instantiation `new (type)(…)` needs a `required` constructor, and `Counted` is an interface, which has no constructor. | Created here. | Hold a `Class<…>` of an abstract class that implements `Counted` and declares a `required` constructor, as in `abstract class CountedBase : Counted { public required CountedBase() {} }`.",
+            "9:46 unsafe-instantiation `new (type)(…)` needs a `required` constructor: a class value can hold any subclass of `Loose`, so every subclass must keep a constructor that `new (type)(…)` can call. | Created here. | Declare the constructor of `Loose` `required`, as in `public required Loose(…)`.",
+        ]
+    );
+    assert!(issues.iter().all(|issue| !issue.contains("class-string")), "{issues:?}");
+}
+
 /// `typeof(Box<Order>)` is a `Class<Box<Order>>`, spec section 25, which carries its type arguments, so it is no
 /// `Class<Box<int>>`. The wrong return shows the type the expression has.
 #[test]
@@ -30028,6 +30210,28 @@ fn a_readonly_that_cannot_matter_warns() {
     );
 }
 
+/// Spec section 29: code with a body writes no `uses`, since the checker works its effects out from its code, so
+/// `uses none` on a method with a body changes nothing and warns that it can go. When the body has an effect, the
+/// warning names the first one, as section 29's errors name it, so no one reads `uses none` as a promise. When the
+/// body has none, the warning says the method is pure already.
+#[test]
+fn uses_none_on_a_method_with_a_body_warns_with_the_first_effect_the_body_has() {
+    let row = ("app/Shop/Row.sharp", "namespace App.Shop;\n\npublic final class Row { }\n");
+    let probe = (
+        "app/Shop/Probe.sharp",
+        "namespace App.Shop;\n\npublic class Probe\n{\n    public static Any? direct(Class<Row> row) uses none => row.createInstance([]);\n\n    public static int one() uses none => 1;\n}\n",
+    );
+    let [a, b, c, d, e, f, g] = REFLECTION;
+
+    assert_eq!(
+        effect_issues(&[probe, row, a, b, c, d, e, f, g]),
+        [
+            "app/Shop/Probe.sharp:5:52 invalid-effect: `Probe.direct` reaches `ClassMembers.createInstance`, which may have every effect, so delete `uses none`.",
+            "app/Shop/Probe.sharp:7:34 invalid-effect: A method without `uses` is pure already, so delete `uses none`.",
+        ]
+    );
+}
+
 /// Spec section 29: `uses none` on a method changes nothing, so it warns, as Swift compiles `throws(Never)`, and a
 /// method with a body compiles with it. Beside another effect, on a method or a function type, it is an error.
 #[test]
@@ -32167,6 +32371,69 @@ fn a_use_of_a_class_s_statics_has_the_effects_of_their_initial_values() {
     );
 }
 
+/// A refusal of the pure lambda at `at` in `file`, which reaches `callee` and through it `Disk.save`.
+fn pure_lambda_refused(file: &str, at: &str, callee: &str) -> String {
+    format!(
+        "app/Shop/{file}:{at} invalid-argument: This lambda reaches `{callee}`, which calls `Disk.save` with the effect `Database`, so a pure `Function<Any?() uses none>` cannot hold it."
+    )
+}
+
+/// Spec sections 6, 11 and 25: a use of a static runs its class's initial values that are not constant, and its `get`,
+/// whichever way it names the class: `Stamped.at`, `Self.at`, which names the class the code is called on, and
+/// `TItem.at`, which names the class the type argument is. So a pure lambda that reads one is refused each way.
+#[test]
+fn a_static_read_through_self_or_a_type_parameter_has_its_class_s_initial_values_and_its_get() {
+    let stamped = (
+        "app/Shop/Stamped.sharp",
+        "namespace App.Shop;\n\nimport Lib.Disk;\n\npublic class Stamped\n{\n    public static int at { get; } = Stamped.saved();\n\n    public static int hits { get { Disk.save(); return 1; } }\n\n    private static int saved() { Disk.save(); return 1; }\n\n    private static Any? pure(Function<Any?() uses none> work) => work();\n\n    public static Any? initialViaName() => Stamped.pure(() => Stamped.at);\n\n    public static Any? initialViaSelf() => Stamped.pure(() => Self.at);\n\n    public static Any? getViaName() => Stamped.pure(() => Stamped.hits);\n\n    public static Any? getViaSelf() => Stamped.pure(() => Self.hits);\n}\n",
+    );
+    let reads = (
+        "app/Shop/Reads.sharp",
+        "namespace App.Shop;\n\npublic class Reads\n{\n    private static Any? pure(Function<Any?() uses none> work) => work();\n\n    public static Any? viaBound() => Reads.pure(() => Stamped.at);\n\n    public static Any? viaParameter<TItem : Stamped>() => Reads.pure(() => TItem.at);\n}\n",
+    );
+    let [disk, stub, _, _] = BUILT;
+
+    assert_eq!(
+        effect_issues(&[reads, stamped, disk, stub]),
+        [
+            pure_lambda_refused("Reads.sharp", "7:49", "Stamped.saved"),
+            pure_lambda_refused("Reads.sharp", "9:70", "Stamped.saved"),
+            pure_lambda_refused("Stamped.sharp", "15:57", "Stamped.saved"),
+            pure_lambda_refused("Stamped.sharp", "17:57", "Stamped.saved"),
+            pure_lambda_refused("Stamped.sharp", "19:53", "Stamped.hits"),
+            pure_lambda_refused("Stamped.sharp", "21:53", "Stamped.hits"),
+        ]
+    );
+}
+
+/// Spec sections 6, 6.2 and 6.4: a write of a static runs its `set` and its observers on each write after its initial
+/// value, as a write of an instance's property does, and it is a use of its class's statics, which runs their initial
+/// values. So a pure lambda that writes one is refused, through the class's name and through `Self`.
+#[test]
+fn a_static_write_runs_its_set_its_observers_and_its_class_s_initial_values() {
+    let tally = (
+        "app/Shop/Tally.sharp",
+        "namespace App.Shop;\n\nimport Lib.Disk;\n\npublic class Tally\n{\n    public static int total { get; set { Disk.save(); field = value; } } = 0;\n\n    public static int seen { get; set; didSet => Disk.save(); } = 0;\n\n    public int level { get; set { Disk.save(); field = value; } } = 0;\n\n    private static Any? pure(Function<Any?() uses none> work) => work();\n\n    public Any? instanceSet() => Tally.pure(() => this.level = 1);\n\n    public static Any? staticSet() => Tally.pure(() => Tally.total = 1);\n\n    public static Any? staticSetViaSelf() => Tally.pure(() => Self.total = 1);\n\n    public static Any? staticDidSet() => Tally.pure(() => Tally.seen = 1);\n}\n",
+    );
+    let started = (
+        "app/Shop/Started.sharp",
+        "namespace App.Shop;\n\nimport Lib.Disk;\n\npublic class Started\n{\n    public static int at { get; } = Started.saved();\n\n    public static int count { get; set; } = 0;\n\n    private static int saved() { Disk.save(); return 1; }\n\n    private static Any? pure(Function<Any?() uses none> work) => work();\n\n    public static Any? read() => Started.pure(() => Started.count);\n\n    public static Any? written() => Started.pure(() => Started.count = 1);\n}\n",
+    );
+    let [disk, stub, _, _] = BUILT;
+
+    assert_eq!(
+        effect_issues(&[started, tally, disk, stub]),
+        [
+            pure_lambda_refused("Started.sharp", "15:47", "Started.saved"),
+            pure_lambda_refused("Started.sharp", "17:50", "Started.saved"),
+            pure_lambda_refused("Tally.sharp", "15:45", "Tally.level"),
+            pure_lambda_refused("Tally.sharp", "17:50", "Tally.total"),
+            pure_lambda_refused("Tally.sharp", "19:57", "Tally.total"),
+            pure_lambda_refused("Tally.sharp", "21:53", "Tally.seen"),
+        ]
+    );
+}
+
 /// Spec section 2: a `using` local's block calls `dispose()` on the value it holds when it ends, so the value is a
 /// `Disposable`, as `Archive` is. Any other value is refused.
 #[test]
@@ -33163,6 +33430,48 @@ const MAKER: (&str, &str) =
     ("app/Shop/Maker.sharp", "namespace App.Shop;\n\npublic interface Maker\n{\n    Saved make();\n}\n");
 
 /// Spec sections 25 and 29: `new (type)(…)` has the effects of the `required` constructor of the class `type`'s
+/// `Class<T>` names, whichever expression gives the class value. So a pure lambda that builds a `Saved`, whose
+/// `required` constructor writes to the database, is refused through a parameter, a local and a property as through
+/// `typeof(Saved)`, and one that builds a `Note`, whose constructor has no effect, compiles.
+#[test]
+fn new_from_a_class_value_parameter_has_its_required_constructor_s_effects() {
+    let maker = (
+        "app/Shop/Maker.sharp",
+        "namespace App.Shop;\n\npublic class Maker\n{\n    private Class<Saved> saved { get; } = typeof(Saved);\n\n    private static Any? pure(Function<Any?() uses none> work) => work();\n\n    public Any? viaParameter(Class<Saved> type) => Maker.pure(() => new (type)());\n\n    public Any? viaLocal()\n    {\n        Class<Saved> type = typeof(Saved);\n        return Maker.pure(() => new (type)());\n    }\n\n    public Any? viaProperty() => Maker.pure(() => new (this.saved)());\n\n    public Any? viaTypeof() => Maker.pure(() => new (typeof(Saved))());\n\n    public Any? pureNote(Class<Note> note) => Maker.pure(() => new (note)());\n}\n",
+    );
+    let [disk, stub, saved, note] = BUILT;
+    let refused = |at: &str| {
+        format!(
+            "app/Shop/Maker.sharp:{at} invalid-argument: This lambda reaches `Saved.Saved`, which calls `Disk.save` with the effect `Database`, so a pure `Function<Any?() uses none>` cannot hold it."
+        )
+    };
+
+    assert_eq!(
+        effect_issues(&[maker, disk, stub, saved, note]),
+        [refused("9:63"), refused("14:27"), refused("17:45"), refused("19:43")]
+    );
+}
+
+/// Spec sections 11 and 29: `new TItem(…)` builds the type argument, a class its bound names or one below it, whose
+/// constructor below the bound's `required` one may add no effect, so it has the effects of the bound's constructor,
+/// as `new Saved(…)` has them.
+#[test]
+fn new_of_a_type_parameter_has_its_bound_s_required_constructor_s_effects() {
+    let maker = (
+        "app/Shop/Maker.sharp",
+        "namespace App.Shop;\n\npublic class Maker\n{\n    private static Any? pure(Function<Any?() uses none> work) => work();\n\n    public static Any? viaName() => Maker.pure(() => new Saved());\n\n    public static Any? viaParameter<TItem : Saved>() => Maker.pure(() => new TItem());\n}\n",
+    );
+    let [disk, stub, saved, _] = BUILT;
+    let refused = |at: &str| {
+        format!(
+            "app/Shop/Maker.sharp:{at} invalid-argument: This lambda reaches `Saved.Saved`, which calls `Disk.save` with the effect `Database`, so a pure `Function<Any?() uses none>` cannot hold it."
+        )
+    };
+
+    assert_eq!(effect_issues(&[maker, disk, stub, saved]), [refused("7:48"), refused("9:68")]);
+}
+
+/// Spec sections 25 and 29: `new (type)(…)` has the effects of the `required` constructor of the class `type`'s
 /// `Class<T>` names, as `new T(…)` has them. So a pure method that builds a `Saved` through a `Class<Saved>` is refused
 /// as one that writes `new Saved()` is, one whose `uses` lists `Database` compiles, and one that builds a `Note`, whose
 /// constructor has no effect, compiles.
@@ -33196,6 +33505,49 @@ fn a_class_value_new_has_its_required_constructors_effects() {
         [
             "app/Shop/DirectMaker.sharp:5:28 incompatible-effects: `DirectMaker.make` reaches `Saved.Saved`, which calls `Disk.save` with the effect `Database`, so the pure `Maker.make` cannot accept it.",
             "app/Shop/ValueMaker.sharp:7:28 incompatible-effects: `ValueMaker.make` reaches `Saved.Saved`, which calls `Disk.save` with the effect `Database`, so the pure `Maker.make` cannot accept it.",
+        ]
+    );
+}
+
+/// Spec sections 25 and 29: `new Self(…)` calls the `required` constructor of the class the code is in, below which
+/// no constructor adds an effect, so it has that constructor's effects, as `new Stored(…)` has them, and
+/// `new Self.copy(…)` has those of the named constructor, which runs the main one. So a pure lambda that builds either
+/// is refused, in an open class.
+#[test]
+fn new_self_has_its_required_constructor_s_effects() {
+    let stored = (
+        "app/Shop/Stored.sharp",
+        "namespace App.Shop;\n\nimport Lib.Disk;\n\npublic class Stored\n{\n    public required Stored() { Disk.save(); }\n\n    public required Stored.copy() : this() { }\n\n    private static Any? pure(Function<Any?() uses none> work) => work();\n\n    public static Any? viaName() => Stored.pure(() => new Stored());\n\n    public static Any? viaSelf() => Stored.pure(() => new Self());\n\n    public static Any? viaSelfNamed() => Stored.pure(() => new Self.copy());\n}\n",
+    );
+    let [disk, stub, _, _] = BUILT;
+    let refused = |at: &str, constructor: &str| {
+        format!(
+            "app/Shop/Stored.sharp:{at} invalid-argument: This lambda reaches `{constructor}`, which calls `Disk.save` with the effect `Database`, so a pure `Function<Any?() uses none>` cannot hold it."
+        )
+    };
+
+    assert_eq!(
+        effect_issues(&[stored, disk, stub]),
+        [refused("13:49", "Stored.Stored"), refused("15:49", "Stored.Stored"), refused("17:54", "Stored.Stored")]
+    );
+}
+
+/// Spec sections 9, 25 and 29: `new (type)(…)` of a `Class<Marked & Saved>` builds a `Saved`, the class the
+/// intersection joins, since an interface declares no constructor, so it has the effects of `Saved`'s `required`
+/// constructor, and a pure method that builds one through it is refused as one that writes `new Saved()` is.
+#[test]
+fn a_class_value_new_of_an_interface_and_a_class_has_the_class_s_constructors_effects() {
+    let marked = ("app/Shop/Marked.sharp", "namespace App.Shop;\n\npublic interface Marked\n{\n}\n");
+    let value = (
+        "app/Shop/MarkedMaker.sharp",
+        "namespace App.Shop;\n\npublic class MarkedMaker : Maker\n{\n    public MarkedMaker(private Class<Marked & Saved> type) { }\n\n    public Saved make() => new (this.type)();\n}\n",
+    );
+    let [disk, stub, saved, _] = BUILT;
+
+    assert_eq!(
+        effect_issues(&[value, marked, MAKER, disk, stub, saved]),
+        [
+            "app/Shop/MarkedMaker.sharp:7:28 incompatible-effects: `MarkedMaker.make` reaches `Saved.Saved`, which calls `Disk.save` with the effect `Database`, so the pure `Maker.make` cannot accept it.",
         ]
     );
 }
@@ -33268,29 +33620,48 @@ const READING: [(&str, &str); 2] = [
     ),
 ];
 
-/// A reader of `app/Shop/{name}.sharp` that implements `interface` with `decode`, a `typeof(…).decode(row)` call.
-fn decoding(name: &str, interface: &str, decode: &str) -> (&'static str, &'static str) {
+/// A reader of `app/Shop/{name}.sharp` that implements `interface` with `parse`, a `typeof(…).parse(row)` call.
+fn parsing(name: &str, interface: &str, parse: &str) -> (&'static str, &'static str) {
     (
         leak(format!("app/Shop/{name}.sharp")),
         leak(format!(
-            "namespace App.Shop;\n\npublic class {name} : {interface}\n{{\n    public Any? read(Any? row) => {decode};\n}}\n"
+            "namespace App.Shop;\n\npublic class {name} : {interface}\n{{\n    public Any? read(Any? row) => {parse};\n}}\n"
         )),
     )
 }
 
-/// Spec sections 10, 25 and 29: `decode` runs the reader of the class its class value holds, its `parse`, which runs
-/// its constructor, so a pure method that decodes a `Saved`, whose `required` constructor writes to the database, is
+/// Spec sections 10, 25 and 29: `Class<T>.parse` runs the reader of the class its class value holds, its own `parse`,
+/// which runs its constructor, so a pure method that parses a `Saved`, whose `required` constructor writes to the database, is
 /// refused as `new Saved()` is, and one whose `uses` lists `Database` compiles.
 #[test]
-fn decode_has_the_effects_of_the_reader_it_runs() {
-    let pure = decoding("SavedReader", "Reading", "typeof(Saved).decode(row)");
-    let storing = decoding("StoredReader", "Storing", "typeof(Saved).decode(row)");
+fn class_parse_has_the_effects_of_the_reader_it_runs() {
+    let pure = parsing("SavedReader", "Reading", "typeof(Saved).parse(row).unwrap()");
+    let storing = parsing("StoredReader", "Storing", "typeof(Saved).parse(row).unwrap()");
     let [disk, stub, saved, note] = BUILT;
     let [reading, storing_interface] = READING;
     let [a, b, c, d, e, f, g] = REFLECTION;
 
     assert_eq!(
-        effect_issues(&[pure, storing, reading, storing_interface, disk, stub, saved, note, a, b, c, d, e, f, g]),
+        effect_issues(&[
+            pure,
+            storing,
+            reading,
+            storing_interface,
+            disk,
+            stub,
+            saved,
+            note,
+            a,
+            b,
+            c,
+            d,
+            e,
+            f,
+            g,
+            PARSE_LIBRARY[0],
+            PARSE_LIBRARY[1],
+            PARSE_LIBRARY[2]
+        ]),
         [
             "app/Shop/SavedReader.sharp:5:35 incompatible-effects: `SavedReader.read` reaches `Saved.Saved`, which calls `Disk.save` with the effect `Database`, so the pure `Reading.read` cannot accept it."
         ]
@@ -33303,22 +33674,39 @@ const MEMO: (&str, &str) = (
     "namespace App.Shop;\n\npublic final class Memo\n{\n    public Memo(public string text { get; }) { }\n}\n",
 );
 
-/// Spec section 29: no class extends a `final` class, so `decode` of it runs its own reader alone, and one with no
+/// Spec section 29: no class extends a `final` class, so `parse` of it runs its own reader alone, and one with no
 /// effect keeps a pure method pure.
 #[test]
-fn decode_of_a_final_class_with_no_effects_is_pure() {
-    let memo_reader = decoding("MemoReader", "Reading", "typeof(Memo).decode(row)");
+fn class_parse_of_a_final_class_with_no_effects_is_pure() {
+    let memo_reader = parsing("MemoReader", "Reading", "typeof(Memo).parse(row).unwrap()");
     let [reading, _] = READING;
     let [a, b, c, d, e, f, g] = REFLECTION;
 
-    assert_eq!(effect_issues(&[memo_reader, MEMO, reading, a, b, c, d, e, f, g]), Vec::<String>::new());
+    assert_eq!(
+        effect_issues(&[
+            memo_reader,
+            MEMO,
+            reading,
+            a,
+            b,
+            c,
+            d,
+            e,
+            f,
+            g,
+            PARSE_LIBRARY[0],
+            PARSE_LIBRARY[1],
+            PARSE_LIBRARY[2]
+        ]),
+        Vec::<String>::new()
+    );
 }
 
 /// Spec section 29: an open class whose constructor is not `required` may be any subclass whose constructor differs, so
-/// `decode` of it may have every effect, as `createInstance` may. Once the class is `final` its reader is known.
+/// `parse` of it may have every effect, as `createInstance` may. Once the class is `final` its reader is known.
 #[test]
-fn decode_of_an_open_class_may_have_every_effect() {
-    let ledger_reader = decoding("LedgerReader", "Reading", "typeof(Ledger).decode(row)");
+fn class_parse_of_an_open_class_may_have_every_effect() {
+    let ledger_reader = parsing("LedgerReader", "Reading", "typeof(Ledger).parse(row).unwrap()");
     let open = (
         "app/Shop/Ledger.sharp",
         "namespace App.Shop;\n\npublic class Ledger\n{\n    public Ledger(public int total { get; }) { }\n}\n",
@@ -33331,19 +33719,50 @@ fn decode_of_an_open_class_may_have_every_effect() {
     let [a, b, c, d, e, f, g] = REFLECTION;
 
     assert_eq!(
-        effect_issues(&[ledger_reader, open, reading, a, b, c, d, e, f, g]),
+        effect_issues(&[
+            ledger_reader,
+            open,
+            reading,
+            a,
+            b,
+            c,
+            d,
+            e,
+            f,
+            g,
+            PARSE_LIBRARY[0],
+            PARSE_LIBRARY[1],
+            PARSE_LIBRARY[2]
+        ]),
         [
-            "app/Shop/LedgerReader.sharp:5:35 incompatible-effects: `LedgerReader.read` reaches `ClassMembers.decode`, which may have every effect, so the pure `Reading.read` cannot accept it. Help: It runs code no `uses` can name, so call it where no `uses` limits the effects."
+            "app/Shop/LedgerReader.sharp:5:35 incompatible-effects: `LedgerReader.read` reaches `ClassMembers.parse`, which may have every effect, so the pure `Reading.read` cannot accept it. Help: It runs code no `uses` can name, so call it where no `uses` limits the effects."
         ]
     );
-    assert_eq!(effect_issues(&[ledger_reader, closed, reading, a, b, c, d, e, f, g]), Vec::<String>::new());
+    assert_eq!(
+        effect_issues(&[
+            ledger_reader,
+            closed,
+            reading,
+            a,
+            b,
+            c,
+            d,
+            e,
+            f,
+            g,
+            PARSE_LIBRARY[0],
+            PARSE_LIBRARY[1],
+            PARSE_LIBRARY[2]
+        ]),
+        Vec::<String>::new()
+    );
 }
 
-/// Spec section 10: a family's `parse` reads one of its declared variants, so `decode` of the family has the effects of
-/// each variant's reader, and a variant whose constructor writes to the database makes a pure method's `decode` of the
+/// Spec section 10: a family's `parse` reads one of its declared variants, so `Class<T>.parse` of the family has the
+/// effects of each variant's reader, and a variant whose constructor writes to the database makes a pure method's parse of the
 /// family refused.
 #[test]
-fn decode_of_a_family_has_its_variants_readers_effects() {
+fn class_parse_of_a_family_has_its_variants_readers_effects() {
     let entry =
         ("app/Shop/Entry.sharp", "namespace App.Shop;\n\n[Tag(\"type\")]\npublic sealed interface Entry\n{\n}\n");
     let stored = (
@@ -33354,39 +33773,139 @@ fn decode_of_a_family_has_its_variants_readers_effects() {
         "app/Shop/NotedEntry.sharp",
         "namespace App.Shop;\n\n[Key(\"noted\")]\npublic final class NotedEntry : Entry\n{\n    public NotedEntry(public string text { get; }) { }\n}\n",
     );
-    let entry_reader = decoding("EntryReader", "Reading", "typeof(Entry).decode(row)");
+    let entry_reader = parsing("EntryReader", "Reading", "typeof(Entry).parse(row).unwrap()");
     let [disk, stub, _, _] = BUILT;
     let [reading, _] = READING;
     let [a, b, c, d, e, f, g] = REFLECTION;
 
     assert_eq!(
-        effect_issues(&[entry_reader, entry, stored, noted, reading, disk, stub, a, b, c, d, e, f, g]),
+        effect_issues(&[
+            entry_reader,
+            entry,
+            stored,
+            noted,
+            reading,
+            disk,
+            stub,
+            a,
+            b,
+            c,
+            d,
+            e,
+            f,
+            g,
+            PARSE_LIBRARY[0],
+            PARSE_LIBRARY[1],
+            PARSE_LIBRARY[2]
+        ]),
         [
             "app/Shop/EntryReader.sharp:5:35 incompatible-effects: `EntryReader.read` reaches `StoredEntry.StoredEntry`, which calls `Disk.save` with the effect `Database`, so the pure `Reading.read` cannot accept it."
         ]
     );
 }
 
-/// Spec sections 10 and 29: a type that is no class runs only the readers of the classes inside it, so `decode` of a
-/// `List<Memo>` or of an `int` keeps a pure method pure, and `decode` of a `List<Saved>` has `Saved`'s reader's effects.
+/// Spec sections 20, 25 and 29: a sealed type's cases are a closed set the checker sees, so `parse` on a class value
+/// bounded by one has the effects of each permitted case's reader, through a sealed sub-family too. Two pure cases,
+/// one below the sealed `Rounded`, keep a pure lambda pure. A case whose constructor reaches the database needs
+/// `uses Database`. A `Class<Object>` may hold any class, so its `parse` may have every effect.
 #[test]
-fn decode_of_a_list_takes_its_elements_readers_effects() {
-    let memos = decoding("MemosReader", "Reading", "typeof(List<Memo>).decode(row)");
-    let count = decoding("CountReader", "Reading", "typeof(int).decode(row)");
-    let saved_list = decoding("SavedListReader", "Reading", "typeof(List<Saved>).decode(row)");
+fn a_parse_on_a_sealed_family_s_class_value_has_its_cases_reader_effects() {
+    let shape = ("app/Shop/Shape.sharp", "namespace App.Shop;\n\npublic sealed interface Shape { }\n");
+    let rounded = ("app/Shop/Rounded.sharp", "namespace App.Shop;\n\npublic sealed interface Rounded : Shape { }\n");
+    let circle = (
+        "app/Shop/Circle.sharp",
+        "namespace App.Shop;\n\npublic final class Circle : Rounded\n{\n    public Circle(public int radius { get; } = 0) { }\n}\n",
+    );
+    let square = (
+        "app/Shop/Square.sharp",
+        "namespace App.Shop;\n\npublic final class Square : Shape\n{\n    public Square(public int side { get; } = 0) { }\n}\n",
+    );
+    let record = ("app/Shop/Record.sharp", "namespace App.Shop;\n\npublic sealed interface Record { }\n");
+    let plain = (
+        "app/Shop/Plain.sharp",
+        "namespace App.Shop;\n\npublic final class Plain : Record\n{\n    public Plain(public string text { get; } = \"\") { }\n}\n",
+    );
+    let kept = (
+        "app/Shop/Kept.sharp",
+        "namespace App.Shop;\n\nimport Lib.Disk;\n\npublic final class Kept : Record\n{\n    public Kept() { Disk.save(); }\n}\n",
+    );
+    let probe = (
+        "app/Shop/Probe.sharp",
+        "namespace App.Shop;\n\npublic class Probe\n{\n    private static Any? pure(Function<Any?() uses none> work) => work();\n\n    private static Any? stored(Function<Any?() uses Database> work) => work();\n\n    public static Any? read(Class<Shape> shape, Class<Record> record, Class<Object> any, Any? row)\n    {\n        Probe.pure(() => shape.parse(row).unwrap());\n        Probe.pure(() => record.parse(row).unwrap());\n        Probe.stored(() => record.parse(row).unwrap());\n        return Probe.pure(() => any.parse(row).unwrap());\n    }\n}\n",
+    );
+    let [disk, stub, _, _] = BUILT;
+    let [a, b, c, d, e, f, g] = REFLECTION;
+
+    assert_eq!(
+        effect_issues(&[
+            probe,
+            shape,
+            rounded,
+            circle,
+            square,
+            record,
+            plain,
+            kept,
+            disk,
+            stub,
+            a,
+            b,
+            c,
+            d,
+            e,
+            f,
+            g,
+            PARSE_LIBRARY[0],
+            PARSE_LIBRARY[1],
+            PARSE_LIBRARY[2]
+        ]),
+        [
+            "app/Shop/Probe.sharp:12:20 invalid-argument: This lambda reaches `Kept.Kept`, which calls `Disk.save` with the effect `Database`, so a pure `Function<Any?() uses none>` cannot hold it.",
+            "app/Shop/Probe.sharp:14:27 invalid-argument: This lambda reaches `ClassMembers.parse`, which may have every effect, so a pure `Function<Any?() uses none>` cannot hold it. Help: It runs code no `uses` can name, so call it where no `uses` limits the effects."
+        ]
+    );
+}
+
+/// Spec sections 10 and 29: a type that is no class runs only the readers of the classes inside it, so `parse` of a
+/// `List<Memo>` or of an `int` keeps a pure method pure, and `parse` of a `List<Saved>` has `Saved`'s reader's effects.
+#[test]
+fn class_parse_of_a_list_takes_its_elements_readers_effects() {
+    let memos = parsing("MemosReader", "Reading", "typeof(List<Memo>).parse(row).unwrap()");
+    let count = parsing("CountReader", "Reading", "typeof(int).parse(row).unwrap()");
+    let saved_list = parsing("SavedListReader", "Reading", "typeof(List<Saved>).parse(row).unwrap()");
     let [disk, stub, saved, note] = BUILT;
     let [reading, _] = READING;
     let [a, b, c, d, e, f, g] = REFLECTION;
 
     assert_eq!(
-        effect_issues(&[memos, count, saved_list, MEMO, reading, disk, stub, saved, note, a, b, c, d, e, f, g]),
+        effect_issues(&[
+            memos,
+            count,
+            saved_list,
+            MEMO,
+            reading,
+            disk,
+            stub,
+            saved,
+            note,
+            a,
+            b,
+            c,
+            d,
+            e,
+            f,
+            g,
+            PARSE_LIBRARY[0],
+            PARSE_LIBRARY[1],
+            PARSE_LIBRARY[2]
+        ]),
         [
             "app/Shop/SavedListReader.sharp:5:35 incompatible-effects: `SavedListReader.read` reaches `Saved.Saved`, which calls `Disk.save` with the effect `Database`, so the pure `Reading.read` cannot accept it."
         ]
     );
 }
 
-/// The standard library's `Json`, `JsonValue`, `Query` and `Url`, which `Json.decode<T>` and `Query.decode<T>` run.
+/// The standard library's `Json`, `JsonValue`, `Query` and `Url`, which `Json.parse<T>` and `Query.parse<T>` run.
 const TEXT_READERS: [(&str, &str); 4] = [
     (
         "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Encoding/Json.sharp",
@@ -33406,19 +33925,19 @@ const TEXT_READERS: [(&str, &str); 4] = [
     ),
 ];
 
-/// Spec sections 23, 24 and 29, the program on #1090: `Json.decode<T>` and `Query.decode<T>` read their text, then
-/// build `T` as `typeof(T).decode` does, so each has the effects of its text read and of the readers `T` holds. A
-/// struct, which has no effects, calls them for a `Map<string, string>`. A pure method that decodes a `Saved`, whose
-/// constructor writes to the database, is refused as `typeof(Saved).decode` is.
+/// Spec sections 23, 24 and 29, the program on #1090: `Json.parse<T>` and `Query.parse<T>` read their text, then
+/// build `T` as `typeof(T).parse` does, so each has the effects of its text read and of the readers `T` holds. A
+/// struct, which has no effects, calls them for a `Map<string, string>`. A pure method that parses a `Saved`, whose
+/// constructor writes to the database, is refused as `typeof(Saved).parse` is.
 #[test]
-fn json_and_query_decode_have_the_effects_of_the_readers_their_type_argument_holds() {
+fn json_and_query_parse_have_the_effects_of_the_readers_their_type_argument_holds() {
     let probe = (
         "app/Shop/DecodeProbe.sharp",
-        "namespace App.Shop;\n\nimport Sharp.Encoding.Json;\nimport Sharp.Encoding.Query;\n\ninternal struct DecodeProbe\n{\n    internal int count() => this.byJson().count() + this.byType().count() + this.byQuery().count();\n\n    private Map<string, string> byJson() => Json.decode<Map<string, string>>(\"{\\\"name\\\":\\\"ada\\\"}\");\n\n    private Map<string, string> byType() => typeof(Map<string, string>).decode([\"name\": \"ada\"]) as Map<string, string> ?? throw new LogicException(\"decode built no map.\");\n\n    private Map<string, string> byQuery() => Query.decode<Map<string, string>>(\"name=ada\");\n}\n",
+        "namespace App.Shop;\n\nimport Sharp.Encoding.Json;\nimport Sharp.Encoding.Query;\n\ninternal struct DecodeProbe\n{\n    internal int count() => this.byJson().count() + this.byType().count() + this.byQuery().count();\n\n    private Map<string, string> byJson() => Json.parse<Map<string, string>>(\"{\\\"name\\\":\\\"ada\\\"}\").unwrap();\n\n    private Map<string, string> byType() => typeof(Map<string, string>).parse([\"name\": \"ada\"]).unwrap() as Map<string, string> ?? throw new LogicException(\"decode built no map.\");\n\n    private Map<string, string> byQuery() => Query.parse<Map<string, string>>(\"name=ada\").unwrap();\n}\n",
     );
     let saved_json = (
         "app/Shop/SavedJsonReader.sharp",
-        "namespace App.Shop;\n\nimport Sharp.Encoding.Json;\n\npublic class SavedJsonReader : Reading\n{\n    public Any? read(Any? row) => Json.decode<Saved>(\"{}\");\n}\n",
+        "namespace App.Shop;\n\nimport Sharp.Encoding.Json;\n\npublic class SavedJsonReader : Reading\n{\n    public Any? read(Any? row) => Json.parse<Saved>(\"{}\").unwrap();\n}\n",
     );
     let [disk, stub, saved, note] = BUILT;
     let [reading, _] = READING;
@@ -33427,10 +33946,132 @@ fn json_and_query_decode_have_the_effects_of_the_readers_their_type_argument_hol
 
     assert_eq!(
         effect_issues(&[
-            probe, saved_json, reading, disk, stub, saved, note, json, json_value, query, url, a, b, c, d, e, f, g
+            probe,
+            saved_json,
+            reading,
+            disk,
+            stub,
+            saved,
+            note,
+            json,
+            json_value,
+            query,
+            url,
+            a,
+            b,
+            c,
+            d,
+            e,
+            f,
+            g,
+            PARSE_LIBRARY[0],
+            PARSE_LIBRARY[1],
+            PARSE_LIBRARY[2],
         ]),
         [
             "app/Shop/SavedJsonReader.sharp:7:35 incompatible-effects: `SavedJsonReader.read` reaches `Saved.Saved`, which calls `Disk.save` with the effect `Database`, so the pure `Reading.read` cannot accept it."
+        ]
+    );
+}
+
+/// Spec sections 12 and 29, the program on #1122: a `parse` into `Any?` builds only maps, lists, strings, numbers,
+/// booleans and null, and runs no class's reader, so `Json.parse<T>`, `Query.parse<T>` and `typeof(T).parse` of an
+/// `Any?`, or of a `Map` or `List` of it, have only their text read's effects, as of a struct and a
+/// `Map<string, string>`. Each lambda is a `Function<int() uses none>`. An open class whose constructor isn't
+/// `required` may be any subclass, whose reader may have any effect, so its parse still may.
+#[test]
+fn a_parse_into_any_runs_no_reader_and_an_open_class_may_have_every_effect() {
+    let point = (
+        "app/Shop/Point.sharp",
+        "namespace App.Shop;\n\npublic struct Point\n{\n    public Point(public int x { get; } = 0) { }\n}\n",
+    );
+    let loose = (
+        "app/Shop/Loose.sharp",
+        "namespace App.Shop;\n\npublic class Loose\n{\n    public Loose(public int x { get; } = 0) { }\n}\n",
+    );
+    let probe = (
+        "app/Shop/LooseProbe.sharp",
+        "namespace App.Shop;\n\nimport Sharp.Encoding.Json;\nimport Sharp.Encoding.Query;\n\npublic class LooseProbe\n{\n    private static int run(Function<int() uses none> work) => work();\n\n    public static int count()\n    {\n        return LooseProbe.run(() => Json.parse<Point>(\"{}\").unwrap().x)\n            + LooseProbe.run(() => Json.parse<Map<string, string>>(\"{}\").unwrap().count())\n            + LooseProbe.run(() => Json.parse<Map<string, Any?>>(\"{}\").unwrap().count())\n            + LooseProbe.run(() => Json.parse<Any?>(\"1\").ok() == null ? 0 : 1)\n            + LooseProbe.run(() => Json.parse<List<Any?>>(\"[]\").unwrap().count())\n            + LooseProbe.run(() => typeof(Map<string, Any?>).parse([\"a\": 1]).unwrap().count())\n            + LooseProbe.run(() => Query.parse<Map<string, Any?>>(\"a=1\").unwrap().count())\n            + LooseProbe.run(() => Json.parse<Loose>(\"{}\").unwrap().x);\n    }\n}\n",
+    );
+    let [a, b, c, d, e, f, g] = REFLECTION;
+    let [json, json_value, query, url] = TEXT_READERS;
+
+    assert_eq!(
+        effect_issues(&[
+            probe,
+            point,
+            loose,
+            json,
+            json_value,
+            query,
+            url,
+            a,
+            b,
+            c,
+            d,
+            e,
+            f,
+            g,
+            PARSE_LIBRARY[0],
+            PARSE_LIBRARY[1],
+            PARSE_LIBRARY[2],
+        ]),
+        [
+            "app/Shop/LooseProbe.sharp:19:30 invalid-argument: This lambda reaches `Json.parse`, which may have every effect, so a pure `Function<int() uses none>` cannot hold it. Help: It runs code no `uses` can name, so call it where no `uses` limits the effects."
+        ]
+    );
+}
+
+/// Spec sections 25 and 29, the program on #1149: a read has the effects of the reader it runs where the checker knows
+/// which one that is, and at each call of a generic method that parses into its own type parameter it knows. So
+/// `Stored.read<Point>`, a wrapper of it and `typeof(T).parse` through `Stored.readValue<Point>` are pure,
+/// `Stored.read<Saved>` has the effect `Database` of `Saved`'s constructor, and a read into a type parameter of the
+/// lambda's own method, which no call gives here, may have every effect.
+#[test]
+fn a_generic_wrapper_of_parse_has_its_call_s_reader_effects() {
+    let point = (
+        "app/Shop/Point.sharp",
+        "namespace App.Shop;\n\npublic struct Point\n{\n    public Point(public int x { get; } = 0) { }\n}\n",
+    );
+    let stored = (
+        "app/Shop/Stored.sharp",
+        "namespace App.Shop;\n\nimport Sharp.Encoding.Json;\n\npublic class Stored\n{\n    public static T read<T>(string json) => Json.parse<T>(json).unwrap();\n\n    public static T readAgain<T>(string json) => Stored.read<T>(json);\n\n    public static Any? readValue<T>(Any? value) => typeof(T).parse(value).unwrap();\n}\n",
+    );
+    let probe = (
+        "app/Shop/ReadProbe.sharp",
+        "namespace App.Shop;\n\npublic class ReadProbe\n{\n    private static Any? pure(Function<Any?() uses none> work) => work();\n\n    private static Any? saving(Function<Any?() uses Database> work) => work();\n\n    public static Any? point() => ReadProbe.pure(() => Stored.read<Point>(\"{}\"));\n\n    public static Any? pointAgain() => ReadProbe.pure(() => Stored.readAgain<Point>(\"{}\"));\n\n    public static Any? pointValue() => ReadProbe.pure(() => Stored.readValue<Point>([:]));\n\n    public static Any? saved() => ReadProbe.saving(() => Stored.read<Saved>(\"{}\"));\n\n    public static Any? savedPure() => ReadProbe.pure(() => Stored.read<Saved>(\"{}\"));\n\n    public static Any? unknown<T : Object>() => ReadProbe.pure(() => Stored.read<T>(\"{}\"));\n}\n",
+    );
+    let [disk, stub, saved, note] = BUILT;
+    let [a, b, c, d, e, f, g] = REFLECTION;
+    let [json, json_value, query, url] = TEXT_READERS;
+
+    assert_eq!(
+        effect_issues(&[
+            point,
+            stored,
+            probe,
+            disk,
+            stub,
+            saved,
+            note,
+            json,
+            json_value,
+            query,
+            url,
+            a,
+            b,
+            c,
+            d,
+            e,
+            f,
+            g,
+            PARSE_LIBRARY[0],
+            PARSE_LIBRARY[1],
+            PARSE_LIBRARY[2],
+        ]),
+        [
+            "app/Shop/ReadProbe.sharp:17:54 invalid-argument: This lambda reaches `Saved.Saved`, which calls `Disk.save` with the effect `Database`, so a pure `Function<Any?() uses none>` cannot hold it.",
+            "app/Shop/ReadProbe.sharp:19:64 invalid-argument: This lambda reaches `Json.parse`, which may have every effect, so a pure `Function<Any?() uses none>` cannot hold it. Help: It runs code no `uses` can name, so call it where no `uses` limits the effects.",
         ]
     );
 }
@@ -33936,7 +34577,7 @@ fn a_twin_of_a_default_class_in_the_namespace_leaves_the_default_class() {
 }
 
 /// Spec sections 10 and 24: a struct names its members as declared, so a `Parse` of its own leaves it the generated
-/// `parse` and `tryParse`, and a call of `Parse` is no call of the generated pair.
+/// `parse`, and a call of `Parse` is no call of it.
 #[test]
 fn a_struct_s_own_parse_twin_keeps_the_generated_parse() {
     let spot = (
@@ -33945,10 +34586,10 @@ fn a_struct_s_own_parse_twin_keeps_the_generated_parse() {
     );
     let reads = (
         "src/Reads.sharp",
-        "namespace Demo;\n\nclass Reads\n{\n    public Spot read(Map<string, Any?> input) => Spot.parse(input);\n\n    public Spot? tried(Map<string, Any?> input) => Spot.tryParse(input);\n\n    public Spot text() => Spot.Parse(\"1\");\n}\n",
+        "namespace Demo;\n\nclass Reads\n{\n    public Spot read(Map<string, Any?> input) => Spot.parse(input).unwrap();\n\n    public Spot? tried(Map<string, Any?> input) => Spot.parse(input).ok();\n\n    public Spot text() => Spot.Parse(\"1\");\n}\n",
     );
 
-    assert_eq!(messages(reads, &[spot]), Vec::<String>::new());
+    assert_eq!(messages(reads, &[spot, PARSE_LIBRARY[0], PARSE_LIBRARY[1], PARSE_LIBRARY[2]]), Vec::<String>::new());
 }
 
 /// Spec section 24: a PHP# enum keys its methods by their declared names, so a `Cases` its interface declares is no
@@ -36149,6 +36790,9 @@ fn json_encode_refuses_a_map_keyed_by_an_object_stored_as_no_int_or_string() {
     let shapes = [
         JSON,
         JSON_VALUE,
+        PARSE_LIBRARY[0],
+        PARSE_LIBRARY[1],
+        PARSE_LIBRARY[2],
         (
             "app/Shop/Point.sharp",
             "namespace App.Shop;\n\npublic struct Point\n{\n    public Point(public int x { get; }) { }\n}\n",
@@ -36167,7 +36811,7 @@ fn json_encode_refuses_a_map_keyed_by_an_object_stored_as_no_int_or_string() {
     );
     let point = "invalid-json-key `Json.encode` writes each `Map` key as JSON text, and `Point` is stored as no `int` or `string`. | Back `Point` by `string` or `int`, as `: string` after its name, or encode a `Map` keyed by text.";
 
-    assert_eq!(worded(JSON, &[JSON_VALUE]), Vec::<String>::new());
+    assert_eq!(worded(JSON, &[JSON_VALUE, PARSE_LIBRARY[0], PARSE_LIBRARY[1], PARSE_LIBRARY[2]]), Vec::<String>::new());
     assert_eq!(
         refusals(report, &shapes),
         [
@@ -36496,6 +37140,55 @@ const BOUND_SERVICES: [(&str, &str); 11] = [
         "namespace App.Shop;\n\nimport App.Pricing.PriceRule;\n\npublic class Cart\n{\n    public Cart(private List<PriceRule> rules) { }\n}\n",
     ),
 ];
+
+/// Spec section 32, as one module binds each service once: a namespace's base modules, and its modules of one
+/// environment, are one set of bindings, so two such module files that bind one service are each refused, naming the
+/// other. The engine would take the binding of the file whose name sorts first. Two base modules of one namespace are
+/// also one class, `App.Shop.Module`, so the file whose name sorts second is refused as its second definition too. A
+/// binding `for` one class, a module of another namespace and an environment module, which overrides the base set, bind
+/// the service again freely.
+#[test]
+fn two_module_files_of_one_namespace_that_bind_one_service_are_refused() {
+    let module = |path: &'static str, namespace: &str, header: &str, members: &str| {
+        (
+            path,
+            leak(format!(
+                "namespace {namespace};\n\nimport App.Mail.Mailer;\nimport App.Mail.QueueMailer;\nimport App.Mail.SmtpMailer;\n\nmodule{header}\n{{\n{members}\n}}\n"
+            )),
+        )
+    };
+    let shop = module("app/Shop/Module.sharp", "App.Shop", "", "    singleton Mailer = SmtpMailer;");
+    let lib = module("lib/Shop/Module.sharp", "App.Shop", "", "    singleton Mailer = QueueMailer;");
+    let targeted =
+        module("lib/Shop/Module.sharp", "App.Shop", "", "    singleton Mailer for SendReceipt = QueueMailer;");
+    let admin = module("app/Admin/Module.sharp", "App.Admin", "", "    singleton Mailer = QueueMailer;");
+    let production =
+        module("app/Shop/Module.Production.sharp", "App.Shop", " : App.Shop", "    singleton Mailer = QueueMailer;");
+    let lib_production =
+        module("lib/Shop/Module.Production.sharp", "App.Shop", " : App.Shop", "    singleton Mailer = SmtpMailer;");
+    let refused = |other: &str| {
+        format!(
+            "9:5 invalid-binding This module and `{other}` each bind `Mailer` in the namespace `App.Shop`: bind each service once. | Keep one binding: the engine takes the binding of the file whose name sorts first."
+        )
+    };
+    let with = |others: &[(&'static str, &'static str)]| -> Vec<(&'static str, &'static str)> {
+        BOUND_SERVICES.iter().copied().chain(others.iter().copied()).collect()
+    };
+
+    assert_eq!(refusals(shop, &with(&[lib])), [refused("lib/Shop/Module.sharp")]);
+    assert_eq!(
+        refusals(lib, &with(&[shop])),
+        [
+            refused("app/Shop/Module.sharp"),
+            "7:1 duplicate-definition Module `Module` is already defined in `app/Shop/Module.sharp`. | Consider using namespaces to avoid naming conflicts, or remove one of the duplicate definitions.".to_owned(),
+        ]
+    );
+    assert_eq!(refusals(shop, &with(&[targeted])), Vec::<String>::new());
+    assert_eq!(refusals(shop, &with(&[admin])), Vec::<String>::new());
+    assert_eq!(refusals(shop, &with(&[production])), Vec::<String>::new());
+    assert_eq!(refusals(production, &with(&[shop])), Vec::<String>::new());
+    assert_eq!(refusals(production, &with(&[shop, lib_production])), [refused("lib/Shop/Module.Production.sharp")]);
+}
 
 /// `app/Shop/Module.sharp` binding `members`, with the imports the binding rows use.
 fn shop_module(members: &str) -> (&'static str, &'static str) {
@@ -38007,6 +38700,22 @@ const RESULT_LIBRARY: [(&str, &str); 2] = [
     ),
 ];
 
+/// The standard library's `Result`, `Error` and `ParseError`, which every `parse` gives, spec sections 10 and 31.
+const PARSE_LIBRARY: [(&str, &str); 3] = [
+    (
+        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Result.sharp",
+        include_str!("../../../../composer/library/Sharp/Result.sharp"),
+    ),
+    (
+        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Error.sharp",
+        include_str!("../../../../composer/library/Sharp/Error.sharp"),
+    ),
+    (
+        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/ParseError.sharp",
+        include_str!("../../../../composer/library/Sharp/ParseError.sharp"),
+    ),
+];
+
 /// The failure type and the gateway the section 31 tests share.
 const PAYMENTS: [(&str, &str); 3] = [
     (
@@ -38042,6 +38751,61 @@ fn a_statement_that_discards_a_result_is_refused() {
         refusals(("src/App/Checkout.sharp", code), &payments()),
         [refused(9, "this.gateway.charge"), refused(12, "Result<int, PaymentError>.Ok")]
     );
+}
+
+/// Spec sections 10, 24 and 31, as Rust's `str::parse`: every `parse` gives a `Result<T, ParseError>`, so the failure is
+/// matched as a value, and a statement that drops it is refused. The `tryParse` beside each `parse` and `Json.decode` are
+/// gone, so a call of either is the ordinary missing member, and `tryParse`'s help names `parse(…).ok()`. A type's own
+/// `parse` is `static Result<Self, ParseError> parse(Any? value)`, and any other `parse` it declares is refused.
+#[test]
+fn parse_gives_a_result_and_its_try_twin_is_gone() {
+    let library = "vendor/heyjordanparker/php-sharp-composer/library/Sharp";
+    let parse_error = format!("{library}/ParseError.sharp");
+    let int = format!("{library}/Int.sharp");
+    let decimal = format!("{library}/Decimal.sharp");
+    let json = format!("{library}/Encoding/Json.sharp");
+    let others: Vec<(&'static str, &'static str)> = RESULT_LIBRARY
+        .iter()
+        .copied()
+        .chain([
+            (
+                parse_error.leak() as &str,
+                "namespace Sharp;\n\npublic class ParseError : Error\n{\n    public ParseError(public Map<string, string> fields { get; }) { }\n\n    public string message => \"\";\n}\n",
+            ),
+            (
+                int.leak() as &str,
+                "namespace Sharp;\n\npublic static class Int\n{\n    public static Result<int, ParseError> parse(string text) => Result.Err(new ParseError([\"\": text]));\n}\n",
+            ),
+            (
+                decimal.leak() as &str,
+                "namespace Sharp;\n\npublic struct Decimal\n{\n    public Decimal(public string value { get; }) { }\n\n    public static Result<Decimal, ParseError> parse(string text) => Result.Ok(new Decimal(text));\n}\n",
+            ),
+            (
+                json.leak() as &str,
+                "namespace Sharp.Encoding;\n\npublic static class Json\n{\n    public static Result<T, ParseError> parse<T>(string json) => Result.Err(new ParseError([\"\": json]));\n}\n",
+            ),
+            ("src/App/Invoice.sharp", "namespace App;\n\npublic struct Invoice\n{\n    public Invoice(public int id { get; }) { }\n}\n"),
+        ])
+        .collect();
+    let reads = "namespace App;\n\nimport Sharp.Encoding.Json;\n\nclass Reads\n{\n    public string? amountError(string input) => match (Decimal.parse(input)) {\n        Result.Ok(Decimal amount) => null,\n        Result.Err(ParseError error) => error.message,\n    };\n\n    public void dropped(string input)\n    {\n        Int.parse(input);\n    }\n\n    public int? tried(string input) => Int.tryParse(input);\n\n    public Invoice decoded(string body) => Json.decode<Invoice>(body);\n}\n";
+    let own = "namespace App;\n\npublic struct Stamp\n{\n    public Stamp(public int at { get; }) { }\n\n    public static Stamp parse(string text) => new Stamp(1);\n}\n";
+    let kept = "namespace App;\n\npublic struct Mark\n{\n    public Mark(public int at { get; }) { }\n\n    public static Result<Mark, ParseError> parse(Any? value) => value is int at ? Result.Ok(new Mark(at)) : Result.Err(new ParseError([\"\": \"expected int\"]));\n}\n";
+
+    assert_eq!(
+        refusals(("src/App/Reads.sharp", reads), &others),
+        [
+            "14:9 discarded-result `Int.parse` returns a Result: handle it with try, match, ok() or unwrap(). | A dropped Result loses its failure: pass it up with `try`, or keep the Result in a `const`.",
+            "17:44 non-existent-method Method `Int.tryParse` does not exist. | `Int.parse(…).ok()` gives `int?`.",
+            "19:49 non-existent-method Method `Json.decode` does not exist. | Ensure the method `Json.decode` is defined.",
+        ]
+    );
+    assert_eq!(
+        refusals(("src/App/Stamp.sharp", own), &others),
+        [
+            "7:25 invalid-parse `Stamp.parse` is `static Result<Stamp, ParseError> parse(Any? value)`: the engine reads each `Stamp` through it. | Declare `public static Result<Stamp, ParseError> parse(Any? value)`, and return `Result.Err(new ParseError([\"\": problem]))` where the value can't be read, or give a method of another job another name."
+        ]
+    );
+    assert_eq!(refusals(("src/App/Mark.sharp", kept), &others), Vec::<String>::new());
 }
 
 /// Spec section 31: `try` gives the `Ok` value, and on `Err` the method returns an `Err` holding the same error. It is a
@@ -38590,10 +39354,13 @@ fn a_struct_reads_a_value_as_text_and_a_json_value_through_their_own_parse() {
     );
     let wallet = (
         "app/Shop/Wallet.sharp",
-        "namespace App.Shop;\n\nimport Sharp.Decimal;\nimport Sharp.Encoding.JsonValue;\n\npublic struct Wallet\n{\n    public Wallet(public Decimal amount { get; }, public JsonValue extra { get; }) { }\n\n    public static Wallet read(Map<string, Any?> input) => Wallet.parse(input);\n}\n",
+        "namespace App.Shop;\n\nimport Sharp.Decimal;\nimport Sharp.Encoding.JsonValue;\n\npublic struct Wallet\n{\n    public Wallet(public Decimal amount { get; }, public JsonValue extra { get; }) { }\n\n    public static Wallet read(Map<string, Any?> input) => Wallet.parse(input).unwrap();\n}\n",
     );
 
-    assert_eq!(refusals(wallet, &[decimal, rounding, JSON, JSON_VALUE]), Vec::<String>::new());
+    assert_eq!(
+        refusals(wallet, &[decimal, rounding, JSON, JSON_VALUE, PARSE_LIBRARY[0], PARSE_LIBRARY[1], PARSE_LIBRARY[2]]),
+        Vec::<String>::new()
+    );
 }
 
 /// Spec section 10: an enum whose cases carry data, marked `[Tag]`, is a family whose `[Key]` cases are its variants,
@@ -38608,7 +39375,7 @@ fn a_family_enum_reads_its_cases_by_name_and_tag_and_key_go_only_on_a_family() {
     );
     let code = (
         "app/Shop/Code.sharp",
-        "namespace App.Shop;\n\npublic struct Code\n{\n    private Code(private string text { get; }) { }\n\n    public static Code parse(string text) => new Code(text);\n\n    public string toString() => this.text;\n}\n",
+        "namespace App.Shop;\n\npublic struct Code\n{\n    private Code(private string text { get; }) { }\n\n    public static Result<Code, ParseError> parse(Any? value) => value is string text ? Result.Ok(new Code(text)) : Result.Err(new ParseError([\"\": \"expected string\"]));\n\n    public string toString() => this.text;\n}\n",
     );
     let plain = (
         "app/Shop/Plain.sharp",
@@ -38620,11 +39387,14 @@ fn a_family_enum_reads_its_cases_by_name_and_tag_and_key_go_only_on_a_family() {
     );
     let report = (
         "app/Shop/Report.sharp",
-        "namespace App.Shop;\n\nimport Sharp.Encoding.Json;\n\npublic class Report\n{\n    public static Outcome read(Map<string, Any?> input) => Outcome.parse(input);\n\n    public static string code(Code code) => Json.encode(code);\n}\n",
+        "namespace App.Shop;\n\nimport Sharp.Encoding.Json;\n\npublic class Report\n{\n    public static Outcome read(Map<string, Any?> input) => Outcome.parse(input).unwrap();\n\n    public static string code(Code code) => Json.encode(code);\n}\n",
     );
 
-    assert_eq!(refusals(result, &[KEY, TAG, JSON, JSON_VALUE]), Vec::<String>::new());
-    assert_eq!(refusals(code, &[]), Vec::<String>::new());
+    assert_eq!(
+        refusals(result, &[KEY, TAG, JSON, JSON_VALUE, PARSE_LIBRARY[0], PARSE_LIBRARY[1], PARSE_LIBRARY[2]]),
+        Vec::<String>::new()
+    );
+    assert_eq!(refusals(code, &PARSE_LIBRARY), Vec::<String>::new());
     assert_eq!(
         refusals(plain, &[TAG]),
         [
@@ -38638,7 +39408,10 @@ fn a_family_enum_reads_its_cases_by_name_and_tag_and_key_go_only_on_a_family() {
         ]
     );
     assert_eq!(
-        refusals(report, &[KEY, TAG, JSON, JSON_VALUE, result, code]),
+        refusals(
+            report,
+            &[KEY, TAG, JSON, JSON_VALUE, result, code, PARSE_LIBRARY[0], PARSE_LIBRARY[1], PARSE_LIBRARY[2]]
+        ),
         ["7:60 invalid-struct `Outcome.parse` can't read `Hooked.run`: `Function<int()>` is a function. | "]
     );
 }
@@ -38940,7 +39713,7 @@ fn an_internal_move_of_a_case_reaches_the_namespace_its_machine_is_declared_in()
 }
 
 /// Spec sections 10 and 20.2: a machine marked `[Tag]` is a family whose cases are its variants, so `Json.encode`
-/// writes a case and `Json.decode` reads one as a family's variant. A backed machine's values name its cases, so a
+/// writes a case and `Json.parse<T>` reads one as a family's variant. A backed machine's values name its cases, so a
 /// `[Key]` on its case is refused, naming the value, and a machine with no backing names each case with `[Key]`.
 #[test]
 fn a_tagged_machine_reads_and_writes_its_cases_as_a_family() {
@@ -38958,7 +39731,7 @@ fn a_tagged_machine_reads_and_writes_its_cases_as_a_family() {
     );
     let stored = (
         "src/Shop/Stored.sharp",
-        "namespace Shop;\n\nimport Sharp.Encoding.Json;\n\npublic class Stored\n{\n    public static string encode(OrderStatus status) => Json.encode(status);\n\n    public static OrderStatus decode(string json) => Json.decode<OrderStatus>(json);\n}\n",
+        "namespace Shop;\n\nimport Sharp.Encoding.Json;\n\npublic class Stored\n{\n    public static string encode(OrderStatus status) => Json.encode(status);\n\n    public static OrderStatus decode(string json) => Json.parse<OrderStatus>(json).unwrap();\n}\n",
     );
 
     assert_eq!(refusals(status, &[KEY, TAG]), Vec::<String>::new());
@@ -38997,7 +39770,7 @@ const GENERIC_READS: [(&str, &str); 2] = [
 fn a_generic_attribute_read_is_pure_for_a_sharp_attribute_class() {
     let probe = (
         "app/Reads/Probe.sharp",
-        "namespace App.Reads;\n\ninternal class Probe : Marker\n{\n    public bool marked(Class<Object> type) => Probe.has<Renders>(type);\n\n    private static bool has<TAttribute : Object>(Class<Object> type) => type.attributes<TAttribute>().count() > 0;\n\n    public int main() => this.marked(typeof(Renders)) ? 0 : 1;\n}\n",
+        "namespace App.Reads;\n\ninternal class Probe : Marker\n{\n    public bool marked(Class<Object> type) => Probe.has<Renders>(type);\n\n    private static bool has<TAttribute : Object>(Class<Object> type) => type.attributes<TAttribute>().count() > 0;\n\n    public void main()\n    {\n        if (!this.marked(typeof(Renders))) {\n            throw new LogicException(\"Renders is not marked\");\n        }\n    }\n}\n",
     );
     let [renders, marker] = GENERIC_READS;
     let [a, b, c, d, e, f, g] = REFLECTION;

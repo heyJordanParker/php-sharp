@@ -997,22 +997,7 @@ fn write_hosts(
         written.insert(table);
     }
 
-    let (target, report) = ReportingTarget::buffer();
-    Reporter::new(
-        database.read_only(),
-        ReporterConfig {
-            target,
-            format: ReportingFormat::Json,
-            color_choice: ReportingColorChoice::Never,
-            filter_fixable: false,
-            sort: false,
-            minimum_report_level: None,
-            editor_url: None,
-            tool_version: VERSION,
-        },
-    )
-    .report(refused, None)?;
-    let report = report.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let report = host_report(database.read_only(), refused)?;
     let path = folder.join(HOST_REPORT);
     keep(&path, unit::source_hash(&report), write_if_changed(&path, &report)?);
     written.insert(path);
@@ -1289,7 +1274,8 @@ fn holds_compiled(
 /// Lowers what the extension hosts of `hosts` load as their workers start, [`hosts_reach`], alone into their folder of
 /// the project at `root`, whose source files are `sources`, against `library` and its codex `codex`, unless the folder
 /// holds a current compiled file of each of those files already: the compiled file of each of those files of
-/// `database`, the project's database as [`with_packages`] gives it, written only when its bytes changed, and no other
+/// `database`, the project's database as [`with_packages`] gives it, written only when its bytes changed, and the
+/// folder's [`HOST_REPORT`] of those it refuses, so a worker that loads one gets the checker's errors, and no other
 /// file, so the compile of the whole project that follows writes the rest of the folder and its record. Those files name no file outside them, so
 /// their analysis holds them and Composer's packages alone, and runs as the hosts' compile does, without the hosts, on
 /// an orchestrator of its own, since the compile's orchestrator records what the hosts are asked. Returns that reach.
@@ -1342,13 +1328,45 @@ fn write_hosts_reach(
     );
     std::panic::set_hook(printing);
     let ((compilations, _), _) = compilations?;
+    let mut refused = IssueCollection::default();
     for (_, compilation) in compilations {
-        if let Compilation::Accepted(written) = compilation {
-            written?;
+        match compilation {
+            Compilation::Accepted(written) => {
+                written?;
+            }
+            Compilation::Refused(issues) => refused.extend(issues),
+            Compilation::Kept => {}
         }
     }
+    write_if_changed(&folder.join(HOST_REPORT), &host_report(held, refused)?)?;
 
     Ok(reach)
+}
+
+/// The checker's report of `refused`, the issues of each file a hosts' compile refused, with the files of `database`
+/// they point into, as the folder's [`HOST_REPORT`] holds it.
+///
+/// # Errors
+///
+/// Returns the error of writing the report.
+fn host_report(database: ReadDatabase, refused: IssueCollection) -> Result<Vec<u8>, Error> {
+    let (target, report) = ReportingTarget::buffer();
+    Reporter::new(
+        database,
+        ReporterConfig {
+            target,
+            format: ReportingFormat::Json,
+            color_choice: ReportingColorChoice::Never,
+            filter_fixable: false,
+            sort: false,
+            minimum_report_level: None,
+            editor_url: None,
+            tool_version: VERSION,
+        },
+    )
+    .report(refused, None)?;
+
+    Ok(report.lock().unwrap_or_else(PoisonError::into_inner).clone())
 }
 
 /// The project's database: every file the analyzer loads with the prelude, each `.sharp` file of a package as a file of
@@ -1675,6 +1693,9 @@ fn compile(configuration: &Configuration, color_choice: ColorChoice) -> Result<C
     }
 
     let (started, outcome, loaded) = compile_with_hosts(configuration, color_choice, true)?;
+    if let Some(refused) = outcome.report_library_refusal() {
+        return Ok(refused);
+    }
     let (database, issues) = hosted(configuration, color_choice, started, loaded)?;
     let errors = issues
         .into_iter()
@@ -1878,7 +1899,9 @@ fn without_hosts(configuration: &Configuration) -> Configuration {
 /// [`hosts_reach`] finds a host's code reaches, since a host's file runs as its worker starts, before the compile reads
 /// what the host registers, and may construct a class there, as a host that builds its rules or its services does. A
 /// stale folder gets those files lowered alone into it first, so the hosts start on them as they are now, and the rest
-/// of the project compiles beside the hosts. With `keeping` [`Keeping::Hosted`], what the hosts register decides
+/// of the project compiles beside the hosts. A compile that refuses the project's standard library starts no host and
+/// leaves the hosts' folder as it is, since a host's code compiles against the library, so the run reports the refusal
+/// alone. With `keeping` [`Keeping::Hosted`], what the hosts register decides
 /// whether the compile records their return-type requests or keeps its scans. Returns the outcome of the compile into
 /// the `.sharp` folder, with the database its issues point into, what `keeping` names, nothing when the compile had
 /// nothing to do or when its analysis reports in no file of the project, and the started hosts.
@@ -1944,8 +1967,9 @@ fn compiled(
             collect_generations(&compiled_folder)?;
         }
         drop(writing);
+        let refused_library = record.outcome.refused_library;
         if let Some((hosts, (lock, held, exclusive, stale))) = hosts {
-            let compiled = if stale {
+            let compiled = if stale && !refused_library {
                 let phase = Phase::start("hosts");
                 let (compiled, _) = silenced(|| {
                     compile_into(configuration, &root, &hosts.folder, &orchestrator, &listing, &sources, filesystems)
@@ -1958,7 +1982,12 @@ fn compiled(
             hosts.hold(lock, held, exclusive, compiled)?;
         }
 
-        return Ok((std::mem::take(&mut record.outcome), database, Loaded::Nothing, start()));
+        return Ok((
+            std::mem::take(&mut record.outcome),
+            database,
+            Loaded::Nothing,
+            (!refused_library).then(start).flatten(),
+        ));
     }
     // A record that holds in all but the source files names the analysis its compile left, which this compile restores
     // and rechecks the changed files from, as watch mode does, the analysis the hosts took over included. A run that
@@ -2015,7 +2044,8 @@ fn compiled(
         match standard_library(&root, &database).and_then(|library| Ok((library, library_codex(&root, &database)?))) {
             Ok(library) => library,
             Err(refusal) => {
-                let outcome = Outcome { errors, summary: refusal, failed: true, ..Outcome::default() };
+                let outcome =
+                    Outcome { errors, summary: refusal, failed: true, refused_library: true, ..Outcome::default() };
                 let record = record.filter(|_| logger::warnings() == warnings);
                 let (outcome, database) = finish(record, &record_path, outcome, &database, Vec::new())?;
                 drop(writing);
@@ -2027,7 +2057,7 @@ fn compiled(
                     outcome,
                     database,
                     loaded_files.map_or(Loaded::Nothing, |files| Loaded::Files(Box::new(files), Scans::default())),
-                    started.or_else(start),
+                    started,
                 ));
             }
         };
@@ -2417,14 +2447,19 @@ fn finish(
 pub(crate) struct Outcome {
     /// The issues of each file the compile refused, which the checker's report prints.
     issues: IssueCollection,
-    /// The name of each file an issue points into, whose lines the report prints.
-    issue_files: Vec<String>,
+    /// The id and the name of each file an issue points into, whose lines the report prints. A file of the standard
+    /// library is named by its path in the project and identified by its path in the library's package, so the id
+    /// can't be computed from the name.
+    issue_files: Vec<(FileId, String)>,
     /// Each other error the compile found, as a PHP file someone wrote where a source's PHP file goes.
     errors: Vec<String>,
     /// The line the compile printed last.
     summary: String,
     /// Whether the compile failed, which its exit status says.
     failed: bool,
+    /// Whether the compile refused the project's standard library, the summary, so the run starts no extension host,
+    /// whose code compiles against the library.
+    refused_library: bool,
 }
 
 impl Outcome {
@@ -2441,12 +2476,22 @@ impl Outcome {
             .iter()
             .flat_map(|issue| &issue.annotations)
             .filter_map(|annotation| database.get_ref(&annotation.span.file_id).ok())
-            .map(|file| String::from_utf8_lossy(&file.name).into_owned())
-            .collect::<BTreeSet<String>>()
+            .map(|file| (file.id, String::from_utf8_lossy(&file.name).into_owned()))
+            .collect::<BTreeSet<(FileId, String)>>()
             .into_iter()
             .collect();
 
-        Self { issues, issue_files, errors, summary, failed }
+        Self { issues, issue_files, errors, summary, failed, refused_library: false }
+    }
+
+    /// Reports the refusal of the project's standard library, when the compile refused it, and gives the run's exit
+    /// status, so a run with extension hosts reports it alone, as a run with none does.
+    pub(crate) fn report_library_refusal(&self) -> Option<CommandOutcome> {
+        self.refused_library.then(|| {
+            tracing::error!("{}", self.summary);
+
+            ExitCode::FAILURE.into()
+        })
     }
 
     /// The issues of each file the compile refused, and each other error it found.
@@ -2473,7 +2518,8 @@ impl Outcome {
     }
 
     /// The files the issues point into, for the report of a compile with nothing to do: each file in the project of
-    /// `root`, as the compile read it, which every input being as it was keeps, and each of the prelude's. None when
+    /// `root`, as the compile read it, which every input being as it was keeps, under the id its issues point at it
+    /// by, and each of the prelude's. None when
     /// [`read_listed`] finds one of the project's gone since the record was checked, which makes the record stale.
     ///
     /// # Errors
@@ -2482,11 +2528,12 @@ impl Outcome {
     fn report_database(&self, root: &Path) -> Result<Option<ReadDatabase>, Error> {
         let mut database = Database::new(DatabaseConfiguration::new(root, vec![], vec![], vec![], vec![]));
         let mut prelude = None;
-        for name in &self.issue_files {
+        for (id, name) in &self.issue_files {
             let path = root.join(name);
             if let Some(contents) = read_listed(&path)? {
-                let name = name.as_bytes().to_vec().into();
-                database.add(File::new(name, FileType::Host, Some(path), contents.into()));
+                let mut file = File::new(name.as_bytes().to_vec().into(), FileType::Host, Some(path), contents.into());
+                file.id = *id;
+                database.add(file);
                 continue;
             }
             let prelude = prelude.get_or_insert_with(|| {
@@ -3933,7 +3980,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
     fn a_file_the_reprinted_issues_point_into_that_is_gone_makes_the_record_stale() {
         let (_directory, root, _) = project();
         let outcome = |names: &[&str]| Outcome {
-            issue_files: names.iter().map(|name| (*name).to_owned()).collect(),
+            issue_files: names.iter().map(|name| (FileId::new(name.as_bytes()), (*name).to_owned())).collect(),
             ..Outcome::default()
         };
 

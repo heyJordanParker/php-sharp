@@ -2,13 +2,14 @@ name: Release
 
 # Builds and publishes the release of master's tip: the mago binary per platform with its attestation, Mago's source
 # archives, the SHA-256 of every asset, the release's notes, the runtime images, and the Composer packages' tags. PHP#
-# and Mago release at one version, which VERSION finds from the tags, and each job that builds writes it into its
-# checkout's sharp/mago/Cargo.toml first, where mago reads it and the engine builds it into ext/sharp's
-# sharp_version.h. The notes are the ## Changelog sections of the pull requests the release merges since the last
+# and Mago release at one version, which VERSION finds from the tags. The build job sets it as MAGO_RELEASE, which
+# sharp/mago/build.rs builds into mago and ext/sharp/Makefile.frag into the engine's sharp_version.h, as rustc's
+# release builds take CFG_RELEASE: every crate stays 0.0.0, which cargo hashes into its symbols, so the release's
+# symbols are its profile's wherever their code is the same (#1164). The notes are the ## Changelog sections of the pull requests the release merges since the last
 # release, so the list of releases on GitHub is the changelog.
 #
 # queue.yml starts this workflow on master, whose tip every staging run's LAND moved there once its checks passed, when
-# no pull request waits to land or 3 landings since the newest tag are unreleased. A release builds its binaries and
+# no pull request waits to land or 2 landings since the newest public release are unreleased. A release builds its binaries and
 # images once, as Humble and Farley's Continuous Delivery asks, and RELEASE and PUBLISH publish exactly the files this
 # run built. The one Mac ran each landing's MAC_TESTS and its 33-minute profile-guided build in series, 47 minutes a
 # batch, so batches waiting to land landed 47 to 50 minutes apart and the queue's wait grew with each batch, where the
@@ -91,10 +92,8 @@ jobs:
           cargo metadata --no-deps --format-version 1 | jq -r '
             .packages[] | select(.name == "mago") | "msrv=" + (.rust_version // "")
           ' | tee -a "$GITHUB_OUTPUT"
-      # Each pull request's ## Changelog section runs to its body's next ## heading, without the HTML comment in which
-      # .github/pull_request_template.md explains it. The notes hold every section's
-      # lines under its ### headings, one heading for all the pull requests, Upgrading first, since users act on it,
-      # and each item names its pull request.
+      # The notes are the ## Changelog sections of the pull requests the release merges, as sharp/bin/release-notes
+      # writes them, which queue.yml also reads to start no release whose notes would be empty (#1125).
       - name: The release notes are the ## Changelog sections of the pull requests it merges
         env:
           GH_TOKEN: ${{ github.token }}
@@ -102,37 +101,8 @@ jobs:
           PULLS: ${{ needs.VERSION.outputs.pulls }}
         run: |
           notes="$RUNNER_TEMP/release-notes.md"
-          for pull in $PULLS; do
-            gh pr view "$pull" --json body --jq .body | tr -d '\r' | awk -v pull="$pull" '
-              /<!--/ { comment = 1 }
-              comment { if (/-->/) { comment = 0 }; next }
-              /^## / { on = $0 == "## Changelog"; next }
-              on && /^- / { $0 = $0 " (#" pull ")" }
-              on { print }
-            '
-          done | awk '
-            /^### / { heading = $0; if (!(heading in seen)) { seen[heading] = 1; order[++headings] = heading }; next }
-            /[^[:space:]]/ { lines[heading] = lines[heading] $0 "\n" }
-            function section(heading) {
-              if (lines[heading] != "") {
-                printf "%s%s\n\n%s", printed ? "\n" : "", heading, lines[heading]
-                printed = 1
-              }
-            }
-            END {
-              printf "%s", lines[""]
-              printed = lines[""] != ""
-              section("### Upgrading")
-              for (i = 1; i <= headings; i++) {
-                if (order[i] != "### Upgrading") {
-                  section(order[i])
-                }
-              }
-            }
-          ' > "$notes"
-          if ! grep -q '[^[:space:]]' "$notes"; then
-            echo "This release changes nothing users see." > "$notes"
-          fi
+          # shellcheck disable=SC2086 # PULLS is a list of pull request numbers.
+          ../bin/release-notes $PULLS > "$notes"
           cat "$notes"
       # RELEASE publishes them with the assets.
       - name: "Artifact upload: release notes"
@@ -167,11 +137,6 @@ jobs:
 
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
-
-      - name: Write the release's version into the checkout
-        env:
-          VERSION: ${{ needs.crate_metadata.outputs.version }}
-        run: ../bin/set-version "$VERSION"
 
       - name: Create source archives
         id: source_package
@@ -229,15 +194,19 @@ jobs:
   # builds the PHP# engine mago links from its Ubuntu's static archives: 24.04's on arm64, so that binary runs on glibc
   # 2.39 and later, and 22.04's on x86_64, so that one runs on glibc 2.35 and later.
   #
-  # `pgo: true` builds with profile-guided optimization, profiled on corpus/. Only aarch64-apple-darwin sets it. On the
-  # M2 Max, fat LTO with one codegen unit and this profile analyzed and compiled a 14,860-file vendor tree in 15% fewer
-  # instructions and 15 to 19% fewer CPU-seconds than a thin-LTO build of the same source with 16 units, and a
-  # 1,536-file PHP# project in 1.6 to 2.4% fewer instructions.
+  # `pgo: true` builds with profile-guided optimization, with the profile profile.yml trained on corpus/ and published
+  # last. Only aarch64-apple-darwin sets it. On the M2 Max, fat LTO with one codegen unit and a profile analyzed and
+  # compiled a 14,860-file vendor tree in 15% fewer instructions and 15 to 19% fewer CPU-seconds than a thin-LTO build
+  # of the same source with 16 units, and a 1,536-file PHP# project in 1.6 to 2.4% fewer instructions. The release
+  # trains no profile of its own, as Chromium's release builds compile with a published one: the instrumented build and
+  # the training took 15.5 of the Mac build's 32.5 to 33.7 minutes, on the one Mac every landing's MAC_TESTS waits for
+  # (#1134).
   build:
     name: ${{ matrix.job.target }} (${{ matrix.job.os }})
     runs-on: ${{ matrix.job.os }}
     needs: crate_metadata
     permissions:
+      actions: read
       contents: read
       id-token: write
       attestations: write
@@ -248,6 +217,9 @@ jobs:
           - { target: aarch64-apple-darwin, os: macos-arm64-local, pgo: true }
           - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
           - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
+    # The release's version, which mago and the engine read, as the workflow's header explains.
+    env:
+      MAGO_RELEASE: ${{ needs.crate_metadata.outputs.version }}
 
     steps:
       # actions/checkout's clean removes every file an earlier job of the Mac runner's one work folder left, sharp/build
@@ -283,13 +255,6 @@ jobs:
         shell: bash
         run: echo "VERSION=${{ needs.crate_metadata.outputs.version }}" >> "$GITHUB_OUTPUT"
 
-      # Before the engine's build, which reads it into sharp_version.h, and mago's.
-      - name: Write the release's version into the checkout
-        shell: bash
-        env:
-          VERSION: ${{ needs.crate_metadata.outputs.version }}
-        run: ../bin/set-version "$VERSION"
-
       - name: Install what the PHP# engine builds with
         if: contains(matrix.job.os, 'ubuntu')
         uses: ./.github/actions/engine-packages
@@ -322,18 +287,6 @@ jobs:
           cargo -V
           rustc -V
 
-      # The corpus's packages, as its committed lock names them, with the self-hosted Mac's Homebrew Composer and the
-      # job's token, so GitHub's rate limit for anonymous downloads never stops a release. The token goes as a bearer
-      # token: Composer 2.9.3 refuses a github-oauth token holding "-", "/", "+" or "=", and refused the job's token
-      # so on run 45016534123, while it sends a bearer token as it is.
-      - name: setup PHP corpus for PGO profiling
-        if: matrix.job.pgo
-        shell: bash
-        working-directory: sharp/mago/corpus
-        env:
-          COMPOSER_AUTH: '{"bearer": {"github.com": "${{ secrets.GITHUB_TOKEN }}"}}'
-        run: composer install --ignore-platform-reqs --no-interaction --no-progress
-
       # The PHP# engine mago links, which sharp/bin/build-mago --engine builds for the runner's own platform.
       - name: Build the engine mago links
         shell: bash
@@ -360,39 +313,41 @@ jobs:
         shell: bash
         run: cargo build --locked --release --target=${{ matrix.job.target }}
 
-      # A profile-guided build runs as three steps, so the run's timeline times each (#860). The instrumented build and
-      # the optimized build both compile with [profile.release], as cargo-pgo's flow does: cargo hashes the profile into
-      # each crate's module names, and LLVM finds a local function's profile by its module's name, so an instrumented
-      # build without fat LTO in 16 codegen units left 31,616 functions with no profile on the 0.8.9 release (#897).
-      - name: Build the instrumented mago
+      # The newest profile profile.yml published, the raw profiles of its training run, where cargo pgo optimize reads
+      # them. A release with no published profile fails here and trains none, so no release spends the Mac's 15.5
+      # minutes on one: a dispatch of profile.yml publishes it.
+      - name: Download the newest published profile
         if: matrix.job.pgo
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          rm -rf "$CARGO_TARGET_DIR/pgo-profiles"
-          cargo pgo build -- --target=${{ matrix.job.target }}
-
-      # mago exits 1 when the analysis finds issues, which the corpus holds, and any other exit, a crash, a kill or a
-      # tool error, fails the step, so no binary ships built from a broken profile.
-      - name: Profile the instrumented mago on corpus/
-        if: matrix.job.pgo
-        shell: bash
-        run: |
-          status=0
-          LLVM_PROFILE_FILE="$CARGO_TARGET_DIR/pgo-profiles/mago_%m_%p.profraw" \
-            "$CARGO_TARGET_DIR/${{ matrix.job.target }}/release/mago" --workspace corpus/ analyze --reporting-format count || status=$?
-          if ((status != 1)); then
-            echo "::error::The instrumented mago analyzed corpus/ with exit code $status, where an analysis that finds the corpus's issues exits 1."
+          read -r run commit trained < <(gh run list --workflow profile.yml --branch master --status success --limit 1 \
+            --json databaseId,headSha,updatedAt --jq '.[] | "\(.databaseId) \(.headSha) \(.updatedAt)"') || true
+          if [[ -z ${run:-} ]]; then
+            echo "::error::profile.yml published no profile, so the release has none to compile with. Dispatch profile.yml, then release again."
             exit 1
           fi
+          gh run download "$run" --name mago-profile --dir "$CARGO_TARGET_DIR/pgo-profiles"
+          echo "PROFILE=profile run $run, trained on $commit at $trained" >> "$GITHUB_ENV"
+          echo "The release compiles with the profile of profile run $run, trained on $commit at $trained."
 
       # cargo-pgo logs each function the profile lacks, with its module, only at debug level, so the log names the crates
-      # its "PGO profile data was not found" count belongs to (#897).
+      # its "PGO profile data was not found" count belongs to (#897), and the count goes in the run's summary. The build
+      # compiles with [profile.release], as profile.yml's instrumented build does: cargo hashes the profile into each
+      # crate's module names, and LLVM finds a local function's profile by its module's name, so an instrumented build
+      # without fat LTO in 16 codegen units left 31,616 functions with no profile on the 0.8.9 release (#897).
       - name: Build the release mago with the profile
         if: matrix.job.pgo
         shell: bash
         env:
           RUST_LOG: cargo_pgo=debug
-        run: cargo pgo optimize build -- --target=${{ matrix.job.target }}
+        run: |
+          cargo pgo optimize build -- --target=${{ matrix.job.target }} 2>&1 | tee "$RUNNER_TEMP/optimize.log"
+          missing=$(sed -n 's/.*PGO profile data was not found for \([0-9]*\) functions.*/\1/p' "$RUNNER_TEMP/optimize.log" | tail -n 1)
+          echo "::notice title=Functions without profile data::${missing:-0}, with the $PROFILE."
+          echo "${missing:-0} functions compiled without profile data, with the $PROFILE." >> "$GITHUB_STEP_SUMMARY"
 
       - name: set binary name
         id: bin
@@ -636,14 +591,19 @@ jobs:
       - name: git checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: .github/actions
+          sparse-checkout: |
+            .github/actions
+            sharp/bin
       # The release is this run's commit, master's tip as queue.yml started the run, and this run built what the
       # release publishes: each attestation names that commit as the one it was built from, and IMAGE built the images
-      # PUBLISH tags.
+      # PUBLISH tags. Each read of GitHub's API in RELEASE and PUBLISH runs through sharp/bin/network, which runs it
+      # again on a server's error, and the read is assigned before it is written, so a failed read stops the step and
+      # writes nothing: PUBLISH wrote gh's "Server Error" into its output on run 46074219253 (#1111).
       - name: Find the release's tree
         id: run
         run: |
-          echo "tree=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$GITHUB_SHA" --jq .tree.sha)" >> "$GITHUB_OUTPUT"
+          tree=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/git/commits/$GITHUB_SHA" --jq .tree.sha)
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
           echo "Release $VERSION is commit $GITHUB_SHA, and publishes:${MISSING:+ $MISSING}."
       # Each download stops after 1 minute and runs once more, as LINUX's explain.
       - name: Download the assets
@@ -721,7 +681,7 @@ jobs:
               exit 1
             fi
             for commit in $commits; do
-              built=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$commit" --jq .tree.sha)
+              built=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/git/commits/$commit" --jq .tree.sha)
               if [[ $built != "$TREE" ]]; then
                 echo "::error::$asset was built from commit $commit, whose tree $built isn't the release's tree $TREE, so nothing is published."
                 exit 1
@@ -972,9 +932,12 @@ jobs:
             sharp/bin
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
+      # As RELEASE's explains.
       - name: Find the release's tree
         id: run
-        run: echo "tree=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$GITHUB_SHA" --jq .tree.sha)" >> "$GITHUB_OUTPUT"
+        run: |
+          tree=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/git/commits/$GITHUB_SHA" --jq .tree.sha)
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
       - name: Download the platforms' digests
         id: digests
         if: contains(env.MISSING, 'images')
@@ -1030,7 +993,7 @@ jobs:
               fi
               digest=${file##*/}
               commit=$(< "$file")
-              built=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$commit" --jq .tree.sha)
+              built=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/git/commits/$commit" --jq .tree.sha)
               if [[ $built != "$TREE" ]]; then
                 echo "::error::IMAGE built $image@sha256:$digest from commit $commit, whose tree $built isn't the release's tree $TREE."
                 exit 1
@@ -1048,7 +1011,7 @@ jobs:
         if: contains(env.MISSING, 'assets')
         run: |
           gh release edit "v$VERSION" --draft=false
-          tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/v$VERSION" --jq .sha)
+          tagged=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/commits/v$VERSION" --jq .sha)
           if [[ $tagged != "$GITHUB_SHA" ]]; then
             echo "::error::Tag v$VERSION names commit $tagged, not this run's $GITHUB_SHA."
             exit 1
@@ -1067,7 +1030,7 @@ jobs:
         id: minor
         if: contains(env.MISSING, 'images')
         run: |
-          newest=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v${VERSION%.*}." --jq '.[].ref' \
+          newest=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v${VERSION%.*}." --jq '.[].ref' \
             | sed -n 's#^refs/tags/v\([0-9]*\.[0-9]*\.[0-9]*\)$#\1#p' | sort -t . -k 3,3n | tail -n 1)
           if [[ -z $newest || $newest == "$VERSION" ]]; then
             echo "tag=${VERSION%.*}" >> "$GITHUB_OUTPUT"
