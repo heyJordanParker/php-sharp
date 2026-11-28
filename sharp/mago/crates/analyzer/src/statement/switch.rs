@@ -638,15 +638,13 @@ where
                 if let Some(current_type) = case_block_context.locals.get(var_id)
                     && current_type != original_type
                 {
-                    case_block_context.locals.insert(
-                        *var_id,
-                        Rc::new(combine_union_types(
-                            current_type,
-                            original_type,
-                            self.context.codebase,
-                            CombinerOptions::default(),
-                        )),
-                    );
+                    let combined = Rc::new(combine_union_types(
+                        current_type,
+                        original_type,
+                        self.context.codebase,
+                        CombinerOptions::default(),
+                    ));
+                    case_block_context.locals.insert(*var_id, combined);
                 }
             }
 
@@ -681,18 +679,16 @@ where
         if let Some(break_vars) = &case_scope.break_vars {
             if let Some(ref mut possibly_redefined_var_ids) = self.possibly_redefined_variables {
                 for (var_id, var_type) in break_vars {
-                    possibly_redefined_var_ids.insert(
-                        *var_id,
-                        match possibly_redefined_var_ids.get(var_id) {
-                            Some(possibly_redefined_var_type) => Rc::new(combine_union_types(
-                                var_type,
-                                possibly_redefined_var_type,
-                                self.context.codebase,
-                                CombinerOptions::default(),
-                            )),
-                            None => Rc::clone(var_type),
-                        },
-                    );
+                    let possibly_redefined = match possibly_redefined_var_ids.get(var_id) {
+                        Some(possibly_redefined_var_type) => Rc::new(combine_union_types(
+                            var_type,
+                            possibly_redefined_var_type,
+                            self.context.codebase,
+                            CombinerOptions::default(),
+                        )),
+                        None => Rc::clone(var_type),
+                    };
+                    possibly_redefined_var_ids.insert(*var_id, possibly_redefined);
                 }
             } else {
                 self.possibly_redefined_variables = Some(
@@ -823,18 +819,16 @@ where
 
         if let Some(possibly_redefined_var_ids) = &mut self.possibly_redefined_variables {
             for (var_id, var_type) in &case_redefined_vars {
-                possibly_redefined_var_ids.insert(
-                    *var_id,
-                    match possibly_redefined_var_ids.get(var_id) {
-                        Some(possibly_redefined_var_type) => Rc::new(combine_union_types(
-                            var_type,
-                            possibly_redefined_var_type,
-                            self.context.codebase,
-                            CombinerOptions::default(),
-                        )),
-                        None => Rc::clone(var_type),
-                    },
-                );
+                let possibly_redefined = match possibly_redefined_var_ids.get(var_id) {
+                    Some(possibly_redefined_var_type) => Rc::new(combine_union_types(
+                        var_type,
+                        possibly_redefined_var_type,
+                        self.context.codebase,
+                        CombinerOptions::default(),
+                    )),
+                    None => Rc::clone(var_type),
+                };
+                possibly_redefined_var_ids.insert(*var_id, possibly_redefined);
             }
         } else {
             self.possibly_redefined_variables = Some(

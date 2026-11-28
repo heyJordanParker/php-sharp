@@ -348,7 +348,7 @@ fn populate_extern_signatures(codebase: &mut CodebaseMetadata, symbol_references
         signatures.insert(key, Shared::new(stated));
     }
 
-    codebase.extern_signatures = signatures;
+    codebase.extern_signatures = signatures.into();
 }
 
 /// The number of entries one thread populates in a loop before it hands the rest to the others. A pool thread that

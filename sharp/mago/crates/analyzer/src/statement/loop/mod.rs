@@ -1498,18 +1498,16 @@ fn update_loop_scope_contexts<'ctx, A>(
 
         for (variable_id, variable_type) in &loop_scope.possibly_redefined_loop_variables {
             if continue_context.has_variable(variable_id.as_bytes()) {
-                continue_context.locals.insert(
-                    *variable_id,
-                    combine_union_types_rc(
-                        unsafe {
-                            // SAFETY: we know that variable_id exists in continue_context.locals.
-                            continue_context.locals.get(variable_id).unwrap_unchecked()
-                        },
-                        variable_type,
-                        context.codebase,
-                        CombinerOptions::default(),
-                    ),
+                let combined = combine_union_types_rc(
+                    unsafe {
+                        // SAFETY: we know that variable_id exists in continue_context.locals.
+                        continue_context.locals.get(variable_id).unwrap_unchecked()
+                    },
+                    variable_type,
+                    context.codebase,
+                    CombinerOptions::default(),
                 );
+                continue_context.locals.insert(*variable_id, combined);
             }
         }
     } else {

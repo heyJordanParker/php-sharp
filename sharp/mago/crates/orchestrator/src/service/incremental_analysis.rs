@@ -14,6 +14,9 @@ use std::time::Instant;
 
 use foldhash::HashMap;
 use foldhash::HashSet;
+use foldhash::fast::RandomState;
+use mago_word::StableMap;
+use mago_word::StableSet;
 use rayon::prelude::*;
 
 use mago_allocator::LocalArena;
@@ -153,7 +156,7 @@ struct FileState {
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct AnalysisReads {
     /// The sets the file's own analysis read whole.
-    listings: HashSet<Listing>,
+    listings: StableSet<Listing, RandomState>,
     /// What the extension callbacks read while Mago analyzed it.
     extension: ExtensionReads,
 }
@@ -177,11 +180,11 @@ struct Persisted<'state> {
     namespace_classes: Cow<'state, NamespaceClasses>,
     changing_members: Cow<'state, ChangingMembers>,
     extern_namespaces: Cow<'state, ExternNamespaces>,
-    declared_returns: Cow<'state, HashMap<(Word, Word), Option<TypeMetadata>>>,
+    declared_returns: Cow<'state, StableMap<(Word, Word), Option<TypeMetadata>, RandomState>>,
     class_logs: Cow<'state, ClassLogs>,
     /// Each selected file's codebase scan, by its file, which the decoded state takes from the database.
     codebase_scan_files: Vec<(FileId, StoredCodebaseScanFile)>,
-    refinements: Cow<'state, HashMap<FileId, Vec<DeclarationRefinement>>>,
+    refinements: Cow<'state, StableMap<FileId, Vec<DeclarationRefinement>, RandomState>>,
     /// The path of each vendor file the autoloader served, which the decoded state reads again.
     autoloaded: Vec<PathBuf>,
 }
@@ -302,7 +305,7 @@ pub struct IncrementalAnalysisService {
     codebase_scan_files: HashMap<FileId, CodebaseScanFile>,
     /// Each file's declaration refinements, as the last codebase scan that scanned the file gave them. A file whose
     /// refinements change changes every declaration it holds, though its code stays as it was.
-    refinements: HashMap<FileId, Vec<DeclarationRefinement>>,
+    refinements: StableMap<FileId, Vec<DeclarationRefinement>, RandomState>,
     /// Whether this process's extension hosts were never given the codebase scan the service holds, as after
     /// [`Self::restore`], so the next analysis gives it to them.
     codebase_scan_unsent: bool,
@@ -338,7 +341,7 @@ pub struct IncrementalAnalysisService {
     autoloaded: Vec<Arc<File>>,
     /// The return each method that takes its return from its body declares, as its file's last scan gave it, which an
     /// analysis replaces with what the body returns.
-    declared_returns: HashMap<(Word, Word), Option<TypeMetadata>>,
+    declared_returns: StableMap<(Word, Word), Option<TypeMetadata>, RandomState>,
     /// Each extension worker's class log, as the analyses' responses reported it, which each file's reads index.
     class_logs: ClassLogs,
     /// The standard library's codex, which a project's analysis takes the library from, with no file of the library to
@@ -453,7 +456,7 @@ impl IncrementalAnalysisService {
             analysis_snapshots: HashMap::default(),
             codebase_scan_plan: None,
             codebase_scan_files: HashMap::default(),
-            refinements: HashMap::default(),
+            refinements: StableMap::default(),
             codebase_scan_unsent: false,
             stored: Mutex::default(),
             namespace_classes: NamespaceClasses::default(),
@@ -468,7 +471,7 @@ impl IncrementalAnalysisService {
             package_files: HashSet::default(),
             autoloader: None,
             autoloaded: Vec::new(),
-            declared_returns: HashMap::default(),
+            declared_returns: StableMap::default(),
             class_logs: ClassLogs::default(),
             library: None,
             library_scan: CodebaseMetadata::new(),
@@ -3197,7 +3200,7 @@ impl IncrementalAnalysisService {
             aggregated_result.symbol_references.extend(result.symbol_references);
             per_file_issues.insert(file_id, result.issues);
             if !listings.is_empty() {
-                reads_by_file.insert(file_id, AnalysisReads { listings, ..AnalysisReads::default() });
+                reads_by_file.insert(file_id, AnalysisReads { listings: listings.into(), ..AnalysisReads::default() });
             }
             snapshots.extend(snapshot);
         }
@@ -3616,8 +3619,8 @@ pub(crate) fn resolve_member_reads<'files>(
 }
 
 /// The refinements of each file among `refinements`, in the order the codebase scan gave them.
-fn by_file(refinements: &[DeclarationRefinement]) -> HashMap<FileId, Vec<DeclarationRefinement>> {
-    let mut files: HashMap<FileId, Vec<DeclarationRefinement>> = HashMap::default();
+fn by_file(refinements: &[DeclarationRefinement]) -> StableMap<FileId, Vec<DeclarationRefinement>, RandomState> {
+    let mut files: StableMap<FileId, Vec<DeclarationRefinement>, RandomState> = StableMap::default();
     for refinement in refinements {
         files.entry(refinement.file_id()).or_default().push(refinement.clone());
     }
@@ -4156,6 +4159,48 @@ mod tests {
         let (observed, expected): (Vec<_>, Vec<_>) =
             encodings.into_iter().map(|(name, parts, encoded)| ((name, parts), (name, encoded.to_vec()))).unzip();
         assert_eq!(observed, expected);
+    }
+
+    #[test]
+    fn a_stored_part_encodes_to_the_same_bytes_again_and_after_it_is_decoded() {
+        use std::fmt::Write;
+
+        let mut methods = String::new();
+        let mut values = String::new();
+        for n in 0..24u32 {
+            let next = (n + 1) % 24;
+            writeln!(
+                methods,
+                "public function m{n}(Value $value): int {{ return $value->v{n}() + $this->m{next}($value); }}"
+            )
+            .unwrap();
+            writeln!(values, "public function v{n}(): int {{ return {n}; }}").unwrap();
+        }
+        let db = make_database(vec![
+            ("src/a.php", format!("<?php\nclass Value {{\n{values}}}\n").leak()),
+            ("src/b.php", format!("<?php\nclass User {{\n{methods}}}\n").leak()),
+            ("src/c.php", "<?php\nfunction total(User $user, Value $value): int { return $user->m0($value); }\n"),
+        ]);
+        let mut service = make_service(&db);
+        service.analyze().expect("the analysis runs");
+        let store = tempfile::tempdir().unwrap();
+        let objects = Objects::at(store.path());
+        let root = service.persist(b"key", &objects).expect("the state is stored").expect("the service holds state");
+        let tree = objects.read_tree(root).expect("the tree reads");
+
+        let mut differing = Vec::new();
+        for (name, _, id) in tree.iter().filter(|(name, ..)| *name != STATE) {
+            let stored = objects.read_blob(id).expect("the part reads");
+            let (part, _) = bincode::serde::decode_from_slice::<PartBlob, _>(&stored, bincode::config::standard())
+                .expect("the part decodes");
+            let once = encode(&part).expect("the part encodes");
+            let twice = encode(&part).expect("the part encodes");
+            if once != stored || twice != stored {
+                differing.push(String::from_utf8_lossy(name).into_owned());
+            }
+        }
+
+        assert_eq!(differing, Vec::<String>::new());
     }
 
     #[test]
