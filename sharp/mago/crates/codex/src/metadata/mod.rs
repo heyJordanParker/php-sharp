@@ -1259,18 +1259,25 @@ impl CodebaseMetadata {
         }
     }
 
-    /// Whether `class` has the `parse` spec section 10 gives a struct or a PHP# class, which reads a `Map<string, Any?>`
-    /// or an object, rather than one it declares, inherits from a parent that declares one, or none. The codex's spans
-    /// the whole type, which no declared member does. A backed struct's reads its value instead.
+    /// Whether `class` declares the `parse` spec section 10 gives a struct or a PHP# class, whatever its backing, rather
+    /// than one it declares, inherits from a parent that declares one, or none: the codex marks each method it makes
+    /// `GENERATED`.
     #[must_use]
-    pub fn parses(&self, class: Word) -> bool {
+    pub fn generates_parse(&self, class: Word) -> bool {
         let Some(metadata) = self.get_class_like(class) else {
             return false;
         };
 
-        metadata.struct_backing_type.is_none()
-            && self.get_declaring_method_class(class, word("parse")) == Some(metadata.name)
-            && self.get_method(class, word("parse")).is_some_and(|parse| parse.span == metadata.span)
+        self.get_declaring_method_class(class, word("parse")) == Some(metadata.name)
+            && self.get_method(class, word("parse")).is_some_and(|parse| parse.flags.contains(MetadataFlags::GENERATED))
+    }
+
+    /// Whether `class` has the `parse` spec section 10 gives a struct or a PHP# class, which reads a `Map<string, Any?>`
+    /// or an object, as [`Self::generates_parse`] says. A backed struct's reads its value instead.
+    #[must_use]
+    pub fn parses(&self, class: Word) -> bool {
+        self.generates_parse(class)
+            && self.get_class_like(class).is_some_and(|metadata| metadata.struct_backing_type.is_none())
     }
 
     /// The family above `class`, spec section 10: the parent class, interface or enum marked `[Tag]` whose `parse`

@@ -1,0 +1,6 @@
+namespace App.Probe;
+
+// A backed struct, whose parse reads its value, spec section 10, and runs no code with an effect.
+internal struct UserId : int
+{
+}
