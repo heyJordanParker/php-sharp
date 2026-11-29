@@ -1,11 +1,13 @@
 namespace ExactNames;
 
 import Lib.Grid;
-import Lib.Witness;
 
 public class Shelf : Grid, Countable, JsonSerializable
 {
     private int position = 0;
+
+    // Each protocol call PHP makes that gives no value, in order, so the test shows which ran.
+    public List<string> calls { get; set; } = [];
 
     public override bool offsetExists(Any? offset) => offset == "book";
 
@@ -13,12 +15,12 @@ public class Shelf : Grid, Countable, JsonSerializable
 
     public override void offsetSet(Any? offset, Any? value)
     {
-        Witness.say("offsetSet\n");
+        this.calls.add("offsetSet");
     }
 
     public override void offsetUnset(Any? offset)
     {
-        Witness.say("offsetUnset\n");
+        this.calls.add("offsetUnset");
     }
 
     public override Any? current() => this.position * 10;

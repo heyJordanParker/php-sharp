@@ -1,7 +1,5 @@
 namespace App;
 
-import Lib.Witness;
-
 public class Pair<TKey, TValue>
 {
     public Pair(public TKey key { get; }, public TValue value { get; })
@@ -10,7 +8,6 @@ public class Pair<TKey, TValue>
 
     public Pair.flipped(TValue value, TKey key) : this(key, value)
     {
-        Witness.see(this);
     }
 
     public Pair<TValue, TKey> flippedOver() => new Pair<TValue, TKey>.flipped(this.key, this.value);

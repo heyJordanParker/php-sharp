@@ -1,0 +1,14 @@
+namespace App;
+
+// A generic class whose constructor reads its own type arguments, so a test shows they are there before it returns.
+public class ConstructedList<TItem : DatabaseEntity>
+{
+    public List<string> typeArguments { get; set; } = [];
+
+    public required ConstructedList()
+    {
+        this.typeArguments = Class.of(this).typeArguments().map(type => type.name());
+    }
+
+    public Self copy() => new Self();
+}
