@@ -78,9 +78,10 @@ def require_one_in_progress(event: dict) -> None:
         deny(f"This edit leaves {in_progress(after)} intake entries marked (in progress). One entry is worked at a time: "
              "mark the others (waiting on …) or (paused at …) with where each stopped (TRIAGE.md).")
     # A time typed by hand drifted 4 to 5 hours ahead of `date -u` for a whole evening (retro, 11-29 22:3xZ), so each
-    # `MM-DD HH:MMZ` or `MM-DD HH:MxZ` stamp an edit adds is within 20 minutes of now, in UTC.
+    # `MM-DD HH:MxZ` stamp an edit adds, the form that marks when the maintainer read or decided something, is within
+    # 30 minutes of now, in UTC. A time with its exact minutes cites a record, as a run, a comment or a log line.
     now = datetime.datetime.now(datetime.timezone.utc)
-    stamp_pattern = r"\b(\d\d-\d\d) (\d\d):(\d)[\dx]Z"
+    stamp_pattern = r"\b(\d\d-\d\d) (\d\d):(\d)xZ"
     kept = set(re.findall(stamp_pattern, given.get("old_string", "") if tool == "Edit" else before))
     for day, hour, tens in set(re.findall(stamp_pattern, given.get("new_string", "") if tool == "Edit" else after)) - kept:
         stamp = now.replace(month=int(day[:2]), day=int(day[3:]), hour=int(hour), minute=int(tens) * 10, second=0)
