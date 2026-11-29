@@ -8080,6 +8080,24 @@ fn get_or_null_to_set_and_to_list_lower_to_php_on_the_array() {
     );
 }
 
+/// `parse` on a `Class<Object>` runs inlined as `\Sharp\Internal\parseAs($type, $value, false, 'Object,
+/// Sharp.ParseError')`: the type arguments of the `Result` the call gives, so the engine makes a
+/// `Result<Object, ParseError>` whatever class the value holds.
+#[test]
+fn parse_on_a_class_object_passes_the_result_type_it_gives() {
+    // `ClassMembers.parse` alone, since the rest of `ClassMembers` reads types the test's library doesn't declare.
+    let class_members = (
+        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/ClassMembers.sharp",
+        "namespace Sharp;\n\nimport Sharp.Internal;\n\nextern Internal.parseAs uses none;\n\npublic static class ClassMembers\n{\n    extension<T>(Class<T> type)\n    {\n        public Result<T, ParseError> parse(Any? value)\n            => Internal.parseAs(type, value, false);\n    }\n}\n",
+    );
+    let code = method_with("void run(Class<Object> type)", "        let parsed = type.parse([:]);\n");
+    let standard = [class_members, common::PARSE_LIBRARY[0], common::PARSE_LIBRARY[1], common::PARSE_LIBRARY[2]];
+    let body = Lowered::inlining(&code, &[], &standard).body();
+
+    assert!(body.contains(r#"ZVAL "Sharp\\Internal\\parseAs""#), "{body}");
+    assert!(body.contains(r#"ZVAL "Object, Sharp.ParseError""#), "{body}");
+}
+
 /// ```php
 /// $held = \Sharp\Internal\contains($tags, $tag);
 /// $at = \Sharp\Internal\indexOf($tags, 'vip');

@@ -326,7 +326,7 @@ function jsonDecode(string $json): mixed {}
  *
  * @return \Sharp\Result<T, \Sharp\ParseError>
  */
-function parseAs(string $type, mixed $value, bool $text): object {}
+function parseAs(string $type, mixed $value, bool $text, #[TakesResultType] ?string $resultType = null): object {}
 
 /**
  * The variant of the family `$family` that `$value` names under the family's key, read as `parseAs` reads it.
