@@ -8,6 +8,7 @@ A plain PHP library's effect is declared once in the project with `extern`, such
 
 ### Chosen: one `extern` per class, method or function
 
+<!-- example decision-016-chosen-1: alone -->
 ```csharp
 // app/Stubs/Stripe.sharp
 namespace App.Stubs;
@@ -18,6 +19,16 @@ extern StripeClient uses Http;   // compiles: the one declaration in the project
 extern StripeClient;             // compile error: StripeClient already has an extern declaration
 ```
 
+<!-- example decision-016-chosen-2
+namespace App.Sync;
+
+import App.Cart;
+import App.Charge;
+import App.Contact;
+
+public interface PaymentGateway { Charge charge(Cart cart) uses Http; }
+public interface AudienceSync { void sync(Contact contact); }
+-->
 ```csharp
 import Stripe.StripeClient;
 import Mailchimp.Mailchimp;
@@ -35,6 +46,7 @@ public class MailchimpSync : AudienceSync
 
 ### Rejected: a `foreign` wrapper class per library
 
+<!-- example decision-016-rejected-1: ignore a rejected option -->
 ```csharp
 public foreign class Stripe
 {
@@ -51,6 +63,7 @@ Each library needs a class that repeats every method it uses, before any PHP# co
 
 ### Rejected: a `uses PHP` catch-all
 
+<!-- example decision-016-rejected-2: ignore a rejected option -->
 ```csharp
 public interface AudienceSync
 {
@@ -62,6 +75,7 @@ An implementation may then reach the network, the database or the clock, and the
 
 ### Rejected: the effect written on each import
 
+<!-- example decision-016-rejected-3: ignore a rejected option -->
 ```csharp
 import Stripe.StripeClient uses Http;       // not PHP#: in one file
 import Stripe.StripeClient uses Database;   // not PHP#: in another file, which disagrees

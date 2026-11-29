@@ -8,6 +8,15 @@
 
 ### Chosen: one form
 
+<!-- example decision-017-chosen
+public class Example
+{
+    public void run<TItem>(LegacyCart legacy)
+    {
+        …
+    }
+}
+-->
 ```csharp
 Class<Order> type = typeof(Order);   // compiles: the checker types it Class<Order>
 type.attributes<Listen>();           // compiles
@@ -17,6 +26,7 @@ legacy.register(typeof(Order));      // compiles; runs: plain PHP receives "App\
 
 ### Rejected: a class pointer plus `nameof`
 
+<!-- example decision-017-rejected: ignore a rejected option -->
 ```csharp
 Class<Order> type = typeof(Order);   // compiles: a class pointer, for PHP# code
 string name = nameof(Order);         // not PHP#: a second form, for the class-name string

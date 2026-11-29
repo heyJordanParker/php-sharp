@@ -8,6 +8,10 @@ A `Map` read is handled where it is read, with `??`, `?.`, `is`, `as`, `match` o
 
 ### Chosen: a read gives `TValue?`
 
+<!-- example decision-019-chosen: statements alone
+private void charge(int price) { }
+string plan = "pro";
+-->
 ```csharp
 Map<string, int> prices = ["basic": 900, "pro": 2900];
 int price = prices["pro"];                                  // compile error: handle a missing "pro" with ??, or read it with get
@@ -20,6 +24,7 @@ Data with fixed keys is a class, so a `Map` holds keys that come from outside, w
 
 ### Rejected: a read gives `TValue` and throws when the key is missing
 
+<!-- example decision-019-rejected: ignore a rejected option -->
 ```csharp
 Map<string, int> prices = ["basic": 900, "pro": 2900];
 int price = prices[plan];   // compiles; runs: throws when plan is missing

@@ -8,6 +8,11 @@
 
 ### Chosen: `return`, `continue` and `break` after `??`
 
+<!-- example decision-021-chosen: members
+private Map<string, int> prices = ["pro": 2900];
+private Map<int, Customer> customers = [:];
+private void charge(Customer customer, int price) { }
+-->
 ```csharp
 public void renewAll(List<int> customerIds, string plan)
 {
@@ -23,6 +28,7 @@ Every early exit has the same form as `?? throw`, on the line that reads the val
 
 ### Rejected: only `?? throw`
 
+<!-- example decision-021-rejected-1: ignore a rejected option -->
 ```csharp
 public void renewAll(List<int> customerIds, string plan)
 {
@@ -38,6 +44,7 @@ public void renewAll(List<int> customerIds, string plan)
 
 ### Rejected: a block that runs only when the value is not null
 
+<!-- example decision-021-rejected-2: ignore a rejected option -->
 ```csharp
 this.customers[id]?.let(customer => this.charge(customer, price));   // not PHP#: a let block after ?.
 ```
