@@ -570,6 +570,16 @@ impl<'ast, 'arena> Outliner<'ast, 'arena> {
         self.class_scope().and_then(|scope| scope.properties.get(name)).and_then(|hint| self.type_name(hint))
     }
 
+    /// Whether `expression` is `global` in the standard library, a file whose namespace is `Sharp` or under it, where
+    /// it names PHP's root namespace, as the compiler reads it. Only the standard library compiles in that namespace.
+    fn is_root_namespace(&self, expression: &Expression<'_>) -> bool {
+        let in_standard_library =
+            self.namespace.as_deref().is_some_and(|namespace| namespace == "Sharp" || namespace.starts_with("Sharp."));
+
+        in_standard_library
+            && matches!(expression, Expression::ConstantAccess(access) if access.name.value() == b"global")
+    }
+
     fn is_this(&self, expression: &Expression<'_>) -> bool {
         match expression {
             Expression::ConstantAccess(access) => matches!(self.names.binding(&access.name), Some(Binding::This)),
@@ -1259,6 +1269,14 @@ impl<'ast, 'arena> MutWalker<'ast, 'arena, ()> for Outliner<'ast, 'arena> {
     }
 
     fn walk_in_method_call(&mut self, call: &'ast MethodCall<'arena>, _: &mut ()) {
+        if self.is_root_namespace(call.object)
+            && let ClassLikeMemberSelector::Identifier(function) = &call.method
+        {
+            let target = Some(String::from_utf8_lossy(function.value).into_owned());
+            self.refer(function.value, function.span, ReferenceKind::Call, None, target);
+
+            return;
+        }
         let receiver_type = match self.names.static_call_class(call) {
             Some(class) => self.class_name(&class.name),
             None => self.receiver_type(call.object),
