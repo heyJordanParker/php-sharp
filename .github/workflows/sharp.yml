@@ -135,11 +135,14 @@ jobs:
         run: echo "$TOKEN" | docker login ghcr.io --username "${{ github.actor }}" --password-stdin
       # sharp/build/cargo is the CARGO_HOME of cargo in the sharp/docker image, so every build of the job reads this
       # config. Without debug info a Mago test binary holds 142 MB where it held 235, so the test binaries MAGO's slices
-      # download are smaller, and a panic still names its file and line.
+      # download are smaller, and a panic still names its file and line. Build scripts' dependencies take the same setting,
+      # so they are the normal build's units, as sharp/mago/Cargo.toml's [profile.dev.build-override] keeps them locally:
+      # with line tables there and none here, cargo compiled 107 crates a second time for build scripts, 109.1 of the
+      # build's 814.9 unit-seconds on run 46230394752 (#1259).
       - name: Build without debug info in the sharp/docker image
         run: |
           mkdir -p sharp/build/cargo
-          printf '[profile.dev]\ndebug = false\n' > sharp/build/cargo/config.toml
+          printf '[profile.dev]\ndebug = false\n\n[profile.dev.build-override]\ndebug = false\n' > sharp/build/cargo/config.toml
       - name: Build the engine the suites run on and mago links
         run: sharp/docker/run sharp/bin/build-mago --engine --debug
       # cargo's --timings report of the build, uploaded below, so every run carries the split of its mago build by unit,

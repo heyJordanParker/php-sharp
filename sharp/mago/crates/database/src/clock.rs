@@ -54,14 +54,12 @@ impl Clock for SystemClock {
 
 /// A clock that holds a set instant until [`FakeClock::advance`] moves it, and whose sleep moves it by the sleep, as
 /// tokio's paused clock advances a sleep at once.
-#[cfg(any(test, feature = "test-util"))]
 #[derive(Debug)]
 pub struct FakeClock {
     started: Instant,
     moved: std::sync::Mutex<Duration>,
 }
 
-#[cfg(any(test, feature = "test-util"))]
 impl FakeClock {
     /// A clock at the instant it is made.
     #[must_use]
@@ -81,14 +79,12 @@ impl FakeClock {
     }
 }
 
-#[cfg(any(test, feature = "test-util"))]
 impl Default for FakeClock {
     fn default() -> Self {
         Self::new()
     }
 }
 
-#[cfg(any(test, feature = "test-util"))]
 impl Clock for FakeClock {
     fn now(&self) -> Instant {
         self.started + self.moved()
