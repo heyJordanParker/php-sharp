@@ -906,6 +906,21 @@ function methodType(string $type, string $name): string {}
 function parameters(string $type, string $name): array {}
 
 /**
+ * Whether the method `$name` of the class the class value `$type` names is static, virtual, abstract and an override,
+ * in that order, an accessor's `$name::get` and `$name::set` by its property's modifiers. The standard library's
+ * `Method.isStatic`, `isVirtual`, `isAbstract` and `isOverride` read them.
+ *
+ * @return array{0: bool, 1: bool, 2: bool, 3: bool}
+ */
+function methodFacts(string $type, string $name): array {}
+
+/**
+ * The `Visibility` that reaches the method `$name` of the class the class value `$type` names, an accessor's
+ * `$name::set` by the access modifier of its property's write. The standard library's `Method.visibility` returns it.
+ */
+function methodVisibility(string $type, string $name): \Sharp\Visibility {}
+
+/**
  * A value of the function type the class value `$type` names that calls the method `$method` that `$class` declares, or
  * the accessor `$name::get` or `$name::set`, as a direct call from the caller's code would: an instance one on the
  * receiver of the class `$readOn` names it takes first, the one its `Method` was read from, and a static one on that

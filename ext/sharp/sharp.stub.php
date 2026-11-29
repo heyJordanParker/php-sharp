@@ -146,6 +146,10 @@ function methodType(string $type, string $name): string {}
 
 function parameters(string $type, string $name): array {}
 
+function methodFacts(string $type, string $name): array {}
+
+function methodVisibility(string $type, string $name): \Sharp\Visibility {}
+
 function arrayOf(mixed $value, mixed $receiver = null): mixed {}
 
 function returned(mixed $result, object|string|null $implementer, string $method, string $types, string $target): mixed {}
