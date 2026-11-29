@@ -85,6 +85,22 @@ def unrunnable_steps():
     return missing
 
 
+def reviews():
+    """Each open pull request's head that carries no REVIEW status, which the queue waits for (#1328): the maintainer
+    reads its diff against its brief and rules each call the brief didn't make while its run goes, since #1297 landed
+    three unruled calls on 11-29 before its diff was read."""
+    try:
+        prs = json.loads(subprocess.run(
+            ["gh", "pr", "list", "--repo", "heyJordanParker/php-sharp", "--state", "open", "--json",
+             "number,headRefOid,statusCheckRollup"], capture_output=True, text=True, timeout=20).stdout or "[]")
+    except (subprocess.TimeoutExpired, json.JSONDecodeError) as error:
+        return f"REVIEW, ACT FIRST: the open pull requests couldn't be read: {error}.\n\n"
+    waiting = [f"#{pr['number']} at {pr['headRefOid'][:11]}" for pr in prs
+               if not any(check.get("context") == "REVIEW" and check.get("state") == "SUCCESS"
+                          for check in pr.get("statusCheckRollup") or [])]
+    return f"REVIEW, ACT FIRST: read each diff against its brief, then post REVIEW: {', '.join(waiting)}\n\n" if waiting else ""
+
+
 def lanes():
     """Each lane state.md names, with its builder's type and minutes since its transcript last changed."""
     try:
@@ -416,7 +432,7 @@ def main():
                  "TICK INPUT STALE: this tick's prompt is more than its name. Recreate the tick: `CronList`, "
                  "`CronDelete` the job, then `CronCreate` at `7,37 * * * *` with exactly what "
                  "`python3 .claude/hooks/maintain_tick.py cron-prompt` prints.\n\n")
-        context = f"{stale}{mods_off(event.get('session_id', ''))}{lanes()}\n\n{measured}\n\n{speed_entries(measured)}\n{backlog()}\n{upstream_engine()}\n\n{bench}"
+        context = f"{stale}{mods_off(event.get('session_id', ''))}{reviews()}{lanes()}\n\n{measured}\n\n{speed_entries(measured)}\n{backlog()}\n{upstream_engine()}\n\n{bench}"
         # The language owner, 11-29: the status and its bars reach him on every tick by themselves, so the report goes
         # to him as the hook's systemMessage, which Claude Code shows the person, besides the maintainer's context.
         json.dump({"systemMessage": report(), "hookSpecificOutput": {"hookEventName": hook, "additionalContext": context}},

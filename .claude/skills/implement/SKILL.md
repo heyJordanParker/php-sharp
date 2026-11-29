@@ -5,14 +5,13 @@ description: Build one PHP# issue from its agent brief, failing test first, and 
 
 # Implement
 
-Build the work one issue's agent brief describes. The brief is the contract: its decided design, its acceptance criteria and its scope.
+Build the work one issue's agent brief describes. The brief is the contract, and you make no call it didn't: a behavior, name, message, deleted test or cost it doesn't decide is a question on the issue, and that part waits.
 
-Each message you receive that starts `/implement` is this skill. Invoke it with the Skill tool, `implement`, before anything else, because that loads this file as it is now, and the maintainer changes it between dispatches.
+Invoke this skill with the Skill tool on each `/implement` message, before anything else: the maintainer changes it between dispatches.
 
 ## 1. Read the issues
 
 The task is a batch of one or more issues. Build them in the order named, commit and push each as its criteria pass, then report once for the batch. Before you start, run `gh issue view <number> --repo heyJordanParker/php-sharp --comments` for each, and state its title and newest comment's time, which matches the dispatch's. The latest `## Agent Brief` comment is the contract, and each later comment that opens with `Brief update:` changes it. A batch can name an issue you built before, because a `Brief update:` on it is work you haven't done yet. An issue with no `## Agent Brief` or `## Research brief` comment has no contract yet: report that and build nothing for it.
-Never: skipping the read of an issue because you built it before.
 A `/implement` that names the issue you're already building means a new comment arrived on it: run that `gh issue view` again the moment it arrives, stop each run the comment rules out, and follow it.
 
 Name a public member the brief left unnamed with `/naming`. A private helper and a test fixture keep the plain name you first wrote, with no naming review.

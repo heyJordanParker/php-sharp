@@ -134,6 +134,13 @@ def main() -> None:
         if not re.search(rf"\bmail {mail}\b", INTAKE.read_text()):
             deny(f"Mail {mail} has no intake entry. Enter it in ~/.claude/orchestrate/php-sharp/intake.md with "
                  f"`source: <session>, mail {mail}` and its triage boxes (TRIAGE.md), then send the answer.")
+    # A REVIEW status admits a pull request's head to the queue (#1328, bors-ng's r+), so it follows my reading of that
+    # head's diff against its brief, each call the brief didn't make ruled: #1297 shipped three unruled calls (11-29).
+    for head in re.findall(r"\bstatuses/([0-9a-f]{7,40})\b(?=[^\n]*\bcontext=REVIEW\b)", command):
+        if not re.search(rf"^- \[x\] diff {head[:11]}\b", INTAKE.read_text(), re.MULTILINE):
+            deny(f"Head {head[:11]} has no `- [x] diff {head[:11]} (#<pr>): read: <what the diff does against each "
+                 "criterion>, outside the brief: <each call it made, and my ruling, or none>` box in intake. Read the "
+                 "diff first (SKILL.md section 5).")
     for match in re.finditer(r"\bgh issue (create|comment|edit)\b(?:\s+(\d+))?", command):
         invocation = re.split(r"\s(?:&&|\|\||;)\s|\n(?!\s)", command[match.start():], maxsplit=1)[0]
         check(event, match, body_of(invocation))
