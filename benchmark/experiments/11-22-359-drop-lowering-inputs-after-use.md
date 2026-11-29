@@ -1,0 +1,1 @@
+- 11-22 edit peak memory: drop the lowering inputs after use (#359, 4a39627efa0): -10.5 MiB, 16 of 16 pairs identical; kept

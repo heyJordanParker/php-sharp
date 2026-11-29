@@ -24,6 +24,7 @@ use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::r#extern::extern_namespace_classes;
 use mago_codex::scanner::scan_program;
 use mago_database::file::File;
+use mago_database::file::FileType;
 use mago_database::file::FolderNamespace;
 use mago_names::resolver::ChangingMembers;
 use mago_names::resolver::ExternNamespaces;
@@ -191,11 +192,14 @@ pub fn checked_inlining<R>(
     checked_file(&fixture_file(path, code), library, forms, then)
 }
 
-/// The file `path` holding `code`, as the loader marks it: the standard library's under its folder, and a test file, one
-/// an `autoload-dev` folder holds, under `tests/`.
+/// The file `path` holding `code`, as the loader marks it: the standard library's under its folder, a library's another
+/// package installed in `vendor/`, and a test file, one an `autoload-dev` folder holds, under `tests/`.
 fn fixture_file(path: &str, code: &str) -> File {
     let mut file = File::ephemeral(Cow::Owned(path.as_bytes().to_vec()), Cow::Owned(code.as_bytes().to_vec()));
     file.is_standard_library = path.starts_with(STANDARD_LIBRARY);
+    if path.starts_with("vendor/") && !file.is_standard_library {
+        file.file_type = FileType::Vendored;
+    }
     if path.starts_with("tests/") {
         file.folder_namespace = Some(FolderNamespace::Test);
     }

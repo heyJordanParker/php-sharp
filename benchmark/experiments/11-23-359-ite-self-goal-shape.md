@@ -1,0 +1,1 @@
+- 11-23 law proving: `ite_self` goal shape (#359, 351532ae157): one law 0.229x, corpus 1.036x, one law 1.128x; dropped: the corpus grew, superseded by #712

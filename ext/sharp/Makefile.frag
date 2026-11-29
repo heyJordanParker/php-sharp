@@ -8,12 +8,14 @@ $(builddir)/target/release/libsharp.a: sharp-always
 
 # The engine's build ID names the commit, the change to the engine's sources since it, and the Rust library it links, so
 # a build of the same sources writes the same ID, and nothing that includes it compiles again. An edit outside the
-# engine's sources, as under sharp/, docs/ or a tests folder, leaves it as it was. A tree with no commit to name takes
-# the time instead, so two of its builds never share an ID.
+# engine's sources, as under sharp/, docs/ or a tests folder, leaves it as it was. A tree with no repository, as the
+# image's source holds one commit's checkout without .git, names the commit SHARP_SOURCE_COMMIT gives, as an OCI image
+# records its source revision, so its make and make install write one ID (#1230). A tree with neither takes the time,
+# so two of its builds never share an ID.
 SHARP_ENGINE_SOURCES = Zend main ext sapi TSRM build configure.ac ':(exclude,glob)**/tests/**'
 $(builddir)/sharp_build_id.h: $(builddir)/target/release/libsharp.a sharp-always
 	@id=`git -C $(top_srcdir) rev-parse HEAD`; \
-	if test -z "$$id"; then id="+`date -u +%Y%m%dT%H%M%SZ`"; \
+	if test -z "$$id"; then id="$${SHARP_SOURCE_COMMIT:-+`date -u +%Y%m%dT%H%M%SZ`}"; \
 	elif ! git -C $(top_srcdir) diff --quiet HEAD -- $(SHARP_ENGINE_SOURCES); then \
 		id="$$id+`git -C $(top_srcdir) diff HEAD -- $(SHARP_ENGINE_SOURCES) | cksum | tr ' ' -`"; \
 	fi; \

@@ -2460,16 +2460,17 @@ fn create_enum_methods(codebase: &mut CodebaseMetadata, class_like: &mut ClassLi
 
     if let Some(backing_type) = backing_type {
         let value = || create_parameter("$value", TUnion::from_vec(vec![backing_type.clone()]), span);
-        let from_method = create_static_method(
+        let mut from_method = create_static_method(
             "from",
             span,
             vec![value()],
             enum_instance_union(enum_name_word),
             vec![TypeMetadata::new(get_named_object(word("ValueError"), None), span)],
         );
+        from_method.flags |= MetadataFlags::BUILTIN;
         add_method(codebase, b"from", class_like, from_method);
 
-        let try_from_method = create_static_method(
+        let mut try_from_method = create_static_method(
             "tryFrom",
             span,
             vec![value()],
@@ -2479,13 +2480,16 @@ fn create_enum_methods(codebase: &mut CodebaseMetadata, class_like: &mut ClassLi
             ]),
             vec![],
         );
+        try_from_method.flags |= MetadataFlags::BUILTIN;
         add_method(codebase, b"tryFrom", class_like, try_from_method);
     }
 
     let case_list = enum_instance_union(enum_name_word);
     let cases_return_type =
         if class_like.enum_cases.is_empty() { get_list(case_list) } else { get_non_empty_list(case_list) };
-    let cases_method = create_static_method("cases", span, vec![], cases_return_type, vec![]);
+    // PHP implements an enum's `cases`, `from` and `tryFrom`, so each is built in, as PHP's internal functions are.
+    let mut cases_method = create_static_method("cases", span, vec![], cases_return_type, vec![]);
+    cases_method.flags |= MetadataFlags::BUILTIN;
     add_method(codebase, b"cases", class_like, cases_method);
 }
 

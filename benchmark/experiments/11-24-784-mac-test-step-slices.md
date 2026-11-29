@@ -1,0 +1,1 @@
+- 11-24 Mac test step: the spec and README examples in 36 slices of 10 weighed by their seconds, and the fixture compile on every slot (#784, 732e0bb80f3): test step 1,090 s -> 898 s, longest spec unit 765.9 s -> 202.6 s, last spec unit's end 543 s into the step (run 45389050052 -> 45470354190); kept
