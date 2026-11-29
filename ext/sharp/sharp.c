@@ -6249,14 +6249,12 @@ static zend_class_entry *sharp_library_class(const char *name, size_t length)
 
 /* What one reflection call builds its values with, see sharp_reflection_open: the class of the values it gives, and
  * `Sharp\Parameter` when they hold parameters, the cases of `Sharp\Visibility` in sharp_visibility_words' order, and
- * the index of each class's declaration lines it reads, see sharp_declared_line, which lives only for the call, and the
- * words of the member it reads, which each member's read empties. */
+ * the index of each class's declaration lines it reads, see sharp_declared_line, which lives only for the call. */
 typedef struct {
 	zend_class_entry *value;
 	zend_class_entry *parameter;
 	zend_object *visibility[4];
 	HashTable indexes;
-	smart_str words;
 } sharp_reflection;
 
 /* The access modifiers, spec section 5, in the order of the cases of `Sharp\Visibility`. */
@@ -6294,7 +6292,6 @@ static bool sharp_reflection_open(sharp_reflection *reflection, const char *name
 		reflection->visibility[i] = zend_enum_get_case_cstr(visibility, cases[i]);
 	}
 	zend_hash_init(&reflection->indexes, 8, NULL, sharp_declared_index_free, false);
-	reflection->words = (smart_str) {0};
 
 	return true;
 }
@@ -6302,17 +6299,6 @@ static bool sharp_reflection_open(sharp_reflection *reflection, const char *name
 static void sharp_reflection_close(sharp_reflection *reflection)
 {
 	zend_hash_destroy(&reflection->indexes);
-	smart_str_free(&reflection->words);
-}
-
-/* `reflection`'s words, emptied for the next member's read. */
-static smart_str *sharp_reflection_words(sharp_reflection *reflection)
-{
-	if (reflection->words.s) {
-		ZSTR_LEN(reflection->words.s) = 0;
-	}
-
-	return &reflection->words;
 }
 
 /* Builds in `value` an object of `ce` that holds `slots`, `count` of them, which it takes: one for each stored
@@ -6475,42 +6461,18 @@ static const sharp_type *sharp_function_parameters(zval *parameters, sharp_refle
 }
 
 /* Builds in `method` the `Sharp\Method` of the method `name` that `declaring` declares, read on the class value
- * `read_on`, spec section 25: the modifiers `modifiers` give and the access modifier `visibility`, of `length` bytes.
- * Its type and parameters are read when `Method.type` and `Method.parameters()` ask for them. False with an
- * exception. */
-static bool sharp_method_value(zval *method, const sharp_reflection *reflection, zend_string *read_on,
-	zend_string *declaring, zend_string *name, const sharp_modifiers *modifiers, const char *visibility, size_t length)
+ * `read_on`, spec section 25, holding what ReflectionClass::getMethods() builds a ReflectionMethod of, its name and
+ * its class. Its modifiers, its access modifier, its type and its parameters are read when asked for, see
+ * Sharp_Internal_methodFacts. False with an exception. */
+static bool sharp_method_value(
+	zval *method, const sharp_reflection *reflection, zend_string *read_on, zend_string *declaring, zend_string *name)
 {
-	zval slots[8];
-	if (!sharp_visibility_case(reflection, visibility, length, &slots[7])) {
-		return false;
-	}
+	zval slots[3];
 	ZVAL_STR_COPY(&slots[0], read_on);
 	ZVAL_STR_COPY(&slots[1], declaring);
 	ZVAL_STR_COPY(&slots[2], name);
-	ZVAL_BOOL(&slots[3], modifiers->is_static);
-	ZVAL_BOOL(&slots[4], modifiers->is_virtual);
-	ZVAL_BOOL(&slots[5], modifiers->is_abstract);
-	ZVAL_BOOL(&slots[6], modifiers->is_override);
 
-	return sharp_reflection_value(method, reflection->value, slots, 8);
-}
-
-/* Builds in `method` the `Sharp\Method` of `func`, read on the class value `read_on` of `ce`, spec section 25, with its
- * modifiers as sharp_method_declaration reads them. False with an exception. */
-static bool sharp_function_method(zval *method, sharp_reflection *reflection, zend_string *read_on,
-	const zend_function *func, const zend_class_entry *ce)
-{
-	smart_str *words = sharp_reflection_words(reflection);
-	sharp_declaration declaration;
-	sharp_method_declaration(func, ce, words, &reflection->indexes, &declaration);
-	smart_str_free(&declaration.written);
-	smart_str_0(words);
-	sharp_modifiers modifiers = sharp_modifiers_of(words);
-	const char *visibility = sharp_visibility_word(func->common.fn_flags);
-
-	return sharp_method_value(method, reflection, read_on, func->common.scope->name, func->common.function_name,
-		&modifiers, visibility, strlen(visibility));
+	return sharp_reflection_value(method, reflection->value, slots, 3);
 }
 
 /* The method `name` of `ce`, by the key the engine gives it: as written in a class with exact names, spec section 24,
@@ -7143,26 +7105,8 @@ ZEND_FUNCTION(Sharp_Internal_accessors)
 	const zend_property_info *info = found.info;
 	const zend_function *get = found.get;
 	const zend_class_entry *declaring = sharp_named_property_declaring(&found);
-	smart_str words = {0};
-	sharp_declaration declaration;
-	bool declared = true;
-	if (get) {
-		declared = sharp_static_accessor_declaration(get, ZSTR_VAL(name), &words, NULL, &declaration);
-	} else {
-		sharp_property_declaration(info, ce, &words, NULL, &declaration);
-		smart_str_free(&declaration.written);
-	}
-	smart_str_0(&words);
-	if (!declared) {
-		smart_str_free(&words);
-		zend_throw_error(NULL, "PHP# reads no type for %s::$%s. This is a bug in PHP#", ZSTR_VAL(declaring->name),
-			ZSTR_VAL(name));
-		RETURN_THROWS();
-	}
-	sharp_modifiers modifiers = sharp_modifiers_of(&words);
 	sharp_reflection reflection;
 	if (!sharp_reflection_open(&reflection, ZEND_STRL("Sharp\\Method"), false)) {
-		smart_str_free(&words);
 		RETURN_THROWS();
 	}
 
@@ -7172,22 +7116,12 @@ ZEND_FUNCTION(Sharp_Internal_accessors)
 			add_next_index_null(return_value);
 			continue;
 		}
-		const char *visibility = modifiers.writer;
-		size_t length = modifiers.writer_length;
-		if (kind == ZEND_PROPERTY_HOOK_GET || !visibility) {
-			visibility = sharp_visibility_word(get
-				? get->common.fn_flags | (info ? info->flags & ZEND_ACC_SHARP_INTERNAL : 0)
-				: info->flags);
-			length = strlen(visibility);
-		}
 		zend_string *accessor = zend_strpprintf(0, "$%s::%s", ZSTR_VAL(name),
 			kind == ZEND_PROPERTY_HOOK_GET ? "get" : "set");
 		zval method;
-		bool built = sharp_method_value(
-			&method, &reflection, value, declaring->name, accessor, &modifiers, visibility, length);
+		bool built = sharp_method_value(&method, &reflection, value, declaring->name, accessor);
 		zend_string_release_ex(accessor, false);
 		if (!built) {
-			smart_str_free(&words);
 			sharp_reflection_close(&reflection);
 			zval_ptr_dtor(return_value);
 			RETVAL_NULL();
@@ -7195,14 +7129,127 @@ ZEND_FUNCTION(Sharp_Internal_accessors)
 		}
 		zend_hash_next_index_insert_new(Z_ARRVAL_P(return_value), &method);
 	}
-	smart_str_free(&words);
 	sharp_reflection_close(&reflection);
+}
+
+/* The modifiers of the method `name` of the class value `value`, read on it, into `modifiers`, from `words`, which the
+ * caller frees, and its access modifier into `visibility`, of `length` bytes, which may lie in `words`: an accessor's,
+ * `$tags::get` or `$tags::set`, are its property's modifiers, and the access modifier that reaches its read or, for a
+ * `set` that states one, its write, as `set private` does; any other method's are its declaration's, see
+ * sharp_method_declaration. False with an exception. */
+static bool sharp_method_modifiers(zend_string *value, zend_string *name, smart_str *words, sharp_modifiers *modifiers,
+	const char **visibility, size_t *length)
+{
+	const sharp_type *arguments;
+	zend_class_entry *ce = sharp_class_value_declaring(value, &arguments);
+	const zend_function *func;
+	sharp_named_property found;
+	zend_string *property;
+	int kind;
+	if (!ce || !sharp_reflected_method(ce, name, &func, &found, &property, &kind)) {
+		return false;
+	}
+	sharp_declaration declaration = {0};
+	if (!property) {
+		sharp_method_declaration(func, ce, words, NULL, &declaration);
+		smart_str_free(&declaration.written);
+		smart_str_0(words);
+		*modifiers = sharp_modifiers_of(words);
+		*visibility = sharp_visibility_word(func->common.fn_flags);
+		*length = strlen(*visibility);
+		return true;
+	}
+	bool declared = true;
+	if (found.get) {
+		declared = sharp_static_accessor_declaration(found.get, ZSTR_VAL(property), words, NULL, &declaration);
+	} else if (found.info) {
+		sharp_property_declaration(found.info, ce, words, NULL, &declaration);
+		smart_str_free(&declaration.written);
+	}
+	if (!declared) {
+		zend_throw_error(NULL, "PHP# reads no type for %s::$%s. This is a bug in PHP#",
+			ZSTR_VAL(sharp_named_property_declaring(&found)->name), ZSTR_VAL(property));
+	}
+	zend_string_release_ex(property, false);
+	if (!declared) {
+		return false;
+	}
+	smart_str_0(words);
+	*modifiers = sharp_modifiers_of(words);
+	*visibility = modifiers->writer;
+	*length = modifiers->writer_length;
+	if (kind == ZEND_PROPERTY_HOOK_GET || !*visibility) {
+		const zend_property_info *info = found.info;
+		*visibility = sharp_visibility_word(found.get
+			? found.get->common.fn_flags | (info ? info->flags & ZEND_ACC_SHARP_INTERNAL : 0)
+			: info ? info->flags : found.carrier->flags);
+		*length = strlen(*visibility);
+	}
+
+	return true;
+}
+
+/* Spec section 25: what `Method.isStatic`, `isVirtual`, `isAbstract` and `isOverride` read, in that order, of the method
+ * `name` of the class value `type`, as sharp_method_modifiers reads them. */
+ZEND_FUNCTION(Sharp_Internal_methodFacts)
+{
+	zend_string *value;
+	zend_string *name;
+
+	ZEND_PARSE_PARAMETERS_START(2, 2)
+		Z_PARAM_STR(value)
+		Z_PARAM_STR(name)
+	ZEND_PARSE_PARAMETERS_END();
+
+	smart_str words = {0};
+	sharp_modifiers modifiers;
+	const char *visibility;
+	size_t length;
+	bool read = sharp_method_modifiers(value, name, &words, &modifiers, &visibility, &length);
+	smart_str_free(&words);
+	if (!read) {
+		RETURN_THROWS();
+	}
+	array_init_size(return_value, 4);
+	add_next_index_bool(return_value, modifiers.is_static);
+	add_next_index_bool(return_value, modifiers.is_virtual);
+	add_next_index_bool(return_value, modifiers.is_abstract);
+	add_next_index_bool(return_value, modifiers.is_override);
+}
+
+/* Spec section 25: what `Method.visibility` reads, the `Sharp\Visibility` that reaches the method `name` of the class
+ * value `type`, as sharp_method_modifiers reads it. */
+ZEND_FUNCTION(Sharp_Internal_methodVisibility)
+{
+	zend_string *value;
+	zend_string *name;
+
+	ZEND_PARSE_PARAMETERS_START(2, 2)
+		Z_PARAM_STR(value)
+		Z_PARAM_STR(name)
+	ZEND_PARSE_PARAMETERS_END();
+
+	smart_str words = {0};
+	sharp_modifiers modifiers;
+	const char *visibility;
+	size_t length;
+	sharp_reflection reflection;
+	bool read = sharp_method_modifiers(value, name, &words, &modifiers, &visibility, &length)
+		&& sharp_reflection_open(&reflection, ZEND_STRL("Sharp\\Method"), false);
+	if (read) {
+		read = sharp_visibility_case(&reflection, visibility, length, return_value);
+		sharp_reflection_close(&reflection);
+	}
+	smart_str_free(&words);
+	if (!read) {
+		RETURN_THROWS();
+	}
 }
 
 /* Spec section 25: what `Class<T>.methods()` gives, a `Sharp\Method` of each instance and static method of the class
  * `type` names, its own first and then those it inherits, in the order they are declared, without its constructor, the
  * magic methods PHP names with `__`, and the methods PHP# runs a member's accessors as, whose names hold `#`, at every
- * visibility, as sharp_function_method builds it. */
+ * visibility, as sharp_method_value builds it. */
 ZEND_FUNCTION(Sharp_Internal_methods)
 {
 	zend_string *value;
@@ -7230,7 +7277,7 @@ ZEND_FUNCTION(Sharp_Internal_methods)
 			continue;
 		}
 		zval method;
-		if (!sharp_function_method(&method, &reflection, value, func, ce)) {
+		if (!sharp_method_value(&method, &reflection, value, func->common.scope->name, func->common.function_name)) {
 			sharp_reflection_close(&reflection);
 			zval_ptr_dtor(return_value);
 			RETVAL_NULL();
