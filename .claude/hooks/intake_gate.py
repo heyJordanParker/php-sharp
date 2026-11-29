@@ -113,7 +113,12 @@ def main() -> None:
     # An answer to another session's message is triage's outcome, so its message enters intake first (TRIAGE.md): on
     # 11-29 tracer's request to resolve `global.f()` in any namespace was answered with no entry, and the language owner
     # asked that all work go through triage. A release notice, sent with no --reply-to, says only what shipped.
-    for mail in re.findall(r"\bcmod sessions send \S+ .*?--reply-to (\d+)", command):
+    # The rule is the maintainer's: a lane builder's report back to it is an arrival, never an answer (11-29: the speed
+    # builder's #1242 report was refused).
+    builders = re.findall(r"agent ([0-9a-f]{8})", STATE.read_text()) if STATE.is_file() else []
+    replying = [] if any(event.get("session_id", "").startswith(b) for b in builders) else re.findall(
+        r"\bcmod sessions send \S+ .*?--reply-to (\d+)", command)
+    for mail in replying:
         if not re.search(rf"\bmail {mail}\b", INTAKE.read_text()):
             deny(f"Mail {mail} has no intake entry. Enter it in ~/.claude/orchestrate/php-sharp/intake.md with "
                  f"`source: <session>, mail {mail}` and its triage boxes (TRIAGE.md), then send the answer.")
