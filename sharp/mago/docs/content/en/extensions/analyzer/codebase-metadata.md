@@ -141,6 +141,15 @@ Metadata is represented by immutable DTOs under `Mago\Sdk\Analyzer\Metadata`:
 
 `MetadataFlags::contains()` tests the public constants `ABSTRACT`, `FINAL`, `READONLY`, `DEPRECATED`, `INTERNAL`, `GENERATED`, `USER_DEFINED`, `BUILTIN`, `MUST_USE`, `PURE`, `BY_REFERENCE`, `VARIADIC`, `PROMOTED_PROPERTY`, `HAS_DEFAULT`, `VIRTUAL_PROPERTY`, `ASYMMETRIC_PROPERTY`, `STATIC`, `WRITEONLY`, `MAGIC_METHOD`, `API`, `MUTATION_FREE`, `EXTERNAL_MUTATION_FREE`, `SUSPENDS_FIBER`, `EXPERIMENTAL`, `POLYFILL`, and `PATCH`.
 
+## Parsing source text
+
+`Codebase::parse(string $name, string $text)` parses a text that no analyzed file holds into the same `SourceFile` that `FileAnalysis::getSourceFile()` gives a loaded file: its complete syntax tree, its comments, and its resolved names. The name decides the dialect. A name that ends in `.sharp` parses as PHP#, and any other name parses as PHP. Names resolve against the same project tables as a loaded file, so a loaded file's own text gives the same nodes and names. Nothing is read from disk. A text that does not parse still gives its `SourceFile`, with the parse errors in its tree, as a loaded file's does.
+
+```php
+$source = $context->codebase->parse('generated.php', "<?php\n\necho 1;\n");
+$statements = $source->getNodes(NodeKind::Statement);
+```
+
 ## Caching and generations
 
 The `Codebase` facade caches lookup results, existence checks, lists, and method projections. Missing lookup and existence results are cached too. `TypeComparator::compareMultiple()` caches both true and false outcomes. These caches belong to one frozen analysis generation, which `Codebase::generation()` names: Mago analyzes the project again under a new one after each change, so a plugin keys a cache of its own by it; do not persist returned metadata across unrelated Mago runs in an external database unless the extension also owns invalidation.
