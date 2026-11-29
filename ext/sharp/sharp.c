@@ -160,6 +160,9 @@ ZEND_BEGIN_MODULE_GLOBALS(sharp)
 	HashTable *container_test;
 	HashTable container_singletons;
 	sharp_fiber_scopes container_main_scopes;
+	/* Whether the container has registered its disposal as a shutdown function this request. See
+	 * sharp_container_kept. */
+	bool container_disposes;
 	/* The sort that runs now, which sharp_compare_sort_keys reads, or NULL. See sharp_sort. */
 	struct sharp_sort *sort;
 	/* See sharp_equality_operators, NULL until the request compares an object. */
@@ -12023,6 +12026,75 @@ static void sharp_scope_end(sharp_scope *scope, bool dispose)
 	zend_hash_clean(&scope->services);
 }
 
+/* Whether service, or a service a binding of a list holds, is Disposable. */
+static bool sharp_disposable(const zval *service)
+{
+	if (Z_TYPE_P(service) == IS_ARRAY) {
+		const zval *element;
+		ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(service), element) {
+			if (sharp_disposable(element)) {
+				return true;
+			}
+		} ZEND_HASH_FOREACH_END();
+		return false;
+	}
+	return Z_TYPE_P(service) == IS_OBJECT && instanceof_function(Z_OBJCE_P(service), sharp_ce_disposable);
+}
+
+static zend_internal_function sharp_container_dispose;
+
+/* Registers the container's disposal as the request's last shutdown function, after the ones registered so far. */
+static bool sharp_container_dispose_last(void)
+{
+	php_shutdown_function_entry entry = {
+		.fci_cache = empty_fcall_info_cache,
+		.params = NULL,
+		.param_count = 0,
+	};
+	entry.fci_cache.function_handler = (zend_function *) &sharp_container_dispose;
+	return append_user_shutdown_function(&entry);
+}
+
+/* Spec section 32: the request's scope ends, disposing each Disposable service it built, and then each Disposable
+ * singleton disposes, newest first. It runs after every other shutdown function, which may still use the services, as
+ * a framework's terminate step does: while another follows it, it registers itself again, and PHP runs a shutdown
+ * function registered during shutdown after the others. A throw is an uncaught exception's fatal error, as one in any
+ * shutdown function is, and after a fatal error no PHP# code runs. */
+static ZEND_FUNCTION(sharp_container_dispose)
+{
+	ZEND_PARSE_PARAMETERS_NONE();
+	if (CG(unclean_shutdown)) {
+		return;
+	}
+	const php_shutdown_function_entry *last = NULL;
+	ZEND_HASH_REVERSE_FOREACH_PTR(BG(user_shutdown_function_names), last) {
+		break;
+	} ZEND_HASH_FOREACH_END();
+	if (last == NULL || last->fci_cache.function_handler != (zend_function *) &sharp_container_dispose) {
+		sharp_container_dispose_last();
+		return;
+	}
+	sharp_scope_end(SHARP_G(container_main_scopes).started_in, true);
+	sharp_dispose_services(&SHARP_G(container_singletons));
+}
+
+static zend_internal_function sharp_container_dispose = {
+	.type = ZEND_INTERNAL_FUNCTION,
+	.fn_flags = ZEND_ACC_PUBLIC,
+	.handler = ZEND_FN(sharp_container_dispose),
+};
+
+/* The container kept service. The first Disposable it keeps in a request registers its disposal as a shutdown
+ * function, which runs where PHP runs user code at a request's end: before the request's destructors, and in a preload
+ * script before opcache links and persists its classes, whose memory a service's class points into. */
+static void sharp_container_kept(const zval *service)
+{
+	if (SHARP_G(container_disposes) || !sharp_disposable(service)) {
+		return;
+	}
+	SHARP_G(container_disposes) = sharp_container_dispose_last();
+}
+
 static void sharp_scope_release(sharp_scope *scope)
 {
 	if (--scope->references == 0) {
@@ -12734,6 +12806,7 @@ static bool sharp_container_bound(zval *row, zval *service)
 		} else {
 			Z_TRY_ADDREF_P(service);
 			zend_hash_index_add_new(kept, key, service);
+			sharp_container_kept(service);
 		}
 	}
 
@@ -12911,6 +12984,7 @@ ZEND_FUNCTION(Sharp_Internal_keep)
 	/* A body that read the property again kept a value already, and the outer read keeps its own. */
 	Z_TRY_ADDREF(value);
 	zend_hash_update(&SHARP_G(container_singletons), key, &value);
+	sharp_container_kept(&value);
 	RETURN_COPY_VALUE(&value);
 }
 
@@ -18227,6 +18301,7 @@ ZEND_FUNCTION(Sharp_Internal_silencedWarning)
 static PHP_MINIT_FUNCTION(sharp)
 {
 	REGISTER_INI_ENTRIES();
+	sharp_container_dispose.function_name = zend_string_init_interned(ZEND_STRL("Sharp\\Container::dispose"), true);
 	sharp_ce_sequence = register_class_Sharp_Internal_Sequence(zend_ce_aggregate);
 	sharp_ce_sequence->create_object = sharp_sequence_create;
 	sharp_ce_sequence->get_iterator = sharp_sequence_get_iterator;
@@ -18387,6 +18462,7 @@ static PHP_RINIT_FUNCTION(sharp)
 	zend_hash_init(&SHARP_G(container_tests), 8, NULL, ZVAL_PTR_DTOR, false);
 	SHARP_G(container_test) = NULL;
 	zend_hash_init(&SHARP_G(container_singletons), 8, NULL, ZVAL_PTR_DTOR, false);
+	SHARP_G(container_disposes) = false;
 	if (sharp_effect_report) {
 		zend_hash_init(&SHARP_G(effect_runs), 8, NULL, sharp_effect_run_free, false);
 	}
@@ -18413,17 +18489,8 @@ static PHP_RSHUTDOWN_FUNCTION(sharp)
 		sharp_write_effect_report();
 		zend_hash_destroy(&SHARP_G(effect_runs));
 	}
-	/* Spec section 32: the request's scope ends, disposing each Disposable service it built, and then each Disposable
-	 * singleton disposes, newest first, as ext/session runs a user save handler here. No PHP code runs below them, so
-	 * a throw is an uncaught exception's fatal error, as PHP reports one, and the request's end goes on. After a fatal
-	 * error no PHP# code runs. A fiber that is still to be freed keeps the request's scope, ended, until it is. */
-	bool clean = !CG(unclean_shutdown);
-	zend_try {
-		sharp_scope_end(SHARP_G(container_main_scopes).started_in, clean);
-		if (clean) {
-			sharp_dispose_services(&SHARP_G(container_singletons));
-		}
-	} zend_end_try();
+	/* The container disposed its services in sharp_container_dispose, so the request's scope ends here disposing
+	 * nothing. A fiber that is still to be freed keeps the request's scope, ended, until it is. */
 	sharp_scope_end(SHARP_G(container_main_scopes).started_in, false);
 	sharp_fiber_scopes_end(&SHARP_G(container_main_scopes));
 	zend_hash_destroy(&SHARP_G(container_singletons));
