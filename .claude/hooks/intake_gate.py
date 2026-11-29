@@ -148,14 +148,17 @@ def require_ruling(issue: str, comments: list) -> None:
     needed = sum(is_update(comment) for comment in comments[last + 1:]) + 1
     systems = [line[2:].split(":", 1)[0] for line in PRECEDENTS.read_text().splitlines() if line.startswith("- ")]
     rulings = [line.strip() for line in entry.splitlines() if line.strip().startswith("- [x] ruling ")]
+    # A ruling also names its search for what already does the same job: #1300's 18:44 ruling added a launcher test to
+    # sharp/bin/check while sharp/composer/tests/LauncherTest.php already tested that launcher (11-29).
     whole = [line for line in rulings if "read: `" in line and "options:" in line
              and any(f"precedent: {system}:" in line for system in systems)]
-    if len(whole) < needed:
+    if len(whole) < needed or "consistent: `" not in whole[-1]:
         deny(f"#{issue}'s Brief update is ruling number {needed} since its last Agent Brief, and its intake entry holds "
              f"{len(whole)} whole `- [x] ruling <comment id or HH:MM>:` boxes. Add one for this update with `read: \\`<the "
-             "command you ran on the code it reaches>\\` <what it showed>`, `options: <each option and the failure it causes>` "
-             "and `precedent: <a system of precedents.md>: <how the ruling copies it>`, decided from your own reading, never "
-             "the option a builder offered because it offered it (TRIAGE.md step 4).")
+             "command you ran on the code it reaches>\\` <what it showed>`, `consistent: \\`<the search for every existing "
+             "file, test, name or command doing the same job>\\` <each match>`, `options: <each option and the failure it "
+             "causes>` and `precedent: <a system of precedents.md>: <how the ruling copies it>`, decided from your own "
+             "reading, never the option a builder offered because it offered it (TRIAGE.md step 4).")
 
 
 def require_request(issue: str, entry: str, lines: list) -> None:
