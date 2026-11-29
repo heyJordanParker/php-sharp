@@ -115,7 +115,7 @@ def main() -> None:
         check(event, match, body_of(invocation))
 
 
-def require_few_updates(issue: str) -> None:
+def require_few_updates(issue: str) -> list:
     """Refuses a Brief update once the issue holds UPDATES of them since its last Agent Brief (AGENT-BRIEF.md: a changed
     goal gets a whole new brief)."""
     out = subprocess.run(["gh", "issue", "view", issue, "--repo", "heyJordanParker/php-sharp", "--json", "comments"],
@@ -126,6 +126,29 @@ def require_few_updates(issue: str) -> None:
     if updates >= UPDATES:
         deny(f"#{issue} holds {updates} Brief updates since its last Agent Brief. Post a whole new `## Agent Brief` that "
              "states the contract as it is now, instead of another update (AGENT-BRIEF.md).")
+    return comments
+
+
+def require_ruling(issue: str, comments: list) -> None:
+    """Refuses a Brief update until the issue's intake entry holds one `ruling` box per update since its last Agent Brief,
+    this one included, each with the code read, the options compared and the precedent system. The language owner, 11-29:
+    "make sure you're traiging everything & NOT accepting requests blindly. YOU own this", after rulings on #1242, #838
+    and #1302 took a builder's offered option without reading the code it reached: two were withdrawn within the hour."""
+    entry = entry_for(issue)
+    if entry is None:
+        deny(f"#{issue} has no entry in ~/.claude/orchestrate/php-sharp/intake.md. A Brief update is a ruling: triage it there first (TRIAGE.md).")
+    last = max((at for at, comment in enumerate(comments) if "## Agent Brief" in comment["body"]), default=-1)
+    needed = sum("Brief update:" in comment["body"] for comment in comments[last + 1:]) + 1
+    systems = [line[2:].split(":", 1)[0] for line in PRECEDENTS.read_text().splitlines() if line.startswith("- ")]
+    rulings = [line.strip() for line in entry.splitlines() if line.strip().startswith("- [x] ruling ")]
+    whole = [line for line in rulings if "read: `" in line and "options:" in line
+             and any(f"precedent: {system}:" in line for system in systems)]
+    if len(whole) < needed:
+        deny(f"#{issue}'s Brief update is ruling number {needed} since its last Agent Brief, and its intake entry holds "
+             f"{len(whole)} whole `- [x] ruling <comment id or HH:MM>:` boxes. Add one for this update with `read: \\`<the "
+             "command you ran on the code it reaches>\\` <what it showed>`, `options: <each option and the failure it causes>` "
+             "and `precedent: <a system of precedents.md>: <how the ruling copies it>`, decided from your own reading, never "
+             "the option a builder offered because it offered it (TRIAGE.md step 4).")
 
 
 def require_request(issue: str, entry: str, lines: list) -> None:
@@ -174,7 +197,8 @@ def require_newest_release(issue: str, lines: list) -> None:
 def check(event: dict, match: re.Match, text: str) -> None:
     """Refuses one `gh issue` call that posts a brief or a ready-for-agent label before its intake entry is ready."""
     if match.group(1) == "comment" and match.group(2) and "Brief update:" in text and "## Agent Brief" not in text:
-        require_few_updates(match.group(2))
+        comments = require_few_updates(match.group(2))
+        require_ruling(match.group(2), comments)
     briefs = "## Agent Brief" in text or "## Research brief" in text or "ready-for-agent" in text
     if not briefs:
         return
