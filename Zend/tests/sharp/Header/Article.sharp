@@ -2,7 +2,7 @@ namespace Demo;
 
 import Lib.Record;
 
-public class Article : Linkable, Record
+public class Article : Record, Linkable
 {
     public string link()
     {
