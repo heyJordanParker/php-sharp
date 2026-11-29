@@ -1,0 +1,1 @@
+- 11-24 edit compile: an extension host's reach parses only the files it reaches (#763, 1c7325326d4): the SPEED gate's +7.4% back to within 1% of master; kept

@@ -1,0 +1,1 @@
+- 11-24 no-change compile after an unproven law: an unproven law is a refused file's error the compile's record keeps, its special case deleted (#359, PR #794): 62.56 G -> 3.41 G instructions, 1,187.7 -> 33.0 MiB; edit compile 66.79 G -> 66.84 G, 1,188.0 -> 1,041.6 MiB; kept

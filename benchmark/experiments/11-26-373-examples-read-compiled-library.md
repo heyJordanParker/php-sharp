@@ -1,0 +1,1 @@
+- 11-26 spec example compile: each example reads the compiled standard library instead of compiling its 119 files (#373): `change-observers` on the debug build, one thread, 15.14 G -> 3.97 G instructions, 119 -> 0 library files in the example's folder; kept
