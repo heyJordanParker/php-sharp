@@ -43,7 +43,8 @@ runs:
           echo "The registry holds $IMAGE."
           exit 0
         fi
-        if [[ $missing != *"no such manifest"* ]]; then
+        # ghcr.io answers a tag it lacks with the registry error MANIFEST_UNKNOWN, which docker prints as this.
+        if [[ $missing != "manifest unknown" ]]; then
           echo "$missing" >&2
           exit 1
         fi
