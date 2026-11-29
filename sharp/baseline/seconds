@@ -61,7 +61,6 @@
 7	Zend/tests/sharp/module_imports.phpt
 7	Zend/tests/sharp/symlinked_input.phpt
 7	Zend/tests/sharp/type_parameter_statics.phpt
-6	Zend/tests/sharp/collection_readers_preload_jit_function.phpt
 6	Zend/tests/sharp/nesting.phpt
 4	Zend/tests/sharp/refusal_damaged.phpt
 4	Zend/tests/sharp/refusal_not_compiled.phpt
