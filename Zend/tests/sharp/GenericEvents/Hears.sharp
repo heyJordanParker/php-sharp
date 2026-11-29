@@ -1,6 +1,6 @@
 namespace GenericEvents;
 
-// Each row of generic_events.inc: `on Saved<Order>` hears only a `Saved<Order>`, and `on EntityEvent` every `Saved<…>`.
+// Each row of generic_events.phpt: `on Saved<Order>` hears only a `Saved<Order>`, and `on EntityEvent` every `Saved<…>`.
 public class Hears
 {
     public static List<string> log { get; set; } = [];

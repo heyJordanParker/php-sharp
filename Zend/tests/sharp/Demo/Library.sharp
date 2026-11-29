@@ -1,6 +1,6 @@
 namespace Demo;
 
-import Lib.Witness;
+import Illuminate.Support.Str;
 import Sharp.Encoding.Base64;
 import Sharp.Encoding.Compression;
 import Sharp.Encoding.Hex;
@@ -62,7 +62,7 @@ public class Library
 
     public static List<int> byteCounts(List<Bytes> parts) => parts.map(part => part.length());
 
-    public static void sayBytes(Bytes data) => Witness.say(data);
+    public static string base64ThroughStr(Bytes data) => Str.toBase64(data);
 
     public static string stored(Bytes data) => data.toString();
 

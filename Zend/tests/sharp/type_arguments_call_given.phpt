@@ -3,7 +3,6 @@ A generic call gives the method the type arguments it writes or the checker infe
 --FILE--
 <?php
 require __DIR__ . '/type_arguments_calls.inc';
-require __DIR__ . '/harness/Inspector.inc';
 
 use App\Order;
 use Calls\OrderPicker;

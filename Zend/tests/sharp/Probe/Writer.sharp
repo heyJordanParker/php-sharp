@@ -1,0 +1,5 @@
+namespace App.Probe;
+import Sharp.Tag;
+
+[Tag("writer")]
+public sealed interface Writer { }

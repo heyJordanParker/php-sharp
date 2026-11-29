@@ -3,7 +3,14 @@ PHP# throws ArithmeticError when - overflows
 --FILE--
 <?php
 
-require __DIR__ . '/attempt.inc';
+function attempt(callable $call): void
+{
+    try {
+        var_dump($call());
+    } catch (Throwable $e) {
+        echo get_class($e), ': ', $e->getMessage(), ' in ', basename($e->getFile()), ' on line ', $e->getLine(), "\n";
+    }
+}
 require __DIR__ . '/vendor/autoload.php';
 
 attempt(fn () => Demo\Overflow::sub(PHP_INT_MIN + 1, 1));

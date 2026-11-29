@@ -2,8 +2,16 @@
 PHP# `is`, `as` and `match` test a tuple's count and element types, a class value's class and an object, alone or in a union
 --FILE--
 <?php
-require __DIR__ . '/type_tests.inc';
-?>
+
+require __DIR__ . '/vendor/autoload.php';
+
+for ($round = 0; $round < 100; $round++) {
+    $results = TypeTests\TypeTests::tested();
+}
+
+foreach ($results as $index => $result) {
+    echo $index, ': ', var_export($result, true), "\n";
+}
 --EXPECT--
 0: true
 1: false

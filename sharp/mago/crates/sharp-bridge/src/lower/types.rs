@@ -726,20 +726,26 @@ impl<'analysis> Types<'analysis> {
         receiver_classes(self.artifacts.get_tested_type(name)?)
     }
 
-    /// The type arguments of the one `Map` or `Set` `r#type` holds, `string, int` for a `Map<string, int>`, written as
-    /// [`Self::type_arguments`] writes those of a `new`, which a table PHP# code makes as a value of `r#type` takes, so
-    /// the engine checks each write plain PHP makes into it. None for an argument PHP# can't write, as the elements of an
-    /// empty literal before it lands.
+    /// The type arguments of the one generic type `r#type` holds, `string, int` for a `Map<string, int>` and `Object,
+    /// Sharp.ParseError` for a `Result<Object, ParseError>`, written as [`Self::type_arguments`] writes those of a `new`,
+    /// which a value of `r#type` a native makes for PHP# code takes, so the engine types it as the code declares it.
+    /// None for an argument PHP# can't write, as the elements of an empty literal before it lands, and for a type that
+    /// holds no generic type or two.
     pub(crate) fn table_type_arguments(&self, r#type: &TUnion) -> Option<String> {
-        let mut tables = r#type.types.iter().filter_map(|atomic| match atomic {
-            TAtomic::Array(table @ (TArray::Keyed(_) | TArray::Set(_))) => Some(table),
+        let mut generics = r#type.types.iter().filter_map(|atomic| match atomic {
+            TAtomic::Array(table @ TArray::Keyed(_)) => {
+                let (key, value) = self.array_parameters(table);
+                Some(vec![key, value])
+            }
+            TAtomic::Array(set @ TArray::Set(_)) => Some(vec![self.array_parameters(set).1]),
+            TAtomic::Object(TObject::Named(object)) => {
+                object.get_type_parameters().filter(|arguments| !arguments.is_empty()).map(<[TUnion]>::to_vec)
+            }
             _ => None,
         });
-        let (Some(table), None) = (tables.next(), tables.next()) else {
-            unreachable!("the lowering makes a table of a type that holds one, and the analysis refuses a type of two");
+        let (Some(arguments), None) = (generics.next(), generics.next()) else {
+            return None;
         };
-        let (key, value) = self.array_parameters(table);
-        let arguments = if matches!(table, TArray::Set(_)) { vec![value] } else { vec![key, value] };
 
         arguments.iter().all(is_written_in_sharp).then(|| self.argument_texts(&arguments))
     }

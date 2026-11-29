@@ -4,7 +4,7 @@ PHP# Http sends a request through curl and returns the server's response, a 404 
 curl
 --FILE--
 <?php
-require __DIR__ . '/effect_classes.inc';
+require __DIR__ . '/vendor/autoload.php';
 require __DIR__ . '/../../../sapi/cli/tests/php_cli_server.inc';
 
 use Sharp\Net\HttpMethod;

@@ -10,6 +10,7 @@ use mago_database::clock::poll_until;
 use mago_database::process;
 use mago_sharp_bridge::unit::GENERATION_LOCK;
 use mago_sharp_bridge::unit::Library;
+use mago_sharp_bridge::unit::Stamps;
 use mago_sharp_bridge::unit::header;
 use mago_sharp_bridge::unit::inputs_changed;
 use mago_sharp_bridge::unit::release_checker;
@@ -3109,7 +3110,7 @@ fn every_compiled_file_is_current_after_a_compile() {
 
     for name in ["app/Environment.sharp", "app/Order.sharp", "app/Report.sharp", MONEY_PATH] {
         let bytes = std::fs::read(compiled(root, name)).unwrap();
-        assert!(!inputs_changed(&std::fs::canonicalize(root).unwrap(), &bytes).unwrap(), "{name}");
+        assert!(!inputs_changed(&Stamps::new(&std::fs::canonicalize(root).unwrap()), &bytes).unwrap(), "{name}");
     }
 }
 
@@ -3138,7 +3139,8 @@ fn a_compiled_file_goes_stale_only_when_a_file_it_reads_changes() {
         "namespace App;\n\nimport Lib.Pace;\nimport Lib.Rate;\n\nextern Rate uses none;\n\npublic class Paced\n{\n    public int percent()\n    {\n        return Pace.percent();\n    }\n}\n",
     );
     let root = std::fs::canonicalize(root).unwrap();
-    let stale = |name: &str| inputs_changed(&root, &std::fs::read(compiled(&root, name)).unwrap()).unwrap();
+    let stale =
+        |name: &str| inputs_changed(&Stamps::new(&root), &std::fs::read(compiled(&root, name)).unwrap()).unwrap();
 
     for alias_file in ["public/wp/aliases.php", "public/wp/rapid.php"] {
         compile_succeeds(&root);
@@ -4285,13 +4287,16 @@ fn compiles_that_start_together_on_an_empty_cache_each_prove_their_law_and_leave
 
 #[test]
 fn compile_rebuilds_a_library_build_that_lost_its_lakefile_or_its_runner_and_proves_its_law() {
+    // One cache keeps its library build through both losses, as a user's does, so the library builds from an empty
+    // cache once. Each compile is a new project, whose law has no proof yet, so each compile reaches the library build
+    // (#1233).
+    let cache = tempfile::tempdir().unwrap();
+    let compile_in_cache = |project: &tempfile::TempDir| {
+        process::output(command(project.path(), "never").env("XDG_CACHE_HOME", cache.path())).unwrap()
+    };
+    let output = compile_in_cache(&lawful_project(&[("app/Shared/Money.sharp", LAWFUL_MONEY)]));
+    assert!(output.status.success(), "{}", printed(&output));
     for lost in ["lakefile.toml", ".lake/build/bin"] {
-        let cache = tempfile::tempdir().unwrap();
-        let compile_in_cache = |project: &tempfile::TempDir| {
-            process::output(command(project.path(), "never").env("XDG_CACHE_HOME", cache.path())).unwrap()
-        };
-        let output = compile_in_cache(&lawful_project(&[("app/Shared/Money.sharp", LAWFUL_MONEY)]));
-        assert!(output.status.success(), "{}", printed(&output));
         let lost_path = library_builds(cache.path()).remove(0).join(lost);
         if lost_path.is_dir() {
             std::fs::remove_dir_all(&lost_path).unwrap();

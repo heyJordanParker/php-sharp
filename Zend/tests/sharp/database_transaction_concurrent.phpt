@@ -5,7 +5,6 @@ pdo_sqlite
 pcntl
 --FILE--
 <?php
-require __DIR__ . '/effect_classes.inc';
 require __DIR__ . '/vendor/autoload.php';
 
 $path = sys_get_temp_dir() . '/sharp-transaction-concurrent-' . getmypid() . '.sqlite';

@@ -1,10 +1,5 @@
 --TEST--
 Plain PHP preloaded with PHP# classes reaches each Map and Set of collection_readers as its PHP array, and each lazy Iterable as a Traversable, though the optimizer knows every class and property it reads
---INI--
-opcache.enable=1
-opcache.enable_cli=1
-opcache.optimization_level=-1
-opcache.preload={PWD}/collection_readers_preload.inc
 --EXTENSIONS--
 opcache
 --SKIPIF--
@@ -13,9 +8,38 @@ if (PHP_OS_FAMILY == 'Windows') die('skip Preloading is not supported on Windows
 ?>
 --FILE--
 <?php
-require __DIR__ . '/vendor/autoload.php';
+// The server's own preload script, and the request it then serves, each naming this folder as TESTS.
+$folder = sys_get_temp_dir() . '/sharp-collection-readers-preload-' . getmypid();
+is_dir($folder) || mkdir($folder);
+file_put_contents("$folder/preload.php", "<?php const TESTS = " . var_export(__DIR__, true) . ";\n" . <<<'SCRIPT'
+
+require TESTS . '/harness/Probe.inc';
+require TESTS . '/vendor/autoload.php';
+
+// Subscriber and Withholder extend Eloquent's Model, which the autoloader loads, and, as the preload mago compile
+// writes does, the script loads the trait of the anonymous classes Composer's up-front files declare.
+trait_exists(Illuminate\Support\Traits\ReflectsClosures::class);
+require TESTS . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/ListMembers.sharp';
+require TESTS . '/Crossings/Level.sharp';
+require TESTS . '/Crossings/Weather.sharp';
+require TESTS . '/Crossings/Crossings.sharp';
+require TESTS . '/Crossings/Carton.sharp';
+require TESTS . '/Crossings/Held.sharp';
+require TESTS . '/Crossings/Subscriber.sharp';
+require TESTS . '/Crossings/Withholder.sharp';
+require TESTS . '/Crossings/Loosely.sharp';
+require TESTS . '/collection_readers.inc';
+SCRIPT);
+file_put_contents("$folder/request.php", "<?php const TESTS = " . var_export(__DIR__, true) . ";\n" . <<<'SCRIPT'
+require TESTS . '/vendor/autoload.php';
 var_dump(function_exists('readers_rounds'), class_exists(Demo\Carton::class, false));
 echo readers_rounds();
+SCRIPT);
+echo shell_exec(escapeshellarg(getenv('TEST_PHP_EXECUTABLE')) . ' -n ' . getenv('TEST_PHP_EXTRA_ARGS') . ' -d opcache.enable=1 -d opcache.enable_cli=1 -d opcache.optimization_level=-1'
+    . ' -d ' . escapeshellarg("opcache.preload=$folder/preload.php") . ' ' . escapeshellarg("$folder/request.php") . ' 2>&1');
+unlink("$folder/preload.php");
+unlink("$folder/request.php");
+rmdir($folder);
 ?>
 --EXPECT--
 bool(true)

@@ -9,7 +9,6 @@ if (is_file(__DIR__ . '/COMPOSER.JSON')) die('skip the disk ignores case, so the
 require __DIR__ . '/harness/Framework.inc';
 require __DIR__ . '/harness/Grid.inc';
 require __DIR__ . '/harness/Magic.inc';
-require __DIR__ . '/harness/Witness.inc';
 require __DIR__ . '/vendor/autoload.php';
 
 function attempt(callable $call): void
@@ -72,6 +71,7 @@ $shelf = new ExactNames\Shelf();
 var_dump(isset($shelf['book']), isset($shelf['pen']), $shelf['book']);
 $shelf['pen'] = 'blue';
 unset($shelf['pen']);
+echo implode("\n", $shelf->calls), "\n";
 foreach ($shelf as $key => $value) {
     echo "$key => $value\n";
 }

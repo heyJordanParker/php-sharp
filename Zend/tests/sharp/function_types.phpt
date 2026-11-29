@@ -2,8 +2,16 @@
 PHP# `is`, `as` and `match` test a closure's function type, its effects included, as assignment compares it
 --FILE--
 <?php
-require __DIR__ . '/function_types.inc';
-?>
+
+require __DIR__ . '/vendor/autoload.php';
+
+for ($round = 0; $round < 100; $round++) {
+    $results = (new Demo\FunctionTypes())->tested(new Demo\FakeMeter(), fn ($x) => $x * 2);
+}
+
+foreach ($results as $index => $result) {
+    echo $index, ': ', var_export($result, true), "\n";
+}
 --EXPECT--
 0: true
 1: false

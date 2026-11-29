@@ -5,7 +5,7 @@ first line
 second line
 --FILE--
 <?php
-require __DIR__ . '/effect_classes.inc';
+require __DIR__ . '/vendor/autoload.php';
 
 use Sharp\Time\Duration;
 
@@ -17,7 +17,7 @@ var_dump($console->readLine(), $console->readLine(), $console->readLine());
 $process = new Sharp\System\SystemProcess();
 var_dump($process->id() === getmypid());
 $php = getenv('TEST_PHP_EXECUTABLE');
-$classes = 'require ' . var_export(__DIR__ . '/effect_classes.inc', true) . ';';
+$classes = 'require ' . var_export(__DIR__ . '/vendor/autoload.php', true) . ';';
 
 $result = $process->run($php, ['-n', '-r', $classes . ' $c = new Sharp\IO\SystemConsole(); $c->write("out"); $c->writeError("err"); exit(3);']);
 var_dump($result->exitCode, $result->output, $result->errorOutput, $result->successful);
