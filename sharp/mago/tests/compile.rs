@@ -693,6 +693,223 @@ fn a_signature_edit_in_a_project_with_a_host_analyzes_the_files_whose_host_read_
     assert_eq!((reported, compiled), compiled_from_scratch(root));
 }
 
+/// After an edit of the host's own code, the compile analyzes with the host every file a compile from scratch does: the
+/// host's results are kept only while its code is the code that gave them.
+#[test]
+fn a_compile_after_an_edit_of_a_host_s_code_runs_the_host_on_every_file_it_reads() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let word = "namespace App;\n\npublic class Word\n{\n    public static string text() => \"word\";\n}\n";
+    let directory = project_with_a_host_counting_word_methods(word);
+    let root = directory.path();
+    compile_counting_analyzed(root);
+    let seen = || {
+        let mut seen: Vec<String> = read(root, "host.log").lines().map(str::to_owned).collect();
+        seen.sort();
+        seen
+    };
+    let cold = seen();
+    std::fs::write(root.join("host.log"), "").unwrap();
+
+    write(root, "tools/host.php", &format!("{HOST_COUNTING_WORD_METHODS}// the host's code changed\n"));
+    compile_counting_analyzed(root);
+
+    assert!(cold.len() > 2, "{cold:?}");
+    assert_eq!(seen(), cold);
+}
+
+/// An extension host whose codebase-scan hook narrows `App\Maker::make` to return `App\Still` while
+/// `app/Maker.sharp` holds the comment `// narrow`, which changes no declaration of the file, and whose after-file hook
+/// appends each file it sees to `host.log`.
+const HOST_NARROWING_MAKE: &str = r#"<?php
+
+declare(strict_types=1);
+
+use Mago\Sdk\Analyzer\AfterFileAnalysisContext;
+use Mago\Sdk\Analyzer\AfterFileAnalysisHook;
+use Mago\Sdk\Analyzer\CodebaseScanContext;
+use Mago\Sdk\Analyzer\CodebaseScanHook;
+use Mago\Sdk\Analyzer\Declaration\ClassLikeRefinement;
+use Mago\Sdk\Analyzer\Declaration\RefinedType;
+use Mago\Sdk\Analyzer\Declaration\SignatureRefinement;
+use Mago\Sdk\Analyzer\Plugin;
+use Mago\Sdk\Analyzer\PluginDefinition;
+use Mago\Sdk\Analyzer\PluginRegistry;
+use Mago\Sdk\Analyzer\Type;
+use Mago\Sdk\Analyzer\Type\ReferenceType;
+use Mago\Sdk\Analyzer\Type\ReferenceTypeKind;
+use Mago\Sdk\Extension;
+use Mago\Sdk\Worker;
+
+final class NarrowsMake implements Plugin, CodebaseScanHook
+{
+    public function getDefinition(): PluginDefinition
+    {
+        return new PluginDefinition('narrows-make', 'Narrows make', 'Narrows App\Maker::make to App\Still.');
+    }
+
+    public function register(PluginRegistry $registry): void
+    {
+        $registry->registerCodebaseScanHook($this);
+    }
+
+    public function getTargets(): array
+    {
+        return ['app/Maker.sharp'];
+    }
+
+    public function scan(CodebaseScanContext $context): void
+    {
+        foreach ($context->files as $file) {
+            if (!str_contains((string) file_get_contents($file->path), '// narrow')) {
+                continue;
+            }
+            foreach ($file->classLikes as $classLike) {
+                $still = Type::fromAtomic(new ReferenceType(ReferenceTypeKind::Symbol, 'App\Still', null, null, null, null, null));
+                $context->refine(new ClassLikeRefinement($file->path, 'App\Maker', methods: [
+                    'make' => new SignatureRefinement(return: new RefinedType($still, $classLike->location->span)),
+                ]));
+            }
+        }
+    }
+}
+
+final class LogsFiles implements Plugin, AfterFileAnalysisHook
+{
+    public function getDefinition(): PluginDefinition
+    {
+        return new PluginDefinition('logs-files', 'Logs files', 'Logs each file it sees.');
+    }
+
+    public function register(PluginRegistry $registry): void
+    {
+        $registry->registerAfterFileAnalysisHook($this);
+    }
+
+    public function getRequirements(): array
+    {
+        return [];
+    }
+
+    public function afterFileAnalysis(AfterFileAnalysisContext $context): void
+    {
+        file_put_contents('host.log', "{$context->analysis->file}\n", FILE_APPEND);
+    }
+}
+
+(new Worker(new Extension('narrower', 'Narrower', '0.0.0', analyzerPlugins: [new NarrowsMake(), new LogsFiles()])))->run();
+"#;
+
+/// `app/Maker.sharp`, whose `make` returns a `Ticking`, with `comment` above its class.
+fn maker(comment: &str) -> String {
+    format!("namespace App;\n\n{comment}public class Maker\n{{\n    public static Ticking make() => new Still();\n}}\n")
+}
+
+/// A project with the host of [`HOST_NARROWING_MAKE`], whose `app/Reader.sharp` holds a pure function type over a call
+/// of `Maker.make().at()`. `Ticking.at` calls the plain PHP `Acme\Chrono\now`, which an `extern` line declares
+/// `uses Events`, and `Still.at` doesn't, so the analysis without the host refuses the lambda.
+fn project_with_a_host_narrowing_make(maker_comment: &str) -> tempfile::TempDir {
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    write(
+        root,
+        "vendor/acme/chrono/now.php",
+        "<?php\n\nnamespace Acme\\Chrono;\n\nfunction now(): int\n{\n    return time();\n}\n",
+    );
+    write(
+        root,
+        "app/Stubs/Clock.sharp",
+        "namespace App.Stubs;\n\nimport Acme.Chrono;\n\nextern Chrono.now uses Events;\n",
+    );
+    write(
+        root,
+        "app/Ticking.sharp",
+        "namespace App;\n\nimport Acme.Chrono;\n\npublic class Ticking\n{\n    public virtual int at() => Chrono.now();\n}\n",
+    );
+    write(
+        root,
+        "app/Still.sharp",
+        "namespace App;\n\npublic class Still : Ticking\n{\n    public override int at() => 0;\n}\n",
+    );
+    write(root, "app/Maker.sharp", &maker(maker_comment));
+    write(
+        root,
+        "app/Reader.sharp",
+        "namespace App;\n\npublic class Reader\n{\n    public static Function<int()> later() => () => Maker.make().at();\n}\n",
+    );
+    write(root, "tools/host.php", HOST_NARROWING_MAKE);
+    write(
+        root,
+        "mago.toml",
+        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.narrower]\nfile = \"tools/host.php\"\n",
+    );
+    directory
+}
+
+/// The issue lines and the compiled files of `mago --no-extensions compile` of `root` from scratch, which analyzes with
+/// no extension host.
+fn compiled_from_scratch_without_hosts(root: &Path) -> (Vec<String>, Vec<(PathBuf, Vec<u8>)>) {
+    std::fs::remove_dir_all(root.join(".sharp")).unwrap();
+    let output = process::output(
+        Command::new(env!("CARGO_BIN_EXE_mago"))
+            .args(["--no-version-check", "--colors", "never", "--no-extensions", "compile"])
+            .env("MAGO_REPORTING_FORMAT", "emacs")
+            .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
+            .current_dir(root),
+    )
+    .unwrap();
+
+    (issue_lines(&output), compiled_files(root))
+}
+
+/// Spec section 27: a compile lowers from the analysis without the extension hosts. A host that narrows a declaration
+/// changes what the hosts' analysis sees, and an edit's compile over the one saved analysis still refuses and writes
+/// what a compile with no host writes from scratch.
+#[test]
+fn a_host_s_narrowed_declaration_never_reaches_what_an_edit_s_compile_lowers() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let directory = project_with_a_host_narrowing_make("// narrow\n");
+    let root = directory.path();
+    compile_counting_analyzed(root);
+
+    write(root, "app/Reader.sharp", &read(root, "app/Reader.sharp").replace(".at();", ".at() + 0;"));
+    let (reported, _) = compile_counting_analyzed(root);
+    let compiled = compiled_files(root);
+
+    let (reported_without_hosts, compiled_without_hosts) = compiled_from_scratch_without_hosts(root);
+    let names = |compiled: &[(PathBuf, Vec<u8>)]| compiled.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>();
+
+    assert!(reported.iter().any(|line| line.contains("app/Reader.sharp")), "{reported:?}");
+    assert_eq!(reported, reported_without_hosts);
+    assert!(!names(&compiled).contains(&PathBuf::from("app/Reader.sharpc")), "{:?}", names(&compiled));
+    assert_eq!(names(&compiled), names(&compiled_without_hosts));
+    for ((name, bytes), (_, without_hosts)) in compiled.iter().zip(&compiled_without_hosts) {
+        assert!(bytes == without_hosts, "{} differs from a compile with no host", name.display());
+    }
+}
+
+/// A host's narrowing of `make` that an edit of `app/Maker.sharp` adds, while the edit changes no declaration the
+/// analysis without the hosts sees, analyzes `app/Reader.sharp` again with the host, since it reads `make`. The
+/// compile's own errors, the effect error that refuses the lambda included, stay those of a compile with no host.
+#[test]
+fn a_host_s_new_narrowing_analyzes_its_readers_again_and_leaves_the_compile_s_effect_errors() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let directory = project_with_a_host_narrowing_make("");
+    let root = directory.path();
+    compile_counting_analyzed(root);
+    std::fs::write(root.join("host.log"), "").unwrap();
+
+    write(root, "app/Maker.sharp", &maker("// narrow\n"));
+    let (reported, _) = compile_counting_analyzed(root);
+    let seen: Vec<String> = read(root, "host.log").lines().map(str::to_owned).collect();
+
+    assert!(seen.iter().any(|file| file == "app/Reader.sharp"), "{seen:?}");
+    assert!(reported.iter().any(|line| line.contains("app/Reader.sharp")), "{reported:?}");
+    assert_eq!(reported, compiled_from_scratch_without_hosts(root).0);
+}
+
 /// An extension host that requests the URL `tools/url.txt` names through curl as its analysis starts, and appends the
 /// body it gets to `host.log`.
 const HOST_REQUESTING_A_URL: &str = r#"<?php
@@ -2656,74 +2873,6 @@ fn compile_hides_the_host_errors_an_ignore_entry_or_the_baseline_hides_from_anal
         assert!(output.status.success(), "{hidden}: {}", printed(&output));
         assert!(compiled(root, "app/Marked.sharp").exists(), "{hidden}");
     }
-}
-
-/// An extension host whose node hook fails in any file but a PHP# file, so a compile that runs it anywhere else fails.
-const SHARP_ONLY_HOST: &str = r#"<?php
-
-declare(strict_types=1);
-
-use Mago\Sdk\Analyzer\NodeAnalysisContext;
-use Mago\Sdk\Analyzer\NodeAnalysisHook;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Syntax\NodeKind;
-use Mago\Sdk\Worker;
-
-final class SharpOnlyRule implements Plugin, NodeAnalysisHook
-{
-    public function getDefinition(): PluginDefinition
-    {
-        return new PluginDefinition('acme', 'Acme rules', 'Inspects the classes of PHP# files.');
-    }
-
-    public function register(PluginRegistry $registry): void
-    {
-        $registry->registerNodeAnalysisHook($this);
-    }
-
-    public function getRequirements(): array
-    {
-        return [];
-    }
-
-    public function getTargets(): array
-    {
-        return [NodeKind::Class_];
-    }
-
-    public function analyze(NodeAnalysisContext $context): void
-    {
-        if (!str_ends_with($context->analysis->file, '.sharp')) {
-            throw new RuntimeException("The node hook ran in {$context->analysis->file}.");
-        }
-    }
-}
-
-(new Worker(new Extension('acme', 'Acme', '0.0.0', analyzerPlugins: [new SharpOnlyRule()])))->run();
-"#;
-
-/// `mago compile` lowers only PHP# files and refuses one only for the errors reported in it, and a node hook reports
-/// in the file it inspects, so the compile runs its hosts' node hooks in its PHP# files alone: here the classes of
-/// `app/Order.sharp` and the package's `Money.sharp`, and never `app/Legacy.php`'s.
-#[test]
-fn compile_runs_the_node_hooks_only_in_the_php_sharp_files_it_lowers() {
-    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    common::require_php_sdk(repository);
-    let directory = project(ORDER, MONEY);
-    let root = directory.path();
-    write(root, "tools/host.php", SHARP_ONLY_HOST);
-    write(
-        root,
-        "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.acme]\nfile = \"tools/host.php\"\n",
-    );
-
-    compile_succeeds(root);
-    assert!(compiled(root, "app/Order.sharp").exists());
-    assert!(compiled(root, MONEY_PATH).exists());
 }
 
 /// A host's rule reports only on the project's own files, never on a Composer package's `.sharp` file the compile checks

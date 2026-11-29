@@ -179,7 +179,7 @@ struct Persisted<'state> {
     namespace_classes: Cow<'state, NamespaceClasses>,
     changing_members: Cow<'state, ChangingMembers>,
     extern_namespaces: Cow<'state, ExternNamespaces>,
-    declared_returns: Cow<'state, StableMap<(Word, Word), Option<TypeMetadata>, RandomState>>,
+    declared_returns: Cow<'state, DeclaredReturns>,
     class_logs: Cow<'state, ClassLogs>,
     /// Each selected file's codebase scan, by its file, which the decoded state takes from the database.
     codebase_scan_files: Vec<(FileId, StoredCodebaseScanFile)>,
@@ -229,6 +229,10 @@ fn not_stored(error: std::io::Error) -> OrchestratorError {
     OrchestratorError::General(format!("The state of the analysis can't be stored: {error}."))
 }
 
+/// The name of the blob of an analysis's tree that holds the [`HostedProject`] of the analysis with the extension hosts
+/// after the hosts' key, when [`IncrementalAnalysisService::analyze_with_hosts`] laid one over the analysis without them.
+const HOSTED: &[u8] = b"hosted";
+
 /// A codebase part an analysis's tree holds, as the service last stored or restored it.
 #[derive(Debug)]
 struct StoredPart {
@@ -239,24 +243,225 @@ struct StoredPart {
     /// The part's class-likes, their scans and function-likes, each the copy the part held, so a part whose file's
     /// state and copies no write replaced since holds what its blob holds.
     entries: CodebaseMetadata,
+    /// What the analysis with the extension hosts gave the file apart from `state`, the copy the part held.
+    hosted: Option<Shared<HostedFile>>,
+    /// The entries of the part as the analysis with the hosts held them, where they hold anything else than `entries`.
+    hosted_entries: Option<CodebaseMetadata>,
 }
 
 impl StoredPart {
-    /// Whether the part holds what `state`, the state of its file or none, and `entries` hold now.
-    fn holds(&self, state: Option<&Shared<FileState>>, entries: &CodebaseMetadata) -> bool {
+    /// Whether the part holds what `state`, the state of its file or none, `entries`, and the hosts' `hosted` and
+    /// `hosted_entries` hold now.
+    fn holds(
+        &self,
+        state: Option<&Shared<FileState>>,
+        entries: &CodebaseMetadata,
+        hosted: Option<&Shared<HostedFile>>,
+        hosted_entries: Option<&CodebaseMetadata>,
+    ) -> bool {
         let same_state = match (&self.state, state) {
             (Some(last), Some(state)) => Shared::ptr_eq(last, state),
             (None, None) => true,
             _ => false,
         };
+        let same_hosted = match (&self.hosted, hosted) {
+            (Some(last), Some(hosted)) => Shared::ptr_eq(last, hosted),
+            (None, None) => true,
+            _ => false,
+        };
+        let same_hosted_entries = match (&self.hosted_entries, hosted_entries) {
+            (Some(last), Some(entries)) => last.shares_entries_with(entries),
+            (None, None) => true,
+            _ => false,
+        };
 
-        same_state && self.entries.shares_entries_with(entries)
+        same_state && same_hosted && same_hosted_entries && self.entries.shares_entries_with(entries)
     }
 }
 
-/// What a codebase part's blob holds: the ID and state of the file that owns the part, or none for the [`SHARED`]
-/// part, and the part itself.
-type PartBlob = (Option<(FileId, Shared<FileState>)>, CodebaseMetadata);
+/// What a codebase part's blob holds: the ID and state of the file that owns the part, with what the analysis with the
+/// extension hosts gave the file apart from that state, or none for the [`SHARED`] part, then the part itself, and the
+/// part as the analysis with the hosts holds it, where it holds anything else.
+type PartBlob =
+    (Option<(FileId, Shared<FileState>, Option<Shared<HostedFile>>)>, CodebaseMetadata, Option<CodebaseMetadata>);
+
+/// The return each method that takes its return from its body declares, by its class's name and its own, as its file's
+/// last scan gave it.
+type DeclaredReturns = StableMap<(Word, Word), Option<TypeMetadata>, RandomState>;
+
+/// What the analysis with the extension hosts gave a file apart from what the analysis without them gave it: each field
+/// of its state the hosts' run left otherwise, and none where the two runs agree, so a file the hosts change nothing in
+/// holds none twice.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+struct HostedFile {
+    content_hash: Option<u64>,
+    entry_keys: Option<CodebaseEntryKeys>,
+    unreconciled_analysis_issues: Option<IssueCollection>,
+    analysis_issues: Option<IssueCollection>,
+    parse_issues: Option<IssueCollection>,
+    codebase_issues: Option<IssueCollection>,
+    late_symbol_references: Option<SymbolReferences>,
+    reads: Option<AnalysisReads>,
+    effect_summaries: Option<Vec<EffectSummary>>,
+    project_issues: Option<IssueCollection>,
+    package_errors: Option<IssueCollection>,
+    reaches_extension: Option<bool>,
+    named_namespace_classes: Option<Vec<Word>>,
+}
+
+impl HostedFile {
+    /// What `hosted`, a file's state from the analysis with the hosts, holds apart from `plain`, its state from the
+    /// analysis without them, or none when the two agree.
+    fn between(plain: &FileState, hosted: &FileState) -> Option<Self> {
+        fn differing<T>(plain: &T, hosted: &T) -> Option<T>
+        where
+            T: PartialEq + Clone,
+        {
+            (plain != hosted).then(|| hosted.clone())
+        }
+        let file = Self {
+            content_hash: differing(&plain.content_hash, &hosted.content_hash),
+            entry_keys: differing(&plain.entry_keys, &hosted.entry_keys),
+            unreconciled_analysis_issues: differing(
+                &plain.unreconciled_analysis_issues,
+                &hosted.unreconciled_analysis_issues,
+            ),
+            analysis_issues: differing(&plain.analysis_issues, &hosted.analysis_issues),
+            parse_issues: differing(&plain.parse_issues, &hosted.parse_issues),
+            codebase_issues: differing(&plain.codebase_issues, &hosted.codebase_issues),
+            late_symbol_references: differing(&plain.late_symbol_references, &hosted.late_symbol_references),
+            reads: differing(&plain.reads, &hosted.reads),
+            effect_summaries: differing(&plain.effect_summaries, &hosted.effect_summaries),
+            project_issues: differing(&plain.project_issues, &hosted.project_issues),
+            package_errors: differing(&plain.package_errors, &hosted.package_errors),
+            reaches_extension: differing(&plain.reaches_extension, &hosted.reaches_extension),
+            named_namespace_classes: differing(&plain.named_namespace_classes, &hosted.named_namespace_classes),
+        };
+
+        (file != Self::default()).then_some(file)
+    }
+
+    /// Writes what this holds into `state`, the file's state from the analysis without the hosts, so it is the file's
+    /// state from the analysis with them.
+    fn lay_over(&self, state: &mut FileState) {
+        fn set<T>(field: &mut T, hosted: Option<&T>)
+        where
+            T: Clone,
+        {
+            if let Some(hosted) = hosted {
+                *field = hosted.clone();
+            }
+        }
+        set(&mut state.content_hash, self.content_hash.as_ref());
+        set(&mut state.entry_keys, self.entry_keys.as_ref());
+        set(&mut state.unreconciled_analysis_issues, self.unreconciled_analysis_issues.as_ref());
+        set(&mut state.analysis_issues, self.analysis_issues.as_ref());
+        set(&mut state.parse_issues, self.parse_issues.as_ref());
+        set(&mut state.codebase_issues, self.codebase_issues.as_ref());
+        set(&mut state.late_symbol_references, self.late_symbol_references.as_ref());
+        set(&mut state.reads, self.reads.as_ref());
+        set(&mut state.effect_summaries, self.effect_summaries.as_ref());
+        set(&mut state.project_issues, self.project_issues.as_ref());
+        set(&mut state.package_errors, self.package_errors.as_ref());
+        set(&mut state.reaches_extension, self.reaches_extension.as_ref());
+        set(&mut state.named_namespace_classes, self.named_namespace_classes.as_ref());
+    }
+}
+
+/// What [`IncrementalAnalysisService::persist`] encodes into the [`HOSTED`] blob after the state's key and the key of the
+/// extension hosts: the project-wide state the analysis with the hosts left, each part of it only where it differs from
+/// the analysis without them, its codebase scan and refinements, which only the hosts make, each file only the hosts'
+/// analysis holds, as each file a host declares, with its codebase part, and the path of each vendor file the autoloader
+/// served it.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct HostedProject<'state> {
+    autoloaded: Vec<PathBuf>,
+    references: Option<ReferenceGraphs<'state>>,
+    before_analysis_reads: Option<Cow<'state, ExtensionReads>>,
+    codebase_issues: Option<Cow<'state, IssueCollection>>,
+    lifecycle_issues: Option<Cow<'state, IssueCollection>>,
+    namespace_classes: Option<Cow<'state, NamespaceClasses>>,
+    changing_members: Option<Cow<'state, ChangingMembers>>,
+    extern_namespaces: Option<Cow<'state, ExternNamespaces>>,
+    declared_returns: Option<Cow<'state, DeclaredReturns>>,
+    class_logs: Option<Cow<'state, ClassLogs>>,
+    codebase_scan_files: Vec<(FileId, StoredCodebaseScanFile)>,
+    refinements: Cow<'state, StableMap<FileId, Vec<DeclarationRefinement>, RandomState>>,
+    files: Vec<(FileId, Shared<FileState>, CodebaseMetadata)>,
+}
+
+/// `own`, a part of the analysis with the extension hosts, where it differs from `plain`, that part of the analysis
+/// without them, or none.
+fn apart<'state, T>(own: &'state T, plain: &T) -> Option<Cow<'state, T>>
+where
+    T: PartialEq + Clone,
+{
+    (own != plain).then_some(Cow::Borrowed(own))
+}
+
+/// The part of the analysis with the extension hosts that `hosted` holds, or else `plain`, that part of the analysis
+/// without them, which [`apart`] left it out for.
+fn or_plain<T>(hosted: Option<Cow<'_, T>>, plain: &T) -> T
+where
+    T: Clone,
+{
+    hosted.map_or_else(|| plain.clone(), Cow::into_owned)
+}
+
+/// The analysis with the extension hosts that [`IncrementalAnalysisService::restore`] read beside the analysis without
+/// them, which [`IncrementalAnalysisService::analyze_with_hosts`] lays over it.
+struct HostedLayer {
+    /// What the hosts gave each file apart from its state without them.
+    files: HashMap<FileId, Shared<HostedFile>>,
+    /// Each file's codebase part as the hosts' analysis held it, where it held anything else.
+    parts: HashMap<FileId, CodebaseMetadata>,
+    project: HostedProject<'static>,
+}
+
+/// The analysis without the extension hosts, as the service held it when
+/// [`IncrementalAnalysisService::analyze_with_hosts`] laid the hosts' analysis over it, which
+/// [`IncrementalAnalysisService::persist`] stores beside the hosts' one, whose state it keys by `hosts` too.
+struct PlainLayer {
+    hosts: Vec<u8>,
+    file_states: HashMap<FileId, Shared<FileState>>,
+    codebase: CodebaseMetadata,
+    symbol_references: SymbolReferences,
+    native_symbol_references: SymbolReferences,
+    external_symbol_references: SymbolReferences,
+    late_symbol_references: SymbolReferences,
+    before_analysis_reads: ExtensionReads,
+    codebase_issues: IssueCollection,
+    lifecycle_issues: IssueCollection,
+    namespace_classes: NamespaceClasses,
+    changing_members: ChangingMembers,
+    extern_namespaces: ExternNamespaces,
+    declared_returns: DeclaredReturns,
+    class_logs: ClassLogs,
+    codebase_scan_files: HashMap<FileId, CodebaseScanFile>,
+    refinements: StableMap<FileId, Vec<DeclarationRefinement>, RandomState>,
+    autoloaded: Vec<Arc<File>>,
+    /// Each file the hosts' layer was laid over, by the state the laying left and what the hosts' layer held, so a file
+    /// the hosts' analysis then left alone keeps what its blob holds.
+    overlaid: HashMap<FileId, (Shared<FileState>, Shared<HostedFile>)>,
+}
+
+/// What [`IncrementalAnalysisService::hosted_parts`] gives: for each file of the analysis without the extension hosts,
+/// what the hosts gave it apart from its state there and its codebase part as the hosts' analysis holds it, and each
+/// file only the hosts' analysis holds, with its state and part.
+type HostedParts =
+    (Vec<(Option<Shared<HostedFile>>, Option<CodebaseMetadata>)>, Vec<(FileId, Shared<FileState>, CodebaseMetadata)>);
+
+/// What a pass of the service changed, which an analysis with the extension hosts laid over it then rechecks too.
+#[derive(Default)]
+struct PassChange {
+    /// Each file the pass found deleted, with the state it held before, which the analysis with the hosts laid over
+    /// the pass's finds deleted too.
+    deleted: Vec<(FileId, Shared<FileState>)>,
+    /// The symbols whose declarations the pass changed.
+    diff: CodebaseDiff,
+    /// The namespaces of each module the pass changed.
+    modules: WordSet,
+}
 
 struct SelectiveAnalysisOutput {
     result: AnalysisResult,
@@ -327,6 +532,19 @@ pub struct IncrementalAnalysisService {
     /// Each codebase part of the analysis tree the service last stored or restored, by its name in the tree, so
     /// [`Self::persist`] writes again only the parts that changed since.
     stored: Mutex<HashMap<Vec<u8>, StoredPart>>,
+    /// The analysis with the extension hosts that [`Self::restore`] read beside the one without them, until
+    /// [`Self::analyze_with_hosts`] lays it over that one.
+    hosted: Option<HostedLayer>,
+    /// The analysis without the extension hosts as it was when [`Self::analyze_with_hosts`] laid the hosts' analysis
+    /// over it, which [`Self::persist`] stores beside the hosts' one.
+    plain: Option<Box<PlainLayer>>,
+    /// What the last pass changed, which [`Self::analyze_with_hosts`] rechecks with the hosts.
+    last_change: Option<PassChange>,
+    /// Whether [`Self::analyze_with_hosts`] analyzed with the hosts with no analysis without them under it, which
+    /// [`Self::persist`] then never stores, since the analysis a compile lowers from never holds what the hosts gave.
+    hosted_alone: bool,
+    /// The files the last analysis analyzed.
+    pub(crate) analyzed_files: HashSet<FileId>,
     /// The class-likes of the codebase that win over a default class-like in their namespace, which every file resolves
     /// its names against.
     namespace_classes: NamespaceClasses,
@@ -356,7 +574,7 @@ pub struct IncrementalAnalysisService {
     autoloaded: Vec<Arc<File>>,
     /// The return each method that takes its return from its body declares, as its file's last scan gave it, which an
     /// analysis replaces with what the body returns.
-    declared_returns: StableMap<(Word, Word), Option<TypeMetadata>, RandomState>,
+    declared_returns: DeclaredReturns,
     /// Each extension worker's class log, as the analyses' responses reported it, which each file's reads index.
     class_logs: ClassLogs,
     /// The standard library's codex, which a project's analysis takes the library from, with no file of the library to
@@ -365,9 +583,6 @@ pub struct IncrementalAnalysisService {
     /// The scan of the standard library's own files the last analysis from scratch made, of the library's package, which
     /// [`Self::library_codex`] writes its codex from.
     library_scan: CodebaseMetadata,
-    /// The files the last analysis analyzed, which the fanout tests compare with the inputs.
-    #[cfg(test)]
-    pub(crate) analyzed_files: HashSet<FileId>,
     /// The files a compile analyzed again to lower them, which the tests of what the lowering reads count.
     #[cfg(test)]
     analyzed_to_lower: std::sync::Mutex<HashSet<FileId>>,
@@ -402,6 +617,11 @@ impl std::fmt::Debug for IncrementalAnalysisService {
             .field("refinements", &self.refinements.len())
             .field("codebase_scan_unsent", &self.codebase_scan_unsent)
             .field("stored", &self.stored.lock().unwrap_or_else(PoisonError::into_inner).len())
+            .field("hosted", &self.hosted.as_ref().map(|hosted| hosted.files.len()))
+            .field("plain", &self.plain.as_ref().map(|plain| plain.file_states.len()))
+            .field("last_change", &self.last_change.as_ref().map(|change| change.deleted.len()))
+            .field("hosted_alone", &self.hosted_alone)
+            .field("analyzed_files", &self.analyzed_files.len())
             .field("namespace_classes", &self.namespace_classes)
             .field("changing_members", &self.changing_members)
             .field("extern_namespaces", &self.extern_namespaces)
@@ -484,6 +704,11 @@ impl IncrementalAnalysisService {
             refinements: StableMap::default(),
             codebase_scan_unsent: false,
             stored: Mutex::default(),
+            hosted: None,
+            plain: None,
+            last_change: None,
+            hosted_alone: false,
+            analyzed_files: HashSet::default(),
             namespace_classes: NamespaceClasses::default(),
             changing_members: ChangingMembers::default(),
             extern_namespaces: ExternNamespaces::default(),
@@ -500,8 +725,6 @@ impl IncrementalAnalysisService {
             class_logs: ClassLogs::default(),
             library: None,
             library_scan: CodebaseMetadata::new(),
-            #[cfg(test)]
-            analyzed_files: HashSet::default(),
             #[cfg(test)]
             analyzed_to_lower: std::sync::Mutex::default(),
             #[cfg(test)]
@@ -603,6 +826,10 @@ impl IncrementalAnalysisService {
         self.codebase_scan_plan = None;
         self.codebase_scan_unsent = false;
         self.stored.get_mut().unwrap_or_else(PoisonError::into_inner).clear();
+        self.hosted = None;
+        self.plain = None;
+        self.last_change = None;
+        self.hosted_alone = false;
         self.codebase_scan_files.clear();
         self.refinements.clear();
         self.namespace_classes = NamespaceClasses::default();
@@ -617,81 +844,172 @@ impl IncrementalAnalysisService {
     /// function-likes no file owns, each in a blob of its own, and the rest of the state in the [`STATE`] blob after
     /// `key`, the reference graphs among it, so a later run rechecks only what changed since, as watch mode does, the
     /// extensions' codebase scan and its refinements included. A part whose file's state and entries no write replaced
-    /// since the service last stored or restored it keeps its blob, unencoded and unwritten. None before the first
-    /// analysis, and when a vendor file the autoloader served has no path to read again.
+    /// since the service last stored or restored it keeps its blob, unencoded and unwritten. After
+    /// [`Self::analyze_with_hosts`] the tree holds the analysis without the hosts as that call kept it, and beside each
+    /// file's state and part, what the hosts' analysis holds apart from them, with the rest of the hosts' state in the
+    /// [`HOSTED`] blob after the hosts' key. None before the first analysis, and when a vendor file the autoloader served
+    /// has no path to read again.
     ///
     /// # Errors
     ///
     /// Returns [`OrchestratorError`] when the state does not encode, or an object can't be written.
     pub fn persist(&self, key: &[u8], objects: &Objects) -> Result<Option<ObjectId>, OrchestratorError> {
-        if !self.initialized {
+        if !self.initialized || self.hosted_alone {
             return Ok(None);
         }
-        let Some(autoloaded) = self.autoloaded.iter().map(|file| file.path.clone()).collect::<Option<Vec<_>>>() else {
+        let plain = self.plain.as_deref();
+        let autoloaded = plain.map_or(&self.autoloaded, |plain| &plain.autoloaded);
+        let Some(autoloaded) = autoloaded.iter().map(|file| file.path.clone()).collect::<Option<Vec<_>>>() else {
             return Ok(None);
         };
-        let mut owners: Vec<(&FileId, &Shared<FileState>)> = self.file_states.iter().collect();
+        let mut owners: Vec<(&FileId, &Shared<FileState>)> =
+            plain.map_or(&self.file_states, |plain| &plain.file_states).iter().collect();
         owners.sort_unstable_by_key(|(file_id, _)| **file_id);
-        let mut rest = self.codebase.clone();
+        let mut rest = plain.map_or(&self.codebase, |plain| &plain.codebase).clone();
         let parts = rest.split_off_files(&owners.iter().map(|(_, state)| &state.entry_keys).collect::<Vec<_>>());
         let shared = rest.split_off_shared_entries();
-        let named: Vec<(Vec<u8>, PartBlob)> = owners
+        let (hosted, hosted_files) = match plain {
+            Some(plain) => self.hosted_parts(plain, &owners),
+            None => (owners.iter().map(|_| (None, None)).collect(), Vec::new()),
+        };
+        type Head = Option<(FileId, Shared<FileState>, Option<Shared<HostedFile>>)>;
+        let named: Vec<(Vec<u8>, Head, CodebaseMetadata, Option<CodebaseMetadata>)> = owners
             .iter()
-            .map(|(file_id, state)| (part_name(**file_id), Some((**file_id, Shared::clone(state)))))
+            .zip(hosted)
             .zip(parts)
-            .map(|((name, file), part)| (name, (file, part)))
-            .chain(std::iter::once((SHARED.to_vec(), (None, shared))))
+            .map(|(((file_id, state), (file, hosted_part)), part)| {
+                (part_name(**file_id), Some((**file_id, Shared::clone(state), file)), part, hosted_part)
+            })
+            .chain(std::iter::once((SHARED.to_vec(), None, shared, None)))
             .collect();
         let mut last = self.stored.lock().unwrap_or_else(PoisonError::into_inner);
         let previous = &*last;
         let stored: Vec<(Vec<u8>, StoredPart, bool)> = named
             .into_par_iter()
-            .map(|(name, blob)| {
-                let entries = blob.1.shared_entries();
-                let state = blob.0.as_ref().map(|(_, state)| state);
-                let (id, encoded) = match previous.get(&name) {
-                    Some(last) if last.holds(state, &entries) => (last.id, false),
-                    _ => (objects.write_blob(&encode(&blob)?).map_err(not_stored)?, true),
-                };
-                let state = blob.0.map(|(_, state)| state);
+            .map(|(name, head, part, hosted_part)| {
+                let entries = part.shared_entries();
+                // The hosts' copy of a part that holds the same copies of its entries is the part itself, and so is one
+                // that encodes to the same bytes.
+                let hosted_part = hosted_part.filter(|hosted_part| !hosted_part.shares_entries_with(&entries));
+                let hosted_entries = hosted_part.as_ref().map(CodebaseMetadata::shared_entries);
+                let state = head.as_ref().map(|(_, state, _)| state);
+                let file = head.as_ref().and_then(|(_, _, file)| file.as_ref());
+                let (id, hosted_entries, encoded) = match previous.get(&name) {
+                    Some(last) if last.holds(state, &entries, file, hosted_entries.as_ref()) => {
+                        (last.id, hosted_entries, false)
+                    }
+                    _ => {
+                        let hosted_part = match hosted_part {
+                            Some(hosted_part) if encode(&hosted_part)? != encode(&part)? => Some(hosted_part),
+                            _ => None,
+                        };
+                        let blob = encode(&(&head, &part, &hosted_part))?;
 
-                Ok((name, StoredPart { id, state, entries }, encoded))
+                        (objects.write_blob(&blob).map_err(not_stored)?, hosted_part.and(hosted_entries), true)
+                    }
+                };
+                let (state, hosted) = match head {
+                    Some((_, state, hosted)) => (Some(state), hosted),
+                    None => (None, None),
+                };
+
+                Ok((name, StoredPart { id, state, entries, hosted, hosted_entries }, encoded))
             })
             .collect::<Result<_, OrchestratorError>>()?;
 
+        let before_analysis_reads = plain.map_or(&self.before_analysis_reads, |plain| &plain.before_analysis_reads);
+        let codebase_issues = plain.map_or(&self.codebase_issues, |plain| &plain.codebase_issues);
+        let lifecycle_issues = plain.map_or(&self.lifecycle_issues, |plain| &plain.lifecycle_issues);
+        let namespace_classes = plain.map_or(&self.namespace_classes, |plain| &plain.namespace_classes);
+        let changing_members = plain.map_or(&self.changing_members, |plain| &plain.changing_members);
+        let extern_namespaces = plain.map_or(&self.extern_namespaces, |plain| &plain.extern_namespaces);
+        let declared_returns = plain.map_or(&self.declared_returns, |plain| &plain.declared_returns);
+        let class_logs = plain.map_or(&self.class_logs, |plain| &plain.class_logs);
+        let codebase_scan_files = plain.map_or(&self.codebase_scan_files, |plain| &plain.codebase_scan_files);
+        let refinements = plain.map_or(&self.refinements, |plain| &plain.refinements);
         let state = Persisted {
             codebase: Cow::Owned(rest),
-            before_analysis_reads: Cow::Borrowed(&self.before_analysis_reads),
-            codebase_issues: Cow::Borrowed(&self.codebase_issues),
-            lifecycle_issues: Cow::Borrowed(&self.lifecycle_issues),
-            namespace_classes: Cow::Borrowed(&self.namespace_classes),
-            changing_members: Cow::Borrowed(&self.changing_members),
-            extern_namespaces: Cow::Borrowed(&self.extern_namespaces),
-            declared_returns: Cow::Borrowed(&self.declared_returns),
-            class_logs: Cow::Borrowed(&self.class_logs),
-            codebase_scan_files: self
-                .codebase_scan_files
-                .iter()
-                .map(|(file_id, scan)| (*file_id, scan.stored()))
-                .collect(),
-            refinements: Cow::Borrowed(&self.refinements),
+            before_analysis_reads: Cow::Borrowed(before_analysis_reads),
+            codebase_issues: Cow::Borrowed(codebase_issues),
+            lifecycle_issues: Cow::Borrowed(lifecycle_issues),
+            namespace_classes: Cow::Borrowed(namespace_classes),
+            changing_members: Cow::Borrowed(changing_members),
+            extern_namespaces: Cow::Borrowed(extern_namespaces),
+            declared_returns: Cow::Borrowed(declared_returns),
+            class_logs: Cow::Borrowed(class_logs),
+            codebase_scan_files: codebase_scan_files.iter().map(|(file_id, scan)| (*file_id, scan.stored())).collect(),
+            refinements: Cow::Borrowed(refinements),
             autoloaded,
         };
         let mut bytes = key.to_vec();
         bytes.extend(encode(&state)?);
+        let graphs = |all, native, external, late| ReferenceGraphs {
+            all: Cow::Borrowed(all),
+            native: Cow::Borrowed(native),
+            external: Cow::Borrowed(external),
+            late: Cow::Borrowed(late),
+        };
+        let own = graphs(
+            &self.symbol_references,
+            &self.native_symbol_references,
+            &self.external_symbol_references,
+            &self.late_symbol_references,
+        );
+        let mut tree = Tree::new();
+        let mut hosted_bytes = 0;
+        let references = match plain {
+            Some(plain) => {
+                let Some(hosted_autoloaded) =
+                    self.autoloaded.iter().map(|file| file.path.clone()).collect::<Option<Vec<_>>>()
+                else {
+                    return Ok(None);
+                };
+                let references = graphs(
+                    &plain.symbol_references,
+                    &plain.native_symbol_references,
+                    &plain.external_symbol_references,
+                    &plain.late_symbol_references,
+                );
+                let project = HostedProject {
+                    autoloaded: hosted_autoloaded,
+                    references: (own.all != references.all
+                        || own.native != references.native
+                        || own.external != references.external
+                        || own.late != references.late)
+                        .then_some(own),
+                    before_analysis_reads: apart(&self.before_analysis_reads, before_analysis_reads),
+                    codebase_issues: apart(&self.codebase_issues, codebase_issues),
+                    lifecycle_issues: apart(&self.lifecycle_issues, lifecycle_issues),
+                    namespace_classes: apart(&self.namespace_classes, namespace_classes),
+                    changing_members: apart(&self.changing_members, changing_members),
+                    extern_namespaces: apart(&self.extern_namespaces, extern_namespaces),
+                    declared_returns: apart(&self.declared_returns, declared_returns),
+                    class_logs: apart(&self.class_logs, class_logs),
+                    codebase_scan_files: self
+                        .codebase_scan_files
+                        .iter()
+                        .map(|(file_id, scan)| (*file_id, scan.stored()))
+                        .collect(),
+                    refinements: Cow::Borrowed(&self.refinements),
+                    files: hosted_files,
+                };
+                let mut hosted = key.to_vec();
+                hosted.extend(&plain.hosts);
+                hosted.extend(encode(&project)?);
+                hosted_bytes = hosted.len();
+                tree.insert(HOSTED, Kind::Blob, objects.write_blob(&hosted).map_err(not_stored)?);
+
+                references
+            }
+            None => own,
+        };
         tracing::debug!(
-            "Stored the analysis, encoding {} of its {} codebase parts again, and its state of {} bytes.",
+            "Stored the analysis, encoding {} of its {} codebase parts again, its state of {} bytes and the extension \
+             hosts' state of {hosted_bytes} bytes.",
             stored.iter().filter(|(.., encoded)| *encoded).count(),
             stored.len(),
             bytes.len()
         );
-        let references = ReferenceGraphs {
-            all: Cow::Borrowed(&self.symbol_references),
-            native: Cow::Borrowed(&self.native_symbol_references),
-            external: Cow::Borrowed(&self.external_symbol_references),
-            late: Cow::Borrowed(&self.late_symbol_references),
-        };
-        let mut tree = Tree::new();
         tree.insert(STATE, Kind::Blob, objects.write_blob(&bytes).map_err(not_stored)?);
         tree.insert(REFERENCES, Kind::Blob, objects.write_blob(&encode(&references)?).map_err(not_stored)?);
         for (name, part, _) in &stored {
@@ -708,18 +1026,66 @@ impl IncrementalAnalysisService {
         Ok(Some(root))
     }
 
+    /// For each of `owners`, the files of `plain`, the analysis without the extension hosts, with their states there:
+    /// what the hosts' analysis the service holds now gave the file apart from that state, and the file's codebase part
+    /// as the hosts' analysis holds it; and each file only the hosts' analysis holds, with its state and part.
+    fn hosted_parts(&self, plain: &PlainLayer, owners: &[(&FileId, &Shared<FileState>)]) -> HostedParts {
+        let mut only: Vec<(&FileId, &Shared<FileState>)> =
+            self.file_states.iter().filter(|(file_id, _)| !plain.file_states.contains_key(file_id)).collect();
+        only.sort_unstable_by_key(|(file_id, _)| **file_id);
+        let keys: Vec<&CodebaseEntryKeys> = owners
+            .iter()
+            .map(|(file_id, state)| {
+                self.file_states.get(file_id).map_or(&state.entry_keys, |hosted| &hosted.entry_keys)
+            })
+            .chain(only.iter().map(|(_, state)| &state.entry_keys))
+            .collect();
+        let mut parts = self.codebase.clone().split_off_files(&keys);
+        let only_parts = parts.split_off(owners.len());
+        let hosted = owners
+            .iter()
+            .zip(parts)
+            .map(|((file_id, plain_state), part)| {
+                let file = match self.file_states.get(file_id) {
+                    Some(state) if !Shared::ptr_eq(state, plain_state) => match plain.overlaid.get(file_id) {
+                        Some((overlay, file)) if Shared::ptr_eq(overlay, state) => Some(Shared::clone(file)),
+                        _ => HostedFile::between(plain_state, state).map(Shared::new),
+                    },
+                    _ => None,
+                };
+
+                (file, Some(part))
+            })
+            .collect();
+        let only = only
+            .into_iter()
+            .zip(only_parts)
+            .map(|((file_id, state), part)| (*file_id, Shared::clone(state), part))
+            .collect();
+
+        (hosted, only)
+    }
+
     /// Takes the state [`Self::persist`] stored in `objects` as the tree `root` as the state its last analysis left:
     /// the analysis's state, its codebase joined again from its parts, with the database the service was made with and
     /// each vendor file the autoloader served then, read again, so [`Self::analyze_incremental`] rechecks each file that
     /// changed since, and gives this process's extension hosts the codebase scan the state holds. Returns whether it took
     /// it. It takes none, and the service stays as it was, when the tree or one of its blobs is missing or holds no
-    /// state, when its state wasn't stored under `key`, and when a vendor file served then is gone.
+    /// state, when its state wasn't stored under `key`, and when a vendor file served then is gone. With `hosts`, the key
+    /// of the extension hosts, it also takes the analysis with those hosts the tree holds beside that one, when it was
+    /// stored under `key` and `hosts`, for [`Self::analyze_with_hosts`] to lay over it.
     ///
     /// # Errors
     ///
     /// Returns [`OrchestratorError`] when a vendor file served then can't be read, or the extensions' codebase scan
     /// plan can't be made.
-    pub fn restore(&mut self, objects: &Objects, root: ObjectId, key: &[u8]) -> Result<bool, OrchestratorError> {
+    pub fn restore(
+        &mut self,
+        objects: &Objects,
+        root: ObjectId,
+        key: &[u8],
+        hosts: Option<&[u8]>,
+    ) -> Result<bool, OrchestratorError> {
         let Ok(tree) = objects.read_tree(root) else {
             return Ok(false);
         };
@@ -746,9 +1112,17 @@ impl IncrementalAnalysisService {
             };
             Some(references)
         };
+        let project = hosts.and_then(|hosts| {
+            let bytes = objects.read_blob(tree.get(HOSTED)?.1).ok()?;
+            let encoded = bytes.strip_prefix(key)?.strip_prefix(hosts)?;
+            let config = bincode::config::standard();
+            let (project, _) = bincode::serde::decode_from_slice::<HostedProject<'static>, _>(encoded, config).ok()?;
+
+            Some(project)
+        });
         let named: Vec<(Vec<u8>, ObjectId)> = tree
             .iter()
-            .filter(|(name, ..)| *name != STATE && *name != REFERENCES)
+            .filter(|(name, ..)| *name != STATE && *name != REFERENCES && *name != HOSTED)
             .map(|(name, _, id)| (name.to_vec(), id))
             .collect();
         let Some(parts) = named
@@ -777,14 +1151,30 @@ impl IncrementalAnalysisService {
         let mut file_states = HashMap::default();
         let mut stored = HashMap::default();
         let mut joined = Vec::with_capacity(parts.len());
-        for (name, id, (file, part)) in parts {
-            let state = file.map(|(file_id, state)| {
-                file_states.insert(file_id, Shared::clone(&state));
-                state
-            });
-            stored.insert(name, StoredPart { id, state, entries: part.shared_entries() });
+        let mut hosted_files = HashMap::default();
+        let mut hosted_parts = HashMap::default();
+        for (name, id, (file, part, hosted_part)) in parts {
+            let hosted_entries = hosted_part.as_ref().map(CodebaseMetadata::shared_entries);
+            let (state, hosted) = match file {
+                Some((file_id, state, hosted)) => {
+                    file_states.insert(file_id, Shared::clone(&state));
+                    if let Some(hosted) = &hosted {
+                        hosted_files.insert(file_id, Shared::clone(hosted));
+                    }
+                    if let Some(hosted_part) = hosted_part {
+                        hosted_parts.insert(file_id, hosted_part);
+                    }
+                    (Some(state), hosted)
+                }
+                None => (None, None),
+            };
+            stored.insert(name, StoredPart { id, state, entries: part.shared_entries(), hosted, hosted_entries });
             joined.push(part);
         }
+        self.hosted = project.map(|project| HostedLayer { files: hosted_files, parts: hosted_parts, project });
+        self.plain = None;
+        self.last_change = None;
+        self.hosted_alone = false;
         self.file_states = file_states;
         let mut codebase = state.codebase.into_owned();
         codebase.join(joined);
@@ -822,8 +1212,182 @@ impl IncrementalAnalysisService {
             .map(Arc::new);
         self.codebase_scan_unsent = true;
         self.initialized = true;
+        tracing::debug!(
+            "Restored the analysis of {} files, {} the analysis with the extension hosts.",
+            self.file_states.len(),
+            if self.hosted.is_some() { "with" } else { "without" }
+        );
 
         Ok(true)
+    }
+
+    /// Analyzes with the extension hosts of `plugin_registry` as their own analysis, over the analysis without them the
+    /// service holds, and keeps that one as it was for [`Self::persist`] to store beside the hosts' one, whose state it
+    /// keys by `hosts`, the key of those hosts. The hosts' analysis [`Self::restore`] read under that key is laid over
+    /// it, and the recheck takes what the last pass changed as changed since: each file that pass analyzed is analyzed
+    /// again with the hosts, and the declarations, modules and reads that pass's and this one's changes reach decide
+    /// the rest, as they decide an incremental analysis. With no such analysis, as after a change to a host, or when a
+    /// vendor file the autoloader served it is gone, every file is analyzed with the hosts from scratch, from the scans
+    /// the last pass kept. The service then holds the analysis with the hosts. One with no analysis without the hosts
+    /// under it analyzes with the hosts alone, and [`Self::persist`] stores none of it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the external analyzer failed to start, a vendor file served then can't be read, or the
+    /// analysis fails.
+    pub fn analyze_with_hosts(
+        &mut self,
+        plugin_registry: Arc<PluginRegistry>,
+        hosts: Vec<u8>,
+    ) -> Result<AnalysisResult, OrchestratorError> {
+        self.plugin_registry = plugin_registry;
+        self.keeps_lowering_inputs = false;
+        if !self.initialized {
+            self.hosted_alone = true;
+
+            return self.analyze();
+        }
+        let mut hosted = self.hosted.take();
+        let mut served = Vec::new();
+        let mut gone = false;
+        for path in hosted.iter().flat_map(|hosted| &hosted.project.autoloaded) {
+            match self.autoloader.as_ref().map(|autoloader| autoloader.file_at(path)).transpose()?.flatten() {
+                Some(file) => served.push(file),
+                None => gone = true,
+            }
+        }
+        if gone {
+            hosted = None;
+        }
+        let mut plain = PlainLayer {
+            hosts,
+            file_states: self.file_states.clone(),
+            codebase: self.codebase.clone(),
+            symbol_references: std::mem::take(&mut self.symbol_references),
+            native_symbol_references: std::mem::take(&mut self.native_symbol_references),
+            external_symbol_references: std::mem::take(&mut self.external_symbol_references),
+            late_symbol_references: std::mem::take(&mut self.late_symbol_references),
+            before_analysis_reads: std::mem::take(&mut self.before_analysis_reads),
+            codebase_issues: std::mem::take(&mut self.codebase_issues),
+            lifecycle_issues: std::mem::take(&mut self.lifecycle_issues),
+            namespace_classes: self.namespace_classes.clone(),
+            changing_members: self.changing_members.clone(),
+            extern_namespaces: self.extern_namespaces.clone(),
+            declared_returns: std::mem::take(&mut self.declared_returns),
+            class_logs: std::mem::take(&mut self.class_logs),
+            codebase_scan_files: std::mem::take(&mut self.codebase_scan_files),
+            refinements: std::mem::take(&mut self.refinements),
+            autoloaded: self.autoloaded.clone(),
+            overlaid: HashMap::default(),
+        };
+        let change = self.last_change.take();
+        let result = match hosted {
+            Some(hosted) => {
+                let change = change.unwrap_or_default();
+                let again = std::mem::take(&mut self.analyzed_files);
+                self.lay_over(hosted, &mut plain, &change, &again);
+                self.database.extend(served.iter().cloned());
+                self.autoloaded = served;
+                self.codebase_scan_plan = self
+                    .plugin_registry
+                    .external_codebase_scan_plan()
+                    .map_err(mago_analyzer::error::AnalysisError::from)?
+                    .map(Arc::new);
+                self.codebase_scan_unsent = true;
+
+                self.recheck(None, &again, Some(change))
+            }
+            None => self.analyze(),
+        };
+        self.plain = Some(Box::new(plain));
+
+        result
+    }
+
+    /// Lays `hosted`, the analysis with the extension hosts [`Self::restore`] read, over the analysis without them the
+    /// service holds, which `plain` keeps as it was, but on each file of `analyzed`, which the last pass analyzed and the
+    /// hosts' analysis then analyzes again. Each file `change`, that pass's, found deleted gets back the state it held
+    /// before, as the hosts' analysis left it, so that analysis finds it deleted too.
+    fn lay_over(
+        &mut self,
+        hosted: HostedLayer,
+        plain: &mut PlainLayer,
+        change: &PassChange,
+        analyzed: &HashSet<FileId>,
+    ) {
+        let HostedLayer { files, parts, project } = hosted;
+        for (file_id, state) in &change.deleted {
+            self.file_states.insert(*file_id, Shared::clone(state));
+        }
+        for (file_id, file) in files {
+            if !analyzed.contains(&file_id)
+                && let Some(state) = self.file_states.get_mut(&file_id)
+            {
+                file.lay_over(state);
+                plain.overlaid.insert(file_id, (Shared::clone(state), file));
+            }
+        }
+        let mut joined = Vec::new();
+        for (file_id, part) in parts {
+            if !analyzed.contains(&file_id)
+                && let Some(state) = plain.file_states.get(&file_id)
+            {
+                self.codebase.remove_entries_by_keys(&state.entry_keys);
+                joined.push(part);
+            }
+        }
+        let HostedProject {
+            autoloaded: _,
+            references,
+            before_analysis_reads,
+            codebase_issues,
+            lifecycle_issues,
+            namespace_classes,
+            changing_members,
+            extern_namespaces,
+            declared_returns,
+            class_logs,
+            codebase_scan_files,
+            refinements,
+            files: only_hosted,
+        } = project;
+        for (file_id, state, part) in only_hosted {
+            self.file_states.insert(file_id, state);
+            joined.push(part);
+        }
+        if !joined.is_empty() {
+            self.codebase.join(joined);
+            self.codebase.populate_derived_maps();
+        }
+        match references {
+            Some(references) => {
+                self.symbol_references = references.all.into_owned();
+                self.native_symbol_references = references.native.into_owned();
+                self.external_symbol_references = references.external.into_owned();
+                self.late_symbol_references = references.late.into_owned();
+            }
+            None => {
+                self.symbol_references = plain.symbol_references.clone();
+                self.native_symbol_references = plain.native_symbol_references.clone();
+                self.external_symbol_references = plain.external_symbol_references.clone();
+                self.late_symbol_references = plain.late_symbol_references.clone();
+            }
+        }
+        self.before_analysis_reads = or_plain(before_analysis_reads, &plain.before_analysis_reads);
+        self.codebase_issues = or_plain(codebase_issues, &plain.codebase_issues);
+        self.lifecycle_issues = or_plain(lifecycle_issues, &plain.lifecycle_issues);
+        self.namespace_classes = or_plain(namespace_classes, &plain.namespace_classes);
+        self.changing_members = or_plain(changing_members, &plain.changing_members);
+        self.extern_namespaces = or_plain(extern_namespaces, &plain.extern_namespaces);
+        self.declared_returns = or_plain(declared_returns, &plain.declared_returns);
+        self.class_logs = or_plain(class_logs, &plain.class_logs);
+        self.codebase_scan_files = codebase_scan_files
+            .into_iter()
+            .filter_map(|(file_id, scan)| {
+                Some((file_id, CodebaseScanFile::restored(self.database.get(&file_id).ok()?, scan)))
+            })
+            .collect();
+        self.refinements = refinements.into_owned();
     }
 
     /// Takes in that the compiled files of `classes`, each a lowercase class name, changed: starts again each extension
@@ -1450,10 +2014,8 @@ impl IncrementalAnalysisService {
             &HashSet::default(),
             self.keeps_lowering_inputs,
         )?;
-        #[cfg(test)]
-        {
-            self.analyzed_files = per_file_issues.keys().copied().collect();
-        }
+        self.analyzed_files = per_file_issues.keys().copied().collect();
+        self.last_change = None;
         self.before_analysis_reads = before_analysis_reads;
         self.class_logs.extend(class_logs);
         self.external_symbol_references = external_symbol_references;
@@ -1517,14 +2079,16 @@ impl IncrementalAnalysisService {
         &mut self,
         changed_hint: Option<&[FileId]>,
     ) -> Result<AnalysisResult, OrchestratorError> {
-        self.recheck(changed_hint, &HashSet::default())
+        self.recheck(changed_hint, &HashSet::default(), None)
     }
 
-    /// [`Self::analyze_incremental`], which also checks again each file of `again`, whose content may be unchanged.
+    /// [`Self::analyze_incremental`], which also checks again each file of `again`, whose content may be unchanged, and
+    /// takes the declarations and modules `carried` changed as changed since the last analysis too.
     fn recheck(
         &mut self,
         changed_hint: Option<&[FileId]>,
         again: &HashSet<FileId>,
+        carried: Option<PassChange>,
     ) -> Result<AnalysisResult, OrchestratorError> {
         if !self.initialized {
             return Err(OrchestratorError::General(
@@ -1554,7 +2118,13 @@ impl IncrementalAnalysisService {
 
         // Detect deleted files (present in cache but no longer in database)
         let mut current_file_ids: HashSet<FileId> = source_files.iter().map(|f| f.id).collect();
-        let deleted_count = self.file_states.keys().filter(|id| !current_file_ids.contains(id)).count();
+        let deleted: Vec<(FileId, Shared<FileState>)> = self
+            .file_states
+            .iter()
+            .filter(|(id, _)| !current_file_ids.contains(id))
+            .map(|(id, state)| (*id, Shared::clone(state)))
+            .collect();
+        let deleted_count = deleted.len();
         if deleted_count > 0 {
             tracing::debug!("{} file(s) deleted since last run", deleted_count);
         }
@@ -1621,6 +2191,8 @@ impl IncrementalAnalysisService {
         // A restored state's first analysis runs the hooks over it, which this process's extension hosts never saw.
         if changed_files.is_empty() && deleted_count == 0 && !self.codebase_scan_unsent {
             scan_phase.end();
+            self.analyzed_files.clear();
+            self.last_change = Some(PassChange::default());
             tracing::debug!("No files changed, reconstructing cached issues");
             let mut result = AnalysisResult::new(SymbolReferences::new());
             result.issues = self.collect_all_issues();
@@ -2006,7 +2578,7 @@ impl IncrementalAnalysisService {
 
         // A module serves the files of its namespace and of each namespace below it, and the analyzer reads every module
         // beside each module, spec section 32, so a module that changed, before or after, re-analyzes those files.
-        let changed_module_namespaces: WordSet = new_file_scans
+        let mut changed_module_namespaces: WordSet = new_file_scans
             .iter()
             .flat_map(|(file_id, metadata)| {
                 let before = self.file_states.get(file_id).map_or(&[][..], |state| &state.entry_keys.modules);
@@ -2022,6 +2594,14 @@ impl IncrementalAnalysisService {
             )
             .map(|module| mago_word::ascii_lowercase_word(module.namespace.as_bytes()))
             .collect();
+        // An analysis with the extension hosts laid over the state the last pass left takes what that pass changed as
+        // changed since its own last analysis, which that pass's writes already hold.
+        if let Some(carried) = carried {
+            diff.extend(carried.diff);
+            changed_module_namespaces.extend(carried.modules);
+        }
+        let changed = CodebaseDiff::new().with_changed(diff.get_changed().iter().copied());
+        let changed_modules = changed_module_namespaces.clone();
 
         let body_only = diff.get_changed().is_empty() && deleted_count == 0 && changed_module_namespaces.is_empty();
 
@@ -2121,10 +2701,8 @@ impl IncrementalAnalysisService {
             )?;
             self.before_analysis_reads = before_analysis_reads;
             self.class_logs.extend(class_logs);
-            #[cfg(test)]
-            {
-                self.analyzed_files = per_file_issues.keys().copied().collect();
-            }
+            self.analyzed_files = per_file_issues.keys().copied().collect();
+            self.last_change = Some(PassChange { deleted, diff: changed, modules: changed_modules });
             self.external_symbol_references = external_symbol_references;
             self.late_symbol_references = late_symbol_references;
             self.native_symbol_references = native_symbol_references;
@@ -2450,10 +3028,8 @@ impl IncrementalAnalysisService {
             &files_to_skip,
             false,
         )?;
-        #[cfg(test)]
-        {
-            self.analyzed_files = per_file_issues.keys().copied().collect();
-        }
+        self.analyzed_files = per_file_issues.keys().copied().collect();
+        self.last_change = Some(PassChange { deleted, diff: changed, modules: changed_modules });
         self.before_analysis_reads = before_analysis_reads;
         self.class_logs.extend(class_logs);
         self.external_symbol_references = external_symbol_references;
@@ -4079,7 +4655,7 @@ mod tests {
 
             db.update(FileId::new(b"src/a.php"), Cow::Owned(edit.as_bytes().to_vec()));
             let mut restored = make_service(&db);
-            assert!(restored.restore(&objects, root, b"key").expect("the state restores"), "{edit}");
+            assert!(restored.restore(&objects, root, b"key", None).expect("the state restores"), "{edit}");
             let incremental = restored.analyze_incremental(None).expect("the recheck runs");
             let full = make_service(&db).analyze().expect("the full analysis runs");
 
@@ -4103,12 +4679,12 @@ mod tests {
 
         let mut restored = make_service(&db);
 
-        assert!(!restored.restore(&objects, root, b"another").expect("the restore runs"));
+        assert!(!restored.restore(&objects, root, b"another", None).expect("the restore runs"));
         let state = objects.read_tree(root).unwrap().get(STATE).unwrap().1.to_string();
         let path = store.path().join(&state[..2]).join(&state[2..]);
         let bytes = std::fs::read(&path).unwrap();
         std::fs::write(&path, &bytes[..bytes.len() / 2]).unwrap();
-        assert!(!restored.restore(&objects, root, b"key").expect("the restore runs"));
+        assert!(!restored.restore(&objects, root, b"key", None).expect("the restore runs"));
         assert!(!restored.is_initialized());
     }
 
@@ -4173,7 +4749,7 @@ mod tests {
                 }
             }
             let mut service = make_service(&db);
-            assert!(service.restore(&objects, root, b"key").expect("the state restores"), "{name}");
+            assert!(service.restore(&objects, root, b"key", None).expect("the state restores"), "{name}");
             service.analyze_incremental(None).expect("the recheck runs");
 
             let reused = std::mem::take(service.stored.get_mut().unwrap());
@@ -4193,9 +4769,12 @@ mod tests {
             }
             encodings.push((name, parts, encoded));
             let mut restored = make_service(&db);
-            assert!(restored.restore(&objects, root, b"key").expect("the state restores"), "{name}");
+            assert!(restored.restore(&objects, root, b"key", None).expect("the state restores"), "{name}");
             let mut from_whole = make_service(&db);
-            assert!(from_whole.restore(&whole_objects, whole, b"key").expect("the whole state restores"), "{name}");
+            assert!(
+                from_whole.restore(&whole_objects, whole, b"key", None).expect("the whole state restores"),
+                "{name}"
+            );
             assert!(restored.codebase == from_whole.codebase, "{name}: the restored codebases differ");
         }
         let (observed, expected): (Vec<_>, Vec<_>) =
@@ -4327,7 +4906,7 @@ mod tests {
         db.delete(FileId::new(b"src/Other.php"));
         service.update_database(db.read_only());
         let incremental = service
-            .recheck(None, &HashSet::from_iter([FileId::new(b"src/Words.sharp")]))
+            .recheck(None, &HashSet::from_iter([FileId::new(b"src/Words.sharp")]), None)
             .expect("the project analyzes over its saved analysis");
         let full = make_service(&db).analyze().expect("the project analyzes from scratch");
 

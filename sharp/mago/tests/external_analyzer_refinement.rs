@@ -260,7 +260,10 @@ fn a_restored_analysis_with_a_refining_host_rechecks_an_edit_as_a_fresh_analysis
 
         let (edited, _) = database(after);
         let mut restored = service(&first, registry(repository));
-        assert!(restored.restore(&objects, root, KEY).expect("the state decodes"), "the stored state is restored");
+        assert!(
+            restored.restore(&objects, root, KEY, None).expect("the state decodes"),
+            "the stored state is restored"
+        );
         restored.update_database(edited.read_only());
         let rechecked = codes(&restored.analyze_incremental(None).expect("the recheck runs").issues);
 

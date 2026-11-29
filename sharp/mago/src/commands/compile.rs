@@ -87,6 +87,7 @@ use mago_orchestrator::service::incremental_analysis::compile::RecordedModule;
 use mago_orchestrator::service::phase::Phase;
 use mago_prelude::Prelude;
 use mago_reporting::CompiledIgnoreSet;
+use mago_reporting::Issue;
 use mago_reporting::IssueCollection;
 use mago_reporting::Level;
 use mago_reporting::ReportingFormat;
@@ -96,6 +97,7 @@ use mago_reporting::color::ColorChoice as ReportingColorChoice;
 use mago_reporting::reporter::Reporter;
 use mago_reporting::reporter::ReporterConfig;
 use mago_server::Server;
+use mago_server::server::reported_file;
 use mago_sharp_bridge::unit;
 use mago_sharp_lean::Lean;
 use mago_sharp_lean::PACKAGE_FOLDER;
@@ -146,22 +148,18 @@ const INPUTS: &str = "inputs.json";
 /// holds instead of lowering it again.
 const COMPILED_FILES: &str = "compiled.bin";
 
-/// The ref, in the `.sharp` folder and in the hosts' folder beside `current`, that names the tree of the last
-/// compile's analysis in the project's [`OBJECTS`] store in the hosts' folder, as `Server::persist` stores it under [`analysis_key`]: the
-/// codebase part of each file, the reference graphs and each file's state. A compile whose record holds in all but its
-/// source files restores it and rechecks the files that changed since, as watch mode does. Every other compile
-/// analyzes from scratch, and the compile with nothing to do never reads it.
+/// The ref, in the `.sharp` folder beside `current`, that names the tree of the last compile's analysis in the
+/// project's [`OBJECTS`] store in the hosts' folder, as `Server::persist` stores it under [`analysis_key`]: the codebase
+/// part of each file, the reference graphs and each file's state, and beside them what the analysis with the extension
+/// hosts after the compile holds apart from them, under the [`hosts_key`] of those hosts. A compile whose record holds
+/// in all but its source files restores it and rechecks the files that changed since, as watch mode does, and the
+/// hosts' analysis after it rechecks from the hosts' part. A compile into the hosts' folder whose record took the
+/// marker of the `.sharp` folder's restores it too. Every other compile analyzes from scratch, and the compile with
+/// nothing to do never reads it.
 const ANALYSIS: &str = "analysis";
 
-/// The refs, in the hosts' folder beside its [`ANALYSIS`] ref, that name the tree of the last analysis with the extension
-/// hosts in the same store,
-/// under [`hosted_key`]: a `mago compile`'s, in the PHP# files it lowers, and a whole `mago analyze`'s. The next such
-/// analysis restores its own and rechecks with the hosts what changed since, as a file's own analysis and its hosts'
-/// reads decide.
-const HOSTED_ANALYSES: [&str; 2] = ["hosted-compile", "hosted-analyze"];
-
 /// The project's content-addressed store in its hosts' folder, in mago's cache outside the project, as Git's object
-/// database keeps one, which holds what the [`ANALYSIS`] refs of the `.sharp` folder and of the hosts' folder reach.
+/// database keeps one, which holds what the `.sharp` folder's [`ANALYSIS`] ref reaches.
 const OBJECTS: &str = "objects";
 
 /// The store in the hosts' folder `hosts_folder`.
@@ -189,32 +187,18 @@ fn stored_analysis(folder: &Path) -> Option<ObjectId> {
     read_ref(&folder.join(ANALYSIS))
 }
 
-/// Every ref whose tree the store of the hosts' folder `hosts_folder` keeps: the [`ANALYSIS`] refs of that folder and
-/// of the `.sharp` folder `compiled_folder`, and the [`HOSTED_ANALYSES`] refs of the hosts' folder.
-fn analysis_refs(hosts_folder: &Path, compiled_folder: &Path) -> Vec<PathBuf> {
-    [hosts_folder.join(ANALYSIS), compiled_folder.join(ANALYSIS)]
-        .into_iter()
-        .chain(HOSTED_ANALYSES.iter().map(|name| hosts_folder.join(name)))
-        .collect()
-}
-
-/// Stores the analysis `server` holds under `key` in the store of the hosts' folder `hosts_folder`, points the ref at
-/// `path`, one of the refs [`analysis_refs`] names, at its tree, and then deletes each object no ref reaches, as `git gc`
-/// keeps what each ref reaches, so the store holds every folder's analyses. Gives whether it stored one, which the
-/// server leaves out when its analysis holds state no store keeps. A store mago's cache can't take never fails the
-/// compile, as a build cache never fails a build: the compile warns once, naming the store's folder, and keeps no
-/// analysis, so the next one analyzes from scratch.
+/// Stores the analysis `server` holds under `key` in the store of the hosts' folder `hosts_folder`, points the
+/// [`ANALYSIS`] ref of the `.sharp` folder `compiled_folder` at its tree, and then deletes each object that ref doesn't
+/// reach, as `git gc` keeps what each ref reaches. Gives whether it stored one, which the server leaves out when its
+/// analysis holds state no store keeps. A store mago's cache can't take never fails the compile, as a build cache never
+/// fails a build: the compile warns once, naming the store's folder, and keeps no analysis, so the next one analyzes
+/// from scratch.
 ///
 /// # Errors
 ///
-/// Returns the error of writing the ref at `path`.
-fn store_analysis(
-    server: &Server,
-    hosts_folder: &Path,
-    compiled_folder: &Path,
-    path: &Path,
-    key: &[u8],
-) -> Result<bool, Error> {
+/// Returns the error of writing the ref.
+fn store_analysis(server: &Server, hosts_folder: &Path, compiled_folder: &Path, key: &[u8]) -> Result<bool, Error> {
+    let path = compiled_folder.join(ANALYSIS);
     let objects = objects(hosts_folder);
     let root = match server.persist(key, &objects) {
         Ok(Some(root)) => root,
@@ -227,12 +211,10 @@ fn store_analysis(
             return Ok(false);
         }
     };
-    if read_ref(path) != Some(root) {
-        write_ref(path, root).map_err(|error| DatabaseError::io(IOAction::WriteFile, path, error))?;
+    if read_ref(&path) != Some(root) {
+        write_ref(&path, root).map_err(|error| DatabaseError::io(IOAction::WriteFile, &path, error))?;
     }
-    let reached: Vec<ObjectId> =
-        analysis_refs(hosts_folder, compiled_folder).iter().filter_map(|analysis| read_ref(analysis)).collect();
-    if let Err(error) = objects.collect(&reached) {
+    if let Err(error) = objects.collect(&[root]) {
         tracing::warn!(
             "The analysis store in {} keeps objects no analysis reaches: {error}",
             objects.folder().display()
@@ -505,9 +487,10 @@ impl HostsCompile {
             Some((compiled, last)) => (Some(compiled), keeping.then_some(last)),
             None if keeping => {
                 let record = Record::read(&folder.join(INPUTS));
-                let analysis = record
-                    .as_ref()
-                    .and_then(|record| Some((stored_analysis(folder)?, analysis_key(configuration, record.marker))));
+                let compiled_folder = root.join(unit::COMPILED_FOLDER);
+                let analysis = record.as_ref().and_then(|record| {
+                    Some((stored_analysis(&compiled_folder)?, analysis_key(configuration, record.marker)))
+                });
                 let outputs = record.map(|mut record| std::mem::take(&mut record.outputs));
                 let last = LastCompile::analyzed(
                     configuration,
@@ -693,12 +676,15 @@ fn compile_into(
     let record_path = folder.join(INPUTS);
     let mut filesystems = filesystems;
     let last_record = Record::read(&record_path);
-    // A record that holds in all but the source files names the analysis its compile left, which this compile restores
-    // and rechecks the changed files from, as the project's own compile does.
+    // A record that holds in all but the source files, written with the `.sharp` folder's marker, names the analysis the
+    // compile of both folders left, which this compile restores and rechecks the changed files from, as the project's
+    // own compile does.
     let analysis = last_record
         .as_ref()
         .filter(|record| every_input_but_the_sources_is_current(record, configuration, root, &mut filesystems))
-        .and_then(|record| Some((stored_analysis(folder)?, analysis_key(configuration, record.marker))));
+        .and_then(|record| {
+            Some((stored_analysis(&root.join(unit::COMPILED_FOLDER))?, analysis_key(configuration, record.marker)))
+        });
     // The last compile's outputs, which it keeps unread while their status holds.
     let outputs = last_record.map(|mut record| std::mem::take(&mut record.outputs)).unwrap_or_default();
     // A record the compile can't delete is in a folder it then fails to write its compiled files to.
@@ -779,7 +765,8 @@ impl LastCompile {
     /// without the hosts, of the files `listing` names, which `orchestrator` listed, whose source files are `sources`, as
     /// [`source_files`] found them with `filesystems`, the record of the compiled files the folder holds, and
     /// `outputs`, the status and hash of each file the folder's record names as written. The analysis starts from
-    /// `analysis`, the bytes of the folder's last analysis and the key they were written under, when they restore.
+    /// `analysis`, the tree of the last analysis without the hosts in the folder's store and the key of the folder's
+    /// record, when it was stored under that key.
     #[allow(clippy::too_many_arguments)]
     fn analyzed(
         configuration: &Configuration,
@@ -800,7 +787,7 @@ impl LastCompile {
             .with_library(codex)
             .keeping_lowering_inputs();
         if let Some((root, key)) = analysis {
-            server.restore(&objects(folder), *root, key)?;
+            server.restore(&objects(folder), *root, key, None)?;
         }
         server.analyze_changed()?;
 
@@ -1029,13 +1016,6 @@ fn write_hosts(
     let next_outputs = record.as_ref().map(|record| record.outputs.clone()).unwrap_or_default();
     written.extend(record.as_ref().and_then(Record::marker_path));
     written.insert(folder.join(COMPILE_LOCK));
-    if let Some(record) = record.as_ref() {
-        let compiled_folder = root.join(unit::COMPILED_FOLDER);
-        let key = analysis_key(configuration, record.marker);
-        store_analysis(server, folder, &compiled_folder, &folder.join(ANALYSIS), &key)?;
-    }
-    written.insert(folder.join(ANALYSIS));
-    written.extend(HOSTED_ANALYSES.iter().map(|name| folder.join(name)));
     written.insert(folder.join(OBJECTS));
     let deleted = delete_all_but(folder, &written, &folder.join(PACKAGE_FOLDER))?;
     if let Some(record) = record {
@@ -1923,18 +1903,18 @@ fn compile(configuration: &Configuration, color_choice: ColorChoice) -> Result<C
         return outcome.print(database, configuration, color_choice);
     }
 
-    let marker = last_marker(configuration);
     let hosts = HostsCompile::new(configuration)?;
-    let (outcome, _, loaded, started) =
-        compiled(&without_hosts(configuration), color_choice, Some(&hosts), Keeping::Files)?;
+    let keeping = Keeping::Hosts(hosts_key(configuration));
+    let (outcome, _, loaded, started) = compiled(&without_hosts(configuration), color_choice, Some(&hosts), keeping)?;
     if let Some(refused) = outcome.report_library_refusal() {
         return Ok(refused);
     }
-    let (server, issues) = hosted(configuration, color_choice, started, loaded, marker, true)?;
+    let (server, issues) = hosted(configuration, color_choice, started, loaded)?;
     let database = server.database().read_only();
-    let errors = issues
-        .into_iter()
-        .filter(|issue| issue.level == Level::Error && !outcome.issues.iter().any(|refused| refused == issue));
+    let lowered = |issue: &Issue| reported_file(issue).is_none_or(|file| database.get_ref(&file).is_ok_and(is_lowered));
+    let errors = issues.into_iter().filter(|issue| {
+        issue.level == Level::Error && lowered(issue) && !outcome.issues.iter().any(|refused| refused == issue)
+    });
     let errors = Hidden::new(configuration)?.shown(IssueCollection::from(errors), &database);
 
     outcome.with_hosts_errors(errors).print(database, configuration, color_choice)
@@ -1949,20 +1929,6 @@ fn compile(configuration: &Configuration, color_choice: ColorChoice) -> Result<C
 /// Returns the error of loading the project or of reading the library's codex.
 fn project_server(configuration: &Configuration, orchestrator: &Orchestrator<'_>) -> Result<Server, Error> {
     let database = orchestrator.load_database(&configuration.source.workspace, true, None, None)?;
-
-    server_over(configuration, orchestrator, database)
-}
-
-/// The [`project_server`] over `database`, the project's files as the loader reads them.
-///
-/// # Errors
-///
-/// Returns the error of reading the library's codex.
-fn server_over(
-    configuration: &Configuration,
-    orchestrator: &Orchestrator<'_>,
-    database: Database<'_>,
-) -> Result<Server, Error> {
     let (database, included) = with_packages(database.into_static());
     let package_files = package_files(&database, &included);
     let codex = library_codex(&configuration.source.workspace, &database).map_err(OrchestratorError::General)?;
@@ -1992,19 +1958,17 @@ pub(crate) fn restored_scan_server(
         && let Some(tree) = stored_analysis(&compiled_folder)
     {
         let store = objects(&hosts_folder_of(configuration, &root)?);
-        server.restore(&store, tree, &analysis_key(configuration, record.marker))?;
+        server.restore(&store, tree, &analysis_key(configuration, record.marker), None)?;
     }
 
     Ok(server)
 }
 
 /// The analysis of the project with the extension hosts `started`, which runs after the compile into both folders and
-/// reads its files, and its issues: of the PHP# files a compile lowers when `lowered` is set, as a `mago compile` reports
-/// them, or else of the whole project, as a whole `mago analyze` does. It reads the files the compile `loaded`, and takes
-/// the compile's scan of each when it analyzes from scratch, or loads the project when the compile had nothing to do.
-/// It rechecks from the one the last such run left, under [`hosted_key`] with `marker`, the marker of the record before
-/// this run's compile, as each file's analysis and its hosts' reads decide, and keeps its own for the next run under the
-/// marker of the record the compile kept.
+/// reads its files, and its issues in every file but the packages' `.sharp` files, as a whole `mago analyze` reports
+/// them. It rechecks with the hosts over `loaded`, the compile's own analysis, or, when the compile had nothing to do,
+/// over the analysis that compile kept, restored with its hosts' part, as [`Server::analyze_with_hosts`] says. It keeps
+/// the analysis of both for the next compile under the key of the record the compile kept, in one store.
 ///
 /// # Errors
 ///
@@ -2014,48 +1978,37 @@ fn hosted(
     color_choice: ColorChoice,
     started: Started,
     loaded: Loaded,
-    marker: Option<i64>,
-    lowered: bool,
 ) -> Result<(Server, IssueCollection), Error> {
     let orchestrator = whole_workspace(configuration, color_choice, true)?;
     if let Some(started) = started {
         orchestrator.set_external_analyzer_handle(started);
     }
-    let (files, scans) = match loaded {
-        Loaded::Files(files, scans) => (Some(*files), scans),
-        _ => (None, Scans::default()),
-    };
-    let server = match files {
-        Some(files) => server_over(configuration, &orchestrator, files)?,
-        None => project_server(configuration, &orchestrator)?,
-    }
-    .with_scans(scans);
-    let mut server = if lowered { server.scoped_to(is_lowered) } else { server };
-    orchestrator.add_external_initialization_files(server.database_mut())?;
     let workspace = configuration.source.workspace.as_path();
     let root = workspace.canonicalize().map_err(|error| Error::CanonicalizingPath(workspace.to_path_buf(), error))?;
     let compiled_folder = root.join(unit::COMPILED_FOLDER);
     let hosts_folder = hosts_folder_of(configuration, &root)?;
-    let path = hosts_folder.join(HOSTED_ANALYSES[usize::from(!lowered)]);
-    if let Some(marker) = marker
-        && let Some(tree) = read_ref(&path)
-    {
-        server.restore(&objects(&hosts_folder), tree, &hosted_key(configuration, marker))?;
-    }
-    let issues = server.analyze_changed()?.issues;
-    if let Some(record) = Record::read(&compiled_folder.join(INPUTS)) {
-        store_analysis(&server, &hosts_folder, &compiled_folder, &path, &hosted_key(configuration, record.marker))?;
+    let record = Record::read(&compiled_folder.join(INPUTS));
+    let hosts = hosts_key(configuration);
+    let mut server = match loaded {
+        Loaded::Analysis(server, _) => *server,
+        _ => {
+            let mut server = project_server(configuration, &orchestrator)?;
+            if let Some(record) = &record
+                && let Some(tree) = stored_analysis(&compiled_folder)
+            {
+                let key = analysis_key(configuration, record.marker);
+                server.restore(&objects(&hosts_folder), tree, &key, Some(&hosts))?;
+            }
+            server
+        }
+    };
+    orchestrator.add_external_initialization_files(server.database_mut())?;
+    let issues = server.analyze_with_hosts(orchestrator.get_analyzer_plugin_registry(), hosts.to_vec())?.issues;
+    if let Some(record) = record {
+        store_analysis(&server, &hosts_folder, &compiled_folder, &analysis_key(configuration, record.marker))?;
     }
 
     Ok((server, issues))
-}
-
-/// The marker of the record the last compile of the project of `configuration` kept in its `.sharp` folder, if it kept
-/// one.
-fn last_marker(configuration: &Configuration) -> Option<i64> {
-    let root = configuration.source.workspace.canonicalize().ok()?;
-
-    Record::read(&root.join(unit::COMPILED_FOLDER).join(INPUTS)).map(|record| record.marker)
 }
 
 /// What the project's configuration hides of an analysis's issues, as `mago analyze` hides them: each issue an `ignore`
@@ -2100,14 +2053,14 @@ impl Hidden {
 pub(crate) enum Loaded {
     /// Nothing, when the compile had nothing to do: the run loads the files itself.
     Nothing,
-    /// Every file the compile loaded, as `mago analyze` loads them with no extension host started, which the analysis
-    /// with the hosts reads instead of loading them again, and the first scan of each file the compile's analysis
-    /// scanned, which it takes for each file it holds as that analysis did instead of scanning it again.
+    /// Every file the compile loaded, as `mago analyze` loads them with no extension host started, which the run's own
+    /// analysis reads instead of loading them again, and the first scan of each file the compile's analysis scanned,
+    /// which it takes for each file it holds as that analysis did instead of scanning it again.
     Files(Box<Database<'static>>, Scans),
     /// The analysis the run reports instead of analyzing again, and its issues: the compile's own, which a project with
-    /// no extension host enabled reports, or else the analysis with the hosts after it, as [`hosted`] runs it. Its
-    /// database holds each package's `.sharp` file as a file of the project, which the compile checks too, and it
-    /// reports in every file but those, whose refusals the compile's outcome holds.
+    /// no extension host enabled reports and the analysis with the hosts rechecks over, or else that analysis with the
+    /// hosts, as [`hosted`] runs it. Its database holds each package's `.sharp` file as a file of the project, which
+    /// the compile checks too, and it reports in every file but those, whose refusals the compile's outcome holds.
     Analysis(Box<Server>, IssueCollection),
 }
 
@@ -2121,6 +2074,10 @@ enum Keeping {
     Files,
     /// Its own analysis, with the hosts the project enables.
     Analysis,
+    /// Its own analysis, which the analysis with the extension hosts whose [`hosts_key`] this holds rechecks over, as
+    /// [`hosted`] runs it, and stores with its own. It restores the hosts' analysis with its own, stores neither, and
+    /// keeps the first scan of each file when it analyzes from scratch, as [`Keeping::Files`] does.
+    Hosts([u8; 16]),
 }
 
 /// The extension hosts a run started, or none when it enables no host.
@@ -2143,15 +2100,18 @@ pub(crate) fn compile_with_hosts(
     color_choice: ColorChoice,
     analysis: bool,
 ) -> Result<(Started, Outcome, Loaded), Error> {
-    let marker = last_marker(configuration);
     let hosts = HostsCompile::new(configuration)?;
-    let keeping = if analysis && !hosts.enabled { Keeping::Analysis } else { Keeping::Files };
+    let keeping = match (analysis, hosts.enabled) {
+        (true, true) => Keeping::Hosts(hosts_key(configuration)),
+        (true, false) => Keeping::Analysis,
+        (false, _) => Keeping::Files,
+    };
     let (outcome, _, loaded, started) =
         compiled(&without_hosts(configuration), color_choice, hosts.enabled.then_some(&hosts), keeping)?;
     if !(analysis && hosts.enabled) || outcome.refused_library {
         return Ok((started, outcome, loaded));
     }
-    let (server, issues) = hosted(configuration, color_choice, started.clone(), loaded, marker, false)?;
+    let (server, issues) = hosted(configuration, color_choice, started.clone(), loaded)?;
 
     Ok((started, outcome, Loaded::Analysis(Box::new(server), issues)))
 }
@@ -2256,12 +2216,16 @@ fn compiled(
         ));
     }
     // A record that holds in all but the source files names the analysis its compile left, which this compile restores
-    // and rechecks the changed files from, as watch mode does. A run that passes its analysis on otherwise analyzes from
-    // scratch.
+    // and rechecks the changed files from, as watch mode does, with the analysis of the hosts after it when one follows.
+    // A run that passes its analysis on otherwise analyzes from scratch.
     let analysis = last
         .as_ref()
         .filter(|_| all_but_the_sources && keeping != Keeping::Analysis)
         .and_then(|record| Some((stored_analysis(&compiled_folder)?, analysis_key(configuration, record.marker))));
+    let hosts_key = match keeping {
+        Keeping::Hosts(hosts) => Some(hosts),
+        _ => None,
+    };
     let (hosts, held) = match hosts {
         Some((hosts, (lock, held, exclusive, stale))) => (stale.then_some(hosts), Some((hosts, lock, held, exclusive))),
         None => (None, None),
@@ -2294,8 +2258,16 @@ fn compiled(
         );
         // A record the compile can't delete is in a folder it then fails to write its compiled files to.
         let _ = std::fs::remove_file(&record_path);
+        // The record takes the `.sharp` folder's marker, so a compile into the hosts' folder alone restores the analysis
+        // the compile of both folders keeps under that marker.
         let record =
-            Record::start(configuration, &root, &sources, &hosts.folder, filesystems.clone(), autoloader.as_deref());
+            Record::start(configuration, &root, &sources, &hosts.folder, filesystems.clone(), autoloader.as_deref())
+                .map(|mut hosts_record| {
+                    if let Some(record) = &record {
+                        hosts_record.marker = record.marker;
+                    }
+                    hosts_record
+                });
 
         (hosts, outputs, last, record)
     });
@@ -2369,17 +2341,21 @@ fn compiled(
         .with_library(codex)
         .keeping_lowering_inputs()
         .with_package_files(package_files);
-    // The analysis after this one, which reads the files this compile loaded, takes this analysis's scan of each when
-    // it analyzes from scratch.
-    let server = if loaded_files.is_some() { server.keeping_scans() } else { server };
+    // The analysis after this one, which reads the files this compile loaded or rechecks over this one, takes this
+    // analysis's scan of each when it analyzes from scratch.
+    let server = if loaded_files.is_some() || hosts_key.is_some() { server.keeping_scans() } else { server };
     // A run that reports this analysis reports in every file but the packages' `.sharp` files, as its own analysis of
     // the files it loads would. A compile alone needs the node-analysis hooks only in the files it lowers.
-    let mut server =
-        if reports { server.scoped_to(move |file| !included.contains(&file.id)) } else { server.scoped_to(is_lowered) };
+    let mut server = if reports {
+        server.scoped_to(move |file: &File| !included.contains(&file.id))
+    } else {
+        server.scoped_to(is_lowered)
+    };
     // The analysis the last compile left, restored, rechecks only what changed since. One it can't restore leaves the
     // server to analyze the whole workspace.
     if let Some((tree, key)) = &analysis {
-        server.restore(&objects(&hosts_folder_of(configuration, &root)?), *tree, key)?;
+        let hosts = hosts_key.as_ref().map(<[u8; 16]>::as_slice);
+        server.restore(&objects(&hosts_folder_of(configuration, &root)?), *tree, key, hosts)?;
     }
     let issues = server.analyze_changed()?.issues;
     let hidden = Hidden::new(configuration)?;
@@ -2572,14 +2548,15 @@ fn compiled(
         written.insert(compiled_files_path);
         // The analysis this compile ran, under the key of this compile's record, for the next compile to restore when
         // only source files changed since, written while the compile keeps that record, as it keeps it below. A run
-        // that passes its analysis on writes none.
+        // that passes its analysis on writes none, and neither does one the hosts' analysis follows, which keeps both.
+        let kept = logger::warnings() == warnings && outcomes_kept;
         let stored = match record.as_ref() {
-            Some(record) if keeping != Keeping::Analysis && logger::warnings() == warnings && outcomes_kept => {
+            Some(record) if kept && matches!(keeping, Keeping::Nothing | Keeping::Files) => {
                 let key = analysis_key(configuration, record.marker);
-                let store = hosts_folder_of(configuration, &root)?;
-                store_analysis(&server, &store, &compiled_folder, &compiled_folder.join(ANALYSIS), &key)?
+                store_analysis(&server, &hosts_folder_of(configuration, &root)?, &compiled_folder, &key)?
             }
-            _ => false,
+            Some(_) => kept && hosts_key.is_some(),
+            None => false,
         };
         if stored {
             written.insert(compiled_folder.join(ANALYSIS));
@@ -2669,6 +2646,7 @@ fn compiled(
     }
     let loaded = match loaded_files {
         _ if reports => Loaded::Analysis(Box::new(server), issues),
+        _ if hosts_key.is_some() => Loaded::Analysis(Box::new(server.unscoped()), issues),
         Some(files) => Loaded::Files(Box::new(files), server.take_scans()),
         None => Loaded::Nothing,
     };
@@ -3274,17 +3252,17 @@ type Filesystems = HashMap<u64, bool>;
 /// as the deprecated `perform-heuristic-checks`. The extension hosts, the threads, the stack size, the version checks,
 /// the linter's, the formatter's and the guard's settings, the editor URL, the configuration file and the command-line
 /// flags change nothing a compile writes, since every compile lowers from the analysis without the hosts, and the hosts'
-/// analysis after it only reports, so runs that differ only there share one compile. [`hosted_key`] keys the hosts'.
+/// analysis after it only reports, so runs that differ only there share one compile. [`hosts_key`] keys the hosts'.
 fn configuration_hash(configuration: &Configuration) -> [u8; 16] {
     let Configuration { php_version, source, parser, analyzer, .. } = configuration;
 
     unit::source_hash(format!("{php_version:?}{source:?}{parser:?}{analyzer:?}").as_bytes())
 }
 
-/// The key of the analysis with the extension hosts of `configuration` that follows the compile whose record's marker
-/// is `marker`: that compile's [`analysis_key`], then each enabled host's name, file, environment and PHP settings and
-/// the hash of its file's code, so a changed host analyzes every file again once.
-fn hosted_key(configuration: &Configuration, marker: i64) -> Vec<u8> {
+/// The key the analysis with the extension hosts of `configuration` is stored under after the [`analysis_key`] of the
+/// compile it follows: the hash of each enabled host's name, file, environment and PHP settings and of its file's code,
+/// so a changed host analyzes every file again once.
+fn hosts_key(configuration: &Configuration) -> [u8; 16] {
     let hosts: Vec<String> = configuration
         .extension_hosts
         .iter()
@@ -3294,10 +3272,8 @@ fn hosted_key(configuration: &Configuration, marker: i64) -> Vec<u8> {
             format!("{name}{:?}{:?}{:?}{code:?}", host.file, host.environment, host.ini)
         })
         .collect();
-    let mut key = analysis_key(&without_hosts(configuration), marker);
-    key.extend(unit::source_hash(format!("{hosts:?}").as_bytes()));
 
-    key
+    unit::source_hash(format!("{hosts:?}").as_bytes())
 }
 
 /// `configuration` with no extension host, as the compile before the hosts' analysis runs with it.
@@ -3992,9 +3968,9 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         assert_eq!(written_under(&hosts, mago_compile), BTreeSet::new());
     }
 
-    /// The hosts' compile keeps its analysis in the hosts' folder, and the compile after an edit that fixes the file it
-    /// refused restores that analysis and leaves the hosts' folder with the report and the compiled files a compile of
-    /// the edited files from scratch leaves.
+    /// The compile of both folders keeps one analysis, which the `.sharp` folder names, and the compile after an edit
+    /// that fixes the file it refused restores that analysis and leaves the hosts' folder with the report and the
+    /// compiled files a compile of the edited files from scratch leaves.
     #[test]
     fn a_hosts_compile_after_an_edit_restores_its_analysis_and_compiles_what_a_compile_from_scratch_compiles() {
         require_php_sdk();
@@ -4014,8 +3990,8 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         };
         let (_directory, root, configuration) = boxed_project();
         write(&root, "app/Broken.sharp", BROKEN);
-        let (folder, _, _) = hosts_folder(&root, &configuration);
-        assert!(folder.join(ANALYSIS).is_file(), "the hosts' folder holds no analysis");
+        hosts_folder(&root, &configuration);
+        assert!(root.join(unit::COMPILED_FOLDER).join(ANALYSIS).is_file(), "the compile keeps no analysis");
         write(&root, "app/Broken.sharp", FIXED);
         let seeded = hosts_folder(&root, &configuration);
 
@@ -4080,8 +4056,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         assert!(!folder.path().join("app/Order.sharpc").exists());
     }
 
-    /// Each file of a hosts' folder but its record of inputs, the ref to the analysis kept under that record's marker
-    /// and the store that holds it, by its path in the folder.
+    /// Each file of a hosts' folder but its record of inputs and the store of the analysis, by its path in the folder.
     fn folder_files(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
         let mut files = BTreeMap::new();
         let mut folders = vec![folder.to_path_buf()];
@@ -4093,7 +4068,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
                 }
                 if path.is_dir() {
                     folders.push(path);
-                } else if path != folder.join(INPUTS) && path != folder.join(ANALYSIS) {
+                } else if path != folder.join(INPUTS) {
                     files.insert(path.strip_prefix(folder).unwrap().to_path_buf(), std::fs::read(&path).unwrap());
                 }
             }
