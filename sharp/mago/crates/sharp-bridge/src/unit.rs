@@ -23,6 +23,7 @@ use mago_database::error::DatabaseError;
 use mago_database::error::IOAction;
 use mago_database::file::File;
 use mago_database::file::nanos_since_epoch;
+use mago_word::Word;
 use xxhash_rust::xxh3::Xxh3;
 use xxhash_rust::xxh3::xxh3_128;
 
@@ -149,10 +150,11 @@ pub struct Input {
     pub declarations_hash: [u8; 16],
 }
 
-/// One declaration a check read, and the fingerprint of what it read.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+/// One declaration a check read, and the fingerprint of what it read. Its name is the interned `Word` the codebase
+/// keeps, which orders and encodes as its bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct Read {
-    pub name: Vec<u8>,
+    pub name: Word,
     pub fingerprint: u64,
 }
 
@@ -252,8 +254,8 @@ fn key_of(compiler: &[&[u8]], source_hash: [u8; 16], reads: &Reads) -> [u8; 16] 
 
         hasher.update(&size("reads", list.len()).to_le_bytes());
         for read in list {
-            hasher.update(&size("a read's name", read.name.len()).to_le_bytes());
-            hasher.update(&read.name);
+            hasher.update(&size("a read's name", read.name.as_bytes().len()).to_le_bytes());
+            hasher.update(read.name.as_bytes());
             hasher.update(&read.fingerprint.to_le_bytes());
         }
     }

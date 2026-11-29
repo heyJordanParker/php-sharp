@@ -967,7 +967,7 @@ impl Lowering<'_, '_> {
     /// `form`, the inline form the standard library names `name`, with `values` in its slots on `line`, which the unit
     /// names among the forms it inlines by that name, so the next compile checks the fingerprint of the form it inlined.
     fn copied(&mut self, name: Vec<u8>, form: &InlineForm, values: &[u32], line: u32) -> u32 {
-        self.inlined.push(Read { name, fingerprint: form.fingerprint() });
+        self.inlined.push(Read { name: word(name), fingerprint: form.fingerprint() });
 
         self.copy(form, form.root, values, line)
     }

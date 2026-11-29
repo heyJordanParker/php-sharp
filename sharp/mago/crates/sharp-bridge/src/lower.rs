@@ -8337,7 +8337,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
     /// since they come from other files' bodies.
     fn function_type(&mut self, php_type: u32, function_type: FunctionType, attr: u32, line: u32) -> u32 {
         let FunctionType { name, text, result, effects } = function_type;
-        self.function_types.push(Read { name: name.into_bytes(), fingerprint: effects });
+        self.function_types.push(Read { name: word(name), fingerprint: effects });
 
         self.carried_type(php_type, text.or_else(|| result.as_deref().map(result_alone)), attr, line)
     }
