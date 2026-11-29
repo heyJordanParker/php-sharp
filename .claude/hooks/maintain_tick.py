@@ -240,6 +240,48 @@ def archive_finished():
         fh.write(head + "".join(entry for entry in entries if not finished(entry)))
 
 
+def backlog():
+    """The queue's rot, printed every tick so the maintainer cleans it that tick: an intake entry whose issues are all
+    closed, an issue two entries name, and an open issue no triage reached. The language owner, 11-29: "review your
+    backlog regularly & make sure there's no duplication, redundancy, bullshit", when intake held 112 entries, two of them
+    for #1026, and 22 open issues sat at needs-triage."""
+    intake = os.path.expanduser("~/.claude/orchestrate/php-sharp/intake.md")
+    try:
+        with open(intake, encoding="utf-8") as fh:
+            entries = re.split(r"(?m)^(?=## )", fh.read())[1:]
+        listed = subprocess.run(["gh", "issue", "list", "--repo", "heyJordanParker/php-sharp", "--state", "open",
+                                 "--limit", "500", "--json", "number,labels"], capture_output=True, text=True, timeout=30)
+        issues = {item["number"]: [label["name"] for label in item["labels"]] for item in json.loads(listed.stdout)}
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        return f"BACKLOG: could not be read: {error}."
+    named, lines, closed = {}, [], []
+    for entry in entries:
+        heading = entry.split("\n", 1)[0][3:]
+        numbers = {int(n) for n in re.findall(r"#(\d+)", heading)}
+        if numbers and not numbers & issues.keys():
+            closed.append(entry)
+            continue
+        for number in numbers:
+            named.setdefault(number, []).append(heading[:70])
+    # An entry whose every issue is closed is done, so it moves to the archive as archive_finished moves a checked one.
+    if closed:
+        with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/intake-archive.md"), "a", encoding="utf-8") as fh:
+            fh.write("".join(closed))
+        with open(intake, encoding="utf-8") as fh:
+            head, *current = re.split(r"(?m)^(?=## )", fh.read())
+        with open(intake, "w", encoding="utf-8") as fh:
+            fh.write(head + "".join(entry for entry in current if entry not in closed))
+        lines.append(f"  archived {len(closed)} entries whose issues are all closed")
+    lines += [f"  #{n} named by {len(h)} entries: " + " | ".join(h) for n, h in sorted(named.items()) if len(h) > 1]
+    untriaged = [n for n, labels in sorted(issues.items()) if not {"ready-for-agent", "ready-for-human", "needs-info"} & set(labels)]
+    if untriaged:
+        lines.append("  open with no triage outcome: " + " ".join(f"#{n}" for n in untriaged))
+    if not lines:
+        return "BACKLOG: clean."
+    return ("BACKLOG, ACT FIRST: archive each closed entry, merge each duplicate into one entry, and triage each open issue "
+            "to an outcome or close it, this tick:\n" + "\n".join(lines))
+
+
 def report():
     """The status box and block every reply opens with, whole: disk, both bars, each target and each lane."""
     # The disk is managed in the background on every report: census.py deletes what the loop made and nobody uses.
@@ -364,7 +406,7 @@ def main():
                  "TICK INPUT STALE: this tick's prompt doesn't hold the current SOP. Recreate the tick: `CronList`, "
                  "`CronDelete` the job, then `CronCreate` at `7,37 * * * *` with exactly what "
                  "`python3 .claude/hooks/maintain_tick.py cron-prompt` prints.\n\n")
-        context = f"{stale}{mods_off(event.get('session_id', ''))}{lanes()}\n\n{measured}\n\n{speed_entries(measured)}\n{upstream_engine()}\n\n{bench}"
+        context = f"{stale}{mods_off(event.get('session_id', ''))}{lanes()}\n\n{measured}\n\n{speed_entries(measured)}\n{backlog()}\n{upstream_engine()}\n\n{bench}"
         # The language owner, 11-29: the status and its bars reach him on every tick by themselves, so the report goes
         # to him as the hook's systemMessage, which Claude Code shows the person, besides the maintainer's context.
         json.dump({"systemMessage": report(), "hookSpecificOutput": {"hookEventName": hook, "additionalContext": context}},
