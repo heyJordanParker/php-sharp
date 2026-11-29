@@ -8,6 +8,7 @@ Every condition must be a `bool`, so PHP's truthiness never applies.
 
 ### Chosen: a condition must be a `bool`
 
+<!-- example decision-003-chosen: statements alone -->
 ```csharp
 if (items.count()) { … }              // compile error: int is not bool
 if (items.count() > 0) { … }          // compiles
@@ -17,6 +18,7 @@ if (request.input("flag") == "1") { … }   // compiles
 
 ### Rejected: PHP's truthiness
 
+<!-- example decision-003-rejected: ignore a rejected option -->
 ```csharp
 if (items.count()) { … }              // compiles; runs the block when the count is not 0
 if (request.input("flag")) { … }      // compiles; skips the block for "", "0" and null, runs it for "false"

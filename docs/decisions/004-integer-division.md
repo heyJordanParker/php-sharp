@@ -8,6 +8,7 @@
 
 ### Chosen: truncate toward zero
 
+<!-- example decision-004-chosen: statements -->
 ```csharp
 7 / 2                          // 3
 -7 / 2                         // -3
@@ -17,6 +18,7 @@ int perSeat = total / seats;   // compiles: int / int is int
 
 ### Rejected: PHP's int-or-float result
 
+<!-- example decision-004-rejected-1: ignore a rejected option -->
 ```csharp
 6 / 2                          // 3, an int
 7 / 2                          // 3.5, a float
@@ -27,6 +29,7 @@ The result's type depends on the values, so the checker can only type it as a un
 
 ### Rejected: always a float
 
+<!-- example decision-004-rejected-2: ignore a rejected option -->
 ```csharp
 6 / 2                                 // 3.0
 int perSeat = total / seats;          // compile error: int / int is float

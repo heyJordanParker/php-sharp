@@ -8,6 +8,7 @@ Generic classes and methods keep their written type arguments at runtime. A coll
 
 ### Chosen: written type arguments at runtime, elements checked at the border
 
+<!-- example decision-007-chosen: statements -->
 ```csharp
 const page = new PaginatedList<Order>(rows);
 if (page is PaginatedList<Order>) { … }       // compiles; runs: true, read from the type argument new wrote
@@ -20,6 +21,7 @@ const tags = payload as List<string> ?? throw new BadPayload(payload);   // chec
 
 ### Rejected: every collection tagged, every write checked
 
+<!-- example decision-007-rejected-1: ignore a rejected option -->
 ```csharp
 List<Line> lines = [];
 for (const item of cart.items) {
@@ -31,6 +33,7 @@ Every collection carries its element type, and every write checks the element, i
 
 ### Rejected: type arguments erased
 
+<!-- example decision-007-rejected-2: ignore a rejected option -->
 ```csharp
 if (page is PaginatedList<Order>) { … }       // compile error: type arguments do not exist at runtime
 List<Line> lines = legacy.lines();            // compiles; runs: nothing is checked, so a wrong element fails later, where it is used
@@ -38,6 +41,7 @@ List<Line> lines = legacy.lines();            // compiles; runs: nothing is chec
 
 ### Rejected: erased, with an opt-in `reify`
 
+<!-- example decision-007-rejected-3: ignore a rejected option -->
 ```csharp
 public class PaginatedList<reify TItem> { … }   // not PHP#: a class opts in with a marker
 if (page is PaginatedList<Order>) { … }          // compiles only when PaginatedList wrote the marker

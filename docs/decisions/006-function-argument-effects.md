@@ -10,6 +10,7 @@ A method that takes a function can have that function's effects. It writes `uses
 
 ### Chosen: `uses f`
 
+<!-- example decision-006-chosen: statements -->
 ```csharp
 // in the standard library's List<T>
 public List<TResult> map<TResult>(Function<TResult(T)> f) uses f;
@@ -23,6 +24,7 @@ public Charge charge(Cart cart, Function<Cart(Cart)> prepare) uses prepare => th
 
 ### Rejected: function arguments must be pure
 
+<!-- example decision-006-rejected-1: ignore a rejected option -->
 ```csharp
 public List<TResult> map<TResult>(Function<TResult(T)> f);   // f must be pure
 
@@ -34,6 +36,7 @@ Every loop with an effect is written out by hand instead of with the collection 
 
 ### Rejected: two copies of every method
 
+<!-- example decision-006-rejected-2: ignore a rejected option -->
 ```csharp
 public List<TResult> map<TResult>(Function<TResult(T)> f);
 public List<TResult> mapWithHttp<TResult>(Function<TResult(T) uses Http> f) uses Http;
@@ -46,6 +49,7 @@ Each effect needs its own copy of every method that takes a function, and each l
 
 ### Rejected: function arguments may do anything
 
+<!-- example decision-006-rejected-3: ignore a rejected option -->
 ```csharp
 public List<TResult> map<TResult>(Function<TResult(T)> f);   // f may have any effect
 
