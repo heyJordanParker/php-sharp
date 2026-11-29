@@ -79,8 +79,10 @@ jobs:
   # on, so a job that builds the engine installs them from this registry and reads no Ubuntu mirror: three pull request
   # runs failed on 11-29 when security.ubuntu.com didn't answer their apt-get (#1275). As MIRROR's copies, they are
   # downloaded each day, so they take Ubuntu's security updates, and a failed download leaves the previous day's image.
-  # The image holds them FROM scratch under /debs, tagged by the list's blob hash and the architecture, and a pull
-  # request's run builds it and pushes nothing.
+  # apt downloads against an empty package status, as an offline apt mirror is built, so the image holds every package
+  # the list depends on, not only those this runner image lacks, which a runner on the next image may lack too. The
+  # image holds them FROM scratch under /debs, tagged by the list's blob hash and the architecture, and a pull request's
+  # run builds it and pushes nothing.
   PACKAGES:
     strategy:
       matrix:
@@ -115,7 +117,7 @@ jobs:
           mkdir -p "$context/debs/partial"
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --download-only \
-            -o "Dir::Cache::archives=$context/debs" "${packages[@]}"
+            -o "Dir::Cache::archives=$context/debs" -o Dir::State::status=/dev/null "${packages[@]}"
           sudo rm -r "$context/debs/partial" "$context/debs/lock"
           ls "$context/debs"
           printf 'FROM scratch\nCOPY debs/ /debs/\n' | docker build --tag "$image" --file - "$context"
