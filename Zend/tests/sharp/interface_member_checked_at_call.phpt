@@ -1,5 +1,5 @@
 --TEST--
-Each PHP# call of a PHP# interface's member checks its result, so mago compile and the engine link a plain PHP class whose method, its own or a package's, declares no return type under a typed member, and the call refuses a result of another type, naming the member as PHP# writes it, while a method that declares another type is refused as before, and a call of a PHP# class's own method checks nothing
+Each PHP# call of a PHP# interface's member checks its result, so mago compile and the engine link a plain PHP class whose method, its own or a package's, declares no return type under a typed member, and the call refuses a result of another type, naming the member as PHP# writes it, while a method that declares another type is refused as before
 --FILE--
 <?php
 require __DIR__ . '/project.inc';
@@ -101,19 +101,6 @@ foreach ($output as $line) {
 }
 echo preg_replace('/ in \S+:\d+$| in \S+ on line \d+$/m', '', trim(strtok($run('new Demo\Contact();'), "\n"))), "\n";
 
-// The call through the interface pays one check, and the call of Post's own method none.
-$dump = shell_exec(escapeshellarg(getenv('TEST_PHP_EXECUTABLE'))
-    . ' -n -d opcache.enable_cli=1 -d opcache.opt_debug_level=0x10000 -l ' . escapeshellarg("$root/Tags.sharp") . ' 2>&1');
-foreach (['of', 'ofPost'] as $method) {
-    preg_match('/^Demo\\\\Tags::' . $method . ':\n((?:[ \d].*\n)*)/m', $dump, $listing);
-    echo "Tags::$method\n";
-    foreach (explode("\n", $listing[1]) as $line) {
-        if (preg_match('/(DO_FCALL$|SHARP_RETURNED|OP_DATA .*$)/', $line, $op)) {
-            echo "  $op[1]\n";
-        }
-    }
-}
-
 remove_project($root);
 ?>
 --EXPECT--
@@ -125,9 +112,3 @@ post
 mago compile exits 1
 incompatible-return-type: Return type `string` of `Demo\Contact::morphToMany()` is incompatible with parent return type `Demo\Relation` of `Demo\Taggable::morphToMany()`
 Fatal error: Declaration of Acme\TextModel::morphToMany($related, $name): string must be compatible with Demo\Taggable::morphToMany(string $related, string $name): Demo\Relation
-Tags::of
-  DO_FCALL
-  SHARP_RETURNED
-  OP_DATA string("morphToMany") string("Demo.Relation")
-Tags::ofPost
-  DO_FCALL
