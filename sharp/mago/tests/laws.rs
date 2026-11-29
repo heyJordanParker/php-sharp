@@ -4628,27 +4628,43 @@ fn a_law_reaching_a_type_that_holds_itself_is_refused() {
     );
 }
 
-/// Spec sections 20 and 28: a case of an enum that carries data runs as a class, so an enum whose case holds the enum
-/// in a `List` or a `Map` holds itself, and a law over it is refused as a class that holds itself is.
+/// Spec sections 20 and 28: an enum whose case holds the enum in a `List` or a `Map` is a value a law reasons about, as
+/// any enum is, so a law that a value equals itself proves, and a law that any two are equal stays unproven.
 #[test]
-fn a_law_over_an_enum_that_holds_itself_in_a_list_or_a_map_is_refused() {
-    for case in ["Items(List<Doc> items)", "Fields(Map<string, Doc> fields)"] {
-        let source = format!(
-            "namespace App.Shared;\n\npublic enum Doc\n{{\n    case Text(string text);\n    case {case};\n\n    law sameIsSame(Doc a) => a == a;\n}}\n"
-        );
-        let directory = library_project(&[("app/Shared/Doc.sharp", &source)]);
-        let root = directory.path();
+fn a_law_proves_over_an_enum_that_holds_itself_through_a_list_and_a_map() {
+    let directory = library_project(&[(
+        "app/Shared/Node.sharp",
+        "namespace App.Shared;\n\npublic enum Node\n{\n    case Leaf(int value);\n    case Branch(List<Node> children);\n    case Named(Map<string, Node> fields);\n\n    law aNodeEqualsItself(Node node) => node == node;\n\n    law aFalseOne(Node a, Node b) => a == b;\n}\n",
+    )]);
+    let root = directory.path();
 
-        let output = compile_without_lean(root);
+    let output = compile(root);
 
-        assert_eq!(output.status.code(), Some(1), "{case}: {}", printed(&output));
-        assert!(
-            printed(&output).contains("error - unmodeled-construct: Law sameIsSame reaches a type that holds itself in Doc. A law reasons only about a class whose properties never hold a value of the class itself."),
-            "{case}: {}",
-            printed(&output)
-        );
-        assert!(!compiled(root, "app/Shared/Doc.sharp").exists());
-    }
+    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert!(printed(&output).contains("error[law-unproven]: law aFalseOne is not proven\n"), "{}", printed(&output));
+    assert!(!printed(&output).contains("aNodeEqualsItself"), "{}", printed(&output));
+    assert!(!printed(&output).contains("holds itself"), "{}", printed(&output));
+}
+
+/// Spec section 28: an enum whose case holds the enum itself, in no `List`, `Map` or nullable, holds itself as a class
+/// whose property holds the class does, and a law over it is refused.
+#[test]
+fn an_enum_that_holds_itself_outside_a_container_is_refused() {
+    let directory = library_project(&[(
+        "app/Shared/Doc.sharp",
+        "namespace App.Shared;\n\npublic enum Doc\n{\n    case Text(string text);\n    case Wrapped(Doc inner);\n\n    law sameIsSame(Doc a) => a == a;\n}\n",
+    )]);
+    let root = directory.path();
+
+    let output = compile_without_lean(root);
+
+    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert!(
+        printed(&output).contains("error - unmodeled-construct: Law sameIsSame reaches a type that holds itself in Doc. A law reasons only about a class whose properties never hold a value of the class itself."),
+        "{}",
+        printed(&output)
+    );
+    assert!(!compiled(root, "app/Shared/Doc.sharp").exists());
 }
 
 /// Spec section 28: the small values that break a law are built at most two classes deep, so a law over a class that

@@ -319,7 +319,8 @@ impl<'body, 'program> Body<'body, 'program> {
 
     /// The premise that `value`, of the declared type `hint`, keeps the precondition every value of its class-like
     /// keeps, spec section 28, as the class-like's `«$valid»` states it: of the value, of each element of a `List`, and
-    /// of the value a nullable type holds. `None` for a type whose values keep none.
+    /// of the value a nullable type holds. A `Map` keeps its keys distinct, spec section 12, and each of its values keeps
+    /// its own. `None` for a type whose values keep none.
     pub(crate) fn valid(&mut self, hint: Option<&Hint>, value: &str) -> Option<String> {
         let class = match hint? {
             Hint::Parenthesized(parenthesized) => return self.valid(Some(parenthesized.hint), value),
@@ -330,15 +331,22 @@ impl<'body, 'program> Body<'body, 'program> {
             }
             Hint::Generic(generic) => {
                 let name = self.checked.names().resolve(&generic.name).unwrap_or(generic.name.value);
-                let [element] = generic.type_arguments.arguments.as_slice() else {
-                    return None;
+                return match (names::short_name(name).as_str(), generic.type_arguments.arguments.as_slice()) {
+                    ("List", [element]) => {
+                        let held = self.fresh();
+                        let valid = self.valid(Some(element), &held)?;
+                        Some(format!("(∀ {held} ∈ {value}, {valid})"))
+                    }
+                    ("Map", [_, element]) => {
+                        let held = self.fresh();
+                        let distinct = format!("(Sharp.Map.keys {value}).Nodup");
+                        Some(match self.valid(Some(element), &held) {
+                            Some(valid) => format!("({distinct} ∧ ∀ {held} ∈ Sharp.Map.values {value}, {valid})"),
+                            None => format!("({distinct})"),
+                        })
+                    }
+                    _ => None,
                 };
-                if names::short_name(name) != "List" {
-                    return None;
-                }
-                let held = self.fresh();
-                let valid = self.valid(Some(element), &held)?;
-                return Some(format!("(∀ {held} ∈ {value}, {valid})"));
             }
             hint @ Hint::Union(_) => self.union_enum(hint)?,
             Hint::Self_(_) => self.class,
