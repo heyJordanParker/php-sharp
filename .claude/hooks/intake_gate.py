@@ -145,7 +145,11 @@ def main() -> None:
                  f"`source: <session>, mail {mail}` and its triage boxes (TRIAGE.md), then send the answer.")
     # A REVIEW status admits a pull request's head to the queue (#1328, bors-ng's r+), so it follows my reading of that
     # head's diff against its brief, each call the brief didn't make ruled: #1297 shipped three unruled calls (11-29).
-    for head in re.findall(r"\bstatuses/([0-9a-f]{7,40})\b(?=[^\n]*\bcontext=REVIEW\b)", command):
+    heads = re.findall(r"\bstatuses/([0-9a-f]{7,40})\b(?=[^\n]*\bcontext=REVIEW\b)", command)
+    if re.search(r"\bcontext=REVIEW\b", command) and len(heads) != len(re.findall(r"\bcontext=REVIEW\b", command)):
+        deny("Post each REVIEW on a head written out in full in the command, so this gate can match it to its diff box: "
+             "a head in a variable or a loop goes unchecked (11-29, #1330 and #1331).")
+    for head in heads:
         if not re.search(rf"^- \[x\] diff {head[:11]}\b", INTAKE.read_text(), re.MULTILINE):
             deny(f"Head {head[:11]} has no `- [x] diff {head[:11]} (#<pr>): read: <what the diff does against each "
                  "criterion>, outside the brief: <each call it made, and my ruling, or none>` box in intake. Read the "
