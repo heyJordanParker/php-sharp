@@ -38,7 +38,6 @@ use mago_analyzer::external::ExternalAnalyzerError;
 use mago_analyzer::external::FileAnalysisSnapshot;
 use mago_analyzer::external::FileReads;
 use mago_analyzer::external::Listing;
-use mago_analyzer::external::ReturnTypeRequests;
 use mago_analyzer::external::SessionReads;
 use mago_analyzer::external::StoredCodebaseScanFile;
 use mago_analyzer::external::apply_refinements;
@@ -855,71 +854,6 @@ impl IncrementalAnalysisService {
                 *file_id
             })
             .collect())
-    }
-
-    /// Analyzes with the extension hosts of `plugin_registry` from the last analysis, which ran with none and recorded
-    /// `requests`, and keeps nothing for a lowering or another analysis. Hosts that reach every file, as
-    /// [`PluginRegistry::external_hosts_reach_every_file`] tells, analyze every file from scratch, from the scans the last
-    /// analysis kept. Otherwise the hosts answer each file's return-type requests, and a file a provider answers with a
-    /// type is analyzed again. Each file a codebase-scan hook selects is scanned again with the hosts, and the
-    /// declarations a hook refines change for every file that reads them. No method takes its return from its body,
-    /// which only a refinement asks for, so a type a provider gives changes no other file's code.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the external analyzer failed to start, or the analysis fails.
-    pub fn analyze_with_hosts(
-        &mut self,
-        plugin_registry: Arc<PluginRegistry>,
-        requests: &ReturnTypeRequests,
-    ) -> Result<AnalysisResult, OrchestratorError> {
-        self.plugin_registry = plugin_registry;
-        self.keeps_lowering_inputs = false;
-        self.keeps_scans = false;
-        if self.plugin_registry.external_hosts_reach_every_file().map_err(mago_analyzer::error::AnalysisError::from)? {
-            tracing::debug!("The extension hosts reach every file, so each file is analyzed with them from scratch.");
-
-            return self.analyze();
-        }
-        self.codebase_scan_plan = self
-            .plugin_registry
-            .external_codebase_scan_plan()
-            .map_err(mago_analyzer::error::AnalysisError::from)?
-            .map(Arc::new);
-        let selected = self.codebase_scan_plan.as_ref().map_or_else(Vec::new, |plan| {
-            self.database.files().filter(|file| plan.selects(file)).map(|file| file.id).collect()
-        });
-        let hosts = Phase::start("hosts");
-        let answered: Vec<FileId> = match self.plugin_registry.create_external_analysis_session(self.database.files()) {
-            Some(session) => {
-                let files: Vec<FileId> = requests.files().collect();
-                let answered = files
-                    .into_par_iter()
-                    .map(|file_id| {
-                        self.plugin_registry
-                            .replay_return_type_requests(requests, file_id, &self.codebase, &session)
-                            .map(|answered| answered.then_some(file_id))
-                    })
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(mago_analyzer::error::AnalysisError::from)?;
-                let SessionReads { files, class_logs, .. } = session.take_reads();
-                for (file_id, reads) in files {
-                    if let Some(state) = self.file_states.get_mut(&file_id)
-                        && state.reads.extension != reads
-                    {
-                        state.reads.extension = reads;
-                    }
-                }
-                self.class_logs.extend(class_logs);
-
-                answered.into_iter().flatten().collect()
-            }
-            None => Vec::new(),
-        };
-        hosts.end();
-        let again: Vec<FileId> = answered.into_iter().chain(selected).collect();
-
-        self.recheck(Some(&again), &again.iter().copied().collect())
     }
 
     /// Gives each method of the populated `codebase` that takes its return from its body, unless a file of `skipped`
@@ -3043,6 +2977,11 @@ impl IncrementalAnalysisService {
         let references_changed = before.references != self.external_symbol_references;
         let external_symbol_references = before.references;
         let effective_skip_files = if references_changed { HashSet::default() } else { skip_files.clone() };
+        let project_files = self.database.files().filter(|file| file.file_type == FileType::Host);
+        let (held, analyzed) = project_files.fold((0, 0), |(held, analyzed), file| {
+            (held + 1, analyzed + usize::from(!effective_skip_files.contains(&file.id)))
+        });
+        tracing::debug!("Analyzed {analyzed} of {held} files.");
         // Changed references analyze every file again, the ones the pass meant to skip too, so no class stays safe.
         if references_changed {
             codebase.safe_symbols.clear();

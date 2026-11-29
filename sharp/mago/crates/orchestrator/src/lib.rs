@@ -347,23 +347,6 @@ impl<'cfg> Orchestrator<'cfg> {
         debug_assert!(result.is_ok(), "analyzer plugin registry was initialized before external plugins were attached");
     }
 
-    /// Records, in the analyses the registry runs, the return-type requests the analysis with `hosts` sends them, as
-    /// [`PluginRegistry::record_return_type_requests`] does, before an analysis service is created. Returns whether it
-    /// records.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when a host fails to start.
-    pub fn record_return_type_requests(&self, hosts: Arc<ExternalAnalyzerHandle>) -> PluginResult<bool> {
-        let mut registry =
-            create_registry_with_plugins(&self.config.analyzer_plugins, self.config.disable_default_analyzer_plugins);
-        let records = registry.record_return_type_requests(hosts)?;
-        let result = self.plugin_registry.set(Arc::new(registry));
-        debug_assert!(result.is_ok(), "analyzer plugin registry was initialized before it was told to record");
-
-        Ok(records)
-    }
-
     /// Adds additional exclusion patterns to the orchestrator's configuration.
     ///
     /// These patterns will be used when loading the database to exclude files and directories

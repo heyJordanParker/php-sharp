@@ -8,6 +8,7 @@ use std::process::Stdio;
 
 use mago_database::clock::poll_until;
 use mago_database::process;
+use mago_sharp_bridge::unit::CURRENT_GENERATION;
 use mago_sharp_bridge::unit::GENERATION_LOCK;
 use mago_sharp_bridge::unit::Library;
 use mago_sharp_bridge::unit::Stamps;
@@ -544,6 +545,151 @@ fn a_host_sees_each_php_sharp_file_compiled_from_its_current_source() {
     .unwrap();
     assert!(without_hosts.status.success(), "{}", printed(&without_hosts));
     assert_eq!(std::fs::read(compiled(root, "app/Word.sharp")).unwrap(), compiled_by_analyze);
+}
+
+/// An extension host whose after-file hook appends each file it sees to `host.log`, and in `app/Caller.sharp` reads
+/// `App\Word` from the codebase and reports how many methods it declares.
+const HOST_COUNTING_WORD_METHODS: &str = r#"<?php
+
+declare(strict_types=1);
+
+use Mago\Sdk\Analyzer\AfterFileAnalysisContext;
+use Mago\Sdk\Analyzer\AfterFileAnalysisHook;
+use Mago\Sdk\Analyzer\Plugin;
+use Mago\Sdk\Analyzer\PluginDefinition;
+use Mago\Sdk\Analyzer\PluginRegistry;
+use Mago\Sdk\Extension;
+use Mago\Sdk\Reporting\Issue;
+use Mago\Sdk\Reporting\Level;
+use Mago\Sdk\SourceLocation;
+use Mago\Sdk\Span;
+use Mago\Sdk\Worker;
+
+final class CountsWordMethods implements Plugin, AfterFileAnalysisHook
+{
+    public function getDefinition(): PluginDefinition
+    {
+        return new PluginDefinition('counts-word-methods', 'Counts Word methods', 'Counts what App\Word declares.');
+    }
+
+    public function register(PluginRegistry $registry): void
+    {
+        $registry->registerAfterFileAnalysisHook($this);
+    }
+
+    public function getRequirements(): array
+    {
+        return [];
+    }
+
+    public function afterFileAnalysis(AfterFileAnalysisContext $context): void
+    {
+        $file = $context->analysis->file;
+        file_put_contents('host.log', "{$file}\n", FILE_APPEND);
+        if (!str_ends_with($file, 'Caller.sharp')) {
+            return;
+        }
+
+        $methods = count($context->codebase->getClass('App\Word')?->methods ?? []);
+        $context->report(
+            Level::Error,
+            'word-methods',
+            Issue::at("Word declares {$methods} methods.", new SourceLocation($file, new Span(0, 9))),
+        );
+    }
+}
+
+(new Worker(new Extension('counter', 'Counter', '0.0.0', analyzerPlugins: [new CountsWordMethods()])))->run();
+"#;
+
+/// A project whose `app/Word.sharp` `Caller.sharp` calls, with the host of [`HOST_COUNTING_WORD_METHODS`].
+fn project_with_a_host_counting_word_methods(word: &str) -> tempfile::TempDir {
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    write(root, "app/Word.sharp", word);
+    write(
+        root,
+        "app/Caller.sharp",
+        "namespace App;\n\npublic static class Caller\n{\n    public static string call() => Word.text();\n}\n",
+    );
+    write(root, "tools/host.php", HOST_COUNTING_WORD_METHODS);
+    write(
+        root,
+        "mago.toml",
+        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.counter]\nfile = \"tools/host.php\"\n",
+    );
+    directory
+}
+
+/// `mago compile` in `root` with `MAGO_LOG=debug`: its error lines, and the number of files each analysis it ran
+/// analyzed, from its `Analyzed <n> of <m> files.` lines.
+fn compile_counting_analyzed(root: &Path) -> (Vec<String>, Vec<usize>) {
+    let output =
+        process::output(command(root, "never").env("MAGO_LOG", "debug").env("MAGO_REPORTING_FORMAT", "emacs")).unwrap();
+    let analyzed = String::from_utf8_lossy(&output.stderr)
+        .lines()
+        .filter_map(|line| line.split("Analyzed ").nth(1)?.split(' ').next()?.parse().ok())
+        .collect();
+
+    (issue_lines(&output), analyzed)
+}
+
+/// The compiled files of `root`'s `.sharp` folder, by name, with their bytes.
+fn compiled_files(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let current = root.join(".sharp").join(CURRENT_GENERATION);
+    files_under(&current).into_iter().map(|name| (name.clone(), std::fs::read(current.join(&name)).unwrap())).collect()
+}
+
+/// The error lines and the compiled files of a compile of `root` from scratch, with no `.sharp` folder to start from.
+fn compiled_from_scratch(root: &Path) -> (Vec<String>, Vec<(PathBuf, Vec<u8>)>) {
+    std::fs::remove_dir_all(root.join(".sharp")).unwrap();
+    let (errors, _) = compile_counting_analyzed(root);
+
+    (errors, compiled_files(root))
+}
+
+/// A compile in a project with an extension host is one incremental analysis, as salsa's one database is: after a body
+/// edit of `app/Word.sharp`, the compile over the saved state analyzes that file alone, the host's hooks with it, and
+/// gives the errors and the `.sharp` files a compile from scratch gives.
+#[test]
+fn a_body_edit_in_a_project_with_a_host_analyzes_the_edited_file_alone_and_compiles_as_from_scratch() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let word = |text: &str| format!("namespace App;\n\npublic class Word\n{{\n    public static string text() => \"{text}\";\n}}\n");
+    let directory = project_with_a_host_counting_word_methods(&word("first"));
+    let root = directory.path();
+    compile_counting_analyzed(root);
+
+    write(root, "app/Word.sharp", &word("second"));
+    let (errors, analyzed) = compile_counting_analyzed(root);
+    let compiled = compiled_files(root);
+
+    assert_eq!(analyzed, vec![1]);
+    assert_eq!((errors, compiled), compiled_from_scratch(root));
+}
+
+/// After a signature edit of `app/Word.sharp`, the compile over the saved state analyzes again `app/Caller.sharp`,
+/// whose host hook read `App\Word`, and gives the errors and the `.sharp` files a compile from scratch gives.
+#[test]
+fn a_signature_edit_in_a_project_with_a_host_analyzes_the_files_whose_host_read_it_and_compiles_as_from_scratch() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let one = "namespace App;\n\npublic class Word\n{\n    public static string text() => \"word\";\n}\n";
+    let two = "namespace App;\n\npublic class Word\n{\n    public static string text() => \"word\";\n\n    public static int size() => 4;\n}\n";
+    let directory = project_with_a_host_counting_word_methods(one);
+    let root = directory.path();
+    let (before, _) = compile_counting_analyzed(root);
+    std::fs::write(root.join("host.log"), "").unwrap();
+
+    write(root, "app/Word.sharp", two);
+    let (errors, _) = compile_counting_analyzed(root);
+    let compiled = compiled_files(root);
+    let seen = std::fs::read_to_string(root.join("host.log")).unwrap();
+
+    assert!(seen.lines().any(|file| file.ends_with("app/Caller.sharp")), "{seen}");
+    assert!(seen.lines().any(|file| file.ends_with("app/Word.sharp")), "{seen}");
+    assert_ne!(errors, before);
+    assert_eq!((errors, compiled), compiled_from_scratch(root));
 }
 
 /// An extension host that requests the URL `tools/url.txt` names through curl as its analysis starts, and appends the

@@ -37,7 +37,6 @@ use mago_allocator::LocalArena;
 use mago_analyzer::error::AnalysisError;
 use mago_analyzer::external::ExternalAnalyzerError;
 use mago_analyzer::external::ExternalAnalyzerHandle;
-use mago_analyzer::external::ReturnTypeRequests;
 use mago_analyzer::plugin::PluginError;
 use mago_codex::scanner::scan_program;
 use mago_codex::scanner::var_tag_class_likes;
@@ -88,6 +87,7 @@ use mago_orchestrator::service::incremental_analysis::compile::RecordedModule;
 use mago_orchestrator::service::phase::Phase;
 use mago_prelude::Prelude;
 use mago_reporting::CompiledIgnoreSet;
+use mago_reporting::Issue;
 use mago_reporting::IssueCollection;
 use mago_reporting::Level;
 use mago_reporting::ReportingFormat;
@@ -1861,10 +1861,8 @@ fn is_lowered(file: &File) -> bool {
 /// Checks every PHP# file the analyzer loads, writes the compiled file of each accepted one, and deletes every other
 /// file in the `.sharp` folder, as [`CompileCommand::execute`] says.
 ///
-/// Spec section 27: the `.sharp` folder holds the one compile of a tree, from the analysis without the extension hosts,
-/// as `mago --no-extensions compile` and a whole `mago analyze` write it, so the three keep each other's. With a host
-/// enabled, the run compiles as a whole `mago analyze` does, the hosts' folder included, and the hosts then take its
-/// analysis over: their rules only report, and each error they report in a PHP# file fails the run.
+/// With a host enabled, the run compiles as a whole `mago analyze` does, the hosts' folder included, from one analysis
+/// with the hosts: each error they report in a PHP# file fails the run.
 fn compile(configuration: &Configuration, color_choice: ColorChoice) -> Result<CommandOutcome, Error> {
     if !configuration.extension_hosts.values().any(|host| host.enabled) {
         let (outcome, database, ..) = compiled(configuration, color_choice, None, Keeping::Nothing)?;
@@ -1917,22 +1915,21 @@ pub(crate) fn restored_scan_server(
     let workspace = configuration.source.workspace.as_path();
     let root = workspace.canonicalize().map_err(|error| Error::CanonicalizingPath(workspace.to_path_buf(), error))?;
     let compiled_folder = root.join(unit::COMPILED_FOLDER);
-    let without_hosts = without_hosts(configuration);
     if let Some(record) = Record::read(&compiled_folder.join(INPUTS))
-        && every_input_but_the_sources_is_current(&record, &without_hosts, &root, &mut Filesystems::new())
+        && every_input_but_the_sources_is_current(&record, configuration, &root, &mut Filesystems::new())
         && let Some(tree) = stored_analysis(&compiled_folder)
     {
         let store = objects(&hosts_folder_of(configuration, &root)?);
-        server.restore(&store, tree, &analysis_key(&without_hosts, record.marker))?;
+        server.restore(&store, tree, &analysis_key(configuration, record.marker))?;
     }
 
     Ok(server)
 }
 
 /// The issues the extension hosts `started` report in the PHP# files a compile lowers, the project's own, never a
-/// Composer package's, with the database they point into, as the compile's own analysis with the hosts reported them:
-/// the compile's analysis that `loaded` holds, scoped to those files, which the hosts take over as a whole `mago analyze`
-/// does, [`Loaded::taken_over`], or else, when the compile had nothing to do, an analysis of the project with the hosts.
+/// Composer package's, with the database they point into: those of the compile's one analysis with the hosts that
+/// `loaded` holds, or else, when the compile had nothing to do, of the analysis the last compile stored, rechecked with
+/// the hosts.
 ///
 /// # Errors
 ///
@@ -1943,38 +1940,37 @@ fn hosted(
     started: Option<Arc<ExternalAnalyzerHandle>>,
     loaded: Loaded,
 ) -> Result<(ReadDatabase, IssueCollection), Error> {
-    let orchestrator = whole_workspace(configuration, color_choice, true)?;
-    if let Some(started) = started {
-        orchestrator.set_external_analyzer_handle(started);
-    }
-    let taken_over = matches!(loaded, Loaded::Hosted { .. });
-    let loaded = match loaded {
-        Loaded::Hosted { server, requests } => {
-            Loaded::Hosted { server: Box::new(server.scoped_to(is_lowered)), requests }
-        }
-        loaded => loaded,
-    };
-    let (server, issues) = match loaded.taken_over(&orchestrator)? {
+    let (server, issues) = match loaded {
         Loaded::Analysis(server, issues) => (*server, issues),
-        Loaded::Nothing | Loaded::Files(..) | Loaded::Hosted { .. } => {
+        Loaded::Nothing | Loaded::Files(..) => {
+            let orchestrator = whole_workspace(configuration, color_choice, true)?;
+            if let Some(started) = started {
+                orchestrator.set_external_analyzer_handle(started);
+            }
             let mut server = project_server(configuration, &orchestrator)?.scoped_to(is_lowered);
-            let issues = server.analyze()?.issues;
+            orchestrator.add_external_initialization_files(server.database_mut())?;
+            let workspace = configuration.source.workspace.as_path();
+            let root =
+                workspace.canonicalize().map_err(|error| Error::CanonicalizingPath(workspace.to_path_buf(), error))?;
+            let compiled_folder = root.join(unit::COMPILED_FOLDER);
+            if let Some(record) = Record::read(&compiled_folder.join(INPUTS))
+                && let Some(tree) = stored_analysis(&compiled_folder)
+            {
+                let store = objects(&hosts_folder_of(configuration, &root)?);
+                server.restore(&store, tree, &analysis_key(configuration, record.marker))?;
+            }
+            let issues = server.analyze_changed()?.issues;
 
             (server, issues)
         }
     };
-    // The analysis the hosts took over, under the key of the record the compile kept, for the next compile to restore
-    // when only source files changed since.
-    let workspace = configuration.source.workspace.as_path();
-    let root = workspace.canonicalize().map_err(|error| Error::CanonicalizingPath(workspace.to_path_buf(), error))?;
-    let compiled_folder = root.join(unit::COMPILED_FOLDER);
-    if taken_over && let Some(record) = Record::read(&compiled_folder.join(INPUTS)) {
-        let key = analysis_key(&without_hosts(configuration), record.marker);
-        let hosts_folder = hosts_folder_of(configuration, &root)?;
-        store_analysis(&server, &hosts_folder, &compiled_folder, &hosts_folder, &key)?;
-    }
+    let database = server.database().read_only();
+    let lowered = |issue: &Issue| {
+        issue.primary_span().is_none_or(|span| database.get(&span.file_id).is_ok_and(|file| is_lowered(&file)))
+    };
+    let issues = issues.into_iter().filter(lowered).collect();
 
-    Ok((server.database().read_only(), issues))
+    Ok((database, issues))
 }
 
 /// What the project's configuration hides of an analysis's issues, as `mago analyze` hides them: each issue an `ignore`
@@ -2023,32 +2019,10 @@ pub(crate) enum Loaded {
     /// with the hosts reads instead of loading them again, and the first scan of each file the compile's analysis
     /// scanned, which it takes for each file it holds as that analysis did instead of scanning it again.
     Files(Box<Database<'static>>, Scans),
-    /// The compile's own analysis, which a project with no extension host enabled reports instead of analyzing again,
-    /// and its issues. Its database holds each package's `.sharp` file as a file of the project, which the compile
-    /// checks too, and it reports in every file but those, whose refusals the compile's outcome holds.
+    /// The compile's own analysis, with the extension hosts a project enables, which the run reports instead of
+    /// analyzing again, and its issues. Its database holds each package's `.sharp` file as a file of the project, which
+    /// the compile checks too, and it reports in every file but those, whose refusals the compile's outcome holds.
     Analysis(Box<Server>, IssueCollection),
-    /// The compile's own analysis of a project with an enabled host, with the return-type requests it recorded, which
-    /// the run takes over with the hosts.
-    Hosted { server: Box<Server>, requests: ReturnTypeRequests },
-}
-
-impl Loaded {
-    /// This, with the compile's own analysis taken over by the extension hosts of `orchestrator`, as a whole
-    /// `mago compile` and a whole `mago analyze` report it: [`Loaded::Hosted`] becomes the [`Loaded::Analysis`] of the
-    /// hosts, from the stubs they declare and the return-type requests the compile recorded. Anything else stays.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of reading the stubs the hosts declare, or of the analysis with them.
-    pub(crate) fn taken_over(self, orchestrator: &Orchestrator<'_>) -> Result<Self, Error> {
-        let Loaded::Hosted { mut server, requests } = self else {
-            return Ok(self);
-        };
-        orchestrator.add_external_initialization_files(server.database_mut())?;
-        let issues = server.analyze_with_hosts(orchestrator.get_analyzer_plugin_registry(), &requests)?.issues;
-
-        Ok(Loaded::Analysis(server, issues))
-    }
 }
 
 /// What [`compiled`] keeps for a whole `mago analyze`, as [`Loaded`] gives it.
@@ -2058,24 +2032,19 @@ enum Keeping {
     Nothing,
     /// Every file it loads.
     Files,
-    /// Its own analysis.
+    /// Its own analysis, with the hosts the project enables.
     Analysis,
-    /// Its own analysis, with the return-type requests it records unless the hosts reach every file, and its scans
-    /// when they do.
-    Hosted,
 }
 
 /// The extension hosts a run started, or none when it enables no host.
 pub(crate) type Started = Option<Arc<ExternalAnalyzerHandle>>;
 
-/// Compiles the project as `mago analyze` does before it analyzes with the hosts: into the `.sharp` folder as
-/// `mago compile --no-extensions` does, and into the hosts' folder as [`compile_for_hosts`] does while it is out of
-/// date, from one analysis without the hosts and one lowering. The project's hosts start beside the compile once the
-/// hosts' folder holds the files each host's code reaches, and the compile reads what they register before it
-/// analyzes. Returns the started hosts, the outcome of the compile into the `.sharp` folder, and what the run reports
-/// from when `analysis` is set, as a run that analyzes the files as the compile reads them sets it: the compile's
-/// analysis when no host is enabled, and that analysis with the return-type requests it recorded, which the run takes
-/// over with the hosts, when one is. With `analysis` unset, the run reports from the files it loaded.
+/// Compiles the project as `mago analyze` does: into the `.sharp` folder, and into the hosts' folder as
+/// [`compile_for_hosts`] does while it is out of date, from one analysis and one lowering. The project's hosts start
+/// beside the compile once the hosts' folder holds the files each host's code reaches, and the compile's one analysis
+/// runs with them when `analysis` is set. Returns the started hosts, the outcome of the compile into the `.sharp`
+/// folder, and what the run reports from: the compile's analysis when `analysis` is set, as a run that analyzes the
+/// files as the compile reads them sets it, or else the files it loaded.
 ///
 /// # Errors
 ///
@@ -2086,28 +2055,13 @@ pub(crate) fn compile_with_hosts(
     analysis: bool,
 ) -> Result<(Started, Outcome, Loaded), Error> {
     let hosts = HostsCompile::new(configuration)?;
-    let without_hosts = without_hosts(configuration);
-    let keeping = match (analysis, hosts.enabled) {
-        (true, false) => Keeping::Analysis,
-        (true, true) => Keeping::Hosted,
-        (false, _) => Keeping::Files,
-    };
-    let (outcome, _, loaded, started) =
-        compiled(&without_hosts, color_choice, hosts.enabled.then_some(&hosts), keeping)?;
+    let keeping = if analysis { Keeping::Analysis } else { Keeping::Files };
+    let (outcome, _, loaded, started) = compiled(configuration, color_choice, hosts.enabled.then_some(&hosts), keeping)?;
 
     Ok((started, outcome, loaded))
 }
 
-/// `configuration` with no extension host, as the compile before the hosts take its analysis over runs with it.
-fn without_hosts(configuration: &Configuration) -> Configuration {
-    let mut without_hosts = configuration.clone();
-    without_hosts.extension_hosts.clear();
-
-    without_hosts
-}
-
-/// Compiles the project with `configuration`, which enables no extension host, into its `.sharp` folder, as [`compile`]
-/// does, and into the folder of `hosts`, when given, while that folder is out of date, under the folder's lock as
+/// Compiles the project with `configuration` into its `.sharp` folder, as [`compile`] does, and into the folder of `hosts`, when given, while that folder is out of date, under the folder's lock as
 /// [`compile_for_hosts`] takes it. Each folder is current by its own record, so a `.sharp` folder whose record holds is
 /// left as it is, and a hosts' folder out of date beside it, as a cleared cache leaves it, compiles alone as
 /// [`compile_for_hosts`] compiles it. Else both compile from the same analysis and lowerings.
@@ -2118,8 +2072,8 @@ fn without_hosts(configuration: &Configuration) -> Configuration {
 /// stale folder gets those files lowered alone into it first, so the hosts start on them as they are now, and the rest
 /// of the project compiles beside the hosts. A compile that refuses the project's standard library starts no host and
 /// leaves the hosts' folder as it is, since a host's code compiles against the library, so the run reports the refusal
-/// alone. With `keeping` [`Keeping::Hosted`], what the hosts register decides
-/// whether the compile records their return-type requests or keeps its scans. Returns the outcome of the compile into
+/// alone. With `keeping` [`Keeping::Analysis`] and `hosts` given, the compile's one analysis runs with the hosts, over
+/// the analysis the last compile stored, and the lowering reads it. Returns the outcome of the compile into
 /// the `.sharp` folder, with the database its issues point into, what `keeping` names, nothing when the compile had
 /// nothing to do or when its analysis reports in no file of the project, and the started hosts.
 ///
@@ -2132,6 +2086,7 @@ fn compiled(
     hosts: Option<&HostsCompile>,
     keeping: Keeping,
 ) -> Result<(Outcome, ReadDatabase, Loaded, Started), Error> {
+    let hosted = hosts.is_some() && keeping == Keeping::Analysis;
     let start = || {
         hosts.and_then(|hosts| {
             start_external_analyzer(
@@ -2211,7 +2166,7 @@ fn compiled(
     // passes its analysis on otherwise analyzes from scratch.
     let analysis = last
         .as_ref()
-        .filter(|_| all_but_the_sources && matches!(keeping, Keeping::Nothing | Keeping::Hosted))
+        .filter(|_| all_but_the_sources && (keeping == Keeping::Nothing || hosted))
         .and_then(|record| Some((stored_analysis(&compiled_folder)?, analysis_key(configuration, record.marker))));
     let (hosts, held) = match hosts {
         Some((hosts, (lock, held, exclusive, stale))) => (stale.then_some(hosts), Some((hosts, lock, held, exclusive))),
@@ -2302,37 +2257,37 @@ fn compiled(
         started = start();
     }
 
-    // The run takes this analysis over with the hosts, so the analysis records what it would ask them, unless they
-    // reach every file, which the run then analyzes from scratch from this analysis's scans. A host that fails to load
-    // fails the run once the compile wrote both folders without the hosts, so the next run starts from them.
-    let (records, unloaded) = match started.as_ref().filter(|_| keeping == Keeping::Hosted) {
-        Some(started) => match orchestrator.record_return_type_requests(Arc::clone(started)) {
-            Ok(records) => (records, None),
+    // The compile's one analysis runs with the hosts, from the stubs they declare, as salsa's one database holds every
+    // input. A host that fails to load fails the run once the compile wrote both folders without the hosts, so the next
+    // run starts from them.
+    let mut database = database;
+    let unloaded = match started.as_ref().filter(|_| hosted) {
+        Some(started) => match started.prepare().map_err(PluginError::from) {
+            Ok(()) => {
+                orchestrator.set_external_analyzer_handle(Arc::clone(started));
+                orchestrator.add_external_initialization_files(&mut database)?;
+                None
+            }
             Err(error) => {
                 let error = match &reach {
                     Some(reach) => reach.refusing(&database, error),
                     None => error,
                 };
 
-                (false, Some(AnalysisError::from(error)))
+                Some(AnalysisError::from(error))
             }
         },
-        None => (false, None),
+        None => None,
     };
     let package_files = package_files(&database, &included);
-    let reports = matches!(keeping, Keeping::Analysis | Keeping::Hosted)
+    let reports = keeping == Keeping::Analysis
         && database.files().any(|file| file.file_type == FileType::Host && !included.contains(&file.id));
     let server = Server::new(database.into_static(), decode_prelude, server_settings(&orchestrator))
         .with_library(codex)
         .keeping_lowering_inputs()
         .with_package_files(package_files);
-    // The analysis with the hosts that reads the files this compile loaded, or analyzes them all again, takes this
-    // analysis's scan of each.
-    let server = if loaded_files.is_some() || (keeping == Keeping::Hosted && !records) {
-        server.keeping_scans()
-    } else {
-        server
-    };
+    // The analysis with the hosts that reads the files this compile loaded takes this analysis's scan of each.
+    let server = if loaded_files.is_some() { server.keeping_scans() } else { server };
     // A run that reports this analysis reports in every file but the packages' `.sharp` files, as its own analysis of
     // the files it loads would. A compile alone needs the node-analysis hooks only in the files it lowers.
     let mut server =
@@ -2343,8 +2298,6 @@ fn compiled(
         server.restore(&objects(&hosts_folder_of(configuration, &root)?), *tree, key)?;
     }
     let issues = server.analyze_changed()?.issues;
-    // The requests of this analysis alone: a file the compile analyzes again to lower it makes the same ones.
-    let requests = orchestrator.get_analyzer_plugin_registry().take_return_type_requests();
     let hidden = Hidden::new(configuration)?;
     let read_database = server.database().read_only();
     let lean = Lean::new(&root, configuration.threads, &configuration.environment);
@@ -2533,13 +2486,14 @@ fn compiled(
             record.output(&compiled_files_path, unit::source_hash(&bytes));
         }
         written.insert(compiled_files_path);
-        // The analysis this compile ran, under the key of this compile's record, for the next compile to restore when
-        // only source files changed since, written while the compile keeps that record, as it keeps it below. A run
-        // that passes its analysis on writes none, and a run with extension hosts keeps the store, which it writes once
-        // the hosts took the analysis over.
+        // The analysis this compile ran, with its hosts, under the key of this compile's record, for the next compile
+        // to restore when only source files changed since, written while the compile keeps that record, as it keeps it
+        // below. A run that passes its analysis on without hosts writes none.
         let stored = match record.as_ref() {
             Some(record)
-                if keeping == Keeping::Nothing && held.is_none() && logger::warnings() == warnings && outcomes_kept =>
+                if ((keeping == Keeping::Nothing && held.is_none()) || (hosted && unloaded.is_none()))
+                    && logger::warnings() == warnings
+                    && outcomes_kept =>
             {
                 let key = analysis_key(configuration, record.marker);
                 let store = hosts_folder_of(configuration, &root)?;
@@ -2547,7 +2501,7 @@ fn compiled(
             }
             _ => false,
         };
-        if stored || keeping == Keeping::Hosted {
+        if stored {
             written.insert(compiled_folder.join(ANALYSIS));
         }
         written.insert(compiled_folder.join(PROOFS));
@@ -2634,7 +2588,6 @@ fn compiled(
         hosts.hold(lock, held, exclusive, None)?;
     }
     let loaded = match loaded_files {
-        _ if reports && keeping == Keeping::Hosted => Loaded::Hosted { server: Box::new(server), requests },
         _ if reports => Loaded::Analysis(Box::new(server), issues),
         Some(files) => Loaded::Files(Box::new(files), server.take_scans()),
         None => Loaded::Nothing,

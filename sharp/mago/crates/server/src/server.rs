@@ -9,7 +9,6 @@ use foldhash::HashSet;
 use mago_analyzer::analysis_result::AnalysisResult;
 use mago_analyzer::artifacts::AnalysisArtifacts;
 use mago_analyzer::effects::Effects;
-use mago_analyzer::external::ReturnTypeRequests;
 use mago_analyzer::plugin::PluginRegistry;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::reference::SymbolReferences;
@@ -247,22 +246,6 @@ impl Server {
         } else {
             self.pass(IncrementalAnalysisService::analyze)
         }
-    }
-
-    /// Analyze the database, with the stubs the hosts declare in it, with the extension hosts of `plugin_registry`, from
-    /// the last analysis, which ran without them and recorded `requests`, as
-    /// [`IncrementalAnalysisService::analyze_with_hosts`] does.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ServerError`] if the analysis fails. The failed pass leaves no state behind.
-    pub fn analyze_with_hosts(
-        &mut self,
-        plugin_registry: Arc<PluginRegistry>,
-        requests: &ReturnTypeRequests,
-    ) -> Result<AnalysisResult, ServerError> {
-        self.service.update_database(self.database.read_only());
-        self.pass(|service| service.analyze_with_hosts(plugin_registry, requests))
     }
 
     /// Take in that the compiled files of `classes`, each a lowercase class name, changed: start again each extension
