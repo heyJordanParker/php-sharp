@@ -127,7 +127,8 @@ build_engine() {
   # state their parameters, so it compiles as C23, as GCC 15 compiles by default: Debian ships no archive of it, and
   # Homebrew's declares the macOS Homebrew built it for. On a Mac, ICU, OpenSSL and libsodium build here too, as each
   # Homebrew archive declares its build machine's macOS, so every object mago links declares the deployment target
-  # (#1169, #1178). OpenSSL builds first, since curl and libzip build against it.
+  # (#1169, #1178), and so does SQLite, in place of the system's (#1203). OpenSSL builds first, since curl and libzip
+  # build against it.
   # Each release's archive is in sharp/engine-deps, as its project publishes it, so a build reaches no network: a CI
   # job's download of one failed with "Failed to connect to github.com" on run 45189982815.
   deps="$root/sharp/build/$platform-engine-deps"
@@ -183,6 +184,18 @@ build_engine() {
       adbdd8f16149e81ac6078a03aca6fc03b592b89ef7b5ed83841c086191be3349 \
       sh -c "./configure --prefix='$deps/install' --disable-shared --enable-static --with-pic \
         && make -j\$jobs && make install"
+    # From https://www.sqlite.org/2026/sqlite-autoconf-3540100.tar.gz, whose SHA3-256 the download page publishes, with
+    # Homebrew's sqlite options. The system's libsqlite3 logs through os_log, which crashed a child process that forked
+    # after its parent opened a database (#1203). The sqlite3 shell builds without readline, as the engine links only
+    # the library.
+    static_library sqlite 3.54.1 sqlite-autoconf-3540100.tar.gz \
+      926ef8d3eab93fbf6e06011901273eec076b25594a4e1cdadd50c987f4f6d64e \
+      sh -c "CPPFLAGS='-DSQLITE_ENABLE_API_ARMOR=1 -DSQLITE_ENABLE_COLUMN_METADATA=1 -DSQLITE_ENABLE_DBSTAT_VTAB=1 \
+        -DSQLITE_ENABLE_FTS3=1 -DSQLITE_ENABLE_FTS3_PARENTHESIS=1 -DSQLITE_ENABLE_FTS5=1 -DSQLITE_ENABLE_GEOPOLY=1 \
+        -DSQLITE_ENABLE_JSON1=1 -DSQLITE_ENABLE_MEMORY_MANAGEMENT=1 -DSQLITE_ENABLE_RTREE=1 -DSQLITE_ENABLE_STAT4=1 \
+        -DSQLITE_ENABLE_UNLOCK_NOTIFY=1 -DSQLITE_MAX_VARIABLE_NUMBER=250000 -DSQLITE_USE_URI=1' \
+        ./configure --prefix='$deps/install' --disable-shared --enable-static --enable-session --disable-readline \
+        --disable-editline && make -j\$jobs && make install"
   fi
   # From https://curl.se/download/curl-8.11.1.tar.xz. Only libcurl builds, as static-php-cli builds it: curl's CMake
   # build skips the curl tool with BUILD_CURL_EXE=OFF, where its autotools build compiled the tool's 44 C files and
@@ -328,7 +341,7 @@ build_engine() {
       system=(c m pthread rt dl util stdc++ gcc_s)
       folders+=("/usr/lib/$(gcc -print-multiarch)" /usr/lib)
     else
-      system=(c m pthread stdc++ c++ resolv z iconv xml2 icucore sqlite3 edit ncurses)
+      system=(c m pthread stdc++ c++ resolv z iconv xml2 icucore edit ncurses)
     fi
     archives=()
     : > "$library/system-libs.part.$$"
@@ -486,12 +499,16 @@ esac
 # names each file and folder of a crate's compile, and of a build script's run, with that unit's metadata hash, and each
 # messages file names the files of every unit its build used, built or fresh. So an entry of deps, build, examples or
 # .fingerprint whose hash no messages file names goes, and the next build finds every unit it uses, and rebuilds
-# nothing it wouldn't have. A profile folder no messages file names, as a tool's llvm-cov-target, stays as it is.
-# A profile folder in use stays. Cargo holds the flock on the folder's .cargo-lock while it builds there, and releases
-# it before it runs the test binaries, which run from the folder, as each mago the tests start does. So the prune
-# skips the folder while it can't take that flock without waiting, or while a process runs from the build. Each
-# sharp/docker/run is its own container with its own processes, so a prune there can't see a test binary another
-# container runs from the same folder: run one sharp/docker/run at a time per checkout.
+# nothing it wouldn't have. A build folder also keeps only what a next build reads, as cargo-sweep's --time removes
+# what no build used in a week (#1206): a messages file no build wrote for 7 days goes, with the units only it named, a
+# profile folder no messages file names goes whole, as a tool's llvm-cov-target, and in each profile a build names, each
+# incremental session folder rustc wrote nothing into for 7 days goes, since rustc deletes an old session only inside
+# the folder of the crate hash it builds. The speed lane's test-run folder held 206 session folders for 36 crates, 19
+# GiB, on 2026-11-28. A profile folder in use stays. Cargo holds the flock on the folder's .cargo-lock while it builds
+# there, and releases it before it runs the test binaries, which run from the folder, as each mago the tests start
+# does. So the prune skips the folder while it can't take that flock without waiting, or while a process runs from the
+# build. Each sharp/docker/run is its own container with its own processes, so a prune there can't see a test binary
+# another container runs from the same folder: run one sharp/docker/run at a time per checkout.
 # Runs the rest of the line while it holds the flock on the lock file, or exits 75 at once when another process
 # holds it: util-linux's flock on Linux, and BSD's lockf on macOS, which has no flock command.
 holding() {
@@ -506,6 +523,8 @@ holding() {
 
 tab=$'\t'
 shopt -s nullglob
+week=$((7 * 24 * 60))
+find "$target" -maxdepth 1 -name '*.json' -type f -mmin +"$week" -exec rm -f {} +
 all_messages=("$target"/*.json)
 named=$(cat "${all_messages[@]}")
 used=$({ grep -oE '/(deps|build|examples)/[^/"]+-[0-9a-f]{16}' <<< "$named" || true; } \
@@ -533,37 +552,44 @@ if [[ -z $used ]]; then
 fi
 mapfile -t profiles < <({ grep -oE "\"$target/[^/\"]+/(deps|build|examples)/" <<< "$named" || true; } \
   | sed -E "s|^\"($target/[^/\"]+)/.*|\\1|" | LC_ALL=C sort -u)
-for profile in "${profiles[@]}"; do
-  lock="$profile/.cargo-lock"
-  if [[ ! -e $lock ]]; then
-    continue
-  fi
+for lock in "$target"/*/.cargo-lock; do
+  profile=$(dirname "$lock")
   status=0
   holding "$lock" true || status=$?
   if (( status == 75 )); then
-    echo "A cargo holds $lock, so it is building there, and $profile keeps the units no build named." >&2
+    echo "A cargo holds $lock, so it is building there, and $profile keeps what no build reads." >&2
     continue
   fi
   if ! command -v pgrep > /dev/null; then
-    echo "pgrep is missing, so no check sees a process running from $target, and $profile keeps the units no build named." >&2
+    echo "pgrep is missing, so no check sees a process running from $target, and $profile keeps what no build reads." >&2
     continue
   fi
   running=$(pgrep -d, -f "$target/" || true)
   if [[ -n $running ]]; then
-    echo "These processes run from $target, so $profile keeps the units no build named:" >&2
+    echo "These processes run from $target, so $profile keeps what no build reads:" >&2
     ps -o pid=,command= -p "$running" >&2
     continue
   fi
-  stale=$(printf '%s\n' "$profile"/{deps,build,examples,.fingerprint}/* \
-    | sed -nE "s|^(.*-([0-9a-f]{16})([.][^/]*)?)\$|\\2$tab\\1|p" | LC_ALL=C sort -t "$tab" -k 1,1 \
-    | LC_ALL=C join -t "$tab" -v 1 - <(printf '%s\n' "$used") | cut -f 2-)
+  if [[ " ${profiles[*]} " != *" $profile "* ]]; then
+    stale=$profile
+  else
+    stale=$(printf '%s\n' "$profile"/{deps,build,examples,.fingerprint}/* \
+      | sed -nE "s|^(.*-([0-9a-f]{16})([.][^/]*)?)\$|\\2$tab\\1|p" | LC_ALL=C sort -t "$tab" -k 1,1 \
+      | LC_ALL=C join -t "$tab" -v 1 - <(printf '%s\n' "$used") | cut -f 2-)
+    for session in "$profile"/incremental/*/; do
+      if [[ -z $(find "$session" -mmin -"$week" -print -quit) ]]; then
+        stale+=$'\n'"${session%/}"
+      fi
+    done
+    stale=$(sed '/^$/d' <<< "$stale")
+  fi
   if [[ -z $stale ]]; then
     continue
   fi
   status=0
   printf '%s\n' "$stale" | tr '\n' '\0' | holding "$lock" xargs -0 rm -rf -- || status=$?
   if (( status == 75 )); then
-    echo "A cargo holds $lock, so it is building there, and $profile keeps the units no build named." >&2
+    echo "A cargo holds $lock, so it is building there, and $profile keeps what no build reads." >&2
     continue
   fi
   if (( status != 0 )); then
