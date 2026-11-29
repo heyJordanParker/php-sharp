@@ -31,7 +31,7 @@ Both exceptions carry the message shape `"Class.method: …"`.
 ```csharp
 public effect class Environment
 {
-    public List<string> arguments { get; }           // the command line, as PHP's $argv holds it. Read once, in the constructor.
+    public List<string> arguments();                 // the command line, as PHP's $argv holds it. A method, as every member of an effect class is.
 
     public string? variable(string name);            // maps getenv. null when the variable is not set.
 
@@ -43,7 +43,7 @@ public effect class Environment
 
     public string require(string name);              // the variable's value. ValueError when it is not set.
 
-    private static extern List<string> commandLine(); // the native body behind arguments, in ext/sharp
+    private static extern List<string> commandLine(); // the native body behind arguments(), in ext/sharp
 }
 ```
 

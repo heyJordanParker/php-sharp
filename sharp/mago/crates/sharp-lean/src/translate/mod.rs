@@ -44,6 +44,7 @@ use mago_syntax::cst::LocalIdentifier;
 use mago_syntax::cst::Method;
 use mago_syntax::cst::MethodBody;
 use mago_syntax::cst::Modifier;
+use mago_syntax::cst::ModifierSequenceExt;
 use mago_syntax::cst::Module;
 use mago_syntax::cst::ModuleMember;
 use mago_syntax::cst::NamespaceBody;
@@ -1195,19 +1196,19 @@ impl Translator<'_, '_> {
         self.define(names::member(&lean, name), operator.operator.span, &parameters, &returns, translated, None);
     }
 
-    /// The reached members of an extension, spec section 26, each the static method it runs as.
+    /// The reached members of an extension, spec section 26, each the static method it runs as, which takes the
+    /// receiver first unless the member is static.
     fn extension(&mut self, full: &[u8], lean: &str, short: &str, extension: &Extension) {
-        let [receiver] = extension.parameter_list.parameters.as_slice() else {
-            unreachable!("semantics refuses an extension without exactly one receiver");
-        };
+        let receiver = extension.receiver_parameter();
 
         for member in &extension.members {
             match member {
                 ClassLikeMember::Method(method) if self.reach.reaches(full, method.name.value) => {
-                    self.method(full, lean, short, method, Some(receiver), None);
+                    let receiver = receiver.filter(|_| !method.modifiers.contains_static());
+                    self.method(full, lean, short, method, receiver, None);
                 }
                 ClassLikeMember::Property(property) => {
-                    self.computed_property(full, lean, short, Some(receiver), property);
+                    self.computed_property(full, lean, short, receiver, property);
                 }
                 _ => {}
             }
