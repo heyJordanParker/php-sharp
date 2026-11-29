@@ -364,6 +364,9 @@ jobs:
           path: ${{ runner.temp }}
       - name: Unpack the engine mago links
         run: tar --zstd -xf "$RUNNER_TEMP/mago-engine.tar.zst"
+      # The pinned Lean, whose lake sharp-lean's build script builds the law checker mago embeds with.
+      - name: Install elan and Lean
+        uses: ./.github/actions/setup-lean
       # sharp/bin/check mago-checks runs them, as it does on a machine: typos, cargo deny's advisories of both lockfiles,
       # the PHP SDK's tests, the fuzz crate's Cargo.lock, no
       # file watcher in the bridge, the PHP SDK's generated NodeKind, rustfmt and clippy, then the test-run mago, which

@@ -4823,8 +4823,7 @@ fn compile_refuses_an_import_outside_the_list_of_its_namespace_at_the_import() {
 /// `mago compile` with each issue on one line, as `compile_lines` runs it, with the cache folder `cache`, under a
 /// processor-time limit of `seconds`, which each Lean process it starts inherits, so a row reaches the limit long before
 /// 120 seconds and the deadline long before 480 seconds, and the processor seconds it and every process it waited for
-/// used. The limit is soft, as `ulimit -S -t` sets it. The runner runs under it as Mago does, and Mago's own limit on
-/// each `lake` process is `library.rs`'s `each_process_a_lake_starts_runs_under_the_processor_time_limit`'s to prove.
+/// used. The limit is soft, as `ulimit -S -t` sets it. The runner runs under it as Mago does.
 #[cfg(unix)]
 // `wait4` reaps the compile, which clippy can't see.
 #[allow(clippy::zombie_processes)]

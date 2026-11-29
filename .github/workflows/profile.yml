@@ -88,10 +88,6 @@ jobs:
         run: sharp/bin/build-mago --engine
       - name: Install elan and Lean
         uses: ./.github/actions/setup-lean
-      - name: Build the law checker mago embeds
-        run: |
-          cargo run --locked -p mago-sharp-lean --example checker -- "$RUNNER_TEMP/checker.tar.zst"
-          echo "MAGO_CHECKER_ARCHIVE=$RUNNER_TEMP/checker.tar.zst" >> "$GITHUB_ENV"
       # The instrumented build compiles with [profile.release], as release.yml's optimized build does: cargo hashes the
       # profile into each crate's module names, and LLVM finds a local function's profile by its module's name (#897).
       - name: Build the instrumented mago
