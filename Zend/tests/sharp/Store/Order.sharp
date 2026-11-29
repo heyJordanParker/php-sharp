@@ -1,6 +1,6 @@
 namespace Store;
 
-import Lib.Model;
+import Illuminate.Database.Eloquent.Model;
 
 public class Order : Model
 {
@@ -20,5 +20,5 @@ public class Order : Model
         return this.perPage;
     }
 
-    public override string labelled(List<string> parts) => `${parts.count()} parts`;
+    protected override List<string> refreshes { get; set; } = ["total"];
 }

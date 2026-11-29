@@ -1,6 +1,6 @@
 namespace Overrides;
 
-import Lib.Model;
+import Illuminate.Database.Eloquent.Model;
 
 public class Order : Model
 {

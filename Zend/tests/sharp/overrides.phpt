@@ -2,7 +2,6 @@
 PHP# properties open with virtual and abstract, an override is a property, a protected field is overridden by a property, an interface states a property, and accessor bodies run over a plain PHP parent's untyped property
 --FILE--
 <?php
-require __DIR__ . '/harness/Model.inc';
 require __DIR__ . '/vendor/autoload.php';
 
 $square = new Overrides\Square();
@@ -20,9 +19,9 @@ foreach ([Overrides\Shape::class, Overrides\Square::class] as $class) {
     echo $class, '::corners: ', (new ReflectionProperty($class, 'corners'))->isField() ? 'field' : 'property', "\n";
 }
 
-// Model's constructor reads the override's default, and Model's own write runs the override's set body.
+// Eloquent's getters read the override's defaults, and Model's own write runs the override's set body.
 $order = new Overrides\Order();
-echo $order->seen, '| ', $order->tableName(), "\n";
+echo $order->getTable(), ' fills ', implode(',', $order->getFillable()), '| ', $order->tableName(), "\n";
 $order->setTable('  rush_orders  ');
 echo $order->tableName(), "\n";
 $table = new ReflectionProperty(Overrides\Order::class, 'table');

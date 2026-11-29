@@ -210,7 +210,6 @@
             "TypeStatics\\": "TypeStatics/",
             "TypeTests\\": "TypeTests/",
             "TypedExterns\\": "TypedExterns/",
-            "Typed\\": "TypedOrders/",
             "Unions\\": "Unions/",
             "VariantTags\\": "VariantTags/",
             "Writes\\": "Writes/",

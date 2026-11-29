@@ -1,0 +1,12 @@
+namespace Store;
+
+import Illuminate.Support.Stringable;
+
+extern Stringable uses none;
+
+public class Words : Stringable
+{
+    public required Words(string value) : super(value) { }
+
+    public override Self append(List<Any?> values) => new Self(`${values.count()} parts`);
+}
