@@ -168,7 +168,7 @@ def speed_entries(measured):
     headings = ["## " + entry.split("\n", 1)[0] for entry in speed]
     # A speed design is checked against the ledger of experiments first, so none is tried twice (TRIAGE.md).
     unsearched = [entry.split("\n", 1)[0] for entry in speed
-                  if "- [x] design:" in entry and "experiments.md" not in entry]
+                  if "- [x] design:" in entry and "benchmark/experiments" not in entry]
     missing = [
         name for name in SPEED_TARGETS
         if re.search(rf"^  {re.escape(name)}: .* x\d", measured, re.M)
@@ -180,7 +180,7 @@ def speed_entries(measured):
                      "`## Speed: <target>` at a consumer defect's rank (TRIAGE.md).")
     if unsearched:
         lines.append("SPEED, ACT FIRST: " + "; ".join(unsearched) + " checks its design box without searching "
-                     "benchmark/experiments.md: name the lines it searched there (TRIAGE.md).")
+                     "benchmark/experiments/: name the lines it searched there (TRIAGE.md).")
     return "\n".join(lines) or "SPEED: every speed target off its goal has its intake entry."
 
 
