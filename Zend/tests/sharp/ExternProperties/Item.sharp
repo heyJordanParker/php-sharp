@@ -1,0 +1,7 @@
+namespace ExternProperties;
+
+// A relation `Shop` loads.
+public class Item
+{
+    public Item(public string name { get; }) { }
+}

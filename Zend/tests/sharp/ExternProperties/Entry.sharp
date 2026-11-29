@@ -1,14 +1,58 @@
 namespace ExternProperties;
 
-import Lib.Entries;
-
-extern Entries uses any;
+import Illuminate.Database.Eloquent.Model;
+import InvalidArgumentException;
 
 // An `extern` property is a property of its class, which `properties()` lists with its type, access and `[Key]`, and
-// each PHP# read and write of it calls the plain PHP parent's `__get` or `__set` with its key, so a member named like
-// the key never takes it. PHP declares no property for it.
-public class Entry : Entries
+// each PHP# read and write of it calls Eloquent's `__get` or `__set` with its key, so a member named like the key
+// never takes it. PHP declares no property for it. Eloquent's `__get`, `__set`, `__isset` and `__unset` call the four
+// members below, which record each call in `trace`.
+public class Entry : Model
 {
+    private List<string> trace = [];
+
+    public override Any? getAttribute(Any? key)
+    {
+        const name = Entry.keyOf(key);
+        this.trace.add(`getAttribute ${name}`);
+
+        return super.getAttribute(name);
+    }
+
+    public override Any? setAttribute(Any? key, Any? value)
+    {
+        const name = Entry.keyOf(key);
+        this.trace.add(`setAttribute ${name}`);
+
+        return super.setAttribute(name, value);
+    }
+
+    public override bool offsetExists(Any? offset)
+    {
+        this.trace.add(`offsetExists ${Entry.keyOf(offset)}`);
+
+        return super.offsetExists(offset);
+    }
+
+    public override void offsetUnset(Any? offset)
+    {
+        this.trace.add(`offsetUnset ${Entry.keyOf(offset)}`);
+        super.offsetUnset(offset);
+    }
+
+    // The calls recorded since the last `taken()`.
+    public List<string> taken()
+    {
+        const calls = this.trace;
+        this.trace = [];
+
+        return calls;
+    }
+
+    // An attribute's key, which Eloquent names by a string.
+    private static string keyOf(Any? key)
+        => key is string name ? name : throw new InvalidArgumentException("an attribute's key is a string");
+
     [Key("a")]
     internal extern string? stored { get; set; }
 
@@ -57,6 +101,9 @@ public class Entry : Entries
 
     public List<string?> noted(string value) => [this.note ??= value, this.note ??= "unused"];
 
+    // Entry's own members, and Eloquent's `attributes`, which holds each column, among Model's many.
+    private static bool own(string name) => ["a", "stored", "totalCents", "note", "calls", "trace", "attributes"].contains(name);
+
     private static Property property(string name) => typeof(Entry).properties().filter(property => property.name == name)[0];
 
     public List<Any?> reflected()
@@ -66,8 +113,8 @@ public class Entry : Entries
         stored.set(this, "set by reflection");
 
         return [
-            typeof(Entry).properties().map(property => property.name),
-            typeof(Entry).fields().map(field => field.name),
+            typeof(Entry).properties().map(property => property.name).filter(name => Entry.own(name)),
+            typeof(Entry).fields().map(field => field.name).filter(name => Entry.own(name)),
             stored.type == typeof(string?),
             stored.visibility == Visibility.Internal,
             stored.setVisibility == Visibility.Internal,
