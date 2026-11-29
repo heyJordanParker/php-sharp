@@ -72,7 +72,7 @@ A return that says a report or research was posted on an issue is read that turn
 1. Read the diff and the tests against each acceptance criterion, and check each reported result came from a run started after the batch's last edit and last `Brief update:`. A result from an older tree proves nothing and goes back.
 2. Check that the correct way is the only way: no second way, no fallback attempt, no name list in the compiler, no special case.
 3. Check that a bug fix's test failed before the fix, and that a speed change makes the work itself cheaper, with before-and-after counts of the reported scenario, as `benchmark/speed.php` counts, and log its counts as a file of its own in `benchmark/experiments/`, kept or dropped, since two pull requests appending to one file always conflict (#1236). A change that makes any target worse goes back, whatever else it fixes.
-4. Check that each new test guards a behavior a user hit or the change adds. A test of lines, of internal wording, or of a problem no project hit is deleted.
+4. Check that each new test guards a behavior a user hit or the change adds, and delete any other.
 5. Check that a spec change's examples are lines of the approved program in the rulings record.
 
 A miss becomes a `Brief update:` naming the root cause, first in that builder's next batch. A miss in code or commands that static analysis can catch becomes a rule through `/rulebook:write-rule` the same tick. A rule never classifies speech or messages, and an agentic rule needs the language owner's approval.
