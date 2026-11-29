@@ -8,6 +8,12 @@ A `.sharp` file runs only after the checker accepts it, and a type error stops i
 
 ### Chosen: the checker's types reach the running program
 
+<!-- example decision-029-chosen: statements
+Inbox inbox = new Inbox();
+List<Order> orders = [new Order()];
+Any message = new Order();
+Map<Status, int> counts = [:];
+-->
 ```csharp
 public class Inbox
 {
@@ -33,6 +39,7 @@ The checker compiles, and the engine runs its output. `mago compile` mirrors the
 
 ### Rejected: each file compiles alone
 
+<!-- example decision-029-rejected-1: ignore a rejected option -->
 ```csharp
 inbox.holds(orders, message);                        // compile error: holds uses TItem as a class, so write it: holds<Order>(…)
 inbox.holds<Order>(orders, message);                 // compiles
@@ -43,6 +50,7 @@ The engine sees one file's text, so a type the checker inferred never reaches it
 
 ### Rejected: pass a `Class<T>` argument
 
+<!-- example decision-029-rejected-2: ignore a rejected option -->
 ```csharp
 public bool holds<TItem>(Class<TItem> type, List<TItem> items, Any value) => value is type;   // not PHP#: the class travels as an argument
 inbox.holds(typeof(Order), orders, message);

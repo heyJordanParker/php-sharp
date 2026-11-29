@@ -8,6 +8,7 @@ PHP# declares no traits. An interface can give a method a default body, and a de
 
 ### Chosen: default bodies in interfaces
 
+<!-- example decision-036-chosen: alone 6 -->
 ```csharp
 public interface HasDesign
 {
@@ -28,6 +29,7 @@ Every field a class has is written in that class, so its body shows all of its s
 
 ### Rejected: traits with fields and a required base class
 
+<!-- example decision-036-rejected: ignore a rejected option -->
 ```csharp
 public trait HasDesign                                      // not PHP#
 {

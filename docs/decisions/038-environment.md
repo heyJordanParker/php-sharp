@@ -10,6 +10,7 @@ PHP# has no superglobals. `$_SERVER`, `$_GET`, `$_POST`, `$_COOKIE`, `$_FILES`, 
 
 ### Chosen: no superglobals, and a standard `Environment`
 
+<!-- example decision-038-chosen: alone 10 -->
 ```csharp
 import Sharp.System.Environment;
 
@@ -27,6 +28,7 @@ Every input a class reads arrives through its constructor or its parameters, so 
 
 ### Rejected: no superglobals, and nothing added
 
+<!-- example decision-038-rejected: ignore a rejected option -->
 ```csharp
 public string region() => global.getenv("AWS_REGION") as string ?? "us-east-1";   // compiles; no signature shows the environment read
 public string target() => …;                                                      // no typed way to read the script's arguments
