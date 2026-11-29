@@ -26595,6 +26595,59 @@ fn a_call_through_a_namespace_is_a_call_of_its_plain_php_function() {
     );
 }
 
+/// Spec section 12: a `List` a plain PHP call gives crosses into PHP# with its elements checked, whether the call is the
+/// project's own plain PHP or a library's installed in `vendor/`, as `Collection::first()` gives `TValue`. A built-in's,
+/// as `str_split`'s, crosses as it is, since its types describe the engine's own code.
+#[test]
+fn a_list_a_vendored_call_gives_is_checked_element_by_element_and_a_built_ins_is_not() {
+    let lowered = Lowered(common::checked(
+        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Report.sharp",
+        "namespace Sharp;\n\nimport Acme.Sizes;\n\nclass Report\n{\n    public int run(string text)\n    {\n        List<string> pieces = global.str_split(text);\n        List<int> sizes = Sizes.all();\n        return pieces.count() + sizes.count();\n    }\n}\n",
+        &[(
+            "vendor/acme/sizes/src/Sizes.php",
+            "<?php namespace Acme; final class Sizes { /** @return list<int> */ public static function all(): array { return [3, 7]; } }",
+        )],
+        lower,
+    ));
+
+    assert_eq!(
+        lowered.body(),
+        indoc! {r#"
+            STMT_LIST
+              ASSIGN
+                VAR
+                  ZVAL "pieces"
+                CALL
+                  ZVAL "str_split"
+                  ARG_LIST
+                    VAR
+                      ZVAL "text"
+              ASSIGN
+                VAR
+                  ZVAL "sizes"
+                VERIFY_TYPE_ARGS
+                  STATIC_CALL
+                    ZVAL "Acme\\Sizes"
+                    ZVAL "all"
+                    ARG_LIST
+                  ZVAL "List<int>"
+                  ZVAL "Acme\\Sizes::all()"
+              RETURN
+                BINARY_OP [1]
+                  CALL
+                    ZVAL "count"
+                    ARG_LIST
+                      VAR
+                        ZVAL "pieces"
+                  CALL
+                    ZVAL "count"
+                    ARG_LIST
+                      VAR
+                        ZVAL "sizes"
+        "#}
+    );
+}
+
 /// ```php
 /// $size = \strlen($text);
 /// $decoded = \is_string(${'match#1'} = \Vendor\Pdf\decode($text));

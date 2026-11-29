@@ -1031,7 +1031,7 @@ impl<'analysis> Types<'analysis> {
         let parameters: Vec<Option<String>> = metadata
             .parameters
             .iter()
-            .map(|parameter| self.checked_text(&parameter.type_metadata.as_ref()?.type_union, true))
+            .map(|parameter| self.checked_text(&parameter.type_metadata.as_ref()?.type_union, None))
             .collect();
 
         (
@@ -1050,8 +1050,9 @@ impl<'analysis> Types<'analysis> {
     /// plain PHP, and the call as PHP's return check names it, `Lib\Pager::orders()`: [`Self::checked_text`] of
     /// the call's type, when the checker resolved `call` to a plain PHP function or method. The checker reads a plain
     /// PHP return type that names a PHP# generic class from a docblock it can't prove, so the engine tests the value
-    /// spec section 12 lets in, wherever it goes next. A collection's elements are tested only in the result of the
-    /// project's own plain PHP: PHP's internal functions and the prelude's stubs have types the engine guarantees.
+    /// spec section 12 lets in, wherever it goes next. A collection's elements are tested in the result of every plain
+    /// PHP call but a built-in's, as [`Self::checked_text`] says: PHP's internal functions and the prelude's stubs have
+    /// types the engine guarantees.
     ///
     /// A call whose result no PHP# code checked, as [`Self::unchecked_result_call`] finds it, checks its result when the
     /// result holds a `float`, an `Any` or an `Object`, spec section 24: plain PHP's `int` becomes the `float`, and its
@@ -1087,7 +1088,7 @@ impl<'analysis> Types<'analysis> {
             return None;
         }
         let (name, metadata) = self.plain_php_call(call)?;
-        let text = self.checked_text(r#type, metadata.flags.is_user_defined())?;
+        let text = self.checked_text(r#type, Some(metadata))?;
 
         Some((text, name))
     }
@@ -1226,7 +1227,7 @@ impl<'analysis> Types<'analysis> {
         // A plain PHP call is checked as `Self::call_check` checks it. PHP# made the PHP array a PHP# method keeps.
         let (checked, name) = match self.plain_php_call(call) {
             Some((name, metadata)) => {
-                (self.checked_text(r#type, metadata.flags.is_user_defined()).unwrap_or_else(|| "Any?".to_owned()), name)
+                (self.checked_text(r#type, Some(metadata)).unwrap_or_else(|| "Any?".to_owned()), name)
             }
             None => {
                 let (class, method) = self.artifacts.get_callees(call).find_map(called_method)?;
@@ -1526,20 +1527,24 @@ impl<'analysis> Types<'analysis> {
         let is_enum = self.codebase.get_class_like(class).is_some_and(|class| class.kind.is_enum());
         let always = is_enum || self.narrowed_root_type(class, property).is_some();
 
-        self.checked_text(r#type, true).or_else(|| always.then(|| type_text(r#type, self.codebase)))
+        self.checked_text(r#type, None).or_else(|| always.then(|| type_text(r#type, self.codebase)))
     }
 
     /// `r#type` as the type text an entry check tests a value from plain PHP against, when part of it is an `Any`, which
     /// refuses the null PHP's `mixed` takes, a PHP# class with a type argument the check can test, a plain PHP trait,
     /// whose PHP type is `object`, a class value of a generic class, since PHP's own `string` type checks no class
-    /// value, a type parameter of the class, or, with `collections`, a collection whose elements the check can test,
-    /// since PHP's own `array` type checks none, and a `string`, since PHP's own `string` type doesn't check it is valid
-    /// UTF-8. None for a type only a plain PHP docblock writes, such as
+    /// value, a type parameter of the class, a collection whose elements the check can test, since PHP's own `array`
+    /// type checks none, and a `string`, since PHP's own `string` type doesn't check it is valid UTF-8. The result of a
+    /// `callee` that is built in, one of PHP's internal functions or the prelude's stubs, tests neither a collection's
+    /// elements nor a `string`, since its types describe the engine's own code: every other callee's does, the
+    /// project's own plain PHP and a library's under `vendor/` alike. None for a type only a plain PHP docblock writes,
+    /// such as
     /// `array<array-key, int>`, since the engine reads the check as PHP#. None otherwise: plain PHP's generics are
     /// erased, since an object of a plain PHP generic class carries no type arguments, and a call from plain PHP gives a
     /// method's own type parameters none, so one nested in a type matches any type argument, and a value whose type is
     /// one of them is checked as its bound.
-    fn checked_text(&self, r#type: &TUnion, collections: bool) -> Option<String> {
+    fn checked_text(&self, r#type: &TUnion, callee: Option<&FunctionLikeMetadata>) -> Option<String> {
+        let collections = !callee.is_some_and(|callee| callee.flags.is_built_in());
         let is_method_parameter = |r#type: &TUnion| {
             r#type.types.iter().filter(|atomic| !atomic.is_null()).all(|atomic| {
                 matches!(

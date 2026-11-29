@@ -1,0 +1,11 @@
+namespace App.Probe;
+
+import Illuminate.Support.HtmlString;
+
+extern HtmlString uses none;
+
+// A PHP# class whose plain PHP parent's constructor runs no effect, as its `extern` line says.
+internal final class Child : HtmlString
+{
+    public Child() : super("x") { }
+}

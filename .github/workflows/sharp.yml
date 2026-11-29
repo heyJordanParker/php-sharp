@@ -145,8 +145,17 @@ jobs:
           printf '[profile.dev]\ndebug = false\n\n[profile.dev.build-override]\ndebug = false\n' > sharp/build/cargo/config.toml
       - name: Build the engine the suites run on and mago links
         run: sharp/docker/run sharp/bin/build-mago --engine --debug
+      # cargo's --timings report of the build, uploaded below, so every run carries the split of its mago build by unit,
+      # as a build profile is written on every build (#1249).
       - name: Build mago and its test binaries
-        run: sharp/docker/run env MAGO_ENGINE=/src/sharp/build/linux-x86_64/install sharp/bin/build-mago --quiet
+        run: sharp/docker/run env MAGO_ENGINE=/src/sharp/build/linux-x86_64/install sharp/bin/build-mago --timings
+      - name: Upload the timing report of the mago build
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mago-build-timings-linux
+          path: sharp/build/linux-x86_64/mago/cargo-timings/cargo-timing.html
+          if-no-files-found: warn
       # What the suites run: the CLI, phpdbg, which run-tests.php finds beside it for the tests that need it, the install
       # sharp/bin/hosts builds FrankenPHP against, mago, and the standard library that mago compiled into
       # sharp/composer/.sharp, which every project's compile reads. The libphp.a mago linked stays out, since no suite

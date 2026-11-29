@@ -1,0 +1,1 @@
+- 11-20 CI test CPU: run the suite with nextest (#516, 49f44beb778): 336 -> 2,403 CPU-s; dropped: 7x the CPU, reverted in 8d77f9044bb

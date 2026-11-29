@@ -1,7 +1,8 @@
 namespace Checks;
 
 import App.Order;
-import Lib.Pager;
+import Illuminate.Support.Collection;
+import RuntimeException;
 import Sharp.Encoding.Json;
 
 public class Tally
@@ -18,7 +19,7 @@ public class Tally
 
     public static float first(List<float> amounts) => amounts[0];
 
-    public static int largest() => Pager.sizes().max();
+    public static int largest(Collection<int, List<int>> sizes) => (sizes.first() ?? throw new RuntimeException("no sizes")).max();
 
     public static string kind(Any? value) => match (value) {
         List<int> numbers => "ints",
