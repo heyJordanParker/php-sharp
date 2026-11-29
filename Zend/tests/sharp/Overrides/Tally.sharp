@@ -1,13 +1,13 @@
 namespace Overrides;
 
-import Lib.Witness;
-
 public class Tally
 {
     private static int hits = 0;
     public static int doubled => Tally.hits * 2;
     public static int total { get => field; set { field = value; Tally.hits = Tally.hits + 1; } } = 0;
-    public static string label { get; private set; didSet => Witness.say(`label ${field}\n`); } = "start";
+    // The observer records each write, since a write has no effects, and the test prints the record.
+    public static string log { get; private set; } = "";
+    public static string label { get; private set; didSet => Tally.log = Tally.log + `label ${field}\n`; } = "start";
     public static int squared { get { return 2 * 2; } }
 
     public static void rename(string text)
@@ -25,6 +25,8 @@ public class Tally
     }
 
     public static int current() => Tally.total;
+
+    public static string logged() => Tally.log;
 
     public static int square() => Tally.squared;
 }

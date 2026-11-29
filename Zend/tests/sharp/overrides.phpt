@@ -3,7 +3,6 @@ PHP# properties open with virtual and abstract, an override is a property, a pro
 --FILE--
 <?php
 require __DIR__ . '/harness/Model.inc';
-require __DIR__ . '/harness/Witness.inc';
 require __DIR__ . '/vendor/autoload.php';
 
 $square = new Overrides\Square();
@@ -69,6 +68,7 @@ foreach ([1, 2] as $attempt) {
 // their class's hidden static methods. The initial value fills the storage, so the observer runs only on a later write.
 echo Overrides\Tally::run(), ' ', Overrides\Tally::current(), "\n";
 Overrides\Tally::rename('Bo');
+echo Overrides\Tally::logged();
 
 // A static with a `get` body and no storage needs no initial value, and computes on each read.
 echo Overrides\Tally::square(), "\n";

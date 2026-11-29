@@ -15539,11 +15539,13 @@ static void sharp_parse_failure(const sharp_type *type, zval *problems, zval *re
 }
 
 /* Spec section 10: the value of `type` that `value` builds, as a field of that type a struct's `parse` reads reads
- * it, read from text with `text`, as `Query.parse` reads it, as a `Result<T, ParseError>` in `return_value`. A union
- * tries its members in `order`, the classes and scalar types its type's text was written with, as a `#fields` row's
- * does, or in its own order when `order` is NULL. An `Err` holds one Sharp\ParseError that lists every bad part, under
- * its path. */
-static void sharp_parse_as(const sharp_type *type, zval *value, bool text, const zend_string *order, zval *return_value)
+ * it, read from text with `text`, as `Query.parse` reads it, as a `Result<T, ParseError>` in `return_value`, `T` being
+ * `result`, the type the caller's `Result` declares, as `Class<Object>.parse` gives a `Result<Object, ParseError>`. A
+ * union tries its members in `order`, the classes and scalar types its type's text was written with, as a `#fields`
+ * row's does, or in its own order when `order` is NULL. An `Err` holds one Sharp\ParseError that lists every bad part,
+ * under its path. */
+static void sharp_parse_as(const sharp_type *type, const sharp_type *result, zval *value, bool text,
+	const zend_string *order, zval *return_value)
 {
 	zval problems, built;
 	array_init(&problems);
@@ -15560,11 +15562,11 @@ static void sharp_parse_as(const sharp_type *type, zval *value, bool text, const
 	}
 	if (zend_hash_num_elements(Z_ARRVAL(problems)) == 0) {
 		zval_ptr_dtor(&problems);
-		sharp_parse_result(type, true, &built, return_value);
+		sharp_parse_result(result, true, &built, return_value);
 		return;
 	}
 	zval_ptr_dtor(&built);
-	sharp_parse_failure(type, &problems, return_value);
+	sharp_parse_failure(result, &problems, return_value);
 }
 
 zend_function *sharp_backed_value_method(const zend_class_entry *ce, bool keyed)
@@ -15944,7 +15946,7 @@ ZEND_FUNCTION(Sharp_Internal_parseVariant)
 	if (!type) {
 		RETURN_THROWS();
 	}
-	sharp_parse_as(type, value, false, NULL, return_value);
+	sharp_parse_as(type, type, value, false, NULL, return_value);
 }
 
 /* Spec section 10: a backed struct's `parse`, `\Sharp\Internal\parseHeld($class, $value)`: a new `$class` that holds
@@ -16101,14 +16103,16 @@ static zend_string *sharp_frame_written_order(const zend_execute_data *frame, ui
  * `[ParsesTypeArgument]` method, as `Json.parse<T>`, reads its type argument in the order its call wrote it. */
 ZEND_FUNCTION(Sharp_Internal_parseAs)
 {
-	zend_string *class_value;
+	zend_string *class_value, *result_type = NULL;
 	zval *value;
 	bool text;
 
-	ZEND_PARSE_PARAMETERS_START(3, 3)
+	ZEND_PARSE_PARAMETERS_START(3, 4)
 		Z_PARAM_STR(class_value)
 		Z_PARAM_ZVAL(value)
 		Z_PARAM_BOOL(text)
+		Z_PARAM_OPTIONAL
+		Z_PARAM_STR_OR_NULL(result_type)
 	ZEND_PARSE_PARAMETERS_END();
 
 	/* A parse reads its value into the whole type, `?` included, so a `null` read into `T?` is null and the `Result` is
@@ -16117,8 +16121,19 @@ ZEND_FUNCTION(Sharp_Internal_parseAs)
 	if (!type) {
 		RETURN_THROWS();
 	}
+	/* The `Result` is the one the call gives, whose type arguments the bridge passes, as `Class<Object>.parse` gives a
+	 * `Result<Object, ParseError>` whatever class the value holds. A call plain PHP makes passes none, and gets the
+	 * `Result` of the class value's type. */
+	const sharp_type *result = type;
+	if (result_type) {
+		const sharp_type *arguments = sharp_caller_type_list(execute_data, result_type, 4, 2);
+		if (!arguments) {
+			RETURN_THROWS();
+		}
+		result = arguments->members[0];
+	}
 	zend_string *order = sharp_frame_written_order(EX(prev_execute_data), 0);
-	sharp_parse_as(type, value, text, order, return_value);
+	sharp_parse_as(type, result, value, text, order, return_value);
 	if (order) {
 		zend_string_release(order);
 	}
