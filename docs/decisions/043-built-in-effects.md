@@ -18,6 +18,7 @@ A call into a plain PHP library with no `extern` has an unknown effect, which no
 
 ### Chosen: strict by default
 
+<!-- example decision-043-chosen: ignore superseded by spec section 29 -->
 ```csharp
 public interface Formatter
 {
@@ -44,6 +45,7 @@ A built-in function never passes as pure unless its declaration says so. A missi
 
 ### Rejected: pure by default, with a list of impure functions
 
+<!-- example decision-043-rejected: ignore a rejected option -->
 ```csharp
 public class RegionFormatter : Formatter
 {

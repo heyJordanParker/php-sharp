@@ -8,6 +8,12 @@ A type argument is fixed by the call's arguments or by the declared type the res
 
 ### Chosen: fixed by the arguments or the declared type, and an error otherwise
 
+<!-- example decision-050-chosen: statements alone
+public class Inbox { public bool holds<TItem>(List<TItem> items, Any value) => true; }
+Cache cache = new Cache();
+Inbox inbox = new Inbox();
+Any message = new Order();
+-->
 ```csharp
 public class Cache
 {
@@ -24,6 +30,7 @@ Generics are reified (decision 7), so every type argument reaches the running pr
 
 ### Rejected: an unfixed type argument falls back to its bound
 
+<!-- example decision-050-rejected-1: ignore a rejected option -->
 ```csharp
 public T get<T : Model>(string key) { … }
 
@@ -34,6 +41,7 @@ PHPStan and Psalm do this for PHPDoc generics. Reified generics would then carry
 
 ### Rejected: fixed by the arguments only
 
+<!-- example decision-050-rejected-2: ignore a rejected option -->
 ```csharp
 List<Order> orders = cache.get("orders");               // compile error: the arguments do not fix T
 List<Order> orders = cache.get<List<Order>>("orders");  // compiles

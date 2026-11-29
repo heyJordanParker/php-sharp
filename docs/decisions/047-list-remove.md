@@ -8,6 +8,7 @@
 
 ### Chosen: the first equal element, and a `bool`
 
+<!-- example decision-047-chosen: statements -->
 ```csharp
 List<string> tags = ["a", "b", "a"];
 tags.remove("a");                     // compiles; runs: true, and tags is ["b", "a"]
@@ -18,6 +19,7 @@ One call removes one element, and the result says whether there was one to remov
 
 ### Rejected: every equal element
 
+<!-- example decision-047-rejected: ignore a rejected option -->
 ```csharp
 tags.remove("a");                     // not PHP#: removes both "a" elements, and tags is ["b"]
 ```

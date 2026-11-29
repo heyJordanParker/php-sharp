@@ -16,6 +16,7 @@ A PHP function is reached through the type it works on, as an extension method s
 
 ### Chosen: standard library namespaces under `Sharp`, PHP functions as inlined methods, one `extern`, native bodies in the engine
 
+<!-- example decision-040-chosen-1: ignore superseded by spec section 23 -->
 ```csharp
 import Sharp.Json.Json;
 
@@ -28,6 +29,7 @@ public class Webhook
 }
 ```
 
+<!-- example decision-040-chosen-2: ignore superseded by spec section 23 -->
 ```csharp
 // in the standard library's Sharp.Json
 public static class Json
@@ -43,6 +45,7 @@ A PHP function reads as a method on its value, and each topic costs one import l
 
 ### Rejected: every class directly under `Sharp`, all imported
 
+<!-- example decision-040-rejected-1: ignore a rejected option -->
 ```csharp
 public class Webhook
 {
@@ -55,6 +58,7 @@ Every name the standard library adds enters every file. A file's imports no long
 
 ### Rejected: an `inline` keyword
 
+<!-- example decision-040-rejected-2: ignore a rejected option -->
 ```csharp
 public static class Math
 {
@@ -66,6 +70,7 @@ The author marks each method by hand, and a mark can be missing or wrong. The co
 
 ### Rejected: a second keyword for native bodies
 
+<!-- example decision-040-rejected-3: ignore a rejected option -->
 ```csharp
 public static native Map<string, Any?> decode(string json);   // not PHP#: a native keyword
 extern Mailchimp uses Http;                                    // plain PHP keeps extern
@@ -75,6 +80,7 @@ Two keywords name one idea: the body lives outside PHP#.
 
 ### Rejected for now: per-package native libraries through FFI
 
+<!-- example decision-040-rejected-4: ignore a rejected option -->
 ```csharp
 [DllImport("libslug")]                               // not PHP#: a library import attribute
 public static extern string slug(string title);

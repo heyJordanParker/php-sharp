@@ -8,6 +8,7 @@ A method that returns `Iterable<T>` may produce its values lazily with `yield va
 
 ### Chosen: `yield` in a method that returns `Iterable<T>`
 
+<!-- example decision-042-chosen -->
 ```csharp
 import Illuminate.Support.Facades.File;
 
@@ -36,6 +37,7 @@ A lazy source is one ordinary method, written in the order its values come out. 
 
 ### Rejected: a hand-written `Iterator` class
 
+<!-- example decision-042-rejected: ignore a rejected option -->
 ```csharp
 public class CsvRows : Iterator<List<string>>   // not PHP#: a class with next()
 {

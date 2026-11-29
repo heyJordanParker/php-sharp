@@ -8,6 +8,9 @@
 
 ### Chosen: the value's kind, everywhere
 
+<!-- example decision-048-chosen: statements
+import Sharp.Encoding.Json;
+-->
 ```csharp
 Map<string, int> none = [:];
 Json.encode(none);                                         // compiles; runs: {}
@@ -22,6 +25,7 @@ Every value can be encoded, and the running program knows the kind of every coll
 
 ### Rejected: the written type, then PHP's view
 
+<!-- example decision-048-rejected-1: ignore a rejected option -->
 ```csharp
 Map<string, Any> loose = ["counts": none];
 Json.encode(loose);                                        // not PHP#: {"counts":[]}, because counts sits below Any
@@ -31,6 +35,7 @@ This was the choice while a `Map` ran as a PHP array, which carries no mark that
 
 ### Rejected: refusing `Json.encode` on a type that contains `Any`
 
+<!-- example decision-048-rejected-2: ignore a rejected option -->
 ```csharp
 Map<string, Any> loose = ["counts": none];
 Json.encode(loose);                                        // not PHP#: a compile error, because loose's type contains Any

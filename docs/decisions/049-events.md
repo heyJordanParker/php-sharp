@@ -12,6 +12,7 @@ This replaces the earlier design, where an event was a member of its owner, name
 
 ### Chosen: event types, `emit`, and a trailing `on` clause
 
+<!-- example decision-049-chosen-1: ignore superseded by spec section 15 -->
 ```csharp
 public class Order
 {
@@ -48,6 +49,7 @@ The compiler sees every listener. A wrong event name, or a parameter type the li
 
 `emit` has the effect `Events`, so a method's effects show that it runs listeners. Code without a body allows it with `uses Events`:
 
+<!-- example decision-049-chosen-2: ignore superseded by spec section 15 -->
 ```csharp
 public interface Checkout
 {
@@ -62,6 +64,7 @@ public class StoreCheckout : Checkout
 
 ### Rejected: an event as a member of its owner
 
+<!-- example decision-049-rejected-1: ignore a rejected option -->
 ```csharp
 public class Order
 {
@@ -76,6 +79,7 @@ public void deliver(OrderPaid e) on Order.paid { … }                    // not
 
 ### Rejected: runtime-only subscription
 
+<!-- example decision-049-rejected-2: ignore a rejected option -->
 ```csharp
 public class Startup
 {
@@ -90,6 +94,7 @@ Every permanent listener is a line in startup code. A forgotten line silently ne
 
 ### Rejected: the parameter marker `deliver(on Order.Paid e)`
 
+<!-- example decision-049-rejected-3: ignore a rejected option -->
 ```csharp
 public void deliver(on Order.Paid e) { … }                              // not PHP#
 public void send(on Order.Event e) { … }                                // not PHP#: hears every Order.Event, not only Paid and Refunded
@@ -99,6 +104,7 @@ The marker ties the events a listener hears to its parameter's type. A listener 
 
 ### Rejected: the class-level `Listens<T>` interface
 
+<!-- example decision-049-rejected-4: ignore a rejected option -->
 ```csharp
 public class Receipts : Listens<Order.Paid>                             // not PHP#
 {
@@ -110,6 +116,7 @@ A class has one `handle` method, so it listens to one event type. A class that r
 
 ### Rejected: an implicit event parameter
 
+<!-- example decision-049-rejected-5: ignore a rejected option -->
 ```csharp
 public void deliver() on Order.Paid { this.mail.send(new Receipt(event.orderId)); }   // not PHP#: event is never declared
 ```
@@ -118,6 +125,7 @@ The body reads a name the method never declares, so its type is written nowhere 
 
 ### Rejected: `emit` as no effect
 
+<!-- example decision-049-rejected-6: ignore a rejected option -->
 ```csharp
 public interface Checkout
 {
@@ -134,6 +142,7 @@ A method whose signature reaches nothing could run listeners that reach the data
 
 ### Rejected: attributes
 
+<!-- example decision-049-rejected-7: ignore a rejected option -->
 ```csharp
 [ListensTo(Order.Paid)]                                                 // not PHP#
 public void deliver(Order.Paid e) { … }

@@ -8,6 +8,7 @@
 
 ### Chosen: `readonly` marks values and methods, and holds only what PHP# checks
 
+<!-- example decision-051-chosen: members alone -->
 ```csharp
 import Illuminate.Database.Eloquent.Model;
 
@@ -39,6 +40,7 @@ public readonly struct Size { … }                       // compile error: ever
 
 ### Rejected: plain PHP methods stay callable through a readonly value
 
+<!-- example decision-051-rejected-1: ignore a rejected option -->
 ```csharp
 public void render(readonly Order order)
 {
@@ -50,6 +52,7 @@ public void render(readonly Order order)
 
 ### Rejected: PHP's write-once `readonly` field and `readonly class`
 
+<!-- example decision-051-rejected-2: ignore a rejected option -->
 ```csharp
 public class Invoice
 {

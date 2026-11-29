@@ -8,6 +8,9 @@
 
 ### Chosen: lifted `==` and `!=`
 
+<!-- example decision-046-chosen: statements
+Money total = new Money(0, "USD");
+-->
 ```csharp
 Money? price = null;
 price == null;                   // compiles; runs: true, without running Money's ==
@@ -21,6 +24,7 @@ The null check every PHP programmer writes works as it reads, and an `operator =
 
 ### Rejected: `is null` and `is not null` as the only null check
 
+<!-- example decision-046-rejected: ignore a rejected option -->
 ```csharp
 if (price != null) { … }         // compile error: write price is not null
 if (price is not null) { … }     // compiles

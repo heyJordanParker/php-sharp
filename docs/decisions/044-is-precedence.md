@@ -8,6 +8,9 @@
 
 ### Chosen: with the comparisons
 
+<!-- example decision-044-chosen: statements alone 2
+Any entity = new Order();
+-->
 ```csharp
 if (entity is not HasDesign) { … }       // compiles
 if (!entity is HasDesign) { … }          // compile error: write entity is not HasDesign
@@ -17,6 +20,7 @@ A negative test has one spelling, and a `!` in front of a type test is an error 
 
 ### Rejected: PHP's `instanceof` place
 
+<!-- example decision-044-rejected-1: ignore a rejected option -->
 ```csharp
 if (!entity is HasDesign) { … }          // not PHP#: means !(entity is HasDesign)
 ```
@@ -25,6 +29,7 @@ The line reads two ways, as "not (entity is HasDesign)" and as "(not entity) is 
 
 ### Rejected: a `!is` operator
 
+<!-- example decision-044-rejected-2: ignore a rejected option -->
 ```csharp
 if (entity !is HasDesign) { … }          // not PHP#: a second spelling of is not
 ```
