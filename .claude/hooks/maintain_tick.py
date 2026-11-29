@@ -345,6 +345,11 @@ def main():
             bench = f"SPEED NUMBERS: ~/.claude/orchestrate/php-sharp/bench.md could not be read: {error}."
         measured = targets()
         context = f"{mods_off(event.get('session_id', ''))}{lanes()}\n\n{measured}\n\n{speed_entries(measured)}\n{upstream_engine()}\n\n{bench}"
+        # The language owner, 11-29: the status and its bars reach him on every tick by themselves, so the report goes
+        # to him as the hook's systemMessage, which Claude Code shows the person, besides the maintainer's context.
+        json.dump({"systemMessage": report(), "hookSpecificOutput": {"hookEventName": hook, "additionalContext": context}},
+                  sys.stdout)
+        return 0
     else:
         # `sop <n>` injects part n of the whole maintain SOP, so a tick never runs from memory of it.
         project = os.environ.get("CLAUDE_PROJECT_DIR") or event.get("cwd", "")
