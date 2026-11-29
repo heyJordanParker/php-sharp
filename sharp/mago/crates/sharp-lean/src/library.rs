@@ -64,10 +64,22 @@ const SETTLE: Duration = Duration::from_millis(100);
 /// modules from.
 const SYSROOT: &str = "sysroot";
 
-/// The law checker's build for the platform Mago is built for, the zstd archive of its `.lake/build` that `build.rs`
-/// builds with `lake` from `lean/`, which every build of Mago embeds.
+/// A build of the law checker: the zstd archive of its `.lake/build` and the archive's SHA-256, which names its build.
+pub(crate) struct Checker {
+    bytes: &'static [u8],
+    sha256: &'static str,
+}
+
+/// The law checker's build for the platform Mago is built for, which `build.rs` builds with `lake` from `lean/` and
+/// hashes, and every build of Mago embeds.
 #[allow(clippy::large_include_file)]
-pub(crate) const CHECKER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/checker.tar.zst"));
+pub(crate) const CHECKER: Checker = Checker {
+    bytes: include_bytes!(concat!(env!("OUT_DIR"), "/checker.tar.zst")),
+    sha256: env!("SHARP_CHECKER_SHA256"),
+};
+
+/// No checker, which names the library's package alone, as a law's key reads it.
+const NO_CHECKER: Checker = Checker { bytes: &[], sha256: "" };
 
 /// Lean's release archive for one platform: its name, which is also the name of the one folder it holds, its SHA-256 and
 /// its size in bytes.
@@ -463,16 +475,16 @@ fn unbuilt(failure: impl std::fmt::Display) -> io::Error {
     io::Error::other(format!("the law checker could not be built in Mago's cache folder: {failure}"))
 }
 
-/// The name of the library's build: a hash of each file of `package`, the whole of what the build reads, and of
-/// `checker`, the build Mago embeds. Its `lean-toolchain` pins the Lean version, so a build of another Lean or of other
-/// sources has another name, and a Mago runs no other Mago's checker.
-fn key(package: &[(&str, &str)], checker: &[u8]) -> String {
+/// The name of the library's build: a hash of each file of `package`, the whole of what the build reads, and of the
+/// SHA-256 of `checker`, the build Mago embeds. Its `lean-toolchain` pins the Lean version, so a build of another Lean
+/// or of other sources has another name, and a Mago runs no other Mago's checker.
+fn key(package: &[(&str, &str)], checker: &Checker) -> String {
     let mut hasher = Sha256::new();
     for (path, source) in package {
         hasher.update(format!("{path}\0{}\0", source.len()));
         hasher.update(source);
     }
-    hasher.update(checker);
+    hasher.update(checker.sha256);
 
     sha256_hex(&hasher.finalize())[..32].to_owned()
 }
@@ -480,19 +492,19 @@ fn key(package: &[(&str, &str)], checker: &[u8]) -> String {
 /// The hash of each file of the library's package, its `lean-toolchain` among them: all of the library a law's proof
 /// reads, and so all a law's key needs of it.
 pub(crate) fn sources() -> String {
-    key(&PACKAGE, &[])
+    key(&PACKAGE, &NO_CHECKER)
 }
 
 /// The library's build in `lean/` in Mago's cache folder of `environment`, as `built_in` finds it, so the compile runs
 /// it with no `lake`. `None` sends the compile to `build`, which reports what failed when Mago's cache folder can't be
 /// named.
 pub(crate) fn built(environment: &BTreeMap<OsString, OsString>) -> Option<PathBuf> {
-    built_in(&cache_root(environment).ok()?.join("lean"), CHECKER)
+    built_in(&cache_root(environment).ok()?.join("lean"), &CHECKER)
 }
 
 /// The library's build in `builds` when it is built, from `checker`. A build moves into place whole, so a build found
 /// here is never half written.
-fn built_in(builds: &Path, checker: &[u8]) -> Option<PathBuf> {
+fn built_in(builds: &Path, checker: &Checker) -> Option<PathBuf> {
     let library = builds.join(key(&PACKAGE, checker));
 
     is_built(&library).then_some(library)
@@ -501,7 +513,7 @@ fn built_in(builds: &Path, checker: &[u8]) -> Option<PathBuf> {
 /// Builds the library in `lean/` in Mago's cache folder of `environment`, from the build Mago embeds, as `build_in`
 /// does.
 pub(crate) fn build(environment: &BTreeMap<OsString, OsString>, lake: &Lake) -> io::Result<PathBuf> {
-    build_in(&cache_root(environment)?.join("lean"), lake, CHECKER)
+    build_in(&cache_root(environment)?.join("lean"), lake, &CHECKER)
 }
 
 /// Writes the library's package to `<key>.staging` in `builds`, unpacks `checker`, the build of that package, there,
@@ -512,7 +524,7 @@ pub(crate) fn build(environment: &BTreeMap<OsString, OsString>, lake: &Lake) -> 
 /// A finished build deletes every other folder in `builds` but the Lean Mago installs there: older builds, any staging
 /// folder a dead build left, and the Lean an older Mago installed. A build records the folder of the Lean that built
 /// it, which the runner starts with.
-pub(crate) fn build_in(builds: &Path, lake: &Lake, checker: &[u8]) -> io::Result<PathBuf> {
+pub(crate) fn build_in(builds: &Path, lake: &Lake, checker: &Checker) -> io::Result<PathBuf> {
     let _lock = lock::exclusive(&builds.join("build.lock"))?;
     if let Some(library) = built_in(builds, checker) {
         return Ok(library);
@@ -530,7 +542,7 @@ pub(crate) fn build_in(builds: &Path, lake: &Lake, checker: &[u8]) -> io::Result
         fs::write(&target, source).map_err(|error| DatabaseError::io(IOAction::WriteFile, &target, error))?;
     }
 
-    tar::Archive::new(zstd::Decoder::new(checker)?).unpack(&staging).map_err(unbuilt)?;
+    tar::Archive::new(zstd::Decoder::new(checker.bytes)?).unpack(&staging).map_err(unbuilt)?;
     record_sysroot(&staging, lake)?;
     fs::rename(&staging, &library).map_err(unbuilt)?;
 
@@ -1018,17 +1030,17 @@ mod tests {
     #[test]
     fn the_library_build_is_named_by_each_file_of_its_package_and_so_by_its_lean_version() {
         let base = sources();
-        assert_eq!(base, key(&PACKAGE, &[]));
+        assert_eq!(base, key(&PACKAGE, &NO_CHECKER));
         assert_eq!(base.len(), 32);
         let other_lean = PACKAGE
             .map(|(path, source)| (path, if path == "lean-toolchain" { "leanprover/lean4:v4.35.0\n" } else { source }));
-        assert_ne!(base, key(&other_lean, &[]));
+        assert_ne!(base, key(&other_lean, &NO_CHECKER));
 
         for (index, &(path, source)) in PACKAGE.iter().enumerate() {
             let edited = format!("{source}\n");
             let mut package = PACKAGE;
             package[index] = (path, edited.as_str());
-            assert_ne!(base, key(&package, &[]), "{path}");
+            assert_ne!(base, key(&package, &NO_CHECKER), "{path}");
         }
     }
 
@@ -1326,17 +1338,17 @@ mod tests {
         Ok(())
     }
 
-    /// A checker whose runner holds `runner`, as `build.rs` archives the checker's `.lake/build`.
-    fn checker(runner: &[u8]) -> io::Result<Vec<u8>> {
-        let mut checker = Vec::new();
-        let mut tarball = tar::Builder::new(zstd::Encoder::new(&mut checker, 3)?);
+    /// A checker whose runner holds `runner`, as `build.rs` archives the checker's `.lake/build` and hashes it.
+    fn checker(runner: &[u8]) -> io::Result<Checker> {
+        let mut bytes = Vec::new();
+        let mut tarball = tar::Builder::new(zstd::Encoder::new(&mut bytes, 3)?);
         let mut header = tar::Header::new_gnu();
         header.set_size(runner.len() as u64);
         header.set_mode(0o755);
         tarball.append_data(&mut header, ".lake/build/bin/sharp-lean", runner)?;
         tarball.into_inner()?.finish()?;
 
-        Ok(checker)
+        Ok(Checker { sha256: sha256(&bytes), bytes: Box::leak(bytes.into_boxed_slice()) })
     }
 
     /// A finished build deletes the older builds beside it, and keeps the Lean Mago installed there.
@@ -1403,7 +1415,7 @@ mod tests {
         let library = build_in(builds.path(), &lake, &checker)?;
 
         assert_eq!(library, builds.path().join(key(&PACKAGE, &checker)));
-        assert_ne!(key(&PACKAGE, &checker), key(&PACKAGE, &[]), "the build is named by the checker it embeds");
+        assert_ne!(key(&PACKAGE, &checker), key(&PACKAGE, &NO_CHECKER), "the build is named by the checker it embeds");
         assert_eq!(fs::read(runner(&library))?, b"runner");
         assert_eq!(built_in(builds.path(), &checker), Some(library));
 

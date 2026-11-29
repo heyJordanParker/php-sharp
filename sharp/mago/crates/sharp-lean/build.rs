@@ -3,13 +3,18 @@
 //! Builds the law checker Mago embeds, as a `-sys` crate's build script builds its native library: it writes the Lean
 //! package in `lean/` to `checker/` in `OUT_DIR`, runs `lake build` there with the `lake` of elan's toolchain of the
 //! version `lean-toolchain` pins, and writes the build's `.lake/build/bin` and `.lake/build/lib` as `checker.tar.zst` in
-//! `OUT_DIR`, which `library.rs` embeds and unpacks on the first compile that proves a law. Only a change to a file of
-//! `lean/` builds it again, and `lake` builds again only the modules that change touches.
+//! `OUT_DIR`, which `library.rs` embeds and unpacks on the first compile that proves a law. It hands the archive's
+//! SHA-256 to the crate as `SHARP_CHECKER_SHA256`, which names the checker's build, so no compile hashes the archive.
+//! Only a change to a file of `lean/` builds it again, and `lake` builds again only the modules that change touches.
 
+use std::fmt::Write;
 use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
+
+use sha2::Digest;
+use sha2::Sha256;
 
 fn main() {
     let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
@@ -46,6 +51,13 @@ fn main() {
         tarball.append_dir_all(folder, package.join(folder)).expect("lake build wrote the checker's build");
     }
     tarball.into_inner().and_then(zstd::Encoder::finish).expect("cargo's OUT_DIR is writable");
+
+    let digest = Sha256::digest(fs::read(&archive).expect("the build script wrote the checker's archive"));
+    let sha256 = digest.iter().fold(String::new(), |mut hex, byte| {
+        let _ = write!(hex, "{byte:02x}");
+        hex
+    });
+    println!("cargo::rustc-env=SHARP_CHECKER_SHA256={sha256}");
 }
 
 /// Each file under `folder`, as a path under it, the Lean package `library.rs`'s `PACKAGE` lists, without a `.lake`
