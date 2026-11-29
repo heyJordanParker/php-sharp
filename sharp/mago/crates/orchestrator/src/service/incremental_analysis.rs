@@ -5351,7 +5351,7 @@ mod tests {
 
     /// A body edit changes what every caller's body reaches, so the warm run re-analyzes only the edited file and
     /// the solve over every cached summary reports the law in the unchanged file, which reaches the edit through a
-    /// getter.
+    /// method.
     #[test]
     fn test_watch_body_edit_reaches_an_unchanged_files_law() {
         let order = |price: &str| {
@@ -5359,7 +5359,7 @@ mod tests {
                 "namespace App;\n\nimport Acme.Chrono;\n\npublic class Order\n{{\n    public int price() => {price};\n}}\n"
             )
         };
-        let cart = "namespace App;\n\npublic class Cart\n{\n    public Cart(private Order order) { }\n\n    public int total => this.order.price();\n\n    law totaled(Cart cart) => cart.total > 0;\n}\n";
+        let cart = "namespace App;\n\npublic class Cart\n{\n    public Cart(private Order order) { }\n\n    public int total() => this.order.price();\n\n    law totaled(Cart cart) => cart.total() > 0;\n}\n";
         let clock = "namespace App.Stubs;\n\nimport Acme.Chrono;\n\nextern Chrono.now uses Clock;\n";
         let now = "<?php\nnamespace Acme\\Chrono;\nfunction now(): int { return time(); }\n";
         let order_id = FileId::new(b"src/Order.sharp");
@@ -5687,7 +5687,7 @@ mod tests {
                 "namespace App;\n\nimport Acme.Chrono;\n\npublic class Order\n{{\n    public int price() => Chrono.now();\n{extra}}}\n"
             )
         };
-        let cart = "namespace App;\n\npublic class Cart\n{\n    public Cart(private Order order) { }\n\n    public int total => this.order.price();\n\n    law totaled(Cart cart) => cart.total > 0;\n}\n";
+        let cart = "namespace App;\n\npublic class Cart\n{\n    public Cart(private Order order) { }\n\n    public int total() => this.order.price();\n\n    law totaled(Cart cart) => cart.total() > 0;\n}\n";
         let clock = "namespace App.Stubs;\n\nimport Acme.Chrono;\n\nextern Chrono.now uses Clock;\n";
         let now = "<?php\n\nnamespace Acme\\Chrono;\n\nfunction now(): int { return time(); }\n";
         let order_id = FileId::new(b"src/Order.sharp");
