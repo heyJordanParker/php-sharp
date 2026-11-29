@@ -140,6 +140,12 @@ function includeGlobal(string $path): void {}
 
 function accessors(string $type, string $name): array {}
 
+function propertyType(string $type, string $name): string {}
+
+function methodType(string $type, string $name): string {}
+
+function parameters(string $type, string $name): array {}
+
 function arrayOf(mixed $value, mixed $receiver = null): mixed {}
 
 function returned(mixed $result, object|string|null $implementer, string $method, string $types, string $target): mixed {}
@@ -148,9 +154,11 @@ function elements(object $object, bool $pairs): Sequence {}
 
 function properties(string $type): array {}
 
+function fields(string $type): array {}
+
 function methods(string $type): array {}
 
-function constructor(string $type): ?array {}
+function constructor(string $type): ?\Sharp\Constructor {}
 
 function hiddenMethod(string $class, string $name): ?\Closure {}
 

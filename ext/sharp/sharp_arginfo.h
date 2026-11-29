@@ -1,5 +1,5 @@
 /* This is a generated file, edit the .stub.php file instead.
- * Stub hash: 5d73af03d62abc1a905c34758acaebae882bcee5 */
+ * Stub hash: cfe44d4de9a701488396e499dc584c24cd2b9ca1 */
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_statics, 1, 2, IS_ARRAY, 0)
 	ZEND_ARG_TYPE_INFO(0, class, IS_STRING, 0)
@@ -106,6 +106,15 @@ ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_accessors, 0, 2, 
 	ZEND_ARG_TYPE_INFO(0, name, IS_STRING, 0)
 ZEND_END_ARG_INFO()
 
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_propertyType, 0, 2, IS_STRING, 0)
+	ZEND_ARG_TYPE_INFO(0, type, IS_STRING, 0)
+	ZEND_ARG_TYPE_INFO(0, name, IS_STRING, 0)
+ZEND_END_ARG_INFO()
+
+#define arginfo_Sharp_Internal_methodType arginfo_Sharp_Internal_propertyType
+
+#define arginfo_Sharp_Internal_parameters arginfo_Sharp_Internal_accessors
+
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_arrayOf, 0, 1, IS_MIXED, 0)
 	ZEND_ARG_TYPE_INFO(0, value, IS_MIXED, 0)
 	ZEND_ARG_TYPE_INFO_WITH_DEFAULT_VALUE(0, receiver, IS_MIXED, 0, "null")
@@ -128,9 +137,11 @@ ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_properties, 0, 1,
 	ZEND_ARG_TYPE_INFO(0, type, IS_STRING, 0)
 ZEND_END_ARG_INFO()
 
+#define arginfo_Sharp_Internal_fields arginfo_Sharp_Internal_properties
+
 #define arginfo_Sharp_Internal_methods arginfo_Sharp_Internal_properties
 
-ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_constructor, 0, 1, IS_ARRAY, 1)
+ZEND_BEGIN_ARG_WITH_RETURN_OBJ_INFO_EX(arginfo_Sharp_Internal_constructor, 0, 1, Sharp\\Constructor, 1)
 	ZEND_ARG_TYPE_INFO(0, type, IS_STRING, 0)
 ZEND_END_ARG_INFO()
 
@@ -574,10 +585,14 @@ ZEND_FUNCTION(Sharp_Internal_readGlobal);
 ZEND_FUNCTION(Sharp_Internal_writeGlobal);
 ZEND_FUNCTION(Sharp_Internal_includeGlobal);
 ZEND_FUNCTION(Sharp_Internal_accessors);
+ZEND_FUNCTION(Sharp_Internal_propertyType);
+ZEND_FUNCTION(Sharp_Internal_methodType);
+ZEND_FUNCTION(Sharp_Internal_parameters);
 ZEND_FUNCTION(Sharp_Internal_arrayOf);
 ZEND_FUNCTION(Sharp_Internal_returned);
 ZEND_FUNCTION(Sharp_Internal_elements);
 ZEND_FUNCTION(Sharp_Internal_properties);
+ZEND_FUNCTION(Sharp_Internal_fields);
 ZEND_FUNCTION(Sharp_Internal_methods);
 ZEND_FUNCTION(Sharp_Internal_constructor);
 ZEND_FUNCTION(Sharp_Internal_hiddenMethod);
@@ -704,10 +719,14 @@ static const zend_function_entry ext_functions[] = {
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "writeGlobal"), zif_Sharp_Internal_writeGlobal, arginfo_Sharp_Internal_writeGlobal, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "includeGlobal"), zif_Sharp_Internal_includeGlobal, arginfo_Sharp_Internal_includeGlobal, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "accessors"), zif_Sharp_Internal_accessors, arginfo_Sharp_Internal_accessors, 0, NULL, NULL)
+	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "propertyType"), zif_Sharp_Internal_propertyType, arginfo_Sharp_Internal_propertyType, 0, NULL, NULL)
+	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "methodType"), zif_Sharp_Internal_methodType, arginfo_Sharp_Internal_methodType, 0, NULL, NULL)
+	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "parameters"), zif_Sharp_Internal_parameters, arginfo_Sharp_Internal_parameters, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "arrayOf"), zif_Sharp_Internal_arrayOf, arginfo_Sharp_Internal_arrayOf, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "returned"), zif_Sharp_Internal_returned, arginfo_Sharp_Internal_returned, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "elements"), zif_Sharp_Internal_elements, arginfo_Sharp_Internal_elements, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "properties"), zif_Sharp_Internal_properties, arginfo_Sharp_Internal_properties, 0, NULL, NULL)
+	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "fields"), zif_Sharp_Internal_fields, arginfo_Sharp_Internal_fields, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "methods"), zif_Sharp_Internal_methods, arginfo_Sharp_Internal_methods, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "constructor"), zif_Sharp_Internal_constructor, arginfo_Sharp_Internal_constructor, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "hiddenMethod"), zif_Sharp_Internal_hiddenMethod, arginfo_Sharp_Internal_hiddenMethod, 0, NULL, NULL)

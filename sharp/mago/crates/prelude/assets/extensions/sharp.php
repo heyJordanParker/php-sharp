@@ -651,37 +651,38 @@ final class Sequence implements \IteratorAggregate
 function listen(string $event, \Closure $listener): \Sharp\Listening {}
 
 /**
- * The properties and fields of the class the class value `$type` names, its statics included, its own first and then
- * those it inherits, in the order they are declared. The standard library's `Class<T>.properties()` makes a `Property`
- * of each.
+ * A `Property` of each property of the class the class value `$type` names, and no field, its statics included, its
+ * own first and then those it inherits, in the order they are declared. The standard library's
+ * `Class<T>.properties()` returns it.
  *
- * @return list<list<string>> the class that declares each, its name, the class value of its type as declared, the
- * access modifier that declares it, "public", "internal", "protected" or "private", and its words, each after a
- * space: what writes it, "set" or "init" and the access modifier that reaches it, as "set private", none for a
- * get-only property, then "static", "abstract", "virtual" and "override" as the declaration states them.
+ * @return list<\Sharp\Property>
  */
 function properties(string $type): array {}
 
 /**
- * The instance and static methods of the class the class value `$type` names, its own first and then those it
- * inherits, in the order they are declared, without its constructor and the magic methods PHP names with `__`. The
- * standard library's `Class<T>.methods()` makes a `Method` of each, and a `Parameter` of each of its parameters.
+ * A `Field` of the storage of each field, of each auto-property that is neither `virtual` nor `abstract`, and of each
+ * plain PHP property that declares no hook, of the class the class value `$type` names, its statics included, its own
+ * first and then those it inherits, in the order they are declared. The standard library's `Class<T>.fields()`
+ * returns it.
  *
- * @return list<list<list<string>>> for each, first the class that declares it, its name, the class value of its result
- * type as declared, its words, "static", "abstract", "virtual" and "override" as the declaration states them, each
- * after a space, and the access modifier that declares it, as `properties()` gives a property's, then one list per
- * parameter: its name, the class value of its type as declared, "optional" for
- * one a call may leave out or "", and "variadic" for the one that takes the rest of a call's arguments or "".
+ * @return list<\Sharp\Field>
+ */
+function fields(string $type): array {}
+
+/**
+ * A `Method` of each instance and static method of the class the class value `$type` names, with a `Parameter` of each
+ * of its parameters, its own first and then those it inherits, in the order they are declared, without its constructor
+ * and the magic methods PHP names with `__`. The standard library's `Class<T>.methods()` returns it.
+ *
+ * @return list<\Sharp\Method>
  */
 function methods(string $type): array {}
 
 /**
- * The constructor of the class the class value `$type` names, its own or the one it inherits, as `methods()` gives a
- * method, or null for a class that has none. The standard library's `Class<T>.constructor()` makes a `Method` of it.
- *
- * @return list<list<string>>|null
+ * The `Constructor` of the class the class value `$type` names, its own or the one it inherits, or null for a class
+ * that has none. The standard library's `Class<T>.constructor()` returns it.
  */
-function constructor(string $type): ?array {}
+function constructor(string $type): ?\Sharp\Constructor {}
 
 /**
  * The method `$name` of the class `$class` that the compile made, whose name holds `#`, as a function, or null for a
@@ -875,13 +876,34 @@ function createInstance(string $type, array $arguments): object {}
 
 /**
  * The accessors of the property `$name` of the class the class value `$type` names, as `ReflectionProperty::getHook`
- * gives a hook: the row of its `get` and the row of its `set`, each as `methods()` gives a method's, named `$name::get`
- * and `$name::set`, or null for one it runs none of. The standard library's `Property.getter()` and `setter()` read
- * them.
+ * gives a hook: the `Method` of its `get` and of its `set`, named `$name::get` and `$name::set`, or null for one it
+ * runs none of. The standard library's `Property.getter()` and `setter()` return them.
  *
- * @return array{0: list<list<string>>|null, 1: list<list<string>>|null}
+ * @return array{0: \Sharp\Method|null, 1: \Sharp\Method|null}
  */
 function accessors(string $type, string $name): array {}
+
+/**
+ * The class value of the type the property `$name` of the class the class value `$type` names declares, read on that
+ * class value. The standard library's `Property.type` returns it.
+ */
+function propertyType(string $type, string $name): string {}
+
+/**
+ * The class value of the result type of the method `$name` of the class the class value `$type` names, read on that
+ * class value: `void` for an accessor's `$name::set`, and its property's type for its `$name::get`. The standard
+ * library's `Method.type` returns it.
+ */
+function methodType(string $type, string $name): string {}
+
+/**
+ * The `Parameter` of each parameter of the method `$name` of the class the class value `$type` names, in order, read on
+ * that class value: none for an accessor's `$name::get`, and `value` for its `$name::set`. The standard library's
+ * `Method.parameters()` returns them.
+ *
+ * @return list<\Sharp\Parameter>
+ */
+function parameters(string $type, string $name): array {}
 
 /**
  * A value of the function type the class value `$type` names that calls the method `$method` that `$class` declares, or
