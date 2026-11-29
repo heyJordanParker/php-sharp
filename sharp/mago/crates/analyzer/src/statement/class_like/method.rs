@@ -11,7 +11,6 @@ use mago_codex::ttype::TType;
 use mago_codex::ttype::TypeRef;
 use mago_codex::ttype::add_optional_union_type;
 use mago_codex::ttype::atomic::TAtomic;
-use mago_codex::ttype::atomic::object::TObject;
 use mago_codex::ttype::union::TUnion;
 
 use mago_codex::metadata::attribute::AttributeMetadata;
@@ -51,6 +50,7 @@ use crate::context::block::BlockContext;
 use crate::effects;
 use crate::effects::Body;
 use crate::effects::check::check_declaration_uses;
+use crate::effects::check::is_a_types_parse;
 use crate::error::AnalysisError;
 use crate::expression::call::static_method_call::analyze_static_method_call;
 use crate::expression::composite_string::TextMethodFault;
@@ -839,22 +839,7 @@ pub(super) fn check_own_parse<A>(
         let Some(metadata) = context.codebase.get_method(class.name, word("parse")) else {
             continue;
         };
-        let takes_any = matches!(metadata.parameters.as_slice(), [parameter]
-            if parameter.type_metadata.as_ref().is_some_and(|hint| hint.type_union.is_mixed()));
-        let gives_result = takes_any
-            && metadata.return_type_metadata.as_ref().is_some_and(|returned| {
-                crate::expression::result_type_arguments(context.codebase, &returned.type_union).is_some_and(
-                    |[value, error]| {
-                        value.is_single()
-                            && matches!(value.get_single(), TAtomic::Object(TObject::Named(object))
-                            if context.codebase.class_key(object.name) == context.codebase.class_key(class.name))
-                            && error.is_single()
-                            && matches!(error.get_single(), TAtomic::Object(TObject::Named(object))
-                            if context.codebase.class_key(object.name) == context.codebase.class_key(word(PARSE_ERROR)))
-                    },
-                )
-            });
-        if gives_result {
+        if is_a_types_parse(context.codebase, class, metadata) {
             continue;
         }
         let name = display_class_like_name(context, class.original_name);
@@ -870,9 +855,6 @@ pub(super) fn check_own_parse<A>(
         );
     }
 }
-
-/// The failure of a `parse`, spec section 10.
-const PARSE_ERROR: &str = "Sharp\\ParseError";
 
 /// The class every PHPUnit test extends.
 const TEST_CASE: &str = "PHPUnit\\Framework\\TestCase";

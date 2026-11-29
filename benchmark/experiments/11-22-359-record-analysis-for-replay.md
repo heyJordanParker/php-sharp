@@ -1,0 +1,1 @@
+- 11-22 edit compile: record the analysis for replay (#359): +21.6 MiB peak, +0.31 CPU-s; dropped: costs more than it saves

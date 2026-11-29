@@ -7,24 +7,24 @@ require __DIR__ . '/type_arguments_entry.inc';
 use App\Queue;
 use Checks\Pages;
 use Checks\Shelf;
-use Lib\Pager;
+use Illuminate\Support\Collection;
 
 $shelf = Shelf::filled();
 foreach ([Pages::customers(), Queue::orders()] as $next) {
-    Pager::$next = $next;
-    attempt(fn () => Shelf::read());
-    attempt(fn () => Shelf::untyped());
-    attempt(fn () => Shelf::passed());
-    attempt(fn () => get_class(Shelf::given()));
-    attempt(fn () => $shelf->stored());
+    $pages = new Collection([$next]);
+    attempt(fn () => Shelf::read($pages));
+    attempt(fn () => Shelf::untyped($pages));
+    attempt(fn () => Shelf::passed($pages));
+    attempt(fn () => get_class(Shelf::given($pages)));
+    attempt(fn () => $shelf->stored($pages));
 }
 ?>
 --EXPECT--
-Lib\Pager::orders(): Return value must be of type App.PaginatedList<App.Order>, App.PaginatedList<Checks.Customer> returned
-Lib\Pager::orders(): Return value must be of type App.PaginatedList<App.Order>, App.PaginatedList<Checks.Customer> returned
-Lib\Pager::orders(): Return value must be of type App.PaginatedList<App.Order>, App.PaginatedList<Checks.Customer> returned
-Lib\Pager::orders(): Return value must be of type App.PaginatedList<App.Order>, App.PaginatedList<Checks.Customer> returned
-Lib\Pager::orders(): Return value must be of type App.PaginatedList<App.Order>, App.PaginatedList<Checks.Customer> returned
+Illuminate\Support\Collection::first(): Return value must be of type App.PaginatedList<App.Order>?, App.PaginatedList<Checks.Customer> returned
+Illuminate\Support\Collection::first(): Return value must be of type App.PaginatedList<App.Order>?, App.PaginatedList<Checks.Customer> returned
+Illuminate\Support\Collection::first(): Return value must be of type App.PaginatedList<App.Order>?, App.PaginatedList<Checks.Customer> returned
+Illuminate\Support\Collection::first(): Return value must be of type App.PaginatedList<App.Order>?, App.PaginatedList<Checks.Customer> returned
+Illuminate\Support\Collection::first(): Return value must be of type App.PaginatedList<App.Order>?, App.PaginatedList<Checks.Customer> returned
 read
 untyped
 took
