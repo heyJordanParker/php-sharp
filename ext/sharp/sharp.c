@@ -10270,27 +10270,35 @@ zend_class_entry *sharp_new_class(const zval *created, const sharp_type **argume
 
 static bool sharp_construction_is_pure(const zend_class_entry *ce, const zend_string *file);
 
-/* Spec section 25: builds in `built` an object of `ce`, of the type arguments `arguments` or none, through its
- * constructor with `parameters`, by position or by name, as `createInstance` and `parse` build one. The constructor is
- * the one the scope in `EG(fake_scope)` reaches, as a `new` there would. A class whose construction has an effect, as
- * sharp_construction_is_pure tells, is never built: `built` holds the refusal's text, "App.Order's constructor has an
- * effect, so parse can't build it", for the caller `verb` names. False with `built` undefined after an exception,
- * including the constructor's own. */
-static bool sharp_build(zend_class_entry *ce, const sharp_type *arguments, HashTable *parameters, const char *verb,
-	zval *built)
+/* Spec section 25: whether `createInstance` and `parse` refuse to build `ce`, a class whose construction has an effect,
+ * as sharp_construction_is_pure tells, before either checks what it was given. True with `refusal` holding the text,
+ * "App.Order's constructor has an effect, so parse can't build it", for the caller `verb` names, or undefined after an
+ * exception. */
+static bool sharp_build_refused(const zend_class_entry *ce, const char *verb, zval *refusal)
 {
-	ZVAL_UNDEF(built);
-	if (!sharp_construction_is_pure(ce, zend_get_executed_filename_ex())) {
-		if (!EG(exception)) {
-			smart_str name = {0};
-			sharp_class_text(&name, ce);
-			smart_str_0(&name);
-			ZVAL_STR(built, zend_strpprintf(0, "%s's constructor has an effect, so %s can't build it",
-				ZSTR_VAL(name.s), verb));
-			smart_str_free(&name);
-		}
+	ZVAL_UNDEF(refusal);
+	if (sharp_construction_is_pure(ce, zend_get_executed_filename_ex())) {
 		return false;
 	}
+	if (!EG(exception)) {
+		smart_str name = {0};
+		sharp_class_text(&name, ce);
+		smart_str_0(&name);
+		ZVAL_STR(refusal, zend_strpprintf(0, "%s's constructor has an effect, so %s can't build it", ZSTR_VAL(name.s),
+			verb));
+		smart_str_free(&name);
+	}
+
+	return true;
+}
+
+/* Spec section 25: builds in `built` an object of `ce`, which sharp_build_refused doesn't refuse, of the type arguments
+ * `arguments` or none, through its constructor with `parameters`, by position or by name, as `createInstance` and
+ * `parse` build one. The constructor is the one the scope in `EG(fake_scope)` reaches, as a `new` there would. False
+ * with `built` undefined after an exception, including the constructor's own. */
+static bool sharp_build(zend_class_entry *ce, const sharp_type *arguments, HashTable *parameters, zval *built)
+{
+	ZVAL_UNDEF(built);
 	if (object_init_to_build(built, ce) != SUCCESS) {
 		ZVAL_UNDEF(built);
 		return false;
@@ -10367,6 +10375,14 @@ ZEND_FUNCTION(Sharp_Internal_createInstance)
 	if (!ce) {
 		RETURN_THROWS();
 	}
+	if (sharp_build_refused(ce, "createInstance", return_value)) {
+		if (Z_TYPE_P(return_value) == IS_STRING) {
+			zend_throw_exception(spl_ce_InvalidArgumentException, Z_STRVAL_P(return_value), 0);
+			zval_ptr_dtor(return_value);
+		}
+		RETVAL_NULL();
+		RETURN_THROWS();
+	}
 	uint32_t count = zend_hash_num_elements(given);
 	const zend_function *constructor = ce->constructor;
 	uint32_t required = constructor ? constructor->common.required_num_args : 0;
@@ -10403,13 +10419,9 @@ ZEND_FUNCTION(Sharp_Internal_createInstance)
 	const zend_execute_data *caller = sharp_reflection_caller(execute_data);
 	const zend_class_entry *outer = EG(fake_scope);
 	EG(fake_scope) = caller ? caller->func->common.scope : NULL;
-	bool built = sharp_build(ce, arguments, given, "createInstance", return_value);
+	bool built = sharp_build(ce, arguments, given, return_value);
 	EG(fake_scope) = outer;
 	if (!built) {
-		if (Z_TYPE_P(return_value) == IS_STRING) {
-			zend_throw_exception(spl_ce_InvalidArgumentException, Z_STRVAL_P(return_value), 0);
-			zval_ptr_dtor(return_value);
-		}
 		RETVAL_NULL();
 		RETURN_THROWS();
 	}
@@ -14668,10 +14680,13 @@ static void sharp_read_struct(zend_class_entry *ce, const sharp_type *arguments,
 		sharp_read_fail(read);
 	} else if (!EG(exception)) {
 		/* The read reaches the constructor from the class itself, as its own `parse` would. */
-		const zend_class_entry *outer = EG(fake_scope);
-		EG(fake_scope) = ce;
-		bool made = sharp_build(ce, arguments, Z_ARRVAL(parameters), "parse", built);
-		EG(fake_scope) = outer;
+		bool made = !sharp_build_refused(ce, "parse", built);
+		if (made) {
+			const zend_class_entry *outer = EG(fake_scope);
+			EG(fake_scope) = ce;
+			made = sharp_build(ce, arguments, Z_ARRVAL(parameters), built);
+			EG(fake_scope) = outer;
+		}
 		if (!made) {
 			/* The refusal is the read's text, as sharp_read_plain_refused writes a plain class's. */
 			if (Z_TYPE_P(built) == IS_STRING) {
