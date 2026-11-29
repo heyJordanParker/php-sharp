@@ -14,6 +14,7 @@ use std::collections::HashSet;
 use std::fmt;
 use std::fs;
 use std::io;
+use std::io::Seek as _;
 use std::io::Write as _;
 use std::path::Path;
 use std::path::PathBuf;
@@ -367,12 +368,6 @@ impl Objects {
         self.write(Kind::Tree, &tree.encode())
     }
 
-    /// A batch whose objects [`Batch::finish`] writes as one pack.
-    #[must_use]
-    pub fn batch(&self) -> Batch<'_> {
-        Batch { objects: self, written: Mutex::default() }
-    }
-
     /// The bytes of the blob `id`.
     ///
     /// # Errors
@@ -580,49 +575,59 @@ impl Objects {
         Ok(deleted)
     }
 
-    /// Writes the objects `ids`, in ID order, whose kind and content `object` gives, into one new pack and its index,
-    /// each under a temporary name that is then renamed, the pack first, so a reader that finds the index finds the
-    /// pack. Gives the pack's file and its index's file.
+    /// Writes the objects `ids`, in ID order, whose kind and content `object` gives, into one new pack and its index.
+    /// Gives the pack's file and its index's file.
     fn write_pack(
         &self,
         ids: &[ObjectId],
         mut object: impl FnMut(ObjectId) -> io::Result<(Kind, Vec<u8>)>,
     ) -> io::Result<(PathBuf, PathBuf)> {
-        let folder = self.folder.join(PACK_FOLDER);
-        fs::create_dir_all(&folder)?;
         let written = self.temporary();
         let mut pack = PackWriter::new(fs::File::create(&written)?);
-        pack.write_all(PACK_SIGNATURE)?;
-        pack.write_all(&PACK_VERSION.to_le_bytes())?;
-        pack.write_all(&u32::try_from(ids.len()).unwrap_or(u32::MAX).to_le_bytes())?;
-        let mut offsets = Vec::with_capacity(ids.len());
+        pack.write_all(&pack_header(ids.len()))?;
+        let mut entries = Vec::with_capacity(ids.len());
         for id in ids {
             let (kind, content) = object(*id)?;
-            offsets.push(pack.length);
+            entries.push((*id, pack.length));
             pack.write_all(&entry_header(kind, content.len()))?;
             pack.write_all(&content)?;
         }
         let trailer = pack.finish()?;
-        let mut index = Vec::with_capacity(8 + 256 * 4 + ids.len() * 40 + 64);
+
+        self.install_pack(&written, &entries, trailer)
+    }
+
+    /// Renames the pack file `written`, whose trailer is `trailer`, into the store's [`PACK_FOLDER`], then writes its
+    /// index of `entries`, each object's ID and the offset of its entry in ID order, under a temporary name it renames
+    /// beside it, so a reader that finds the index finds the pack. Gives the pack's file and its index's file.
+    fn install_pack(
+        &self,
+        written: &Path,
+        entries: &[(ObjectId, u64)],
+        trailer: [u8; 32],
+    ) -> io::Result<(PathBuf, PathBuf)> {
+        let mut index = Vec::with_capacity(8 + 256 * 4 + entries.len() * 40 + 64);
         index.extend_from_slice(INDEX_SIGNATURE);
         index.extend_from_slice(&PACK_VERSION.to_le_bytes());
         for first in 0..=255u8 {
-            let below = ids.partition_point(|id| id.0[0] <= first);
+            let below = entries.partition_point(|(id, _)| id.0[0] <= first);
             index.extend_from_slice(&u32::try_from(below).unwrap_or(u32::MAX).to_le_bytes());
         }
-        for id in ids {
+        for (id, _) in entries {
             index.extend_from_slice(&id.0);
         }
-        for offset in &offsets {
+        for (_, offset) in entries {
             index.extend_from_slice(&offset.to_le_bytes());
         }
         index.extend_from_slice(&trailer);
         let checksum = *blake3::hash(&index).as_bytes();
         index.extend_from_slice(&checksum);
 
+        let folder = self.folder.join(PACK_FOLDER);
+        fs::create_dir_all(&folder)?;
         let name = format!("pack-{}", ObjectId(trailer));
         let (pack_path, index_path) = (folder.join(format!("{name}.pack")), folder.join(format!("{name}.idx")));
-        fs::rename(&written, &pack_path)?;
+        fs::rename(written, &pack_path)?;
         let temporary = self.temporary();
         fs::write(&temporary, &index)?;
         fs::rename(&temporary, &index_path)?;
@@ -631,65 +636,145 @@ impl Objects {
     }
 }
 
-/// Objects written together into one pack, as Git's object-database transaction writes one `git add`'s objects.
+/// A pack's header: its signature, its version and how many objects it holds, `count`.
+fn pack_header(count: usize) -> [u8; 12] {
+    let mut header = [0; 12];
+    header[..4].copy_from_slice(PACK_SIGNATURE);
+    header[4..8].copy_from_slice(&PACK_VERSION.to_le_bytes());
+    header[8..].copy_from_slice(&u32::try_from(count).unwrap_or(u32::MAX).to_le_bytes());
+
+    header
+}
+
+/// Objects written together into one pack, as Git's object-database transaction streams one `git add`'s objects into
+/// a pack.
 ///
-/// Each object written through it that neither the store nor the batch holds stays in memory until [`Batch::finish`]
-/// writes them all. A batch dropped unfinished writes nothing.
+/// The pack is a temporary file of the store from the batch's start: each object written through the batch that
+/// neither the store nor the batch holds goes into it at once, and the batch keeps only its ID and its offset there.
+/// [`Batch::finish`] puts the pack and its index in place. A batch dropped unfinished, or one that wrote no object,
+/// deletes its file and leaves the store as it was.
 #[derive(Debug)]
 pub struct Batch<'objects> {
     objects: &'objects Objects,
-    /// The kind and content of each object written through the batch, by ID.
-    written: Mutex<BTreeMap<ObjectId, (Kind, Vec<u8>)>>,
+    /// The pack's temporary file.
+    path: PathBuf,
+    /// The pack being written, or none once a write to it failed.
+    pack: Mutex<Option<BatchPack>>,
+}
+
+/// The pack a [`Batch`] writes: its file, its length so far, and the offset of each object's entry in it, by ID.
+#[derive(Debug)]
+struct BatchPack {
+    file: io::BufWriter<fs::File>,
+    length: u64,
+    entries: BTreeMap<ObjectId, u64>,
+}
+
+impl Objects {
+    /// A batch whose objects [`Batch::finish`] puts in the store as one pack, which starts as a temporary file of the
+    /// store holding a pack's header.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of creating the store's folder or the pack's file.
+    pub fn batch(&self) -> io::Result<Batch<'_>> {
+        fs::create_dir_all(&self.folder)?;
+        let path = self.temporary();
+        let mut file = io::BufWriter::new(fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path)?);
+        let header = pack_header(0);
+        file.write_all(&header)?;
+
+        Ok(Batch {
+            objects: self,
+            path,
+            pack: Mutex::new(Some(BatchPack { file, length: to_u64(header.len()), entries: BTreeMap::new() })),
+        })
+    }
 }
 
 impl Batch<'_> {
-    /// Adds `bytes` as a blob, unless the store or the batch holds that blob already, and gives its ID.
+    /// Writes `bytes` as a blob into the batch's pack, unless the store or the batch holds that blob already, and gives
+    /// its ID.
     ///
     /// # Errors
     ///
-    /// Returns the error of reading the store's packs.
+    /// Returns the error of reading the store's packs or writing the pack's file.
     pub fn write_blob(&self, bytes: &[u8]) -> io::Result<ObjectId> {
-        self.write(Kind::Blob, bytes.to_vec())
+        self.write(Kind::Blob, bytes)
     }
 
-    /// Adds `tree`, unless the store or the batch holds that tree already, and gives its ID.
+    /// Writes `tree` into the batch's pack, unless the store or the batch holds that tree already, and gives its ID.
     ///
     /// # Errors
     ///
-    /// Returns the error of reading the store's packs.
+    /// Returns the error of reading the store's packs or writing the pack's file.
     pub fn write_tree(&self, tree: &Tree) -> io::Result<ObjectId> {
-        self.write(Kind::Tree, tree.encode())
+        self.write(Kind::Tree, &tree.encode())
     }
 
-    /// Adds `content` as an object of `kind`, unless the store or the batch holds it, and gives its ID.
-    fn write(&self, kind: Kind, content: Vec<u8>) -> io::Result<ObjectId> {
-        let id = object_id(&header(kind, content.len()), &content);
-        if !self.objects.holds(id)? {
-            self.written.lock().unwrap_or_else(PoisonError::into_inner).entry(id).or_insert((kind, content));
+    /// Writes `content` as an object of `kind` at the end of the batch's pack, unless the store or the batch holds it,
+    /// and gives its ID. A write that fails ends the batch's pack, so [`Batch::finish`] fails too.
+    fn write(&self, kind: Kind, content: &[u8]) -> io::Result<ObjectId> {
+        let id = object_id(&header(kind, content.len()), content);
+        if self.objects.holds(id)? {
+            return Ok(id);
         }
+        let mut guard = self.pack.lock().unwrap_or_else(PoisonError::into_inner);
+        let pack = guard.as_mut().ok_or_else(failed_batch)?;
+        if pack.entries.contains_key(&id) {
+            return Ok(id);
+        }
+        let entry = entry_header(kind, content.len());
+        if let Err(error) = pack.file.write_all(&entry).and_then(|()| pack.file.write_all(content)) {
+            *guard = None;
+            return Err(error);
+        }
+        pack.entries.insert(id, pack.length);
+        pack.length += to_u64(entry.len() + content.len());
 
         Ok(id)
     }
 
-    /// Writes every object the batch added as one pack and its index, which every later read of the store finds. A
-    /// batch that added none writes nothing.
+    /// Writes the count of the pack's objects into its header and its trailer, the hash of every byte before it, at its
+    /// end, as Git fixes a streamed pack's header up, and puts the pack and its index in the store, which every later
+    /// read of the store finds. A batch that wrote no object deletes its file and writes nothing.
     ///
     /// # Errors
     ///
-    /// Returns the error of writing or renaming the pack's files.
+    /// Returns the error of an earlier write of the batch, or of writing, reading or renaming the pack's files.
     pub fn finish(self) -> io::Result<()> {
-        let mut written = self.written.into_inner().unwrap_or_else(PoisonError::into_inner);
-        if written.is_empty() {
-            return Ok(());
+        let pack = self.pack.lock().unwrap_or_else(PoisonError::into_inner).take().ok_or_else(failed_batch)?;
+        let mut file = pack.file.into_inner().map_err(io::IntoInnerError::into_error)?;
+        if pack.entries.is_empty() {
+            drop(file);
+            return fs::remove_file(&self.path);
         }
-        let ids: Vec<ObjectId> = written.keys().copied().collect();
-        self.objects.write_pack(&ids, |id| {
-            written.remove(&id).ok_or_else(|| io::Error::other(format!("object {id} left the batch")))
-        })?;
+        file.seek(io::SeekFrom::Start(0))?;
+        file.write_all(&pack_header(pack.entries.len()))?;
+        file.seek(io::SeekFrom::Start(0))?;
+        let mut hasher = blake3::Hasher::new();
+        io::copy(&mut file, &mut hasher)?;
+        let trailer = *hasher.finalize().as_bytes();
+        file.write_all(&trailer)?;
+        drop(file);
+        let entries: Vec<(ObjectId, u64)> = pack.entries.into_iter().collect();
+        self.objects.install_pack(&self.path, &entries, trailer)?;
         *self.objects.packs.lock().unwrap_or_else(PoisonError::into_inner) = None;
 
         Ok(())
     }
+}
+
+impl Drop for Batch<'_> {
+    /// Deletes the pack's temporary file, unless [`Batch::finish`] renamed it into the store or deleted it already.
+    fn drop(&mut self) {
+        drop(fs::remove_file(&self.path));
+    }
+}
+
+/// The error of a batch one of whose writes failed.
+fn failed_batch() -> io::Error {
+    io::Error::other("an earlier write of the batch failed, so its pack is incomplete")
 }
 
 /// The ID of the object whose header is `header` and whose content is `content`.
@@ -861,7 +946,7 @@ mod tests {
     fn a_batch_writes_its_objects_as_one_pack_that_reads_back() {
         let folder = tempfile::tempdir().unwrap();
         let objects = Objects::at(folder.path().join("objects"));
-        let batch = objects.batch();
+        let batch = objects.batch().unwrap();
         let mut tree = Tree::new();
         for name in ["one", "two", "three"] {
             tree.insert(name, Kind::Blob, batch.write_blob(name.as_bytes()).unwrap());
@@ -891,12 +976,23 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let objects = Objects::at(folder.path().join("objects"));
         let held = objects.write_blob(b"held").unwrap();
-        let batch = objects.batch();
+        let only_loose = || {
+            let mut files: Vec<PathBuf> =
+                fs::read_dir(objects.folder()).unwrap().map(|entry| entry.unwrap().path()).collect();
+            files.sort_unstable();
+            files
+        };
+        let before = only_loose();
+        let batch = objects.batch().unwrap();
         assert_eq!(batch.write_blob(b"held").unwrap(), held);
         batch.finish().unwrap();
-        assert!(!objects.folder().join(PACK_FOLDER).exists());
+        assert_eq!(only_loose(), before);
+        let dropped = objects.batch().unwrap();
+        dropped.write_blob(b"dropped").unwrap();
+        drop(dropped);
+        assert_eq!(only_loose(), before);
 
-        let batch = objects.batch();
+        let batch = objects.batch().unwrap();
         batch.write_blob(b"held").unwrap();
         let new = batch.write_blob(b"new").unwrap();
         assert_eq!(batch.write_blob(b"new").unwrap(), new);
@@ -915,7 +1011,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let objects = Objects::at(folder.path().join("objects"));
         let pack = |number: usize| {
-            let batch = objects.batch();
+            let batch = objects.batch().unwrap();
             let mut tree = Tree::new();
             tree.insert("number", Kind::Blob, batch.write_blob(number.to_string().as_bytes()).unwrap());
             let root = batch.write_tree(&tree).unwrap();

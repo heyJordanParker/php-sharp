@@ -884,7 +884,7 @@ impl IncrementalAnalysisService {
             .collect();
         let mut last = self.stored.lock().unwrap_or_else(PoisonError::into_inner);
         let previous = &*last;
-        let batch = objects.batch();
+        let batch = objects.batch().map_err(not_stored)?;
         let stored: Vec<(Vec<u8>, StoredPart, bool)> = named
             .into_par_iter()
             .map(|(name, head, part, hosted_part)| {
