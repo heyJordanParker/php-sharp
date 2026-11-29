@@ -310,15 +310,16 @@ where
         Ok(None)
     }
 
-    /// The significant tokens from the head of the stream to the end of the file, read with a copy of the lexer, so
-    /// it consumes nothing.
+    /// The significant tokens from the head of the stream to the end of the file, read with a copy of the lexer that
+    /// holds none of its buffered tokens, so it consumes nothing and costs only the tokens it reads.
     pub(crate) fn peek_tokens(&self) -> impl Iterator<Item = Result<Token<'input>, SyntaxError>> + '_ {
-        let mut lexer = self.lexer.clone();
-        let buffered = (0..self.buffer.len()).filter_map(|index| self.buffer.get(index)).map(Ok);
+        let (pending, mut ahead) = self.lexer.split_buffer();
+        let buffered = (0..self.buffer.len()).filter_map(|index| self.buffer.get(index));
+        let pending = pending.filter(|token| !token.kind.is_trivia());
 
-        buffered.chain(std::iter::from_fn(move || {
+        buffered.chain(pending).map(Ok).chain(std::iter::from_fn(move || {
             loop {
-                match lexer.advance()? {
+                match ahead.advance()? {
                     Ok(token) if token.kind.is_trivia() => {}
                     result => return Some(result),
                 }

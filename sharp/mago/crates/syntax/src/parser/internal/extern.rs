@@ -87,10 +87,11 @@ where
     /// return type in brackets, as `[int, int]` or `(int|string)?`, starts one only outside code, where the target's
     /// name follows it, so `extern(text)` and `extern[0]` stay a call and an index of a value named `extern`.
     pub(crate) fn is_at_extern(&self) -> Result<bool, ParseError<'arena>> {
+        if !self.dialect.is_sharp() {
+            return Ok(false);
+        }
         let mut tokens = self.stream.peek_tokens();
-        if !self.dialect.is_sharp()
-            || !tokens.next().transpose()?.is_some_and(|token| token.kind == T![Identifier] && token.value == b"extern")
-        {
+        if !tokens.next().transpose()?.is_some_and(|token| token.kind == T![Identifier] && token.value == b"extern") {
             return Ok(false);
         }
 

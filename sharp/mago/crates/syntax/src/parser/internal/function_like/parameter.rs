@@ -20,7 +20,7 @@ type ParameterHead<'arena> =
 
 /// One part of an extension block's receiver as parsed: a parameter, or a type alone.
 pub(crate) enum ExtensionReceiverPart<'arena> {
-    Parameter(std::boxed::Box<FunctionLikeParameter<'arena>>),
+    Parameter(&'arena FunctionLikeParameter<'arena>),
     Type(Hint<'arena>),
 }
 
@@ -96,12 +96,9 @@ where
             return Ok(ExtensionReceiverPart::Type(hint));
         }
 
-        Ok(ExtensionReceiverPart::Parameter(std::boxed::Box::new(self.parse_parameter_rest(
-            attribute_lists,
-            modifiers,
-            hint,
-            true,
-        )?)))
+        let parameter = self.parse_parameter_rest(attribute_lists, modifiers, hint, true)?;
+
+        Ok(ExtensionReceiverPart::Parameter(self.arena.alloc(parameter)))
     }
 
     /// Parses a parameter. A PHP# method's parameter must have a type, and a lambda's may leave it out.

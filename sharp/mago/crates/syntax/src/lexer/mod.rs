@@ -172,6 +172,10 @@ impl<'input> Lexer<'input> {
         self.sharp
     }
 
+    pub(crate) fn split_buffer(&self) -> (impl Iterator<Item = Token<'input>> + '_, Lexer<'input>) {
+        (self.buffer.iter().copied(), Lexer { buffer: VecDeque::new(), ..*self })
+    }
+
     /// Check if the lexer has reached the end of the input.
     ///
     /// If this method returns `true`, the lexer will not produce any more tokens.
