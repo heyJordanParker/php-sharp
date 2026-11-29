@@ -17,6 +17,14 @@ A key read back out of a `Map<string, TValue>` is a `string`. PHP stores an all-
 
 ### Chosen: each collection kind does the natural thing
 
+<!-- example decision-026-chosen-1: statements alone 8-11
+List<Line> lines = [new Line()];
+Line line = new Line();
+Map<string, Plan> plans = ["pro": new Plan()];
+Map<string, int> prices = ["pro": 2900];
+string planName = "pro";
+Plan pro = new Plan();
+-->
 ```csharp
 lines.remove(line);                           // compiles; runs: removes the value line
 plans.remove("pro");                          // compiles; runs: removes the key "pro"
@@ -33,11 +41,16 @@ plans["pro"] = pro;                           // compiles; runs: inserts or repl
 for (const [name, plan] of plans) { … }       // compiles; runs: each entry as a [key, value] tuple
 for (const plan of plans.values()) { … }      // compiles; runs: a Map's values
 ```
+<!-- run decision-026-chosen-1
+lines.count();
+plans.count();
+-->
 
 A method does what its name means on that kind of collection. The engine knows each collection's kind from the checker's types (decision 29).
 
 ### Rejected: one name per meaning on every collection
 
+<!-- example decision-026-rejected-1: ignore a rejected option -->
 ```csharp
 lines.remove(line);                           // removes by value
 plans.delete("pro");                          // removes a key: a second name, because remove meant "by value"
@@ -48,6 +61,7 @@ This was the rule while the engine compiled each file alone. The engine could no
 
 ### Rejected: a hidden List-or-Map mark on each array
 
+<!-- example decision-026-rejected-2: ignore a rejected option -->
 ```csharp
 Map<int, int> stock = Legacy.stock();         // plain PHP built it with array_map, so it carries no mark
 stock.remove(2);                              // compiles; runs: removes the value 2, as on a List, not the key 2
@@ -57,6 +71,7 @@ Plain PHP drops the mark whenever it rebuilds an array, as `array_filter` and `a
 
 ### Rejected: deciding by shape
 
+<!-- example decision-026-rejected-3: ignore a rejected option -->
 ```csharp
 Map<int, string> seats = [:];
 seats[7] = "Ana";                             // compiles; runs: throws OutOfRangeException, because the empty array is a list
@@ -66,6 +81,9 @@ PHP's `array_is_list` is true for every empty array, so the first insert into an
 
 ### Chosen: a `Map<string, TValue>` key reads back as a `string`
 
+<!-- example decision-026-chosen-2: statements
+Map<string, int> stock = ["5": 1];
+-->
 ```csharp
 void reserve(string sku, int count) { … }
 
@@ -78,6 +96,7 @@ PHP stores the key `"5"` as the int `5`. The engine knows the key type, so it ha
 
 ### Rejected: the key typed `int|string`
 
+<!-- example decision-026-rejected-4: ignore a rejected option -->
 ```csharp
 for (const [sku, count] of stock) {           // sku is int|string
     this.reserve((string)sku, count);         // compiles; every key read back needs the conversion
@@ -88,6 +107,7 @@ This was the rule while the engine compiled each file alone and could not turn t
 
 ### Rejected: marking string keys in the engine
 
+<!-- example decision-026-rejected-5: ignore a rejected option -->
 ```php
 $stock = Inventory::stock();   // a PHP# Map<string, int> whose key "5" the engine marked as a string
 $stock["5"];                   // plain PHP looks up the int 5, so it misses the marked key

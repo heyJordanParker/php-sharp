@@ -18,6 +18,7 @@ Lean stays underneath. The checker translates the pure code a law reaches and th
 
 ### Chosen: laws only, the body is the proof in PHP#, Lean underneath
 
+<!-- example decision-057-chosen-1 -->
 ```csharp
 // app/Shared/Money.sharp
 namespace App.Shared;
@@ -63,6 +64,7 @@ This was the previous decision: the checker created `Money.lean`, appended the p
 
 ### Rejected: Lean `by` steps inside the `.sharp` file
 
+<!-- example decision-057-rejected-1: ignore a rejected option -->
 ```csharp
 law addKeepsCurrency(Money a, Money b) => a.add(b).currency == a.currency
     by simp [Money.add];
@@ -72,6 +74,7 @@ Lean's tactic language inside PHP#. The developer still writes Lean, and the ste
 
 ### Rejected: test-like proof blocks
 
+<!-- example decision-057-rejected-2: ignore a rejected option -->
 ```csharp
 law timesKeepsCurrency(Money m, int n) => m.times(n).currency == m.currency
     proof {
@@ -84,6 +87,7 @@ A block of assertions reads like a test, and a test checks the values it names. 
 
 ### Rejected: `ensures` and `requires` contracts on methods
 
+<!-- example decision-057-rejected-3: ignore a rejected option -->
 ```csharp
 public Money add(Money other)
     requires other.currency == this.currency
@@ -95,6 +99,7 @@ Contracts attach claims to each method. Every method body then needs its own pro
 
 ### Rejected: loop invariants
 
+<!-- example decision-057-rejected-4: ignore a rejected option -->
 ```csharp
 public static int openCount(List<Order> orders)
 {
@@ -139,6 +144,7 @@ A PHP# developer can't read what a class claims without reading Lean.
 
 ### Chosen: the importing namespace lists what it imports
 
+<!-- example decision-057-chosen-2 -->
 ```csharp
 // app/Tenant/Store/Module.sharp
 namespace App.Tenant.Store;
@@ -153,6 +159,7 @@ A namespace states its own dependencies in the module file it already has, in PH
 
 ### Rejected: a provider-side `visible to` list
 
+<!-- example decision-057-rejected-5: ignore a rejected option -->
 ```csharp
 // app/Shared/Ledger/Module.sharp
 module

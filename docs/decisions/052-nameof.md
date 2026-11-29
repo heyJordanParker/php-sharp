@@ -8,6 +8,10 @@
 
 ### Chosen: `nameof(Order.total)`
 
+<!-- example decision-052-chosen: statements
+Query<Order> query = new Query<Order>();
+public class Checkout { public static int maximum { get; } = 10; }
+-->
 ```csharp
 query.orderBy(nameof(Order.total));         // compiles: a typed reference to Order's total property
 query.orderBy(nameof(Order.totl));          // compile error: Order has no property totl
@@ -18,6 +22,7 @@ A reader sees a property reference at a glance, and `Class.y` keeps one meaning:
 
 ### Rejected: a bare `Order.total` as the reference
 
+<!-- example decision-052-rejected-1: ignore a rejected option -->
 ```csharp
 query.orderBy(Order.total);                 // would compile: a reference to the instance property total
 Checkout.maximum;                           // would compile: reads the static maximum
@@ -27,6 +32,7 @@ This was the old section 6.3. A reader can't tell a static read from a property 
 
 ### Rejected: a string
 
+<!-- example decision-052-rejected-2: ignore a rejected option -->
 ```csharp
 query.orderBy("total");                     // compiles
 ```
@@ -35,6 +41,7 @@ The compiler never sees a property in a string, so a rename of `total` breaks th
 
 ### Rejected: `Order::total`
 
+<!-- example decision-052-rejected-3: ignore a rejected option -->
 ```csharp
 query.orderBy(Order::total);                // parse error
 ```

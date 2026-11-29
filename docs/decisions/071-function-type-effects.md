@@ -8,6 +8,7 @@ A function type lists its effects inside its brackets, after its parameter types
 
 ### Chosen: `uses` inside the brackets, after the parameter types
 
+<!-- example decision-071-chosen: members -->
 ```csharp
 public void route(
     Function<Charge(Cart) uses Http> charge,                        // compiles
@@ -21,6 +22,7 @@ The type ends at its `>`, so everything about it sits inside its brackets, and e
 
 ### Rejected: `uses` after the closing `>`
 
+<!-- example decision-071-rejected: ignore a rejected option -->
 ```csharp
 Function<Charge(Cart)> uses Http charge;                         // would compile
 Function<Charge(Cart)>? uses Http fallback;                      // reads two ways: the same type is also `Function<Charge(Cart)> uses Http? fallback`, where `?` reads as part of `Http`

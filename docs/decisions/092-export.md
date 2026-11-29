@@ -10,6 +10,7 @@ The language owner's ruling of 11-11.
 
 ### Chosen: an attribute on a static method
 
+<!-- example decision-092-chosen -->
 ```csharp
 import Sharp.Interop.Export;
 
@@ -27,6 +28,7 @@ A plain PHP library that lets a project replace one of its global functions, as 
 
 ### Rejected: an `export` keyword
 
+<!-- example decision-092-rejected: ignore a rejected option -->
 ```csharp
 public static export void redirect() { … }            // a keyword every reader learns for one interop job
 ```

@@ -8,6 +8,7 @@ A PHP# class replaces a plain PHP parent's method under PHP's own rule: the meth
 
 ### Chosen: open unless PHP marks it `final`, and `override` is required
 
+<!-- example decision-018-chosen -->
 ```php
 abstract class Report
 {
@@ -17,6 +18,7 @@ abstract class Report
 }
 ```
 
+<!-- example decision-018-chosen: alone 5-6 -->
 ```csharp
 public class SalesReport : Report
 {
@@ -31,6 +33,7 @@ PHP has no `virtual`, so its author's only way to close a method is `final`. PHP
 
 ### Rejected: only `abstract` plain PHP methods can be replaced
 
+<!-- example decision-018-rejected-1: ignore a rejected option -->
 ```csharp
 public class SalesReport : Report
 {
@@ -48,6 +51,7 @@ This applies a closed-by-default rule to a parent that could never opt in. Frame
 
 ### Rejected: a library's `extern virtual` declaration opens a method
 
+<!-- example decision-018-rejected-2: ignore a rejected option -->
 ```csharp
 // app/Stubs/Laravel.sharp
 namespace App.Stubs;
@@ -57,6 +61,7 @@ import Illuminate.Support.ServiceProvider;
 extern virtual ServiceProvider.register;   // not PHP#: opens register for PHP# subclasses
 ```
 
+<!-- example decision-018-rejected-2: ignore a rejected option -->
 ```csharp
 public class BillingServiceProvider : ServiceProvider
 {

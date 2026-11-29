@@ -10,6 +10,7 @@ A PHP# `Iterable` carries its element type while the code runs, as every PHP# ge
 
 ### Chosen: `Iterable<T>` with lazy operations
 
+<!-- example decision-033-chosen: statements -->
 ```csharp
 public int tally(Iterable<Order> orders)
 {
@@ -26,6 +27,7 @@ A lazy source stays lazy through a chain of operations, so a query over millions
 
 ### Rejected: an `Iterable` that only a loop reads
 
+<!-- example decision-033-rejected: ignore a rejected option -->
 ```csharp
 Iterable<Order> orders = Order.query().cursor();
 List<string> numbers = [];

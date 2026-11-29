@@ -8,6 +8,14 @@ A spread works inside a collection literal, and the collection's type decides wh
 
 ### Chosen: spread in both, decided by the collection's type
 
+<!-- example decision-031-chosen: statements alone 4-5
+List<Line> open = [new Line()];
+List<Line> closed = [];
+Map<string, string> config = ["root": "/srv"];
+Map<string, int> defaults = ["seats": 5];
+Map<string, int> overrides = ["seats": 10];
+Image image = new Image();
+-->
 ```csharp
 List<Line> lines = [...open, ...closed];                  // compiles; runs: closed's lines follow open's
 Map<string, string> options = [...config, "root": ""];    // compiles; runs: array_replace(config, ["root" => ""])
@@ -20,6 +28,7 @@ One form merges both collections. The engine knows each collection's type (decis
 
 ### Rejected: spread in `List` literals only, and `putAll` for a `Map`
 
+<!-- example decision-031-rejected-1: ignore a rejected option -->
 ```csharp
 Map<string, string> options = [...config, "root": ""];    // compile error: a spread goes only in a List literal
 let merged = defaults;
@@ -30,6 +39,7 @@ Every `Map` merge takes two statements and a method name, while a `List` merge t
 
 ### Rejected: `+` merges two collections
 
+<!-- example decision-031-rejected-2: ignore a rejected option -->
 ```csharp
 Map<string, int> merged = defaults + overrides;           // not PHP#: which value wins for a key in both?
 ```

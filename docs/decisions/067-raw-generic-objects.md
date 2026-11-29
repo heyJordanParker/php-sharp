@@ -8,12 +8,18 @@ A generic object that plain PHP creates without type arguments (`new PaginatedLi
 
 ### Chosen: the bounds as type arguments, checked at entry
 
+<!-- example decision-067-chosen: statements
+use App\PaginatedList;
+$rows = [new App\Order()];
+$report = new App\Report();
+-->
 ```php
 $page = new PaginatedList($rows);                       // plain PHP: no type arguments, so the page is a PaginatedList<DatabaseEntity>
 $report->show($page);                                   // throws TypeError: show needs a PaginatedList<Order>
 $report->count($page);                                  // accepted: TItem is fixed as DatabaseEntity
 ```
 
+<!-- example decision-067-chosen -->
 ```csharp
 public class Report
 {
@@ -26,6 +32,7 @@ Plain PHP keeps creating generic PHP# classes as it creates any class, and the c
 
 ### Rejected: `new` must name type arguments
 
+<!-- example decision-067-rejected: ignore a rejected option -->
 ```php
 $page = new PaginatedList($rows);                       // would throw: PaginatedList needs its type arguments
 app(PaginatedList::class);                              // would throw for the same reason

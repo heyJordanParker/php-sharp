@@ -8,6 +8,16 @@
 
 ### Chosen: lifted `==` and `!=`
 
+<!-- example decision-046-chosen: statements
+public class Money
+{
+    public static Money zero { get; } = new Money(0);
+    public Money(public int amount { get; }) { }
+    public static bool operator ==(Money a, Money b) => a.amount == b.amount;
+    public int hash() => this.amount;
+}
+Money total = new Money(0);
+-->
 ```csharp
 Money? price = null;
 price == null;                   // compiles; runs: true, without running Money's ==
@@ -21,6 +31,7 @@ The null check every PHP programmer writes works as it reads, and an `operator =
 
 ### Rejected: `is null` and `is not null` as the only null check
 
+<!-- example decision-046-rejected: ignore a rejected option -->
 ```csharp
 if (price != null) { … }         // compile error: write price is not null
 if (price is not null) { … }     // compiles

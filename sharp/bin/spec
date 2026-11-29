@@ -1,6 +1,7 @@
 #!/usr/bin/env php
 <?php
-// Checks every csharp, ts and php block of README.md and docs/spec.md against its annotations, as
+// Checks every csharp, ts and php block of README.md, docs/spec.md and the decision records in docs/decisions/
+// against its annotations, as
 // docs/architecture/spec-examples.md describes, and fails when the examples that fail differ from sharp/baseline/spec.
 // sharp/bin/test --spec runs it on the built engine, with sharp/bin/test's mago in TEST_MAGO_EXECUTABLE.
 // With --shard <i>/<n>, it checks only every n-th example from the i-th, and compares only their entries in the list,
@@ -24,6 +25,8 @@
 declare(strict_types=1);
 
 const DOCUMENTS = ['README.md', 'docs/spec.md'];
+// The decision records, whose chosen examples are checked as the spec's are, each `.md` file of the folder.
+const DECISIONS = 'docs/decisions';
 const BASELINE = 'sharp/baseline/spec';
 const SELF_TEST = 'sharp/spec-self-test.md';
 const HARNESS = 'sharp/harness';
@@ -48,7 +51,7 @@ const RUNTIME = ['value', 'throws', 'message'];
 // The errors mago reports at a construct's first line for the whole construct, by code, or by message when the code is
 // the generic `semantics`. Only these move to the `compile error` line inside the construct. A new one joins in a PR of its own.
 const MOVES = ['match-not-exhaustive', 'rejected-nullable-parameter', 'A `match` needs a `default` arm.'];
-const SECTION = '§\d+(?:\.\d+)*|README';
+const SECTION = '§\d+(?:\.\d+)*|README|decision-\d{3}';
 // A type's line: attributes, then any modifier words, then the type's keyword and its name. `new class` is an object.
 const TYPE_DECLARATION = '~^(?:\[.*\]\s*)*(?:[a-z]+\s+)*(?<!\bnew\s)(?:class|struct|enum|machine|interface|event|trait|module)\s+\w|^extern\b|^module\b~';
 const CONTROL_STATEMENT = '~^\s*(?:\}\s*)?(?:if|else|while|for|foreach|do|try|catch|finally)\b~';
@@ -107,8 +110,9 @@ function git(string $root, string ...$arguments): string
  *
  * @return array<string, array{id: string, section: string, ignore: ?string, fingerprint: string, codes: list<string>, blocks: list<array>}>
  */
-function examples(string $root, ?string $commit = null, array $documents = DOCUMENTS): array
+function examples(string $root, ?string $commit = null, ?array $documents = null): array
 {
+    $documents ??= documents($root, $commit);
     $examples = [];
     $last = null;
     foreach ($documents as $document) {
@@ -166,12 +170,14 @@ function attach_run(array $example): array
 function blocks(string $document, string $text): array
 {
     $lines = explode("\n", $text);
-    $section = $document === 'README.md' ? 'README' : null;
+    // A decision record's examples are the section the record's number names, as `decision-050`.
+    $decision = str_starts_with($document, DECISIONS . '/') ? 'decision-' . substr(basename($document), 0, 3) : null;
+    $section = $document === 'README.md' ? 'README' : $decision;
     $marker = null;
     $blocks = [];
     for ($i = 0, $count = count($lines); $i < $count; $i++) {
         $line = $lines[$i];
-        if ($document !== 'README.md' && preg_match('~^#{2,3} (\d+(?:\.\d+)?)\.? ~', $line, $m)) {
+        if ($document !== 'README.md' && $decision === null && preg_match('~^#{2,3} (\d+(?:\.\d+)?)\.? ~', $line, $m)) {
             $section = "§$m[1]";
         } elseif (str_starts_with($line, MARKER)) {
             $header = substr($line, strlen(MARKER));
@@ -564,9 +570,14 @@ function build_files(array $block, int $index, array $read, array $blank): array
     }
     $setup = array_map(static fn (string $text): array => [$text, null], $block['setup']);
 
+    // A template is the file around its block: a path comment on its first line names that file when the block's
+    // first line names none, and its namespace line is the file's.
+    $template = $language === 'sharp' && in_array('…', array_map('trim', $block['setup']), true);
     $path = null;
-    if ($language === 'sharp' && preg_match('~^// (\S+\.sharp)$~', $block['lines'][0] ?? '', $m)) {
-        $path = $m[1];
+    foreach ([$block['lines'][0] ?? '', $template ? $block['setup'][0] : ''] as $first) {
+        if ($language === 'sharp' && $path === null && preg_match('~^// (\S+\.sharp)$~', $first, $m)) {
+            $path = $m[1];
+        }
     }
 
     if ($language === 'php') {
@@ -581,13 +592,12 @@ function build_files(array $block, int $index, array $read, array $blank): array
             $head[] = ['namespace App;', null];
         }
         $file = [...$head, ...$setup, ...$body];
-    } elseif ($block['shape'] === null && !in_array('…', array_map('trim', $block['setup']), true)) {
+    } elseif ($block['shape'] === null && !$template) {
         $file = [...$setup, ...$lines];
         if (!preg_grep('~^namespace\b~', array_column($file, 0))) {
             array_unshift($file, ['namespace App;', null]);
         }
     } else {
-        $template = in_array('…', array_map('trim', $block['setup']), true);
         $groups = ['head' => [], 'types' => [], 'members' => [], 'run' => []];
         $sources = $template ? [[$lines, $read]] : [[$setup, read_block(['lines' => $block['setup']])], [$lines, $read]];
         foreach ($sources as [$source, $info]) {
@@ -609,13 +619,22 @@ function build_files(array $block, int $index, array $read, array $blank): array
             }
         }
         $head = $groups['head'];
-        if (!preg_grep('~^namespace\b~', array_column($head, 0))) {
+        if (!preg_grep('~^namespace\b~', array_column($template ? [...$head, ...$setup] : $head, 0))) {
             array_unshift($head, ['namespace App;', null]);
         }
+        $top = [...$head, ...$groups['types']];
         if ($template) {
+            // A template with its own namespace line takes the block's imports and types after its last namespace or
+            // import line.
+            $heads = preg_grep('~^(namespace|import)\b~', array_column($setup, 0));
+            $after = preg_grep('~^namespace\b~', $heads) === [] ? null : array_key_last($heads);
             $class = [];
-            foreach ($setup as $line) {
+            foreach ($setup as $k => $line) {
                 array_push($class, ...(trim($line[0]) === '…' ? $groups['run'] : [$line]));
+                if ($k === $after) {
+                    array_push($class, ...$top);
+                    $top = [];
+                }
             }
         } else {
             $class = [['public class ' . $block['class'], null], ['{', null], ...$groups['members']];
@@ -624,12 +643,13 @@ function build_files(array $block, int $index, array $read, array $blank): array
             }
             $class[] = ['}', null];
         }
-        $file = [...$head, ...$groups['types'], ...$class];
+        $file = [...$top, ...$class];
     }
 
     // The wrapper class of a statements block comes last, so its file is the last one. A block that names its file
-    // keeps what it writes there, as the first part, and only its setup's types move.
-    $parts = $language === 'sharp' ? split_types($file, $path !== null) : [$file];
+    // keeps what it writes there, as the first part, with the type the file's name names, and only its setup's other
+    // types move.
+    $parts = $language === 'sharp' ? split_types($file, $path === null ? null : basename($path, '.sharp')) : [$file];
     $last = $path === null ? array_key_last($parts) : 0;
     $files = [];
     foreach ($parts as $k => $part) {
@@ -654,14 +674,15 @@ function build_files(array $block, int $index, array $read, array $blank): array
 /**
  * Splits a PHP# file's lines into one file per type it declares, each led by the file's `namespace` and `import` lines.
  * What is no type, such as an `extern` line or a `module` block, stays with the first type. A line with no code goes
- * with the construct after it, as a type's doc comment does. With `$named`, the file is a block's named file, which
- * keeps every type the block writes a line of, as written, so `one-type-per-file` still shows its error, and only each
- * type the setup alone declares gets a file of its own.
+ * with the construct after it, as a type's doc comment does. With `$named`, the name of a block's named file, the file
+ * keeps every type the block writes a line of, as written, so `one-type-per-file` still shows its error, and the type
+ * its name names, as `CheckoutTest` in `CheckoutTest.sharp`, and only each other type the setup alone declares gets a
+ * file of its own.
  *
  * @param list<array{string, ?array{int, int}}> $file
  * @return list<list<array{string, ?array{int, int}}>>
  */
-function split_types(array $file, bool $named): array
+function split_types(array $file, ?string $named): array
 {
     $read = read_block(['lines' => array_column($file, 0)]);
     $constructs = [];
@@ -695,9 +716,9 @@ function split_types(array $file, bool $named): array
         }
         if (preg_match('~^(?:namespace|import)\b~', $declaration)) {
             array_push($head, ...$lines);
-        } elseif (preg_match('~^(?:\[.*\]\s*)*(?!extern\b)(?:[a-z]+\s+)*(?<!\bnew\s)(?:class|struct|enum|machine|interface|event|trait)\s+\w~', $declaration)) {
+        } elseif (preg_match('~^(?:\[.*\]\s*)*(?!extern\b)(?:[a-z]+\s+)*(?<!\bnew\s)(?:class|struct|enum|machine|interface|event|trait)\s+(\w+)~', $declaration, $type)) {
             $written = array_filter(array_column($lines, 1), static fn (?array $at): bool => $at !== null) !== [];
-            if ($named ? $written : $kept === 0) {
+            if ($named !== null ? $written || $type[1] === $named : $kept === 0) {
                 array_push($first, ...$lines);
                 $kept++;
             } else {
@@ -1334,6 +1355,26 @@ function projects(string $root, string $folder): int
     return 0;
 }
 
+/**
+ * The files whose examples are checked: DOCUMENTS, then each decision record of DECISIONS in path order, from the
+ * working tree or from $commit.
+ *
+ * @return list<string>
+ */
+function documents(string $root, ?string $commit = null): array
+{
+    $decisions = $commit === null
+        ? array_map(static fn (string $path): string => DECISIONS . '/' . basename($path), glob("$root/" . DECISIONS . '/*.md'))
+        : array_values(array_filter(
+            explode("\n", git($root, 'ls-tree', '--name-only', "$commit:" . DECISIONS)),
+            static fn (string $name): bool => str_ends_with($name, '.md'),
+        ));
+    $decisions = array_map(static fn (string $name): string => str_starts_with($name, DECISIONS . '/') ? $name : DECISIONS . "/$name", $decisions);
+    sort($decisions);
+
+    return [...DOCUMENTS, ...$decisions];
+}
+
 /** The folder this machine's build writes to. */
 function build_folder(string $root): string
 {
@@ -1532,7 +1573,7 @@ function guarded(string $path): bool
  */
 function refuse_links(string $root): void
 {
-    $read = [...DOCUMENTS, BASELINE];
+    $read = [...documents($root), BASELINE];
     $watched = [...$read, ...GUARDED];
     $refused = static fn (string $path): bool => in_array($path, $read, true) || str_starts_with($path, BASELINE . '/') || guarded($path)
         || array_filter($watched, static fn (string $kept): bool => str_starts_with($kept, "$path/")) !== [];
@@ -1573,7 +1614,8 @@ function compare_with_base(string $root, string $base): int
     // Without -z, git quotes a path that holds a non-ASCII byte, and the quoted path matches no GUARDED folder.
     $changed_files = array_filter(explode("\0", git($root, 'diff', '--name-only', '--no-renames', '-z', $base)));
     // Markdown other than the documents never runs, so it changes no result and may change beside a guarded file.
-    $outside = array_values(array_filter($changed_files, static fn (string $file): bool => !in_array($file, DOCUMENTS, true)
+    $documents = [...documents($root), ...documents($root, $base)];
+    $outside = array_values(array_filter($changed_files, static fn (string $file): bool => !in_array($file, $documents, true)
         && !str_starts_with($file, BASELINE . '/') && !guarded($file) && !str_ends_with($file, '.md')));
     $problems = [];
 

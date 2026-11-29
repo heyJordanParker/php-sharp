@@ -8,6 +8,12 @@ Any parameter can be named at a call. An override that renames a parameter is a 
 
 ### Chosen: any parameter named, names fixed by the first declaration
 
+<!-- example decision-011-chosen: statements alone
+import Illuminate.Support.Facades.Http;
+Image image = new Image();
+string url = "https://example.com/orders";
+List<string> payload = [];
+-->
 ```csharp
 image.resize(width: 800, height: 600);    // compiles
 Http.post(url, data: payload);            // compiles: plain PHP's parameters can be named too
@@ -23,6 +29,7 @@ A name means the same parameter on every class, so a named call works on any sub
 
 ### Rejected: an override may rename
 
+<!-- example decision-011-rejected-1: ignore a rejected option -->
 ```csharp
 public class Thumbnail : Image
 {
@@ -37,6 +44,7 @@ PHP checks the names against the class of the object, so a call that works on `I
 
 ### Rejected: named-only parameters
 
+<!-- example decision-011-rejected-2: ignore a rejected option -->
 ```csharp
 public void resize(named int width, named int height) { … }   // not PHP#: a named-only marker
 

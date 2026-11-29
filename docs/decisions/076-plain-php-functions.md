@@ -22,6 +22,7 @@ PHP#'s Composer package ships an `extern global.name` declaration for each PHP 8
 
 ### Chosen: every call names its namespace, and the checker's table names the replacement
 
+<!-- example decision-076-chosen: ignore superseded by spec section 23 -->
 ```csharp
 // app/Invoices/Printer.sharp
 namespace App.Invoices;
@@ -45,6 +46,7 @@ Every call outside the current class reads `Name.member(…)`, so a reader tells
 
 ### Rejected: `[Replaces]` on the standard library method that wraps a function
 
+<!-- example decision-076-rejected-1: ignore a rejected option -->
 ```csharp
 public static class Text
 {
@@ -63,6 +65,7 @@ A bare call compiles or fails depending on whether some standard library method 
 
 ### Rejected: importing a single function
 
+<!-- example decision-076-rejected-2: ignore a rejected option -->
 ```csharp
 import Vendor.Pdf.render;                                            // not PHP#: PHP's `use function`
 

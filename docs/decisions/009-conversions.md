@@ -10,6 +10,7 @@ Superseded: [section 24, Built-in types and `Any`](../spec.md#24-built-in-types-
 
 ### Chosen: casts between numbers, parsing for strings
 
+<!-- example decision-009-chosen: ignore superseded by spec section 24 -->
 ```csharp
 const qty = Int.parse(request.input("qty"));         // int; runs: throws on "abc", on "12abc" and on null
 const maybe = Int.tryParse(request.input("qty"));    // int?; runs: null on "abc"
@@ -23,6 +24,7 @@ const on = (bool)count;                              // compile error: (bool) do
 
 ### Rejected: PHP's casts
 
+<!-- example decision-009-rejected-1: ignore a rejected option -->
 ```csharp
 const n = (int)"12abc";                              // compiles; runs: 12
 const m = (int)"abc";                                // compiles; runs: 0
@@ -34,6 +36,7 @@ Each cast invents a value where the input has none, and the program runs on with
 
 ### Rejected: conversion methods only
 
+<!-- example decision-009-rejected-2: ignore a rejected option -->
 ```csharp
 const cents = (price * 100).toInt();                 // not PHP#: a method in place of (int)
 const qty = request.input("qty").toInt();            // not PHP#: parsing as a method on string

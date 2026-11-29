@@ -16,6 +16,7 @@ Printing has the effect `Console`, and `exit` has the effect `Process`. This rep
 
 ### Chosen: `Console` and `Process`
 
+<!-- example decision-063-chosen: ignore superseded by spec section 29 -->
 ```csharp
 public class Prune
 {
@@ -39,6 +40,7 @@ The effect names what the call does. A method that prints and a method that ends
 
 ### Rejected: `Php` until the standard library wraps them
 
+<!-- example decision-063-rejected: ignore a rejected option -->
 ```csharp
 public static void report(int pruned) { printf("Pruned %d carts" + PHP_EOL, pruned); }       // compiles; has Php
 ```

@@ -10,6 +10,7 @@ A class overrides a plain PHP parent's property with a property marked `override
 
 ### Chosen: a property, with the type written, which the engine drops for an untyped parent
 
+<!-- example decision-028-chosen: ignore superseded by spec section 6.1 -->
 ```csharp
 public class Order : Model
 {
@@ -28,6 +29,7 @@ An auto-property override lowers to the same PHP property a field does, `#[\Over
 
 ### Rejected: a field with `override`
 
+<!-- example decision-028-rejected-1: ignore a rejected option -->
 ```csharp
 protected override string? table = "orders";             // not PHP#: an override is a property
 ```
@@ -36,6 +38,7 @@ PHP# overrides only properties, and a field takes no `virtual`. Two forms for on
 
 ### Rejected: `override` with no written type
 
+<!-- example decision-028-rejected-2: ignore a rejected option -->
 ```csharp
 protected override table { get; set; } = "orders";       // not PHP#: the type comes from Model's @var
 ```
@@ -44,6 +47,7 @@ The override would be the one property whose type its own line does not show.
 
 ### Rejected: only Laravel's own attributes and methods
 
+<!-- example decision-028-rejected-3: ignore a rejected option -->
 ```csharp
 [Table("orders"), Fillable("number", "total")]
 public class Order : Model

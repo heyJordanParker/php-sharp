@@ -10,6 +10,7 @@ In a pattern, `not` beside `or` needs parentheses, in `is` and in `match` arms a
 
 ### Chosen: parentheses for `not` beside `or`
 
+<!-- example decision-045-chosen: ignore superseded by spec section 21 -->
 ```csharp
 if (result is not Paid or Refunded) { … }      // compile error: write not (Paid or Refunded), or (not Paid) or Refunded
 if (result is not (Paid or Refunded)) { … }    // compiles: neither Paid nor Refunded
@@ -21,6 +22,7 @@ The line that reads two ways does not compile, and the error names both readings
 
 ### Rejected: `not` tighter than `or`
 
+<!-- example decision-045-rejected: ignore a rejected option -->
 ```csharp
 if (result is not Paid or Refunded) { … }      // not PHP#: means (not Paid) or Refunded
 ```

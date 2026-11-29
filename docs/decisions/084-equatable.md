@@ -12,6 +12,13 @@ Every type that has `==` (decision 12) satisfies `Equatable` with no declaration
 
 ### Chosen: a built-in `Equatable` every type with `==` satisfies
 
+<!-- example decision-084-chosen: statements in Generic
+public struct Point { public Point(public int x { get; }) { } }
+Point point = new Point(1);
+Point samePoint = new Point(1);
+Cart cartA = new Cart();
+Cart cartB = new Cart();
+-->
 ```csharp
 public static bool same<T : Equatable>(T a, T b) => a == b;             // compiles
 public static bool sameUnbounded<T>(T a, T b) => a == b;                // compile error: T has no ==; bound it with Equatable, as in <T : Equatable>
@@ -24,6 +31,7 @@ The bound asks the same question `==` asks, so a type that compares with `==` pa
 
 ### Rejected: a bound each type declares, as `struct Point : Equatable`
 
+<!-- example decision-084-rejected-1: ignore a rejected option -->
 ```csharp
 public struct Point : Equatable { … }   // would be needed before Generic.same(point, samePoint) compiles
 Generic.same(5, 6);                     // int would need a declaration no code can write
@@ -33,6 +41,7 @@ Structs, enums and collections already have `==` with no code, so each would nee
 
 ### Rejected: identity through a type parameter
 
+<!-- example decision-084-rejected-2: ignore a rejected option -->
 ```csharp
 public static bool same<T>(T a, T b) => a == b;   // compiles
 Generic.same(cartA, cartB);                       // compiles; runs: false unless both are the same object

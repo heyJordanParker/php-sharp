@@ -12,6 +12,7 @@ The language owner's ruling of 11-13. It amends [decision 30](030-class-values.m
 
 ### Chosen: reflection's calls, reads and writes, checked when the code runs
 
+<!-- example decision-094-chosen -->
 ```csharp
 public class Importer
 {
@@ -25,11 +26,16 @@ public class Importer
     }
 }
 ```
+<!-- run decision-094-chosen
+const importer = new Importer();
+importer.fill(new Row(), ["id": "one"]);                // throws TypeError
+-->
 
 A form builder, a serializer or an ORM reads a class's members and fills them by name. With reflection that keeps the language's rules, it does so without plain PHP's `$row->$column`, which skips them.
 
 ### Rejected: `get` with no effect
 
+<!-- example decision-094-rejected-1: ignore a rejected option -->
 ```csharp
 public int total => this.ledger.sum();                  // a computed property's get may query the database (section 6.1)
 typeof(Order).properties()[0].get(order);               // would read with no effect, though the get ran the query
@@ -39,6 +45,7 @@ A read runs a computed property's `get`, whose body may have any effect. A `get`
 
 ### Rejected: decision 30 alone, and plain PHP for the rest
 
+<!-- example decision-094-rejected-2: ignore a rejected option -->
 ```php
 $row->$column = $value;                                 // plain PHP: no access modifier, no PHP# type checked
 ```

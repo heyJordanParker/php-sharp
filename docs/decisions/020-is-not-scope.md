@@ -8,6 +8,10 @@ A variable created by `is not` stays in scope after an `if` whose block always e
 
 ### Chosen: the variable outlives an `if` that always exits
 
+<!-- example decision-020-chosen: members
+private Map<string, int> prices = ["pro": 2900];
+private Receipt charge(int orderId, int price) => new Receipt();
+-->
 ```csharp
 public Receipt checkout(Map<string, Any?> payload, string plan)
 {
@@ -21,6 +25,7 @@ Each check leaves early, and the code after it reads the variable at the top lev
 
 ### Rejected: the variable ends with its `if`
 
+<!-- example decision-020-rejected: ignore a rejected option -->
 ```csharp
 public Receipt checkout(Map<string, Any?> payload, string plan)
 {

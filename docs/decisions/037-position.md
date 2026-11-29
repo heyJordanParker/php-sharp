@@ -8,6 +8,7 @@ PHP's magic constants `__DIR__`, `__FILE__`, `__LINE__`, `__FUNCTION__`, `__METH
 
 ### Chosen: one typed value, `Position`
 
+<!-- example decision-037-chosen: statements alone 4 in Reports -->
 ```csharp
 const stubs = Position.current().directory + "/stubs";                  // compiles
 public static void logSlow(string message, Position caller = Position.current()) { … }
@@ -19,6 +20,7 @@ One value carries every fact about a place in the source, and the same value rep
 
 ### Rejected: PHP's constants, without `__CLASS__`
 
+<!-- example decision-037-rejected-1: ignore a rejected option -->
 ```csharp
 const stubs = __DIR__ + "/stubs";                                       // not PHP#: six separate untyped constants
 ```
@@ -27,6 +29,7 @@ Six constants say where the code itself sits, and none can report where a caller
 
 ### Rejected: `#file` tokens
 
+<!-- example decision-037-rejected-2: ignore a rejected option -->
 ```csharp
 public static void logSlow(string message, string file = #file, int line = #line) { … }   // not PHP#
 ```
@@ -35,6 +38,7 @@ public static void logSlow(string message, string file = #file, int line = #line
 
 ### Rejected: caller attributes
 
+<!-- example decision-037-rejected-3: ignore a rejected option -->
 ```csharp
 public static void logSlow(string message, [CallerFilePath] string file = "", [CallerLineNumber] int line = 0) { … }   // not PHP#
 ```

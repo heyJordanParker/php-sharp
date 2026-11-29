@@ -12,6 +12,11 @@ The type of `int ** int`:
 
 ### Chosen: an `int`, and a negative exponent throws
 
+<!-- example decision-075-chosen-1: statements
+int side = 3;
+int a = 2;
+int b = 3;
+-->
 ```csharp
 let area = side ** 2;        // int
 2 ** -1                      // compile error: `2 ** -1` is an `int` raised to a negative power, which throws: write `2.0 ** -1`
@@ -23,6 +28,7 @@ a ** b                       // int. Throws ArithmeticError at runtime when b < 
 
 ### Rejected: `**` always gives a `float`
 
+<!-- example decision-075-rejected-1: ignore a rejected option -->
 ```csharp
 let area = side ** 2;        // float
 2 ** -1                      // 0.5
@@ -33,6 +39,7 @@ Every whole-number power, such as `10 ** decimals`, needs a conversion back to `
 
 ### Rejected: an `int` for an exponent of 0 or more, a `float` for a negative one
 
+<!-- example decision-075-rejected-2: ignore a rejected option -->
 ```csharp
 let area = side ** 2;        // int
 2 ** -1                      // float: 0.5
@@ -45,6 +52,9 @@ How PHP# writes a power:
 
 ### Chosen: keep `**`
 
+<!-- example decision-075-chosen-2: statements
+int decimals = 2;
+-->
 ```csharp
 let factor = 10 ** decimals;
 factor **= 2;
@@ -54,6 +64,7 @@ factor **= 2;
 
 ### Rejected: power as a method on the number
 
+<!-- example decision-075-rejected-3: ignore a rejected option -->
 ```csharp
 let factor = 10.pow(decimals);
 ```

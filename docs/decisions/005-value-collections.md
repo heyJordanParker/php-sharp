@@ -1,5 +1,7 @@
 # 5. Collections are values
 
+Superseded: [section 2, Variables](../spec.md#2-variables) holds the current rule: a parameter never changes, so a method that changes a collection returns the changed one, or changes the caller's through a `ref` extension.
+
 ## Decision
 
 `List`, `Map` and `Set` are copy-on-write values, as PHP's arrays are. Assigning or passing one copies it only when one side later writes to it.
@@ -8,6 +10,7 @@
 
 ### Chosen: copy-on-write values
 
+<!-- example decision-005-chosen: ignore superseded by spec section 2 -->
 ```csharp
 let b = a;
 b.add(line);                                  // compiles; runs: b is copied here, and a is unchanged
@@ -23,6 +26,7 @@ lines = Cart.withShipping(lines, shipping);   // the caller keeps the change by 
 
 ### Rejected: shared references
 
+<!-- example decision-005-rejected-1: ignore a rejected option -->
 ```csharp
 let b = a;
 b.add(line);                                  // compiles; runs: a has line too, because a and b are one list
@@ -39,6 +43,7 @@ A class that hands out a collection must copy it first, or any caller can change
 
 ### Rejected: immutable collections
 
+<!-- example decision-005-rejected-2: ignore a rejected option -->
 ```csharp
 List<Line> lines = [];
 lines.add(line);                              // compile error: List has no add
@@ -49,6 +54,7 @@ Every change returns a new collection, so code that builds a collection reassign
 
 ### Rejected: ownership and borrowing
 
+<!-- example decision-005-rejected-3: ignore a rejected option -->
 ```csharp
 let b = a;                                    // a moves into b
 a.count();                                    // compile error: a was moved into b

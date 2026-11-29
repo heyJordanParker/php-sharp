@@ -8,6 +8,14 @@ Methods declare no thrown exceptions. The analyzer's `check_throws`, which repor
 
 ### Chosen: no declared exceptions
 
+<!-- example decision-008-chosen: statements
+public class OrderRows { public int? find(int id) => id; }
+public class Orders { public Order load(int id) => new Order(id); }
+public class OrderMissing : RuntimeException { public OrderMissing(int id) : super("no order") { } }
+private OrderRows rows = new OrderRows();
+private Orders orders = new Orders();
+int id = 1;
+-->
 ```csharp
 public Order load(int id)
 {
@@ -24,6 +32,7 @@ An exception means a bug. A failure the caller must handle is a `Result`, so the
 
 ### Rejected: checked exceptions
 
+<!-- example decision-008-rejected: ignore a rejected option -->
 ```csharp
 public Order load(int id) throws OrderMissing { … }   // not PHP#: a throws clause
 

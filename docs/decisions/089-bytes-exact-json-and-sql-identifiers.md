@@ -18,6 +18,7 @@ The language owner's rulings of 11-07 and 11-08, approved 11-11. [Decision 98](0
 
 ### Chosen: members of `string`, three switches, a JSON value and a checked identifier
 
+<!-- example decision-089-chosen: ignore superseded by spec section 24 -->
 ```csharp
 "école".byteLength();                                   // 6
 "école".bytes();                                        // [195, 169, 99, 111, 108, 101]
@@ -32,6 +33,7 @@ Each replaces a plain PHP class a project wrote under decision 83 to call `strle
 
 ### Rejected: a `Bytes` type
 
+<!-- example decision-089-rejected-1: ignore a rejected option -->
 ```csharp
 Bytes raw = Ip.toBinary("::1");                          // would need a conversion at every crossing
 ```
@@ -40,6 +42,7 @@ Bytes raw = Ip.toBinary("::1");                          // would need a convers
 
 ### Rejected: an unchecked cast to `literal-string`
 
+<!-- example decision-089-rejected-2: ignore a rejected option -->
 ```csharp
 query.orderByRaw(column as literal-string);              // would compile whatever column holds
 ```

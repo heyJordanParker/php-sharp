@@ -8,6 +8,9 @@
 
 ### Chosen: `typeof(TItem)` for every type argument
 
+<!-- example decision-060-chosen: members
+import Illuminate.Support.Facades.Log;
+-->
 ```csharp
 public TItem make<TItem : Element>(string key)
 {
@@ -28,6 +31,7 @@ Every type argument reaches the running program (decision 7), so generic code ca
 
 ### Rejected: `typeof` only on a type parameter with a class bound
 
+<!-- example decision-060-rejected: ignore a rejected option -->
 ```csharp
 public void log<TItem>(TItem value) { Log.info("type", ["class": typeof(TItem)]); }   // would be a compile error: TItem may be int
 ```

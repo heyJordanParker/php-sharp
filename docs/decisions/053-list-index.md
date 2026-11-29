@@ -8,6 +8,9 @@ A `List` index is an `int`. Any wider index is a compile error. `items[-1]` thro
 
 ### Chosen: an `int` index, and no negative index
 
+<!-- example decision-053-chosen: statements
+int|string id = 1;
+-->
 ```csharp
 List<string> items = ["a", "b", "c"];
 items[0];                         // "a"
@@ -20,6 +23,7 @@ A `List` and the PHP array under it agree on every index, and the checker refuse
 
 ### Rejected: a negative index counts from the end
 
+<!-- example decision-053-rejected-1: ignore a rejected option -->
 ```csharp
 items[-1];                        // would give "c"
 ```
@@ -28,6 +32,7 @@ PHP reads `$a[-1]` as the key -1. The same array would give `"c"` in PHP# and a 
 
 ### Rejected: a wider index accepted, and refused when it runs
 
+<!-- example decision-053-rejected-2: ignore a rejected option -->
 ```csharp
 items[id];                        // would compile when id is int|string, and throw when id holds a string
 ```

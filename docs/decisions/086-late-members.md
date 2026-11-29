@@ -10,6 +10,7 @@ A `late` instance field or property with storage and no initial value may stay u
 
 ### Chosen: `late`
 
+<!-- example decision-086-chosen -->
 ```csharp
 public class Order
 {
@@ -23,6 +24,9 @@ public class Order
 }
 ```
 
+<!-- example decision-086-chosen: statements
+$order = new App\Order();
+-->
 ```php
 $number = new ReflectionProperty(App\Order::class, 'number');
 $number->isInitialized($order);      // false: not loaded
@@ -34,6 +38,7 @@ A PHPUnit test's field set in `setUp()` and an ORM row filled through reflection
 
 ### Rejected: `required`
 
+<!-- example decision-086-rejected: ignore a rejected option -->
 ```csharp
 public required string number { get; set; }             // every creation must set it in an object initializer
 new Order { number = "A-12" };                          // the framework creates the row first, and fills it through reflection

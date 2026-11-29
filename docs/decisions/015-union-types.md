@@ -8,6 +8,7 @@ A union type is written inline, such as `int|string`, anywhere a type goes.
 
 ### Chosen: inline unions
 
+<!-- example decision-015-chosen: members -->
 ```csharp
 public User find(int|string id)
 {
@@ -20,6 +21,7 @@ The union compiles to PHP's own union type, so plain PHP sees the same signature
 
 ### Rejected: named unions only
 
+<!-- example decision-015-rejected-1: ignore a rejected option -->
 ```csharp
 public union Id = int|string;              // not PHP#: a union declared once, by name
 public User find(Id id) { … }              // compiles
@@ -30,6 +32,7 @@ Plain PHP writes its unions inline, such as `int|string`, so every union PHP# re
 
 ### Rejected: no unions
 
+<!-- example decision-015-rejected-2: ignore a rejected option -->
 ```csharp
 public User find(Any id) { … }             // compiles; the checker no longer knows id is an int or a string
 public User findByNumber(int id) { … }     // or one method per type

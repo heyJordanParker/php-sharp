@@ -8,6 +8,7 @@ Namespaces, types, type parameters, events and enum cases are PascalCase. Method
 
 ### Chosen: PascalCase types and camelCase members
 
+<!-- example decision-059-chosen -->
 ```csharp
 namespace App.Billing;
 
@@ -41,6 +42,7 @@ Laravel and PHP's own classes name methods and properties in camelCase. A PHP# c
 
 ### Rejected: PascalCase members
 
+<!-- example decision-059-rejected-1: ignore a rejected option -->
 ```csharp
 public class Invoice : Model
 {
@@ -56,6 +58,7 @@ Every class that extends a Laravel class would mix two casings, its own members 
 
 ### Rejected: snake_case members
 
+<!-- example decision-059-rejected-2: ignore a rejected option -->
 ```csharp
 public class Invoice : Model
 {

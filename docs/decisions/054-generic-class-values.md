@@ -8,6 +8,7 @@ A class value can carry its type arguments or leave them out. `typeof(PaginatedL
 
 ### Chosen: a class value carries its type arguments or leaves them out
 
+<!-- example decision-054-chosen -->
 ```csharp
 public class Pages
 {
@@ -26,6 +27,7 @@ Every object a class value creates has the type arguments reified generics need 
 
 ### Rejected: a class value of a generic class refused by `new`
 
+<!-- example decision-054-rejected-1: ignore a rejected option -->
 ```csharp
 Class<PaginatedList<Order>> pages = typeof(PaginatedList<Order>);
 new (pages)();                                                                      // compile error: a class value of a generic class can't be created with new
@@ -35,6 +37,7 @@ This is an interim state. Generics are reified, so the class value already knows
 
 ### Rejected: class values erased
 
+<!-- example decision-054-rejected-2: ignore a rejected option -->
 ```csharp
 Class<PaginatedList> pages = typeof(PaginatedList<Order>);                         // the type argument is dropped
 ```

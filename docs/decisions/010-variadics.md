@@ -10,6 +10,7 @@ A method takes any number of arguments with PHP's `int ...values`, which arrive 
 
 ### Chosen: PHP's `...`
 
+<!-- example decision-010-chosen-1: ignore superseded by spec section 8 -->
 ```csharp
 public static int sum(int ...values) { … }   // values arrives as a List<int>
 
@@ -23,6 +24,7 @@ The `...` at the call shows whether a list is one argument or many.
 
 ### Rejected: a `params` modifier
 
+<!-- example decision-010-rejected-1: ignore a rejected option -->
 ```csharp
 public static void write(params List<Any?> values) { … }   // not PHP#: a params modifier
 
@@ -34,6 +36,7 @@ When the argument is itself a list, the call reads both ways, and the compiler p
 
 ### Rejected: no variadics
 
+<!-- example decision-010-rejected-2: ignore a rejected option -->
 ```csharp
 public static int sum(List<int> values) { … }
 
@@ -45,6 +48,10 @@ PHP's own variadic functions, such as `max` and `sprintf`, take one argument per
 
 ### Chosen: a spread of unknown length fills only a `...` parameter
 
+<!-- example decision-010-chosen-2: statements alone in Pairs
+List<int> numbers = [1, 2];
+List<string> tags = ["sale"];
+-->
 ```csharp
 public static List<T> pair<T>(T a, T b) => [a, b];
 public static int tagged(int count, string ...tags) { … }
@@ -59,6 +66,7 @@ The checker can't know which parameters a list of unknown length fills, so it ca
 
 ### Rejected: a spread of any length into any parameter
 
+<!-- example decision-010-rejected-3: ignore a rejected option -->
 ```csharp
 Pairs.pair(...numbers);       // not PHP#: PHP accepts it, and throws where it runs if numbers holds too few values
 ```

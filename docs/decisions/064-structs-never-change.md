@@ -8,6 +8,9 @@ A struct never changes. A method returns a changed copy, as in `Point q = p.move
 
 ### Chosen: a struct never changes
 
+<!-- example decision-064-chosen: statements
+Point p = new Point { x: 1, y: 2 };
+-->
 ```csharp
 public struct Point
 {
@@ -25,6 +28,7 @@ A struct value means one thing for as long as anything holds it. A changed value
 
 ### Rejected: properties that change, with copy-on-write
 
+<!-- example decision-064-rejected-1: ignore a rejected option -->
 ```csharp
 public struct Point
 {
@@ -41,6 +45,7 @@ This was the old section 10. Every write needs a copy rule, and a write to a str
 
 ### Rejected: `mutating` methods with `!` call syntax
 
+<!-- example decision-064-rejected-2: ignore a rejected option -->
 ```csharp
 public struct Point
 {

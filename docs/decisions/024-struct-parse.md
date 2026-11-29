@@ -1,5 +1,7 @@
 # 24. Parsing a payload into a struct
 
+Superseded in part: [section 24, Built-in types and `Any`](../spec.md#24-built-in-types-and-any) holds the current rule. `parse` gives a `Result`, and `tryParse` is gone, so the example below no longer compiles as written.
+
 ## Decision
 
 Every struct has a static `parse`, which reads a `Map<string, Any?>` or an object's public properties (decision 39) and throws one error that lists every bad field, and a static `tryParse`, which gives null. Every PHP# class gets them the same way, by its main constructor's parameters and then every property an object initializer may set. The keys are the main constructor's parameter names, and `[Key("…")]` renames one.
@@ -10,6 +12,7 @@ The same declaration governs writing: `Json.encode` writes a struct or a class b
 
 ### Chosen: every struct parses, with no opt-in
 
+<!-- example decision-024-chosen: ignore superseded by spec section 24 -->
 ```csharp
 public struct RenewRequest
 {
@@ -35,6 +38,7 @@ The names follow `Int.parse` and `Int.tryParse`, so one pair of names covers par
 
 ### Rejected: opt in with an attribute
 
+<!-- example decision-024-rejected: ignore a rejected option -->
 ```csharp
 [Parseable]                                             // not PHP#: an opt-in marker
 public struct RenewRequest

@@ -14,6 +14,7 @@ A type holds null only when it is written with `?`, for parameters, return types
 
 ### Chosen: `?` marks every nullable type, and a `?` that cannot matter is a compile error
 
+<!-- example decision-023-chosen: ignore superseded by spec section 14.4 -->
 ```csharp
 public void renew(Customer customer, Plan plan)
 {
@@ -31,6 +32,7 @@ Each type says whether null can reach it, so a reader can trust the types.
 
 ### Rejected: the same checks as warnings
 
+<!-- example decision-023-rejected: ignore a rejected option -->
 ```csharp
 public void renew(Customer customer, Plan plan)
 {

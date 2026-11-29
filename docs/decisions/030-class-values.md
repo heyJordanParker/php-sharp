@@ -10,6 +10,7 @@ A class value works wherever a class name works. `new (type)(key)` needs a `requ
 
 ### Chosen: a class value works wherever a class name works
 
+<!-- example decision-030-chosen: ignore superseded by spec section 25 -->
 ```csharp
 public class FormBuilder
 {
@@ -37,6 +38,7 @@ The checker's types reach the running program (decision 29), so the engine knows
 
 ### Rejected: `new` on a class value only, and members through it refused
 
+<!-- example decision-030-rejected-1: ignore a rejected option -->
 ```csharp
 new (type)(key);                                                           // compiles
 type.defaultTag();                                                         // compile error: no static member through a class value; pass a function
@@ -47,6 +49,7 @@ Every static a caller needs through a class value becomes a hand-kept map of fun
 
 ### Rejected: no class values
 
+<!-- example decision-030-rejected-2: ignore a rejected option -->
 ```csharp
 Map<string, Function<Element(string)>> makers = ["form": key => new FormElement(key)];   // compiles; replaces new (type)(key)
 ```

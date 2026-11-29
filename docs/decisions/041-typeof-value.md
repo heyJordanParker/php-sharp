@@ -8,6 +8,11 @@
 
 ### Chosen: `Class.of(value)`
 
+<!-- example decision-041-chosen: statements alone 4
+import Illuminate.Support.Facades.Log;
+Order order = new Order();
+int id = 1;
+-->
 ```csharp
 Class<Order> type = Class.of(order);            // compiles: order's runtime class, which may be a subclass of Order
 const fresh = new (type)(id);                   // compiles: a new object of that class
@@ -19,6 +24,7 @@ typeof(order);                                  // compile error: typeof takes a
 
 ### Rejected: `typeof(value)`
 
+<!-- example decision-041-rejected-1: ignore a rejected option -->
 ```csharp
 Class<Order> type = typeof(order);              // would compile: order is a local, so typeof reads its value
 typeof(Order);                                  // the class Order, unless a local named Order is in scope
@@ -28,6 +34,7 @@ A bare name inside `typeof` would be a local's value when a local with that name
 
 ### Rejected: `getType()` on every object
 
+<!-- example decision-041-rejected-2: ignore a rejected option -->
 ```csharp
 Class<Order> type = order.getType();   // not PHP#: a getType() on every object
 node.getType();                        // php-parser's Node declares its own getType(), which returns a string

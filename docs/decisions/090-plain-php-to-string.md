@@ -10,6 +10,7 @@ The checker reads a plain PHP class's `__toString(): string`, its own or inherit
 
 ### Chosen: `__toString()` is `toString()`
 
+<!-- example decision-090-chosen -->
 ```php
 final class Email
 {
@@ -18,6 +19,11 @@ final class Email
 }
 ```
 
+<!-- example decision-090-chosen: statements
+extern Email uses none;
+Email email = new Email("ada@example.com");
+Row row = new Row();
+-->
 ```csharp
 const label = `To: ${email}`;      // compiles: "To: ada@example.com"
 email.toString();                  // compiles: runs PHP's __toString()
@@ -28,6 +34,7 @@ It is the other direction of section 18's rule that a PHP# class's `toString()` 
 
 ### Rejected: `email.__toString()` in PHP# code
 
+<!-- example decision-090-rejected: ignore a rejected option -->
 ```csharp
 email.__toString();                // a PHP name in PHP# code, and a second name for one method
 ```

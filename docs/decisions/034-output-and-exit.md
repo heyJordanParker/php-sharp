@@ -18,6 +18,7 @@ Output and exit are function calls only. `echo` and `print` are removed, with a 
 
 ### Chosen: function calls only
 
+<!-- example decision-034-chosen: ignore superseded by spec section 29 -->
 ```csharp
 fwrite(STDERR, "Prune failed" + PHP_EOL);    // compiles
 exit(1);                                     // compiles; runs: ends the process with status 1, skipping every finally block
@@ -30,6 +31,7 @@ Every way to write output or end the process is an ordinary call, so the effect 
 
 ### Rejected: PHP's forms as they are
 
+<!-- example decision-034-rejected: ignore a rejected option -->
 ```csharp
 echo "Pruned";                               // not PHP#: a statement, not a call
 die("Prune failed");                         // not PHP#: prints the message, then exits with status 0

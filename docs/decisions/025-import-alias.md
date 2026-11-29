@@ -8,6 +8,7 @@
 
 ### Chosen: `as` on the import line
 
+<!-- example decision-025-chosen-1 -->
 ```csharp
 import Cache.Key as CacheKey;                                    // compiles: renamed in this file only
 
@@ -19,6 +20,7 @@ public struct Entry
 }
 ```
 
+<!-- example decision-025-chosen-2 -->
 ```csharp
 import Cache.Key;
 import Search.Key;                                               // compile error: Key is already imported
@@ -28,6 +30,7 @@ One line imports the class and names it. The names in `Sharp` are imported by de
 
 ### Rejected: a separate alias declaration
 
+<!-- example decision-025-rejected: ignore a rejected option -->
 ```csharp
 using CacheKey = Cache.Key;                                      // not PHP#: a using alias, a second statement beside import
 ```

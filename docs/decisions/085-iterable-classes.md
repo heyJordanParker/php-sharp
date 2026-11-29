@@ -12,6 +12,11 @@ A class, a struct or an interface names `Iterable<T>` in its header (the spec re
 
 ### Chosen: the class names `Iterable<T>` and declares `elements()`
 
+<!-- example decision-085-chosen: statements
+public class Tally { public int tally(Iterable<Order> orders) => 0; }
+Bag<Order> bag = new Bag<Order>();
+Tally report = new Tally();
+-->
 ```csharp
 public class Bag<TItem> : Iterable<TItem>
 {
@@ -28,6 +33,9 @@ report.tally(bag);                                      // compiles: tally takes
 public class Crate : Iterable<int> { }                  // compile error: Crate is an Iterable<int> and declares or inherits no elements()
 ```
 
+<!-- example decision-085-chosen: statements
+$bag = new App\Bag();
+-->
 ```php
 $bag instanceof Traversable;                // true
 foreach ($bag as $i => $order) { }          // $i is 0, 1, 2 and on
@@ -37,6 +45,7 @@ The object carries its element type, as every PHP# generic does, so `bag is Iter
 
 ### Rejected: PHP's `IteratorAggregate` among the root classes
 
+<!-- example decision-085-rejected: ignore a rejected option -->
 ```csharp
 public class Bag : IteratorAggregate
 {

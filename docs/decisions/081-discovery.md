@@ -8,6 +8,7 @@ A PHP# class loads by its name. The standard library's autoloader finds `<Class>
 
 PHP code that lists a folder's `*.php` files and names each class by its path finds no PHP# class. Laravel's console kernel, Laravel's event discovery and Spatie's route attributes find classes this way. An app names each PHP# class through the framework's own explicit API instead:
 
+<!-- example decision-081-chosen: ignore a fragment of plain PHP's bootstrap/app.php -->
 ```php
 ->withCommands([SendReport::class])                   // a console command, in bootstrap/app.php
 Event::listen(Login::class, RecordLogin::class);      // a listener

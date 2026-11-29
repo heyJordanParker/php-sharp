@@ -8,6 +8,7 @@ Any PHP# code may call plain PHP, and the checker tracks each call as an effect.
 
 ### Chosen: any class calls plain PHP, and the call is an effect
 
+<!-- example decision-001-chosen -->
 ```csharp
 import Illuminate.Support.Facades.DB;
 
@@ -21,6 +22,7 @@ public class OrderReport
 
 ### Rejected: only `foreign` classes call plain PHP
 
+<!-- example decision-001-rejected: ignore a rejected option -->
 ```csharp
 import Illuminate.Support.Facades.DB;
 

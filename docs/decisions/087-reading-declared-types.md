@@ -12,6 +12,7 @@ The language owner's ruling of 11-11.
 
 ### Chosen: the declared type as a type value
 
+<!-- example decision-087-chosen: ignore superseded by spec section 25 -->
 ```csharp
 public class Product
 {
@@ -31,6 +32,7 @@ A schema, a serializer or a validator reads a property's declared type as the sa
 
 ### Rejected: the type as text
 
+<!-- example decision-087-rejected-1: ignore a rejected option -->
 ```csharp
 tags.typeText;                                   // would be "List<string>"
 tags.typeText == "List<string>";                 // agents compare strings, and a spacing or an import changes them
@@ -40,6 +42,7 @@ Code that reads the text compares strings, so it breaks on how a type is written
 
 ### Rejected: property references, as `Product::tags`
 
+<!-- example decision-087-rejected-2: ignore a rejected option -->
 ```csharp
 Product::tags.type;                              // would be a second way to name a property beside nameof(Product.tags)
 ```

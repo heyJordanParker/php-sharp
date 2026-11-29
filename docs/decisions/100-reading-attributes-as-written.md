@@ -8,6 +8,7 @@ Each member's `attributes<TAttribute : Object>()` has a twin, `attributeData<TAt
 
 The approved program, as amended:
 
+<!-- example decision-100-chosen-1: ignore a transcript of the approved program -->
 ```csharp
 public final class AttributeData {
     public Class<Object> type { get; }                   // the attribute's class, as Access
@@ -15,6 +16,7 @@ public final class AttributeData {
 }
 ```
 
+<!-- example decision-100-chosen-2: ignore a transcript of the approved program -->
 ```csharp
 [Access(Level.Edit)]
 [Access(typeof(System))]
@@ -28,6 +30,7 @@ method.attributeData<Access>();   // [AttributeData { type: Access, arguments: [
 data.arguments == [Level.Edit];                               // true, the same as for [Access(Level.Edit)]
 ```
 
+<!-- example decision-100-chosen-3: ignore a transcript of the approved program -->
 ```csharp
 // build step: save every action's attributes once
 for (const data in method.attributeData<Access>()) {

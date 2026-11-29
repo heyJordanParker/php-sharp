@@ -10,6 +10,7 @@ Superseded in part by [decision 83](083-php-through-the-standard-library.md): `g
 
 ### Chosen: `Object`
 
+<!-- example decision-035-chosen: ignore superseded by spec section 23 -->
 ```csharp
 public static int identity(Object value) => global.spl_object_id(value);   // compiles
 public static int identityOf(Any value) => global.spl_object_id(value);    // compile error: Any may hold an int, and spl_object_id takes an object
@@ -20,6 +21,7 @@ It names the set PHP already checks when the code runs, so a signature tells pla
 
 ### Rejected: `AnyObject`
 
+<!-- example decision-035-rejected: ignore a rejected option -->
 ```csharp
 public static int identity(AnyObject value) => global.spl_object_id(value);   // not PHP#: a new word for object
 ```

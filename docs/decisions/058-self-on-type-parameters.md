@@ -8,6 +8,7 @@
 
 ### Chosen: `Self` becomes the type parameter
 
+<!-- example decision-058-chosen: members -->
 ```csharp
 public class Box<T>
 {
@@ -22,6 +23,7 @@ public TBox refill<TBox : Box<int>>(TBox box) => box.withValue(5);   // compiles
 
 ### Rejected: the declared return type wins
 
+<!-- example decision-058-rejected: ignore a rejected option -->
 ```csharp
 public TBox refill<TBox : Box<int>>(TBox box) => box.withValue(5);                                  // would be a compile error: withValue returns Box<int>
 public TBox refill<TBox : Box<int>>(TBox box) => box.withValue(5) as TBox ?? throw new LogicException();   // would compile

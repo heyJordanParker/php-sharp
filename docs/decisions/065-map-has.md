@@ -8,6 +8,7 @@
 
 ### Chosen: `has`
 
+<!-- example decision-065-chosen: statements -->
 ```csharp
 Map<string, int?> limits = ["pro": null];
 limits["pro"] ?? 0;          // 0: the stored null
@@ -20,6 +21,7 @@ A read gives `int?` (section 12), and one method answers the one question a read
 
 ### Rejected: PHP's `isset`
 
+<!-- example decision-065-rejected: ignore a rejected option -->
 ```php
 $limits = ["pro" => null];
 isset($limits["pro"]);       // false: a stored null reads as missing

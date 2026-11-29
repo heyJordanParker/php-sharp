@@ -8,6 +8,10 @@
 
 ### Chosen: `int` only, with the bitwise operators above comparisons
 
+<!-- example decision-032-chosen: statements alone 6-7
+bool isAdmin = true;
+bool isOwner = false;
+-->
 ```csharp
 const READ = 1;
 const WRITE = 2;
@@ -22,6 +26,7 @@ A flag test reads the way it is said, with no parentheses. PHP# binds `&`, `^` a
 
 ### Rejected: `int` only, with PHP's order
 
+<!-- example decision-032-rejected: ignore a rejected option -->
 ```csharp
 if (permissions & WRITE != 0) { … }     // compile error: & takes int, and WRITE != 0 is a bool; write (permissions & WRITE) != 0
 if ((permissions & WRITE) != 0) { … }   // compiles
