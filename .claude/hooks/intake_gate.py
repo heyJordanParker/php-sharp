@@ -88,6 +88,15 @@ def require_one_in_progress(event: dict) -> None:
         if abs((stamp - now).total_seconds()) > 20 * 60 + 600:
             deny(f"The stamp {day} {hour}:{tens}xZ is not now: `date -u` is {now:%m-%d %H:%M}Z. Read the time from "
                  "`date -u` before you write it.")
+    # A ruling box's `HH:Mx` is the same clock: on 11-29 four boxes carried 00:1x and 00:2x at 23:2xZ (local time).
+    ruling_pattern = r"^- \[x\] ruling (\d\d):(\d)x:"
+    kept = set(re.findall(ruling_pattern, given.get("old_string", "") if tool == "Edit" else before, re.MULTILINE))
+    for hour, tens in set(re.findall(ruling_pattern, given.get("new_string", "") if tool == "Edit" else after,
+                                     re.MULTILINE)) - kept:
+        minutes = (int(hour) * 60 + int(tens) * 10 - (now.hour * 60 + now.minute)) % 1440
+        if min(minutes, 1440 - minutes) > 30:
+            deny(f"The ruling stamp {hour}:{tens}x is not now: `date -u` is {now:%H:%M}Z. Read the time from `date -u` "
+                 "before you write it.")
     if proposed_red_checks(after) > proposed_red_checks(before):
         deny("A red check is PHP#'s own build, CI or process, which the maintainer decides: it takes no proposal box. "
              "Only a change to what a PHP# program says or means goes to the language owner (TRIAGE.md).")
