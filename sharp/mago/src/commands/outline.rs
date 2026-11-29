@@ -588,8 +588,8 @@ impl<'ast, 'arena> Outliner<'ast, 'arena> {
         }
     }
 
-    /// The type of a call's receiver, when the file declares it: a parameter, a typed local, a property, `this`, or
-    /// the interface `super<Interface>` names.
+    /// The type of a call's receiver, when the file declares it: a parameter, a typed local, a property, `this`, the
+    /// base class `super` reaches, or the interface `super<Interface>` names.
     fn receiver_type(&self, receiver: &Expression<'_>) -> Option<String> {
         match receiver {
             Expression::ConstantAccess(access) => match self.names.binding(&access.name)? {
@@ -608,6 +608,7 @@ impl<'ast, 'arena> Outliner<'ast, 'arena> {
                 ..
             })) if self.is_this(object) => self.property_type(property.value),
             Expression::Parenthesized(parenthesized) => self.receiver_type(parenthesized.expression),
+            Expression::Parent(_) => self.class_scope().and_then(|scope| scope.base.clone()),
             Expression::SuperOf(super_of) => self.class_name(&super_of.interface),
             _ => None,
         }
