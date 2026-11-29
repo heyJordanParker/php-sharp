@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_codex::ttype::get_bool;
 use mago_codex::ttype::get_false;
 use mago_codex::ttype::get_true;
@@ -16,15 +15,12 @@ use crate::context::block::BlockContext;
 use crate::error::AnalysisError;
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for IssetConstruct<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         let mut all_definitely_set = true;
         let mut any_definitely_unset = false;
         for value in &self.values {

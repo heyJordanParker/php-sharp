@@ -1,7 +1,6 @@
 use indoc::indoc;
 use schemars::JsonSchema;
 
-use mago_allocator::Arena;
 use mago_reporting::Annotation;
 use mago_reporting::Issue;
 use mago_reporting::Level;
@@ -82,10 +81,7 @@ impl LintRule for NoRedundantBlockRule {
         Self { meta: Self::meta(), cfg: settings.config }
     }
 
-    fn check<'arena, A>(&self, ctx: &mut LintContext<'_, 'arena, A>, node: Node<'_, 'arena>)
-    where
-        A: Arena,
-    {
+    fn check<'arena>(&self, ctx: &mut LintContext<'_, 'arena>, node: Node<'_, 'arena>) {
         let Some(statements) = crate::rule::utils::misc::statement_list_of(node) else {
             return;
         };

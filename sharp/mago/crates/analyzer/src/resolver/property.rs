@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use foldhash::HashMap;
 use indexmap::IndexMap;
-use mago_allocator::Arena;
 use mago_bytes::trim_start_byte;
 use mago_codex::HASHED_CLASS;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
@@ -163,8 +162,8 @@ pub struct PropertyResolutionResult {
 
 /// Resolves all possible instance properties from an object expression and a member selector, for a read, or for a
 /// write of a value of the type `written`.
-pub fn resolve_instance_properties<'ctx, 'ast, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub fn resolve_instance_properties<'ctx, 'ast, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     object_expression: &'ast Expression<'arena>,
@@ -172,10 +171,7 @@ pub fn resolve_instance_properties<'ctx, 'ast, 'arena, A>(
     operator_span: Span,
     is_null_safe: bool,
     written: Option<&TUnion>,
-) -> Result<PropertyResolutionResult, AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<PropertyResolutionResult, AnalysisError> {
     let for_assignment = written.is_some();
     let mut result = PropertyResolutionResult::default();
 
@@ -663,14 +659,12 @@ where
 }
 
 /// Reports a write of `object.property` where `object` is readonly, spec section 13, once for the write.
-fn report_readonly_write<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_readonly_write(
+    context: &mut Context<'_, '_>,
     block_context: &BlockContext<'_>,
     object: &Expression<'_>,
     property: &ClassLikeMemberSelector<'_>,
-) where
-    A: Arena,
-{
+) {
     let receiver = quoted_source(context, object.span());
     let written = quoted_source(context, object.span().join(property.span()));
     let writer = readonly_writer(block_context.scope.get_function_like());
@@ -687,18 +681,15 @@ enum ExternalPropertyResolution {
     Invalid,
 }
 
-fn resolve_external_property<A>(
-    context: &mut Context<'_, '_, A>,
+fn resolve_external_property(
+    context: &mut Context<'_, '_>,
     class: Word,
     property: Word,
     span: Span,
     object: &TObject,
     for_assignment: bool,
     result: &mut PropertyResolutionResult,
-) -> Result<Option<ExternalPropertyResolution>, AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<Option<ExternalPropertyResolution>, AnalysisError> {
     if context.external_analysis_session.is_none() || !context.plugin_registry.may_have_property_type_provider() {
         return Ok(None);
     }
@@ -751,15 +742,13 @@ where
     })))
 }
 
-fn report_external_invalid_property_access<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_external_invalid_property_access(
+    context: &mut Context<'_, '_>,
     class: Word,
     property: Word,
     span: Span,
     for_assignment: bool,
-) where
-    A: Arena,
-{
+) {
     let class = context.codebase.get_class_like(class).map_or(class, |metadata| metadata.original_name);
     let property = display_member(context, class, property);
     let (code, action, direction) = if for_assignment {
@@ -783,14 +772,11 @@ fn report_external_invalid_property_access<A>(
 /// For a general enum type like `Color $c`, returns a union of all case literals:
 /// - `name` returns `'Red'|'Green'|'Blue'`
 /// - `value` returns `'red'|'green'|'blue'`
-fn resolve_enum_builtin_property<A>(
-    context: &Context<'_, '_, A>,
+fn resolve_enum_builtin_property(
+    context: &Context<'_, '_>,
     enum_type: &TEnum,
     prop_name: Word,
-) -> Option<ResolvedProperty>
-where
-    A: Arena,
-{
+) -> Option<ResolvedProperty> {
     let prop_str = trim_start_byte(prop_name.as_bytes(), b'$');
     if prop_str != b"name" && prop_str != b"value" {
         return None;
@@ -1085,10 +1071,7 @@ pub(crate) fn is_created_object(object_expr: &Expression) -> bool {
 
 /// The first method, in declaration order, that the struct `r#struct` declares on its objects and that returns the
 /// struct: a method that returns a changed copy, as spec section 10's `moved` does.
-fn first_copying_method<A>(context: &Context<'_, '_, A>, r#struct: &ClassLikeMetadata) -> Option<String>
-where
-    A: Arena,
-{
+fn first_copying_method(context: &Context<'_, '_>, r#struct: &ClassLikeMetadata) -> Option<String> {
     r#struct
         .methods
         .iter()
@@ -1108,8 +1091,8 @@ where
 
 /// Finds a property in a class, gets its type, and handles template localization. `written_atomic` is the receiver as
 /// it is typed, which is `object`'s type parameter when `object` is that type parameter's bound.
-fn find_property_in_class<'ctx, 'ast, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn find_property_in_class<'ctx, 'ast, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     class_id: Word,
@@ -1122,10 +1105,7 @@ fn find_property_in_class<'ctx, 'ast, 'arena, A>(
     written: Option<&TUnion>,
     result: &mut PropertyResolutionResult,
     has_magic_method: bool,
-) -> Option<ResolvedProperty>
-where
-    A: Arena,
-{
+) -> Option<ResolvedProperty> {
     let for_assignment = written.is_some();
     let Some(class_metadata) = context.codebase.get_class_like(class_id) else {
         report_non_existent_class_like(context, object_expr.span(), class_id);
@@ -1605,16 +1585,14 @@ where
 }
 
 /// Records references to child properties that can satisfy a `property_exists()` assertion.
-fn record_asserted_descendant_property_references<'ctx, A>(
-    context: &Context<'ctx, '_, A>,
+fn record_asserted_descendant_property_references<'ctx>(
+    context: &Context<'ctx, '_>,
     block_context: &BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     object: &TNamedObject,
     property_name: Word,
     for_assignment: bool,
-) where
-    A: Arena,
-{
+) {
     let property_name_without_dollar = word(trim_start_byte(property_name.as_bytes(), b'$'));
     if !type_has_property_assertion(object.get_intersection_types(), property_name_without_dollar) {
         return;
@@ -1670,16 +1648,13 @@ fn record_asserted_descendant_property_references<'ctx, A>(
 }
 
 /// Checks whether an asserted child property can be reached by the current instance access.
-fn is_asserted_descendant_property_accessible<'ctx, A>(
-    context: &Context<'ctx, '_, A>,
+fn is_asserted_descendant_property_accessible<'ctx>(
+    context: &Context<'ctx, '_>,
     block_context: &BlockContext<'ctx>,
     declaring_class: &ClassLikeMetadata,
     property: &PropertyMetadata,
     for_assignment: bool,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     if property.flags.is_static() {
         return false;
     }
@@ -1719,14 +1694,12 @@ where
 
 /// Localizes `member_type`, which `declaring_class` declares, for a read through `receiver`: the declaring class's type
 /// parameters become the receiver's type arguments, or the ones the receiver's class names in its header.
-pub(crate) fn localize_member_type<A>(
-    context: &Context<'_, '_, A>,
+pub(crate) fn localize_member_type(
+    context: &Context<'_, '_>,
     member_type: &mut TUnion,
     receiver: &TObject,
     declaring_class: &ClassLikeMetadata,
-) where
-    A: Arena,
-{
+) {
     if !declaring_class.template_types.is_empty()
         && let TObject::Named(receiver) = receiver
     {
@@ -1740,16 +1713,13 @@ pub(crate) fn localize_member_type<A>(
     }
 }
 
-pub fn localize_property_type<A>(
-    context: &Context<'_, '_, A>,
+pub fn localize_property_type(
+    context: &Context<'_, '_>,
     class_property_type: &TUnion,
     object_type_parameters: &[TUnion],
     property_class_metadata: &ClassLikeMetadata,
     property_declaring_class_metadata: &ClassLikeMetadata,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let template_types = get_receiver_type_arguments(
         context,
         object_type_parameters,
@@ -1768,15 +1738,12 @@ where
 /// spec section 11: its type parameters as the access gives them, written on the class, as in `Counter<Order>.count`,
 /// or by `class`'s header, as in `Orders.count` for `Orders : Counter<Order>`. Each type argument keeps its own
 /// statics, and a static method runs with them ahead of its own. None for a member of any other class.
-pub(crate) fn static_member_type_arguments<A>(
-    context: &Context<'_, '_, A>,
+pub(crate) fn static_member_type_arguments(
+    context: &Context<'_, '_>,
     class: Word,
     declaring_class: Word,
     type_arguments: Option<&[TUnion]>,
-) -> Option<Vec<TUnion>>
-where
-    A: Arena,
-{
+) -> Option<Vec<TUnion>> {
     let class = context.codebase.get_class_like(class)?;
     let declaring_class = context.codebase.get_class_like(declaring_class)?;
     if !declaring_class.flags.is_sharp() || declaring_class.template_types.is_empty() {
@@ -1816,15 +1783,12 @@ pub(crate) fn type_parameters(class: &ClassLikeMetadata) -> Vec<TUnion> {
 
 /// The type arguments a receiver of `receiver_class` with `receiver_type_parameters` gives its class's type
 /// parameters and the ones of `declaring_class`, which declares the member it reads.
-fn get_receiver_type_arguments<A>(
-    context: &Context<'_, '_, A>,
+fn get_receiver_type_arguments(
+    context: &Context<'_, '_>,
     receiver_type_parameters: &[TUnion],
     receiver_class: &ClassLikeMetadata,
     declaring_class: &ClassLikeMetadata,
-) -> HashMap<Word, HashMap<GenericParent, TUnion>>
-where
-    A: Arena,
-{
+) -> HashMap<Word, HashMap<GenericParent, TUnion>> {
     let mut template_types = get_template_types_for_class_member(
         context,
         Some(declaring_class),
@@ -1851,18 +1815,15 @@ where
 /// `type_arguments`. The last expansion binds no `Self`, so a `Self` that a receiver's type argument holds stays the
 /// class that wrote it, and evaluates the kept derived types against the replaced types. Where `declaring_class` is a
 /// PHP trait, its `self` in what the member gives, or in what its method value returns, is `calling_class`.
-pub(crate) fn specialize_member_type<A>(
-    context: &Context<'_, '_, A>,
+pub(crate) fn specialize_member_type(
+    context: &Context<'_, '_>,
     receiver: &TObject,
     self_parameter: Option<&TGenericParameter>,
     declaring_class: &ClassLikeMetadata,
     calling_class: Word,
     type_arguments: &TemplateResult,
     expand_member: impl FnOnce(&TypeExpansionOptions) -> TUnion,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let intersection_parts = receiver.get_intersection_types().unwrap_or_default();
     let receiver_class =
         receiver.get_name().and_then(|name| context.codebase.get_class_like(name)).unwrap_or(declaring_class);
@@ -1935,14 +1896,11 @@ where
 
 /// The declared type of the property `property_name` read through `receiver`, from its first object that declares it,
 /// localized by `localize_member_type`.
-pub(crate) fn get_localized_property_type<A>(
-    context: &Context<'_, '_, A>,
+pub(crate) fn get_localized_property_type(
+    context: &Context<'_, '_>,
     receiver: &TUnion,
     property_name: Word,
-) -> Option<TUnion>
-where
-    A: Arena,
-{
+) -> Option<TUnion> {
     receiver.types.iter().find_map(|atomic| {
         let TAtomic::Object(object) = atomic else {
             return None;
@@ -1957,15 +1915,13 @@ where
     })
 }
 
-fn update_template_types<A>(
-    context: &Context<'_, '_, A>,
+fn update_template_types(
+    context: &Context<'_, '_>,
     template_types: &mut HashMap<Word, HashMap<GenericParent, TUnion>>,
     property_class_metadata: &ClassLikeMetadata,
     lhs_type_params: &[TUnion],
     property_declaring_class_metadata: &ClassLikeMetadata,
-) where
-    A: Arena,
-{
+) {
     if !template_types.is_empty() && !property_class_metadata.template_types.is_empty() {
         for (param_offset, lhs_param_type) in lhs_type_params.iter().enumerate() {
             let mut i = -1;
@@ -2026,16 +1982,14 @@ fn update_template_types<A>(
 }
 
 /// Reports an error for a property access on a `null` or `void` value.
-fn report_access_on_null<'ctx, A>(
-    context: &mut Context<'ctx, '_, A>,
+fn report_access_on_null<'ctx>(
+    context: &mut Context<'ctx, '_>,
     block_context: &BlockContext<'ctx>,
     object_span: Span,
     operator_span: Span,
     is_always_null: bool,
     from_void: bool,
-) where
-    A: Arena,
-{
+) {
     match (from_void, is_always_null) {
         (true, true) => {
             context.collector.report_with_code(
@@ -2109,15 +2063,13 @@ fn report_access_on_null<'ctx, A>(
 
 /// Reports a nullsafe operator on an object that is never `null`. `called` is whether the operator calls the object
 /// itself, as PHP#'s `f?.(x)` does, which a plain call replaces.
-pub(crate) fn check_redundant_nullsafe<'arena, A>(
-    context: &mut Context<'_, 'arena, A>,
+pub(crate) fn check_redundant_nullsafe<'arena>(
+    context: &mut Context<'_, 'arena>,
     operator_span: Span,
     object_expr: &Expression<'arena>,
     object_type: &TUnion,
     called: bool,
-) where
-    A: Arena,
-{
+) {
     // Spec section 14.4: `?.` skips the rest of its chain, so the null an earlier `?.` of the same chain gives never
     // reaches a later link.
     let link_type;
@@ -2174,15 +2126,13 @@ pub(crate) fn check_redundant_nullsafe<'arena, A>(
 
 /// Reports a property access on `atomic_type`, which is not an object. A PHP# message names the type the code wrote,
 /// `written_type`, such as the type parameter whose bound `atomic_type` is.
-fn report_access_on_non_object<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_access_on_non_object(
+    context: &mut Context<'_, '_>,
     atomic_type: &TAtomic,
     written_type: &TAtomic,
     selector: &ClassLikeMemberSelector,
     object_span: Span,
-) where
-    A: Arena,
-{
+) {
     let type_str = display_atomic(context, if context.dialect.is_sharp() { written_type } else { atomic_type });
     context.collector.report_with_code(
         if atomic_type.is_mixed() { IssueCode::MixedPropertyAccess } else { IssueCode::InvalidPropertyAccess },
@@ -2197,16 +2147,13 @@ fn report_access_on_non_object<A>(
 /// The type of the element of the tuple `tuple`, whose `elements` it has, that `name` names, spec section 30, which reads
 /// a named element as C# does. A name the tuple does not write, and a write, which a tuple never takes, are errors, and
 /// give `None`.
-pub(crate) fn resolve_tuple_element<'tuple, A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn resolve_tuple_element<'tuple>(
+    context: &mut Context<'_, '_>,
     tuple: &TAtomic,
     elements: &[(&'tuple TUnion, Option<Word>)],
     name: &LocalIdentifier,
     for_assignment: bool,
-) -> Option<&'tuple TUnion>
-where
-    A: Arena,
-{
+) -> Option<&'tuple TUnion> {
     let written = display_atomic(context, tuple);
     let named = elements.iter().find(|(_, element)| element.is_some_and(|element| element.as_bytes() == name.value));
     let issue = match named {
@@ -2238,14 +2185,12 @@ where
     None
 }
 
-fn report_ambiguous_access<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_ambiguous_access(
+    context: &mut Context<'_, '_>,
     selector: &ClassLikeMemberSelector,
     object_span: Span,
     object_type: &str,
-) where
-    A: Arena,
-{
+) {
     context.collector.report_with_code(
         IssueCode::AmbiguousObjectPropertyAccess,
         Issue::warning(format!("Cannot statically verify property access on a generic `{object_type}` type."))
@@ -2257,15 +2202,13 @@ fn report_ambiguous_access<A>(
     );
 }
 
-fn report_possibly_non_existent_property<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_possibly_non_existent_property(
+    context: &mut Context<'_, '_>,
     object_type: &TUnion,
     prop_name: Word,
     selector_span: Span,
     object_span: Span,
-) where
-    A: Arena,
-{
+) {
     let object_type = display_type(context, object_type);
 
     context.collector.report_with_code(
@@ -2288,17 +2231,14 @@ fn report_possibly_non_existent_property<A>(
 /// PHP# read `x.name` is the property's, of `property_type`, as in PHP, unless the code takes it as a function the
 /// property's type does not fit, where the property's value would be an error: there it is the value of the method
 /// `name`.
-fn reads_method_over_property<A>(
-    context: &Context<'_, '_, A>,
+fn reads_method_over_property(
+    context: &Context<'_, '_>,
     artifacts: &AnalysisArtifacts,
     property_type: &TUnion,
     class_id: Word,
     method_name: Word,
     read_span: Span,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     context.dialect.is_sharp()
         && context.codebase.method_exists(class_id, method_name)
         && artifacts.get_expected_type(&read_span).is_some_and(|expected| {
@@ -2321,8 +2261,8 @@ where
 /// the closure's type, as `specialize_member_type` gives a call of the method on `receiver`, or on the intersection
 /// part of it that has the method, with `Self` bound to `self_parameter` when the receiver is typed by that type
 /// parameter. A generic method's value has the type arguments [`fix_type_arguments`] gives the read at `read_span`.
-pub(crate) fn resolve_method_value<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn resolve_method_value(
+    context: &mut Context<'_, '_>,
     block_context: &BlockContext<'_>,
     artifacts: &mut AnalysisArtifacts,
     receiver: &TObject,
@@ -2330,10 +2270,7 @@ pub(crate) fn resolve_method_value<A>(
     method_name: Word,
     access_span: Span,
     read_span: Span,
-) -> Option<TUnion>
-where
-    A: Arena,
-{
+) -> Option<TUnion> {
     if !context.dialect.is_sharp() {
         return None;
     }
@@ -2410,14 +2347,11 @@ where
 
 /// Refuses the value read at `read_span` of a method that changes its collection, which takes `parameters` after the
 /// collection, since a function value holds a copy of the collection, and gives the refused type.
-fn report_changing_method_value<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_changing_method_value(
+    context: &mut Context<'_, '_>,
     read_span: Span,
     parameters: &[FunctionLikeParameterMetadata],
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let written = quoted_source(context, read_span);
     let parameters: Vec<String> =
         parameters.iter().map(|parameter| parameter.name.0.as_str_lossy().trim_start_matches('$').to_owned()).collect();
@@ -2443,16 +2377,13 @@ where
 /// parameter, the receiver. The type parameters of the extension's block take what the receiver gives them, as
 /// [`receiver_type_arguments`] fixes them for a call, and the method's own take theirs from the function type the read
 /// goes into, as [`fix_type_arguments`] fixes a generic method's.
-pub(crate) fn resolve_extension_value<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn resolve_extension_value(
+    context: &mut Context<'_, '_>,
     artifacts: &mut AnalysisArtifacts,
     extension: MethodIdentifier,
     receiver: &TUnion,
     read_span: Span,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let codebase = context.codebase;
     let class = extension.get_class_name();
     let Some(metadata) = codebase.get_method_by_id(&extension) else {
@@ -2483,18 +2414,15 @@ where
 /// the function's signature, with the type arguments of a `@template` function from the function type the read goes
 /// into, as [`fix_type_arguments`] fixes a generic method's. A function that changes a variable it is given, as a
 /// `fill(array &$pages)` does, is no value, since PHP# passes every argument by value.
-pub(crate) fn resolve_function_value<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn resolve_function_value(
+    context: &mut Context<'_, '_>,
     block_context: &BlockContext<'_>,
     artifacts: &mut AnalysisArtifacts,
     name: Word,
     function: &FunctionLikeMetadata,
     written: &str,
     read_span: Span,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     artifacts.symbol_references.add_reference_to_symbol(
         &block_context.scope,
         ascii_lowercase_word(name.as_bytes()),
@@ -2543,18 +2471,15 @@ fn unfixed_type_arguments(method: &FunctionLikeMetadata) -> TemplateResult {
 /// lowering, and one nothing fixes is refused, as C#'s CS0411, while one a parameter type fixes outside its bound is
 /// left to the bound's own issue. A plain PHP method's `@template` types never reach the engine, so its value stays
 /// PHP's first-class callable, and none is recorded.
-fn fix_type_arguments<A>(
-    context: &mut Context<'_, '_, A>,
+fn fix_type_arguments(
+    context: &mut Context<'_, '_>,
     artifacts: &mut AnalysisArtifacts,
     value: TUnion,
     method: &FunctionLikeMetadata,
     method_name: &str,
     span: Span,
     mut template_result: TemplateResult,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let templates = &method.template_types;
     let mut violated_templates = WordSet::default();
     // A type argument `template_result` already holds, an extension block's that its receiver fixed, stays as it is, as
@@ -2650,16 +2575,14 @@ pub(crate) fn public_getter(codebase: &CodebaseMetadata, class: Word, property: 
         .then(|| format!("{}()", method.original_name))
 }
 
-fn report_non_existent_property<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_non_existent_property(
+    context: &mut Context<'_, '_>,
     classname: Word,
     prop_name: Word,
     selector_span: Span,
     object_span: Span,
     is_sealed_object: bool, // `true` if we are accessing undefined prop on `object{foo: string}` type, not an actual class
-) where
-    A: Arena,
-{
+) {
     let class_kind_str = context.codebase.get_class_like(classname).map_or("class", |m| m.kind.as_str());
     let getter = public_getter(context.codebase, classname, prop_name.as_bytes());
     let classname = display_class_like_name(context, classname);
@@ -2710,15 +2633,13 @@ fn report_non_existent_property<A>(
 /// Reports `class.name`, read, or written with a value of the type `written`, at `span`, where `class` is a PHP# class
 /// whose plain PHP parent's `__get` or `__set` would serve it, spec section 14.3, with the `extern` property that
 /// declares it: of the written value's type, and `set` where the class inherits `__set`.
-fn report_undeclared_stored_property<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_undeclared_stored_property(
+    context: &mut Context<'_, '_>,
     class: &ClassLikeMetadata,
     name: Word,
     written: Option<&TUnion>,
     span: Span,
-) where
-    A: Arena,
-{
+) {
     let class_name = display_class_like_name(context, class.original_name);
     let property = display_property_name(context, name);
     let declared = written.map_or_else(
@@ -2742,16 +2663,14 @@ fn report_undeclared_stored_property<A>(
     );
 }
 
-pub(super) fn report_non_documented_property<A>(
-    context: &mut Context<'_, '_, A>,
+pub(super) fn report_non_documented_property(
+    context: &mut Context<'_, '_>,
     obj_span: Span,
     selector_span: Span,
     classname: Word,
     property_name: Word,
     for_assignment: bool,
-) where
-    A: Arena,
-{
+) {
     if classname.as_bytes().eq_ignore_ascii_case(b"stdClass") {
         // Special case: we don't report undocumented properties on stdClass
         return;
@@ -2787,17 +2706,15 @@ pub(super) fn report_non_documented_property<A>(
 
 /// Reports a warning when a property is found in a mixin but the target class lacks __get/__set.
 /// This is a warning because a subclass might implement __get/__set.
-fn report_possibly_non_existent_mixin_property<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_possibly_non_existent_mixin_property(
+    context: &mut Context<'_, '_>,
     obj_span: Span,
     selector_span: Span,
     classname: Word,
     prop_name: Word,
     mixin_classname: Word,
     magic_method_name: &str,
-) where
-    A: Arena,
-{
+) {
     let mixin_classname = display_class_like_name(context, mixin_classname);
     let classname = display_class_like_name(context, classname);
     context.collector.report_with_code(
@@ -2823,17 +2740,15 @@ fn report_possibly_non_existent_mixin_property<A>(
     );
 }
 
-fn report_non_existent_mixin_property<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_non_existent_mixin_property(
+    context: &mut Context<'_, '_>,
     obj_span: Span,
     selector_span: Span,
     classname: Word,
     prop_name: Word,
     mixin_classname: Word,
     magic_method_name: &str,
-) where
-    A: Arena,
-{
+) {
     let mixin_classname = display_class_like_name(context, mixin_classname);
     let classname = display_class_like_name(context, classname);
     context.collector.report_with_code(
@@ -2856,16 +2771,14 @@ fn report_non_existent_mixin_property<A>(
     );
 }
 
-pub(super) fn report_magic_property_without_get_set_method<A>(
-    context: &mut Context<'_, '_, A>,
+pub(super) fn report_magic_property_without_get_set_method(
+    context: &mut Context<'_, '_>,
     obj_span: Span,
     selector_span: Span,
     classname: Word,
     property_name: Word,
     for_assignment: bool,
-) where
-    A: Arena,
-{
+) {
     let magic_method_name = if for_assignment { "__set" } else { "__get" };
     let access_type = if for_assignment { "write to" } else { "read from" };
     let classname = display_class_like_name(context, classname);
@@ -2910,17 +2823,14 @@ fn type_has_property_assertion(intersection_types: Option<&[TAtomic]>, property_
 /// Returns Some(ResolvedProperty) if the property is found in a mixin, None otherwise.
 /// When the mixin type is a generic parameter (e.g., `@mixin T`), tries to resolve it
 /// using the outer_object's type_parameters.
-fn find_property_in_mixins<A>(
-    context: &Context<'_, '_, A>,
+fn find_property_in_mixins(
+    context: &Context<'_, '_>,
     class_metadata: &ClassLikeMetadata,
     outer_object: &TObject,
     mixins: &[TypeMetadata],
     prop_name: Word,
     for_assignment: bool,
-) -> Option<ResolvedProperty>
-where
-    A: Arena,
-{
+) -> Option<ResolvedProperty> {
     for mixin_type in mixins {
         for mixin_atomic in mixin_type.type_union.types.as_ref() {
             match mixin_atomic {
@@ -2991,15 +2901,12 @@ where
 }
 
 /// Searches for a property in a single mixin class.
-fn find_property_in_single_mixin<A>(
-    context: &Context<'_, '_, A>,
+fn find_property_in_single_mixin(
+    context: &Context<'_, '_>,
     mixin_class_name: Word,
     prop_name: Word,
     for_assignment: bool,
-) -> Option<ResolvedProperty>
-where
-    A: Arena,
-{
+) -> Option<ResolvedProperty> {
     let mixin_metadata = context.codebase.get_class_like(mixin_class_name)?;
     // Mixin access is always external, so a non-public real property defers to a magic
     // `@property*` annotation when the mixin class documents one.
@@ -3010,15 +2917,12 @@ where
 
 /// Searches for a property in intersection types of a named object.
 /// For example, if the type is `Foo&Baz`, this will look for the property on `Baz`.
-fn find_property_in_intersection_types<A>(
-    context: &Context<'_, '_, A>,
+fn find_property_in_intersection_types(
+    context: &Context<'_, '_>,
     named_object: &TNamedObject,
     prop_name: Word,
     for_assignment: bool,
-) -> Option<ResolvedProperty>
-where
-    A: Arena,
-{
+) -> Option<ResolvedProperty> {
     let intersection_types = named_object.get_intersection_types()?;
 
     for atomic in intersection_types {

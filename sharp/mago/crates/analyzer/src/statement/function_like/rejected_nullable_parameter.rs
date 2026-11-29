@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_bytes::BytesDisplay;
 use mago_codex::metadata::function_like::FunctionLikeMetadata;
 use mago_codex::ttype::union::TUnion;
@@ -39,16 +38,14 @@ use crate::utils::misc::unwrap_expression;
 /// A parameter is rejected when every read of it that may still be null is such a check, and it is no longer null
 /// where the body ends. `block_context` is the method's context after its body, and `artifacts` holds the types the
 /// body's expressions were analyzed with.
-pub fn check_rejected_nullable_parameters<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub fn check_rejected_nullable_parameters<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     method: &'ctx FunctionLikeMetadata,
     parameters: &[FunctionLikeParameter<'arena>],
     body: FunctionLikeBody<'_, 'arena>,
     block_context: &BlockContext<'ctx>,
     artifacts: &AnalysisArtifacts,
-) where
-    A: Arena,
-{
+) {
     for (parameter, metadata) in parameters.iter().zip(&method.parameters) {
         if parameter.is_promoted_property()
             || parameter.ampersand.is_some()
@@ -96,14 +93,12 @@ pub(crate) fn writes_null(written: &TUnion) -> bool {
     written.has_null() || written.has_nullable_mixed() || written.is_void()
 }
 
-fn report_rejected_nullable_parameter<'arena, A>(
-    context: &mut Context<'_, 'arena, A>,
+fn report_rejected_nullable_parameter<'arena>(
+    context: &mut Context<'_, 'arena>,
     method: &FunctionLikeMetadata,
     parameter: &FunctionLikeParameter<'arena>,
     rejections: &[Span],
-) where
-    A: Arena,
-{
+) {
     let name = BytesDisplay(parameter.variable.name);
     let hint_span = parameter.hint.as_ref().map_or(parameter.variable.span, HasSpan::span);
     let non_null_hint = context

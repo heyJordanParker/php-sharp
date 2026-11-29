@@ -1,5 +1,4 @@
 use indoc::indoc;
-use mago_allocator::Arena;
 use schemars::JsonSchema;
 
 use mago_reporting::Annotation;
@@ -94,10 +93,7 @@ impl LintRule for ArrayStyleRule {
         Self { meta: Self::meta(), cfg: settings.config }
     }
 
-    fn check<'arena, A>(&self, ctx: &mut LintContext<'_, 'arena, A>, node: Node<'_, 'arena>)
-    where
-        A: Arena,
-    {
+    fn check<'arena>(&self, ctx: &mut LintContext<'_, 'arena>, node: Node<'_, 'arena>) {
         match node {
             Node::LegacyArray(arr) if ArrayStyleOption::Short == self.cfg.style => {
                 let issue = Issue::new(self.cfg.level(), "Short array style `[..]` is preferred over `array(..)`.")
@@ -140,10 +136,7 @@ impl LintRule for ArrayStyleRule {
 ///
 /// There, `[..]` is a short list, not an array, and `array(..)` would not parse; the long
 /// form is `list(..)`, which this rule does not enforce.
-fn is_destructuring_target<A>(ctx: &LintContext<'_, '_, A>) -> bool
-where
-    A: Arena,
-{
+fn is_destructuring_target(ctx: &LintContext<'_, '_>) -> bool {
     let mut child_span = None;
     let mut depth = 0;
     while let Some(parent) = ctx.get_nth_parent(depth) {

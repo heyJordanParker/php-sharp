@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use schemars::JsonSchema;
 use std::sync::LazyLock;
 
@@ -87,10 +86,7 @@ impl LintRule for PslArrayFunctionsRule {
         Self { meta: Self::meta(), cfg: settings.config }
     }
 
-    fn check<'arena, A>(&self, ctx: &mut LintContext<'_, 'arena, A>, node: Node<'_, 'arena>)
-    where
-        A: Arena,
-    {
+    fn check<'arena>(&self, ctx: &mut LintContext<'_, 'arena>, node: Node<'_, 'arena>) {
         let Node::FunctionCall(function_call) = node else {
             return;
         };

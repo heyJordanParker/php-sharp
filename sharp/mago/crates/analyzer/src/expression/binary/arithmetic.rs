@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -50,15 +49,12 @@ use crate::utils::names::display_type;
 use crate::utils::quoted_source;
 
 #[inline]
-pub fn analyze_arithmetic_operation<'ctx, 'arena, A>(
+pub fn analyze_arithmetic_operation<'ctx, 'arena>(
     binary: &Binary<'arena>,
-    context: &mut Context<'ctx, 'arena, A>,
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     // A PHP# chain of `+`, as `"1.0 / " + count + " as weight"`, is one join, so its outermost `+` reports a string
     // joined with another value once, with help that writes the whole chain as a template.
     let joins = context.dialect.is_sharp() && is_join(binary);
@@ -93,10 +89,7 @@ fn is_join(binary: &Binary<'_>) -> bool {
 
 /// Reports the `+` at `failed` of the chain of `+` that `chain` ends, which joins a string with another value, spec
 /// section 18, with help that writes the whole chain as the template that joins it.
-fn report_join<A>(context: &mut Context<'_, '_, A>, artifacts: &AnalysisArtifacts, chain: &Binary<'_>, failed: Span)
-where
-    A: Arena,
-{
+fn report_join(context: &mut Context<'_, '_>, artifacts: &AnalysisArtifacts, chain: &Binary<'_>, failed: Span) {
     let mut joins = vec![chain];
     while let Expression::Binary(inner) = joins[joins.len() - 1].lhs
         && is_join(inner)
@@ -131,10 +124,7 @@ where
 /// The template that joins `operands`, the operands of a chain of `+` in order: a string literal's or a template's text
 /// as it is written, and every other value between `${` and `}`. The numbers a chain adds before its first string are
 /// one value, as `count + 1` in `count + 1 + " items"`.
-fn template_of<A>(context: &Context<'_, '_, A>, artifacts: &AnalysisArtifacts, operands: &[&Expression<'_>]) -> String
-where
-    A: Arena,
-{
+fn template_of(context: &Context<'_, '_>, artifacts: &AnalysisArtifacts, operands: &[&Expression<'_>]) -> String {
     let source =
         |span: Span| String::from_utf8_lossy(&context.source_file.contents[span.to_range_usize()]).into_owned();
     let numbers = operands
@@ -179,15 +169,12 @@ where
 
 /// Gives the arithmetic or join `binary`, whose operands are analyzed, its type, and reports what its operation can't
 /// run on.
-fn analyze_operation<'ctx, 'arena, A>(
+fn analyze_operation<'ctx, 'arena>(
     binary: &Binary<'arena>,
-    context: &mut Context<'ctx, 'arena, A>,
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     let fallback = Rc::new(get_mixed());
     let left_type = artifacts.get_rc_expression_type(&binary.lhs).cloned().unwrap_or_else(|| Rc::clone(&fallback));
     let right_type = artifacts.get_rc_expression_type(&binary.rhs).cloned().unwrap_or_else(|| Rc::clone(&fallback));
@@ -698,10 +685,7 @@ where
 }
 
 #[inline]
-fn is_arithmetic_compatible_generic<A>(context: &Context<'_, '_, A>, union: &TUnion, other_union: &TUnion) -> bool
-where
-    A: Arena,
-{
+fn is_arithmetic_compatible_generic(context: &Context<'_, '_>, union: &TUnion, other_union: &TUnion) -> bool {
     if !union.is_single() {
         return false;
     }
@@ -728,14 +712,7 @@ where
 }
 
 /// Reports the `side` operand of `mixed` type, which a PHP# file names `Any` or `Any?`.
-fn report_mixed_operand<A>(
-    context: &mut Context<'_, '_, A>,
-    operand: &Expression<'_>,
-    operand_type: &TUnion,
-    side: &str,
-) where
-    A: Arena,
-{
+fn report_mixed_operand(context: &mut Context<'_, '_>, operand: &Expression<'_>, operand_type: &TUnion, side: &str) {
     let side_name = side.to_ascii_lowercase();
     let (operand_name, note, help) = if context.dialect.is_sharp() {
         (
@@ -769,16 +746,13 @@ pub fn assign_arithmetic_type(artifacts: &mut AnalysisArtifacts, cond_type: TUni
 }
 
 /// Infer the sign of `left - right` from an exact, active variable relation.
-fn infer_subtraction_type_from_active_relation<'ctx, 'arena, A>(
-    context: &Context<'ctx, 'arena, A>,
+fn infer_subtraction_type_from_active_relation<'ctx, 'arena>(
+    context: &Context<'ctx, 'arena>,
     block_context: &BlockContext<'ctx>,
     binary: &Binary<'arena>,
     left_type: &TUnion,
     right_type: &TUnion,
-) -> Option<TUnion>
-where
-    A: Arena,
-{
+) -> Option<TUnion> {
     if !matches!(binary.operator, BinaryOperator::Subtraction(_))
         || left_type.get_minimum_int_value().is_none()
         || right_type.get_minimum_int_value().is_none()
@@ -1062,10 +1036,7 @@ fn calculate_int_arithmetic(op: &BinaryOperator<'_>, left: TInteger, right: TInt
 }
 
 /// Compose two array shapes under PHP's `+` operator.
-fn compose_array_plus<A>(left: &TArray, right: &TArray, context: &Context<'_, '_, A>) -> Vec<TAtomic>
-where
-    A: Arena,
-{
+fn compose_array_plus(left: &TArray, right: &TArray, context: &Context<'_, '_>) -> Vec<TAtomic> {
     if let (TArray::Keyed(left_keyed), TArray::Keyed(right_keyed)) = (left, right) {
         let composed = compose_keyed_plus(left_keyed, right_keyed);
         return vec![TAtomic::Array(TArray::Keyed(composed))];
@@ -1223,16 +1194,13 @@ fn definite_arithmetic_runtime_error(op: &BinaryOperator<'_>, right: &TAtomic) -
 /// (spec section 24). The message quotes the one fix for the code written: a `float` base, as `2.0 ** -1`. A
 /// compound `x **= -2` writes its result back into `x`, so its fix is to make `x` a `float`. An exponent the code
 /// cannot know is left to the engine. Returns whether it reported.
-fn report_int_raised_to_a_negative_literal<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_int_raised_to_a_negative_literal(
+    context: &mut Context<'_, '_>,
     binary: &Binary<'_>,
     operator: Span,
     left_type: &TUnion,
     right_type: &TUnion,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     if !left_type.is_int() || right_type.get_single_literal_int_value().is_none_or(|exponent| exponent >= 0) {
         return false;
     }

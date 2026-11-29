@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_codex::ttype::add_optional_union_type;
 use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::object::TObject;
@@ -29,15 +28,12 @@ use crate::resolver::class_name::generic_class_type;
 use crate::utils::names::display_type;
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for ClassConstantAccess<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         analyze_class_constant_access(context, block_context, artifacts, self.class, &self.constant, self.span(), false)
     }
 }
@@ -45,18 +41,15 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for ClassConstantAccess<'arena> {
 /// Analyzes the class constant or enum case `class::constant`, which spans `span`: PHP's `Class::NAME`, or PHP#'s
 /// `Class.name` when the class has a constant or enum case by that name. `Self.name`, whose `Self` is no value to
 /// analyze, is `class_is_analyzed`.
-pub(crate) fn analyze_class_constant_access<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub(crate) fn analyze_class_constant_access<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     class: &Expression<'arena>,
     constant: &ClassLikeConstantSelector<'arena>,
     span: Span,
     class_is_analyzed: bool,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     let resolution = resolve_class_constants(context, block_context, artifacts, class, constant, class_is_analyzed)?;
 
     let mut resulting_type = if resolution.has_ambiguous_path { Some(get_mixed()) } else { None };
@@ -99,15 +92,13 @@ where
 /// `class.case` at `span` gives `case_type`: those it writes, as `Lookup<int>.Missing`, or else those of the declared
 /// type it goes into, as `Lookup<int> lookup = Lookup.Missing;`. The bridge reads them where the analysis records them.
 /// A read that has neither is refused, as a call none of whose type arguments is fixed is.
-fn give_case_type_arguments<A>(
-    context: &mut Context<'_, '_, A>,
+fn give_case_type_arguments(
+    context: &mut Context<'_, '_>,
     artifacts: &mut AnalysisArtifacts,
     class: &Expression<'_>,
     span: Span,
     case_type: &mut TUnion,
-) where
-    A: Arena,
-{
+) {
     let codebase = context.codebase;
     let [TAtomic::Object(TObject::Named(case))] = case_type.types.as_ref() else {
         return;

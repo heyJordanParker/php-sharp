@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_codex::context::ScopeContext;
 use mago_word::Word;
 use mago_word::concat_word;
@@ -77,15 +76,12 @@ use crate::utils::names::display_sharp_type;
 use crate::utils::names::display_type;
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for Method<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         let method = MethodParts::of_method(self);
         check_method_name(self, context, block_context);
 
@@ -111,10 +107,7 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Method<'arena> {
 /// Refuses a PHP# `toString()`, declared at `name` in `class`, that is not `string toString()`, spec section 18: an
 /// instance method with no required parameter that returns `string`. A template shows a value by the text it returns,
 /// and so does every conversion of the value to text, which calls it with no arguments.
-fn check_to_string<A>(context: &mut Context<'_, '_, A>, class: &ClassLikeMetadata, name: Span)
-where
-    A: Arena,
-{
+fn check_to_string(context: &mut Context<'_, '_>, class: &ClassLikeMetadata, name: Span) {
     let Some(method) = context.codebase.get_method(class.name, word("toString")) else {
         unreachable!("the codex scans each method the analyzer analyzes");
     };
@@ -154,10 +147,7 @@ where
 /// Warns on a PHP# method named out of camel case, spec section 24, unless it keeps a parent's name: a plain PHP class's
 /// or interface's, or a PHP# interface's, which takes no `override`. The constructor, the one method without a return
 /// type, carries its class's name, and semantics reports a `__Something__` name.
-fn check_method_name<A>(method: &Method<'_>, context: &mut Context<'_, '_, A>, block_context: &BlockContext<'_>)
-where
-    A: Arena,
-{
+fn check_method_name(method: &Method<'_>, context: &mut Context<'_, '_>, block_context: &BlockContext<'_>) {
     let name = method.name.value;
     if !context.dialect.is_sharp()
         || method.return_type_hint.is_none()
@@ -183,15 +173,12 @@ where
 /// `public int hash()`, its own or a parent's, so equal values hash alike. An operator a class cannot declare, which
 /// semantics refuses, is no method.
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for Operator<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         let Some(method) = MethodParts::of_operator(self) else {
             return Ok(());
         };
@@ -210,15 +197,12 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Operator<'arena> {
 /// A PHP# indexer analyzes each of its accessors as the `ArrayAccess` method it runs as, `offsetGet` or `offsetSet`,
 /// spec section 6. An accessor semantics refuses has none.
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for Indexer<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         for accessor in &self.accessors {
             let Some(method) = MethodParts::of_indexer_accessor(context.arena, self, accessor) else {
                 continue;
@@ -234,15 +218,12 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Indexer<'arena> {
 /// A PHP# named constructor analyzes as the static method it runs as, spec section 9.1. Its `: this(…)` creates the
 /// object with the main constructor, and its body runs on that object.
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for NamedConstructor<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         let method = MethodParts::of_named_constructor(self);
 
         analyze_method(&method, self.initializer.as_ref(), word(self.name.value), context, block_context, artifacts)
@@ -253,15 +234,12 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for NamedConstructor<'arena> {
 /// A PHP# extension's methods and computed properties analyze as the static methods they run as, spec section 26, each
 /// with the extension's receiver as its first parameter. Semantics refuses every other member.
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for Extension<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         for member in &self.members {
             let method = match member {
                 ClassLikeMember::Method(method) => MethodParts::of_extension_method(context.arena, self, method),
@@ -288,10 +266,7 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Extension<'arena> {
 /// [`mago_codex::metadata::CodebaseMetadata::get_classes_hidden_by_extension`] finds them: the real member always wins,
 /// so the extension member never runs. On a union receiver, only when every part that is not `null` has the member. A
 /// class's `__call` and `__get` declare no member, so the extension runs in their place.
-fn check_hidden_member<A>(context: &mut Context<'_, '_, A>, class: &ClassLikeMetadata, member: &MethodParts<'_, '_>)
-where
-    A: Arena,
-{
+fn check_hidden_member(context: &mut Context<'_, '_>, class: &ClassLikeMetadata, member: &MethodParts<'_, '_>) {
     let extension = MethodIdentifier::new(class.name, class.method_key(word(member.name)));
     let Some(receiver) = context
         .codebase
@@ -351,17 +326,14 @@ where
 
 /// Analyzes a method, which messages name as `member` of its class, and returns its class when the method was
 /// analyzed. A PHP# constructor's `initializer` runs before its body.
-fn analyze_method<'ctx, 'ast, 'arena, A>(
+fn analyze_method<'ctx, 'ast, 'arena>(
     method: &MethodParts<'ast, 'arena>,
     initializer: Option<&'ast ConstructorInitializer<'arena>>,
     member: Word,
-    context: &mut Context<'ctx, 'arena, A>,
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
-) -> Result<Option<&'ctx ClassLikeMetadata>, AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<Option<&'ctx ClassLikeMetadata>, AnalysisError> {
     let name = method.name;
 
     analyze_attributes(context, block_context, artifacts, method.attribute_lists.as_slice(), AttributeTarget::Method)?;
@@ -595,15 +567,12 @@ where
 /// class without a constructor takes `: super()`, which does nothing, and no arguments, as C#'s `object()` does. A named
 /// constructor's `: this(…)` creates its object with the main constructor, so its arguments are checked against that
 /// constructor. Semantics refuses `: this(…)` on the main constructor and `: super(…)` on a named one.
-pub(crate) fn analyze_constructor_initializer<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub(crate) fn analyze_constructor_initializer<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     initializer: &ConstructorInitializer<'arena>,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     let is_named = block_context.scope.get_function_like().is_some_and(|method| method.flags.is_named_constructor());
     let Some(class) = block_context
         .scope
@@ -663,14 +632,12 @@ where
 /// Spec section 9.1: PHP# has no implicit `super()`, so the constructor of a class whose base class has one calls it
 /// with `: super(…)`. A class without a constructor gets one for its initial values that are not constant, which calls
 /// the base class's constructor without arguments, so it declares its own when that base class's constructor takes any.
-pub(super) fn check_super_call<A>(
-    context: &mut Context<'_, '_, A>,
+pub(super) fn check_super_call(
+    context: &mut Context<'_, '_>,
     class: &ClassLikeMetadata,
     members: &[ClassLikeMember<'_>],
     name_span: Span,
-) where
-    A: Arena,
-{
+) {
     // Spec section 32: PHPUnit creates a test class with each test's name and passes it to `TestCase` itself, so a test
     // class's constructor takes only its services and calls no super.
     if context.codebase.class_extends(class.name, word(TEST_CASE)) {
@@ -776,13 +743,11 @@ pub(super) fn check_super_call<A>(
 /// provider gives, and a method that runs before or after each test takes none. Reports each parameter of a `[Test]`
 /// method that no `[DataProvider]`, `[DataProviderExternal]` or `[TestWith]` gives values, and each parameter of a
 /// `[Before]` or `[After]` method, in a class that extends PHPUnit's `TestCase`.
-pub(super) fn check_test_method_parameters<A>(
-    context: &mut Context<'_, '_, A>,
+pub(super) fn check_test_method_parameters(
+    context: &mut Context<'_, '_>,
     class: &ClassLikeMetadata,
     members: &[ClassLikeMember<'_>],
-) where
-    A: Arena,
-{
+) {
     if !context.codebase.class_extends(class.name, word(TEST_CASE)) {
         return;
     }
@@ -819,13 +784,11 @@ pub(super) fn check_test_method_parameters<A>(
 /// Spec sections 10 and 31: the engine reads a field of a type through the type's own `parse` and takes its failure as
 /// a value, so a static `parse` a PHP# type declares is `static Result<Self, ParseError> parse(Any? value)`, and any
 /// other is refused at its declaration. The standard library declares its own, as `Int.parse(string text, int radix)`.
-pub(super) fn check_own_parse<A>(
-    context: &mut Context<'_, '_, A>,
+pub(super) fn check_own_parse(
+    context: &mut Context<'_, '_>,
     class: &ClassLikeMetadata,
     members: &[ClassLikeMember<'_>],
-) where
-    A: Arena,
-{
+) {
     if class.name.as_bytes().to_ascii_lowercase().starts_with(b"sharp\\") {
         return;
     }
@@ -912,10 +875,7 @@ fn written_default(default: &TUnion, hint: Option<&TUnion>) -> Option<String> {
 /// Reports `class`'s `operator ==`, declared at `operator`, when neither `class` nor a parent declares a
 /// `public int hash()`, which equal values need to hash alike. A struct has no parent, so its fix names it alone, and
 /// an interface writes its members bare, as `int hash()`.
-fn check_hash<A>(context: &mut Context<'_, '_, A>, class: &ClassLikeMetadata, operator: Span)
-where
-    A: Arena,
-{
+fn check_hash(context: &mut Context<'_, '_>, class: &ClassLikeMetadata, operator: Span) {
     let has_hash = context.codebase.get_declaring_method(class.name, word("hash")).is_some_and(|hash| {
         hash.method_metadata.as_ref().is_some_and(|method| method.visibility.is_public() && !method.is_static)
             && hash.return_type_declaration_metadata.as_ref().is_some_and(|returned| returned.type_union.is_int())
@@ -955,15 +915,13 @@ fn interop_name<'method>(
 /// Refuses `[{label}]`, the interop attribute `mark`, spec section 23, on `method` when its argument is no string literal,
 /// or when another method of the project carries it with the same name, which PHP, whose function names ignore case,
 /// reads as the same function. The refusal names every such method.
-fn check_interop_name<A>(
-    context: &mut Context<'_, '_, A>,
+fn check_interop_name(
+    context: &mut Context<'_, '_>,
     class: Word,
     method: &FunctionLikeMetadata,
     mark: &str,
     label: &str,
-) where
-    A: Arena,
-{
+) {
     let Some((name, attribute)) = interop_name(method, mark) else {
         return;
     };

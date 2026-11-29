@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_bytes::BytesDisplay;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
 use mago_php_version::feature::Feature;
@@ -62,8 +61,8 @@ pub(crate) struct PendingReadonlyPropertyWrite {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn check_property_write<A>(
-    context: &Context<'_, '_, A>,
+pub(crate) fn check_property_write(
+    context: &Context<'_, '_>,
     block_context: &BlockContext<'_>,
     artifacts: &mut AnalysisArtifacts,
     declaring_class: Word,
@@ -72,9 +71,7 @@ pub(crate) fn check_property_write<A>(
     access_span: Span,
     member_span: Span,
     write_kind: PropertyWriteKind,
-) where
-    A: Arena,
-{
+) {
     let Some(declaring_class_metadata) = context.codebase.get_class_like(declaring_class) else {
         return;
     };
@@ -204,13 +201,11 @@ pub(crate) fn check_property_write<A>(
     });
 }
 
-pub(crate) fn finalize_class_writes<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn finalize_class_writes(
+    context: &mut Context<'_, '_>,
     artifacts: &mut AnalysisArtifacts,
     class_metadata: &ClassLikeMetadata,
-) where
-    A: Arena,
-{
+) {
     check_parent_constructor_reinitializations(context, artifacts, class_metadata);
 
     if artifacts.pending_readonly_property_writes.is_empty() {
@@ -302,13 +297,11 @@ pub(crate) fn finalize_class_writes<A>(
 /// PHP initializes promoted properties before the constructor body. Therefore, a child
 /// constructor cannot promote a readonly property that its parent constructor initializes
 /// when it calls `parent::__construct()`.
-fn check_parent_constructor_reinitializations<A>(
-    context: &mut Context<'_, '_, A>,
+fn check_parent_constructor_reinitializations(
+    context: &mut Context<'_, '_>,
     artifacts: &AnalysisArtifacts,
     class_metadata: &ClassLikeMetadata,
-) where
-    A: Arena,
-{
+) {
     let constructor_name = word(b"__construct");
     let Some(constructor_id) = class_metadata.declaring_method_ids.get(&constructor_name) else {
         return;
@@ -386,14 +379,11 @@ fn check_parent_constructor_reinitializations<A>(
 
 /// Collect writes performed while running a constructor, including implicit writes from
 /// promoted properties. `method_initialized_properties` records explicit assignments only.
-fn compute_constructor_property_writes<A>(
-    context: &Context<'_, '_, A>,
+fn compute_constructor_property_writes(
+    context: &Context<'_, '_>,
     artifacts: &AnalysisArtifacts,
     constructor_class: &ClassLikeMetadata,
-) -> WordSet
-where
-    A: Arena,
-{
+) -> WordSet {
     let constructor_name = word(b"__construct");
     let mut writes = WordSet::default();
     let mut pending_classes = vec![constructor_class.name];
@@ -459,16 +449,14 @@ where
     writes
 }
 
-fn report_parent_constructor_reinitialization<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_parent_constructor_reinitialization(
+    context: &mut Context<'_, '_>,
     class_metadata: &ClassLikeMetadata,
     property_name: Word,
     property_span: Span,
     parent_property_class: &ClassLikeMetadata,
     parent_property_span: Span,
-) where
-    A: Arena,
-{
+) {
     let property = display_member(context, class_metadata.original_name, property_name);
     let parent_class_name = parent_property_class.original_name;
     // PHP# calls the base class's constructor as `: super(…)`, spec section 9.
@@ -504,14 +492,11 @@ fn report_parent_constructor_reinitialization<A>(
     );
 }
 
-fn compute_constructor_initializations<A>(
-    context: &Context<'_, '_, A>,
+fn compute_constructor_initializations(
+    context: &Context<'_, '_>,
     artifacts: &AnalysisArtifacts,
     class_metadata: &ClassLikeMetadata,
-) -> WordSet
-where
-    A: Arena,
-{
+) -> WordSet {
     let mut initialized = class_metadata.initialized_properties.clone();
 
     for (&property_name, declaring_class) in &class_metadata.declaring_property_ids {
@@ -545,10 +530,7 @@ where
     initialized
 }
 
-fn initialization_roots<A>(context: &Context<'_, '_, A>, class_metadata: &ClassLikeMetadata) -> Vec<Word>
-where
-    A: Arena,
-{
+fn initialization_roots(context: &Context<'_, '_>, class_metadata: &ClassLikeMetadata) -> Vec<Word> {
     let mut roots = Vec::new();
     if class_metadata.declaring_method_ids.contains_key(&word(b"__construct")) {
         roots.push(word(b"__construct"));
@@ -582,16 +564,13 @@ fn collect_reachable_methods(
     visited
 }
 
-fn method_is_exclusive_to_reachable_set<A>(
-    context: &Context<'_, '_, A>,
+fn method_is_exclusive_to_reachable_set(
+    context: &Context<'_, '_>,
     artifacts: &AnalysisArtifacts,
     class_metadata: &ClassLikeMetadata,
     target_method: Word,
     reachable: &WordSet,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     if !context
         .codebase
         .get_method_visibility(class_metadata.name, target_method)
@@ -612,13 +591,11 @@ where
     true
 }
 
-fn report_invalid_write<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_invalid_write(
+    context: &mut Context<'_, '_>,
     pending: &PendingReadonlyPropertyWrite,
     reason: InvalidWriteReason,
-) where
-    A: Arena,
-{
+) {
     // PHP# says get-only where PHP says readonly, spec section 6.1.
     if context.dialect.is_sharp() && matches!(reason, InvalidWriteReason::AlreadyInitialized) {
         context.collector.report_with_code(
@@ -669,10 +646,7 @@ fn report_invalid_write<A>(
 }
 
 /// Reports a PHP# named constructor's write of a get-only property its `: this(…)` already set, spec section 9.1.
-fn report_set_by_main_constructor<A>(context: &mut Context<'_, '_, A>, pending: &PendingReadonlyPropertyWrite)
-where
-    A: Arena,
-{
+fn report_set_by_main_constructor(context: &mut Context<'_, '_>, pending: &PendingReadonlyPropertyWrite) {
     context.collector.report_with_code(
         IssueCode::InvalidPropertyWrite,
         Issue::error(format!(
@@ -689,10 +663,7 @@ fn sharp_property_name(pending: &PendingReadonlyPropertyWrite) -> BytesDisplay<'
     BytesDisplay(pending.property_name.as_bytes().strip_prefix(b"$").unwrap_or(pending.property_name.as_bytes()))
 }
 
-fn report_possible_write<A>(context: &mut Context<'_, '_, A>, pending: &PendingReadonlyPropertyWrite)
-where
-    A: Arena,
-{
+fn report_possible_write(context: &mut Context<'_, '_>, pending: &PendingReadonlyPropertyWrite) {
     let declaring_class = context
         .codebase
         .get_class_like(pending.declaring_class)

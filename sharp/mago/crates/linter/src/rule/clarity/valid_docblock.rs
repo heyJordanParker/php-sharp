@@ -1,5 +1,4 @@
 use indoc::indoc;
-use mago_allocator::Arena;
 use mago_phpdoc_syntax::PHPDocParser;
 use schemars::JsonSchema;
 
@@ -102,10 +101,7 @@ impl LintRule for ValidDocblockRule {
         Self { meta: Self::meta(), cfg: settings.config }
     }
 
-    fn check<'arena, A>(&self, ctx: &mut LintContext<'_, 'arena, A>, node: Node<'_, 'arena>)
-    where
-        A: Arena,
-    {
+    fn check<'arena>(&self, ctx: &mut LintContext<'_, 'arena>, node: Node<'_, 'arena>) {
         let Node::Program(program) = node else {
             return;
         };

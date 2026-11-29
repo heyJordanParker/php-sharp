@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use std::rc::Rc;
 
 use mago_codex::ttype::add_optional_union_type;
@@ -33,8 +32,8 @@ use crate::utils::report_int_for_float;
 
 /// Writes `assigned_value_type` to the static property `property_access` names. A write back after a read of the same
 /// place, `class_is_analyzed`, does not analyze its class again.
-pub(crate) fn analyze<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub(crate) fn analyze<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     property_access: StaticProperty<'_, 'arena>,
@@ -42,10 +41,7 @@ pub(crate) fn analyze<'ctx, 'arena, A>(
     assigned_value: Option<&Expression<'arena>>,
     property_access_id: Option<Word>,
     class_is_analyzed: bool,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     let property_resolution =
         resolve_static_properties(context, block_context, artifacts, property_access, true, class_is_analyzed)?;
 
@@ -83,13 +79,13 @@ where
         }
 
         // PHP# names the property as it reads, `Order.count`, and PHP keeps the name `php` gives it.
-        let display_property =
-            |context: &Context<'ctx, 'arena, A>, php: String| match resolved_property.declaring_class_id {
-                Some(class_id) if context.dialect.is_sharp() => {
-                    display_sharp_member(display_class_like_name(context, class_id), property_name)
-                }
-                _ => php,
-            };
+        let display_property = |context: &Context<'ctx, 'arena>, php: String| match resolved_property.declaring_class_id
+        {
+            Some(class_id) if context.dialect.is_sharp() => {
+                display_sharp_member(display_class_like_name(context, class_id), property_name)
+            }
+            _ => php,
+        };
 
         if let Some(value) =
             assigned_value.and_then(|value| int_refused_for_float(&union_comparison_result, artifacts, value))

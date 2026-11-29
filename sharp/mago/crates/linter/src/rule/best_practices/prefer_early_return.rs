@@ -1,5 +1,4 @@
 use indoc::indoc;
-use mago_allocator::Arena;
 use schemars::JsonSchema;
 
 use mago_reporting::Level;
@@ -101,10 +100,7 @@ impl LintRule for PreferEarlyReturnRule {
         Self { meta: Self::meta(), cfg: settings.config }
     }
 
-    fn check<'arena, A>(&self, ctx: &mut LintContext<'_, 'arena, A>, node: Node<'_, 'arena>)
-    where
-        A: Arena,
-    {
+    fn check<'arena>(&self, ctx: &mut LintContext<'_, 'arena>, node: Node<'_, 'arena>) {
         let (if_statement, function_span) = match node {
             Node::Function(Function { body, .. }) => {
                 (extract_single_if_from_statements(body.statements.as_slice()), node.span())

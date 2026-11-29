@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_codex::context::ScopeContext;
 use mago_codex::reference::ReferenceOrigin;
 use mago_reporting::Annotation;
@@ -29,14 +28,12 @@ use crate::utils::missing_type_hints;
 /// Reports a duplicate function definition issue, unless the function the codebase keeps is built in: then the
 /// duplicate is a polyfill, which the built-in keeps the name from, as `should_replace_metadata` in codex says, and
 /// which never runs beside it, as its existence check guards it.
-fn report_duplicate_function_definition<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_duplicate_function_definition(
+    context: &mut Context<'_, '_>,
     name: Word,
     duplicate_span: Span,
     original_span: Span,
-) where
-    A: Arena,
-{
+) {
     if context.codebase.get_function(name).is_some_and(|function| function.flags.is_built_in()) {
         return;
     }
@@ -56,15 +53,12 @@ fn report_duplicate_function_definition<A>(
 }
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for Function<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         analyze_attributes(
             context,
             block_context,

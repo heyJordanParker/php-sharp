@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use mago_allocator::Arena;
+use mago_allocator::LocalArena;
 
 use mago_codex::context::ScopeContext;
 use mago_codex::metadata::CodebaseMetadata;
@@ -81,12 +81,8 @@ pub use crate::statement::class_like::unused_members::too_wide_members;
 pub use crate::statement::class_like::unused_members::types_only_their_namespace_uses;
 pub use crate::statement::class_like::unused_members::unused_classes;
 
-#[derive(Debug)]
-pub struct Analyzer<'ctx, 'ast, 'arena, A>
-where
-    A: Arena,
-{
-    pub arena: &'arena A,
+pub struct Analyzer<'ctx, 'ast, 'arena> {
+    pub arena: &'arena LocalArena,
     pub source_file: &'ctx File,
     pub resolved_names: &'ast ResolvedNames<'arena>,
     pub codebase: &'ctx CodebaseMetadata,
@@ -97,12 +93,9 @@ where
     variable_definedness_targets: Option<Arc<[bool; NodeKind::COUNT]>>,
 }
 
-impl<'ctx, 'ast, 'arena, A> Analyzer<'ctx, 'ast, 'arena, A>
-where
-    A: Arena,
-{
+impl<'ctx, 'ast, 'arena> Analyzer<'ctx, 'ast, 'arena> {
     pub fn new(
-        arena: &'arena A,
+        arena: &'arena LocalArena,
         source_file: &'ctx File,
         resolved_names: &'ast ResolvedNames<'arena>,
         codebase: &'ctx CodebaseMetadata,

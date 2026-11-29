@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_codex::metadata::function_like::FunctionLikeMetadata;
 use mago_names::scope::php_name;
 use mago_names::short_name;
@@ -21,30 +20,17 @@ use crate::utils::names::display_class_like_name;
 /// class-like only in another case, with that class-like as the hint, and returns whether it reported. PHP# names are
 /// case-sensitive, spec section 24, so the engine finds a PHP# class-like only by its exact name, from any code, plain
 /// PHP included, and another case names nothing.
-pub fn report_sharp_class_like_in_another_case<A>(
-    context: &mut Context<'_, '_, A>,
-    used_name: &[u8],
-    span: Span,
-) -> bool
-where
-    A: Arena,
-{
+pub fn report_sharp_class_like_in_another_case(context: &mut Context<'_, '_>, used_name: &[u8], span: Span) -> bool {
     report_in_another_case(context, used_name, span, false)
 }
 
 /// Reports `used_name`, the full name a PHP# `import` line writes at `span`, as
 /// [`report_sharp_class_like_in_another_case`] reports a name code writes, by the full names, as the line writes them.
-pub fn report_sharp_import_in_another_case<A>(context: &mut Context<'_, '_, A>, used_name: &[u8], span: Span) -> bool
-where
-    A: Arena,
-{
+pub fn report_sharp_import_in_another_case(context: &mut Context<'_, '_>, used_name: &[u8], span: Span) -> bool {
     report_in_another_case(context, used_name, span, true)
 }
 
-fn report_in_another_case<A>(context: &mut Context<'_, '_, A>, used_name: &[u8], span: Span, full: bool) -> bool
-where
-    A: Arena,
-{
+fn report_in_another_case(context: &mut Context<'_, '_>, used_name: &[u8], span: Span, full: bool) -> bool {
     let used_name = mago_bytes::trim_start_byte(used_name, b'\\');
     let Some(metadata) = context
         .codebase
@@ -74,10 +60,7 @@ where
 }
 
 /// Checks if the used class-like name matches the canonical casing and reports if not.
-pub fn check_class_like_casing<A>(context: &mut Context<'_, '_, A>, used_name: Word, span: Span)
-where
-    A: Arena,
-{
+pub fn check_class_like_casing(context: &mut Context<'_, '_>, used_name: Word, span: Span) {
     // A PHP# type in another case names nothing, which the code that finds no type reports, spec section 24.
     if !context.settings.check_name_casing {
         return;
@@ -112,14 +95,12 @@ where
 }
 
 /// Checks if the used function name matches the canonical casing and reports if not.
-pub fn check_function_casing_with_metadata<A>(
-    context: &mut Context<'_, '_, A>,
+pub fn check_function_casing_with_metadata(
+    context: &mut Context<'_, '_>,
     metadata: &FunctionLikeMetadata,
     used_name: Word,
     span: Span,
-) where
-    A: Arena,
-{
+) {
     if !context.settings.check_name_casing {
         return;
     }
@@ -150,10 +131,7 @@ pub fn check_function_casing_with_metadata<A>(
 }
 
 /// Checks if the used function name matches the canonical casing and reports if not.
-fn check_function_casing<A>(context: &mut Context<'_, '_, A>, used_name: Word, span: Span)
-where
-    A: Arena,
-{
+fn check_function_casing(context: &mut Context<'_, '_>, used_name: Word, span: Span) {
     if !context.settings.check_name_casing {
         return;
     }
@@ -166,10 +144,7 @@ where
 }
 
 /// Checks casing of all names imported via `use` statements.
-pub fn check_use_statement_casing<A>(context: &mut Context<'_, '_, A>, r#use: &Use<'_>)
-where
-    A: Arena,
-{
+pub fn check_use_statement_casing(context: &mut Context<'_, '_>, r#use: &Use<'_>) {
     match &r#use.items {
         UseItems::Sequence(sequence) => {
             for item in sequence.items.iter() {
@@ -208,10 +183,7 @@ where
     }
 }
 
-fn check_typed_use_casing<A>(context: &mut Context<'_, '_, A>, fqn: Word, span: Span, use_type: &UseType<'_>)
-where
-    A: Arena,
-{
+fn check_typed_use_casing(context: &mut Context<'_, '_>, fqn: Word, span: Span, use_type: &UseType<'_>) {
     match use_type {
         UseType::Function(_) => check_function_casing(context, fqn, span),
         UseType::Const(_) => {} // Constants are case-sensitive

@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use std::sync::Arc;
 
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
@@ -221,10 +220,7 @@ impl<'ctx> InvocationTarget<'ctx> {
     ///
     /// Returns the name of a function/method if statically known,
     /// or "Closure" or "callable" for dynamic callables.
-    pub fn guess_name<A>(&self, context: &Context<'_, '_, A>) -> String
-    where
-        A: Arena,
-    {
+    pub fn guess_name(&self, context: &Context<'_, '_>) -> String {
         if let Some(display_name) = match self {
             InvocationTarget::Callable { effective_signature, .. }
             | InvocationTarget::FunctionLike { effective_signature, .. }
@@ -275,10 +271,7 @@ impl<'ctx> InvocationTarget<'ctx> {
 
     /// Guesses the kind of the callable target (e.g., "function", "method", "closure", "callable"). In PHP#, a lambda
     /// is a "lambda" and any other function held as a value a "function value", spec section 14.
-    pub fn guess_kind<A>(&self, context: &Context<'_, '_, A>) -> &'static str
-    where
-        A: Arena,
-    {
+    pub fn guess_kind(&self, context: &Context<'_, '_>) -> &'static str {
         let is_sharp = context.dialect.is_sharp();
         match self.get_function_like_identifier() {
             Some(identifier) => match identifier {

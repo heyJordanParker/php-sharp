@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_word::Word;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -129,16 +128,13 @@ use crate::visibility::Visibility;
 type ClassLikeRegistration = Option<(Word, TemplateConstraintList, WordSet, WordMap<(Word, Word)>)>;
 
 #[inline]
-pub fn register_anonymous_class<'arena, A>(
+pub fn register_anonymous_class<'arena>(
     codebase: &mut CodebaseMetadata,
     class: &'arena AnonymousClass<'arena>,
     docblock_start: u32,
-    context: &Context<'_, 'arena, A>,
+    context: &Context<'_, 'arena>,
     scope: &mut NamespaceScope,
-) -> ClassLikeRegistration
-where
-    A: Arena,
-{
+) -> ClassLikeRegistration {
     let span = class.span();
     let name = get_anonymous_class_name(context.file, span);
 
@@ -169,15 +165,12 @@ where
 /// spec section 10, unless it declares its own, and so does an abstract one marked `[Tag]`, a family, whose `parse`
 /// builds the variant its input's tag names.
 #[inline]
-pub fn register_class<'arena, A>(
+pub fn register_class<'arena>(
     codebase: &mut CodebaseMetadata,
     class: &'arena Class<'arena>,
-    context: &Context<'_, 'arena, A>,
+    context: &Context<'_, 'arena>,
     scope: &mut NamespaceScope,
-) -> ClassLikeRegistration
-where
-    A: Arena,
-{
+) -> ClassLikeRegistration {
     let span = class.span();
     let mut class_like_metadata = scan_class_like(
         codebase,
@@ -210,15 +203,12 @@ where
 }
 
 #[inline]
-pub fn register_interface<'arena, A>(
+pub fn register_interface<'arena>(
     codebase: &mut CodebaseMetadata,
     interface: &'arena Interface<'arena>,
-    context: &Context<'_, 'arena, A>,
+    context: &Context<'_, 'arena>,
     scope: &mut NamespaceScope,
-) -> ClassLikeRegistration
-where
-    A: Arena,
-{
+) -> ClassLikeRegistration {
     let span = interface.span();
     let mut class_like_metadata = scan_class_like(
         codebase,
@@ -256,15 +246,12 @@ where
 }
 
 #[inline]
-pub fn register_trait<'arena, A>(
+pub fn register_trait<'arena>(
     codebase: &mut CodebaseMetadata,
     r#trait: &'arena Trait<'arena>,
-    context: &Context<'_, 'arena, A>,
+    context: &Context<'_, 'arena>,
     scope: &mut NamespaceScope,
-) -> ClassLikeRegistration
-where
-    A: Arena,
-{
+) -> ClassLikeRegistration {
     let span = r#trait.span();
     let class_like_metadata = scan_class_like(
         codebase,
@@ -290,15 +277,12 @@ where
 }
 
 #[inline]
-pub fn register_enum<'arena, A>(
+pub fn register_enum<'arena>(
     codebase: &mut CodebaseMetadata,
     r#enum: &'arena Enum<'arena>,
-    context: &Context<'_, 'arena, A>,
+    context: &Context<'_, 'arena>,
     scope: &mut NamespaceScope,
-) -> ClassLikeRegistration
-where
-    A: Arena,
-{
+) -> ClassLikeRegistration {
     let span = r#enum.span();
     let carries_data = r#enum.runs_as_classes();
     let mut class_like_metadata = scan_class_like(
@@ -344,15 +328,13 @@ where
 /// covered. A machine's case's block holds members of its class, spec section 20.2: the walker registers its methods,
 /// and the case's class scans the rest as a class scans its own. A case whose class another file declares registers
 /// nothing, and the analyzer reports the clash.
-fn register_case_classes<'arena, A>(
+fn register_case_classes<'arena>(
     codebase: &mut CodebaseMetadata,
     r#enum: &'arena Enum<'arena>,
     enum_metadata: &mut ClassLikeMetadata,
-    context: &Context<'_, 'arena, A>,
+    context: &Context<'_, 'arena>,
     scope: &NamespaceScope,
-) where
-    A: Arena,
-{
+) {
     enum_metadata.flags |= MetadataFlags::ABSTRACT;
     let family = enum_metadata.tag_key().is_some();
     let flags = MetadataFlags::origin_flags(context.file.file_type) | MetadataFlags::SHARP;
@@ -588,15 +570,12 @@ fn backing_value(item: &EnumCaseItem<'_>) -> Option<Word> {
 /// Registers a PHP# event, spec section 15, as the final class it runs as: its constructor takes the event's
 /// parameters, and each parameter is a public get-only property.
 #[inline]
-pub fn register_event<'arena, A>(
+pub fn register_event<'arena>(
     codebase: &mut CodebaseMetadata,
     event: &'arena Event<'arena>,
-    context: &Context<'_, 'arena, A>,
+    context: &Context<'_, 'arena>,
     scope: &mut NamespaceScope,
-) -> ClassLikeRegistration
-where
-    A: Arena,
-{
+) -> ClassLikeRegistration {
     const NO_MEMBERS: &Sequence<'static, ClassLikeMember<'static>> = &Sequence::empty();
 
     let span = event.span();
@@ -638,15 +617,12 @@ where
 /// Registers a PHP# struct, spec section 10, as the final class it runs as, with the `operator ==` that compares it by
 /// value and the `parse` that reads it, each unless it declares its own.
 #[inline]
-pub fn register_struct<'arena, A>(
+pub fn register_struct<'arena>(
     codebase: &mut CodebaseMetadata,
     r#struct: &'arena Struct<'arena>,
-    context: &Context<'_, 'arena, A>,
+    context: &Context<'_, 'arena>,
     scope: &mut NamespaceScope,
-) -> ClassLikeRegistration
-where
-    A: Arena,
-{
+) -> ClassLikeRegistration {
     let span = r#struct.span();
     let mut class_like_metadata = scan_class_like(
         codebase,
@@ -701,15 +677,12 @@ where
 /// laws, so every class-law path serves a module law. A module its file can't hold registers as nothing: semantics
 /// refuses it.
 #[inline]
-pub fn register_module<'arena, A>(
+pub fn register_module<'arena>(
     codebase: &mut CodebaseMetadata,
     module: &'arena Module<'arena>,
-    context: &Context<'_, 'arena, A>,
+    context: &Context<'_, 'arena>,
     scope: &NamespaceScope,
-) -> Option<Word>
-where
-    A: Arena,
-{
+) -> Option<Word> {
     let kind = match (&module.parent, Module::environment_of(context.file)) {
         (None, None) if Module::is_declared_in(context.file) => ModuleKind::Base,
         (Some(_), Some(environment)) => ModuleKind::Environment(word(environment)),
@@ -780,15 +753,12 @@ where
 
 /// Scans one service binding, spec section 32. A class value is its full name, and an expression value registers as
 /// the lambda it runs as, which takes the binding's parameters and returns its service.
-fn scan_binding<'arena, A>(
+fn scan_binding<'arena>(
     codebase: &mut CodebaseMetadata,
     binding: &'arena Binding<'arena>,
-    context: &Context<'_, 'arena, A>,
+    context: &Context<'_, 'arena>,
     scope: &NamespaceScope,
-) -> BindingMetadata
-where
-    A: Arena,
-{
+) -> BindingMetadata {
     let class = |identifier: &Identifier<'arena>| (word(context.resolved_names.get(identifier)), identifier.span());
     // A binding declares no type parameters.
     let service = get_type_metadata_from_hint(&binding.service, None, &TypeResolutionContext::new(), context);
@@ -845,7 +815,7 @@ fn finish_registration(
 
 #[inline]
 #[allow(clippy::too_many_arguments)]
-fn scan_class_like<'arena, A>(
+fn scan_class_like<'arena>(
     codebase: &mut CodebaseMetadata,
     name: Word,
     kind: SymbolKind,
@@ -861,12 +831,9 @@ fn scan_class_like<'arena, A>(
     inheritance: Option<&'arena Inheritance<'arena>>,
     type_parameters: Option<&'arena TypeParameterList<'arena>>,
     enum_type: Option<&'arena EnumBackingTypeHint<'arena>>,
-    context: &Context<'_, 'arena, A>,
+    context: &Context<'_, 'arena>,
     scope: &mut NamespaceScope,
-) -> Option<ClassLikeMetadata>
-where
-    A: Arena,
-{
+) -> Option<ClassLikeMetadata> {
     let original_name = name;
     let sharp = context.program.dialect.is_sharp();
     let name = class_like_key(original_name.as_bytes(), sharp);
@@ -1933,15 +1900,13 @@ where
 /// Scans the members of a class-like's body that neither the walker nor the enum's scan registers: its constants, its
 /// laws, the traits it uses and its properties. A machine's case holds members of the machine's kinds in its block, spec
 /// section 20.2, which `register_case_classes` scans into the class the case runs as.
-fn scan_members<'arena, A>(
+fn scan_members<'arena>(
     class_like_metadata: &mut ClassLikeMetadata,
     members: &'arena [ClassLikeMember<'arena>],
     type_context: &TypeResolutionContext,
-    context: &Context<'_, 'arena, A>,
+    context: &Context<'_, 'arena>,
     scope: &NamespaceScope,
-) where
-    A: Arena,
-{
+) {
     let (name, original_name) = (class_like_metadata.name, class_like_metadata.original_name);
     for member in members {
         let ClassLikeMember::Constant(constant) = member else {

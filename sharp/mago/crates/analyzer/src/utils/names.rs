@@ -1,6 +1,5 @@
 //! Helpers for rendering symbol names in user-facing diagnostics.
 
-use mago_allocator::Arena;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
@@ -65,10 +64,7 @@ use crate::visibility::list_refusing;
 /// Returns the case-preserved name of a class-like as the analyzed file writes it: as [`sharp_class_like_name`] names
 /// it in a `.sharp` file, and its full name in PHP. Falls back to the input if no metadata is available.
 #[inline]
-pub(crate) fn display_class_like_name<A>(context: &Context<'_, '_, A>, name: Word) -> Word
-where
-    A: Arena,
-{
+pub(crate) fn display_class_like_name(context: &Context<'_, '_>, name: Word) -> Word {
     if context.dialect.is_sharp() {
         word(sharp_class_like_name(context.codebase, &context.imported_names, name))
     } else {
@@ -113,13 +109,10 @@ pub(crate) fn sharp_effect_name(codebase: &CodebaseMetadata, imported_names: &Wo
 
 /// Returns the sentence that names the `import` lines the analyzed file needs, as [`sharp_missing_imports`] writes it,
 /// or `None` in a PHP file.
-pub(crate) fn display_missing_imports<A>(
-    context: &Context<'_, '_, A>,
+pub(crate) fn display_missing_imports(
+    context: &Context<'_, '_>,
     class_names: impl IntoIterator<Item = Word>,
-) -> Option<String>
-where
-    A: Arena,
-{
+) -> Option<String> {
     if !context.dialect.is_sharp() {
         return None;
     }
@@ -299,10 +292,7 @@ pub(crate) fn is_sharp_namespace(namespace: &[u8]) -> bool {
 /// of `Sharp` and the [standard classes](STANDARD_ROOT_CLASSES) the standard library names are reached, a root one by
 /// its bare name and one of a namespace, as `Dom\HTMLDocument`, through its import. The file then names it as it names
 /// a class no code declares.
-pub(crate) fn is_hidden_php_class<A>(context: &Context<'_, '_, A>, name: &[u8]) -> bool
-where
-    A: Arena,
-{
+pub(crate) fn is_hidden_php_class(context: &Context<'_, '_>, name: &[u8]) -> bool {
     let name = mago_bytes::trim_start_byte(name, b'\\');
 
     context.dialect.is_sharp()
@@ -315,10 +305,7 @@ where
 /// The first class-like `union` holds, at any depth, that the `.sharp` file `context` analyzes cannot name, as
 /// [`is_hidden_php_class`] says, by the name a message shows: `PDO` for `Function<PDO()>`. A message whose fix would
 /// write `union` names that class instead, so it never asks the file for code it cannot hold.
-pub(crate) fn hidden_php_class_in<A>(context: &Context<'_, '_, A>, union: &TUnion) -> Option<String>
-where
-    A: Arena,
-{
+pub(crate) fn hidden_php_class_in(context: &Context<'_, '_>, union: &TUnion) -> Option<String> {
     union.get_all_child_nodes().into_iter().find_map(|node| {
         let name = match node {
             TypeRef::Atomic(TAtomic::Object(object)) => object.get_name()?,
@@ -350,10 +337,7 @@ pub(crate) fn is_php_closure(name: &[u8]) -> bool {
 /// Returns the property `name`, which the codebase keys with its `$`, as the analyzed file names it in prose: `total`
 /// in a `.sharp` file, and `$total` in PHP.
 #[inline]
-pub(crate) fn display_property_name<A>(context: &Context<'_, '_, A>, name: Word) -> Word
-where
-    A: Arena,
-{
+pub(crate) fn display_property_name(context: &Context<'_, '_>, name: Word) -> Word {
     if context.dialect.is_sharp() { word(mago_bytes::trim_start_byte(name.as_bytes(), b'$')) } else { name }
 }
 
@@ -376,10 +360,7 @@ pub(crate) fn sentence_article(name: &str) -> &'static str {
 /// [`display_tested_value`] writes it. PHP gets `id` unchanged. Text inside quotes, as the key of `$prices['$']`, is
 /// kept as written.
 #[must_use]
-pub(crate) fn display_variable_name<A>(context: &Context<'_, '_, A>, id: impl AsRef<[u8]>) -> String
-where
-    A: Arena,
-{
+pub(crate) fn display_variable_name(context: &Context<'_, '_>, id: impl AsRef<[u8]>) -> String {
     let id = id.as_ref();
     if !context.dialect.is_sharp() {
         return String::from_utf8_lossy(id).into_owned();
@@ -446,10 +427,7 @@ where
 /// element and a list's count of the tested value with tokens that span nothing, which no source writes, so such a read
 /// is written as PHP# reads it, as `line.quantity`, `lines[0]` and `lines[lines.count() - 1]`, and a hidden variable,
 /// which its first read assigns, as [`display_variable_name`] writes it. Any other value is its source.
-fn display_tested_value<A>(context: &Context<'_, '_, A>, value: &Expression<'_>) -> String
-where
-    A: Arena,
-{
+fn display_tested_value(context: &Context<'_, '_>, value: &Expression<'_>) -> String {
     match value {
         Expression::Variable(Variable::Direct(variable)) => display_variable_name(context, variable.name),
         Expression::Access(Access::Property(PropertyAccess {
@@ -487,10 +465,7 @@ where
 /// Returns the case-preserved method name on the given class-like for
 /// user-facing diagnostics. Falls back to the input if metadata is missing.
 #[inline]
-pub(crate) fn display_method_name<A>(context: &Context<'_, '_, A>, class_name: Word, method_name: Word) -> Word
-where
-    A: Arena,
-{
+pub(crate) fn display_method_name(context: &Context<'_, '_>, class_name: Word, method_name: Word) -> Word {
     context.codebase.get_method(class_name, method_name).map_or(method_name, |m| m.original_name)
 }
 
@@ -518,10 +493,7 @@ pub(crate) fn declared_method_name(
 /// Returns the case-preserved name of a global function for user-facing
 /// diagnostics. Falls back to the input if metadata is missing.
 #[inline]
-pub(crate) fn display_function_name<A>(context: &Context<'_, '_, A>, name: Word) -> Word
-where
-    A: Arena,
-{
+pub(crate) fn display_function_name(context: &Context<'_, '_>, name: Word) -> Word {
     context.codebase.get_function(name).map_or(name, |m| m.original_name)
 }
 
@@ -529,10 +501,7 @@ where
 /// with no type arguments, as a call of it is written, such as `string.contains`, `List.firstOr` for an extension on
 /// `List<T>` or `Class.attributes` for one on `Class<T>`, never on the static class that declares it.
 #[must_use]
-pub(crate) fn display_extension_member<A>(context: &Context<'_, '_, A>, metadata: &FunctionLikeMetadata) -> String
-where
-    A: Arena,
-{
+pub(crate) fn display_extension_member(context: &Context<'_, '_>, metadata: &FunctionLikeMetadata) -> String {
     let Some(receiver) = metadata.parameters.first().and_then(|receiver| receiver.get_type_metadata()) else {
         unreachable!("a call reaches an extension member only when its receiver has a type the value fits");
     };
@@ -555,10 +524,7 @@ where
 /// Returns `union` as the analyzed file writes types: as PHP# writes it in a `.sharp` file, and by its Mago type id in
 /// PHP.
 #[must_use]
-pub(crate) fn display_type<A>(context: &Context<'_, '_, A>, union: &TUnion) -> String
-where
-    A: Arena,
-{
+pub(crate) fn display_type(context: &Context<'_, '_>, union: &TUnion) -> String {
     if context.dialect.is_sharp() { display_sharp_type(context, union) } else { union.get_id().to_string() }
 }
 
@@ -566,10 +532,7 @@ where
 /// Mago type id in PHP. A union of the one type would wrap a template type's id in parentheses, as it does inside a
 /// union of several types.
 #[must_use]
-pub(crate) fn display_atomic<A>(context: &Context<'_, '_, A>, atomic: &TAtomic) -> String
-where
-    A: Arena,
-{
+pub(crate) fn display_atomic(context: &Context<'_, '_>, atomic: &TAtomic) -> String {
     if context.dialect.is_sharp() {
         display_sharp_type(context, &TUnion::from_atomic(atomic.clone()))
     } else {
@@ -580,20 +543,14 @@ where
 /// Returns `union` with null added as the analyzed file writes types: as PHP# writes the nullable type in a `.sharp`
 /// file, and `php` in PHP.
 #[must_use]
-pub(crate) fn display_nullable_type<A>(context: &Context<'_, '_, A>, union: &TUnion, php: String) -> String
-where
-    A: Arena,
-{
+pub(crate) fn display_nullable_type(context: &Context<'_, '_>, union: &TUnion, php: String) -> String {
     if context.dialect.is_sharp() { display_sharp_type(context, &union.clone().as_nullable()) } else { php }
 }
 
 /// Returns what a condition is when it holds, or when it does not, as the analyzed file says it. A PHP# condition is a
 /// `bool`, so it is `true` or `false`. PHP tests truthiness, so it is truthy or falsy.
 #[must_use]
-pub(crate) const fn display_truth<A>(context: &Context<'_, '_, A>, holds: bool) -> &'static str
-where
-    A: Arena,
-{
+pub(crate) const fn display_truth(context: &Context<'_, '_>, holds: bool) -> &'static str {
     match (context.dialect.is_sharp(), holds) {
         (true, _) => display_bool(context, holds),
         (false, true) => "truthy",
@@ -604,10 +561,7 @@ where
 /// Returns the `bool` value `value` as the analyzed file writes it in prose: `` `true` `` or `` `false` `` in a
 /// `.sharp` file, as PHP# writes its `bool` literals, and true or false in PHP.
 #[must_use]
-pub(crate) const fn display_bool<A>(context: &Context<'_, '_, A>, value: bool) -> &'static str
-where
-    A: Arena,
-{
+pub(crate) const fn display_bool(context: &Context<'_, '_>, value: bool) -> &'static str {
     match (context.dialect.is_sharp(), value) {
         (true, true) => "`true`",
         (true, false) => "`false`",
@@ -623,10 +577,7 @@ where
 /// `BelongsToMany<Offer, Offer, Pivot, "pivot">`, since `expected` shows its own type arguments so. In PHP it is its
 /// Mago type id.
 #[must_use]
-pub(crate) fn display_value_type<A>(context: &Context<'_, '_, A>, union: &TUnion, expected: &TUnion) -> String
-where
-    A: Arena,
-{
+pub(crate) fn display_value_type(context: &Context<'_, '_>, union: &TUnion, expected: &TUnion) -> String {
     if !context.dialect.is_sharp() {
         return union.get_id().to_string();
     }
@@ -664,10 +615,7 @@ where
 /// `array-key`, and is named once, as `Any` is for a PHP docblock's `non-empty-mixed`. `numeric`, `scalar` and `never`
 /// have no PHP# name and keep Mago's.
 #[must_use]
-pub(crate) fn display_sharp_type<A>(context: &Context<'_, '_, A>, union: &TUnion) -> String
-where
-    A: Arena,
-{
+pub(crate) fn display_sharp_type(context: &Context<'_, '_>, union: &TUnion) -> String {
     display_sharp_union(context, union, false)
 }
 
@@ -675,10 +623,7 @@ where
 /// `Function<int(int) uses none>`, since a parameter's function type without `uses` takes on each caller's effects,
 /// spec section 29.
 #[must_use]
-pub(crate) fn display_sharp_parameter_type<A>(context: &Context<'_, '_, A>, union: &TUnion) -> String
-where
-    A: Arena,
-{
+pub(crate) fn display_sharp_parameter_type(context: &Context<'_, '_>, union: &TUnion) -> String {
     display_sharp_union(context, union, true)
 }
 
@@ -706,10 +651,7 @@ pub(crate) fn display_function_holder(declared: &TUnion, display: &dyn Fn(&TUnio
 
 /// Returns `union` as [`display_sharp_type`] does, with each pure function type of its own written `uses none` when
 /// `parameter` holds, as [`display_sharp_parameter_type`] writes it.
-fn display_sharp_union<A>(context: &Context<'_, '_, A>, union: &TUnion, parameter: bool) -> String
-where
-    A: Arena,
-{
+fn display_sharp_union(context: &Context<'_, '_>, union: &TUnion, parameter: bool) -> String {
     // Spec section 11: a bound that holds `Equatable` writes it, alone or joined to the bound's other types.
     if union.flags.contains(UnionFlags::EQUATABLE) {
         let mut joined = union.clone();
@@ -749,10 +691,7 @@ where
     }
 }
 
-fn display_sharp_atomic<A>(context: &Context<'_, '_, A>, atomic: &TAtomic, parameter: bool) -> String
-where
-    A: Arena,
-{
+fn display_sharp_atomic(context: &Context<'_, '_>, atomic: &TAtomic, parameter: bool) -> String {
     let written = match atomic {
         // Spec section 30: a tuple as it is written, each element's type and its name when it has one.
         TAtomic::Array(TArray::List(list)) if let Some(elements) = list.tuple_elements() => {
@@ -895,15 +834,12 @@ where
 /// The accessor `hook_name` of the property `property_name` of the class `class_name` as PHP# names it, `Box.total.get`,
 /// as C# names an accessor in its messages.
 #[must_use]
-pub(crate) fn display_sharp_accessor<A>(
-    context: &Context<'_, '_, A>,
+pub(crate) fn display_sharp_accessor(
+    context: &Context<'_, '_>,
     class_name: Word,
     property_name: Word,
     hook_name: Word,
-) -> String
-where
-    A: Arena,
-{
+) -> String {
     display_sharp_member(
         sharp_class_like_name(context.codebase, &context.imported_names, class_name),
         format_args!("{property_name}.{hook_name}"),
@@ -931,10 +867,7 @@ pub(crate) fn readonly_writer(function: Option<&FunctionLikeMetadata>) -> String
 
 /// A PHP# method's declaration up to its parameters, as the analyzed file writes it: `totalIn(string currency)`.
 #[must_use]
-pub(crate) fn sharp_method_declaration<A>(context: &Context<'_, '_, A>, method: &FunctionLikeMetadata) -> String
-where
-    A: Arena,
-{
+pub(crate) fn sharp_method_declaration(context: &Context<'_, '_>, method: &FunctionLikeMetadata) -> String {
     let parameters: Vec<String> = method
         .parameters
         .iter()
@@ -957,14 +890,11 @@ where
 /// the class named as [`sharp_class_like_name`] names it, and `Box::put` in PHP, where a property keeps its `$`:
 /// `Box::$total`.
 #[must_use]
-pub(crate) fn display_member<A>(
-    context: &Context<'_, '_, A>,
+pub(crate) fn display_member(
+    context: &Context<'_, '_>,
     class_name: Word,
     member_name: impl std::fmt::Display,
-) -> String
-where
-    A: Arena,
-{
+) -> String {
     if context.dialect.is_sharp() {
         display_sharp_member(sharp_class_like_name(context.codebase, &context.imported_names, class_name), member_name)
     } else {
@@ -975,10 +905,7 @@ where
 /// The case of an enum with data that the class `class` runs as, written through its enum as code the analyzed file
 /// writes, as `PaymentResult.Paid`. `None` for any other class.
 #[must_use]
-pub(crate) fn display_enum_case<A>(context: &Context<'_, '_, A>, class: &ClassLikeMetadata) -> Option<String>
-where
-    A: Arena,
-{
+pub(crate) fn display_enum_case(context: &Context<'_, '_>, class: &ClassLikeMetadata) -> Option<String> {
     let enum_name = class.direct_parent_class.filter(|_| class.flags.is_enum_case_class())?;
     let r#enum = context.codebase.get_class_like(enum_name)?;
     let case = class.original_name.as_bytes().rsplit(|&byte| byte == b'\\').next().unwrap_or_default();
@@ -990,14 +917,11 @@ where
 /// file, by the name an import binds, and `Status::cases()` in PHP. The class is named as [`sharp_code_class_name`]
 /// names it.
 #[must_use]
-pub(crate) fn display_code_member<A>(
-    context: &Context<'_, '_, A>,
+pub(crate) fn display_code_member(
+    context: &Context<'_, '_>,
     class_name: Word,
     member_name: impl std::fmt::Display,
-) -> String
-where
-    A: Arena,
-{
+) -> String {
     if context.dialect.is_sharp() {
         display_sharp_member(
             sharp_code_class_name(context.codebase, &context.imported_names, &context.scope, class_name),
@@ -1077,15 +1001,12 @@ pub(crate) fn collection_type_parameters(receiver: &TUnion, codebase: &CodebaseM
 /// The name an issue gives the member `metadata` of a PHP# collection, a call of which runs on a receiver whose
 /// element types `class_type` carries, as `List<int>.getOrNull`, spec section 12. None for any other member.
 #[must_use]
-pub(crate) fn display_collection_member<A>(
-    context: &Context<'_, '_, A>,
+pub(crate) fn display_collection_member(
+    context: &Context<'_, '_>,
     class: Word,
     metadata: &FunctionLikeMetadata,
     type_parameters: &[TUnion],
-) -> Option<String>
-where
-    A: Arena,
-{
+) -> Option<String> {
     let kind = collection_member_kind(class, metadata)?.name();
     let parameters: Vec<String> = type_parameters.iter().map(|parameter| display_type(context, parameter)).collect();
 
@@ -1105,13 +1026,10 @@ pub(crate) fn is_prelude_stub(class: Word) -> bool {
 /// line gives it. The
 /// standard library calls PHP's built-ins through `global`, so one reads `global.sprintf` in its files.
 #[must_use]
-pub(crate) fn display_function_like_identifier<A>(
-    context: &Context<'_, '_, A>,
+pub(crate) fn display_function_like_identifier(
+    context: &Context<'_, '_>,
     identifier: &FunctionLikeIdentifier,
-) -> String
-where
-    A: Arena,
-{
+) -> String {
     match identifier {
         FunctionLikeIdentifier::Function(name) => {
             let name = display_function_name(context, *name);

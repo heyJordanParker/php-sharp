@@ -1,7 +1,6 @@
 use indoc::indoc;
 use schemars::JsonSchema;
 
-use mago_allocator::Arena;
 use mago_reporting::Annotation;
 use mago_reporting::Issue;
 use mago_reporting::Level;
@@ -110,10 +109,7 @@ impl LintRule for RedundantStaticRule {
         Self { meta: Self::meta(), cfg: settings.config }
     }
 
-    fn check<'arena, A>(&self, ctx: &mut LintContext<'_, 'arena, A>, node: Node<'_, 'arena>)
-    where
-        A: Arena,
-    {
+    fn check<'arena>(&self, ctx: &mut LintContext<'_, 'arena>, node: Node<'_, 'arena>) {
         if !is_inside_final_class(ctx) {
             return;
         }
@@ -142,10 +138,7 @@ impl LintRule for RedundantStaticRule {
 }
 
 impl RedundantStaticRule {
-    fn check_hint<A>(&self, ctx: &mut LintContext<'_, '_, A>, hint: &Hint<'_>)
-    where
-        A: Arena,
-    {
+    fn check_hint(&self, ctx: &mut LintContext<'_, '_>, hint: &Hint<'_>) {
         match hint {
             Hint::Static(keyword) => self.report(ctx, keyword.span()),
             Hint::Parenthesized(parenthesized) => self.check_hint(ctx, parenthesized.hint),
@@ -162,10 +155,7 @@ impl RedundantStaticRule {
         }
     }
 
-    fn report<A>(&self, ctx: &mut LintContext<'_, '_, A>, static_span: Span)
-    where
-        A: Arena,
-    {
+    fn report(&self, ctx: &mut LintContext<'_, '_>, static_span: Span) {
         let issue =
             Issue::new(self.cfg.level(), "The use of `static` is redundant because the enclosing class is final.")
                 .with_code(self.meta.code)
@@ -188,10 +178,7 @@ fn get_static_span(expression: &Expression<'_>) -> Option<Span> {
     }
 }
 
-fn is_inside_final_class<A>(ctx: &LintContext<'_, '_, A>) -> bool
-where
-    A: Arena,
-{
+fn is_inside_final_class(ctx: &LintContext<'_, '_>) -> bool {
     let mut depth = 0;
     loop {
         match ctx.get_nth_parent(depth) {

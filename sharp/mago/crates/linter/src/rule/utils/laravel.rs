@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Variable;
@@ -6,10 +5,7 @@ use mago_syntax::cst::Variable;
 use crate::context::LintContext;
 use crate::scope::ClassLikeScope;
 
-pub fn is_within_controller<A>(context: &LintContext<'_, '_, A>) -> bool
-where
-    A: Arena,
-{
+pub fn is_within_controller(context: &LintContext<'_, '_>) -> bool {
     let Some(ClassLikeScope::Class(classname)) = context.scope.get_class_like_scope() else {
         return false;
     };

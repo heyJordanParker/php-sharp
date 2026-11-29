@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_word::word;
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -89,14 +88,12 @@ pub mod method_call;
 pub mod pipe;
 pub mod static_method_call;
 
-fn record_external_method_call<A>(
-    context: &Context<'_, '_, A>,
+fn record_external_method_call(
+    context: &Context<'_, '_>,
     artifacts: &mut AnalysisArtifacts,
     targets: &[InvocationTarget<'_>],
     span: Span,
-) where
-    A: Arena,
-{
+) {
     record_external_method_call_targets(
         context,
         artifacts,
@@ -115,14 +112,12 @@ fn record_external_method_call<A>(
     );
 }
 
-pub(super) fn record_external_method_call_targets<A>(
-    context: &Context<'_, '_, A>,
+pub(super) fn record_external_method_call_targets(
+    context: &Context<'_, '_>,
     artifacts: &mut AnalysisArtifacts,
     targets: impl IntoIterator<Item = (Word, Word)>,
     span: Span,
-) where
-    A: Arena,
-{
+) {
     if !context.plugin_registry.has_external_method_call_analysis_hooks() {
         return;
     }
@@ -143,15 +138,12 @@ pub(super) fn record_external_method_call_targets<A>(
 }
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for Call<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         analyze_call(self, context, block_context, artifacts)?;
         report_void_result_used(context, block_context, artifacts, self);
         crate::statement::module::report_bound_from_plain_php(context, artifacts, self, &[], self.span());
@@ -165,14 +157,12 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Call<'arena> {
 /// 14.1. Through `?.` the call's type is the `null` it adds, so the targets' `void` decides, while a part of the receiver
 /// whose method returns a value, as a `List`'s `count` beside a `void` one, leaves the call a value. The call then has
 /// the type of a refused value, so nothing that reads its value reports the same mistake again.
-fn report_void_result_used<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_void_result_used(
+    context: &mut Context<'_, '_>,
     block_context: &BlockContext<'_>,
     artifacts: &mut AnalysisArtifacts,
     call: &Call<'_>,
-) where
-    A: Arena,
-{
+) {
     let Some(result) = artifacts.get_expression_type(call) else {
         return;
     };
@@ -196,15 +186,12 @@ fn report_void_result_used<A>(
 }
 
 /// Analyzes `expression` by the kind of call it is.
-fn analyze_call<'ctx, 'arena, A>(
+fn analyze_call<'ctx, 'arena>(
     expression: &Call<'arena>,
-    context: &mut Context<'ctx, 'arena, A>,
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     match expression {
         Call::Function(call) => match NamedCall::from_call(context.resolved_names, context.codebase, expression) {
             Some(named_call) => function_call::analyze_with_function_call_hooks(
@@ -314,8 +301,8 @@ pub(super) fn with_null_safe_null(
     result_with_null
 }
 
-fn analyze_invocation_targets<'ctx, 'ast, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn analyze_invocation_targets<'ctx, 'ast, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     mut template_result: TemplateResult,
@@ -327,10 +314,7 @@ fn analyze_invocation_targets<'ctx, 'ast, 'arena, A>(
     encountered_mixed_targets: bool,
     should_add_null: bool,
     object_has_nullsafe_null: bool,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     let method_name_for_assertions: Option<Word> = invocation_targets.iter().find_map(|target| {
         if let InvocationTarget::FunctionLike {
             identifier: FunctionLikeIdentifier::Method(_, _),
@@ -516,8 +500,8 @@ where
 /// `extension` it runs as with `arguments`, whose first argument is the receiver. `type_arguments` are the member's
 /// own, written after its name. Through `?.`, a `null` receiver skips the call, so the result may be `null` too, as it
 /// may below a `?.` earlier in the chain. What the call compares is checked, as [`report_comparisons`] does.
-pub(crate) fn analyze_extension_access<'ctx, 'ast, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub(crate) fn analyze_extension_access<'ctx, 'ast, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     extension: MethodIdentifier,
@@ -526,10 +510,7 @@ pub(crate) fn analyze_extension_access<'ctx, 'ast, 'arena, A>(
     arguments: Option<&'ast ArgumentList<'arena>>,
     is_null_safe: bool,
     span: Span,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     // The call ran on its whole receiver, so each search read the receiver's every part.
     analyze_extension_call(
         context,
@@ -587,8 +568,8 @@ impl Comparison<'_, '_> {
 /// Analyzes the call [`analyze_extension_access`] analyzes, and gives what it compares instead of reporting it, so a
 /// call that runs one member per kind of its receiver reports each argument once, as [`report_comparisons`] does.
 #[allow(clippy::expect_used)]
-pub(crate) fn analyze_extension_call<'ctx, 'ast, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub(crate) fn analyze_extension_call<'ctx, 'ast, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     extension: MethodIdentifier,
@@ -597,10 +578,7 @@ pub(crate) fn analyze_extension_call<'ctx, 'ast, 'arena, A>(
     arguments: Option<&'ast ArgumentList<'arena>>,
     is_null_safe: bool,
     span: Span,
-) -> Result<Vec<Comparison<'ast, 'arena>>, AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<Vec<Comparison<'ast, 'arena>>, AnalysisError> {
     let class = extension.get_class_name();
     let metadata = context.codebase.get_method_by_id(&extension).expect("an extension is a method of its class");
     let mut template_result = TemplateResult::default();
@@ -748,16 +726,14 @@ where
 /// Spec section 24: a `List`'s or a `Set`'s `method` that searches `receiver` for `value` by `==`, as `contains`, selects
 /// one of a closed set of values where `value` is a string fixed at compile time, as `statuses.contains("paid")`, or
 /// where `receiver` is a literal of such strings, as `["paid", "due"].contains(order.status)`.
-fn report_collection_selection<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_collection_selection(
+    context: &mut Context<'_, '_>,
     artifacts: &AnalysisArtifacts,
     method: &str,
     receiver: &Expression<'_>,
     value: &Expression<'_>,
     span: Span,
-) where
-    A: Arena,
-{
+) {
     let selection = format!("`{method}`");
     if is_compile_time_string(context, artifacts, value) {
         report_selection(context, artifacts, &selection, receiver, value, None, span);
@@ -774,16 +750,14 @@ fn report_collection_selection<A>(
 
 /// Spec section 24: `method`, a member that tests equality as `equals` does, of two strings, one fixed at compile time,
 /// selects one of a closed set of values as `==` does, whichever of `receiver` and `other` is fixed.
-fn report_text_selection<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_text_selection(
+    context: &mut Context<'_, '_>,
     artifacts: &AnalysisArtifacts,
     method: &str,
     receiver: &Expression<'_>,
     other: &Expression<'_>,
     span: Span,
-) where
-    A: Arena,
-{
+) {
     let (compared, fixed) =
         match (is_compile_time_string(context, artifacts, receiver), is_compile_time_string(context, artifacts, other))
         {
@@ -881,16 +855,14 @@ fn searched_element_type(receiver_type: &TUnion, codebase: &CodebaseMetadata) ->
 /// object only through a member every part of the receiver's written type reaches its elements with. A call that ran
 /// on its parts of one kind at a time gives that type as `written_receiver`, and a call that ran on the whole receiver
 /// gives None, since each search read it whole. `block_context` holds the locals in scope at the call.
-pub(crate) fn report_comparisons<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn report_comparisons(
+    context: &mut Context<'_, '_>,
     block_context: &BlockContext<'_>,
     receiver: &Expression<'_>,
     written_receiver: Option<&TUnion>,
     comparisons: &[Comparison<'_, '_>],
     is_null_safe: bool,
-) where
-    A: Arena,
-{
+) {
     let mut reported = Vec::new();
     for comparison in comparisons {
         let argument = comparison.argument();
@@ -963,17 +935,14 @@ const COMPARED_BY_ORDER: &[u8] = b"Sharp\\Internal\\ComparedByOrder";
 /// When inside a conditional like `if ($obj->isValid())` where `isValid` has method call
 /// assertions like `@phpstan-assert-if-true Statement $this->first()`, this function
 /// narrows the return type of `first()` from `Statement|null` to `Statement`.
-fn apply_method_call_assertions<'ctx, A>(
-    context: &mut Context<'ctx, '_, A>,
+fn apply_method_call_assertions<'ctx>(
+    context: &mut Context<'ctx, '_>,
     block_context: &BlockContext<'ctx>,
     this_variable: Option<&[u8]>,
     method_name: Option<Word>,
     method_is_stable: bool,
     mut return_type: TUnion,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let Some(this_var) = this_variable else {
         return return_type;
     };
@@ -1012,30 +981,24 @@ where
     return_type
 }
 
-fn get_function_like_target<'ctx, A>(
-    context: &mut Context<'ctx, '_, A>,
+fn get_function_like_target<'ctx>(
+    context: &mut Context<'ctx, '_>,
     function_like: FunctionLikeIdentifier,
     alternative: Option<FunctionLikeIdentifier>,
     span: Span,
     inferred_return_type: Option<Arc<TUnion>>,
-) -> Option<InvocationTarget<'ctx>>
-where
-    A: Arena,
-{
+) -> Option<InvocationTarget<'ctx>> {
     get_function_like_target_inner(context, function_like, alternative, span, inferred_return_type, false)
 }
 
-pub(super) fn get_function_like_target_with_skip<'ctx, A>(
-    context: &mut Context<'ctx, '_, A>,
+pub(super) fn get_function_like_target_with_skip<'ctx>(
+    context: &mut Context<'ctx, '_>,
     function_like: FunctionLikeIdentifier,
     alternative: Option<FunctionLikeIdentifier>,
     span: Span,
     inferred_return_type: Option<Arc<TUnion>>,
     skip_error_on_not_found: bool,
-) -> Option<InvocationTarget<'ctx>>
-where
-    A: Arena,
-{
+) -> Option<InvocationTarget<'ctx>> {
     get_function_like_target_inner(
         context,
         function_like,
@@ -1048,13 +1011,7 @@ where
 
 /// Reports a `.sharp` file's call of `function`, which the codebase does not declare, at `span`: the error a misspelled
 /// name gets. A `.sharp` file calls a plain PHP function through its namespace, `Pdf.render` or `Foundation.abort`.
-pub(crate) fn report_missing_function<A>(
-    context: &mut Context<'_, '_, A>,
-    function: &FunctionLikeIdentifier,
-    span: Span,
-) where
-    A: Arena,
-{
+pub(crate) fn report_missing_function(context: &mut Context<'_, '_>, function: &FunctionLikeIdentifier, span: Span) {
     let title_str = function.title_kind_str();
     let kind_str = function.kind_str();
     let name_str = display_function_like_identifier(context, function);
@@ -1080,17 +1037,14 @@ pub(crate) fn report_missing_function<A>(
     );
 }
 
-fn get_function_like_target_inner<'ctx, A>(
-    context: &mut Context<'ctx, '_, A>,
+fn get_function_like_target_inner<'ctx>(
+    context: &mut Context<'ctx, '_>,
     function_like: FunctionLikeIdentifier,
     alternative: Option<FunctionLikeIdentifier>,
     span: Span,
     inferred_return_type: Option<Arc<TUnion>>,
     skip_error_on_not_found: bool,
-) -> Option<InvocationTarget<'ctx>>
-where
-    A: Arena,
-{
+) -> Option<InvocationTarget<'ctx>> {
     let mut identifier = function_like;
     let original_class_for_method_context =
         if let FunctionLikeIdentifier::Method(class_name, _) = function_like { Some(class_name) } else { None };
@@ -1217,16 +1171,13 @@ where
     })
 }
 
-fn inspect_arguments<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn inspect_arguments<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     target: &InvocationTarget<'ctx>,
     invocation_arguments: &InvocationArgumentsSource<'_, 'arena>,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     analyze_invocation_arguments_source(context, block_context, artifacts, invocation_arguments)?;
 
     let mut argument_annotations = vec![];
@@ -1265,16 +1216,13 @@ where
     Ok(())
 }
 
-fn confirm_argument_type<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn confirm_argument_type<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     target: &InvocationTarget<'ctx>,
     invocation_arguments: &InvocationArgumentsSource<'_, 'arena>,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     analyze_invocation_arguments_source(context, block_context, artifacts, invocation_arguments)?;
 
     let argument_count = invocation_arguments.argument_count();
@@ -1414,15 +1362,12 @@ where
     Ok(())
 }
 
-fn analyze_invocation_arguments_source<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn analyze_invocation_arguments_source<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     invocation_arguments: &InvocationArgumentsSource<'_, 'arena>,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     match invocation_arguments {
         InvocationArgumentsSource::ArgumentList(argument_list) => {
             argument_list.analyze(context, block_context, artifacts)?;

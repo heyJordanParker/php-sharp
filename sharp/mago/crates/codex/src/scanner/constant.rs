@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_names::scope::NamespaceScope;
 use mago_phpdoc_syntax::cst::Document;
 use mago_phpdoc_syntax::cst::TagValue;
@@ -27,15 +26,12 @@ use crate::scanner::version_claim::evaluate_version_attributes;
 use crate::ttype::resolution::TypeResolutionContext;
 
 #[inline]
-pub fn scan_constant<'arena, A>(
+pub fn scan_constant<'arena>(
     constant: &'arena Constant<'arena>,
-    context: &Context<'_, 'arena, A>,
+    context: &Context<'_, 'arena>,
     type_context: &TypeResolutionContext,
     scope: &NamespaceScope,
-) -> Vec<ConstantMetadata>
-where
-    A: Arena,
-{
+) -> Vec<ConstantMetadata> {
     let verdict = evaluate_version_attributes(&constant.attribute_lists, context, context.php_version);
 
     let attributes = scan_attribute_lists(&constant.attribute_lists, context, scope, None);
@@ -66,15 +62,12 @@ where
 }
 
 #[inline]
-pub fn scan_defined_constant<'arena, A>(
+pub fn scan_defined_constant<'arena>(
     define: &'arena FunctionCall<'arena>,
-    context: &Context<'_, 'arena, A>,
+    context: &Context<'_, 'arena>,
     type_context: &TypeResolutionContext,
     scope: &NamespaceScope,
-) -> Option<ConstantMetadata>
-where
-    A: Arena,
-{
+) -> Option<ConstantMetadata> {
     let Expression::Identifier(identifier) = define.function else {
         return None;
     };

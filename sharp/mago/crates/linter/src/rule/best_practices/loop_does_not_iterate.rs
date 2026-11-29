@@ -1,5 +1,4 @@
 use indoc::indoc;
-use mago_allocator::Arena;
 use schemars::JsonSchema;
 
 use mago_reporting::Annotation;
@@ -98,10 +97,7 @@ impl LintRule for LoopDoesNotIterateRule {
         Self { meta: Self::meta(), cfg: settings.config }
     }
 
-    fn check<'arena, A>(&self, ctx: &mut LintContext<'_, 'arena, A>, node: Node<'_, 'arena>)
-    where
-        A: Arena,
-    {
+    fn check<'arena>(&self, ctx: &mut LintContext<'_, 'arena>, node: Node<'_, 'arena>) {
         let terminator = match node {
             Node::For(for_loop) => match &for_loop.body {
                 ForBody::Statement(stmt) => get_loop_terminator_from_statement(stmt),
@@ -125,15 +121,13 @@ impl LintRule for LoopDoesNotIterateRule {
     }
 }
 
-fn check_loop<'ast, 'arena, A>(
+fn check_loop<'ast, 'arena>(
     r#loop: Node<'ast, 'arena>,
     terminator: LoopTerminator<'ast, 'arena>,
-    ctx: &mut LintContext<'_, '_, A>,
+    ctx: &mut LintContext<'_, '_>,
     cfg: LoopDoesNotIterateConfig,
     meta: &'static RuleMeta,
-) where
-    A: Arena,
-{
+) {
     let (terminator_span, terminator_name) = match terminator {
         LoopTerminator::Break(stmt) => (stmt.span(), "`break`"),
         LoopTerminator::Return(stmt) => (stmt.span(), "`return`"),

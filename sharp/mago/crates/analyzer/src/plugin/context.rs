@@ -3,7 +3,6 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use mago_allocator::Arena;
 use mago_codex::context::ScopeContext;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
@@ -233,14 +232,13 @@ pub struct HookContext<'ctx, 'block> {
 }
 
 impl<'ctx, 'block> HookContext<'ctx, 'block> {
-    pub(crate) fn new<'arena, A>(
-        context: &Context<'ctx, 'arena, A>,
+    pub(crate) fn new<'arena>(
+        context: &Context<'ctx, 'arena>,
         block_context: &'block mut BlockContext<'ctx>,
         artifacts: &'block mut AnalysisArtifacts,
     ) -> Self
     where
         'arena: 'ctx,
-        A: Arena,
     {
         Self {
             codebase: context.codebase,
@@ -255,15 +253,14 @@ impl<'ctx, 'block> HookContext<'ctx, 'block> {
     }
 
     /// The context of a hook that runs after the analysis of the call at `call`.
-    pub(crate) fn after_call<'arena, A>(
-        context: &Context<'ctx, 'arena, A>,
+    pub(crate) fn after_call<'arena>(
+        context: &Context<'ctx, 'arena>,
         block_context: &'block mut BlockContext<'ctx>,
         artifacts: &'block mut AnalysisArtifacts,
         call: Span,
     ) -> Self
     where
         'arena: 'ctx,
-        A: Arena,
     {
         Self { call: Some(call), ..Self::new(context, block_context, artifacts) }
     }

@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use std::rc::Rc;
 
 use foldhash::HashSet;
@@ -44,15 +43,13 @@ use crate::utils::symbol_existence::extract_function_constant_existence;
 
 /// Merges variables assigned by a short-circuiting right-hand side back into the
 /// enclosing context.
-pub(crate) fn merge_short_circuited_assignments<'ctx, A>(
-    context: &Context<'ctx, '_, A>,
+pub(crate) fn merge_short_circuited_assignments<'ctx>(
+    context: &Context<'ctx, '_>,
     block_context: &mut BlockContext<'ctx>,
     left_locals: &WordMap<Rc<TUnion>>,
     right_locals: &WordMap<Rc<TUnion>>,
     right_assigned_var_ids: &WordMap<u32>,
-) where
-    A: Arena,
-{
+) {
     for (var_id, right_type) in right_locals {
         if !right_assigned_var_ids.contains_key(var_id) {
             continue;
@@ -72,15 +69,12 @@ pub(crate) fn merge_short_circuited_assignments<'ctx, A>(
 }
 
 #[inline]
-pub fn analyze_logical_and_operation<'ctx, 'arena, A>(
+pub fn analyze_logical_and_operation<'ctx, 'arena>(
     binary: &Binary<'arena>,
-    context: &mut Context<'ctx, 'arena, A>,
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     let mut left_block_context = block_context.clone();
     let pre_referenced_var_ids = left_block_context.conditionally_referenced_variable_ids.clone();
     let pre_assigned_var_ids = left_block_context.assigned_variable_ids.clone();
@@ -325,15 +319,12 @@ where
 }
 
 #[inline]
-pub fn analyze_logical_or_operation<'ctx, 'arena, A>(
+pub fn analyze_logical_or_operation<'ctx, 'arena>(
     binary: &Binary<'arena>,
-    context: &mut Context<'ctx, 'arena, A>,
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     let mut left_block_context;
     let mut left_referenced_var_ids;
     let left_assigned_var_ids;
@@ -660,15 +651,12 @@ where
 /// and `false` otherwise. The result type is always `bool`.
 /// This function analyzes both operands, checks for problematic types in a boolean context,
 /// determines if the result can be statically known, and sets up data flow.
-pub fn analyze_logical_xor_operation<'ctx, 'arena, A>(
+pub fn analyze_logical_xor_operation<'ctx, 'arena>(
     binary: &Binary<'arena>,
-    context: &mut Context<'ctx, 'arena, A>,
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     binary.lhs.analyze(context, block_context, artifacts)?;
     binary.rhs.analyze(context, block_context, artifacts)?;
 
@@ -723,15 +711,13 @@ fn operator_name(binary: &Binary<'_>) -> String {
 /// Checks a single operand of a logical operation (like AND, OR, XOR) for problematic types.
 /// Reports errors for `mixed` and warnings for types that PHP coerces to boolean
 /// (e.g., `null`, `array`, `resource`, `object`). A PHP# operand must be `bool`, so no coercion applies.
-fn check_logical_operand<'arena, A>(
-    context: &mut Context<'_, 'arena, A>,
+fn check_logical_operand<'arena>(
+    context: &mut Context<'_, 'arena>,
     operand: &Expression<'arena>,
     operand_type: &TUnion,
     side: &'static str,
     operator_name: &str,
-) where
-    A: Arena,
-{
+) {
     if context.dialect.is_sharp() {
         context.report_non_bool_condition(operand, Some(operand_type), operator_name);
     } else if operand_type.is_mixed() {
@@ -792,16 +778,14 @@ fn check_logical_operand<'arena, A>(
 ///   - `None`: No fix offered (just report the issue)
 ///   - `Some(false)`: Remove left operand, keep right operand
 ///   - `Some(true)`: Remove right operand, keep left operand
-fn report_redundant_logical_operation<'arena, A>(
-    context: &mut Context<'_, 'arena, A>,
+fn report_redundant_logical_operation<'arena>(
+    context: &mut Context<'_, 'arena>,
     binary: &Binary<'arena>,
     lhs_description: &str,
     rhs_description: &str,
     result_value_str: &str,
     side_to_remove: Option<bool>,
-) where
-    A: Arena,
-{
+) {
     let operator_span = binary.operator.span();
     if operator_span.is_zero() {
         // Do not report issues for synthetic nodes.

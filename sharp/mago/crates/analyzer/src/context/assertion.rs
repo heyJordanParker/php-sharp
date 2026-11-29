@@ -1,3 +1,4 @@
+use mago_allocator::LocalArena;
 use mago_names::ResolvedNames;
 use mago_names::binding::Binding;
 use mago_span::HasSpan;
@@ -5,7 +6,6 @@ use mago_span::Span;
 use mago_word::Word;
 use mago_word::word;
 
-use mago_allocator::Arena;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::array::TArray;
@@ -21,10 +21,10 @@ use crate::artifacts::AnalysisArtifacts;
 use crate::artifacts::ExpressionTypes;
 use crate::utils::expression::get_expression_id;
 
-#[derive(Debug)]
-pub struct AssertionContext<'ctx, 'arena, A> {
+#[derive(Clone, Copy)]
+pub struct AssertionContext<'ctx, 'arena> {
     pub resolved_names: &'ctx ResolvedNames<'arena>,
-    pub arena: &'arena A,
+    pub arena: &'arena LocalArena,
     pub codebase: &'ctx CodebaseMetadata,
     pub this_class_name: Option<Word>,
     pub trust_existence_checks: bool,
@@ -32,17 +32,14 @@ pub struct AssertionContext<'ctx, 'arena, A> {
     pub dialect: Dialect,
 }
 
-impl<A> AssertionContext<'_, '_, A> {
+impl AssertionContext<'_, '_> {
     #[inline]
     pub fn get_expression_id(&self, expression: &Expression<'_>) -> Option<Word> {
         get_expression_id(expression, self.this_class_name, self.resolved_names, Some(self.codebase))
     }
 }
 
-impl<'arena, A> AssertionContext<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> AssertionContext<'_, 'arena> {
     /// The PHP a PHP# `is`, `as` or `match` runs as, which the analyzer analyzes and narrows on. `None` for any other
     /// node, and for a form the slice refuses. `artifacts` hold the type of the value an index it tests reads, and the
     /// numbers of the body's hidden variables.
@@ -98,11 +95,3 @@ where
         )
     }
 }
-
-impl<A> Clone for AssertionContext<'_, '_, A> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<A> Copy for AssertionContext<'_, '_, A> {}

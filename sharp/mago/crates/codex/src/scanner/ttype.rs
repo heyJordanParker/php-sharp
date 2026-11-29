@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use mago_allocator::Arena;
 use mago_names::EQUATABLE;
 use mago_names::ResolvedNames;
 use mago_names::TypeParametersNamed;
@@ -68,15 +67,12 @@ use crate::ttype::union::TUnion;
 use crate::ttype::wrap_atomic;
 
 #[inline]
-pub fn get_type_metadata_from_hint<'arena, A>(
+pub fn get_type_metadata_from_hint<'arena>(
     hint: &'arena Hint<'arena>,
     classname: Option<Word>,
     type_context: &TypeResolutionContext,
-    context: &Context<'_, 'arena, A>,
-) -> TypeMetadata
-where
-    A: Arena,
-{
+    context: &Context<'_, 'arena>,
+) -> TypeMetadata {
     let type_union = union_from_hint(hint, classname, context.resolved_names, type_context, context.program.dialect);
 
     let mut type_metadata = TypeMetadata::new(type_union, hint.span());
@@ -109,17 +105,14 @@ pub fn get_type_metadata_from_type(
 /// with the templates of the read before, so a bound sees the bound of every type parameter it names, directly or
 /// through another bound, as `<TKey : DatabaseEntity, TItem : Holder<TKey>>` sees `TKey`'s. `type_context` holds the
 /// templates once the list is read.
-pub fn scan_type_parameters<'arena, A>(
+pub fn scan_type_parameters<'arena>(
     type_parameters: &'arena TypeParameterList<'arena>,
     defining_entity: GenericParent,
     classname: Word,
     type_context: &mut TypeResolutionContext,
-    context: &Context<'_, 'arena, A>,
+    context: &Context<'_, 'arena>,
     scope: &mut NamespaceScope,
-) -> Vec<(Word, GenericTemplate)>
-where
-    A: Arena,
-{
+) -> Vec<(Word, GenericTemplate)> {
     for parameter in &type_parameters.parameters {
         scope.add(NameKind::Default, parameter.name.value, &(None as Option<&str>));
         type_context

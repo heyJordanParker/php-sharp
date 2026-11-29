@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use std::ops::Deref;
 use std::rc::Rc;
 
@@ -53,15 +52,12 @@ use crate::utils::quoted_source;
 use crate::utils::symbol_existence::extract_function_constant_existence;
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for Conditional<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         analyze_conditional(context, block_context, artifacts, self.condition, self.then, self.r#else, self.span())?;
         if context.dialect.is_sharp() {
             record_unnarrowed_branch(context, block_context, artifacts, self);
@@ -75,14 +71,12 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Conditional<'arena> {
 /// `conditional` that reads again the property its `is` or `is not` tests reads it at its declared type. When the
 /// declared type left once the test fails is one type, an error at the `?:` says so and names the form that binds the
 /// value the test reads: `this.part is Leaf leaf ? leaf : fallback`, which replaces the error's type mismatch.
-fn record_unnarrowed_branch<A>(
-    context: &mut Context<'_, '_, A>,
+fn record_unnarrowed_branch(
+    context: &mut Context<'_, '_>,
     block_context: &BlockContext<'_>,
     artifacts: &mut AnalysisArtifacts,
     conditional: &Conditional<'_>,
-) where
-    A: Arena,
-{
+) {
     let Expression::Is(Is { value, pattern, .. }) = conditional.condition.unparenthesized() else {
         return;
     };
@@ -138,18 +132,15 @@ fn record_unnarrowed_branch<A>(
     );
 }
 
-pub(super) fn analyze_conditional<'ctx, 'ast, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub(super) fn analyze_conditional<'ctx, 'ast, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     condition: &'ast Expression<'arena>,
     then: Option<&'ast Expression<'arena>>,
     r#else: &'ast Expression<'arena>,
     span: Span,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     // Spec section 11: either branch's value is the value of `?:`, so either branch goes into its declared type.
     let expected = artifacts.get_expected_type(&span).cloned();
     let mut if_scope = IfScope::new();

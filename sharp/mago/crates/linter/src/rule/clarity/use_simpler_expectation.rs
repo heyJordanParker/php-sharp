@@ -1,5 +1,4 @@
 use indoc::indoc;
-use mago_allocator::Arena;
 use schemars::JsonSchema;
 
 use mago_reporting::Annotation;
@@ -237,10 +236,7 @@ impl LintRule for UseSimplerExpectationRule {
         Self { meta: Self::meta(), cfg: settings.config }
     }
 
-    fn check<'arena, A>(&self, ctx: &mut LintContext<'_, 'arena, A>, node: Node<'_, 'arena>)
-    where
-        A: Arena,
-    {
+    fn check<'arena>(&self, ctx: &mut LintContext<'_, 'arena>, node: Node<'_, 'arena>) {
         let Node::MethodCall(method_call) = node else {
             return;
         };
@@ -298,10 +294,7 @@ impl LintRule for UseSimplerExpectationRule {
 
 impl UseSimplerExpectationRule {
     /// Report an issue without a fix (for complex cases like range checks)
-    fn report_no_fix<A>(&self, ctx: &mut LintContext<'_, '_, A>, span: mago_span::Span, kind: IssueKind)
-    where
-        A: Arena,
-    {
+    fn report_no_fix(&self, ctx: &mut LintContext<'_, '_>, span: mago_span::Span, kind: IssueKind) {
         let issue = Issue::new(self.cfg.level(), kind.message())
             .with_code(self.meta.code)
             .with_annotation(Annotation::primary(span).with_message(kind.annotation()))
@@ -311,15 +304,13 @@ impl UseSimplerExpectationRule {
     }
 
     /// Report and fix a negation pattern: expect(!$x)->toBeTrue() or expect(!$x)->toBeFalse()
-    fn report_negation<A>(
+    fn report_negation(
         &self,
-        ctx: &mut LintContext<'_, '_, A>,
+        ctx: &mut LintContext<'_, '_>,
         method_call: &MethodCall<'_>,
         unary: &UnaryPrefix<'_>,
         kind: IssueKind,
-    ) where
-        A: Arena,
-    {
+    ) {
         let issue = Issue::new(self.cfg.level(), kind.message())
             .with_code(self.meta.code)
             .with_annotation(Annotation::primary(method_call.span()).with_message(kind.annotation()))
@@ -344,15 +335,13 @@ impl UseSimplerExpectationRule {
     }
 
     /// Report and fix a binary expression pattern
-    fn report_binary<A>(
+    fn report_binary(
         &self,
-        ctx: &mut LintContext<'_, '_, A>,
+        ctx: &mut LintContext<'_, '_>,
         method_call: &MethodCall<'_>,
         binary: &Binary<'_>,
         kind: IssueKind,
-    ) where
-        A: Arena,
-    {
+    ) {
         let issue = Issue::new(self.cfg.level(), kind.message())
             .with_code(self.meta.code)
             .with_annotation(Annotation::primary(method_call.span()).with_message(kind.annotation()))

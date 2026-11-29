@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use mago_allocator::Arena;
+use mago_allocator::LocalArena;
 
 use mago_database::file::File;
 use mago_database::file::FolderNamespace;
@@ -170,16 +170,13 @@ pub(super) fn typing_error_issue(message: &str, kind: ScanningIssueKind, typing_
         .with_help(typing_error.help())
 }
 
-pub fn scan_program<'arena, 'ctx, A>(
-    arena: &'arena A,
+pub fn scan_program<'arena, 'ctx>(
+    arena: &'arena LocalArena,
     file: &'ctx File,
     program: &'arena Program<'arena>,
     resolved_names: &'ctx ResolvedNames<'arena>,
     php_version: PHPVersion,
-) -> CodebaseMetadata
-where
-    A: Arena,
-{
+) -> CodebaseMetadata {
     let mut context = Context::new(arena, file, program, resolved_names, php_version);
     let mut scanner = Scanner::new();
 
@@ -235,10 +232,7 @@ fn namespace_imports(file: &File, program: &Program<'_>) -> Vec<NamespaceImportM
 
 /// Each class-like a `@var` tag of `program` names, as written: the tags of its bodies, which the analysis reads and a
 /// scan doesn't, resolved by the names of the namespace that holds the tag.
-pub fn var_tag_class_likes<A>(arena: &A, program: &Program<'_>) -> Vec<Word>
-where
-    A: Arena,
-{
+pub fn var_tag_class_likes(arena: &LocalArena, program: &Program<'_>) -> Vec<Word> {
     let mut global = NamespaceScope::global();
     let mut namespaces = Vec::new();
     for statement in program.statements.iter() {
@@ -278,9 +272,9 @@ where
     names
 }
 
-#[derive(Clone, Debug)]
-struct Context<'ctx, 'arena, A> {
-    pub arena: &'arena A,
+#[derive(Clone)]
+struct Context<'ctx, 'arena> {
+    pub arena: &'arena LocalArena,
     pub file: &'ctx File,
     pub program: &'arena Program<'arena>,
     pub resolved_names: &'arena ResolvedNames<'arena>,
@@ -293,12 +287,9 @@ struct Context<'ctx, 'arena, A> {
     pub indexer: Option<&'arena Indexer<'arena>>,
 }
 
-impl<'ctx, 'arena, A> Context<'ctx, 'arena, A>
-where
-    A: Arena,
-{
+impl<'ctx, 'arena> Context<'ctx, 'arena> {
     pub fn new(
-        arena: &'arena A,
+        arena: &'arena LocalArena,
         file: &'ctx File,
         program: &'arena Program<'arena>,
         resolved_names: &'arena ResolvedNames<'arena>,
@@ -437,10 +428,7 @@ impl Scanner {
     /// Registers a method, or a PHP# operator as the static method it runs as, on the class-like being scanned, and
     /// pushes its template constraints, which the matching walk out pops.
     #[allow(clippy::expect_used)]
-    fn register_method<'arena, A>(&mut self, method: &MethodParts<'arena, 'arena>, context: &Context<'_, 'arena, A>)
-    where
-        A: Arena,
-    {
+    fn register_method<'arena>(&mut self, method: &MethodParts<'arena, 'arena>, context: &Context<'_, 'arena>) {
         let current_class = self.stack.last().copied().expect("Expected class-like stack to be non-empty");
         let mut class_like_metadata =
             self.codebase.class_likes.remove(&current_class).expect("Expected class-like metadata to be present");
@@ -564,10 +552,7 @@ impl Scanner {
     /// a computed property one. The interface's own methods stay
     /// abstract, as the PHP interface's are, so a class gets a default body only through the trait: the populator gives
     /// it to each PHP# class that implements the interface, and a plain PHP class writes `use HasDesign\Defaults;`.
-    fn register_defaults_trait<'arena, A>(&mut self, interface: &Interface<'arena>, context: &Context<'_, 'arena, A>)
-    where
-        A: Arena,
-    {
+    fn register_defaults_trait<'arena>(&mut self, interface: &Interface<'arena>, context: &Context<'_, 'arena>) {
         let Some(interface_metadata) = self.stack.last().and_then(|interface| self.codebase.class_likes.get(interface))
         else {
             return;
@@ -665,14 +650,12 @@ impl Scanner {
 
     /// Registers an extension member as the static method it runs as, marked with `flag`, spec section 26. A member of
     /// an extension without one receiver, which semantics refuses, registers as none.
-    fn register_extension_member<'arena, A>(
+    fn register_extension_member<'arena>(
         &mut self,
         parts: Option<MethodParts<'arena, 'arena>>,
         flag: MetadataFlags,
-        context: &Context<'_, 'arena, A>,
-    ) where
-        A: Arena,
-    {
+        context: &Context<'_, 'arena>,
+    ) {
         let Some(parts) = parts else {
             self.template_constraints.push(vec![]);
             return;
@@ -695,12 +678,9 @@ impl Scanner {
 }
 
 #[allow(clippy::expect_used)]
-impl<'ctx, 'arena, A> MutWalker<'arena, 'arena, Context<'ctx, 'arena, A>> for Scanner
-where
-    A: Arena,
-{
+impl<'ctx, 'arena> MutWalker<'arena, 'arena, Context<'ctx, 'arena>> for Scanner {
     #[inline]
-    fn walk_in_namespace(&mut self, namespace: &'arena Namespace<'arena>, _context: &mut Context<'ctx, 'arena, A>) {
+    fn walk_in_namespace(&mut self, namespace: &'arena Namespace<'arena>, _context: &mut Context<'ctx, 'arena>) {
         self.scope = match &namespace.name {
             Some(name) => NamespaceScope::for_namespace(php_name(name)),
             None => NamespaceScope::global(),
@@ -708,12 +688,12 @@ where
     }
 
     #[inline]
-    fn walk_out_namespace(&mut self, _namespace: &'arena Namespace<'arena>, _context: &mut Context<'ctx, 'arena, A>) {
+    fn walk_out_namespace(&mut self, _namespace: &'arena Namespace<'arena>, _context: &mut Context<'ctx, 'arena>) {
         self.scope = NamespaceScope::global();
     }
 
     #[inline]
-    fn walk_in_use(&mut self, r#use: &'arena Use<'arena>, _context: &mut Context<'ctx, 'arena, A>) {
+    fn walk_in_use(&mut self, r#use: &'arena Use<'arena>, _context: &mut Context<'ctx, 'arena>) {
         self.scope.populate_from_use(r#use);
     }
 
@@ -722,7 +702,7 @@ where
     /// of PHP's root namespace, spec section 23. A stated signature's types read the class's type parameters written
     /// after the class, as `TModel` in `Builder<TModel>.where`, as the class's own.
     #[inline]
-    fn walk_in_extern(&mut self, r#extern: &'arena Extern<'arena>, context: &mut Context<'ctx, 'arena, A>) {
+    fn walk_in_extern(&mut self, r#extern: &'arena Extern<'arena>, context: &mut Context<'ctx, 'arena>) {
         let target = &r#extern.target;
         // `extern namespace WordPress for WP_Post;` gives a name of PHP's root namespace a namespace, spec section 23.
         if let Some(namespaced) = &r#extern.namespaced {
@@ -792,7 +772,7 @@ where
         });
     }
 
-    fn walk_if(&mut self, r#if: &'arena If<'arena>, context: &mut Context<'ctx, 'arena, A>) {
+    fn walk_if(&mut self, r#if: &'arena If<'arena>, context: &mut Context<'ctx, 'arena>) {
         self.walk_keyword(&r#if.r#if, context);
         self.walk_expression(r#if.condition, context);
 
@@ -858,7 +838,7 @@ where
     }
 
     #[inline]
-    fn walk_in_function(&mut self, function: &'arena Function<'arena>, context: &mut Context<'ctx, 'arena, A>) {
+    fn walk_in_function(&mut self, function: &'arena Function<'arena>, context: &mut Context<'ctx, 'arena>) {
         let type_context = self.get_current_type_resolution_context();
 
         let name = ascii_lowercase_word(context.resolved_names.get(&function.name));
@@ -888,12 +868,12 @@ where
     }
 
     #[inline]
-    fn walk_out_function(&mut self, _function: &'arena Function<'arena>, _context: &mut Context<'ctx, 'arena, A>) {
+    fn walk_out_function(&mut self, _function: &'arena Function<'arena>, _context: &mut Context<'ctx, 'arena>) {
         self.template_constraints.pop().expect("Expected template stack to be non-empty");
     }
 
     #[inline]
-    fn walk_in_closure(&mut self, closure: &'arena Closure<'arena>, context: &mut Context<'ctx, 'arena, A>) {
+    fn walk_in_closure(&mut self, closure: &'arena Closure<'arena>, context: &mut Context<'ctx, 'arena>) {
         if let Some(docblock_start) = self.return_docblock_starts.last_mut() {
             docblock_start.take();
         }
@@ -920,7 +900,7 @@ where
     }
 
     #[inline]
-    fn walk_out_closure(&mut self, _closure: &'arena Closure<'arena>, _context: &mut Context<'ctx, 'arena, A>) {
+    fn walk_out_closure(&mut self, _closure: &'arena Closure<'arena>, _context: &mut Context<'ctx, 'arena>) {
         self.template_constraints.pop().expect("Expected template stack to be non-empty");
     }
 
@@ -928,7 +908,7 @@ where
     fn walk_in_arrow_function(
         &mut self,
         arrow_function: &'arena ArrowFunction<'arena>,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
     ) {
         if let Some(docblock_start) = self.return_docblock_starts.last_mut() {
             docblock_start.take();
@@ -959,13 +939,13 @@ where
     fn walk_out_arrow_function(
         &mut self,
         _arrow_function: &'arena ArrowFunction<'arena>,
-        _context: &mut Context<'ctx, 'arena, A>,
+        _context: &mut Context<'ctx, 'arena>,
     ) {
         self.template_constraints.pop().expect("Expected template stack to be non-empty");
     }
 
     #[inline]
-    fn walk_in_constant(&mut self, constant: &'arena Constant<'arena>, context: &mut Context<'ctx, 'arena, A>) {
+    fn walk_in_constant(&mut self, constant: &'arena Constant<'arena>, context: &mut Context<'ctx, 'arena>) {
         let constants = scan_constant(constant, context, &self.get_current_type_resolution_context(), &self.scope);
 
         for mut constant_metadata in constants {
@@ -981,7 +961,7 @@ where
     fn walk_in_function_call(
         &mut self,
         function_call: &'arena FunctionCall<'arena>,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
     ) {
         let Expression::Identifier(identifier) = function_call.function.unparenthesized() else {
             return;
@@ -1034,7 +1014,7 @@ where
     fn walk_anonymous_class(
         &mut self,
         anonymous_class: &'arena AnonymousClass<'arena>,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
     ) {
         let docblock_start = self
             .return_docblock_starts
@@ -1056,17 +1036,17 @@ where
     }
 
     #[inline]
-    fn walk_in_return(&mut self, r#return: &'arena Return<'arena>, _context: &mut Context<'ctx, 'arena, A>) {
+    fn walk_in_return(&mut self, r#return: &'arena Return<'arena>, _context: &mut Context<'ctx, 'arena>) {
         self.return_docblock_starts.push(Some(r#return.span().start.offset));
     }
 
     #[inline]
-    fn walk_out_return(&mut self, _return: &'arena Return<'arena>, _context: &mut Context<'ctx, 'arena, A>) {
+    fn walk_out_return(&mut self, _return: &'arena Return<'arena>, _context: &mut Context<'ctx, 'arena>) {
         self.return_docblock_starts.pop().expect("Expected return stack to be non-empty");
     }
 
     #[inline]
-    fn walk_class(&mut self, class: &'arena Class<'arena>, context: &mut Context<'ctx, 'arena, A>) {
+    fn walk_class(&mut self, class: &'arena Class<'arena>, context: &mut Context<'ctx, 'arena>) {
         if let Some((id, templates, type_aliases, imported_aliases)) =
             register_class(&mut self.codebase, class, context, &mut self.scope)
         {
@@ -1081,7 +1061,7 @@ where
     }
 
     #[inline]
-    fn walk_trait(&mut self, r#trait: &'arena Trait<'arena>, context: &mut Context<'ctx, 'arena, A>) {
+    fn walk_trait(&mut self, r#trait: &'arena Trait<'arena>, context: &mut Context<'ctx, 'arena>) {
         if let Some((id, templates, type_aliases, imported_aliases)) =
             register_trait(&mut self.codebase, r#trait, context, &mut self.scope)
         {
@@ -1096,7 +1076,7 @@ where
     }
 
     #[inline]
-    fn walk_enum(&mut self, r#enum: &'arena Enum<'arena>, context: &mut Context<'ctx, 'arena, A>) {
+    fn walk_enum(&mut self, r#enum: &'arena Enum<'arena>, context: &mut Context<'ctx, 'arena>) {
         if let Some((id, templates, type_aliases, imported_aliases)) =
             register_enum(&mut self.codebase, r#enum, context, &mut self.scope)
         {
@@ -1111,7 +1091,7 @@ where
     }
 
     #[inline]
-    fn walk_interface(&mut self, interface: &'arena Interface<'arena>, context: &mut Context<'ctx, 'arena, A>) {
+    fn walk_interface(&mut self, interface: &'arena Interface<'arena>, context: &mut Context<'ctx, 'arena>) {
         if let Some((id, templates, type_aliases, imported_aliases)) =
             register_interface(&mut self.codebase, interface, context, &mut self.scope)
         {
@@ -1127,7 +1107,7 @@ where
 
     /// A PHP# event registers as the final class it runs as, with its constructor, spec section 15.
     #[inline]
-    fn walk_event(&mut self, event: &'arena Event<'arena>, context: &mut Context<'ctx, 'arena, A>) {
+    fn walk_event(&mut self, event: &'arena Event<'arena>, context: &mut Context<'ctx, 'arena>) {
         if let Some((id, templates, _, _)) = register_event(&mut self.codebase, event, context, &mut self.scope) {
             self.apply_polyfill_flag_to_class_like(id);
             self.stack.push(id);
@@ -1139,13 +1119,13 @@ where
     }
 
     #[inline]
-    fn walk_out_event(&mut self, _event: &'arena Event<'arena>, context: &mut Context<'ctx, 'arena, A>) {
+    fn walk_out_event(&mut self, _event: &'arena Event<'arena>, context: &mut Context<'ctx, 'arena>) {
         finalize_class_like(self, context);
     }
 
     /// A PHP# struct registers as the final class it runs as, spec section 10.
     #[inline]
-    fn walk_struct(&mut self, r#struct: &'arena Struct<'arena>, context: &mut Context<'ctx, 'arena, A>) {
+    fn walk_struct(&mut self, r#struct: &'arena Struct<'arena>, context: &mut Context<'ctx, 'arena>) {
         if let Some((id, templates, type_aliases, imported_aliases)) =
             register_struct(&mut self.codebase, r#struct, context, &mut self.scope)
         {
@@ -1160,14 +1140,14 @@ where
     }
 
     #[inline]
-    fn walk_out_struct(&mut self, _struct: &'arena Struct<'arena>, context: &mut Context<'ctx, 'arena, A>) {
+    fn walk_out_struct(&mut self, _struct: &'arena Struct<'arena>, context: &mut Context<'ctx, 'arena>) {
         finalize_class_like(self, context);
     }
 
     /// A PHP# module registers its bindings, spec section 32. A folder's `Module.sharp` also registers as its
     /// namespace's class-like `Module`, which encloses the lambdas of its laws as a class encloses its methods' lambdas.
     #[inline]
-    fn walk_module(&mut self, module: &'arena Module<'arena>, context: &mut Context<'ctx, 'arena, A>) {
+    fn walk_module(&mut self, module: &'arena Module<'arena>, context: &mut Context<'ctx, 'arena>) {
         let class_like = register_module(&mut self.codebase, module, context, &self.scope);
         if let Some(id) = class_like {
             self.stack.push(id);
@@ -1183,7 +1163,7 @@ where
     }
 
     #[inline]
-    fn walk_in_method(&mut self, method: &'arena Method<'arena>, context: &mut Context<'ctx, 'arena, A>) {
+    fn walk_in_method(&mut self, method: &'arena Method<'arena>, context: &mut Context<'ctx, 'arena>) {
         match context.extension {
             Some(extension) => self.register_extension_member(
                 MethodParts::of_extension_method(context.arena, extension, method),
@@ -1195,7 +1175,7 @@ where
     }
 
     #[inline]
-    fn walk_out_method(&mut self, _method: &'arena Method<'arena>, _context: &mut Context<'ctx, 'arena, A>) {
+    fn walk_out_method(&mut self, _method: &'arena Method<'arena>, _context: &mut Context<'ctx, 'arena>) {
         self.template_constraints.pop().expect("Expected template stack to be non-empty");
     }
 
@@ -1205,7 +1185,7 @@ where
     fn walk_in_instantiation(
         &mut self,
         instantiation: &'arena Instantiation<'arena>,
-        _context: &mut Context<'ctx, 'arena, A>,
+        _context: &mut Context<'ctx, 'arena>,
     ) {
         let (Expression::Identifier(Identifier::Local(class)), Some(constructor)) =
             (instantiation.class, &instantiation.constructor)
@@ -1226,7 +1206,7 @@ where
     /// Records `T.wireName()`, a static called through a type parameter, on the class-like the code is in, spec section
     /// 11, so a type argument whose class leaves that static abstract is refused where it is bound.
     #[inline]
-    fn walk_in_method_call(&mut self, call: &'arena MethodCall<'arena>, _context: &mut Context<'ctx, 'arena, A>) {
+    fn walk_in_method_call(&mut self, call: &'arena MethodCall<'arena>, _context: &mut Context<'ctx, 'arena>) {
         let (Expression::ConstantAccess(access), ClassLikeMemberSelector::Identifier(method)) =
             (call.object, &call.method)
         else {
@@ -1244,12 +1224,12 @@ where
     }
 
     #[inline]
-    fn walk_in_extension(&mut self, extension: &'arena Extension<'arena>, context: &mut Context<'ctx, 'arena, A>) {
+    fn walk_in_extension(&mut self, extension: &'arena Extension<'arena>, context: &mut Context<'ctx, 'arena>) {
         context.extension = Some(extension);
     }
 
     #[inline]
-    fn walk_out_extension(&mut self, _extension: &'arena Extension<'arena>, context: &mut Context<'ctx, 'arena, A>) {
+    fn walk_out_extension(&mut self, _extension: &'arena Extension<'arena>, context: &mut Context<'ctx, 'arena>) {
         context.extension = None;
     }
 
@@ -1259,7 +1239,7 @@ where
     fn walk_in_computed_property(
         &mut self,
         property: &'arena ComputedProperty<'arena>,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
     ) {
         if let Some(extension) = context.extension {
             self.register_extension_member(
@@ -1274,7 +1254,7 @@ where
     fn walk_out_computed_property(
         &mut self,
         _property: &'arena ComputedProperty<'arena>,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
     ) {
         if context.extension.is_some() {
             self.template_constraints.pop().expect("Expected template stack to be non-empty");
@@ -1284,7 +1264,7 @@ where
     /// A PHP# operator registers as the static method it runs as, such as `op_Addition`, so a subclass inherits it.
     /// An operator a class cannot declare, which semantics refuses, registers as none.
     #[inline]
-    fn walk_in_operator(&mut self, operator: &'arena Operator<'arena>, context: &mut Context<'ctx, 'arena, A>) {
+    fn walk_in_operator(&mut self, operator: &'arena Operator<'arena>, context: &mut Context<'ctx, 'arena>) {
         let Some(parts) = MethodParts::of_operator(operator) else {
             self.template_constraints.push(vec![]);
             return;
@@ -1309,7 +1289,7 @@ where
     }
 
     #[inline]
-    fn walk_out_operator(&mut self, _operator: &'arena Operator<'arena>, _context: &mut Context<'ctx, 'arena, A>) {
+    fn walk_out_operator(&mut self, _operator: &'arena Operator<'arena>, _context: &mut Context<'ctx, 'arena>) {
         self.template_constraints.pop().expect("Expected template stack to be non-empty");
     }
 
@@ -1320,7 +1300,7 @@ where
     fn walk_in_indexer_accessor(
         &mut self,
         accessor: &'arena IndexerAccessor<'arena>,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
     ) {
         let parts =
             context.indexer.and_then(|indexer| MethodParts::of_indexer_accessor(context.arena, indexer, accessor));
@@ -1334,18 +1314,18 @@ where
     fn walk_out_indexer_accessor(
         &mut self,
         _accessor: &'arena IndexerAccessor<'arena>,
-        _context: &mut Context<'ctx, 'arena, A>,
+        _context: &mut Context<'ctx, 'arena>,
     ) {
         self.template_constraints.pop().expect("Expected template stack to be non-empty");
     }
 
     #[inline]
-    fn walk_in_indexer(&mut self, indexer: &'arena Indexer<'arena>, context: &mut Context<'ctx, 'arena, A>) {
+    fn walk_in_indexer(&mut self, indexer: &'arena Indexer<'arena>, context: &mut Context<'ctx, 'arena>) {
         context.indexer = Some(indexer);
     }
 
     #[inline]
-    fn walk_out_indexer(&mut self, _indexer: &'arena Indexer<'arena>, context: &mut Context<'ctx, 'arena, A>) {
+    fn walk_out_indexer(&mut self, _indexer: &'arena Indexer<'arena>, context: &mut Context<'ctx, 'arena>) {
         context.indexer = None;
     }
 
@@ -1357,7 +1337,7 @@ where
     fn walk_in_named_constructor(
         &mut self,
         named_constructor: &'arena NamedConstructor<'arena>,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
     ) {
         let parts = MethodParts::of_named_constructor(named_constructor);
         self.register_method(&parts, context);
@@ -1394,7 +1374,7 @@ where
     fn walk_out_named_constructor(
         &mut self,
         _named_constructor: &'arena NamedConstructor<'arena>,
-        _context: &mut Context<'ctx, 'arena, A>,
+        _context: &mut Context<'ctx, 'arena>,
     ) {
         self.template_constraints.pop().expect("Expected template stack to be non-empty");
     }
@@ -1403,14 +1383,14 @@ where
     fn walk_out_anonymous_class(
         &mut self,
         _anonymous_class: &'arena AnonymousClass<'arena>,
-        _context: &mut Context<'ctx, 'arena, A>,
+        _context: &mut Context<'ctx, 'arena>,
     ) {
         self.stack.pop().expect("Expected class stack to be non-empty");
         self.template_constraints.pop().expect("Expected template stack to be non-empty");
     }
 
     #[inline]
-    fn walk_out_class(&mut self, class: &'arena Class<'arena>, context: &mut Context<'ctx, 'arena, A>) {
+    fn walk_out_class(&mut self, class: &'arena Class<'arena>, context: &mut Context<'ctx, 'arena>) {
         // The bridge gives a PHP# class without a constructor one for the initial values that run there and its
         // behaviors, so a subclass's `: super()` reaches it from any file.
         let type_parameters: Vec<&[u8]> = class
@@ -1439,14 +1419,14 @@ where
     }
 
     #[inline]
-    fn walk_out_trait(&mut self, _trait: &'arena Trait<'arena>, context: &mut Context<'ctx, 'arena, A>) {
+    fn walk_out_trait(&mut self, _trait: &'arena Trait<'arena>, context: &mut Context<'ctx, 'arena>) {
         finalize_class_like(self, context);
     }
 
     /// The members of a machine's case, spec section 20.2, are members of the class the case runs as, which
     /// `register_case_classes` registered with the machine.
     #[inline]
-    fn walk_in_enum_case(&mut self, case: &'arena EnumCase<'arena>, _context: &mut Context<'ctx, 'arena, A>) {
+    fn walk_in_enum_case(&mut self, case: &'arena EnumCase<'arena>, _context: &mut Context<'ctx, 'arena>) {
         if case.members().is_empty() {
             return;
         }
@@ -1460,7 +1440,7 @@ where
     }
 
     #[inline]
-    fn walk_out_enum_case(&mut self, case: &'arena EnumCase<'arena>, _context: &mut Context<'ctx, 'arena, A>) {
+    fn walk_out_enum_case(&mut self, case: &'arena EnumCase<'arena>, _context: &mut Context<'ctx, 'arena>) {
         if self
             .stack
             .last()
@@ -1472,7 +1452,7 @@ where
     }
 
     #[inline]
-    fn walk_out_enum(&mut self, r#enum: &'arena Enum<'arena>, context: &mut Context<'ctx, 'arena, A>) {
+    fn walk_out_enum(&mut self, r#enum: &'arena Enum<'arena>, context: &mut Context<'ctx, 'arena>) {
         if r#enum.is_machine()
             && let Some(&machine) = self.stack.last()
         {
@@ -1483,7 +1463,7 @@ where
     }
 
     #[inline]
-    fn walk_out_interface(&mut self, interface: &'arena Interface<'arena>, context: &mut Context<'ctx, 'arena, A>) {
+    fn walk_out_interface(&mut self, interface: &'arena Interface<'arena>, context: &mut Context<'ctx, 'arena>) {
         if context.program.dialect.is_sharp() {
             self.register_defaults_trait(interface, context);
         }
@@ -1515,10 +1495,7 @@ fn reparent_types(method: &mut FunctionLikeMetadata, reparent: &TemplateResult, 
 }
 
 #[allow(clippy::expect_used)]
-fn finalize_class_like<A>(scanner: &mut Scanner, context: &Context<'_, '_, A>)
-where
-    A: Arena,
-{
+fn finalize_class_like(scanner: &mut Scanner, context: &Context<'_, '_>) {
     let has_constructor = scanner.has_constructor;
     scanner.has_constructor = false;
 

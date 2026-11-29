@@ -7,7 +7,6 @@ use indexmap::IndexMap;
 
 use mago_algebra::clause::Clause;
 use mago_algebra::saturate_clauses;
-use mago_allocator::Arena;
 use mago_codex::consts::MAX_ENUM_CASES_FOR_ANALYSIS;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::ttype::atomic::TAtomic;
@@ -59,15 +58,12 @@ use crate::utils::names::display_type;
 use crate::utils::symbol_existence::extract_function_constant_existence;
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for Match<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         MatchAnalyzer::new(self, context, block_context, artifacts).analyze()
     }
 }
@@ -214,27 +210,21 @@ fn get_finite_singleton(r#type: &TUnion) -> Option<&TAtomic> {
         .then_some(atomic)
 }
 
-struct MatchAnalyzer<'anlyz, 'ctx, 'ast, 'arena, A>
-where
-    A: Arena,
-{
+struct MatchAnalyzer<'anlyz, 'ctx, 'ast, 'arena> {
     stmt: &'ast Match<'arena>,
-    context: &'anlyz mut Context<'ctx, 'arena, A>,
+    context: &'anlyz mut Context<'ctx, 'arena>,
     block_context: &'anlyz mut BlockContext<'ctx>,
     artifacts: &'anlyz mut AnalysisArtifacts,
     /// The declared type the value goes into, which each arm's value goes into: a PHP# `match`'s, spec section 11.
     expected: Option<TUnion>,
 }
 
-impl<'anlyz, 'ctx, 'ast, 'arena, A> MatchAnalyzer<'anlyz, 'ctx, 'ast, 'arena, A>
-where
-    A: Arena,
-{
+impl<'anlyz, 'ctx, 'ast, 'arena> MatchAnalyzer<'anlyz, 'ctx, 'ast, 'arena> {
     const SYNTHETIC_MATCH_VAR_PREFIX: &'static [u8] = b"$-tmp-match-";
 
     fn new(
         stmt: &'ast Match<'arena>,
-        context: &'anlyz mut Context<'ctx, 'arena, A>,
+        context: &'anlyz mut Context<'ctx, 'arena>,
         block_context: &'anlyz mut BlockContext<'ctx>,
         artifacts: &'anlyz mut AnalysisArtifacts,
     ) -> Self {
@@ -248,10 +238,7 @@ where
         expect_type(self.context, self.artifacts, arm, self.expected.as_ref());
     }
 
-    fn analyze(&mut self) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    fn analyze(&mut self) -> Result<(), AnalysisError> {
         let was_inside_conditional = self.block_context.flags.inside_conditional();
         self.block_context.flags.set_inside_conditional(true);
         self.stmt.expression.analyze(self.context, self.block_context, self.artifacts)?;

@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_word::Word;
 use mago_word::concat_word;
 use mago_word::word;
@@ -114,17 +113,14 @@ impl HasSpan for StaticPropertyName<'_, '_> {
 /// Resolves all possible static properties of a static property access, checking that the scope may write each one
 /// when `for_assignment` is set. A class a read of the same place already analyzed, as a changed collection's write
 /// back follows its read, is not analyzed again when `class_is_analyzed` is set.
-pub fn resolve_static_properties<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub fn resolve_static_properties<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     access: StaticProperty<'_, 'arena>,
     for_assignment: bool,
     class_is_analyzed: bool,
-) -> Result<PropertyResolutionResult, AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<PropertyResolutionResult, AnalysisError> {
     let mut result = PropertyResolutionResult::default();
     let class_expression = access.class;
 
@@ -266,8 +262,8 @@ where
 /// static read through `class_expression` reads it, with the type arguments the class is written with, its visibility
 /// checked, so a generic class's static field holds the function of those type arguments. None when the class declares
 /// no static property of that name.
-pub(crate) fn resolve_called_static_property<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub(crate) fn resolve_called_static_property<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     class_expression: &Expression<'arena>,
@@ -275,10 +271,7 @@ pub(crate) fn resolve_called_static_property<'ctx, 'arena, A>(
     property_name: Word,
     name_span: Span,
     call_span: Span,
-) -> Option<CalledProperty>
-where
-    A: Arena,
-{
+) -> Option<CalledProperty> {
     if !context.dialect.is_sharp()
         || !context
             .codebase
@@ -326,16 +319,14 @@ where
 
 /// Records the type arguments the access at `span` reads the statics of `declaring_class` with, through `class`, which
 /// the bridge keys them by, when `declaring_class` is a generic PHP# class, spec section 11.
-pub(crate) fn record_statics_type_arguments<A>(
-    context: &Context<'_, '_, A>,
+pub(crate) fn record_statics_type_arguments(
+    context: &Context<'_, '_>,
     artifacts: &mut AnalysisArtifacts,
     span: Span,
     class: Word,
     declaring_class: Word,
     type_arguments: Option<&[TUnion]>,
-) where
-    A: Arena,
-{
+) {
     if let Some(arguments) = static_member_type_arguments(context, class, declaring_class, type_arguments) {
         artifacts.inferred_type_arguments.insert((span.start.offset, span.end.offset), arguments);
     }
@@ -344,8 +335,8 @@ pub(crate) fn record_statics_type_arguments<A>(
 /// Finds a static property in a class, gets its type, and handles template localization: the class's type parameters
 /// in it are `type_arguments`, when the access writes them.
 #[allow(clippy::too_many_arguments)]
-fn find_static_property_in_class<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn find_static_property_in_class<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &BlockContext<'ctx>,
     class_id: Word,
     property_name: Word,
@@ -354,10 +345,7 @@ fn find_static_property_in_class<'ctx, 'arena, A>(
     type_arguments: Option<&[TUnion]>,
     for_assignment: bool,
     result: &mut PropertyResolutionResult,
-) -> Option<ResolvedProperty>
-where
-    A: Arena,
-{
+) -> Option<ResolvedProperty> {
     let Some(class_metadata) = context.codebase.get_class_like(class_id) else {
         if matches!(class_expr, Expression::Parent(_))
             && block_context.scope.get_class_like().is_some_and(|metadata| metadata.has_incomplete_hierarchy())
@@ -581,15 +569,13 @@ where
     })
 }
 
-fn report_non_existent_property<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_non_existent_property(
+    context: &mut Context<'_, '_>,
     classname: Word,
     property_name: Word,
     selector_span: Span,
     class_like_name_span: Span,
-) where
-    A: Arena,
-{
+) {
     let class_kind_str = context.codebase.get_class_like(classname).map_or("class", |m| m.kind.as_str());
 
     // PHP# writes a constant, an enum case and a static property alike, `Class.name`, so the read names no kind.

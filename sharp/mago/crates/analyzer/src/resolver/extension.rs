@@ -3,7 +3,6 @@
 use std::borrow::Cow;
 
 use foldhash::HashMap;
-use mago_allocator::Arena;
 use mago_codex::identifier::method::MethodIdentifier;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::flags::MetadataFlags;
@@ -119,29 +118,23 @@ impl CollectionKind {
 ///
 /// A class value's members are `Class`'s own, spec section 25, so on one only the members that extend `Class` are
 /// candidates, and an extension of `string`, which a class value fits, never reaches it.
-pub(crate) fn resolve_extension<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn resolve_extension(
+    context: &mut Context<'_, '_>,
     receiver: &TUnion,
     name: &LocalIdentifier<'_>,
     flag: MetadataFlags,
-) -> Option<Extension>
-where
-    A: Arena,
-{
+) -> Option<Extension> {
     resolve_extension_where(context, receiver, name, flag, flag == MetadataFlags::EXTENSION_PROPERTY)
 }
 
 /// [`resolve_extension`], where the code reads the name when `read`, and calls it otherwise.
-fn resolve_extension_where<'ctx, A>(
-    context: &mut Context<'ctx, '_, A>,
+fn resolve_extension_where<'ctx>(
+    context: &mut Context<'ctx, '_>,
     receiver: &TUnion,
     name: &LocalIdentifier<'_>,
     flag: MetadataFlags,
     read: bool,
-) -> Option<Extension>
-where
-    A: Arena,
-{
+) -> Option<Extension> {
     let receiver = &receiver.to_non_nullable();
     // A receiver that is always `null` has no value left, and `never` fits every receiver, as a refused value does,
     // whose refusal stands alone.
@@ -313,10 +306,7 @@ where
 /// `` `name` ``, in the order of their names, so `remove` comes before `removeLast`, and once each: those of the file's
 /// namespace, its imports and the standard library's on the types every file has them for, whose receiver fits, and
 /// whose search can compare the receiver's elements, as [`can_compare_elements`] decides for the call.
-pub(crate) fn extension_methods<A>(context: &Context<'_, '_, A>, receiver: &TUnion) -> Vec<String>
-where
-    A: Arena,
-{
+pub(crate) fn extension_methods(context: &Context<'_, '_>, receiver: &TUnion) -> Vec<String> {
     let codebase = context.codebase;
     let mut names: Vec<String> = codebase
         .extensions
@@ -334,10 +324,7 @@ where
 
 /// Whether [`extension_methods`] names `name`, compared ignoring case, for a value of type `receiver`, through an
 /// extension that is no collection's own member, which a collection's kind reaches apart, spec section 12.
-pub(crate) fn has_extension_method<A>(context: &Context<'_, '_, A>, receiver: &TUnion, name: &[u8]) -> bool
-where
-    A: Arena,
-{
+pub(crate) fn has_extension_method(context: &Context<'_, '_>, receiver: &TUnion, name: &[u8]) -> bool {
     let codebase = context.codebase;
 
     codebase.extensions.get(&word(name)).is_some_and(|members| {
@@ -353,15 +340,7 @@ where
 
 /// Whether a call on a value of type `receiver` in this file reaches and can call the extension method `metadata` of
 /// the static class `class`, as [`extension_methods`] lists them.
-fn is_callable_on<A>(
-    context: &Context<'_, '_, A>,
-    receiver: &TUnion,
-    class: Word,
-    metadata: &FunctionLikeMetadata,
-) -> bool
-where
-    A: Arena,
-{
+fn is_callable_on(context: &Context<'_, '_>, receiver: &TUnion, class: Word, metadata: &FunctionLikeMetadata) -> bool {
     metadata.flags.contains(MetadataFlags::EXTENSION_METHOD)
         && (is_imported_or_in_namespace(context, class) || is_imported_by_default(context, class, metadata))
         && fits(context, receiver, class, metadata)
@@ -421,10 +400,7 @@ pub(crate) fn own_member_classes(codebase: &CodebaseMetadata, receiver: &TUnion,
 /// its first parameter, as [`fit`] decides it. The type arguments a receiver gives fill the parts of the member's
 /// receiver, never its kind, so a value of another kind fits none, and they are inferred only for a value of the kind,
 /// unless the member's receiver is a type parameter itself, whose kind is the one the value gives it.
-fn fits<A>(context: &Context<'_, '_, A>, receiver: &TUnion, class: Word, metadata: &FunctionLikeMetadata) -> bool
-where
-    A: Arena,
-{
+fn fits(context: &Context<'_, '_>, receiver: &TUnion, class: Word, metadata: &FunctionLikeMetadata) -> bool {
     metadata.parameters.first().and_then(|parameter| parameter.get_type_metadata()).is_some_and(|parameter| {
         metadata.template_types.is_empty()
             || parameter.type_union.types.iter().any(|atomic| matches!(atomic, TAtomic::GenericParameter(_)))
@@ -437,14 +413,11 @@ where
 /// what every part of `receiver` gives it, as a call's argument fixes a generic call's, so a `List<Order>` gives `Order`
 /// and a value that may be a `List<int>` or a `List<string>` gives `int|string`. The member's own type parameters keep
 /// their bounds for the call or the function type to fix.
-pub(crate) fn receiver_type_arguments<A>(
-    context: &Context<'_, '_, A>,
+pub(crate) fn receiver_type_arguments(
+    context: &Context<'_, '_>,
     receiver: &TUnion,
     metadata: &FunctionLikeMetadata,
-) -> (TemplateResult, Vec<TemplateInferenceViolation>)
-where
-    A: Arena,
-{
+) -> (TemplateResult, Vec<TemplateInferenceViolation>) {
     let mut template_result = TemplateResult::new(
         metadata.template_types.iter().map(|(name, template)| (*name, vec![template.clone()])).collect(),
         HashMap::default(),
@@ -475,15 +448,12 @@ where
 /// fits none, and the error names that type parameter, the type the receiver gives it and the bound. Every other
 /// receiver that fits none gives no error, as does every receiver of a member whose own receiver has no type, which
 /// only a file the parser refused declares.
-fn fit<A>(
-    context: &Context<'_, '_, A>,
+fn fit(
+    context: &Context<'_, '_>,
     receiver: &TUnion,
     class: Word,
     metadata: &FunctionLikeMetadata,
-) -> Result<(), Option<TemplateInferenceViolation>>
-where
-    A: Arena,
-{
+) -> Result<(), Option<TemplateInferenceViolation>> {
     let parameter = metadata.parameters.first().and_then(|parameter| parameter.get_type_metadata()).ok_or(None)?;
     let parameter = if metadata.template_types.is_empty() {
         Cow::Borrowed(&parameter.type_union)
@@ -512,16 +482,13 @@ where
 
 /// Whether a value of type `receiver` is of the kind of collection `parameter`, the receiver of the extension member
 /// `metadata` of the static class `class`, requires, or `parameter` requires none.
-fn is_same_kind<A>(
-    context: &Context<'_, '_, A>,
+fn is_same_kind(
+    context: &Context<'_, '_>,
     receiver: &TUnion,
     class: Word,
     metadata: &FunctionLikeMetadata,
     parameter: &TUnion,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     // A `List`, a `Map` and a `Set` are each their own kind, spec section 12, where plain PHP takes a list as an array of
     // any key and any of them as an iterable, so an extension of one kind fits no other, and a type parameter is the
     // kind of its bound. The standard library's members of an `Iterable` belong to a value typed `Iterable`, which is a
@@ -565,13 +532,10 @@ where
 /// Kotlin pick the most specific receiver, spec section 26: an extension on `AuditedWallet` over one on `Wallet`. All
 /// of `candidates` when none does, so they stay ambiguous. A receiver the checker refused, as a type parameter whose
 /// bound it refused, fits any value, so it is the least specific, and its member wins only when it fits alone.
-fn most_specific<'ctx, A>(
-    context: &Context<'_, '_, A>,
+fn most_specific<'ctx>(
+    context: &Context<'_, '_>,
     candidates: Vec<(MethodIdentifier, &'ctx FunctionLikeMetadata)>,
-) -> Vec<(MethodIdentifier, &'ctx FunctionLikeMetadata)>
-where
-    A: Arena,
-{
+) -> Vec<(MethodIdentifier, &'ctx FunctionLikeMetadata)> {
     let receiver = |metadata: &'ctx FunctionLikeMetadata| {
         metadata.parameters.first().and_then(|parameter| parameter.get_type_metadata())
     };
@@ -600,14 +564,11 @@ where
 /// The start of the error for the extensions `candidates`, which compete for the member `written`, naming where each
 /// comes from, and the help whose fix removes the competition. The candidates are all of one tier: the file's
 /// namespace and its imports, or else the standard library's that every file has.
-fn ambiguity<A>(
-    context: &Context<'_, '_, A>,
+fn ambiguity(
+    context: &Context<'_, '_>,
     candidates: &[(MethodIdentifier, &FunctionLikeMetadata)],
     written: &str,
-) -> (String, String)
-where
-    A: Arena,
-{
+) -> (String, String) {
     let mut own = Vec::new();
     let mut imported = Vec::new();
     let mut default = Vec::new();
@@ -676,10 +637,7 @@ fn listed(items: &[String]) -> String {
 
 /// Whether the static class `class` is in this file's namespace, as the declaring file is, so its extensions apply with
 /// no import, spec section 26.
-fn is_in_namespace<A>(context: &Context<'_, '_, A>, class: Word) -> bool
-where
-    A: Arena,
-{
+fn is_in_namespace(context: &Context<'_, '_>, class: Word) -> bool {
     let name = class.as_bytes();
     let namespace = name.iter().rposition(|byte| *byte == b'\\').map_or(&b""[..], |end| &name[..end]);
 
@@ -688,24 +646,14 @@ where
 
 /// Whether the extensions of the static class `class` apply in this file ahead of the ones every file has, spec
 /// sections 23 and 26: the file imports the class, or is in the class's namespace, as the declaring file is.
-fn is_imported_or_in_namespace<A>(context: &Context<'_, '_, A>, class: Word) -> bool
-where
-    A: Arena,
-{
+fn is_imported_or_in_namespace(context: &Context<'_, '_>, class: Word) -> bool {
     is_in_namespace(context, class) || context.imported_names.contains_key(&ascii_lowercase_word(class.as_bytes()))
 }
 
 /// Whether this file has the extension member `metadata` of the static class `class` with no import, spec section
 /// 23: the default import of `Sharp` binds the class, or the member is the standard library's, under `Sharp\`, on
 /// `string`, `int`, `float`, `List`, `Map`, `Set` or `Iterable`.
-pub(crate) fn is_imported_by_default<A>(
-    context: &Context<'_, '_, A>,
-    class: Word,
-    metadata: &FunctionLikeMetadata,
-) -> bool
-where
-    A: Arena,
-{
+pub(crate) fn is_imported_by_default(context: &Context<'_, '_>, class: Word, metadata: &FunctionLikeMetadata) -> bool {
     imports_by_default(&context.scope, class)
         || is_standard_library_member_on(class, metadata, |atomic| {
             matches!(
@@ -768,10 +716,7 @@ pub(crate) fn library_declares_members(codebase: &CodebaseMetadata, kind: Collec
 
 /// The class of the member `name` the standard library gives a collection of type `receiver`, which hides an
 /// extension member of that name on it, as a real member does. None when it gives none.
-pub(crate) fn collection_member_hiding<A>(context: &Context<'_, '_, A>, receiver: &TUnion, name: &[u8]) -> Option<Word>
-where
-    A: Arena,
-{
+pub(crate) fn collection_member_hiding(context: &Context<'_, '_>, receiver: &TUnion, name: &[u8]) -> Option<Word> {
     let codebase = context.codebase;
 
     codebase.extensions.get(&word(name))?.iter().find_map(|(_, method)| {

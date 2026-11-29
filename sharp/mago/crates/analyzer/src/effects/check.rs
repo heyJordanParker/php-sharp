@@ -3,7 +3,6 @@
 
 use std::sync::Arc;
 
-use mago_allocator::Arena;
 use mago_bytes::BytesDisplay;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::metadata::CodebaseMetadata;
@@ -569,14 +568,12 @@ fn allows(declared: &str, uses: &[String]) -> String {
 /// Spec section 29: a declaration without a body is held to what each declaration it overrides allows, as an
 /// implementation is, so a sub-interface may narrow its parent's `uses` but never widen it. The refusal names the
 /// first ancestor whose declaration the `uses` goes past, at `name_span`, the name of `own`.
-pub(crate) fn check_declaration_uses<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn check_declaration_uses(
+    context: &mut Context<'_, '_>,
     class: &ClassLikeMetadata,
     own: &FunctionLikeMetadata,
     name_span: Span,
-) where
-    A: Arena,
-{
+) {
     let codebase = context.codebase;
     let wider = class.all_parent_classes.iter().chain(&class.all_parent_interfaces).find_map(|ancestor| {
         let declaration = holding_declaration(codebase, *ancestor, own.name)?;
@@ -754,13 +751,11 @@ pub(crate) fn written_target(r#extern: &Extern<'_>) -> String {
 }
 
 /// Spec section 29: an `extern` declaration declares plain PHP that exists, once in the whole project.
-pub(crate) fn check_extern<'arena, A>(
-    context: &mut Context<'_, 'arena, A>,
+pub(crate) fn check_extern<'arena>(
+    context: &mut Context<'_, 'arena>,
     artifacts: &AnalysisArtifacts,
     r#extern: &Extern<'arena>,
-) where
-    A: Arena,
-{
+) {
     if let Some(namespaced) = &r#extern.namespaced {
         check_extern_namespace(context, r#extern, namespaced);
 
@@ -911,15 +906,13 @@ pub(crate) fn check_extern<'arena, A>(
 /// parameter after the stated ones has a default, and the return type takes the declared one, a `List` or a `Map` the
 /// array the library declares and a `Bytes` the string.
 /// A generic class's type parameters are written as the class declares them. An untyped declaration takes any type.
-fn check_extern_signature<'arena, A>(
-    context: &mut Context<'_, 'arena, A>,
+fn check_extern_signature<'arena>(
+    context: &mut Context<'_, 'arena>,
     artifacts: &AnalysisArtifacts,
     r#extern: &Extern<'arena>,
     own: &ExternMetadata,
     written: &str,
-) where
-    A: Arena,
-{
+) {
     let codebase = context.codebase;
     let Some(parameter_list) = &r#extern.parameter_list else {
         return;
@@ -1126,10 +1119,7 @@ fn check_extern_signature<'arena, A>(
 /// root namespace, and gives its folder a namespace, which no other line gives another folder. A namespace a class
 /// already has is one only a folder that holds a class of it takes, as Laravel's `helpers.php` sits beside the classes
 /// of `Illuminate\Foundation`.
-fn check_extern_namespace<A>(context: &mut Context<'_, '_, A>, r#extern: &Extern<'_>, namespaced: &ExternNamespaced<'_>)
-where
-    A: Arena,
-{
+fn check_extern_namespace(context: &mut Context<'_, '_>, r#extern: &Extern<'_>, namespaced: &ExternNamespaced<'_>) {
     let span = r#extern.span();
     let codebase = context.codebase;
     let own =
@@ -1220,14 +1210,12 @@ where
 
 /// Spec section 29: each name a `uses` writes is an effect. Any file may declare an effect class, so the check
 /// reads the codebase, and the file depends on each class it names.
-pub(crate) fn check_uses<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn check_uses(
+    context: &mut Context<'_, '_>,
     block_context: &BlockContext<'_>,
     artifacts: &mut AnalysisArtifacts,
     program: &Program<'_>,
-) where
-    A: Arena,
-{
+) {
     let mut found = UsesNames::default();
     UsesWalker.walk_program(program, &mut found);
 
@@ -1439,10 +1427,7 @@ impl<'ast, 'arena> Walker<'ast, 'arena, UsesNames<'ast, 'arena>> for UsesWalker 
 
 /// Spec section 29: an `effect` class that isn't abstract extends an `effect abstract` class, the effect that declares
 /// its members and that code holds, so a test passes a fake of it where the real class would go.
-pub(crate) fn check_effect_boundary<A>(context: &mut Context<'_, '_, A>, class: &ClassLikeMetadata)
-where
-    A: Arena,
-{
+pub(crate) fn check_effect_boundary(context: &mut Context<'_, '_>, class: &ClassLikeMetadata) {
     if !class.flags.is_effect_class()
         || class.flags.is_abstract()
         || class.all_parent_classes.iter().any(|parent| {
@@ -1464,10 +1449,7 @@ where
 
 /// Spec section 29: a module binding's lifetime decides how often an effect object is created, and a static outlives
 /// every binding, so a static property of `class` holds none, alone or inside a collection.
-pub(crate) fn check_effect_statics<A>(context: &mut Context<'_, '_, A>, class: &ClassLikeMetadata)
-where
-    A: Arena,
-{
+pub(crate) fn check_effect_statics(context: &mut Context<'_, '_>, class: &ClassLikeMetadata) {
     for property in class.properties.values() {
         if !property.flags.is_static() {
             continue;
@@ -1488,15 +1470,13 @@ where
 
 /// Spec section 29: a write of a value of `value_type` at `span` to the static `property` of `class` stores no
 /// effect object, whatever the static's declared type, as `Cache.loose = this.store` into an `Any?` would.
-pub(crate) fn check_effect_static_write<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn check_effect_static_write(
+    context: &mut Context<'_, '_>,
     class: Word,
     property: Word,
     value_type: &TUnion,
     span: Span,
-) where
-    A: Arena,
-{
+) {
     let class = context.codebase.get_class_like(class).map_or(class, |metadata| metadata.original_name);
 
     report_effect_object_in_static(context, class, property, value_type, span);
@@ -1504,15 +1484,13 @@ pub(crate) fn check_effect_static_write<A>(
 
 /// Reports `effect-object-in-static` at `span` when `held_type`, a type the static `property` of `class` holds, holds
 /// an effect object, alone or inside a collection.
-fn report_effect_object_in_static<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_effect_object_in_static(
+    context: &mut Context<'_, '_>,
     class: Word,
     property: Word,
     held_type: &TUnion,
     span: Span,
-) where
-    A: Arena,
-{
+) {
     let held = held_type.get_all_child_nodes().into_iter().find_map(|node| match node {
         TypeRef::Atomic(TAtomic::Object(object)) => object
             .get_name()
@@ -1542,15 +1520,13 @@ fn report_effect_object_in_static<A>(
 /// `code` lets one of `metadata`'s escape, through the parameter itself, a local that holds it or a lambda that captures
 /// it: stored in a field, a collection or a new object, returned, or passed where it may be kept. Calling it, and
 /// passing it on to a PHP# function parameter that takes on effects or to a plain PHP callable, keep it inside the call.
-pub(crate) fn report_escaping_functions<'ast, 'arena, A>(
-    context: &mut Context<'_, 'arena, A>,
+pub(crate) fn report_escaping_functions<'ast, 'arena>(
+    context: &mut Context<'_, 'arena>,
     artifacts: &AnalysisArtifacts,
     metadata: &FunctionLikeMetadata,
     parameters: &'ast FunctionLikeParameterList<'arena>,
     code: FunctionLikeBody<'ast, 'arena>,
-) where
-    A: Arena,
-{
+) {
     let taking: Vec<(Span, usize, Via)> = metadata
         .parameters
         .iter()
@@ -1624,10 +1600,7 @@ pub(crate) fn report_escaping_functions<'ast, 'arena, A>(
 }
 
 /// Walks the body `code` once for [`report_escaping_functions`]. An expression body is what the method returns.
-fn walk_escapes<'arena, A>(code: FunctionLikeBody<'_, 'arena>, escapes: &mut Escapes<'_, '_, 'arena, A>)
-where
-    A: Arena,
-{
+fn walk_escapes<'arena>(code: FunctionLikeBody<'_, 'arena>, escapes: &mut Escapes<'_, '_, 'arena>) {
     match code {
         FunctionLikeBody::Statements(statements, _) => {
             for statement in statements {
@@ -1683,11 +1656,8 @@ enum Suggested {
 /// The state of [`EscapeWalker`]'s walk of one body: where each parameter that takes on effects is declared, and each
 /// local that holds one, with the parameter's index and what holds it; how many lambdas enclose the walk; what
 /// escaped; and whether a local joined during this walk.
-struct Escapes<'analysis, 'ctx, 'arena, A>
-where
-    A: Arena,
-{
-    context: &'analysis Context<'ctx, 'arena, A>,
+struct Escapes<'analysis, 'ctx, 'arena> {
+    context: &'analysis Context<'ctx, 'arena>,
     artifacts: &'analysis AnalysisArtifacts,
     taking: Vec<(Span, usize, Via)>,
     in_lambda: usize,
@@ -1695,10 +1665,7 @@ where
     joined: bool,
 }
 
-impl<'ctx, 'arena, A> Escapes<'_, 'ctx, 'arena, A>
-where
-    A: Arena,
-{
+impl<'ctx, 'arena> Escapes<'_, 'ctx, 'arena> {
     /// The parameter that takes on effects which `value` holds, by its index, and what holds it. A conditional or `??`
     /// holds what either of its sides holds.
     fn holds(&self, value: &Expression<'arena>) -> Option<(usize, Via)> {
@@ -1892,11 +1859,8 @@ fn holds_a_callable(union: &TUnion) -> bool {
 /// lambda returns from the lambda, so the lambda's own place decides whether what it captures escapes.
 struct EscapeWalker;
 
-impl<'ast, 'arena, A> Walker<'ast, 'arena, Escapes<'_, '_, 'arena, A>> for EscapeWalker
-where
-    A: Arena,
-{
-    fn walk_in_assignment(&self, assignment: &'ast Assignment<'arena>, escapes: &mut Escapes<'_, '_, 'arena, A>) {
+impl<'ast, 'arena> Walker<'ast, 'arena, Escapes<'_, '_, 'arena>> for EscapeWalker {
+    fn walk_in_assignment(&self, assignment: &'ast Assignment<'arena>, escapes: &mut Escapes<'_, '_, 'arena>) {
         let place = match assignment.lhs.unparenthesized() {
             Expression::ArrayAccess(_) => Place::Collection,
             lhs => match escapes.local(lhs) {
@@ -1911,7 +1875,7 @@ where
     fn walk_in_local_declaration(
         &self,
         local_declaration: &'ast LocalDeclaration<'arena>,
-        escapes: &mut Escapes<'_, '_, 'arena, A>,
+        escapes: &mut Escapes<'_, '_, 'arena>,
     ) {
         // A tuple a declaration unpacks, as in `const [a, b] = pair;`, is no function, so its locals hold none.
         for name in local_declaration.target.names() {
@@ -1919,17 +1883,13 @@ where
         }
     }
 
-    fn walk_in_array_element(
-        &self,
-        array_element: &'ast ArrayElement<'arena>,
-        escapes: &mut Escapes<'_, '_, 'arena, A>,
-    ) {
+    fn walk_in_array_element(&self, array_element: &'ast ArrayElement<'arena>, escapes: &mut Escapes<'_, '_, 'arena>) {
         if let Some(value) = array_element.get_value() {
             escapes.check(value, Place::Collection);
         }
     }
 
-    fn walk_in_return(&self, r#return: &'ast Return<'arena>, escapes: &mut Escapes<'_, '_, 'arena, A>) {
+    fn walk_in_return(&self, r#return: &'ast Return<'arena>, escapes: &mut Escapes<'_, '_, 'arena>) {
         if escapes.in_lambda == 0
             && let Some(value) = r#return.value
         {
@@ -1937,11 +1897,7 @@ where
         }
     }
 
-    fn walk_in_instantiation(
-        &self,
-        instantiation: &'ast Instantiation<'arena>,
-        escapes: &mut Escapes<'_, '_, 'arena, A>,
-    ) {
+    fn walk_in_instantiation(&self, instantiation: &'ast Instantiation<'arena>, escapes: &mut Escapes<'_, '_, 'arena>) {
         // The constructor `new` runs, a named one or the class's main one, whose parameter types name what to take.
         let codebase = escapes.context.codebase;
         let name = instantiation.constructor.as_ref().map_or(&b"__construct"[..], |constructor| constructor.name.value);
@@ -1962,43 +1918,37 @@ where
         }
     }
 
-    fn walk_in_call(&self, call: &'ast Call<'arena>, escapes: &mut Escapes<'_, '_, 'arena, A>) {
+    fn walk_in_call(&self, call: &'ast Call<'arena>, escapes: &mut Escapes<'_, '_, 'arena>) {
         escapes.check_arguments(call.span(), call.get_argument_list());
     }
 
-    fn walk_in_closure(&self, _: &'ast Closure<'arena>, escapes: &mut Escapes<'_, '_, 'arena, A>) {
+    fn walk_in_closure(&self, _: &'ast Closure<'arena>, escapes: &mut Escapes<'_, '_, 'arena>) {
         escapes.in_lambda += 1;
     }
 
-    fn walk_out_closure(&self, _: &'ast Closure<'arena>, escapes: &mut Escapes<'_, '_, 'arena, A>) {
+    fn walk_out_closure(&self, _: &'ast Closure<'arena>, escapes: &mut Escapes<'_, '_, 'arena>) {
         escapes.in_lambda -= 1;
     }
 
-    fn walk_in_arrow_function(&self, _: &'ast ArrowFunction<'arena>, escapes: &mut Escapes<'_, '_, 'arena, A>) {
+    fn walk_in_arrow_function(&self, _: &'ast ArrowFunction<'arena>, escapes: &mut Escapes<'_, '_, 'arena>) {
         escapes.in_lambda += 1;
     }
 
-    fn walk_out_arrow_function(&self, _: &'ast ArrowFunction<'arena>, escapes: &mut Escapes<'_, '_, 'arena, A>) {
+    fn walk_out_arrow_function(&self, _: &'ast ArrowFunction<'arena>, escapes: &mut Escapes<'_, '_, 'arena>) {
         escapes.in_lambda -= 1;
     }
 }
 
 /// The first parameter that takes on effects a lambda's body names, which [`CaptureWalker`] finds.
-struct Captured<'escapes, 'analysis, 'ctx, 'arena, A>
-where
-    A: Arena,
-{
-    escapes: &'escapes Escapes<'analysis, 'ctx, 'arena, A>,
+struct Captured<'escapes, 'analysis, 'ctx, 'arena> {
+    escapes: &'escapes Escapes<'analysis, 'ctx, 'arena>,
     found: Option<usize>,
 }
 
 struct CaptureWalker;
 
-impl<'ast, 'arena, A> Walker<'ast, 'arena, Captured<'_, '_, '_, 'arena, A>> for CaptureWalker
-where
-    A: Arena,
-{
-    fn walk_in_expression(&self, expression: &'ast Expression<'arena>, captured: &mut Captured<'_, '_, '_, 'arena, A>) {
+impl<'ast, 'arena> Walker<'ast, 'arena, Captured<'_, '_, '_, 'arena>> for CaptureWalker {
+    fn walk_in_expression(&self, expression: &'ast Expression<'arena>, captured: &mut Captured<'_, '_, '_, 'arena>) {
         if captured.found.is_none() {
             captured.found = captured.escapes.parameter(expression).map(|(parameter, _)| parameter);
         }

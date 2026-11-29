@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_php_version::PHPVersion;
 use mago_syntax::cst::AttributeList;
 use mago_syntax::cst::Expression;
@@ -52,14 +51,11 @@ impl VersionVerdict {
 /// against `version`. Returns [`VersionVerdict::always`] (the cheap default)
 /// when no `Mago\*` attributes are present, so callers pay nothing on the
 /// overwhelmingly common no-attribute path.
-pub fn evaluate_version_attributes<'arena, A>(
+pub fn evaluate_version_attributes<'arena>(
     attribute_lists: &'arena Sequence<'arena, AttributeList<'arena>>,
-    context: &Context<'_, 'arena, A>,
+    context: &Context<'_, 'arena>,
     version: PHPVersion,
-) -> VersionVerdict
-where
-    A: Arena,
-{
+) -> VersionVerdict {
     if attribute_lists.is_empty() {
         return VersionVerdict::always();
     }

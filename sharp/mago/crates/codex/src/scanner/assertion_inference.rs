@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 
-use mago_allocator::Arena;
 use mago_names::ResolvedNames;
 use mago_names::binding::Binding;
 use mago_names::binding::php_variable_name;
@@ -37,13 +36,11 @@ const COUNT_FUNCTIONS: [&[u8]; 2] = [b"count", b"sizeof"];
 
 /// Infers assertions for a function-like whose body is a single expression
 /// (arrow function).
-pub(super) fn infer_assertions_from_expression_body<'arena, A>(
+pub(super) fn infer_assertions_from_expression_body<'arena>(
     expression: &'arena Expression<'arena>,
     metadata: &mut FunctionLikeMetadata,
-    context: &Context<'_, 'arena, A>,
-) where
-    A: Arena,
-{
+    context: &Context<'_, 'arena>,
+) {
     if has_explicit_assertions(metadata) {
         return;
     }
@@ -61,13 +58,11 @@ pub(super) fn infer_assertions_from_expression_body<'arena, A>(
 /// Infers assertions for a function-like whose body is a block. Only single
 /// `return expr;` bodies are recognized to keep inference sound: we cannot
 /// reason about side effects or multi-path returns at scan time.
-pub(super) fn infer_assertions_from_block_body<'arena, A>(
+pub(super) fn infer_assertions_from_block_body<'arena>(
     body: &'arena Block<'arena>,
     metadata: &mut FunctionLikeMetadata,
-    context: &Context<'_, 'arena, A>,
-) where
-    A: Arena,
-{
+    context: &Context<'_, 'arena>,
+) {
     if has_explicit_assertions(metadata) {
         return;
     }
@@ -123,15 +118,12 @@ fn apply_assertions(metadata: &mut FunctionLikeMetadata, if_true: AssertionMap, 
     metadata.assertions_inferred = true;
 }
 
-fn infer_from_expression<'arena, A>(
+fn infer_from_expression<'arena>(
     expression: &'arena Expression<'arena>,
     parameter_names: &WordSet,
-    context: &Context<'_, 'arena, A>,
+    context: &Context<'_, 'arena>,
     negated: bool,
-) -> (AssertionMap, AssertionMap)
-where
-    A: Arena,
-{
+) -> (AssertionMap, AssertionMap) {
     let expression = unwrap_parens(expression);
     let resolved_names = context.resolved_names;
 
@@ -171,16 +163,13 @@ where
 /// The parameter whose count a comparison with `0` tests, and whether the comparison holds when the parameter holds an
 /// element: `count($items) > 0` and `0 != count($items)` hold for a non-empty one, and `count($items) === 0` and
 /// `count($items) <= 0` for an empty one.
-fn parse_count_compare<'arena, A>(
+fn parse_count_compare<'arena>(
     lhs: &'arena Expression<'arena>,
     operator: &BinaryOperator<'arena>,
     rhs: &'arena Expression<'arena>,
     parameter_names: &WordSet,
-    context: &Context<'_, 'arena, A>,
-) -> Option<(Word, bool)>
-where
-    A: Arena,
-{
+    context: &Context<'_, 'arena>,
+) -> Option<(Word, bool)> {
     let (counted, holds_when_filled) = if is_zero_literal(rhs) {
         let holds_when_filled = match operator {
             BinaryOperator::NotEqual(_)
@@ -212,14 +201,11 @@ where
 
 /// The parameter `expression` counts: PHP's `count($items)` or `sizeof($items)`, or `global.count(items)`, which calls
 /// PHP's `count` through its root namespace in the standard library, spec section 23.
-fn counted_parameter<'arena, A>(
+fn counted_parameter<'arena>(
     expression: &'arena Expression<'arena>,
     parameter_names: &WordSet,
-    context: &Context<'_, 'arena, A>,
-) -> Option<Word>
-where
-    A: Arena,
-{
+    context: &Context<'_, 'arena>,
+) -> Option<Word> {
     let (function, argument_list) = match unwrap_parens(expression) {
         Expression::Call(Call::Function(FunctionCall {
             function: Expression::Identifier(function),

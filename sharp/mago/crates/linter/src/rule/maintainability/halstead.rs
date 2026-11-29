@@ -1,4 +1,4 @@
-use mago_allocator::Arena;
+use mago_allocator::LocalArena;
 use mago_allocator::collections::HashSet;
 use mago_span::HasSpan;
 use schemars::JsonSchema;
@@ -178,10 +178,7 @@ impl LintRule for HalsteadRule {
         Self { meta: Self::meta(), cfg: settings.config }
     }
 
-    fn check<'arena, A>(&self, ctx: &mut LintContext<'_, 'arena, A>, node: Node<'_, 'arena>)
-    where
-        A: Arena,
-    {
+    fn check<'arena>(&self, ctx: &mut LintContext<'_, 'arena>, node: Node<'_, 'arena>) {
         let kind = match node.kind() {
             NodeKind::PropertyHookConcreteBody => "Hook",
             NodeKind::Method => "Method",
@@ -263,24 +260,19 @@ struct HalsteadMetrics {
 }
 
 #[inline]
-fn gather_and_compute_halstead<'arena, A>(arena: &'arena A, node: Node<'_, 'arena>) -> HalsteadMetrics
-where
-    A: Arena,
-{
+fn gather_and_compute_halstead<'arena>(arena: &'arena LocalArena, node: Node<'_, 'arena>) -> HalsteadMetrics {
     let mut operators = HashSet::new_in(arena);
     let mut operands = HashSet::new_in(arena);
     let mut total_operators = 0;
     let mut total_operands = 0;
 
-    fn recurse<'arena, A>(
+    fn recurse<'arena>(
         node: Node<'_, 'arena>,
-        operators: &mut HashSet<'arena, NodeKind, A>,
-        operands: &mut HashSet<'arena, &'arena [u8], A>,
+        operators: &mut HashSet<'arena, NodeKind, LocalArena>,
+        operands: &mut HashSet<'arena, &'arena [u8], LocalArena>,
         total_operators: &mut usize,
         total_operands: &mut usize,
-    ) where
-        A: Arena,
-    {
+    ) {
         if node.is_declaration() {
             return;
         }
@@ -302,15 +294,13 @@ where
 /// Check if the node is considered an operator or operand in Halstead terms
 /// and record a textual representation.
 #[inline]
-fn categorize_node<'arena, A>(
+fn categorize_node<'arena>(
     node: Node<'_, 'arena>,
-    operators: &mut HashSet<'arena, NodeKind, A>,
-    operands: &mut HashSet<'arena, &'arena [u8], A>,
+    operators: &mut HashSet<'arena, NodeKind, LocalArena>,
+    operands: &mut HashSet<'arena, &'arena [u8], LocalArena>,
     total_operators: &mut usize,
     total_operands: &mut usize,
-) where
-    A: Arena,
-{
+) {
     match node {
         Node::Binary(_)
         | Node::Assignment(_)

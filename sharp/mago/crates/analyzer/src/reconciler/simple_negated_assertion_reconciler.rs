@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -33,17 +32,14 @@ use crate::reconciler::simple_assertion_reconciler::intersect_null;
 use crate::reconciler::trigger_issue_for_impossible;
 use crate::utils::names::display_type;
 
-pub(crate) fn reconcile<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn reconcile(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
     span: Option<&Span>,
     negated: bool,
-) -> Option<TUnion>
-where
-    A: Arena,
-{
+) -> Option<TUnion> {
     let assertion_type = assertion.get_type();
 
     if let Some(assertion_type) = assertion_type {
@@ -281,18 +277,15 @@ where
     }
 }
 
-fn subtract_object<A>(
-    context: &mut Context<'_, '_, A>,
+fn subtract_object(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
     negated: bool,
     span: Option<&Span>,
     is_equality: bool,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     if existing_var_type.is_mixed() {
         return existing_var_type.clone();
     }
@@ -385,18 +378,15 @@ where
     )
 }
 
-fn subtract_list_array<A>(
-    context: &mut Context<'_, '_, A>,
+fn subtract_list_array(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
     negated: bool,
     span: Option<&Span>,
     is_equality: bool,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     if existing_var_type.is_mixed() {
         return existing_var_type.clone();
     }
@@ -467,18 +457,15 @@ where
     )
 }
 
-fn subtract_keyed_array<A>(
-    context: &mut Context<'_, '_, A>,
+fn subtract_keyed_array(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
     negated: bool,
     span: Option<&Span>,
     is_equality: bool,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     if existing_var_type.is_mixed() {
         return existing_var_type.clone();
     }
@@ -525,18 +512,15 @@ where
     )
 }
 
-fn subtract_string<A>(
-    context: &mut Context<'_, '_, A>,
+fn subtract_string(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
     negated: bool,
     span: Option<&Span>,
     is_equality: bool,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     if existing_var_type.is_mixed() {
         return existing_var_type.clone();
     }
@@ -610,18 +594,15 @@ where
     )
 }
 
-fn subtract_numeric<A>(
-    context: &mut Context<'_, '_, A>,
+fn subtract_numeric(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
     negated: bool,
     span: Option<&Span>,
     is_equality: bool,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     if existing_var_type.is_mixed() {
         return existing_var_type.clone();
     }
@@ -708,8 +689,8 @@ where
     )
 }
 
-fn subtract_int<A>(
-    context: &mut Context<'_, '_, A>,
+fn subtract_int(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
@@ -717,10 +698,7 @@ fn subtract_int<A>(
     span: Option<&Span>,
     is_equality: bool,
     integer_to_subtract: &TInteger,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     if existing_var_type.is_mixed() {
         return existing_var_type.clone();
     }
@@ -798,18 +776,15 @@ where
     )
 }
 
-fn subtract_float<A>(
-    context: &mut Context<'_, '_, A>,
+fn subtract_float(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
     negated: bool,
     span: Option<&Span>,
     is_equality: bool,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     if existing_var_type.is_mixed() {
         return existing_var_type.clone();
     }
@@ -866,18 +841,15 @@ where
     )
 }
 
-fn subtract_arraykey<A>(
-    context: &mut Context<'_, '_, A>,
+fn subtract_arraykey(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
     negated: bool,
     span: Option<&Span>,
     is_equality: bool,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     if existing_var_type.is_mixed() {
         return existing_var_type.clone();
     }
@@ -931,18 +903,15 @@ where
     new_existing_var_type
 }
 
-fn subtract_bool<A>(
-    context: &mut Context<'_, '_, A>,
+fn subtract_bool(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
     negated: bool,
     span: Option<&Span>,
     is_equality: bool,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     if existing_var_type.is_mixed() {
         return existing_var_type.clone();
     }
@@ -996,17 +965,14 @@ where
     new_existing_var_type
 }
 
-pub(crate) fn subtract_null<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn subtract_null(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
     negated: bool,
     span: Option<&Span>,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let mut did_remove_type = false;
     let mut new_var_type = existing_var_type.clone();
     let mut acceptable_types = vec![];
@@ -1057,18 +1023,15 @@ where
     )
 }
 
-pub(crate) fn subtract_resource<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn subtract_resource(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
     negated: bool,
     span: Option<&Span>,
     resource_to_subtract: TResource,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let mut did_remove_type = false;
     let mut new_var_type = existing_var_type.clone();
     let mut acceptable_types = vec![];
@@ -1121,8 +1084,8 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
-fn subtract_bool_literal<A>(
-    context: &mut Context<'_, '_, A>,
+fn subtract_bool_literal(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
@@ -1130,10 +1093,7 @@ fn subtract_bool_literal<A>(
     span: Option<&Span>,
     is_equality: bool,
     subtracted_is_false: bool,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     if existing_var_type.is_mixed() {
         return existing_var_type.clone();
     }
@@ -1204,17 +1164,14 @@ where
     new_existing_var_type
 }
 
-fn reconcile_falsy_or_empty<A>(
-    context: &mut Context<'_, '_, A>,
+fn reconcile_falsy_or_empty(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
     negated: bool,
     span: Option<&Span>,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let mut did_remove_type = existing_var_type.possibly_undefined_from_try();
     let mut new_var_type = existing_var_type.clone();
     let mut acceptable_types = vec![];
@@ -1294,15 +1251,12 @@ where
     )
 }
 
-fn reconcile_not_isset<A>(
-    _context: &mut Context<'_, '_, A>,
+fn reconcile_not_isset(
+    _context: &mut Context<'_, '_>,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
     span: Option<&Span>,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     // When !isset is true, the value is definitely not set (either null or undefined)
     // For array accesses, this means the key doesn't exist or the value is null
     // In both cases, the resulting type should be null
@@ -1325,17 +1279,14 @@ where
     get_undefined_null()
 }
 
-fn reconcile_empty_countable<A>(
-    context: &mut Context<'_, '_, A>,
+fn reconcile_empty_countable(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
     negated: bool,
     span: Option<&Span>,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let mut did_remove_type = existing_var_type.possibly_undefined_from_try();
     let mut new_var_type = existing_var_type.clone();
     let mut acceptable_types = vec![];
@@ -1380,18 +1331,15 @@ where
     )
 }
 
-fn reconcile_not_exactly_countable<A>(
-    context: &mut Context<'_, '_, A>,
+fn reconcile_not_exactly_countable(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
     negated: bool,
     span: Option<&Span>,
     count: usize,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let mut did_remove_type = existing_var_type.possibly_undefined_from_try();
     let mut new_var_type = existing_var_type.clone();
     let mut acceptable_types = vec![];
@@ -1429,18 +1377,15 @@ where
     )
 }
 
-fn reconcile_not_in_array<A>(
-    context: &mut Context<'_, '_, A>,
+fn reconcile_not_in_array(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
     negated: bool,
     span: Option<&Span>,
     typed_value: &TUnion,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let intersection = intersect_union_types(typed_value, existing_var_type, context.codebase, context.dialect);
 
     if intersection.is_some() {
@@ -1457,18 +1402,15 @@ where
     get_mixed()
 }
 
-fn reconcile_no_array_key<A>(
-    context: &mut Context<'_, '_, A>,
+fn reconcile_no_array_key(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
     span: Option<&Span>,
     key_name: &ArrayKey,
     negated: bool,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let mut did_remove_type = existing_var_type.possibly_undefined_from_try();
     let mut new_var_type = existing_var_type.clone();
     let mut acceptable_types = vec![];

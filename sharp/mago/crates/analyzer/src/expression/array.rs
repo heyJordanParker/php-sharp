@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -90,15 +89,12 @@ use crate::utils::quoted_source;
 /// ];
 /// ```
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for Array<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         analyze_array_elements(context, block_context, artifacts, self.span(), self.elements.as_slice())
     }
 }
@@ -111,15 +107,12 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Array<'arena> {
 /// $array = array('key1' => 'value1', 'key2' => 'value2');
 /// ```
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for LegacyArray<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         analyze_array_elements(context, block_context, artifacts, self.span(), self.elements.as_slice())
     }
 }
@@ -135,16 +128,13 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for LegacyArray<'arena> {
 /// its own element types, and [`record_placed_type`] records the collection its place declares, at any depth. The
 /// literal runs in `function_like`, None outside a function, as a property's default runs. A literal that `value`
 /// gives through `??`, `? :` or a `match` takes the type too, as [`get_given_literals_type`] says.
-pub(crate) fn get_set_literal_type<A>(
-    context: &Context<'_, '_, A>,
+pub(crate) fn get_set_literal_type(
+    context: &Context<'_, '_>,
     artifacts: &mut AnalysisArtifacts,
     value: &Expression<'_>,
     declared_type: &TUnion,
     function_like: Option<&FunctionLikeMetadata>,
-) -> Option<TUnion>
-where
-    A: Arena,
-{
+) -> Option<TUnion> {
     if !context.dialect.is_sharp() {
         return None;
     }
@@ -189,16 +179,13 @@ where
 /// `? :` or an arm of the `match`, at any depth, takes the type [`get_set_literal_type`] gives it at a place declared
 /// `declared_type`, as [`check_sharp_literal_kind`] checks each one there: the join of what it gives, the left side of
 /// `??` without its `null`. The value keeps that type. `None` where no literal it gives takes a type.
-fn get_given_literals_type<A>(
-    context: &Context<'_, '_, A>,
+fn get_given_literals_type(
+    context: &Context<'_, '_>,
     artifacts: &mut AnalysisArtifacts,
     value: &Expression<'_>,
     declared_type: &TUnion,
     function_like: Option<&FunctionLikeMetadata>,
-) -> Option<TUnion>
-where
-    A: Arena,
-{
+) -> Option<TUnion> {
     let (given, coalesces): (Vec<&Expression<'_>>, bool) = match value {
         Expression::Binary(binary) if binary.operator.is_null_coalesce() => (vec![binary.lhs, binary.rhs], true),
         Expression::Conditional(conditional) => {
@@ -245,10 +232,7 @@ where
 /// The tuples of `declared` that a list literal of the type `own` becomes, spec section 30: each one it fits, so it
 /// keeps the tuple's names, as `held["a"] = [owner, "a"]` writes a `[Designable? owner, string css]` into a `Map` of
 /// them. `None` where it fits none.
-fn get_declared_tuple<A>(context: &Context<'_, '_, A>, own: &TUnion, declared: &TUnion) -> Option<TUnion>
-where
-    A: Arena,
-{
+fn get_declared_tuple(context: &Context<'_, '_>, own: &TUnion, declared: &TUnion) -> Option<TUnion> {
     let tuples: Vec<TAtomic> = declared
         .types
         .iter()
@@ -276,17 +260,14 @@ where
 /// when the literal `becomes_set`, a `Map` of its keys to them, or else the list of each element's type in its place,
 /// which a `List` and a tuple of them take, spec section 30, or a `List` of them with a spread. A missing element,
 /// refused on its own, adds no type. `None` when no element took a type from its place.
-fn get_literal_of_sets_type<A>(
-    context: &Context<'_, '_, A>,
+fn get_literal_of_sets_type(
+    context: &Context<'_, '_>,
     artifacts: &mut AnalysisArtifacts,
     array_literal: &Array<'_>,
     declared_type: &TUnion,
     becomes_set: bool,
     function_like: Option<&FunctionLikeMetadata>,
-) -> Option<TUnion>
-where
-    A: Arena,
-{
+) -> Option<TUnion> {
     let collections = declared_type.types.iter().filter_map(|atomic| match atomic {
         TAtomic::Array(collection @ TArray::Set(_)) if becomes_set => Some(collection),
         TAtomic::Array(collection @ (TArray::List(_) | TArray::Keyed(_))) if !becomes_set => Some(collection),
@@ -399,16 +380,14 @@ fn get_placed_type(
 /// there as `value`, as [`get_placed_type`] gives it, once the literal's own type fits it, as the declared type of the
 /// literal, which the lowering makes its `Map` or `Set` with. The literal keeps its own type, so the place checks each
 /// element as it is, a lambda's effects and an effect object included.
-fn record_placed_type<A>(
-    context: &Context<'_, '_, A>,
+fn record_placed_type(
+    context: &Context<'_, '_>,
     artifacts: &mut AnalysisArtifacts,
     array_literal: &Array<'_>,
     value: &Expression<'_>,
     declared: &TUnion,
     function_like: Option<&FunctionLikeMetadata>,
-) where
-    A: Arena,
-{
+) {
     let Some(placed) = get_placed_type(value, declared, function_like) else {
         return;
     };
@@ -463,15 +442,13 @@ pub(crate) fn get_empty_literal_type(value: Option<&Expression<'_>>, declared: &
 /// as [`check_sharp_literal_kind`] refuses it at a place, and a list literal beside both a `List` and a `Set` is refused,
 /// since nothing says which it is. A refused literal takes the type beside it, so nothing that reads it reports again.
 /// A literal beside only literals, or beside no collection, keeps its own type.
-pub(crate) fn type_collection_literal<'arena, A>(
-    context: &mut Context<'_, 'arena, A>,
+pub(crate) fn type_collection_literal<'arena>(
+    context: &mut Context<'_, 'arena>,
     block_context: &BlockContext<'_>,
     artifacts: &mut AnalysisArtifacts,
     literal: &Expression<'arena>,
     others: &[&Expression<'_>],
-) where
-    A: Arena,
-{
+) {
     let Expression::Array(array) = literal.unparenthesized() else {
         return;
     };
@@ -506,10 +483,7 @@ pub(crate) fn type_collection_literal<'arena, A>(
 
 /// Reports `literal`, a list literal written beside `beside`, the values that give it its type, when they hold both a
 /// `List` and a `Set`, so the literal could be either. Returns whether it reported.
-fn report_list_or_set_literal<A>(context: &mut Context<'_, '_, A>, literal: &Array<'_>, beside: &TUnion) -> bool
-where
-    A: Arena,
-{
+fn report_list_or_set_literal(context: &mut Context<'_, '_>, literal: &Array<'_>, beside: &TUnion) -> bool {
     let collection = |is_set: bool| {
         beside.types.iter().find(|atomic| match atomic {
             TAtomic::Array(TArray::Set(_)) => is_set,
@@ -550,10 +524,7 @@ struct ArrayCreationInfo {
     known_int_offset: bool,
 }
 
-fn report_unpacked_int_key_overflow<A>(context: &mut Context<'_, '_, A>, element_span: Span)
-where
-    A: Arena,
-{
+fn report_unpacked_int_key_overflow(context: &mut Context<'_, '_>, element_span: Span) {
     context.collector.report_with_code(
         IssueCode::InvalidArrayIndex,
         Issue::error("Cannot add an item with an offset beyond `PHP_INT_MAX`.")
@@ -564,16 +535,13 @@ where
     );
 }
 
-fn analyze_array_elements<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn analyze_array_elements<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     expression_span: Span,
     elements: &[ArrayElement<'arena>],
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     if elements.is_empty() {
         artifacts.set_expression_type(&expression_span, get_empty_keyed_array());
 
@@ -1008,13 +976,11 @@ where
 /// Reports a PHP# literal whose spreads do not make one collection. A `List` spread appends, so `List` values and
 /// spreads make a `List`. A `Map` spread keeps its keys, so `Map` entries and spreads make a `Map`. A literal never
 /// holds a `List`'s values and a `Map`'s entries together.
-fn report_sharp_literal_spreads<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_sharp_literal_spreads(
+    context: &mut Context<'_, '_>,
     artifacts: &AnalysisArtifacts,
     elements: &[ArrayElement<'_>],
-) where
-    A: Arena,
-{
+) {
     if !elements.iter().any(|element| matches!(element, ArrayElement::Variadic(_))) {
         return;
     }
@@ -1093,16 +1059,13 @@ fn report_sharp_literal_spreads<A>(
 /// `block_context` holds, so one declared a `Map` that a refused literal set is not refused again. Plain PHP's value is
 /// the exception, since it still holds the keys plain PHP gave it, as [`is_plain_php_value`] says, and the place makes
 /// a `Map` of them. Returns whether it refused a literal.
-pub(crate) fn check_sharp_literal_kind<'arena, A>(
-    context: &mut Context<'_, 'arena, A>,
+pub(crate) fn check_sharp_literal_kind<'arena>(
+    context: &mut Context<'_, 'arena>,
     block_context: Option<&BlockContext<'_>>,
     artifacts: &AnalysisArtifacts,
     value: &Expression<'arena>,
     declared: &TUnion,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     if !context.dialect.is_sharp() {
         return false;
     }
@@ -1205,15 +1168,13 @@ where
 
 /// Refuses `value`, a `List` that is no literal, where `declared` takes only a `Map`, spec section 12, unless plain PHP
 /// gives it.
-fn report_list_in_map_place<'arena, A>(
-    context: &mut Context<'_, 'arena, A>,
+fn report_list_in_map_place<'arena>(
+    context: &mut Context<'_, 'arena>,
     block_context: Option<&BlockContext<'_>>,
     artifacts: &AnalysisArtifacts,
     value: &Expression<'arena>,
     declared: &TUnion,
-) where
-    A: Arena,
-{
+) {
     let declared_type =
         block_context.and_then(|block_context| get_declared_type(context, block_context, artifacts, value));
     let is_list = |atomic: &TAtomic| matches!(atomic, TAtomic::Array(TArray::List(list)) if list.tuple_names.is_none());
@@ -1237,14 +1198,11 @@ fn report_list_in_map_place<'arena, A>(
 
 /// Whether plain PHP gives `value`: the result of a call of a plain PHP function or method, or a read of a property a
 /// plain PHP class declares. The prelude's stubs of the engine's `Sharp` classes are PHP#'s own.
-pub(crate) fn is_plain_php_value<A>(
-    context: &Context<'_, '_, A>,
+pub(crate) fn is_plain_php_value(
+    context: &Context<'_, '_>,
     artifacts: &AnalysisArtifacts,
     value: &Expression<'_>,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     let is_plain_class = |class: &[u8]| {
         !class.get(..6).is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"sharp\\"))
             && context.codebase.get_class_like(word(class)).is_some_and(|class| !class.flags.is_sharp())
@@ -1292,14 +1250,12 @@ fn is_map_literal(literal: &Array<'_>) -> Option<bool> {
     }
 }
 
-fn handle_variadic_array_element<'arena, A>(
-    context: &mut Context<'_, 'arena, A>,
+fn handle_variadic_array_element<'arena>(
+    context: &mut Context<'_, 'arena>,
     array_creation_info: &mut ArrayCreationInfo,
     variadic_array_element: &VariadicArrayElement<'arena>,
     variadic_array_element_type: &TUnion,
-) where
-    A: Arena,
-{
+) {
     let mut all_non_empty = true;
 
     for atomic_type in variadic_array_element_type.types.as_ref() {

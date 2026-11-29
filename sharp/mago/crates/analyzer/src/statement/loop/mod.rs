@@ -11,7 +11,6 @@ use indexmap::IndexMap;
 use mago_algebra::clause::Clause;
 use mago_algebra::find_satisfying_assignments;
 use mago_algebra::negate_formula;
-use mago_allocator::Arena;
 use mago_reporting::IssueCollection;
 
 use mago_algebra::saturate_clauses;
@@ -95,17 +94,14 @@ pub mod r#for;
 pub mod foreach;
 pub mod r#while;
 
-pub fn parse_control_flow_level<'ctx, 'arena, A>(
+pub fn parse_control_flow_level<'ctx, 'arena>(
     level: Option<&Expression<'arena>>,
-    context: &mut Context<'ctx, 'arena, A>,
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     code: IssueCode,
     message: &str,
-) -> Result<u64, AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<u64, AnalysisError> {
     let Some(expression) = level else {
         return Ok(1);
     };
@@ -173,8 +169,8 @@ fn get_ordinal_string(n: usize) -> String {
     }
 }
 
-fn analyze_for_or_while_loop<'ctx, 'ast, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn analyze_for_or_while_loop<'ctx, 'ast, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     initializations: &'ast [&'arena Expression<'arena>],
@@ -185,10 +181,7 @@ fn analyze_for_or_while_loop<'ctx, 'ast, 'arena, A>(
     label: Option<Label<'arena>>,
     infinite_loop: bool,
     keyword: &str,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     let pre_assigned_var_ids = block_context.assigned_variable_ids.clone();
     block_context.assigned_variable_ids.clear();
     for initialization_expression in initializations {
@@ -267,17 +260,15 @@ where
     Ok(())
 }
 
-fn inherit_loop_block_context<'ctx, A>(
-    context: &mut Context<'ctx, '_, A>,
+fn inherit_loop_block_context<'ctx>(
+    context: &mut Context<'ctx, '_>,
     block_context: &mut BlockContext<'ctx>,
     loop_block_context: BlockContext<'ctx>,
     inner_loop_block_context: BlockContext<'ctx>,
     loop_scope: LoopScope,
     always_enters_loop: bool,
     known_infinite_loop: bool,
-) where
-    A: Arena,
-{
+) {
     let has_break = loop_scope.final_actions.contains(ControlAction::Break);
     let has_continue = loop_scope.final_actions.contains(ControlAction::Continue);
     let has_break_or_continue = has_break || has_continue;
@@ -330,8 +321,8 @@ fn inherit_loop_block_context<'ctx, A>(
 }
 
 #[allow(clippy::similar_names)]
-fn analyze<'ctx, 'ast, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn analyze<'ctx, 'ast, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     statements: &'ast [Statement<'arena>],
     pre_conditions: &[&'ast Expression<'arena>],
     post_expressions: Vec<&'ast Expression<'arena>>,
@@ -342,10 +333,7 @@ fn analyze<'ctx, 'ast, 'arena, A>(
     is_do: bool,
     always_enters_loop: bool,
     keyword: &str,
-) -> Result<(BlockContext<'ctx>, LoopScope), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(BlockContext<'ctx>, LoopScope), AnalysisError> {
     let always_enters_loop = Cell::new(always_enters_loop);
 
     let (mut assignment_map, first_variable_id) =
@@ -1330,18 +1318,15 @@ fn can_condition_be_initially_false(pre_condition: &Expression<'_>, artifacts: &
 /// finishes sits inside a condition. The loop scope then records that the loop is never left, so the code after it is
 /// refused too. A `do … while` runs its body before its condition, so it keeps its body. Each pass of the loop analysis
 /// refuses the condition again, and the loop keeps the issues of one pass.
-fn body_to_analyze<'ast, 'arena, A>(
-    context: &mut Context<'_, 'arena, A>,
+fn body_to_analyze<'ast, 'arena>(
+    context: &mut Context<'_, 'arena>,
     body_context: &BlockContext<'_>,
     artifacts: &mut AnalysisArtifacts,
     pre_conditions: &[&Expression<'arena>],
     statements: &'ast [Statement<'arena>],
     is_do: bool,
     keyword: &str,
-) -> &'ast [Statement<'arena>]
-where
-    A: Arena,
-{
+) -> &'ast [Statement<'arena>] {
     if is_do {
         return statements;
     }
@@ -1381,8 +1366,8 @@ fn in_loop_scope(
     Ok(unsafe { artifacts.take_loop_scope_unchecked() })
 }
 
-fn apply_pre_condition_to_loop_context<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn apply_pre_condition_to_loop_context<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     pre_condition: &Expression<'arena>,
     pre_condition_clauses: &[Clause],
     loop_context: &mut BlockContext<'ctx>,
@@ -1390,10 +1375,7 @@ fn apply_pre_condition_to_loop_context<'ctx, 'arena, A>(
     artifacts: &mut AnalysisArtifacts,
     is_do: bool,
     first_application: bool,
-) -> Result<WordSet, AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<WordSet, AnalysisError> {
     let pre_condition_span = pre_condition.span();
     let pre_referenced_variable_ids = std::mem::take(&mut loop_context.conditionally_referenced_variable_ids);
 
@@ -1482,15 +1464,13 @@ where
     Ok(always_assigned_before_loop_body_variables)
 }
 
-fn update_loop_scope_contexts<'ctx, A>(
+fn update_loop_scope_contexts<'ctx>(
     loop_scope: &LoopScope,
     loop_context: &mut BlockContext<'ctx>,
     continue_context: &mut BlockContext<'ctx>,
     pre_outer_context: &BlockContext<'ctx>,
-    context: &Context<'ctx, '_, A>,
-) where
-    A: Arena,
-{
+    context: &Context<'ctx, '_>,
+) {
     if loop_scope.final_actions.contains(ControlAction::Continue) {
         for (variable_id, variable_type) in &loop_scope.redefined_loop_variables {
             continue_context.locals.insert(*variable_id, Rc::clone(variable_type));
@@ -1546,17 +1526,14 @@ fn get_and_expressions<'ast, 'arena>(cond: &'ast Expression<'arena>) -> Vec<&'as
 /// - `TUnion`: The combined type of the values produced by the iterator.
 ///
 /// Reports issues if the iterator type is problematic (e.g., null, scalar, non-traversable object).
-fn analyze_iterator<'ctx, 'ast, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn analyze_iterator<'ctx, 'ast, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     iterator: &'ast Expression<'arena>,
     iterator_variable_id: Option<Word>,
     foreach: &'ast Foreach<'arena>,
-) -> Result<(bool, TUnion, TUnion), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(bool, TUnion, TUnion), AnalysisError> {
     let was_inside_general_use = block_context.flags.inside_general_use();
     block_context.flags.set_inside_general_use(true);
     iterator.analyze(context, block_context, artifacts)?;

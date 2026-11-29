@@ -2,7 +2,6 @@ use std::rc::Rc;
 
 use foldhash::HashMap;
 
-use mago_allocator::Arena;
 use mago_bytes::BytesDisplay;
 use mago_codex::ttype::get_mixed;
 use mago_reporting::Annotation;
@@ -29,15 +28,12 @@ use crate::statement::function_like::resolve_closure_like_type;
 use crate::statement::function_like::unused_parameter;
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for Closure<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         let s = self.span();
 
         let Some(function_metadata) = context.codebase.get_closure_at(context.source_file, s) else {

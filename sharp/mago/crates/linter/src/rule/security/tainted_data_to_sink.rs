@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use std::collections::HashSet;
 
 use indoc::indoc;
@@ -93,10 +92,7 @@ impl LintRule for TaintedDataToSinkRule {
         Self { meta: Self::meta(), cfg: settings.config.clone() }
     }
 
-    fn check<'arena, A>(&self, ctx: &mut LintContext<'_, 'arena, A>, node: Node<'_, 'arena>)
-    where
-        A: Arena,
-    {
+    fn check<'arena>(&self, ctx: &mut LintContext<'_, 'arena>, node: Node<'_, 'arena>) {
         match node {
             Node::Echo(echo) => {
                 for value in &echo.values {
@@ -127,14 +123,12 @@ impl LintRule for TaintedDataToSinkRule {
 }
 
 impl TaintedDataToSinkRule {
-    fn check_tainted_data_to_sink<'arena, A>(
+    fn check_tainted_data_to_sink<'arena>(
         &self,
-        ctx: &mut LintContext<'_, 'arena, A>,
+        ctx: &mut LintContext<'_, 'arena>,
         used_in: Span,
         value: &Expression<'arena>,
-    ) where
-        A: Arena,
-    {
+    ) {
         if !is_user_input(value) {
             return;
         }
