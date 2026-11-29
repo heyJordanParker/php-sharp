@@ -1,10 +1,11 @@
 namespace Demo;
 
-import Lib;
-import Lib.Callbacks;
+import Carbon.CarbonInterval;
+import Illuminate.Container.Container;
+import Illuminate.Support;
 import Lib.Words;
 
-extern Lib.magnitude uses any;
+extern Support.seconds uses none;
 
 public class FunctionValues
 {
@@ -125,23 +126,25 @@ public class FunctionValues
         return seen.map(f => f());
     }
 
-    // Spec section 14.3 with plain PHP: a method value is a field's initial value, a function value goes to a plain PHP
-    // `callable` or `\Closure` with no docblock and into its `?\Closure` static property, and a value plain PHP reads
-    // shows its parameters' names and types.
+    // Spec section 14.3 with plain PHP: a method value is a field's initial value, and a PHP# function value and a plain
+    // PHP function named without parentheses each go to an installed package's `callable`, which it calls by its
+    // parameters' names.
     public List<Any?> crossings()
+    {
+        const container = new Container();
+        return [
+            this.doubler(4),
+            container.call(this.plus, ["value": 3]),
+            (container.call(Support.seconds, ["seconds": 4]) as CarbonInterval)?.totalSeconds,
+        ];
+    }
+
+    // Function values whose parameters plain PHP reads by reflection, each with its name and type.
+    public List<Any> described()
     {
         List<int> allowed = [1, 3];
         Map<string, int> prices = ["tea": 4];
-        Callbacks.handler = (int n) => n * 7;
-        return [
-            this.doubler(4),
-            Callbacks.apply(this.plus, 3),
-            Callbacks.applyClosure(Lib.magnitude, -4),
-            Callbacks.runHandler(3),
-            Callbacks.describe("hey".exclaim),
-            Callbacks.describe(allowed.contains),
-            Callbacks.describe(prices.has),
-        ];
+        return ["hey".exclaim, allowed.contains, prices.has];
     }
 
     public void setRate(Function<int(int) uses none> rate) => this.rate = rate;

@@ -13,7 +13,7 @@ $folder = sys_get_temp_dir() . '/sharp-lambdas-preload-' . getmypid();
 is_dir($folder) || mkdir($folder);
 file_put_contents("$folder/preload.php", "<?php const TESTS = " . var_export(__DIR__, true) . ";\n" . <<<'SCRIPT'
 
-require TESTS . '/harness/Callbacks.inc';
+require TESTS . '/vendor/autoload.php';
 require TESTS . '/PreloadedLambdas/Labeled.sharp';
 require TESTS . '/PreloadedLambdas/Shapes.sharp';
 require TESTS . '/PreloadedLambdas/StoredStep.sharp';
