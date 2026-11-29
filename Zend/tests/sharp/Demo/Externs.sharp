@@ -95,6 +95,8 @@ extern LibItem uses any;
 extern LibLedger uses any;
 extern LibLinked uses any;
 extern LibProbe uses any;
+// Probe.named gives back the name it is handed, so a static's initial value or an observer may call it.
+extern LibProbe.named uses none;
 extern LibRoster uses any;
 extern LibRow uses any;
 extern LibTally uses any;

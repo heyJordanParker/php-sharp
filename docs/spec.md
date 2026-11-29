@@ -808,6 +808,44 @@ public int bumped { get { this.reads = this.reads + 1; return this.reads; } }  /
 public int counted => this.count();                                             // compile error: count writes reads, and a getter never writes this
 ```
 
+**A property's reads may have effects, its writes never do.** A `set` body, an `init` body, a behavior's `set` (section 6.4) and an observer (section 6.2) reach no effect, whether or not anything builds the object, so a reader knows a write does no I/O. A write body that reaches one is a compile error at the call that leads to it: "`Ledger.total`'s `set` calls `Audit.record`, which has the effect `Database`, and a property's write has no effects.", with "Write it as a method." as the help. A method that writes the property and then calls the effect has the effect, as any method may. A `get` or `lazy` body may have any effect, which each read carries (section 29).
+
+<!-- example write-effects -->
+```csharp
+// app/Shop/Ledger.sharp
+namespace App.Shop;
+
+import Audit;                                                     // plain PHP: extern Audit uses Database;
+
+internal final class Ledger
+{
+    internal int total { get; set { Audit.record("total"); field = value; } } = 0;   // compile error: Ledger.total's set calls Audit.record, which has the effect Database, and a property's write has no effects. Write it as a method.
+    internal int seen { get; set; didSet => Audit.record("seen"); } = 0;              // compile error: Ledger.seen's didSet calls Audit.record, which has the effect Database, and a property's write has no effects. Write it as a method.
+    internal int counted { get; set; } = 0;
+    internal void count(int n) { this.counted = n; Audit.record("counted"); }       // compiles: effect Database, as any method has it
+    internal int loaded => Audit.count();                                            // compiles: a read may have an effect, here Database
+}
+```
+
+<!-- example write-effects -->
+```csharp
+// app/Shop/Counting.sharp
+namespace App.Shop;
+
+internal interface Counting { int count(Ledger ledger); }                            // pure
+```
+
+<!-- example write-effects -->
+```csharp
+// app/Shop/Counter.sharp
+namespace App.Shop;
+
+internal final class Counter : Counting
+{
+    public int count(Ledger ledger) => ledger.loaded;                                // compile error: Counter.count reaches Ledger.loaded, which calls Audit.count with the effect Database, so the pure Counting.count cannot accept it
+}
+```
+
 **A class overrides a plain PHP parent's property with a property** marked `override`, and it writes the type like every PHP# property. Eloquent's `$table`, `$fillable` and `$timestamps` are overridden this way:
 
 <!-- example plain-php-property-override: alone -->
@@ -866,7 +904,7 @@ public class OpenLeaf : Base
 
 ### 6.2 Change observers
 
-`willSet` runs before a write, and `didSet` runs after it.
+`willSet` runs before a write, and `didSet` runs after it. An observer is part of the write, so it has no effects (section 6.1): `didSet => Audit.record("seen")` is a compile error, and a write that must record runs through a method.
 
 **Observers run only once the object is built,** on every write after its constructor and any object initializer have finished, and also when the value is unchanged. The initial value runs none, and neither does a write while a constructor, a named constructor or an object initializer runs, a method it calls included. `set` and `init` bodies still run for those writes. A `with` copy is a new object being built, so the values it is written with run none either. A static's initial value runs none, and every later write does. Both observers see `value`, the written value, and `field`, the stored one: `willSet` reads the value the write replaces, and `didSet` the value it stored. Beside a `set` body, the order is `willSet`, the `set` body, then `didSet`. An observer runs inside `set`, so a property with one needs `set`.
 
@@ -956,7 +994,7 @@ public class Trimmed : Behavior<string>
 
 - A behavior is a class that implements `Behavior<T>` for the property's type, and its constructor takes no arguments. A behavior for another type, an interface, an abstract class, or a constructor that needs an argument is a compile error.
 - `via` names a type, so a generic behavior takes its type arguments as every type does (section 11): `via Logged<string>` creates each behavior as `new Logged<string>()`.
-- A behavior's `get` and `set` are the property's accessors. Each may have any effect, and a read or write of the property carries it (section 29). `set` may write the behavior's own fields, and `get` writes none, as no `get` body writes `this` (section 6.1).
+- A behavior's `get` and `set` are the property's accessors. Its `get` may have any effect, and a read of the property carries it (section 29). Its `set` has none, as no write does (section 6.1). `set` may write the behavior's own fields, and `get` writes none, as no `get` body writes `this` (section 6.1).
 - `via` goes on an auto-property with `get; set;`, an instance or a static one. A property in an interface or an `abstract` one has no storage to run around, and one with an accessor body already says how it reads and writes, so each is a compile error.
 - Each object creates its own behaviors with `new` when it is constructed, before any initial value, and keeps each one in a hidden slot. A copy made with `with`, or with plain PHP's `clone`, creates its own too, so two objects never share a behavior's state. A static property's behaviors belong to its class, which creates them on the property's first read or write and keeps them for the host's app lifetime, as a `static lazy` value is kept (section 6.5). A generic class keeps them for each type argument, as it keeps each static. A static's initial value fills its storage without running `set`, as section 6.2 says, so its behaviors' `set` runs on each later write.
 - A write runs each behavior's `set` in the order they are written, then stores the result. A read runs each behavior's `get` the other way, so the first behavior wraps the rest. An instance property's initial value is a write, so it runs through each `set`, which never sees the object (section 6).
@@ -8222,6 +8260,7 @@ extern now uses Clock;               // compile error: a bare name names a class
 - **A plain PHP trait's member is one body, so its `extern` line covers every class that takes the member from the trait.** After `extern Dispatchable.dispatch uses Database;`, `ReceiveEvent.dispatch(…)` has the effect `Database` where `ReceiveEvent` lists `Dispatchable` in its header. A class that writes `dispatch` itself runs its own body, which the line does not cover.
 - **Reflection has the effects of the code it runs** (section 25). `Property.get` and `Property.set` run an accessor no `uses` can name, so each may have every effect. Building an object has no effect, so `new (type)(…)`, `createInstance` and `Class<T>.parse` of a class PHP# constructors build are pure, as `new T(…)` is, whichever subclass the class value holds. A class value that can name a class plain PHP declares, or a PHP# class plain PHP extends, takes the effects of those classes' constructor lines. `Parameter.defaultValue()` reads only a default that runs no code and refuses any other, so it is pure. `Property.defaultValue()` and `Field.defaultValue()` run the initial value they read, so they have the effects of each one the program declares that is not constant. A constant initial value, as `null`, `0`, `[]` or an enum case, runs no code, so in a program whose initial values are all constant a method held to `uses Database` reads one. `Method.createDelegate` and `Method.createInvoker` are pure, and a call of the value each gives has the effects its function type lists, which the method's own must fit. `Field.get`, `Field.set` and every `isInitialized` run no code a project wrote, so each is pure. `attributes<T>()` creates attributes, so it is pure when `T` is a PHP# class that no plain PHP class extends, whose constructor and initial values have no effects (section 1), and may have every effect for a plain PHP `T` or for `Object`. `attributeData<T>()` builds no attribute, so it is pure.
 - **A constructor has no effects,** so building an object never has one. A PHP# constructor body, a named constructor, the property initial values and `: super(…)` and `: this(…)` arguments a constructor runs, and a type's own declared `parse` may store an effect object they are given, but call none, call no plain PHP whose `extern` line gives the member an effect, and emit no event. The refusal is at the first call that reaches the effect: "`Order.Order` calls `Clock.now`, which has the effect `Clock`, and a constructor has no effects.", with "Take the value as a parameter, or build it in a static method." as the help. A static method keeps its effects, so `Order.place(clock)`, which calls `clock.now()` and passes the `Instant` to `new Order(…)`, has the effect `Clock`. A `: super(…)` to a plain PHP class runs that class's constructor line, so `extern Model.__construct uses none;` makes it pure, and with only `extern Model uses Database;` it is refused, with the constructor line to write as the help. `new` of a PHP# class is pure, since its constructor is refused where it has an effect. An effect class's constructor has none either, so `SystemDatabase` connects on its first query, as Doctrine DBAL's `Connection` does.
+- **A property's write has no effects,** and its read may (section 6.1). A `set`, an `init`, a behavior's `set`, a `willSet` and a `didSet` that reach an effect are refused at the call that leads to it, and a write gives its caller none.
 - **A project declares the effects of every library it uses,** conventionally in `app/Stubs`. PHP# ships declarations for no framework, so every library is declared the same way. `mago convert` writes `extern X uses any;` there for each plain PHP class a converted file reaches that has no line, so the converted file compiles, and the project narrows each `uses any` to the effects it knows.
 - **An `extern` line takes any attribute, which the class, method or function it declares carries as its own,** as every declaration takes one (section 1). The checker reads it as the declaration's, so a `[DynamicallyAccessed]` written on a class's line marks a library's attribute class or base class whose source carries no mark, as `[DynamicallyAccessed] extern Model uses Database;` marks Eloquent's `Model` (section 5). At run time PHP#'s `typeof(X).attributes<T>()` and `Method.attributes<T>()`, and plain PHP's `ReflectionClass`, `ReflectionMethod` and `ReflectionFunction` `getAttributes()`, give the declaration's own attributes and then the line's, though no code loads the file that holds the line. A method takes them on the line of the class that declares it, so an attributed line of a method the class only inherits is a compile error that names that class. An `extern namespace` line (section 23) declares nothing, so an attribute on it is a compile error. `import` and `extern` stay separate lines.
 

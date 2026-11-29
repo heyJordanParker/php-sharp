@@ -32295,11 +32295,11 @@ fn a_getter_with_an_effect_compiles_and_a_law_reading_it_is_refused() {
     );
 }
 
-/// Spec section 6.2: an observer runs inside the `set` hook on each write once the object is built, so a write after
-/// the constructor returns carries its effects, and a law that writes the property is refused naming the observer's
-/// call. A constructor's write and a named constructor's run no observer, so a law that only builds the object is pure.
+/// Spec sections 6.1 and 6.2: an observer runs inside the `set` hook on each write once the object is built, and a
+/// write has no effects, so the `didSet` that calls `Chrono.now` is refused once, in the observer, and the laws that
+/// build or write a `Badge` are pure.
 #[test]
-fn a_write_of_a_property_carries_its_observers_effects_once_the_object_is_built() {
+fn an_observer_that_reaches_an_effect_is_refused_and_its_writes_are_pure() {
     let quiet = (
         "app/Shop/Badge.sharp",
         "namespace App.Shop;\n\npublic class Badge\n{\n    public string name { get; set; didSet => field.length; } = \"\";\n\n    public Badge()\n    {\n        this.name = \"new\";\n    }\n\n    public static Badge renamed()\n    {\n        const badge = new Badge();\n        badge.name = \"old\";\n        return badge;\n    }\n}\n",
@@ -32321,13 +32321,14 @@ fn a_write_of_a_property_carries_its_observers_effects_once_the_object_is_built(
     assert_eq!(
         effect_issues(&[timed, timed_laws, CLOCK_STUB, NOW]),
         [
-            "app/Shop/Labels.sharp:9:30 impure-law: Law `renamed` reaches `Badge.name`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code."
+            "app/Shop/Badge.sharp:7:46 incompatible-effects: `Badge.name`'s `didSet` calls `Chrono.now`, which has the effect `Clock`, and a property's write has no effects. Help: Write it as a method."
         ]
     );
 }
 
-/// Decision 3: a static property's accessors run on its reads and writes as an instance property's do, so a law
-/// reading a static computed property reaches its body's effect. A write of a static changes shared state first.
+/// Decision 3 and spec section 6.1: a static property's accessors run on its reads and writes as an instance
+/// property's do, so a law reading a static computed property reaches its body's effect. A write of a static changes
+/// shared state, and its `set` that calls `Chrono.now` is refused, as a write has no effects.
 #[test]
 fn a_static_property_s_reads_and_writes_carry_its_accessors_effects() {
     let stamp = (
@@ -32340,6 +32341,7 @@ fn a_static_property_s_reads_and_writes_carry_its_accessors_effects() {
         [
             "app/Shop/Stamp.sharp:10:27 impure-law: Law `read` reaches `Stamp.now`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code.",
             "app/Shop/Stamp.sharp:12:30 impure-law: Law `written` reaches `Stamp.mark`, which changes `Stamp.last`. Laws hold only over code that changes nothing.",
+            "app/Shop/Stamp.sharp:8:57 incompatible-effects: `Stamp.last`'s `set` calls `Chrono.now`, which has the effect `Clock`, and a property's write has no effects. Help: Write it as a method.",
         ]
     );
 }
@@ -32408,9 +32410,10 @@ fn a_static_read_through_self_or_a_type_parameter_has_its_class_s_initial_values
     );
 }
 
-/// Spec sections 6, 6.2 and 6.4: a write of a static runs its `set` and its observers on each write after its initial
+/// Spec sections 6, 6.1 and 6.2: a write of a static runs its `set` and its observers on each write after its initial
 /// value, as a write of an instance's property does, and it is a use of its class's statics, which runs their initial
-/// values. So a pure lambda that writes one is refused, through the class's name and through `Self`.
+/// values. So a pure lambda that writes `Started.count` is refused for `Started.saved`. A write has no effects, so each
+/// `set` and `didSet` of `Tally` that calls `Disk.save` is refused, and the lambdas that write them are not.
 #[test]
 fn a_static_write_runs_its_set_its_observers_and_its_class_s_initial_values() {
     let tally = (
@@ -32428,11 +32431,9 @@ fn a_static_write_runs_its_set_its_observers_and_its_class_s_initial_values() {
         [
             pure_lambda_refused("Started.sharp", "15:47", "Started.saved"),
             pure_lambda_refused("Started.sharp", "17:50", "Started.saved"),
-            pure_lambda_refused("Tally.sharp", "15:45", "Tally.level"),
-            pure_lambda_refused("Tally.sharp", "17:50", "Tally.total"),
-            pure_lambda_refused("Tally.sharp", "19:57", "Tally.total"),
-            pure_lambda_refused("Tally.sharp", "21:53", "Tally.seen"),
-            "app/Shop/Tally.sharp:11:35 incompatible-effects: `Tally.level`'s `set` calls `Disk.save`, which has the effect `Database`, and building a `Tally` runs it. A constructor has no effects. Help: Take the value as a parameter, or build it in a static method.".to_owned(),
+            "app/Shop/Tally.sharp:7:42 incompatible-effects: `Tally.total`'s `set` calls `Disk.save`, which has the effect `Database`, and a property's write has no effects. Help: Write it as a method.".to_owned(),
+            "app/Shop/Tally.sharp:9:50 incompatible-effects: `Tally.seen`'s `didSet` calls `Disk.save`, which has the effect `Database`, and a property's write has no effects. Help: Write it as a method.".to_owned(),
+            "app/Shop/Tally.sharp:11:35 incompatible-effects: `Tally.level`'s `set` calls `Disk.save`, which has the effect `Database`, and a property's write has no effects. Help: Write it as a method.".to_owned(),
         ]
     );
 }
@@ -34098,8 +34099,9 @@ fn a_generic_wrapper_of_parse_is_pure() {
     );
 }
 
-/// Spec sections 6.2 and 29: no observer runs while an object is built, so a constructor that calls a method on `this`
-/// whose write runs an observer with an effect is not refused, as the write runs no observer then.
+/// Spec sections 6.1, 6.2 and 29: no observer runs while an object is built, and a write has no effects, so a
+/// constructor that calls a method on `this` whose write runs an observer is not refused. The observer that calls
+/// `Disk.save` is, once, as every write body that reaches an effect is.
 #[test]
 fn a_method_a_constructor_calls_on_this_runs_no_observer() {
     let gauge = (
@@ -34108,23 +34110,82 @@ fn a_method_a_constructor_calls_on_this_runs_no_observer() {
     );
     let [disk, stub, _, _] = BUILT;
 
-    assert_eq!(effect_issues(&[gauge, disk, stub]), Vec::<String>::new());
+    assert_eq!(
+        effect_issues(&[gauge, disk, stub]),
+        [
+            "app/Shop/Gauge.sharp:7:44 incompatible-effects: `Gauge.level`'s `didSet` calls `Disk.save`, which has the effect `Database`, and a property's write has no effects. Help: Write it as a method."
+        ]
+    );
 }
 
-/// Spec section 29, the program on #1167: everything a construction reaches has no effect, so a `set` body that a
-/// constructor's write runs is refused once, at the effect's call inside it, naming the construction that runs it, and
-/// the constructor is not refused again.
+/// The plain PHP `Audit`, whose `extern` line gives it the effect `Database`, as the program on #1211 uses it.
+const AUDIT: [(&str, &str); 2] = [
+    (
+        "src/Audit.php",
+        "<?php\n\nfinal class Audit\n{\n    public static function record(string $what): void\n    {\n    }\n\n    public static function count(): int\n    {\n        return 0;\n    }\n}\n",
+    ),
+    ("app/Stubs/Audit.sharp", "namespace App.Stubs;\n\nimport Audit;\n\nextern Audit uses Database;\n"),
+];
+
+/// Spec section 6.1, the program on #1211: a property's reads may have effects, its writes never do. So each write body
+/// that reaches an effect is refused at its call, whether or not anything builds the class: a `set`, a `didSet`, an
+/// `init` and a behavior's `set`. A method that writes and then calls `Audit.record` has the effect, as any method may.
 #[test]
-fn a_set_body_a_construction_runs_has_no_effects() {
-    let order = (
-        "app/Shop/Order.sharp",
-        "namespace App.Shop;\n\nimport Acme.Chrono;\n\npublic class Order\n{\n    public int status { get; set { Chrono.now(); field = value; } } = 0;\n\n    public Order(int status) { this.status = status; }\n}\n",
+fn a_write_accessor_that_reaches_an_effect_is_refused() {
+    let ledger = (
+        "app/Shop/Ledger.sharp",
+        "namespace App.Shop;\n\nimport Audit;\n\ninternal final class Ledger\n{\n    internal int total { get; set { Audit.record(\"total\"); field = value; } } = 0;\n    internal int seen { get; set; didSet => Audit.record(\"seen\"); } = 0;\n    internal int opened { get; init { Audit.record(\"opened\"); field = value; } } = 0;\n    internal int stamped { get; set; } via Recorded = 0;\n    internal int counted { get; set; } = 0;\n    internal void count(int n) { this.counted = n; Audit.record(\"counted\"); }\n}\n",
     );
+    let recorded = (
+        "app/Shop/Recorded.sharp",
+        "namespace App.Shop;\n\nimport Audit;\nimport Sharp.Behavior;\n\ninternal final class Recorded : Behavior<int>\n{\n    public int get(int value) => value;\n\n    public int set(int value)\n    {\n        Audit.record(\"stamped\");\n        return value;\n    }\n}\n",
+    );
+    let [audit, stub] = AUDIT;
+    let refused = |at: &str, accessor: &str, property: &str, reach: &str| {
+        format!(
+            "app/Shop/Ledger.sharp:{at} incompatible-effects: `Ledger.{property}`'s `{accessor}` {reach}, and a property's write has no effects. Help: Write it as a method."
+        )
+    };
+    let calls = "calls `Audit.record`, which has the effect `Database`";
 
     assert_eq!(
-        effect_issues(&[order, NOW, CLOCK_STUB]),
+        effect_issues(&[ledger, recorded, BEHAVIOR_LIBRARY, audit, stub]),
         [
-            "app/Shop/Order.sharp:7:36 incompatible-effects: `Order.status`'s `set` calls `Chrono.now`, which has the effect `Clock`, and building an `Order` runs it. A constructor has no effects. Help: Take the value as a parameter, or build it in a static method."
+            refused("7:37", "set", "total", calls),
+            refused("8:45", "didSet", "seen", calls),
+            refused("9:39", "set", "opened", calls),
+            refused(
+                "10:44",
+                "set",
+                "stamped",
+                "reaches `Recorded.set`, which calls `Audit.record` with the effect `Database`"
+            ),
+        ]
+    );
+}
+
+/// Spec section 6.1, the program on #1211: a read may have an effect, which a `get` gives the property's readers, so
+/// `Ledger.loaded` compiles with `Database`, and the pure `Counting.count` can't accept `Counter.count`, which reads it.
+#[test]
+fn a_property_read_keeps_its_effect() {
+    let ledger = (
+        "app/Shop/Ledger.sharp",
+        "namespace App.Shop;\n\nimport Audit;\n\ninternal final class Ledger\n{\n    internal int loaded => Audit.count();\n}\n",
+    );
+    let counting = (
+        "app/Shop/Counting.sharp",
+        "namespace App.Shop;\n\ninternal interface Counting\n{\n    int count(Ledger ledger);\n}\n",
+    );
+    let counter = (
+        "app/Shop/Counter.sharp",
+        "namespace App.Shop;\n\ninternal final class Counter : Counting\n{\n    public int count(Ledger ledger) => ledger.loaded;\n}\n",
+    );
+    let [audit, stub] = AUDIT;
+
+    assert_eq!(
+        effect_issues(&[ledger, counting, counter, audit, stub]),
+        [
+            "app/Shop/Counter.sharp:5:40 incompatible-effects: `Counter.count` reaches `Ledger.loaded`, which calls `Audit.count` with the effect `Database`, so the pure `Counting.count` cannot accept it."
         ]
     );
 }

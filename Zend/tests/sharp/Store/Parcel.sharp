@@ -2,6 +2,7 @@ namespace Store;
 
 import Lib.Row;
 extern Row.getAttribute uses none;
+extern Row.setAttribute uses none;
 public class Parcel : Row
 {
     public Address? destination

@@ -448,34 +448,33 @@ pub(crate) fn constructors_have_no_effects(effects: &Effects, codebase: &Codebas
         .collect()
 }
 
-/// Spec section 29: everything a construction reaches has no effect, so a `set` body that a construction of a PHP#
-/// class runs, a constructor's or a `parse`'s write, is refused once, at the effect's call in the `set` body: "`Order.status`'s
-/// `set` calls `Audit.record`, which has the effect `Audit`, and building an `Order` runs it. A constructor has no
-/// effects." The construction itself takes none of that effect, so it is not refused again.
-pub(crate) fn constructed_setters_have_no_effects(effects: &Effects, codebase: &CodebaseMetadata) -> IssueCollection {
+/// Spec section 6.1: a property's reads may have effects, its writes never do. So each write body that reaches an
+/// effect, a `set`, an `init` or a behavior's `set`, which run as the `set` body, or a `willSet` or `didSet`, is refused
+/// once, at the call that leads to the effect: "`Ledger.total`'s `set` calls `Audit.record`, which has the effect
+/// `Database`, and a property's write has no effects." The write's callers take none of that effect, so none is refused
+/// again.
+pub(crate) fn writes_have_no_effects(effects: &Effects, codebase: &CodebaseMetadata) -> IssueCollection {
     effects
         .bodies_with_effects()
         .filter_map(|(body, member, imports, _, impurity)| {
-            let Body::Accessor(class, _, _) = body else {
+            let Body::Accessor(class, _, accessor) = body else {
                 return None;
             };
-            let built = effects.built_by_running(body)?;
+            if !super::is_write(body) {
+                return None;
+            }
             let class_name = |class| sharp_class_like_name(codebase, imports, class);
             let effect_name = |effect| sharp_effect_name(codebase, imports, effect);
             let declaring = class_name(codebase.get_class_like(class)?.original_name);
-            let built = class_name(codebase.get_class_like(built)?.original_name);
-            let short = built.rsplit('.').next().unwrap_or(&built);
-            let article = if short.starts_with(['A', 'E', 'I', 'O', 'U']) { "an" } else { "a" };
 
             Some(
                 Issue::error(format!(
-                    "`{declaring}.{}`'s `set` {}, and building {article} `{built}` runs it. A constructor has no effects.",
-                    member,
+                    "`{declaring}.{member}`'s `{accessor}` {}, and a property's write has no effects.",
                     impurity.describe(&class_name, &effect_name)
                 ))
                 .with_code(IssueCode::IncompatibleEffects.as_str())
                 .with_annotation(Annotation::primary(impurity.span).with_message("The effect comes from here."))
-                .with_help("Take the value as a parameter, or build it in a static method."),
+                .with_help("Write it as a method."),
             )
         })
         .collect()
