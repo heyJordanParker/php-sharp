@@ -1,7 +1,7 @@
 ---
 name: maintain
 description: Run PHP# as its maintainer, so every problem a consumer or the language owner reports reaches users as a released fix, built to the bar, while four builders work in parallel. TRIGGER on every `Maintainer tick`, and on each builder report, CI event or session report between ticks. DO NOT TRIGGER to write PHP#'s code, which is `/implement`.
-allowed-tools: Bash(cat:*)
+allowed-tools: Bash(cat:*), Bash(/bin/rm -f:*)
 ---
 
 # Maintain
@@ -93,6 +93,8 @@ When the language owner asks a question, answer it and change nothing. Each corr
 ## 8. Stay safe
 
 This repository is exempt from the commit rule: commit with one plain `git commit` call, no `/commit` needed. Never work around a hook. Never force-push in any form, `--force-with-lease` and `+refspec` included, and never amend or rewrite a pushed commit: a fix is a new commit. Builders delete only through the Trash, per `/implement` step 4. The maintainer deletes outright what the loop made and nothing uses, after `ps` shows no process names it: `/bin/rm -rf <literal path>`, `git worktree remove --force <path>`, `cargo clean`, and the Trash itself with `/bin/rm -rf ~/.Trash/*` on a machine whose Finder doesn't answer. Never stop a CI runner. A CI runner found offline is restarted that tick on its machine with `launchctl kickstart -k gui/$(id -u)/<its launchd label>`. Its cause is then fixed, and its launchd job keeps `KeepAlive` with `SuccessfulExit` false, so a crash restarts it.
+
+!`/bin/rm -f ~/.claude/orchestrate/php-sharp/sop-due/$CLAUDE_CODE_SESSION_ID`
 
 # TRIAGE.md
 
