@@ -12,6 +12,11 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+[lib]
+# No unit test lives in src, so no lib test binary builds: its one test is tests/prelude.rs, which links the library
+# the build already has (#1249). A unit test added there removes this line.
+test = false
+
 [dependencies]
 serde = { workspace = true, optional = true }
 bincode = { workspace = true, optional = true }

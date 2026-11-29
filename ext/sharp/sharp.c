@@ -13660,19 +13660,18 @@ static HashTable *sharp_extern_effects(const zend_function *func, const zend_str
 }
 
 /* Spec section 25: whether building an object of `ce` runs no effect, as `parse` and `createInstance` require: a class
- * with no constructor, a PHP# class, struct or family whose classes are all PHP#'s, or a plain PHP class whose
- * constructor's `extern` line says `uses none`. A constructor that isn't user code finds its line from `file`. */
+ * with no constructor, a PHP# class, struct or family whose classes are all PHP#'s, or one whose nearest plain PHP
+ * class has no constructor or a constructor, its own or inherited, whose `extern` line says `uses none`. The PHP#
+ * classes above it need no line, since a PHP# constructor runs no effect, which the checker holds. A constructor that
+ * isn't user code finds its line from `file`. */
 static bool sharp_construction_is_pure(const zend_class_entry *ce, const zend_string *file)
 {
-	const zend_function *constructor = ce->constructor;
-	if (!constructor) {
-		return true;
-	}
 	const zend_class_entry *scope = ce;
 	while (scope && sharp_class_is_sharp(scope)) {
 		scope = scope->parent;
 	}
-	if (!scope) {
+	const zend_function *constructor = scope ? scope->constructor : NULL;
+	if (!constructor) {
 		return true;
 	}
 	HashTable *effects = sharp_extern_effects(constructor,

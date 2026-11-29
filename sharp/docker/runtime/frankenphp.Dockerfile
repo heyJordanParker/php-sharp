@@ -110,6 +110,9 @@ COPY sharp/docker/runtime/docker-php-source /usr/local/bin/
 # PHP#: the release's version, which ext/sharp/Makefile.frag writes into the engine, or else the root package's 0.0.0 in
 # sharp/mago/Cargo.toml (#1164).
 ARG MAGO_RELEASE
+# PHP#: the commit the source is a checkout of, which ext/sharp/Makefile.frag names in the engine's build ID, since the
+# source holds no .git (#1230).
+ARG SHARP_SOURCE_COMMIT
 
 RUN --mount=type=bind,from=tools,source=/runtime/install-pear-nozlib.phar,target=/tmp/install-pear-nozlib.phar \
 	set -eux; \
