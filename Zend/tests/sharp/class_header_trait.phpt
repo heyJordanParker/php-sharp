@@ -16,9 +16,10 @@ var_dump(class_uses($guide), (new ReflectionClass($guide))->getTraitNames());
 
 var_dump((new Demo\Draft())->copy(), Demo\Shade::Light->copy(), class_uses(Demo\Shade::class));
 
-// A header trait's method replaces the base class's, as Laravel's SoftDeletes replaces Model's.
+// A header trait's method replaces the base class's, as Eloquent's HasUniqueStringIds replaces Model's, and SoftDeletes
+// adds its cast as the model starts.
 $posting = new Demo\Posting();
-var_dump($posting->forceDelete(), $posting->delete(), $posting->getKeyType());
+var_dump($posting->getKeyType(), $posting->getIncrementing(), $posting->getCasts(), $posting->isForceDeleting());
 ?>
 --EXPECT--
 string(15) "/articles/intro"
@@ -52,6 +53,10 @@ array(1) {
   ["Lib\Copies"]=>
   string(10) "Lib\Copies"
 }
-string(10) "soft force"
-string(11) "soft delete"
 string(6) "string"
+bool(false)
+array(1) {
+  ["deleted_at"]=>
+  string(8) "datetime"
+}
+bool(false)

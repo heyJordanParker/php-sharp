@@ -1737,6 +1737,7 @@ mod tests {
             reads: std::sync::Mutex::default(),
             member_reads: crate::external::MemberReads::Codebase,
             rule_times: mago_extension::RuleTimes::new(),
+            names: crate::external::NameTables::default(),
         }
     }
 

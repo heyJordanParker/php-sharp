@@ -8,10 +8,13 @@ use std::process::Stdio;
 
 use mago_database::clock::poll_until;
 use mago_database::process;
+use mago_sharp_bridge::unit::GENERATION_INPUTS;
 use mago_sharp_bridge::unit::GENERATION_LOCK;
+use mago_sharp_bridge::unit::Input;
 use mago_sharp_bridge::unit::Library;
 use mago_sharp_bridge::unit::Stamps;
 use mago_sharp_bridge::unit::header;
+use mago_sharp_bridge::unit::inputs;
 use mago_sharp_bridge::unit::inputs_changed;
 use mago_sharp_bridge::unit::release_checker;
 use mago_sharp_bridge::unit::source_hash;
@@ -70,6 +73,7 @@ fn compile_writes_each_accepted_file_into_the_sharp_folder_at_its_source_path() 
             Path::new("autoload.php"),
             Path::new("compiled.bin"),
             Path::new("current/app/Order.sharpc"),
+            Path::new("current/generation.inputs"),
             Path::new("current/generation.lock"),
             Path::new("current/listeners.php"),
             Path::new("current/vendor/acme/money/src/Money.sharpc"),
@@ -2800,6 +2804,7 @@ fn compile_deletes_the_compiled_file_of_a_renamed_or_removed_source() {
             Path::new("analysis"),
             Path::new("autoload.php"),
             Path::new("compiled.bin"),
+            Path::new("current/generation.inputs"),
             Path::new("current/generation.lock"),
             Path::new("current/listeners.php"),
             Path::new("current/vendor/acme/money/src/Money.sharpc"),
@@ -2884,6 +2889,7 @@ fn compile_reports_a_link_to_a_file_outside_the_project_and_writes_no_compiled_f
             Path::new("autoload.php"),
             Path::new("compiled.bin"),
             Path::new("current/app/Order.sharpc"),
+            Path::new("current/generation.inputs"),
             Path::new("current/generation.lock"),
             Path::new("current/listeners.php"),
             Path::new("inputs.json"),
@@ -2909,6 +2915,31 @@ fn compile_replaces_a_compiled_file_by_rename_so_no_reader_sees_a_partial_file()
     assert_eq!(still_open, before, "the old compiled file stays whole for a reader that opened it");
     assert_ne!(std::fs::read(compiled(root, "app/Order.sharp")).unwrap(), before);
     assert_eq!(files_under(&root.join(".sharp/current/app")), [Path::new("Order.sharpc")], "no temporary file is left");
+}
+
+/// A generation lists every input its compiled files record, once each, so the engine checks them at a process's first
+/// load without opening a compiled file.
+#[test]
+fn compile_lists_each_input_of_the_generation_s_compiled_files_once() {
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    compile_succeeds(root);
+
+    let listed = std::fs::read(root.join(".sharp/current").join(GENERATION_INPUTS)).unwrap();
+    assert!(header(&listed).is_ok(), "the list is a compiled file this bridge reads");
+    let listed = inputs(&listed).unwrap();
+    let mut recorded: Vec<Input> = ["app/Order.sharp", MONEY_PATH]
+        .into_iter()
+        .flat_map(|name| inputs(&std::fs::read(compiled(root, name)).unwrap()).unwrap())
+        .collect();
+    assert!(recorded.iter().any(|input| input.path == b"app/Order.sharp"), "{recorded:?}");
+    recorded.sort_by(|a, b| a.path.cmp(&b.path).then(a.hash.cmp(&b.hash)));
+    recorded.dedup();
+    let mut sorted = listed.clone();
+    sorted.sort_by(|a, b| a.path.cmp(&b.path).then(a.hash.cmp(&b.hash)));
+    sorted.dedup();
+    assert_eq!(sorted.len(), listed.len(), "each input is listed once");
+    assert_eq!(sorted, recorded, "the list holds every input of both compiled files, and nothing else");
 }
 
 /// A compile writes only the changed files and a new tree of `.sharp/trees` for each folder on their paths, and
@@ -2951,6 +2982,21 @@ fn compile_writes_a_tree_for_each_changed_folder_and_keeps_the_old_one_while_a_p
     drop(held);
     compile_succeeds(root);
     assert!(!old.exists(), "the compile after the lock is let go deletes the old generation");
+}
+
+/// A file a write that never finished left in `.sharp/trees`, as a compile killed while it writes leaves its temporary
+/// file, is no generation: the next compile deletes it and compiles.
+#[test]
+fn compile_deletes_a_file_an_unfinished_write_left_in_the_trees_folder() {
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    compile_succeeds(root);
+    let leftover = root.join(".sharp/trees/.tmpleftover");
+    std::fs::write(&leftover, "0123456789").unwrap();
+
+    compile_succeeds(root);
+
+    assert!(!leftover.exists(), "the compile deletes the file");
 }
 
 /// After two edits, the collect leaves only the trees `.sharp/current` reaches.
@@ -4638,6 +4684,7 @@ fn compile_deletes_the_lean_package_once_no_law_remains() {
             Path::new("autoload.php"),
             Path::new("compiled.bin"),
             Path::new("current/app/Order.sharpc"),
+            Path::new("current/generation.inputs"),
             Path::new("current/generation.lock"),
             Path::new("current/listeners.php"),
             Path::new("write.lock")

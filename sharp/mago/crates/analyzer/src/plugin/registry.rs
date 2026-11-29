@@ -341,6 +341,13 @@ impl PluginRegistry {
             .map_err(PluginError::from)
     }
 
+    /// Whether an external analyzer runs, so an analysis gives its hooks an [`ExternalAnalysisSession`].
+    #[inline]
+    #[must_use]
+    pub fn has_external_analyzer(&self) -> bool {
+        self.external_analyzer.is_some()
+    }
+
     /// Creates the immutable external-plugin context for one frozen codebase generation.
     #[must_use]
     pub fn create_external_analysis_session(

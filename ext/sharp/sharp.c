@@ -62,6 +62,9 @@ extern PHP_JSON_API zend_class_entry *php_json_exception_ce;
 /* The file of a generation each process reading it holds a shared flock on, so no compile deletes the generation
  * meanwhile: the bridge's unit::GENERATION_LOCK. */
 #define SHARP_GENERATION_LOCK "generation.lock"
+/* The file of a generation that lists every input its compiled files record, once each, as a compiled file with no
+ * tree lists its own: the bridge's unit::GENERATION_INPUTS. */
+#define SHARP_GENERATION_INPUTS "generation.inputs"
 /* How the path of an input that stands for the .sharp files of its folder ends: the bridge's unit::SOURCE_LISTING. */
 #define SHARP_SOURCE_LISTING "/*.sharp"
 #define SHARP_LISTENERS "listeners.php"
@@ -393,6 +396,8 @@ typedef struct {
 	sharp_unit unit;
 	/* Whether it comes from a generation whose every input the process found current, so no input is checked again. */
 	bool trusted;
+	/* Whether it comes from a generation with no inputs list this engine reads, which is refused as out of date. */
+	bool unlisted;
 } sharp_compiled;
 
 static int64_t sharp_mtime_ns(const zend_stat_t *status)
@@ -561,6 +566,7 @@ typedef enum {
 	SHARP_GENERATION_UNCHECKED,
 	SHARP_GENERATION_CURRENT,
 	SHARP_GENERATION_STALE,
+	SHARP_GENERATION_UNLISTED,
 } sharp_generation_verdict;
 
 /* A generation of a project's .sharp folder, which mago compile writes once and never changes: its folder, the
@@ -955,90 +961,65 @@ static bool sharp_input_current(const sharp_compiled *compiled, const sharp_inpu
 	return current;
 }
 
-/* Whether every input the compiled file at path records is as it was compiled, the project's root being the first
- * root_length bytes of root. A file the engine can't read the inputs of is left to its own load, which refuses it. */
-static bool sharp_unit_inputs_current(const char *path, const zend_string *root, size_t root_length)
+/* The verdict on the generation in folder, the project's root being the first root_length bytes of root: current when
+ * every input its inputs list names is as it was compiled, stale when one isn't, and unlisted when it has no list this
+ * engine reads, as an older mago writes. */
+static sharp_generation_verdict sharp_generation_inputs_verdict(const zend_string *folder, const zend_string *root,
+	size_t root_length)
 {
+	zend_string *path = zend_string_concat3(ZSTR_VAL(folder), ZSTR_LEN(folder), "/", 1, SHARP_GENERATION_INPUTS,
+		sizeof(SHARP_GENERATION_INPUTS) - 1);
+	php_stream *stream = php_stream_open_wrapper(ZSTR_VAL(path), "rb", STREAM_DISABLE_OPEN_BASEDIR, NULL);
 	sharp_compiled compiled = {0};
 	const sharp_unit_header *header;
 	const sharp_input *inputs;
-	php_stream *stream = php_stream_open_wrapper(path, "rb", STREAM_DISABLE_OPEN_BASEDIR, NULL);
 	zend_string *bytes;
-	bool current = true;
+	sharp_generation_verdict verdict = SHARP_GENERATION_UNLISTED;
 
+	zend_string_release(path);
 	if (!stream) {
-		return true;
+		return SHARP_GENERATION_UNLISTED;
 	}
 	bytes = php_stream_copy_to_mem(stream, PHP_STREAM_COPY_ALL, 0);
 	php_stream_close(stream);
-	if (!bytes || ZSTR_LEN(bytes) < sizeof(sharp_unit_header)) {
-		if (bytes) {
-			zend_string_release(bytes);
-		}
-		return true;
+	if (!bytes) {
+		return SHARP_GENERATION_UNLISTED;
 	}
 	header = (const sharp_unit_header *) ZSTR_VAL(bytes);
 	inputs = (const sharp_input *) (ZSTR_VAL(bytes) + sizeof(sharp_unit_header));
-	if (memcmp(header->magic, SHARP_UNIT_MAGIC, sizeof(header->magic)) == 0
+	if (ZSTR_LEN(bytes) >= sizeof(sharp_unit_header)
+			&& memcmp(header->magic, SHARP_UNIT_MAGIC, sizeof(header->magic)) == 0
 			&& memcmp(header->abi, SHARP_UNIT_ABI, sizeof(header->abi)) == 0
-			&& sizeof(sharp_unit_header)
-				+ sizeof(sharp_input) * (uint64_t) header->input_count
-				+ sizeof(sharp_node) * (uint64_t) header->node_count
-				+ sizeof(uint32_t) * (uint64_t) header->children_count
-				+ header->texts_size == ZSTR_LEN(bytes)) {
+			&& header->node_count == 0 && header->children_count == 0
+			&& sizeof(sharp_unit_header) + sizeof(sharp_input) * (uint64_t) header->input_count + header->texts_size
+				== ZSTR_LEN(bytes)) {
 		compiled.source = (zend_string *) root;
 		compiled.root_length = root_length;
 		compiled.unit.texts = ZSTR_VAL(bytes) + ZSTR_LEN(bytes) - header->texts_size;
-		for (uint32_t i = 0; current && i < header->input_count; i++) {
-			current = !sharp_text_fits(header, inputs[i].path) || sharp_input_current(&compiled, &inputs[i]);
+		verdict = SHARP_GENERATION_CURRENT;
+		for (uint32_t i = 0; verdict != SHARP_GENERATION_UNLISTED && i < header->input_count; i++) {
+			if (!sharp_text_fits(header, inputs[i].path)) {
+				verdict = SHARP_GENERATION_UNLISTED;
+			} else if (verdict == SHARP_GENERATION_CURRENT && !sharp_input_current(&compiled, &inputs[i])) {
+				verdict = SHARP_GENERATION_STALE;
+			}
 		}
 	}
 	zend_string_release(bytes);
 
-	return current;
+	return verdict;
 }
 
-/* Whether every input each compiled file under folder records is as it was compiled, the project's root being the
- * first root_length bytes of root. */
-static bool sharp_folder_inputs_current(const zend_string *folder, const zend_string *root, size_t root_length)
-{
-	DIR *directory = VCWD_OPENDIR(ZSTR_VAL(folder));
-	struct dirent *entry;
-	bool current = true;
-
-	while (current && directory && (entry = readdir(directory))) {
-		size_t name_length = strlen(entry->d_name);
-		zend_string *path;
-		zend_stat_t status;
-
-		if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) {
-			continue;
-		}
-		path = zend_string_concat3(ZSTR_VAL(folder), ZSTR_LEN(folder), "/", 1, entry->d_name, name_length);
-		if (VCWD_STAT(ZSTR_VAL(path), &status) == 0 && S_ISDIR(status.st_mode)) {
-			current = sharp_folder_inputs_current(path, root, root_length);
-		} else if (name_length > sizeof(SHARP_FILE_EXTENSION "c") - 1 && memcmp(entry->d_name + name_length
-				- (sizeof(SHARP_FILE_EXTENSION "c") - 1), SHARP_FILE_EXTENSION "c", sizeof(SHARP_FILE_EXTENSION "c") - 1) == 0) {
-			current = sharp_unit_inputs_current(ZSTR_VAL(path), root, root_length);
-		}
-		zend_string_release(path);
-	}
-	if (directory) {
-		closedir(directory);
-	}
-
-	return current;
-}
-
-/* Whether the compiled files of the generation are trusted without a check of their inputs: the process checked every
- * input its compiled files record once, the first time it read it, and found each current. A process that compiles on
- * demand checks each file it loads instead, so each request runs the code on disk. */
-static bool sharp_generation_trusted(sharp_generation *generation, const char *path, size_t root_length)
+/* The process's verdict on the generation, which it reaches once, the first time it reads the generation: current when
+ * every input its compiled files record is as it was compiled, so no file of it is checked again. Unchecked for a
+ * process that compiles on demand, which checks each file it loads, so each request runs the code on disk. */
+static sharp_generation_verdict sharp_generation_verdict_of(sharp_generation *generation, const char *path,
+	size_t root_length)
 {
 	sharp_generation_verdict verdict;
 
 	if (!generation || sharp_compiles_on_demand()) {
-		return false;
+		return SHARP_GENERATION_UNCHECKED;
 	}
 	SHARP_GENERATIONS_LOCK();
 	verdict = generation->verdict;
@@ -1046,15 +1027,14 @@ static bool sharp_generation_trusted(sharp_generation *generation, const char *p
 	if (verdict == SHARP_GENERATION_UNCHECKED) {
 		zend_string *root = zend_string_init(path, root_length, false);
 
-		verdict = sharp_folder_inputs_current(generation->folder, root, root_length)
-			? SHARP_GENERATION_CURRENT : SHARP_GENERATION_STALE;
+		verdict = sharp_generation_inputs_verdict(generation->folder, root, root_length);
 		zend_string_release(root);
 		SHARP_GENERATIONS_LOCK();
 		generation->verdict = verdict;
 		SHARP_GENERATIONS_UNLOCK();
 	}
 
-	return verdict == SHARP_GENERATION_CURRENT;
+	return verdict;
 }
 
 /* Whether a compiled file was compiled against a standard library built for this engine's native bodies: its native
@@ -1241,6 +1221,13 @@ static sharp_state sharp_check(sharp_compiled *compiled, const char *source, siz
 	if (!sharp_native_current(header->native_fingerprint)) {
 		return SHARP_OTHER_LIBRARY;
 	}
+	if (compiled->unlisted) {
+		static const char list[] = SHARP_COMPILED_FOLDER "/" SHARP_CURRENT_GENERATION "/" SHARP_GENERATION_INPUTS;
+
+		compiled->changed = list;
+		compiled->changed_length = sizeof(list) - 1;
+		return SHARP_OUT_OF_DATE;
+	}
 	if (source && !compiled->trusted) {
 		uint8_t hash[16];
 
@@ -1281,9 +1268,14 @@ static void sharp_locate(sharp_compiled *compiled, const char *filename)
 	if (compiled->rooted) {
 		sharp_generation *generation;
 
+		sharp_generation_verdict verdict;
+
 		compiled->bytes = sharp_read_compiled(compiled, &generation);
-		compiled->trusted = compiled->bytes
-			&& sharp_generation_trusted(generation, ZSTR_VAL(compiled->source), compiled->root_length);
+		verdict = compiled->bytes
+			? sharp_generation_verdict_of(generation, ZSTR_VAL(compiled->source), compiled->root_length)
+			: SHARP_GENERATION_UNCHECKED;
+		compiled->trusted = verdict == SHARP_GENERATION_CURRENT;
+		compiled->unlisted = verdict == SHARP_GENERATION_UNLISTED;
 	}
 }
 
