@@ -51,6 +51,7 @@ use mago_sharp_bridge::unit::sharp_input;
 use mago_sharp_bridge::unit::sharp_unit_header;
 use mago_sharp_bridge::unit::source_hash;
 use mago_sharp_bridge::unit::stamp;
+use mago_word::word;
 use xxhash_rust::xxh3::xxh3_128;
 
 /// An abstract class, which has no `parse`, so the unit holds only what the source writes.
@@ -692,7 +693,7 @@ fn a_compiled_file_another_checker_build_wrote_keeps_its_inputs_current() {
 }
 
 fn read(name: &str, fingerprint: u64) -> Read {
-    Read { name: name.as_bytes().to_vec(), fingerprint }
+    Read { name: word(name), fingerprint }
 }
 
 fn reads() -> Reads {
@@ -723,11 +724,13 @@ fn the_key_changes_with_the_source_and_with_each_read() {
     let mut changes: Vec<(&str, [u8; 16], Reads)> = vec![("the source", source_hash(b"namespace App.Bills;"), reads())];
     for (change, edit) in [
         ("a signature's fingerprint", (|reads: &mut Reads| reads.signatures[0].fingerprint = 21) as fn(&mut Reads)),
-        ("a signature's name", |reads| reads.signatures[0].name = b"App\\Shared\\Price".to_vec()),
+        ("a signature's name", |reads| reads.signatures[0].name = word(b"App\\Shared\\Price")),
         ("one more signature", |reads| reads.signatures.push(read("App\\Shared\\Currency", 14))),
-        ("one signature fewer", |reads| drop(reads.signatures.pop())),
+        ("one signature fewer", |reads| {
+            reads.signatures.pop();
+        }),
         ("an inferred return", |reads| reads.bodies[0].fingerprint = 23),
-        ("a body's name", |reads| reads.bodies[0].name = b"App\\Shared\\Money::sum".to_vec()),
+        ("a body's name", |reads| reads.bodies[0].name = word(b"App\\Shared\\Money::sum")),
         ("a read moved between the lists", |reads| {
             let moved = reads.signatures.remove(1);
             reads.bodies.push(moved);

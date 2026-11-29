@@ -275,13 +275,40 @@ struct CompiledFile {
     key: [u8; 16],
     /// Each library method whose body the file inlines, named as the library names the form it inlined, as
     /// `Reads::inlined` names it.
-    inlined: Vec<Vec<u8>>,
+    inlined: Vec<Word>,
     /// Each method and lambda the file declares whose function type its key reads.
-    function_types: Vec<Vec<u8>>,
+    function_types: Vec<Word>,
     forms: Vec<(Vec<u8>, InlineForm)>,
     namespace_classes: Vec<Word>,
     reaches_extension: bool,
     stamps: [u8; 16],
+}
+
+/// What each file's analysis read from other files, as [`IncrementalAnalysisService::reads`] gives it: each file's own
+/// reads, with the files whose bodies it read, and once for every PHP# file, what the extensions read.
+struct ProjectReads {
+    /// Each file's own reads, each list in order, and the files whose bodies it read.
+    files: HashMap<FileId, (Reads, HashSet<FileId>)>,
+    /// Each declaration the extensions read, with its ancestors, and the file that declares it, which every PHP# file
+    /// reads but the declarations of its own.
+    shared_signatures: Vec<(Read, FileId)>,
+    /// Each set of names the extensions listed, which every PHP# file reads.
+    shared_listed: Vec<Read>,
+}
+
+impl ProjectReads {
+    /// The reads of `file`: its own, and for a PHP# file what the extensions read, but a declaration of its own.
+    fn of(&self, file: &File) -> Reads {
+        let mut reads = self.files.get(&file.id).map(|(reads, _)| reads.clone()).unwrap_or_default();
+        if Dialect::of(file).is_sharp() {
+            reads.signatures.extend(
+                self.shared_signatures.iter().filter(|(_, declarer)| *declarer != file.id).map(|(read, _)| *read),
+            );
+            reads.listed.extend(self.shared_listed.iter().copied());
+        }
+
+        reads
+    }
 }
 
 impl CompiledFiles {
@@ -852,7 +879,7 @@ impl IncrementalAnalysisService {
         let mut dependencies = Dependencies::new(self);
         // A method whose return comes from its body can return another such method's return, and a body has the
         // effects of each body it calls, so a file's inputs close over the files whose bodies it reads.
-        dependencies.follow_bodies(&files.iter().map(|file| file.id).collect::<Vec<FileId>>(), &reads);
+        dependencies.follow_bodies(&files.iter().map(|file| file.id).collect::<Vec<FileId>>(), &reads.files);
         let modules = self.module_files();
         let mut folder_files: HashMap<&[u8], Vec<&[u8]>> = HashMap::default();
         for file in &files {
@@ -941,7 +968,7 @@ impl IncrementalAnalysisService {
         target: &mut Target<'_, Written>,
         checker: [u8; 16],
         files: &[&Arc<File>],
-        reads: &HashMap<FileId, (Reads, HashSet<FileId>)>,
+        reads: &ProjectReads,
         forms: &HashMap<Vec<u8>, u64>,
         effects: &Effects,
     ) -> Result<(), OrchestratorError> {
@@ -978,7 +1005,7 @@ impl IncrementalAnalysisService {
         file: &File,
         checker: [u8; 16],
         last: &'last CompiledFiles,
-        reads: &HashMap<FileId, (Reads, HashSet<FileId>)>,
+        reads: &ProjectReads,
         forms: &HashMap<Vec<u8>, u64>,
         effects: &Effects,
         errors: &HashMap<FileId, IssueCollection>,
@@ -1158,7 +1185,7 @@ impl IncrementalAnalysisService {
         inputs: Inputs<'_, Written>,
         files: &[Arc<File>],
         lowerings: &[Lowering],
-        reads: &HashMap<FileId, (Reads, HashSet<FileId>)>,
+        reads: &ProjectReads,
         stamps: &HashMap<Vec<u8>, Input>,
         checker: [u8; 16],
         standard_library: &Library,
@@ -1243,7 +1270,7 @@ impl IncrementalAnalysisService {
                     }
                     Err(issues) => return Ok(refused_with(file, issues.clone(), RefusedFile::Errors(issues.clone()))),
                 };
-                let mut reads = reads.get(&file.id).map(|(reads, _)| reads.clone()).unwrap_or_default();
+                let mut reads = reads.of(file);
                 reads.inlined = unit.inlined().to_vec();
                 reads.function_types = unit.function_types().to_vec();
                 let key = key(checker, source_hash(&file.contents), &reads);
@@ -1304,7 +1331,7 @@ impl IncrementalAnalysisService {
         last: &'last CompiledFiles,
         compiled: &CompiledReader<'_>,
         intact: &mut impl FnMut(&File) -> bool,
-        reads: &HashMap<FileId, (Reads, HashSet<FileId>)>,
+        reads: &ProjectReads,
         forms: &HashMap<Vec<u8>, u64>,
         effects: &Effects,
         errors: &HashMap<FileId, IssueCollection>,
@@ -1331,29 +1358,24 @@ impl IncrementalAnalysisService {
         file: &File,
         checker: [u8; 16],
         record: &CompiledFile,
-        reads: &HashMap<FileId, (Reads, HashSet<FileId>)>,
+        reads: &ProjectReads,
         forms: &HashMap<Vec<u8>, u64>,
         effects: &Effects,
     ) -> [u8; 16] {
-        let read = reads.get(&file.id).map(|(reads, _)| reads);
-        let current = Reads {
-            signatures: read.map(|reads| reads.signatures.clone()).unwrap_or_default(),
-            bodies: read.map(|reads| reads.bodies.clone()).unwrap_or_default(),
-            listed: read.map(|reads| reads.listed.clone()).unwrap_or_default(),
-            inlined: record
-                .inlined
-                .iter()
-                .map(|name| Read { name: name.clone(), fingerprint: forms.get(name).copied().unwrap_or(0) })
-                .collect(),
-            function_types: record
-                .function_types
-                .iter()
-                .map(|name| Read {
-                    name: name.clone(),
-                    fingerprint: function_type_fingerprint(&self.codebase, effects, name),
-                })
-                .collect(),
-        };
+        let mut current = reads.of(file);
+        current.inlined = record
+            .inlined
+            .iter()
+            .map(|name| Read { name: *name, fingerprint: forms.get(name.as_bytes()).copied().unwrap_or(0) })
+            .collect();
+        current.function_types = record
+            .function_types
+            .iter()
+            .map(|name| Read {
+                name: *name,
+                fingerprint: function_type_fingerprint(&self.codebase, effects, name.as_bytes()),
+            })
+            .collect();
 
         key(checker, source_hash(&file.contents), &current)
     }
@@ -1428,7 +1450,7 @@ impl IncrementalAnalysisService {
     /// signature, each method whose return is taken from its body, and each declaration and set of names its extensions
     /// read. With them, the files whose bodies it read: those that declare those methods, and those whose bodies its
     /// calls reach, which `effects` solved its functions' effects from.
-    fn reads(&self, effects: &Effects) -> HashMap<FileId, (Reads, HashSet<FileId>)> {
+    fn reads(&self, effects: &Effects) -> ProjectReads {
         // A declaration several files hold, as two polyfill files each declare one function, is read as the one the
         // codebase keeps, else as the one in the first file by id, so every compile fingerprints the same one.
         let kept = |name: Word, is_function: bool| {
@@ -1503,18 +1525,16 @@ impl IncrementalAnalysisService {
             }
 
             let name = if target.1.is_empty() {
-                target.0.as_bytes().to_vec()
+                target.0
             } else {
-                [target.0.as_bytes(), b"::", target.1.as_bytes()].concat()
+                word([target.0.as_bytes(), b"::", target.1.as_bytes()].concat())
             };
             let (file_reads, body_files) = reads.entry(origin).or_default();
             if let Some(method) = self.codebase.function_likes.get(&target)
                 && method.return_from_body.is_some()
                 && let Some(returned) = &method.return_type_metadata
             {
-                file_reads
-                    .bodies
-                    .push(Read { name: name.clone(), fingerprint: xxh3_64(returned.type_union.get_id().as_bytes()) });
+                file_reads.bodies.push(Read { name, fingerprint: xxh3_64(returned.type_union.get_id().as_bytes()) });
                 body_files.insert(target_file);
             }
             file_reads.signatures.push(Read { name, fingerprint: hash });
@@ -1522,7 +1542,7 @@ impl IncrementalAnalysisService {
 
         let session = ExternalAnalysisSession::from_files(self.database.files());
         let answered = |listing: &Listing| Read {
-            name: listing_name(listing),
+            name: word(listing_name(listing)),
             fingerprint: listing.answer(&self.codebase, &session),
         };
         // A file's own analysis reads a set whole for itself alone.
@@ -1530,27 +1550,16 @@ impl IncrementalAnalysisService {
             reads.entry(*file_id).or_default().0.listed.extend(state.reads.listings.iter().map(answered));
         }
         // Each PHP# file read what every file's hooks, issue filters and providers read, as `extension_reads` says, but
-        // a declaration of its own.
+        // a declaration of its own, which `ProjectReads::of` leaves out of the one list every file shares.
         let extension_reads = super::extension_reads(&self.file_states, &self.before_analysis_reads);
-        let symbols: Vec<(SymbolIdentifier, FileId, u64)> = extension_reads
+        let shared_signatures: Vec<(Read, FileId)> = extension_reads
             .symbols
             .iter()
             .flat_map(|&(name, _)| self.with_ancestors(name))
             .filter_map(|symbol| declared((symbol, empty_word())))
+            .map(|(target, target_file, hash)| (Read { name: target.0, fingerprint: hash }, target_file))
             .collect();
-        let listed: Vec<Read> = extension_reads.listings.iter().map(answered).collect();
-        if !symbols.is_empty() || !listed.is_empty() {
-            for file in self.database.files().filter(|file| Dialect::of(file).is_sharp()) {
-                let (file_reads, _) = reads.entry(file.id).or_default();
-                file_reads.signatures.extend(
-                    symbols
-                        .iter()
-                        .filter(|(_, target_file, _)| *target_file != file.id)
-                        .map(|(target, _, hash)| Read { name: target.0.as_bytes().to_vec(), fingerprint: *hash }),
-                );
-                file_reads.listed.extend(listed.iter().cloned());
-            }
-        }
+        let shared_listed: Vec<Read> = extension_reads.listings.iter().map(answered).collect();
         for (file_id, callee_files) in effects.callee_files(&self.codebase) {
             reads.entry(file_id).or_default().1.extend(callee_files);
         }
@@ -1560,7 +1569,7 @@ impl IncrementalAnalysisService {
             file_reads.listed.sort();
         }
 
-        reads
+        ProjectReads { files: reads, shared_signatures, shared_listed }
     }
 
     /// Spec section 32: the module files the check of `file` reads, whether a file is at each or not, as `modules`

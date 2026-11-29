@@ -1,0 +1,1 @@
+- 11-29 edit compile peak: every PHP# file's reads hold the extension reads once per compile, and each `Read` names its symbol by interned `Word` (#1195): 7,230.2 -> 3,315.8 MiB peak, 809.1 G -> 868.3 G instructions; kept: the peak halves, for 7.3% more instructions

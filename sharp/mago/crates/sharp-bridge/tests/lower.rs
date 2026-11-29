@@ -10762,7 +10762,7 @@ fn a_list_index_write_runs_the_standard_library_s_set_member() {
         .expect("the source lowers")
         .inlined()
         .iter()
-        .map(|read| String::from_utf8_lossy(&read.name).into_owned())
+        .map(|read| String::from_utf8_lossy(read.name.as_bytes()).into_owned())
         .collect();
 
     assert_eq!(inlined, ["Sharp\\ListMembers::set"]);
@@ -32967,7 +32967,7 @@ fn the_unit_names_each_form_it_inlines_with_its_fingerprint() {
         .expect("the source lowers")
         .inlined()
         .iter()
-        .map(|read| (String::from_utf8_lossy(&read.name).into_owned(), read.fingerprint))
+        .map(|read| (String::from_utf8_lossy(read.name.as_bytes()).into_owned(), read.fingerprint))
         .collect();
 
     assert_eq!(inlined, [("Sharp\\Text::capitalized".to_owned(), capitalized.fingerprint())]);
@@ -32998,7 +32998,7 @@ fn the_unit_names_each_function_type_with_the_fingerprint_of_its_effects() {
         .expect("the source lowers")
         .function_types()
         .iter()
-        .map(|read| (String::from_utf8_lossy(&read.name).into_owned(), read.fingerprint))
+        .map(|read| (String::from_utf8_lossy(read.name.as_bytes()).into_owned(), read.fingerprint))
         .collect();
 
     assert_eq!(
@@ -33028,7 +33028,7 @@ fn each_accessor_and_each_method_without_a_body_names_its_function_type() {
         .expect("the source lowers")
         .function_types()
         .iter()
-        .map(|read| (String::from_utf8_lossy(&read.name).into_owned(), read.fingerprint))
+        .map(|read| (String::from_utf8_lossy(read.name.as_bytes()).into_owned(), read.fingerprint))
         .collect();
 
     assert_eq!(
@@ -33060,8 +33060,8 @@ fn the_fingerprint_of_each_function_type_s_name_is_the_one_its_lowering_gave() {
                 .function_types()
                 .iter()
                 .map(|read| {
-                    let name = String::from_utf8_lossy(&read.name).into_owned();
-                    (name, read.fingerprint, function_type_fingerprint(codebase, effects, &read.name))
+                    let name = String::from_utf8_lossy(read.name.as_bytes()).into_owned();
+                    (name, read.fingerprint, function_type_fingerprint(codebase, effects, read.name.as_bytes()))
                 })
                 .collect::<Vec<_>>()
         })
