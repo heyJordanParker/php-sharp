@@ -1,6 +1,6 @@
 namespace NamedThroughType;
 
-// Each row of named_through_type.inc: `new TItem.fromJson(…)` calls the `required` named constructor of the type
+// Each row of named_through_type.phpt: `new TItem.fromJson(…)` calls the `required` named constructor of the type
 // argument the code runs with.
 public class Record
 {

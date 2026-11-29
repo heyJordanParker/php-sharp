@@ -15,12 +15,12 @@ class PlainConverter
 class_alias(PlainConverter::class, 'Legacy\Converter');
 require __DIR__ . '/type_arguments_calls.inc';
 
-Lib\Witness::$look = function (object $box): void {
-    echo shown($box), "\n";
-};
 set_error_handler([Calls\Repository::class, 'record']);
-echo get_class(Calls\Repository::converted(new App\Order(1))), "\n";
+try {
+    Calls\Repository::converted(new App\Order(1));
+} catch (RuntimeException $thrown) {
+    echo $thrown->getMessage(), "\n";
+}
 ?>
 --EXPECT--
-App\Box<Any?>
-App\Order
+Any?

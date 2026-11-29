@@ -6,7 +6,7 @@ sendmail_path={MAIL:{PWD}/effect_mail.eml}
 mbstring
 --FILE--
 <?php
-require __DIR__ . '/effect_classes.inc';
+require __DIR__ . '/vendor/autoload.php';
 
 use Sharp\Net\MailAddress;
 use Sharp\Net\MailMessage;

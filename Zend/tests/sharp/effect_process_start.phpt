@@ -2,7 +2,7 @@
 PHP# Process.start runs a program while the code goes on, as .NET's Process.Start and Rust's Command::spawn: the ChildProcess writes its input, closes it, reads its output and its error output to their end, waits for its exit code, and kills it, and Environment gives the machine's processor count and name
 --FILE--
 <?php
-require __DIR__ . '/effect_classes.inc';
+require __DIR__ . '/vendor/autoload.php';
 
 $process = new Sharp\System\SystemProcess();
 

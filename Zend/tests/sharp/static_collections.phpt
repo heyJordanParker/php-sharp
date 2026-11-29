@@ -2,7 +2,14 @@
 PHP# collection methods change a static List, Map or Set where it lives
 --FILE--
 <?php
-require __DIR__ . '/attempt.inc';
+function attempt(callable $call): void
+{
+    try {
+        var_dump($call());
+    } catch (Throwable $e) {
+        echo get_class($e), ': ', $e->getMessage(), ' in ', basename($e->getFile()), ' on line ', $e->getLine(), "\n";
+    }
+}
 require __DIR__ . '/vendor/autoload.php';
 
 // Each round runs every form, so the JIT runs compiled code before the last round, whose output is printed.

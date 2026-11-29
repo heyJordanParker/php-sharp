@@ -2,7 +2,6 @@
 A struct backed by a built-in type is stored as its value, and reading it back runs its constructor, which may refuse it
 --FILE--
 <?php
-require __DIR__ . '/effect_classes.inc';
 require __DIR__ . '/vendor/autoload.php';
 
 echo implode("\n", Demo\Backing::answers()), "\n";

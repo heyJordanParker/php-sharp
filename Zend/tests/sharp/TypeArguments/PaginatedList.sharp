@@ -1,12 +1,9 @@
 namespace App;
 
-import Lib.Witness;
-
 public class PaginatedList<TItem : DatabaseEntity>
 {
     public required PaginatedList(public List<TItem> items { get; })
     {
-        Witness.see(this);
     }
 
     public Self copy() => new Self(this.items);

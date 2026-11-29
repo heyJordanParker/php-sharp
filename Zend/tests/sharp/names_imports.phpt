@@ -3,7 +3,11 @@ PHP# calls a library's function and reads its constant through the namespace it 
 --FILE--
 <?php
 
-require __DIR__ . '/names_imports.inc';
+require __DIR__ . '/harness/Names.inc';
+require __DIR__ . '/NamesImports/Return.sharp';
+require __DIR__ . '/NamesImports/If.sharp';
+require __DIR__ . '/NamesImports/Environment.sharp';
+require __DIR__ . '/NamesImports/Printer.sharp';
 
 use Imports\Printer as Shown;
 

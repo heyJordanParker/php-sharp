@@ -1,0 +1,16 @@
+namespace App;
+
+// A generic class whose named constructor reads its own type arguments: its body runs on the object its new created.
+public class ConstructedPair<TKey, TValue>
+{
+    public List<string> typeArguments { get; set; } = [];
+
+    public ConstructedPair()
+    {
+    }
+
+    public ConstructedPair.flipped() : this()
+    {
+        this.typeArguments = Class.of(this).typeArguments().map(type => type.name());
+    }
+}

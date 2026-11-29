@@ -7,15 +7,20 @@ import App.PaginatedList;
 import App.Pair;
 import App.SharedOrder;
 import Legacy.Converter;
-import Lib.Inspector;
 import Lib.PlainWrapper;
-import Lib.Witness;
 import Lib.Wrapper;
 import RuntimeException;
 import UnexpectedValueException;
 
 public class Repository
 {
+    // Suspends the Fiber the call runs in, between the arguments of a generic call, through what the test hands it.
+    private static bool paused(Function<void()> suspend)
+    {
+        suspend();
+        return true;
+    }
+
     public static Box<T> box<T>(T item) => new Box<T>();
 
     public static Box<Order> written(Order order) => Repository.box<Order>(order);
@@ -32,7 +37,7 @@ public class Repository
 
     public static Box<T> pick<T>(T item, bool paused) => new Box<T>();
 
-    public static Box<Order> suspended(Order order) => Repository.pick<Order>(order, Inspector.pause(1));
+    public static Box<Order> suspended(Order order, Function<void()> suspend) => Repository.pick<Order>(order, Repository.paused(suspend));
 
     public static Function<Box<T>()> later<T>(T item) => () => new Box<T>();
 
@@ -64,11 +69,8 @@ public class Repository
 
     public static Order converted(Order order) => Converter.convert<Order>(order);
 
-    public static bool record<T>(T level, string message)
-    {
-        Witness.see(new Box<T>());
-        return true;
-    }
+    // An error handler that turns the error into an exception naming the type argument it got, as a framework's does.
+    public static bool record<T>(T level, string message) => throw new RuntimeException(typeof(T).name());
 
     public static Box<Order> wrapped(Wrapper wrapper, Order order) => wrapper.wrap(order);
 

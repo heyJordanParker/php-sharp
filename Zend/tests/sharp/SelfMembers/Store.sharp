@@ -1,6 +1,6 @@
 namespace SelfMembers;
 
-// Each row of self_members.inc: `Self.name` reads and writes a member of the class the code is called on.
+// Each row of self_members.phpt: `Self.name` reads and writes a member of the class the code is called on.
 public class Store
 {
     public const string TABLE = "items";
