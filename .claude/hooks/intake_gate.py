@@ -12,6 +12,10 @@ STATE = INTAKE.parent / "state.md"
 # Reruns the `## Facts` a design rests on: two landing designs failed on facts nobody ran on 11-23 (GitHub's merge
 # queue on a user-owned repository, and next and master holding one tree).
 FACTS = INTAKE.parent / "facts.py"
+# A precedent box names its system as precedents.md does, `- [x] precedent: <system>: …`: on 11-29 #842's design copied
+# Go's lib/pq, one driver's listener, where the standard library's precedent is .NET's base class library, and
+# the design that followed added a type for one consumer's request with no home in the system it belongs to.
+PRECEDENTS = INTAKE.parent / "precedents.md"
 # precedent and consistent (11-25, the language owner): every planned change names its system's one precedent from
 # precedents.md and the same-kind names, commands, flags or outputs it matches, so no new API acts or reads unlike its
 # neighbors; the first outline command took one client's JSON shape for want of both.
@@ -143,6 +147,15 @@ def require_request(issue: str, entry: str, lines: list) -> None:
                  "or `- <item>: dropped: <why>` lines, one per item the agent asked for (TRIAGE.md).")
 
 
+def require_listed_precedent(issue: str, lines: list) -> None:
+    systems = [line[2:].split(":", 1)[0] for line in PRECEDENTS.read_text().splitlines() if line.startswith("- ")]
+    box = next(line for line in lines if line.startswith("- [x] precedent:"))
+    if not any(box.startswith(f"- [x] precedent: {system}:") for system in systems):
+        deny(f"#{issue}'s precedent box names no system of precedents.md. Write it as `- [x] precedent: <system>: <how the "
+             "design copies that system's precedent>, <each departure and why>`, with <system> one of: " + "; ".join(systems)
+             + ". A system missing there gets its precedent added first.")
+
+
 def require_newest_release(issue: str, lines: list) -> None:
     """Refuses a brief whose verified box ran on a mago older than the newest release (TRIAGE.md step 3): on 11-25 the
     #817 entry was verified on 0.6.52 while 0.7.3 was out (session review)."""
@@ -184,6 +197,7 @@ def check(event: dict, match: re.Match, text: str) -> None:
     if missing or unchecked:
         deny(f"#{issue}'s intake entry is not ready: " + "; ".join(missing + unchecked) + ". Every box is checked with what it asks for before the brief (TRIAGE.md).")
     require_request(issue, entry, lines)
+    require_listed_precedent(issue, lines)
     require_newest_release(issue, lines)
     for design in re.findall(r"- \[x\] (?:design|proposal): `(proposals/[^`]+\.md)`", entry):
         run = subprocess.run([sys.executable, str(FACTS), str(INTAKE.parent / design)], capture_output=True, text=True, timeout=110)
