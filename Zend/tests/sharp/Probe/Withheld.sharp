@@ -1,0 +1,10 @@
+namespace App.Probe;
+
+import Illuminate.Support.Optional;
+
+extern Optional uses Database;
+
+// A PHP# class that runs its plain PHP parent's constructor, which has the effect `Database`.
+internal final class Withheld : Optional
+{
+}
