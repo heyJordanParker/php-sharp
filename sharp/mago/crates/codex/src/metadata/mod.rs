@@ -1975,19 +1975,21 @@ impl CodebaseMetadata {
     ///
     /// * `diff` - The computed diff between old and new code
     /// * `references` - Symbol reference graph from previous run
-    /// * `read` - The symbols the extension callbacks read, which every file counts as its own
+    /// * `read` - The symbols the extension callbacks read before the analysis, which every file counts as its own
+    /// * `file_reads` - The symbols the extension callbacks read for each file, by its logical name
     ///
     /// # Returns
-    /// Returns the logical names of files whose top-level code references an invalidated symbol,
-    /// and whether `read` names one.
+    /// Returns the logical names of files whose top-level code references an invalidated symbol or whose `file_reads`
+    /// name one, and whether `read` names one.
     pub fn mark_safe_symbols(
         &mut self,
         diff: &CodebaseDiff,
         references: &SymbolReferences,
         read: &HashSet<SymbolIdentifier>,
+        file_reads: &[(Word, &HashSet<SymbolIdentifier>)],
     ) -> (WordSet, bool) {
         let (invalid_symbols, partially_invalid, invalid_files, read_invalid) =
-            references.get_invalid_symbols(self, diff, read);
+            references.get_invalid_symbols(self, diff, read, file_reads);
 
         // Mark all symbols in 'keep' set as safe (unless invalidated by cascade)
         for keep_symbol in diff.get_keep() {
