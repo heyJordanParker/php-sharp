@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_names::scope::NamespaceScope;
 use mago_span::HasSpan;
 use mago_span::Span;
@@ -16,16 +15,13 @@ use crate::scanner::Context;
 use crate::scanner::inference::infer;
 
 #[inline]
-pub fn scan_class_like_alias<'arena, A>(
+pub fn scan_class_like_alias<'arena>(
     call: &'arena FunctionCall<'arena>,
-    context: &Context<'_, 'arena, A>,
+    context: &Context<'_, 'arena>,
     scope: &NamespaceScope,
     current_class: Option<Word>,
     parent_class: Option<Word>,
-) -> Option<(Word, Word, Span)>
-where
-    A: Arena,
-{
+) -> Option<(Word, Word, Span)> {
     let Expression::Identifier(identifier) = call.function.unparenthesized() else {
         return None;
     };
@@ -75,16 +71,13 @@ where
 }
 
 #[inline]
-fn get_class_like_name<A>(
+fn get_class_like_name(
     expression: &Expression<'_>,
-    context: &Context<'_, '_, A>,
+    context: &Context<'_, '_>,
     scope: &NamespaceScope,
     current_class: Option<Word>,
     parent_class: Option<Word>,
-) -> Option<Word>
-where
-    A: Arena,
-{
+) -> Option<Word> {
     match expression.unparenthesized() {
         Expression::Literal(Literal::String(literal)) => {
             let value = literal.value?;

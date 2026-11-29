@@ -3,7 +3,6 @@ use std::sync::Arc;
 use foldhash::HashMap;
 use foldhash::fast::RandomState;
 use indexmap::IndexMap;
-use mago_allocator::Arena;
 
 use mago_codex::identifier::method::MethodIdentifier;
 use mago_codex::metadata::CodebaseMetadata;
@@ -89,17 +88,14 @@ pub type TemplateLowerBounds = HashMap<Word, HashMap<GenericParent, TUnion>>;
 /// An `IndexMap` where keys are template parameter names (`str`) and values are
 /// `HashMap`s mapping the defining entity (`GenericParent` - class or function) to the
 /// fully resolved and expanded `TUnion` for that template parameter in this specific context.
-pub fn get_template_types_for_class_member<A>(
-    context: &Context<'_, '_, A>,
+pub fn get_template_types_for_class_member(
+    context: &Context<'_, '_>,
     declaring_class_meta: Option<&ClassLikeMetadata>,
     appearing_class_name: Option<Word>,
     calling_class_meta: Option<&ClassLikeMetadata>,
     existing_template_types: &TemplateTypes,
     class_template_parameters: &IndexMap<Word, Vec<GenericTemplate>, RandomState>,
-) -> TemplateLowerBounds
-where
-    A: Arena,
-{
+) -> TemplateLowerBounds {
     let codebase = context.codebase;
 
     // Convert existing_template_types to internal Vec-based format for accumulation
@@ -278,14 +274,11 @@ pub(crate) struct TemplateUse {
 /// reachable only through `this`, which `check_private_method_reach` and `check_private_property_reach` check where it
 /// is reached. A header entry stands at its span in `header_spans`, by its parent's key, or at the class's name without
 /// one.
-pub(crate) fn find_template_uses<A>(
-    context: &Context<'_, '_, A>,
+pub(crate) fn find_template_uses(
+    context: &Context<'_, '_>,
     class: &ClassLikeMetadata,
     header_spans: &WordMap<Span>,
-) -> Vec<TemplateUse>
-where
-    A: Arena,
-{
+) -> Vec<TemplateUse> {
     let codebase = context.codebase;
     let owner = GenericParent::ClassLike(class.name);
     let mut template_uses = Vec::new();
@@ -372,14 +365,12 @@ pub(crate) fn find_broken_marker(
 /// and the method's use of a type parameter of its PHP# class breaks the parameter's marker, spec section 11.1. Such a
 /// method is reachable only through `this`, as Scala's `private[this]`, so no instance with other type arguments
 /// passes it a value.
-pub(crate) fn check_private_method_reach<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn check_private_method_reach(
+    context: &mut Context<'_, '_>,
     object: &Expression<'_>,
     method: &MethodIdentifier,
     span: Span,
-) where
-    A: Arena,
-{
+) {
     let codebase = context.codebase;
     let method = codebase.get_declaring_method_identifier(method);
     let (Some(class), Some(metadata)) =
@@ -399,16 +390,14 @@ pub(crate) fn check_private_method_reach<A>(
 /// `object` is not `this`, and the property's use of a type parameter of `class`, its PHP# class, breaks the
 /// parameter's marker, spec section 11.1. A property another instance writes takes its type in, and one it reads hands
 /// its type out. A property whose `get` is public is written only through `this`.
-pub(crate) fn check_private_property_reach<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn check_private_property_reach(
+    context: &mut Context<'_, '_>,
     object: &Expression<'_>,
     class: &ClassLikeMetadata,
     property: &PropertyMetadata,
     is_write: bool,
     span: Span,
-) where
-    A: Arena,
-{
+) {
     let visibility = if is_write { property.write_visibility } else { property.read_visibility };
     if !class.flags.is_sharp() || !matches!(visibility, Visibility::Private) {
         return;
@@ -430,17 +419,15 @@ pub(crate) fn check_private_property_reach<A>(
     report_private_reach(context, object, class, &property_name(property), positions, reach, span);
 }
 
-fn report_private_reach<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_private_reach(
+    context: &mut Context<'_, '_>,
     object: &Expression<'_>,
     class: &ClassLikeMetadata,
     member: &str,
     positions: Vec<(Word, Variance)>,
     reach: &str,
     span: Span,
-) where
-    A: Arena,
-{
+) {
     if is_this(object, context.resolved_names) {
         return;
     }
@@ -594,16 +581,13 @@ fn find_atomic_template_positions(
 /// substitution, as `out` lets `C<B>` take a `C<A>` but never the other way. Where `C` is a plain PHP class, which
 /// takes no `out` or `in`, the issue keeps its code and message, and a note names each type argument that differs, as
 /// each side holds it.
-pub(crate) fn explain_blocked_substitution<A>(
-    context: &Context<'_, '_, A>,
+pub(crate) fn explain_blocked_substitution(
+    context: &Context<'_, '_>,
     input: &TUnion,
     expected: &TUnion,
     invalid: IssueCode,
     (code, mut issue): (IssueCode, Issue),
-) -> (IssueCode, Issue)
-where
-    A: Arena,
-{
+) -> (IssueCode, Issue) {
     let unchanged = |issue| (code, issue);
     if !context.dialect.is_sharp() {
         return unchanged(issue);
@@ -753,14 +737,11 @@ where
 
 /// The help naming the `out` or `in` that would let a substitution through, when the one type argument in `blocked` that
 /// differs is held by the wanted one or holds it.
-fn blocked_marker_help<A>(
-    context: &Context<'_, '_, A>,
+fn blocked_marker_help(
+    context: &Context<'_, '_>,
     class: &ClassLikeMetadata,
     blocked: &[(usize, bool, bool)],
-) -> Option<String>
-where
-    A: Arena,
-{
+) -> Option<String> {
     let [(index, widens, narrows)] = *blocked else {
         return None;
     };

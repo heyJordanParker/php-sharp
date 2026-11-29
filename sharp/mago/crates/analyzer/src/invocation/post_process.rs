@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -72,8 +71,8 @@ use crate::utils::names::display_member;
 use crate::utils::names::display_type;
 use crate::utils::names::display_variable_name;
 
-pub fn post_invocation_process<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub fn post_invocation_process<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     invoication: &Invocation<'ctx, '_, 'arena>,
@@ -81,10 +80,7 @@ pub fn post_invocation_process<'ctx, 'arena, A>(
     template_result: &TemplateResult,
     parameters: &WordMap<TUnion>,
     apply_assertions: bool,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     update_by_reference_argument_types(context, block_context, artifacts, invoication, template_result, parameters)?;
     clear_object_property_narrowings(context, block_context, invoication, this_variable);
 
@@ -247,14 +243,11 @@ where
     Ok(())
 }
 
-fn display_callable_name<A>(
-    context: &Context<'_, '_, A>,
+fn display_callable_name(
+    context: &Context<'_, '_>,
     identifier: &FunctionLikeIdentifier,
     original_name: Word,
-) -> String
-where
-    A: Arena,
-{
+) -> String {
     match identifier {
         FunctionLikeIdentifier::Function(_) => format!("`{original_name}`"),
         FunctionLikeIdentifier::Method(class_name, _) => {
@@ -264,8 +257,8 @@ where
     }
 }
 
-fn apply_assertion_to_call_context<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn apply_assertion_to_call_context<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &AnalysisArtifacts,
     invocation: &Invocation<'ctx, '_, 'arena>,
@@ -273,9 +266,7 @@ fn apply_assertion_to_call_context<'ctx, 'arena, A>(
     assertions: &BTreeMap<Word, Conjunction<Assertion>>,
     template_result: &TemplateResult,
     parameters: &WordMap<TUnion>,
-) where
-    A: Arena,
-{
+) {
     let type_assertions = resolve_invocation_assertion(
         context,
         block_context,
@@ -316,17 +307,14 @@ fn apply_assertion_to_call_context<'ctx, 'arena, A>(
     );
 }
 
-fn update_by_reference_argument_types<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn update_by_reference_argument_types<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     invocation: &Invocation<'ctx, '_, 'arena>,
     template_result: &TemplateResult,
     parameters: &WordMap<TUnion>,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     let constraint_type = invocation.target.is_method_call();
 
     for (parameter_offset, parameter_ref) in invocation.target.iter_parameters().enumerate() {
@@ -510,14 +498,12 @@ fn record_by_reference_mutation_in_loop(artifacts: &mut AnalysisArtifacts, varia
 /// remove all narrowed property types for all local object variables when any argument
 /// is an object type. We also clear any clauses that reference property accesses to prevent
 /// stale narrowing from influencing subsequent assertion resolution.
-fn clear_object_property_narrowings<'ctx, 'arena, A>(
-    context: &Context<'ctx, 'arena, A>,
+fn clear_object_property_narrowings<'ctx, 'arena>(
+    context: &Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     invocation: &Invocation<'ctx, '_, 'arena>,
     receiver_variable: Option<&[u8]>,
-) where
-    A: Arena,
-{
+) {
     let metadata = invocation.target.get_function_like_metadata();
 
     let preserves_stable_method_results = metadata.is_some_and(|metadata| {
@@ -858,10 +844,7 @@ fn is_descendant_of_any(var_id: Word, roots: &[Word]) -> bool {
     })
 }
 
-fn property_root_is_immutable<A>(context: &Context<'_, '_, A>, block_context: &BlockContext<'_>, var_id: Word) -> bool
-where
-    A: Arena,
-{
+fn property_root_is_immutable(context: &Context<'_, '_>, block_context: &BlockContext<'_>, var_id: Word) -> bool {
     let bytes = var_id.as_bytes();
     let Some(mut arrow) = memchr::memmem::find(bytes, b"->") else {
         return false;
@@ -894,10 +877,7 @@ where
     }
 }
 
-fn atom_property_is_immutable<A>(context: &Context<'_, '_, A>, atom: &TAtomic, property: &[u8]) -> bool
-where
-    A: Arena,
-{
+fn atom_property_is_immutable(context: &Context<'_, '_>, atom: &TAtomic, property: &[u8]) -> bool {
     let TAtomic::Object(object) = atom else {
         return false;
     };
@@ -947,8 +927,8 @@ fn is_superglobal_name(name: &[u8]) -> bool {
     )
 }
 
-fn resolve_invocation_assertion<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn resolve_invocation_assertion<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &AnalysisArtifacts,
     invocation: &Invocation<'ctx, '_, 'arena>,
@@ -957,10 +937,7 @@ fn resolve_invocation_assertion<'ctx, 'arena, A>(
     template_result: &TemplateResult,
     parameters: &WordMap<TUnion>,
     is_unconditional_assert: bool,
-) -> IndexMap<Word, AssertionSet>
-where
-    A: Arena,
-{
+) -> IndexMap<Word, AssertionSet> {
     let mut type_assertions: IndexMap<Word, AssertionSet> = IndexMap::new();
     if assertions.is_empty() {
         return type_assertions;
@@ -1384,16 +1361,13 @@ fn derived_assertion_loses_template_precision(assertion: &TAtomic) -> bool {
 /// * If a special target is resolved, the tuple is `(None, Some(resolved_id))`.
 /// * If a regular argument is found, it returns the result from `get_argument_for_parameter`.
 /// * If nothing is found, it returns `(None, None)`.
-fn resolve_argument_or_special_target<'ctx, 'ast, 'arena, A>(
-    context: &Context<'ctx, 'arena, A>,
+fn resolve_argument_or_special_target<'ctx, 'ast, 'arena>(
+    context: &Context<'ctx, 'arena>,
     block_context: &BlockContext<'ctx>,
     invocation: &Invocation<'ctx, 'ast, 'arena>,
     parameter_name: Word,
     this_variable: Option<&[u8]>,
-) -> (Option<&'ast Expression<'arena>>, Option<Word>)
-where
-    A: Arena,
-{
+) -> (Option<&'ast Expression<'arena>>, Option<Word>) {
     // First, check if the name refers to a special assertion target like `$this->...`
     if let Some(resolved_id) = resolve_special_assertion_target(block_context, parameter_name, this_variable) {
         return (None, Some(resolved_id));
@@ -1475,16 +1449,13 @@ fn resolve_special_assertion_target(
 /// A tuple containing:
 /// * `Option<&'a Expression>`: The argument's expression CST node, if found.
 /// * `Option<Word>`: The unique ID of the argument expression (e.g., a variable name), if it can be determined.
-fn get_argument_for_parameter<'ctx, 'ast, 'arena, A>(
-    context: &Context<'ctx, 'arena, A>,
+fn get_argument_for_parameter<'ctx, 'ast, 'arena>(
+    context: &Context<'ctx, 'arena>,
     block_context: &BlockContext<'ctx>,
     invocation: &Invocation<'ctx, 'ast, 'arena>,
     mut parameter_offset: Option<usize>,
     mut parameter_name: Option<Word>,
-) -> (Option<&'ast Expression<'arena>>, Option<Word>)
-where
-    A: Arena,
-{
+) -> (Option<&'ast Expression<'arena>>, Option<Word>) {
     // If neither name nor offset is provided, we can't do anything.
     if parameter_name.is_none() && parameter_offset.is_none() {
         return (None, None);
@@ -1563,15 +1534,13 @@ where
     (Some(argument_expression), argument_id)
 }
 
-fn collect_plugin_throw_types<'ctx, 'arena, A>(
-    context: &Context<'ctx, 'arena, A>,
+fn collect_plugin_throw_types<'ctx, 'arena>(
+    context: &Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &AnalysisArtifacts,
     invocation: &Invocation<'ctx, '_, 'arena>,
     identifier: &FunctionLikeIdentifier,
-) where
-    A: Arena,
-{
+) {
     let exceptions = match identifier {
         FunctionLikeIdentifier::Function(name) => context.plugin_registry.get_function_thrown_exceptions(
             context.codebase,
@@ -1600,8 +1569,8 @@ fn collect_plugin_throw_types<'ctx, 'arena, A>(
     }
 }
 
-fn apply_plugin_assertions<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn apply_plugin_assertions<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     invocation: &Invocation<'ctx, '_, 'arena>,
@@ -1610,10 +1579,7 @@ fn apply_plugin_assertions<'ctx, 'arena, A>(
     template_result: &TemplateResult,
     parameters: &WordMap<TUnion>,
     range: (u32, u32),
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     let Some(assertions) = context.plugin_registry.get_function_like_assertions(
         context.codebase,
         context.source_file,

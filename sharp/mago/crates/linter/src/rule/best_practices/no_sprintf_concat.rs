@@ -1,5 +1,4 @@
 use indoc::indoc;
-use mago_allocator::Arena;
 use schemars::JsonSchema;
 
 use mago_reporting::Annotation;
@@ -91,10 +90,7 @@ impl LintRule for NoSprintfConcatRule {
         Self { meta: Self::meta(), cfg: settings.config }
     }
 
-    fn check<'arena, A>(&self, ctx: &mut LintContext<'_, 'arena, A>, node: Node<'_, 'arena>)
-    where
-        A: Arena,
-    {
+    fn check<'arena>(&self, ctx: &mut LintContext<'_, 'arena>, node: Node<'_, 'arena>) {
         let Node::Binary(binary) = node else {
             return;
         };
@@ -131,10 +127,7 @@ impl LintRule for NoSprintfConcatRule {
     }
 }
 
-fn is_sprintf_call<'arena, A>(expression: &Expression<'arena>, context: &LintContext<'_, 'arena, A>) -> bool
-where
-    A: Arena,
-{
+fn is_sprintf_call<'arena>(expression: &Expression<'arena>, context: &LintContext<'_, 'arena>) -> bool {
     let Expression::Call(Call::Function(call)) = expression else {
         return false;
     };

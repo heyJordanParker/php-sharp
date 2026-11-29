@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_names::binding::php_variable_name;
 use mago_names::scope::NamespaceScope;
 use mago_span::HasSpan;
@@ -25,31 +24,25 @@ use crate::ttype::resolution::TypeResolutionContext;
 use crate::ttype::wrap_atomic;
 
 #[inline]
-pub fn scan_function_like_parameter<'arena, A>(
+pub fn scan_function_like_parameter<'arena>(
     parameter: &'arena FunctionLikeParameter<'arena>,
     classname: Option<Word>,
     type_context: &TypeResolutionContext,
-    context: &Context<'_, 'arena, A>,
+    context: &Context<'_, 'arena>,
     scope: &NamespaceScope,
-) -> Option<FunctionLikeParameterMetadata>
-where
-    A: Arena,
-{
+) -> Option<FunctionLikeParameterMetadata> {
     scan_function_like_parameter_with_constants(parameter, classname, type_context, context, scope, None)
 }
 
 #[inline]
-pub fn scan_function_like_parameter_with_constants<'arena, A>(
+pub fn scan_function_like_parameter_with_constants<'arena>(
     parameter: &'arena FunctionLikeParameter<'arena>,
     classname: Option<Word>,
     type_context: &TypeResolutionContext,
-    context: &Context<'_, 'arena, A>,
+    context: &Context<'_, 'arena>,
     scope: &NamespaceScope,
     constants: Option<&WordMap<ConstantMetadata>>,
-) -> Option<FunctionLikeParameterMetadata>
-where
-    A: Arena,
-{
+) -> Option<FunctionLikeParameterMetadata> {
     let verdict = evaluate_version_attributes(&parameter.attribute_lists, context, context.php_version);
     if !verdict.is_available(context.php_version) {
         return None;

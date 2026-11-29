@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_codex::defaults_trait_name;
 use mago_codex::identifier::method::MethodIdentifier;
 use mago_codex::metadata::CodebaseMetadata;
@@ -28,13 +27,11 @@ use crate::utils::names::display_member;
 
 /// Checks the `#[Override]` attribute when the `check-missing-override` setting is on, and PHP#'s `override`
 /// modifier always: spec section 22 requires `override` to replace a parent class's method.
-pub fn check_override_attribute<'ctx, 'arena, A>(
+pub fn check_override_attribute<'ctx, 'arena>(
     metadata: &'ctx ClassLikeMetadata,
     members: &[ClassLikeMember<'arena>],
-    context: &mut Context<'ctx, 'arena, A>,
-) where
-    A: Arena,
-{
+    context: &mut Context<'ctx, 'arena>,
+) {
     if context.settings.version < PHPVersion::PHP83 {
         // Override attribute not supported before PHP 8.3
         return;
@@ -283,13 +280,11 @@ pub fn check_override_attribute<'ctx, 'arena, A>(
 /// property or field, plain PHP or PHP#, and `check_class_like_properties` checks the type and access level against
 /// the parent's declaration. An override is a property, so a field that replaces one names the property to write,
 /// and semantics refuses `override` on a field.
-fn check_override_modifier_on_properties<'ctx, 'arena, A>(
+fn check_override_modifier_on_properties<'ctx, 'arena>(
     metadata: &'ctx ClassLikeMetadata,
     members: &[ClassLikeMember<'arena>],
-    context: &mut Context<'ctx, 'arena, A>,
-) where
-    A: Arena,
-{
+    context: &mut Context<'ctx, 'arena>,
+) {
     let class_name = display_class_like_name(context, metadata.original_name);
     for member in members {
         let ClassLikeMember::Property(property) = member else {
@@ -374,16 +369,14 @@ fn defaulted_properties<'ctx>(
 }
 
 /// Reports `issue` about a stray override marker, with the edit that deletes a PHP `#[Override]` attribute.
-fn propose_removal<A>(
-    context: &mut Context<'_, '_, A>,
+fn propose_removal(
+    context: &mut Context<'_, '_>,
     is_sharp: bool,
     issue: Issue,
     attribute_lists: &[AttributeList<'_>],
     attribute_list_index: usize,
     override_attribute: Option<&Attribute<'_>>,
-) where
-    A: Arena,
-{
+) {
     let Some(attribute) = override_attribute.filter(|_| !is_sharp) else {
         context.collector.report(issue);
 

@@ -17,7 +17,6 @@
 
 use foldhash::HashMap;
 use foldhash::HashSet;
-use mago_allocator::Arena;
 
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::Member;
@@ -85,17 +84,14 @@ pub(crate) struct UnusedMemberSpans {
 ///
 /// Reports private members (and protected members in final classes) that are unused.
 /// Returns the set of unused member symbol IDs for use by other checks.
-pub fn check_unused_members_with_transitivity<A>(
+pub fn check_unused_members_with_transitivity(
     class_name: Word,
     class_span: Span,
     class_like_metadata: &ClassLikeMetadata,
     symbol_references: &SymbolReferences,
     additional_symbol_references: Option<&SymbolReferences>,
-    context: &mut Context<'_, '_, A>,
-) -> HashSet<SymbolIdentifier>
-where
-    A: Arena,
-{
+    context: &mut Context<'_, '_>,
+) -> HashSet<SymbolIdentifier> {
     let checkable_members = collect_checkable_members(class_name, class_like_metadata, context.codebase);
     let unused_members = find_unused_members(&checkable_members, symbol_references, additional_symbol_references);
 
@@ -431,17 +427,15 @@ fn all_references_from_unused_in(
 ///
 /// The `unused_members` set contains property symbols that were already reported
 /// as unused (via transitive analysis) and should be skipped.
-pub fn check_write_only_properties<A>(
+pub fn check_write_only_properties(
     class_name: Word,
     class_span: Span,
     class_like_metadata: &ClassLikeMetadata,
     symbol_references: &SymbolReferences,
     additional_symbol_references: Option<&SymbolReferences>,
     unused_members: &HashSet<SymbolIdentifier>,
-    context: &mut Context<'_, '_, A>,
-) where
-    A: Arena,
-{
+    context: &mut Context<'_, '_>,
+) {
     if class_like_metadata.kind.is_trait() {
         return;
     }
@@ -523,14 +517,7 @@ fn is_member_referenced_in(symbol_references: &SymbolReferences, symbol_id: &Sym
 }
 
 /// Reports an unused property.
-fn report_unused_property<A>(
-    context: &mut Context<'_, '_, A>,
-    class_span: Span,
-    property_name: Word,
-    property_span: Span,
-) where
-    A: Arena,
-{
+fn report_unused_property(context: &mut Context<'_, '_>, class_span: Span, property_name: Word, property_span: Span) {
     let (prefix, name_offset) = if context.dialect.is_sharp() { ("_", 0) } else { ("$_", 1) };
     let property_name = display_property_name(context, property_name);
     let issue = Issue::help(format!("Property `{property_name}` is never used."))
@@ -552,14 +539,12 @@ fn report_unused_property<A>(
 }
 
 /// Reports a write-only property.
-fn report_write_only_property<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_write_only_property(
+    context: &mut Context<'_, '_>,
     class_span: Span,
     property_name: Word,
     property_span: Span,
-) where
-    A: Arena,
-{
+) {
     let property_name = display_property_name(context, property_name);
     let issue = Issue::help(format!("Property `{property_name}` is written to but never read."))
         .with_code(IssueCode::WriteOnlyProperty)
@@ -576,10 +561,7 @@ fn report_write_only_property<A>(
 }
 
 /// Reports an unused method.
-fn report_unused_method<A>(context: &mut Context<'_, '_, A>, class_span: Span, method_name: Word, method_span: Span)
-where
-    A: Arena,
-{
+fn report_unused_method(context: &mut Context<'_, '_>, class_span: Span, method_name: Word, method_span: Span) {
     let issue = Issue::help(format!("Method `{method_name}()` is never used."))
         .with_code(IssueCode::UnusedMethod)
         .with_annotations([

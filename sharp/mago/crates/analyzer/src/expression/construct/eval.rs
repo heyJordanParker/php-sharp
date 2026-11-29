@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_codex::ttype::get_mixed;
 use mago_codex::ttype::get_string;
 use mago_syntax::cst::EvalConstruct;
@@ -12,15 +11,12 @@ use crate::context::block::BlockContext;
 use crate::error::AnalysisError;
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for EvalConstruct<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         analyze_construct_inputs(
             context,
             block_context,

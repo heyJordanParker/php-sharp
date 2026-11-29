@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use std::rc::Rc;
 
 use mago_codex::ttype::TType;
@@ -36,15 +35,12 @@ use crate::utils::names::display_type;
 /// reports warnings for potentially problematic comparisons (e.g., array with int),
 /// and errors for invalid comparisons (e.g., involving `mixed`).
 /// Data flow is established from both operands.
-pub fn analyze_spaceship_operation<'ctx, 'arena, A>(
+pub fn analyze_spaceship_operation<'ctx, 'arena>(
     binary: &Binary<'arena>,
-    context: &mut Context<'ctx, 'arena, A>,
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     binary.lhs.analyze(context, block_context, artifacts)?;
     binary.rhs.analyze(context, block_context, artifacts)?;
 
@@ -170,14 +166,12 @@ where
     Ok(())
 }
 
-fn check_spaceship_operand<'arena, A>(
-    context: &mut Context<'_, 'arena, A>,
+fn check_spaceship_operand<'arena>(
+    context: &mut Context<'_, 'arena>,
     operand: &Expression<'arena>,
     operand_type: &TUnion,
     side: &'static str,
-) where
-    A: Arena,
-{
+) {
     if operand_type.is_null() {
         context.collector.report_with_code(
              IssueCode::NullOperand,

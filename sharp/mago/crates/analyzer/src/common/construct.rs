@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use std::borrow::Cow;
 
 use mago_codex::ttype::TType;
@@ -34,8 +33,8 @@ pub enum ConstructInput<'ast, 'arena> {
 /// on the `ConstructInput` enum. It dispatches to the type verifier for each
 /// provided value and correctly sets the `is_argument` flag to ensure error
 /// messages use the appropriate terminology ("argument" vs. "value").
-pub fn analyze_construct_inputs<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub fn analyze_construct_inputs<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     construct_kind: &'static str,
@@ -45,10 +44,7 @@ pub fn analyze_construct_inputs<'ctx, 'arena, A>(
     is_variadic: bool,
     has_default: bool,
     has_side_effects: bool,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     if has_side_effects && block_context.scope.is_pure() {
         context.collector.report_with_code(
             IssueCode::ImpureConstruct,
@@ -176,8 +172,8 @@ where
 /// * `construct_kind` - A string name of the construct (e.g., "echo", "exit").
 /// * `construct_keyword` - The span of the construct's keyword for highlighting.
 /// * `is_argument` - Controls terminology in errors. `true` uses "argument", `false` uses "value".
-fn verify_construct_input_type<'arena, A>(
-    context: &mut Context<'_, 'arena, A>,
+fn verify_construct_input_type<'arena>(
+    context: &mut Context<'_, 'arena>,
     input_type: &TUnion,
     parameter_type: &TUnion,
     argument_offset: usize,
@@ -185,9 +181,7 @@ fn verify_construct_input_type<'arena, A>(
     construct_kind: &'static str,
     construct_keyword: &Span,
     is_argument: bool,
-) where
-    A: Arena,
-{
+) {
     if input_type.is_never() {
         return report_never_input(
             context,
@@ -321,10 +315,7 @@ fn get_ordinal(index: usize) -> Cow<'static, str> {
     }
 }
 
-fn report_missing_input<A>(context: &mut Context<'_, '_, A>, kind: &str, keyword: &Span, is_argument: bool)
-where
-    A: Arena,
-{
+fn report_missing_input(context: &mut Context<'_, '_>, kind: &str, keyword: &Span, is_argument: bool) {
     let term = if is_argument { "argument" } else { "value" };
     context.collector.report_with_code(
         IssueCode::TooFewArguments,
@@ -333,16 +324,14 @@ where
     );
 }
 
-fn report_too_many_inputs<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_too_many_inputs(
+    context: &mut Context<'_, '_>,
     kind: &str,
     keyword: &Span,
     input_span: Span,
     index: usize,
     is_argument: bool,
-) where
-    A: Arena,
-{
+) {
     let term = if is_argument { "argument" } else { "value" };
     let position = get_ordinal(index);
     context.collector.report_with_code(
@@ -353,16 +342,14 @@ fn report_too_many_inputs<A>(
     );
 }
 
-fn report_never_input<'arena, A>(
-    context: &mut Context<'_, 'arena, A>,
+fn report_never_input<'arena>(
+    context: &mut Context<'_, 'arena>,
     kind: &str,
     expr: &Expression<'arena>,
     offset: usize,
     keyword: &Span,
     is_argument: bool,
-) where
-    A: Arena,
-{
+) {
     let term = if is_argument { "argument" } else { "value" };
     let position = get_ordinal(offset);
     context.collector.report_with_code(
@@ -374,17 +361,15 @@ fn report_never_input<'arena, A>(
     );
 }
 
-fn report_null_input<'arena, A>(
-    context: &mut Context<'_, 'arena, A>,
+fn report_null_input<'arena>(
+    context: &mut Context<'_, 'arena>,
     kind: &str,
     expr: &Expression<'arena>,
     offset: usize,
     param_type: Word,
     keyword: &Span,
     is_argument: bool,
-) where
-    A: Arena,
-{
+) {
     let term = if is_argument { "argument" } else { "value" };
     let position = get_ordinal(offset);
     context.collector.report_with_code(
@@ -398,8 +383,8 @@ fn report_null_input<'arena, A>(
     );
 }
 
-fn report_possibly_null_input<'arena, A>(
-    context: &mut Context<'_, 'arena, A>,
+fn report_possibly_null_input<'arena>(
+    context: &mut Context<'_, 'arena>,
     kind: &str,
     expr: &Expression<'arena>,
     offset: usize,
@@ -407,9 +392,7 @@ fn report_possibly_null_input<'arena, A>(
     param_type: Word,
     keyword: &Span,
     is_argument: bool,
-) where
-    A: Arena,
-{
+) {
     let term = if is_argument { "argument" } else { "value" };
     let position = get_ordinal(offset);
     context.collector.report_with_code(
@@ -424,17 +407,15 @@ fn report_possibly_null_input<'arena, A>(
     );
 }
 
-fn report_false_input<'arena, A>(
-    context: &mut Context<'_, 'arena, A>,
+fn report_false_input<'arena>(
+    context: &mut Context<'_, 'arena>,
     kind: &str,
     expr: &Expression<'arena>,
     offset: usize,
     param_type: Word,
     keyword: &Span,
     is_argument: bool,
-) where
-    A: Arena,
-{
+) {
     let term = if is_argument { "argument" } else { "value" };
     let position = get_ordinal(offset);
 
@@ -449,8 +430,8 @@ fn report_false_input<'arena, A>(
     );
 }
 
-fn report_possibly_false_input<'arena, A>(
-    context: &mut Context<'_, 'arena, A>,
+fn report_possibly_false_input<'arena>(
+    context: &mut Context<'_, 'arena>,
     kind: &str,
     expr: &Expression<'arena>,
     offset: usize,
@@ -458,9 +439,7 @@ fn report_possibly_false_input<'arena, A>(
     param_type: Word,
     keyword: &Span,
     is_argument: bool,
-) where
-    A: Arena,
-{
+) {
     let term = if is_argument { "argument" } else { "value" };
     let position = get_ordinal(offset);
 
@@ -476,8 +455,8 @@ fn report_possibly_false_input<'arena, A>(
     );
 }
 
-fn report_mixed_input<'arena, A>(
-    context: &mut Context<'_, 'arena, A>,
+fn report_mixed_input<'arena>(
+    context: &mut Context<'_, 'arena>,
     kind: &str,
     expr: &Expression<'arena>,
     offset: usize,
@@ -485,9 +464,7 @@ fn report_mixed_input<'arena, A>(
     param_type: Word,
     keyword: &Span,
     is_argument: bool,
-) where
-    A: Arena,
-{
+) {
     let term = if is_argument { "argument" } else { "value" };
     let position = get_ordinal(offset);
 
@@ -501,8 +478,8 @@ fn report_mixed_input<'arena, A>(
     );
 }
 
-fn report_less_specific_input<'arena, A>(
-    context: &mut Context<'_, 'arena, A>,
+fn report_less_specific_input<'arena>(
+    context: &mut Context<'_, 'arena>,
     comparison: &ComparisonResult,
     kind: &str,
     expr: &Expression<'arena>,
@@ -511,9 +488,7 @@ fn report_less_specific_input<'arena, A>(
     param_type: Word,
     keyword: &Span,
     is_argument: bool,
-) where
-    A: Arena,
-{
+) {
     let term = if is_argument { "argument" } else { "value" };
     let position = get_ordinal(offset);
     let (code, reason) = if comparison.type_coerced_from_nested_mixed.unwrap_or(false) {
@@ -533,8 +508,8 @@ fn report_less_specific_input<'arena, A>(
     );
 }
 
-fn report_invalid_or_possibly_invalid_input<'arena, A>(
-    context: &mut Context<'_, 'arena, A>,
+fn report_invalid_or_possibly_invalid_input<'arena>(
+    context: &mut Context<'_, 'arena>,
     in_type: &TUnion,
     param_type: &TUnion,
     kind: &str,
@@ -544,9 +519,7 @@ fn report_invalid_or_possibly_invalid_input<'arena, A>(
     param_type_str: Word,
     keyword: &Span,
     is_argument: bool,
-) where
-    A: Arena,
-{
+) {
     let term = if is_argument { "argument" } else { "value" };
     let position = get_ordinal(offset);
 

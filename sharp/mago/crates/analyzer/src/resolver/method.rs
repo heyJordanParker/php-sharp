@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use foldhash::HashSet;
-use mago_allocator::Arena;
 
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::identifier::method::MethodIdentifier;
@@ -251,18 +250,15 @@ pub struct MethodResolutionResult {
 /// 2. Resolving the `selector` to get potential method names.
 /// 3. Finding all matching methods on the object's possible types.
 /// 4. Reporting any issues found, such as "method not found" or "call on mixed".
-pub fn resolve_method_targets<'ctx, 'ast, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub fn resolve_method_targets<'ctx, 'ast, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     object: &'ast Expression<'arena>,
     selector: &'ast ClassLikeMemberSelector<'arena>,
     is_null_safe: bool,
     access_span: Span,
-) -> Result<MethodResolutionResult, AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<MethodResolutionResult, AnalysisError> {
     let mut result = MethodResolutionResult::default();
     let mut asserted_descendant_method_references = Vec::new();
     let mut readonly_calls = Vec::new();
@@ -796,16 +792,14 @@ where
 /// of the class `classname`. A PHP# method without the marker is recorded for the error the effects solve words,
 /// because only the solve knows whether it changes `this`. A plain PHP method is an error here, since PHP# does not
 /// check it. A collection's methods are checked as the writes they make.
-pub(crate) fn check_call_through_readonly<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn check_call_through_readonly(
+    context: &mut Context<'_, '_>,
     block_context: &BlockContext<'_>,
     readonly_calls: &mut Vec<ReadonlyCall>,
     (object, selector): (&Expression<'_>, &ClassLikeMemberSelector<'_>),
     method: &MethodIdentifier,
     classname: Word,
-) where
-    A: Arena,
-{
+) {
     let identifier = context.codebase.get_declaring_method_identifier(method);
     let declaring_class = identifier.get_class_name();
     let (Some(method), Some(declaring)) =
@@ -851,15 +845,12 @@ pub(crate) fn check_call_through_readonly<A>(
 /// Spec section 14 calls a property that holds a function as a method: the PHP# call `x.priceOf(line)` of a class
 /// with no method `priceOf` runs the function its property `priceOf` holds, as `($x->priceOf)($line)` does, and
 /// reads the property where it is visible.
-fn resolve_called_property<A>(
-    context: &Context<'_, '_, A>,
+fn resolve_called_property(
+    context: &Context<'_, '_>,
     block_context: &BlockContext<'_>,
     classname: Word,
     selector: &ClassLikeMemberSelector<'_>,
-) -> Option<CalledProperty>
-where
-    A: Arena,
-{
+) -> Option<CalledProperty> {
     let ClassLikeMemberSelector::Identifier(name) = selector else {
         return None;
     };
@@ -889,8 +880,8 @@ where
 /// checked once and its generics infer. A forwarded call never asks a forwarding provider
 /// again: when its last method is itself magic, the call is left to that object's own
 /// magic method. Answers false when no provider forwards the call.
-pub(crate) fn resolve_forwarded_call<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub(crate) fn resolve_forwarded_call<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &BlockContext<'ctx>,
     target_span: Span,
     selector: &ClassLikeMemberSelector<'arena>,
@@ -899,10 +890,7 @@ pub(crate) fn resolve_forwarded_call<'ctx, 'arena, A>(
     receiver: &TObject,
     access_span: Span,
     result: &mut MethodResolutionResult,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     let Some(objects) = forwarded_receivers(context, classname, method_name, receiver) else {
         return false;
     };
@@ -955,15 +943,12 @@ where
 }
 
 /// The objects a forwarded call's last method runs on.
-fn forwarded_receivers<A>(
-    context: &Context<'_, '_, A>,
+fn forwarded_receivers(
+    context: &Context<'_, '_>,
     classname: Word,
     method_name: Word,
     receiver: &TObject,
-) -> Option<Vec<TObject>>
-where
-    A: Arena,
-{
+) -> Option<Vec<TObject>> {
     let forwarded = context.plugin_registry.get_forwarded_call(
         context.codebase,
         context.source_file,
@@ -988,14 +973,7 @@ where
 
 /// What the methods answer when each runs with no arguments on what the one before it
 /// answered, or `None` when one of them cannot run on an object.
-pub(crate) fn run_forwarded_methods<A>(
-    context: &Context<'_, '_, A>,
-    receiver: TUnion,
-    methods: &[Word],
-) -> Option<TUnion>
-where
-    A: Arena,
-{
+pub(crate) fn run_forwarded_methods(context: &Context<'_, '_>, receiver: TUnion, methods: &[Word]) -> Option<TUnion> {
     let mut current = receiver;
     for &method in methods {
         let mut answered = Vec::new();
@@ -1015,10 +993,7 @@ where
 
 /// What a method answers when it runs with no arguments on an object: its declared
 /// return, with `static` bound to the object and the object's template arguments applied.
-fn forwarded_return_type<A>(context: &Context<'_, '_, A>, object: &TObject, method: Word) -> Option<TUnion>
-where
-    A: Arena,
-{
+fn forwarded_return_type(context: &Context<'_, '_>, object: &TObject, method: Word) -> Option<TUnion> {
     let class_metadata = context.codebase.get_class_like(object.get_name()?)?;
     let method_id =
         context.codebase.get_declaring_method_identifier(&MethodIdentifier::new(class_metadata.original_name, method));
@@ -1052,15 +1027,13 @@ where
 }
 
 /// Records references to child methods that can satisfy a `method_exists()` assertion.
-fn collect_asserted_descendant_method_references<'ctx, A>(
-    context: &Context<'ctx, '_, A>,
+fn collect_asserted_descendant_method_references<'ctx>(
+    context: &Context<'ctx, '_>,
     block_context: &BlockContext<'ctx>,
     object_type: &TObject,
     method_name: Word,
     references: &mut Vec<MethodIdentifier>,
-) where
-    A: Arena,
-{
+) {
     if !type_has_method_assertion(object_type, method_name.as_bytes()) {
         return;
     }
@@ -1084,8 +1057,8 @@ fn collect_asserted_descendant_method_references<'ctx, A>(
     }
 }
 
-pub fn resolve_method_from_object<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub fn resolve_method_from_object<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &BlockContext<'ctx>,
     object_span: Span,
     selector: &ClassLikeMemberSelector<'arena>,
@@ -1094,10 +1067,7 @@ pub fn resolve_method_from_object<'ctx, 'arena, A>(
     access_span: Span,
     has_magic_call: bool,
     result: &mut MethodResolutionResult,
-) -> Vec<ResolvedMethod>
-where
-    A: Arena,
-{
+) -> Vec<ResolvedMethod> {
     let mut resolved_methods = vec![];
 
     let candidates = get_method_candidates_from_object(
@@ -1205,10 +1175,7 @@ pub(crate) fn mixes_enum_and_plain_text(codebase: &CodebaseMetadata, value_type:
 }
 
 /// Refuses `toString()` at `span` on a value of `value_type` that [`mixes_enum_and_plain_text`]. Whether it did.
-pub(crate) fn refuse_mixed_text<A>(context: &mut Context<'_, '_, A>, value_type: &TUnion, span: Span) -> bool
-where
-    A: Arena,
-{
+pub(crate) fn refuse_mixed_text(context: &mut Context<'_, '_>, value_type: &TUnion, span: Span) -> bool {
     if !mixes_enum_and_plain_text(context.codebase, value_type) {
         return false;
     }
@@ -1246,8 +1213,8 @@ fn has_exact_names(codebase: &CodebaseMetadata, object: &TObject) -> bool {
         })
 }
 
-pub fn get_method_candidates_from_object<'ctx, 'arena, 'object, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub fn get_method_candidates_from_object<'ctx, 'arena, 'object>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &BlockContext<'ctx>,
     object_span: Span,
     selector: &ClassLikeMemberSelector<'arena>,
@@ -1257,10 +1224,7 @@ pub fn get_method_candidates_from_object<'ctx, 'arena, 'object, A>(
     access_span: Span,
     has_magic_call: bool,
     result: &mut MethodResolutionResult,
-) -> Vec<MethodCandidate<'ctx>>
-where
-    A: Arena,
-{
+) -> Vec<MethodCandidate<'ctx>> {
     let mut candidates = vec![];
 
     let Some(name) = object_type.get_name() else {
@@ -1576,18 +1540,15 @@ pub(crate) fn untyped_implementations(
     members
 }
 
-fn check_where_method_constraints<A>(
-    context: &mut Context<'_, '_, A>,
+fn check_where_method_constraints(
+    context: &mut Context<'_, '_>,
     object_type: &TObject,
     object_span: Span,
     selector: &ClassLikeMemberSelector,
     class_like_metadata: &ClassLikeMetadata,
     function_like_metadata: &FunctionLikeMetadata,
     defining_class_id: Word,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     let Some(method_metadata) = function_like_metadata.method_metadata.as_ref() else {
         return true;
     };
@@ -1662,15 +1623,12 @@ where
 /// collections allows only what each of them allows: the engine runs every collection as a PHP array, so nothing tells
 /// them apart when it runs. A value the analyzer saw assigned last, such as a list of one implementation, or a `List`
 /// literal in a `Map<int, V>`, narrows neither its kind nor its elements.
-pub(crate) fn get_declared_collection<'arena, A>(
-    context: &Context<'_, 'arena, A>,
+pub(crate) fn get_declared_collection<'arena>(
+    context: &Context<'_, 'arena>,
     block_context: &BlockContext<'_>,
     artifacts: &AnalysisArtifacts,
     object: &Expression<'arena>,
-) -> Option<TUnion>
-where
-    A: Arena,
-{
+) -> Option<TUnion> {
     let collections: Vec<TAtomic> = get_declared_type(context, block_context, artifacts, object)?
         .types
         .iter()
@@ -1695,16 +1653,13 @@ where
 /// A method call takes the declared collections whole instead, because `add`, `set` and `remove` write the place's
 /// declared elements. None when nothing is added: a `.php` file, a value that holds no collection, or a place with no
 /// other kind.
-pub(crate) fn with_declared_kinds<'arena, A>(
-    context: &Context<'_, 'arena, A>,
+pub(crate) fn with_declared_kinds<'arena>(
+    context: &Context<'_, 'arena>,
     block_context: &BlockContext<'_>,
     artifacts: &AnalysisArtifacts,
     object: &Expression<'arena>,
     value_type: &TUnion,
-) -> Option<TUnion>
-where
-    A: Arena,
-{
+) -> Option<TUnion> {
     if !context.dialect.is_sharp() || !value_type.types.iter().any(|atomic| matches!(atomic, TAtomic::Array(_))) {
         return None;
     }
@@ -1730,15 +1685,12 @@ where
 /// storage of the property whose accessor is running. Only a property a PHP# class declares has a declared type here:
 /// a plain PHP `array` property, on a PHP class or reached through a PHP# one, is typed by the value it holds, as in
 /// PHP.
-pub(crate) fn get_declared_type<'arena, A>(
-    context: &Context<'_, 'arena, A>,
+pub(crate) fn get_declared_type<'arena>(
+    context: &Context<'_, 'arena>,
     block_context: &BlockContext<'_>,
     artifacts: &AnalysisArtifacts,
     object: &Expression<'arena>,
-) -> Option<TUnion>
-where
-    A: Arena,
-{
+) -> Option<TUnion> {
     let object = match object.unparenthesized() {
         Expression::ConstantAccess(access) if context.resolved_names.binding(&access.name) == Some(Binding::Field) => {
             field_storage(access, context, block_context)?
@@ -1823,16 +1775,13 @@ where
 /// collection its place is declared as, whatever it holds, so a method resolves on each of them, and a collection
 /// that lacks it is reported once. A place declared `Iterable<T>` has only the lazy operations, spec section 12,
 /// whatever value it was last given: a `List`, or a plain PHP class with its own methods.
-pub(crate) fn get_receiver_atomics<'arena, A>(
-    context: &Context<'_, 'arena, A>,
+pub(crate) fn get_receiver_atomics<'arena>(
+    context: &Context<'_, 'arena>,
     block_context: &BlockContext<'_>,
     artifacts: &AnalysisArtifacts,
     object: &Expression<'arena>,
     object_type: &TUnion,
-) -> Vec<TAtomic>
-where
-    A: Arena,
-{
+) -> Vec<TAtomic> {
     let declared_iterable = context
         .dialect
         .is_sharp()
@@ -1898,15 +1847,13 @@ fn plain_either_value(parts: &TUnion, other: &TUnion) -> Option<TUnion> {
 /// Reports `method_name`, a member of the `having` kind alone, called on a value plain PHP's `array<V>` gives, whose
 /// `V` is `value`, which PHP# reads as a `List<V>` or a `Map<int|string, V>`, spec section 12: one error that names
 /// the part that lacks the member, `lacking`, and the one that has it, `having_parts`, and the test to make first.
-fn report_plain_either_member<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_plain_either_member(
+    context: &mut Context<'_, '_>,
     (lacking, having_parts, having): (&TUnion, &TUnion, CollectionKind),
     value: &TUnion,
     (obj_span, selector_span): (Span, Span),
     method_name: Word,
-) where
-    A: Arena,
-{
+) {
     let receiver = quoted_source(context, obj_span);
     let lacking = display_type(context, lacking);
     let having_parts = display_type(context, having_parts);
@@ -1931,14 +1878,7 @@ fn report_plain_either_member<A>(
 
 /// Reports a method called with `->`, or `.` in PHP#, on `object`, whose type `object_type` holds `null`, unless the
 /// type says its `null` is expected or came from an earlier `?->`. Returns whether it reported.
-fn report_method_access_on_null<A>(
-    context: &mut Context<'_, '_, A>,
-    object: &Expression<'_>,
-    object_type: &TUnion,
-) -> bool
-where
-    A: Arena,
-{
+fn report_method_access_on_null(context: &mut Context<'_, '_>, object: &Expression<'_>, object_type: &TUnion) -> bool {
     if object_type.ignore_nullable_issues() || object_type.has_nullsafe_null() {
         return false;
     }
@@ -1968,15 +1908,13 @@ fn scalar_name(atomic: &TAtomic) -> Option<&'static str> {
 
 /// Reports a member the `parts` of a receiver, of one `kind` of collection, lack, naming the members they can call,
 /// which the standard library declares, and in a project without the library, the library to install.
-fn report_non_existent_collection_member<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_non_existent_collection_member(
+    context: &mut Context<'_, '_>,
     (kind, parts): (CollectionKind, &TUnion),
     obj_span: Span,
     selector_span: Span,
     method_name: Word,
-) where
-    A: Arena,
-{
+) {
     let collection = display_type(context, parts);
     // A member of the kind's collections of narrower elements, as a `List<int>`'s `max()`, names the elements it needs.
     let codebase = context.codebase;
@@ -2063,16 +2001,14 @@ fn byte_member_replacement(receiver: &str, method: &[u8]) -> Option<&'static str
 /// Reports a method a PHP# `string`, `int`, `float` or `bool`, named `scalar`, does not have, naming the extension
 /// methods it has in this file, as the standard library's on `string`, spec section 26, as a collection's error names
 /// its methods.
-fn report_non_existent_scalar_method<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_non_existent_scalar_method(
+    context: &mut Context<'_, '_>,
     receiver: &TAtomic,
     scalar: &str,
     obj_span: Span,
     selector_span: Span,
     method_name: Word,
-) where
-    A: Arena,
-{
+) {
     let methods = extension_methods(context, &TUnion::from_atomic(receiver.clone()));
     let article = if scalar.starts_with('i') { "An" } else { "A" };
     let help = if let Some(replacement) = byte_member_replacement(scalar, method_name.as_bytes()) {
@@ -2097,15 +2033,13 @@ fn report_non_existent_scalar_method<A>(
 /// Reports a method no extension gives the `receiver` as a whole, though one gives each of its parts `given` alone, spec
 /// section 26: the receiver's type picks the extension, so the call has no member, and its help names the parts that
 /// have one, which a test with `is` reaches.
-fn report_extension_of_parts<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_extension_of_parts(
+    context: &mut Context<'_, '_>,
     (receiver, given): (&TUnion, &[TAtomic]),
     obj_span: Span,
     selector_span: Span,
     method_name: &[u8],
-) where
-    A: Arena,
-{
+) {
     let receiver = display_type(context, receiver);
     let name = String::from_utf8_lossy(method_name);
     let parts: Vec<String> = given
@@ -2133,15 +2067,13 @@ fn report_extension_of_parts<A>(
 
 /// Reports a method call on `atomic_type`, which is not an object. A PHP# message names the type the code wrote,
 /// `written_type`, such as the type parameter whose bound `atomic_type` is.
-fn report_call_on_non_object<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_call_on_non_object(
+    context: &mut Context<'_, '_>,
     atomic_type: &TAtomic,
     written_type: &TAtomic,
     obj_span: Span,
     selector_span: Span,
-) where
-    A: Arena,
-{
+) {
     let type_str = display_atomic(context, if context.dialect.is_sharp() { written_type } else { atomic_type });
 
     context.collector.report_with_code(
@@ -2156,10 +2088,7 @@ fn report_call_on_non_object<A>(
 
 /// Reports a method call on a value of the general type `object`. A PHP# `Object` has no members until `is` narrows it,
 /// as an `Any` has none, spec section 24, so in a PHP# file the call is an error.
-fn report_call_on_ambiguous_object<A>(context: &mut Context<'_, '_, A>, obj_span: Span, selector_span: Span)
-where
-    A: Arena,
-{
+fn report_call_on_ambiguous_object(context: &mut Context<'_, '_>, obj_span: Span, selector_span: Span) {
     if context.dialect.is_sharp() {
         context
             .collector
@@ -2187,15 +2116,13 @@ pub(crate) fn object_member_issue(object_span: Span, selector_span: Span) -> Iss
         .with_help("Write `if (value is Order order)`, and call `order`'s members.")
 }
 
-pub(crate) fn report_non_existent_method<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn report_non_existent_method(
+    context: &mut Context<'_, '_>,
     obj_span: Span,
     selector_span: Span,
     classname: Word,
     method_name: Word,
-) where
-    A: Arena,
-{
+) {
     // Spec section 28: a law is checked and never runs, so the class keeps it apart from its methods, and only a law's
     // call statement in a law's body calls it.
     if let Some(class) = context.codebase.get_class_like(classname)
@@ -2272,15 +2199,13 @@ pub(crate) fn report_non_existent_method<A>(
     context.collector.report_with_code(IssueCode::NonExistentMethod, issue);
 }
 
-pub(crate) fn report_non_documented_method<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn report_non_documented_method(
+    context: &mut Context<'_, '_>,
     obj_span: Span,
     selector_span: Span,
     classname: Word,
     method_name: Word,
-) where
-    A: Arena,
-{
+) {
     let method_name = display_method_name(context, classname, method_name);
     let classname = display_class_like_name(context, classname);
     context.collector.report_with_code(
@@ -2305,16 +2230,14 @@ pub(crate) fn report_non_documented_method<A>(
 
 /// Reports a warning when a method is found in a mixin but the target class lacks __call.
 /// This is a warning because a subclass might implement __call.
-fn report_possibly_non_existent_mixin_method<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_possibly_non_existent_mixin_method(
+    context: &mut Context<'_, '_>,
     obj_span: Span,
     selector_span: Span,
     classname: Word,
     method_name: Word,
     mixin_classname: Word,
-) where
-    A: Arena,
-{
+) {
     let mixin_classname = display_class_like_name(context, mixin_classname);
     let method_name = display_method_name(context, classname, method_name);
     let classname = display_class_like_name(context, classname);
@@ -2343,16 +2266,14 @@ fn report_possibly_non_existent_mixin_method<A>(
 
 /// Reports an error when a method is found in a mixin but the target final class lacks __call.
 /// This is an error because no subclass can exist to implement __call.
-fn report_non_existent_mixin_method<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_non_existent_mixin_method(
+    context: &mut Context<'_, '_>,
     obj_span: Span,
     selector_span: Span,
     classname: Word,
     method_name: Word,
     mixin_classname: Word,
-) where
-    A: Arena,
-{
+) {
     let mixin_classname = display_class_like_name(context, mixin_classname);
     let method_name = display_method_name(context, classname, method_name);
     let classname = display_class_like_name(context, classname);
@@ -2376,16 +2297,14 @@ fn report_non_existent_mixin_method<A>(
     );
 }
 
-pub(super) fn report_possibly_missing_magic_call<A>(
-    context: &mut Context<'_, '_, A>,
+pub(super) fn report_possibly_missing_magic_call(
+    context: &mut Context<'_, '_>,
     obj_span: Span,
     selector_span: Span,
     classname: Word,
     method_name: Word,
     is_static: bool,
-) where
-    A: Arena,
-{
+) {
     let magic_method_name = if is_static { "__callStatic" } else { "__call" };
     let method_name = display_method_name(context, classname, method_name);
     let classname = display_class_like_name(context, classname);
@@ -2411,16 +2330,14 @@ pub(super) fn report_possibly_missing_magic_call<A>(
     );
 }
 
-pub(super) fn report_magic_call_without_call_method<A>(
-    context: &mut Context<'_, '_, A>,
+pub(super) fn report_magic_call_without_call_method(
+    context: &mut Context<'_, '_>,
     obj_span: Span,
     selector_span: Span,
     classname: Word,
     method_name: Word,
     is_static: bool,
-) where
-    A: Arena,
-{
+) {
     let magic_method_name = if is_static { "__callStatic" } else { "__call" };
     let method_name = display_method_name(context, classname, method_name);
     let classname = display_class_like_name(context, classname);
@@ -2446,16 +2363,14 @@ pub(super) fn report_magic_call_without_call_method<A>(
     );
 }
 
-pub(super) fn report_dynamic_static_method_call<A>(
-    context: &mut Context<'_, '_, A>,
+pub(super) fn report_dynamic_static_method_call(
+    context: &mut Context<'_, '_>,
     obj_span: Span,
     selector_span: Span,
     classname: Word,
     method_name: Word,
     has_magic_call: bool,
-) where
-    A: Arena,
-{
+) {
     let method_name = display_method_name(context, classname, method_name);
     let classname = display_class_like_name(context, classname);
     let method = display_member(context, classname, method_name);

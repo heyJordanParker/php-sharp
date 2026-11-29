@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_bytes::BytesDisplay;
 use mago_codex::context::ScopeContext;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
@@ -294,17 +293,14 @@ pub(crate) fn takes_operands(
 /// [`get_operator_method`] chooses, checked as the call it runs as, gives the result. An instance whose types declare
 /// none, an operand no operator takes, or two operators of which neither is more specific, are refused, and the rest
 /// of the code is checked as if the operator gave that instance. Operands with no instance run none.
-pub(crate) fn analyze_instance_operator<'arena, A>(
-    context: &mut Context<'_, 'arena, A>,
+pub(crate) fn analyze_instance_operator<'arena>(
+    context: &mut Context<'_, 'arena>,
     artifacts: &mut AnalysisArtifacts,
     scope: &ScopeContext<'_>,
     symbol: &BinaryOperator<'_>,
     operands: &[(&Expression<'arena>, &TUnion)],
     span: Span,
-) -> Option<TUnion>
-where
-    A: Arena,
-{
+) -> Option<TUnion> {
     let codebase = context.codebase;
     let name = php_operator_name(symbol, operands.len())?;
     let instance = operands.iter().position(|(_, operand_type)| is_instance(codebase, operand_type, word(name)))?;
@@ -330,15 +326,13 @@ where
 /// Reports a PHP# operator `symbol` on operands of `operand_types` at `span` that two or more operators of `tied`
 /// take, of which none takes fewer operands than another, spec section 19, with the operator to declare that wins
 /// over them: one that takes the operands' own class.
-pub(crate) fn report_tied_operator<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn report_tied_operator(
+    context: &mut Context<'_, '_>,
     symbol: &BinaryOperator<'_>,
     operand_types: &[&TUnion],
     tied: &[MethodIdentifier],
     span: Span,
-) where
-    A: Arena,
-{
+) {
     let codebase = context.codebase;
     let op = BytesDisplay(symbol.as_bytes());
     let declared = match symbol {
@@ -402,17 +396,14 @@ fn expand_in_class(codebase: &CodebaseMetadata, method: &MethodIdentifier, union
 /// Checks the operands of a PHP# operator as the arguments of the static call `method` it runs as, at `span`, and
 /// returns what the call returns. The call is recorded at `span`, so the effects of a body that applies the operator
 /// include the operator's, and `scope` references `method`, as a call of it does.
-pub(crate) fn analyze_operator_call<'arena, A>(
-    context: &mut Context<'_, 'arena, A>,
+pub(crate) fn analyze_operator_call<'arena>(
+    context: &mut Context<'_, 'arena>,
     artifacts: &mut AnalysisArtifacts,
     scope: &ScopeContext<'_>,
     (method, metadata): (MethodIdentifier, &FunctionLikeMetadata),
     operands: &[(&Expression<'arena>, &TUnion)],
     span: Span,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let codebase = context.codebase;
     let expand = |union: &TUnion| expand_in_class(codebase, &method, union);
 
@@ -442,15 +433,13 @@ where
 /// Reports a PHP# arithmetic operator `symbol` on `operands`, the one at `instance` an instance. Its class neither
 /// declares nor inherits the operator, or `declared`, the operator it declares, takes no such operands. One operand
 /// makes the operator unary.
-fn report_refused_operator<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_refused_operator(
+    context: &mut Context<'_, '_>,
     symbol: &BinaryOperator<'_>,
     operands: &[(&Expression<'_>, &TUnion)],
     instance: usize,
     declared: Option<(MethodIdentifier, &FunctionLikeMetadata)>,
-) where
-    A: Arena,
-{
+) {
     let codebase = context.codebase;
     let op = BytesDisplay(symbol.as_bytes());
     let names: Vec<String> = operands.iter().map(|(_, operand_type)| display_operand(context, operand_type)).collect();
@@ -514,14 +503,11 @@ fn report_refused_operator<A>(
 /// Refuses each operand of the PHP# bitwise operator written at `operator` that is not an `int`, as spec section 19
 /// gives `|`, `&`, `^`, `~`, `<<`, `>>` and their compound forms to `int` only. Two `bool`s name the operator that
 /// joins them. When it refuses, returns the type the rest of the code reads: the `bool` two `bool`s meant, else `int`.
-pub(crate) fn refuse_non_int_operands<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn refuse_non_int_operands(
+    context: &mut Context<'_, '_>,
     operator: Span,
     operands: &[(&Expression<'_>, &TUnion)],
-) -> Option<TUnion>
-where
-    A: Arena,
-{
+) -> Option<TUnion> {
     let written = String::from_utf8_lossy(&context.source_file.contents[operator.to_range_usize()]).into_owned();
     let note = "PHP# gives `|`, `&`, `^`, `~`, `<<`, `>>` and their compound forms to `int` only.";
 
@@ -576,10 +562,7 @@ where
 }
 
 /// An operand's type as PHP# writes it, so a literal or a narrowed scalar shows as its scalar type.
-pub(crate) fn display_operand<A>(context: &Context<'_, '_, A>, operand_type: &TUnion) -> String
-where
-    A: Arena,
-{
+pub(crate) fn display_operand(context: &Context<'_, '_>, operand_type: &TUnion) -> String {
     let mut shown = operand_type.clone();
     shown.widen_scalars();
 

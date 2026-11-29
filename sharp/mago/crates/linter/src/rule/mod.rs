@@ -1,4 +1,5 @@
 use mago_allocator::Arena;
+use mago_allocator::LocalArena;
 
 use mago_php_version::PHPVersion;
 use mago_reporting::Level;
@@ -82,9 +83,9 @@ pub trait LintRule {
 
     fn build(settings: &RuleSettings<Self::Config>) -> Self;
 
-    fn check<'arena, A>(&self, ctx: &mut LintContext<'_, 'arena, A>, node: Node<'_, 'arena>)
+    fn check<'arena>(&self, ctx: &mut LintContext<'_, 'arena>, node: Node<'_, 'arena>)
     where
-        A: Arena;
+        LocalArena: Arena;
 }
 
 macro_rules! define_rules {
@@ -166,9 +167,7 @@ macro_rules! define_rules {
             }
 
             #[inline]
-            pub fn check<'arena, A>(&self, ctx: &mut LintContext<'_, 'arena, A>, node: Node<'_, 'arena>)
-            where
-                A: Arena,
+            pub fn check<'arena>(&self, ctx: &mut LintContext<'_, 'arena>, node: Node<'_, 'arena>)
             {
                 match self {
                     $( AnyRule::$variant(r) => r.check(ctx, node), )*

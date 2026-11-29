@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use mago_allocator::Arena;
 use mago_codex::ttype::TType;
 use mago_codex::ttype::add_union_type;
 use mago_codex::ttype::atomic::TAtomic;
@@ -75,17 +74,14 @@ use crate::utils::names::display_type;
 use crate::utils::names::display_value_type;
 use crate::utils::report_int_for_float;
 
-pub(crate) fn analyze<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub(crate) fn analyze<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     array_target: ArrayTarget<'_, 'arena>,
     assign_value: Option<&Expression<'arena>>,
     assign_value_type: &TUnion,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     let mut array_target_expressions = vec![array_target];
     while let Some(next_target) = array_target_expressions.last().and_then(|expr| match expr.get_array() {
         Expression::ArrayAccess(aa) => Some(ArrayTarget::Access(aa)),
@@ -466,16 +462,13 @@ where
     Ok(())
 }
 
-pub(crate) fn update_type_with_key_values<A>(
-    context: &Context<'_, '_, A>,
+pub(crate) fn update_type_with_key_values(
+    context: &Context<'_, '_>,
     mut new_type: TUnion,
     current_type: &TUnion,
     key_values: &Vec<TAtomic>,
     key_type: Option<&Rc<TUnion>>,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let mut has_matching_item = false;
 
     new_type.types = new_type
@@ -490,17 +483,14 @@ where
     new_type
 }
 
-fn update_atomic_given_key<A>(
-    context: &Context<'_, '_, A>,
+fn update_atomic_given_key(
+    context: &Context<'_, '_>,
     mut atomic_type: TAtomic,
     key_values: &Vec<TAtomic>,
     key_type: Option<&Rc<TUnion>>,
     has_matching_item: &mut bool,
     current_type: &TUnion,
-) -> TAtomic
-where
-    A: Arena,
-{
+) -> TAtomic {
     if let TAtomic::GenericParameter(TGenericParameter { constraint, .. }) = &atomic_type
         && constraint.types.len() == 1
     {
@@ -682,18 +672,15 @@ where
     atomic_type
 }
 
-fn update_array_assignment_child_type<'ctx, A>(
-    context: &mut Context<'ctx, '_, A>,
+fn update_array_assignment_child_type<'ctx>(
+    context: &mut Context<'ctx, '_>,
     block_context: &BlockContext<'ctx>,
     key_type: Option<&Rc<TUnion>>,
     value_type: &TUnion,
     mut root_type: TUnion,
     target_span: mago_span::Span,
     mark_non_empty: bool,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let mut collection_types = Vec::new();
     let mut extended_shape = false;
 
@@ -905,8 +892,8 @@ where
 
 /// Analyzes each step of an index write, innermost first, and gives the index of the last step and whether the write
 /// reaches the root collection: through `List` indexes alone, since a `Map` read is a copy.
-pub(crate) fn analyze_nested_array_assignment<'ctx, 'ast, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub(crate) fn analyze_nested_array_assignment<'ctx, 'ast, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     mut array_target_expressions: Vec<ArrayTarget<'ast, 'arena>>,
@@ -914,10 +901,7 @@ pub(crate) fn analyze_nested_array_assignment<'ctx, 'ast, 'arena, A>(
     root_var_id: Option<Word>,
     root_type: &mut TUnion,
     last_array_expr_type: &mut TUnion,
-) -> Result<(Option<&'ast Expression<'arena>>, bool), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(Option<&'ast Expression<'arena>>, bool), AnalysisError> {
     let mut var_id_additions: Vec<String> = Vec::new();
     let mut last_array_expression_index = None;
     let mut extended_var_id: Option<Word> = None;
@@ -1187,10 +1171,7 @@ fn get_index_literal_types(expression_index_type: &TUnion) -> Vec<TAtomic> {
     valid_offset_types
 }
 
-fn report_array_append_overflow<A>(context: &mut Context<'_, '_, A>, target_span: mago_span::Span, possibly: bool)
-where
-    A: Arena,
-{
+fn report_array_append_overflow(context: &mut Context<'_, '_>, target_span: mago_span::Span, possibly: bool) {
     let issue = if possibly {
         Issue::warning("Appending to this array may fail at runtime: it can already hold an entry at `PHP_INT_MAX`.")
             .with_annotation(
@@ -1216,10 +1197,7 @@ where
 }
 
 /// PHP's `[] = value` is no PHP# syntax, so it fails as a typo does, at its `[`.
-fn report_append_in_sharp<A>(context: &mut Context<'_, '_, A>, left_bracket: Span)
-where
-    A: Arena,
-{
+fn report_append_in_sharp(context: &mut Context<'_, '_>, left_bracket: Span) {
     let error =
         ParseError::unexpected_in_sharp(left_bracket.file_id, &context.source_file.contents, left_bracket.start.offset);
     context.collector.report(Issue::from(&error));

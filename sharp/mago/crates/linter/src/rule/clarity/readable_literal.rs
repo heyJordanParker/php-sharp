@@ -1,5 +1,4 @@
 use indoc::indoc;
-use mago_allocator::Arena;
 use schemars::JsonSchema;
 
 use mago_php_version::PHPVersion;
@@ -91,10 +90,7 @@ impl LintRule for ReadableLiteralRule {
         Self { meta: Self::meta(), cfg: settings.config }
     }
 
-    fn check<'arena, A>(&self, ctx: &mut LintContext<'_, 'arena, A>, node: Node<'_, 'arena>)
-    where
-        A: Arena,
-    {
+    fn check<'arena>(&self, ctx: &mut LintContext<'_, 'arena>, node: Node<'_, 'arena>) {
         let (raw_bytes, span) = match node {
             Node::LiteralInteger(integer) => (integer.raw, integer.span()),
             Node::LiteralFloat(float) => (float.raw, float.span()),

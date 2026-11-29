@@ -14,35 +14,28 @@ use crate::import_tracker::ImportTracker;
 use crate::registry::RuleRegistry;
 use crate::scope::ScopeStack;
 
-#[derive(Debug)]
 #[allow(clippy::partial_pub_fields)]
-pub struct LintContext<'ctx, 'arena, A>
-where
-    A: Arena,
-{
+pub struct LintContext<'ctx, 'arena> {
     pub php_version: PHPVersion,
-    pub arena: &'arena A,
+    pub arena: &'arena LocalArena,
     pub registry: &'ctx RuleRegistry,
     pub source_file: &'ctx File,
     pub resolved_names: &'ctx ResolvedNames<'arena>,
-    pub collector: Collector<'ctx, 'arena, A>,
-    pub scope: ScopeStack<'arena, A>,
+    pub collector: Collector<'ctx, 'arena, LocalArena>,
+    pub scope: ScopeStack<'arena>,
     pub constant_expression_depth: usize,
     imports: ImportTracker,
-    ancestors: Vec<'arena, Node<'ctx, 'arena>, A>,
+    ancestors: Vec<'arena, Node<'ctx, 'arena>, LocalArena>,
 }
 
-impl<'ctx, 'arena, A> LintContext<'ctx, 'arena, A>
-where
-    A: Arena,
-{
+impl<'ctx, 'arena> LintContext<'ctx, 'arena> {
     pub fn new(
         php_version: PHPVersion,
-        arena: &'arena A,
+        arena: &'arena LocalArena,
         registry: &'ctx RuleRegistry,
         source_file: &'ctx File,
         resolved_names: &'ctx ResolvedNames<'arena>,
-        collector: Collector<'ctx, 'arena, A>,
+        collector: Collector<'ctx, 'arena, LocalArena>,
     ) -> Self {
         Self {
             php_version,

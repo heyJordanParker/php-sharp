@@ -2906,7 +2906,7 @@ impl IncrementalAnalysisService {
         file: &'ctx File,
         resolved_names: &'ast ResolvedNames<'arena>,
         session: Option<&'ctx ExternalAnalysisSession>,
-    ) -> Analyzer<'ctx, 'ast, 'arena, LocalArena> {
+    ) -> Analyzer<'ctx, 'ast, 'arena> {
         let mut analyzer =
             Analyzer::new(arena, file, resolved_names, &self.codebase, &self.plugin_registry, self.settings.clone());
         if let Some(session) = session {

@@ -2,8 +2,6 @@ use std::rc::Rc;
 
 use foldhash::HashMap;
 
-use mago_allocator::Arena;
-
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::ttype::atomic::TAtomic;
@@ -133,16 +131,13 @@ pub(crate) const fn expression_is_nullsafe(expr: &'_ Expression<'_>) -> bool {
 /// null, as `??` does, so that index is analyzed as the left side of `??` is (spec section 12), and the read is `V?`,
 /// as `check_sharp_map_read` types it. A `List` index there stays a bare read, which throws on a missing index, so
 /// `rows[9]?.count()` skips only a null element.
-pub(crate) fn analyze_member_object<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub(crate) fn analyze_member_object<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     object: &Expression<'arena>,
     is_null_safe: bool,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     let was_inside_general_use = block_context.flags.inside_general_use();
     let was_inside_isset = block_context.flags.inside_isset();
     block_context.flags.set_inside_general_use(true);
@@ -329,14 +324,11 @@ pub fn get_constant_selector_id<'ast, 'arena>(
     }
 }
 
-pub fn get_block_expression_id<'arena, A>(
+pub fn get_block_expression_id<'arena>(
     expression: &Expression<'arena>,
-    context: &Context<'_, 'arena, A>,
+    context: &Context<'_, 'arena>,
     block_context: &BlockContext<'_>,
-) -> Option<Word>
-where
-    A: Arena,
-{
+) -> Option<Word> {
     get_expression_id(
         expression,
         block_context.scope.get_class_like_name(),

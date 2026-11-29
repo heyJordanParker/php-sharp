@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use std::collections::HashSet;
 
 use itertools::Itertools;
@@ -27,10 +26,7 @@ use crate::utils::names::display_property_name;
 /// property the class inherits from a PHP# parent is checked on the class, since an abstract parent leaves it to its
 /// subclasses, and a main constructor runs each parent's through `: super(…)`. A `late` member is set after the
 /// constructor, so it needs none.
-pub fn check_storage_initialization<A>(context: &mut Context<'_, '_, A>, class_like_metadata: &ClassLikeMetadata)
-where
-    A: Arena,
-{
+pub fn check_storage_initialization(context: &mut Context<'_, '_>, class_like_metadata: &ClassLikeMetadata) {
     if !context.dialect.is_sharp() || class_like_metadata.flags.is_abstract() || !class_like_metadata.kind.is_class() {
         return;
     }
@@ -109,16 +105,13 @@ where
 }
 
 /// Check property initialization for a class-like.
-pub fn check_property_initialization<'ctx, A>(
-    context: &mut Context<'ctx, '_, A>,
+pub fn check_property_initialization<'ctx>(
+    context: &mut Context<'ctx, '_>,
     artifacts: &AnalysisArtifacts,
     class_like_metadata: &'ctx ClassLikeMetadata,
     declaration_span: Span,
     name_span: Option<Span>,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     // PHP# holds every field and property with storage to a value, `check_storage_initialization`, whatever this
     // setting says, and a `T?` one to an explicit `null`, so this check, which offers a nullable type, runs on PHP only.
     if !context.settings.check_property_initialization || context.dialect.is_sharp() {
@@ -324,16 +317,13 @@ where
 }
 
 /// Determines if a property requires initialization in the constructor.
-fn property_requires_initialization<A>(
+fn property_requires_initialization(
     _name: Word,
     property: &PropertyMetadata,
     class_like_metadata: &ClassLikeMetadata,
     declaring_class_metadata: &ClassLikeMetadata,
-    context: &Context<'_, '_, A>,
-) -> Result<bool, AnalysisError>
-where
-    A: Arena,
-{
+    context: &Context<'_, '_>,
+) -> Result<bool, AnalysisError> {
     // Has default value - doesn't need initialization
     if property.flags.has_default() {
         return Ok(false);
@@ -406,17 +396,14 @@ where
 ///
 /// This function uses an iterative approach instead of recursion to avoid stack overflow
 /// in release builds when analyzing deep class hierarchies (common in frameworks like Symfony).
-pub(crate) fn compute_transitive_initializations<A>(
+pub(crate) fn compute_transitive_initializations(
     artifacts: &AnalysisArtifacts,
-    context: &Context<'_, '_, A>,
+    context: &Context<'_, '_>,
     class_name: Word,
     method_name: Word,
     class_is_final: bool,
     trust_all_methods: bool,
-) -> WordSet
-where
-    A: Arena,
-{
+) -> WordSet {
     let mut all_initialized = WordSet::default();
 
     let mut work_queue: Vec<(Word, Word, bool, bool, Word)> =
@@ -533,14 +520,11 @@ where
 /// This function checks all methods listed in `class_initializers` setting
 /// and returns the union of properties they initialize. It also walks up
 /// the inheritance chain to check parent classes for class initializers.
-pub(crate) fn compute_class_initializer_initializations<A>(
+pub(crate) fn compute_class_initializer_initializations(
     artifacts: &AnalysisArtifacts,
-    context: &Context<'_, '_, A>,
+    context: &Context<'_, '_>,
     class_like_metadata: &ClassLikeMetadata,
-) -> WordSet
-where
-    A: Arena,
-{
+) -> WordSet {
     let mut all_initialized = WordSet::default();
 
     let class_name = class_like_metadata.name;
@@ -650,15 +634,7 @@ where
 
 /// A method is trustworthy if it cannot be overridden by subclasses,
 /// or if it's explicitly listed as a class initializer.
-fn is_method_trustworthy<A>(
-    context: &Context<'_, '_, A>,
-    class_name: Word,
-    method_name: Word,
-    class_is_final: bool,
-) -> bool
-where
-    A: Arena,
-{
+fn is_method_trustworthy(context: &Context<'_, '_>, class_name: Word, method_name: Word, class_is_final: bool) -> bool {
     if class_is_final {
         return true;
     }
@@ -685,15 +661,12 @@ where
 /// we trust that a parent class's constructor initializes properties declared in that
 /// same parent class. This is a reasonable assumption - if a class has both typed
 /// properties and a constructor, the constructor should initialize those properties.
-fn check_parent_constructor_initializes<A>(
-    context: &Context<'_, '_, A>,
+fn check_parent_constructor_initializes(
+    context: &Context<'_, '_>,
     artifacts: &AnalysisArtifacts,
     class_like_metadata: &ClassLikeMetadata,
     uninitialized_properties: &[(Word, &PropertyMetadata)],
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     let mut current_class = class_like_metadata.direct_parent_class.as_ref();
 
     while let Some(parent_name) = current_class {
@@ -739,15 +712,13 @@ where
     false
 }
 
-fn report_missing_constructor<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_missing_constructor(
+    context: &mut Context<'_, '_>,
     class_like_metadata: &ClassLikeMetadata,
     declaration_span: Span,
     name_span: Option<Span>,
     uninitialized_properties: &[(Word, &PropertyMetadata)],
-) where
-    A: Arena,
-{
+) {
     let class_name = display_class_like_name(context, class_like_metadata.original_name);
     let prop_list = uninitialized_properties.iter().map(|(name, _)| display_property_name(context, *name)).join(", ");
 
@@ -772,16 +743,14 @@ fn report_missing_constructor<A>(
     context.collector.report_with_code(IssueCode::MissingConstructor, issue);
 }
 
-fn report_uninitialized_property<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_uninitialized_property(
+    context: &mut Context<'_, '_>,
     class_like_metadata: &ClassLikeMetadata,
     prop_name: Word,
     prop_span: Option<Span>,
     class_span: Span,
     declaring_class: Option<Word>,
-) where
-    A: Arena,
-{
+) {
     let class_name = display_class_like_name(context, class_like_metadata.original_name);
     let prop_name = display_property_name(context, prop_name);
 

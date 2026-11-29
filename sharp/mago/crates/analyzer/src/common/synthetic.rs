@@ -1,4 +1,5 @@
 use mago_allocator::Arena;
+use mago_allocator::LocalArena;
 use mago_allocator::vec_in;
 
 use mago_span::HasSpan;
@@ -20,10 +21,11 @@ use mago_syntax::cst::UnaryPrefixOperator;
 use mago_syntax::cst::Variable;
 use mago_syntax::cst::sequence::TokenSeparatedSequence;
 
-pub fn new_synthetic_call<'arena, A>(arena: &'arena A, f: &str, expression: Expression<'arena>) -> Expression<'arena>
-where
-    A: Arena,
-{
+pub fn new_synthetic_call<'arena>(
+    arena: &'arena LocalArena,
+    f: &str,
+    expression: Expression<'arena>,
+) -> Expression<'arena> {
     Expression::Call(Call::Function(FunctionCall {
         function: arena.alloc(Expression::Literal(Literal::String(LiteralString {
             kind: LiteralStringKind::SingleQuoted,
@@ -42,15 +44,12 @@ where
     }))
 }
 
-pub fn new_synthetic_disjunctive_equality<'ast, 'arena, A>(
-    arena: &'arena A,
+pub fn new_synthetic_disjunctive_equality<'ast, 'arena>(
+    arena: &'arena LocalArena,
     subject: &'ast Expression<'arena>,
     left: &'ast Expression<'arena>,
     right: Vec<&'ast Expression<'arena>>,
-) -> Expression<'arena>
-where
-    A: Arena,
-{
+) -> Expression<'arena> {
     let mut expr = new_synthetic_equals(arena, subject, left);
     for r in right {
         expr = new_synthetic_or(arena, &expr, &new_synthetic_equals(arena, subject, r));
@@ -59,15 +58,12 @@ where
     expr
 }
 
-pub fn new_synthetic_disjunctive_identity<'ast, 'arena, A>(
-    arena: &'arena A,
+pub fn new_synthetic_disjunctive_identity<'ast, 'arena>(
+    arena: &'arena LocalArena,
     subject: &'ast Expression<'arena>,
     left: &'ast Expression<'arena>,
     right: Vec<&'ast Expression<'arena>>,
-) -> Expression<'arena>
-where
-    A: Arena,
-{
+) -> Expression<'arena> {
     let mut expr = match subject {
         Expression::Literal(Literal::False(_)) => new_synthetic_negation(arena, left),
         Expression::Literal(Literal::True(_)) => left.clone(),
@@ -81,10 +77,10 @@ where
     expr
 }
 
-pub fn new_synthetic_negation<'arena, A>(arena: &'arena A, expression: &Expression<'arena>) -> Expression<'arena>
-where
-    A: Arena,
-{
+pub fn new_synthetic_negation<'arena>(
+    arena: &'arena LocalArena,
+    expression: &Expression<'arena>,
+) -> Expression<'arena> {
     if let Expression::Binary(Binary { lhs, operator: BinaryOperator::And(_), rhs }) = expression {
         return new_synthetic_or(arena, &new_synthetic_negation(arena, lhs), &new_synthetic_negation(arena, rhs));
     }
@@ -95,54 +91,39 @@ where
     })
 }
 
-pub fn new_synthetic_variable<'arena, A>(arena: &'arena A, name: &[u8], span: Span) -> Expression<'arena>
-where
-    A: Arena,
-{
+pub fn new_synthetic_variable<'arena>(arena: &'arena LocalArena, name: &[u8], span: Span) -> Expression<'arena> {
     Expression::Variable(Variable::Direct(DirectVariable { span, name: arena.alloc_slice_copy(name) }))
 }
 
-pub fn new_synthetic_identical<'ast, 'arena, A>(
-    arena: &'arena A,
+pub fn new_synthetic_identical<'ast, 'arena>(
+    arena: &'arena LocalArena,
     left: &'ast Expression<'arena>,
     right: &'ast Expression<'arena>,
-) -> Expression<'arena>
-where
-    A: Arena,
-{
+) -> Expression<'arena> {
     new_synthetic_binary(arena, left, BinaryOperator::Identical(Span::zero()), right)
 }
 
-pub fn new_synthetic_equals<'ast, 'arena, A>(
-    arena: &'arena A,
+pub fn new_synthetic_equals<'ast, 'arena>(
+    arena: &'arena LocalArena,
     left: &'ast Expression<'arena>,
     right: &'ast Expression<'arena>,
-) -> Expression<'arena>
-where
-    A: Arena,
-{
+) -> Expression<'arena> {
     new_synthetic_binary(arena, left, BinaryOperator::Equal(Span::zero()), right)
 }
 
-pub fn new_synthetic_or<'ast, 'arena, A>(
-    arena: &'arena A,
+pub fn new_synthetic_or<'ast, 'arena>(
+    arena: &'arena LocalArena,
     left: &'ast Expression<'arena>,
     right: &'ast Expression<'arena>,
-) -> Expression<'arena>
-where
-    A: Arena,
-{
+) -> Expression<'arena> {
     new_synthetic_binary(arena, left, BinaryOperator::Or(Span::zero()), right)
 }
 
-pub fn new_synthetic_binary<'ast, 'arena, A>(
-    arena: &'arena A,
+pub fn new_synthetic_binary<'ast, 'arena>(
+    arena: &'arena LocalArena,
     left: &'ast Expression<'arena>,
     operator: BinaryOperator<'arena>,
     right: &'ast Expression<'arena>,
-) -> Expression<'arena>
-where
-    A: Arena,
-{
+) -> Expression<'arena> {
     Expression::Binary(Binary { lhs: arena.alloc(left.clone()), operator, rhs: arena.alloc(right.clone()) })
 }

@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::metadata::function_like::FunctionLikeMetadata;
 use mago_codex::ttype::atomic::TAtomic;
@@ -52,15 +51,12 @@ use crate::utils::names::display_function_like_identifier;
 use crate::utils::quoted_source;
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for FunctionCall<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         // PHP# calls no function by its bare name, so a bare call whose name spells a keyword in another case, as
         // `Typeof(Order)`, is the keyword, spec section 2. Its arguments are the keyword's, so nothing else is checked.
         if let Expression::Identifier(name) = self.function
@@ -105,15 +101,12 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for FunctionCall<'arena> {
 /// Analyzes PHP#'s `f?.(x)`, spec section 14.4, as a call of the function `f` holds when it is not null: the arguments
 /// are checked against its signature, the result can also be `null`, and a function that is never null makes `?.`
 /// redundant.
-pub(super) fn analyze_null_safe_function_call<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub(super) fn analyze_null_safe_function_call<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     call: &NullSafeFunctionCall<'arena>,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     let was_inside_call = block_context.flags.inside_call();
     block_context.flags.set_inside_call(true);
     call.function.analyze(context, block_context, artifacts)?;
@@ -160,20 +153,17 @@ where
 
 /// Analyzes `call` with `analyze`, between the function call hooks. A hook before it may skip the analysis and give
 /// the call its type, and the hooks after it see the analyzed call.
-pub(super) fn analyze_with_function_call_hooks<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub(super) fn analyze_with_function_call_hooks<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     call: &NamedCall<'_, 'arena>,
     analyze: impl FnOnce(
-        &mut Context<'ctx, 'arena, A>,
+        &mut Context<'ctx, 'arena>,
         &mut BlockContext<'ctx>,
         &mut AnalysisArtifacts,
     ) -> Result<(), AnalysisError>,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     if !context.plugin_registry.has_function_call_hooks() {
         return analyze(context, block_context, artifacts);
     }
@@ -208,16 +198,13 @@ where
 
 /// Analyzes `Name.member(…)` as a call of the plain PHP function `function`, which
 /// [`crate::utils::names::namespace_function_name`] found. Only a `.sharp` file writes the call.
-pub(super) fn analyze_namespace_function_call<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub(super) fn analyze_namespace_function_call<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     call: &MethodCall<'arena>,
     function: Word,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     let target = get_function_like_target_with_skip(
         context,
         FunctionLikeIdentifier::Function(function),
@@ -255,13 +242,7 @@ where
 /// Refuses a PHP# call that gives a plain PHP function an argument it takes by reference, as `Pdf.fill(pages)` for a
 /// `fill(array &$pages)`, which would change `pages`: PHP# passes every argument by value. The standard library alone
 /// passes one, to give its methods, as `Regex.match`, the results PHP gives only that way.
-fn report_argument_by_reference<A>(
-    context: &mut Context<'_, '_, A>,
-    call: &MethodCall<'_>,
-    metadata: &FunctionLikeMetadata,
-) where
-    A: Arena,
-{
+fn report_argument_by_reference(context: &mut Context<'_, '_>, call: &MethodCall<'_>, metadata: &FunctionLikeMetadata) {
     if context.source_file.is_standard_library {
         return;
     }
@@ -293,16 +274,13 @@ fn report_argument_by_reference<A>(
     );
 }
 
-pub(super) fn resolve_targets<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub(super) fn resolve_targets<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     expression: &Expression<'arena>,
     template_result: &mut TemplateResult,
-) -> Result<(Vec<InvocationTarget<'ctx>>, bool), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(Vec<InvocationTarget<'ctx>>, bool), AnalysisError> {
     if let Expression::Identifier(function_name) = expression
         && let Some(variable_id) = get_bare_name_variable_id(function_name, context.resolved_names)
     {
@@ -372,14 +350,11 @@ where
 
 /// The method or function whose result `expression` is, as code names it, `Legacy.doubler` for `Legacy.doubler()`,
 /// when the analysis resolved the call to one.
-pub(crate) fn returned_by<A>(
-    context: &Context<'_, '_, A>,
+pub(crate) fn returned_by(
+    context: &Context<'_, '_>,
     artifacts: &AnalysisArtifacts,
     expression: &Expression<'_>,
-) -> Option<String>
-where
-    A: Arena,
-{
+) -> Option<String> {
     let span = expression.unparenthesized().span();
     artifacts.call_targets.get(&(span.start.offset, span.end.offset))?.iter().find_map(|target| match target {
         CallTarget::FunctionLike { callee, .. } => Some(display_function_like_identifier(context, callee)),
@@ -389,15 +364,13 @@ where
 
 /// Reports a call of `function` by `used_name` in a casing other than its declared one, and a call of a function marked
 /// `@experimental`: the checks PHP's `name(…)` and PHP#'s `Pdf.render(…)` both get at `span`.
-fn check_function_use<A>(
-    context: &mut Context<'_, '_, A>,
+fn check_function_use(
+    context: &mut Context<'_, '_>,
     block_context: &BlockContext<'_>,
     function: &FunctionLikeMetadata,
     used_name: Word,
     span: Span,
-) where
-    A: Arena,
-{
+) {
     crate::utils::casing::check_function_casing_with_metadata(context, function, used_name, span);
     crate::utils::experimental::check_experimental_function_with_metadata(context, block_context, function, span);
 }
@@ -433,16 +406,13 @@ pub(crate) fn stated_type_line(given: &Given<'_>, function_type: &str) -> String
 /// The targets a call of a value of `expression_type` runs: the function a closure or a callable names, or the
 /// callable's signature. Reports a value that cannot be called, and returns whether one was found. A function plain
 /// PHP gives is one, unless it is a property's, as `given` says.
-pub(super) fn resolve_callable_targets<'ctx, A>(
-    context: &mut Context<'ctx, '_, A>,
+pub(super) fn resolve_callable_targets<'ctx>(
+    context: &mut Context<'ctx, '_>,
     expression_type: &TUnion,
     span: Span,
     given: Given<'_>,
     template_result: &mut TemplateResult,
-) -> (Vec<InvocationTarget<'ctx>>, bool)
-where
-    A: Arena,
-{
+) -> (Vec<InvocationTarget<'ctx>>, bool) {
     let mut encountered_invalid_targets = false;
     let mut targets = vec![];
     for atomic in expression_type.types.as_ref() {
@@ -560,10 +530,7 @@ where
 
 /// Refuses the call at `span` of a function plain PHP gives, whose type and effects no `extern` line states, spec
 /// section 21, naming the line that states them when the function is the result of a call `given` names.
-fn report_unknown_function_type<A>(context: &mut Context<'_, '_, A>, span: Span, given: &Given<'_>)
-where
-    A: Arena,
-{
+fn report_unknown_function_type(context: &mut Context<'_, '_>, span: Span, given: &Given<'_>) {
     let written = quoted_source(context, span);
     let line = stated_type_line(given, "Function<int(int) uses none>");
 
@@ -582,10 +549,7 @@ where
 /// enclosing class declares a method of that name, returns the message that names the member call to write. When it
 /// states a law of that name, spec section 28, a law's body writes the call through the class name, as a static
 /// method's, and any other code is refused the call, for the call that finds no function.
-fn bare_member_call<A>(context: &Context<'_, '_, A>, block_context: &BlockContext<'_>, name: Word) -> Option<String>
-where
-    A: Arena,
-{
+fn bare_member_call(context: &Context<'_, '_>, block_context: &BlockContext<'_>, name: Word) -> Option<String> {
     let class = block_context.scope.get_class_like()?;
     if let Some(law) = class.laws.get(&class.method_key(name)) {
         return Some(if block_context.flags.inside_law_body() {
@@ -616,10 +580,7 @@ where
 
 /// Whether the source holds `name` where it stands, as every name code writes does. The PHP a pattern runs as calls
 /// PHP's type tests by name, as `is_string` at the type `string`, spec section 21, and no source writes those names.
-fn is_written<A>(context: &Context<'_, '_, A>, name: &Identifier<'_>) -> bool
-where
-    A: Arena,
-{
+fn is_written(context: &Context<'_, '_>, name: &Identifier<'_>) -> bool {
     context.source_file.contents.get(name.span().to_range_usize()).is_some_and(|written| written == name.value())
 }
 

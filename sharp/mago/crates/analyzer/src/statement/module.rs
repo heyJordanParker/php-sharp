@@ -11,7 +11,6 @@ use std::rc::Rc;
 
 use foldhash::HashMap;
 use foldhash::HashSet;
-use mago_allocator::Arena;
 use mago_codex::identifier::method::MethodIdentifier;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
@@ -77,15 +76,12 @@ use crate::visibility::list_refusing;
 
 /// Checks each binding of `module` where it is written, with every service its class or its expression takes, then
 /// walks the services each one needs for a cycle and for a `scoped` service a `singleton` holds.
-pub(crate) fn analyze_bindings<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub(crate) fn analyze_bindings<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     artifacts: &mut AnalysisArtifacts,
     module: &Module<'arena>,
     metadata: &'ctx ModuleMetadata,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     // Only a test start turns a test module on, so one in a file that holds no test would never run.
     if metadata.kind == ModuleKind::Test && !holds_test(context, metadata) {
         context.collector.report_with_code(
@@ -272,10 +268,7 @@ where
 /// Spec sections 15 and 32: PHP# also creates the class of a listener, a new object for every event, so each
 /// parameter of its main constructor needs a binding as a bound class's does, in the base modules. A problem is
 /// reported at the parameter. `event` is the first event the class listens to.
-pub(crate) fn check_listener_services<A>(context: &mut Context<'_, '_, A>, class: &ClassLikeMetadata, event: Word)
-where
-    A: Arena,
-{
+pub(crate) fn check_listener_services(context: &mut Context<'_, '_>, class: &ClassLikeMetadata, event: Word) {
     let services = Services::reading(context.codebase, Vec::new());
 
     check_class_services(context, &services, class, Builds::Listener(class.original_name, event));
@@ -284,10 +277,7 @@ where
 /// Spec sections 27 and 32: PHP# also creates the class of a program, the class that declares `main`, before it calls
 /// `main`, so each parameter of its main constructor needs a binding as a bound class's does, in the base modules. A
 /// problem is reported at the parameter.
-pub(crate) fn check_program_services<A>(context: &mut Context<'_, '_, A>, class: &ClassLikeMetadata)
-where
-    A: Arena,
-{
+pub(crate) fn check_program_services(context: &mut Context<'_, '_>, class: &ClassLikeMetadata) {
     let services = Services::reading(context.codebase, Vec::new());
 
     check_class_services(context, &services, class, Builds::Program(class.original_name));
@@ -297,10 +287,7 @@ where
 /// that implements its `Extension`, once, with `new`, so the container fills each parameter of their main constructor
 /// as a bound class's: a test class's from its file's test module over the base modules, rebuilt for every test, and an
 /// extension's from the base modules. A problem is reported at the parameter.
-pub(crate) fn check_filled_services<A>(context: &mut Context<'_, '_, A>, class: &ClassLikeMetadata)
-where
-    A: Arena,
-{
+pub(crate) fn check_filled_services(context: &mut Context<'_, '_>, class: &ClassLikeMetadata) {
     let codebase = context.codebase;
     if !is_buildable(class) {
         return;
@@ -332,14 +319,12 @@ where
 /// namespace above it.
 /// Reports each parameter of `class`'s main constructor that `services` can't fill, as `builds` names the class: a
 /// bound class's at the binding's class value, with a note at the parameter.
-fn check_class_services<A>(
-    context: &mut Context<'_, '_, A>,
+fn check_class_services(
+    context: &mut Context<'_, '_>,
     services: &Services<'_>,
     class: &ClassLikeMetadata,
     builds: Builds<'_>,
-) where
-    A: Arena,
-{
+) {
     let Some(constructor) = context.codebase.get_declaring_method(class.name, word("__construct")) else {
         return;
     };
@@ -373,14 +358,12 @@ enum Missing<'ctx> {
 
 /// Reports that the container can't build what `builds` names because it can't fill `parameter`, at a binding's
 /// class value or else at the parameter.
-fn report_missing_service<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_missing_service(
+    context: &mut Context<'_, '_>,
     builds: Builds<'_>,
     missing: Missing<'_>,
     parameter: &FunctionLikeParameterMetadata,
-) where
-    A: Arena,
-{
+) {
     let (name, subject) = match builds {
         Builds::Bound(class, ..) | Builds::Program(class) | Builds::Filled(class) => {
             let name = display_class_like_name(context, class).to_string();
@@ -456,10 +439,7 @@ fn report_missing_service<A>(
 
 /// The expression that creates what `binding`'s class value creates: `new` of its class, or a list of `new` of each
 /// class of its list. A class whose main constructor takes parameters shows them as `(…)`.
-fn binding_expression<A>(context: &Context<'_, '_, A>, binding: &BindingMetadata) -> String
-where
-    A: Arena,
-{
+fn binding_expression(context: &Context<'_, '_>, binding: &BindingMetadata) -> String {
     let creates = |class: Word| {
         let metadata = context.codebase.get_class_like(class);
         let takes =
@@ -769,15 +749,12 @@ impl<'services, 'ctx> Walk<'services, 'ctx> {
 
 /// Spec section 32: a class value is a concrete class of the service, built through its main constructor. The class,
 /// when it is one.
-fn check_class_value<'ctx, A>(
-    context: &mut Context<'ctx, '_, A>,
+fn check_class_value<'ctx>(
+    context: &mut Context<'ctx, '_>,
     service: &TUnion,
     class: Word,
     span: Span,
-) -> Option<&'ctx ClassLikeMetadata>
-where
-    A: Arena,
-{
+) -> Option<&'ctx ClassLikeMetadata> {
     let codebase = context.codebase;
     let Some(metadata) = codebase.get_class_like(class) else {
         report_undefined_type(context, class, span);
@@ -825,14 +802,7 @@ where
     Some(metadata)
 }
 
-fn report_duplicate_binding<A>(
-    context: &mut Context<'_, '_, A>,
-    service: &TUnion,
-    binding: &BindingMetadata,
-    first: Span,
-) where
-    A: Arena,
-{
+fn report_duplicate_binding(context: &mut Context<'_, '_>, service: &TUnion, binding: &BindingMetadata, first: Span) {
     let service_name = display_sharp_type(context, service);
     let target =
         binding.target.map(|target| format!(" for `{}`", display_class_like_name(context, target))).unwrap_or_default();
@@ -848,15 +818,13 @@ fn report_duplicate_binding<A>(
 /// module is, so a service `binding` binds that another module file of the set binds for the same class too is refused,
 /// naming that file. The engine would take the binding of the file whose name sorts first. A test module overrides for
 /// the tests of its own file.
-fn report_binding_of_another_file<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_binding_of_another_file(
+    context: &mut Context<'_, '_>,
     module: &ModuleMetadata,
     service: &TUnion,
     binding: &BindingMetadata,
     key: (Word, Option<Word>),
-) where
-    A: Arena,
-{
+) {
     if module.kind == ModuleKind::Test {
         return;
     }
@@ -898,10 +866,7 @@ fn report_binding_of_another_file<A>(
 /// spec section 15: "An app replaces the dispatcher once at startup". A module below the top one is refused, and
 /// two top modules of the same depth are each refused. A test module replaces it freely, and a package's or the
 /// standard library's binding is never the app's.
-fn check_app_dispatcher<A>(context: &mut Context<'_, '_, A>, module: &ModuleMetadata, binding: &BindingMetadata)
-where
-    A: Arena,
-{
+fn check_app_dispatcher(context: &mut Context<'_, '_>, module: &ModuleMetadata, binding: &BindingMetadata) {
     if module.kind == ModuleKind::Test
         || context.source_file.is_standard_library
         || module.file.as_bytes().starts_with(b"vendor/")
@@ -949,10 +914,7 @@ where
 /// Spec section 32: checks the `imports` line of `metadata`, a folder's module. Each namespace it lists is a namespace
 /// of the project or its libraries that each list above it allows: one a class or function declares, or one an
 /// `extern namespace` line gives a library's folder, spec section 23, as a class import from it resolves.
-pub(crate) fn analyze_imports<A>(context: &mut Context<'_, '_, A>, metadata: &ModuleMetadata)
-where
-    A: Arena,
-{
+pub(crate) fn analyze_imports(context: &mut Context<'_, '_>, metadata: &ModuleMetadata) {
     if metadata.kind != ModuleKind::Base || metadata.imports.is_empty() {
         return;
     }
@@ -991,10 +953,7 @@ where
 /// edges are the project's imports, and the namespace is the unit. The codebase's population finds each cycle once,
 /// [`CodebaseMetadata::import_cycle`], and the error names the namespaces of the cycle, the other file's import that
 /// closes it, and the two ways out.
-pub(crate) fn check_import_cycle<A>(context: &mut Context<'_, '_, A>, span: Span)
-where
-    A: Arena,
-{
+pub(crate) fn check_import_cycle(context: &mut Context<'_, '_>, span: Span) {
     let Some(cycle) = context.codebase.import_cycle(span) else {
         return;
     };
@@ -1024,15 +983,13 @@ where
 /// Dagger and Angular hand a bound class only to what they build. The one place plain PHP gives one is the expression
 /// of the binding that binds it, when it is a plain PHP class: there a framework's object enters the container, as
 /// C#'s `services.AddScoped<T>(sp => …)` adapts one.
-pub(crate) fn report_bound_from_plain_php<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn report_bound_from_plain_php(
+    context: &mut Context<'_, '_>,
     artifacts: &AnalysisArtifacts,
     call: &Call<'_>,
     narrowed: &[Word],
     span: Span,
-) where
-    A: Arena,
-{
+) {
     let codebase = context.codebase;
     let is_plain_php = artifacts.get_callees(call).any(|target| match target {
         CallTarget::FunctionLike { callee, .. } | CallTarget::MagicMethod { callee, .. } => {
@@ -1103,10 +1060,7 @@ pub(crate) fn enclosing_binding(codebase: &CodebaseMetadata, span: Span) -> Opti
 /// Spec section 32: whether the PHP# code of the analyzed file imports `name`, the full name of a class-like, of a
 /// namespace, or of a namespace's function or constant, past each list that covers its namespace. Reports at `span`,
 /// and returns false, when a [list refuses](list_refusing) it. No list refuses an import of a test file.
-pub(crate) fn check_listed_import<A>(context: &mut Context<'_, '_, A>, name: &[u8], span: Span) -> bool
-where
-    A: Arena,
-{
+pub(crate) fn check_listed_import(context: &mut Context<'_, '_>, name: &[u8], span: Span) -> bool {
     let namespace = context.scope.namespace_name().unwrap_or_default();
     let Some(module) = list_refusing(context.codebase, context.source_file.id, namespace, name) else {
         return true;
@@ -1124,10 +1078,7 @@ where
 }
 
 /// Reports that `binding` needs itself through the classes of `cycle`, at the binding `at`.
-fn report_cycle<A>(context: &mut Context<'_, '_, A>, binding: &BindingMetadata, cycle: &[Word], at: &BindingMetadata)
-where
-    A: Arena,
-{
+fn report_cycle(context: &mut Context<'_, '_>, binding: &BindingMetadata, cycle: &[Word], at: &BindingMetadata) {
     let service_name = display_sharp_type(context, &binding.service.type_union);
     let through = cycle
         .iter()
@@ -1145,14 +1096,12 @@ where
 
 /// Reports that `class` takes the transient `Disposable` service of `transient`, and so owns it, without being
 /// `Disposable`, at the binding `at`.
-fn report_undisposed_owner<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_undisposed_owner(
+    context: &mut Context<'_, '_>,
     transient: &BindingMetadata,
     class: &ClassLikeMetadata,
     at: &BindingMetadata,
-) where
-    A: Arena,
-{
+) {
     let service_name = display_sharp_type(context, &transient.service.type_union);
     let class_name = display_class_like_name(context, class.original_name);
     let mut issue = Issue::error(format!(
@@ -1168,14 +1117,12 @@ fn report_undisposed_owner<A>(
 }
 
 /// Reports that the singleton `binding` holds the scoped `captive`, at the binding `at`.
-fn report_captive<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_captive(
+    context: &mut Context<'_, '_>,
     binding: &BindingMetadata,
     captive: &BindingMetadata,
     at: &BindingMetadata,
-) where
-    A: Arena,
-{
+) {
     let service_name = display_sharp_type(context, &binding.service.type_union);
     let scoped_name = display_sharp_type(context, &captive.service.type_union);
     let mut issue = Issue::error(format!(
@@ -1255,10 +1202,7 @@ const EXTENSION: &str = "PHPUnit\\Runner\\Extension\\Extension";
 /// Whether the file that declares `module`, a test module, holds a test, which alone turns a test module on, spec
 /// section 32: it is a test file, in a folder `composer.json` lists under `autoload-dev`, and its class isn't abstract
 /// and extends PHPUnit's `TestCase`, directly or through a parent, so PHPUnit runs its tests.
-fn holds_test<A>(context: &Context<'_, '_, A>, module: &ModuleMetadata) -> bool
-where
-    A: Arena,
-{
+fn holds_test(context: &Context<'_, '_>, module: &ModuleMetadata) -> bool {
     context.source_file.folder_namespace == Some(FolderNamespace::Test)
         && context.codebase.class_likes.values().any(|class| {
             class.span.file_id == module.span.file_id

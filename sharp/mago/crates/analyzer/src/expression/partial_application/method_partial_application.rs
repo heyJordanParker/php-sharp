@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::ttype::expander::get_parameter_dependent_signature_of_function_like_identifier;
 use mago_codex::ttype::expander::get_signature_of_function_like_identifier;
@@ -29,15 +28,12 @@ use crate::resolver::method::resolve_method_targets;
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for MethodPartialApplication<'arena> {
     #[allow(clippy::expect_used)]
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         let method_resolution =
             resolve_method_targets(context, block_context, artifacts, self.object, &self.method, false, self.span())?;
 

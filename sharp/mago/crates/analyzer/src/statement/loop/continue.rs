@@ -1,6 +1,5 @@
 use std::rc::Rc;
 
-use mago_allocator::Arena;
 use mago_codex::ttype::add_optional_union_type_rc;
 use mago_codex::ttype::combine_union_types;
 use mago_codex::ttype::combiner::CombinerOptions;
@@ -19,15 +18,12 @@ use crate::context::scope::control_action::ControlAction;
 use crate::error::AnalysisError;
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for Continue<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         let levels = match &self.label {
             Some(label) => super::get_named_loop_levels(block_context, label),
             None => super::parse_control_flow_level(

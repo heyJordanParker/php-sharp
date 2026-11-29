@@ -102,15 +102,12 @@ pub(crate) mod static_property_assignment;
 /// is not null, spec section 14.4, so its read of `target` is never the `null` those links give, and may run where the
 /// receivers read as not null. The write judges each `?.` of `target` with the receivers' own types, so the read
 /// reports none of them as redundant.
-pub(crate) fn read_before_write<'ctx, 'arena, A, T>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub(crate) fn read_before_write<'ctx, 'arena, T>(
+    context: &mut Context<'ctx, 'arena>,
     artifacts: &mut AnalysisArtifacts,
     target: &Expression<'_>,
-    read: impl FnOnce(&mut Context<'ctx, 'arena, A>, &mut AnalysisArtifacts) -> T,
-) -> (T, Option<IssueCollection>)
-where
-    A: Arena,
-{
+    read: impl FnOnce(&mut Context<'ctx, 'arena>, &mut AnalysisArtifacts) -> T,
+) -> (T, Option<IssueCollection>) {
     if !context.dialect.is_sharp() {
         return (read(context, artifacts), None);
     }
@@ -133,14 +130,11 @@ where
 /// Runs `write`, the write of an assignment operation whose read reported `read`. A PHP# place is refused once, so the
 /// write reports no issue its read already reported, with the same code and message at the same place, as `+=` on an
 /// index of a `Set` or an `int` would. A different refusal at that place still reports. PHP reports both.
-pub(crate) fn write_after_read<'ctx, 'arena, A, T>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub(crate) fn write_after_read<'ctx, 'arena, T>(
+    context: &mut Context<'ctx, 'arena>,
     read: Option<&IssueCollection>,
-    write: impl FnOnce(&mut Context<'ctx, 'arena, A>) -> T,
-) -> T
-where
-    A: Arena,
-{
+    write: impl FnOnce(&mut Context<'ctx, 'arena>) -> T,
+) -> T {
     let Some(read) = read else {
         return write(context);
     };
@@ -170,8 +164,8 @@ pub(crate) enum PropertyWriteKind {
 /// as [`get_set_literal_type`] does. `source_type` is what `=` writes. `??=` writes `source` only when `target` is
 /// `null`, so it keeps what `target` held without `null` beside the retyped `source`. `None` when nothing is retyped.
 /// The write runs in `function_like`.
-pub(crate) fn get_written_literal_type<A>(
-    context: &Context<'_, '_, A>,
+pub(crate) fn get_written_literal_type(
+    context: &Context<'_, '_>,
     artifacts: &mut AnalysisArtifacts,
     target: &Expression<'_>,
     source: Option<&Expression<'_>>,
@@ -179,10 +173,7 @@ pub(crate) fn get_written_literal_type<A>(
     declared: &TUnion,
     coalesce: bool,
     function_like: Option<&FunctionLikeMetadata>,
-) -> Option<TUnion>
-where
-    A: Arena,
-{
+) -> Option<TUnion> {
     let set_literal_type = |artifacts: &mut AnalysisArtifacts| {
         source.and_then(|source| get_set_literal_type(context, artifacts, source, declared, function_like))
     };
@@ -208,15 +199,12 @@ where
 }
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for Assignment<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         analyze_assignment(
             context,
             block_context,
@@ -230,8 +218,8 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Assignment<'arena> {
     }
 }
 
-pub fn analyze_assignment<'ctx, 'ast, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub fn analyze_assignment<'ctx, 'ast, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     assignment_span: Option<Span>,
@@ -239,10 +227,7 @@ pub fn analyze_assignment<'ctx, 'ast, 'arena, A>(
     mut assignment_operator: Option<&AssignmentOperator>,
     source_expression: Option<&'ast Expression<'arena>>,
     source_type: Option<TUnion>,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     if let Some(AssignmentOperator::Assign(_)) = assignment_operator {
         assignment_operator = None;
     }
@@ -515,10 +500,7 @@ where
 
 /// The value of a write to `target` that writes `written`. A PHP# write through `?.` that a null receiver skips gives
 /// null, spec section 14.4.
-pub(crate) fn write_value<A>(context: &Context<'_, '_, A>, target: &Expression<'_>, written: Rc<TUnion>) -> Rc<TUnion>
-where
-    A: Arena,
-{
+pub(crate) fn write_value(context: &Context<'_, '_>, target: &Expression<'_>, written: Rc<TUnion>) -> Rc<TUnion> {
     if context.dialect.is_sharp() && expression_is_nullsafe(target) {
         Rc::new(TUnion::clone(&written).as_nullable())
     } else {
@@ -526,14 +508,12 @@ where
     }
 }
 
-fn add_nullsafe_assignment_clauses<'ctx, 'arena, A>(
+fn add_nullsafe_assignment_clauses<'ctx, 'arena>(
     target_variable_id: Word,
     source_expression: &Expression<'arena>,
-    context: &Context<'ctx, 'arena, A>,
+    context: &Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
-) where
-    A: Arena,
-{
+) {
     for base in get_nullsafe_base_expressions(source_expression) {
         let Some(base_id) = get_block_expression_id(base, context, block_context) else {
             continue;
@@ -562,8 +542,8 @@ fn add_nullsafe_assignment_clauses<'ctx, 'arena, A>(
     }
 }
 
-pub(crate) fn assign_to_expression<'ctx, 'ast, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub(crate) fn assign_to_expression<'ctx, 'ast, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     target_expression: &'ast Expression<'arena>,
@@ -572,10 +552,7 @@ pub(crate) fn assign_to_expression<'ctx, 'ast, 'arena, A>(
     mut source_type: Rc<TUnion>,
     destructuring: bool,
     property_write_kind: PropertyWriteKind,
-) -> Result<bool, AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<bool, AnalysisError> {
     if let Some(target_expression_id) = target_expression_id {
         artifacts.record_loop_assignment_target(target_expression_id);
     }
@@ -728,14 +705,12 @@ where
     Ok(true)
 }
 
-fn analyze_reference_assignment<'ctx, 'ast, 'arena, A>(
-    context: &Context<'ctx, 'arena, A>,
+fn analyze_reference_assignment<'ctx, 'ast, 'arena>(
+    context: &Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     target_expression: &'ast Expression<'arena>,
     source_expression: &'ast Expression<'arena>,
-) where
-    A: Arena,
-{
+) {
     let Expression::UnaryPrefix(UnaryPrefix {
         operator: UnaryPrefixOperator::Reference(_),
         operand: referenced_expression,
@@ -767,8 +742,8 @@ fn analyze_reference_assignment<'ctx, 'ast, 'arena, A>(
     }
 }
 
-pub fn analyze_assignment_to_variable<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub fn analyze_assignment_to_variable<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     variable_span: Span,
@@ -776,9 +751,7 @@ pub fn analyze_assignment_to_variable<'ctx, 'arena, A>(
     mut assigned_type: Rc<TUnion>,
     variable_id: Word,
     destructuring: bool,
-) where
-    A: Arena,
-{
+) {
     if let Some(constraint) = block_context.by_reference_constraints.get(&variable_id) {
         if let Some(constraint_type) = constraint.constraint_type.as_ref()
             && !union_comparator::is_contained_by(
@@ -1104,18 +1077,15 @@ pub fn analyze_assignment_to_variable<'ctx, 'arena, A>(
     block_context.variables_possibly_in_scope.insert(variable_id);
 }
 
-fn analyze_destructuring<'ctx, 'ast, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn analyze_destructuring<'ctx, 'ast, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     target_span: Span, // the span of the destructuring target ( list or array )
     source_expression: Option<&'ast Expression<'arena>>, // the expression being destructured
     array_type: &TUnion, // the type of the array being destructured
     target_elements: &'ast [ArrayElement<'arena>], // the elements being destructured
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     let mut non_array = false;
     let mut add_null = false;
     let mut null_source = false;
@@ -1411,14 +1381,12 @@ where
     Ok(())
 }
 
-fn check_list_destructure_keys<'arena, A>(
-    context: &mut Context<'_, 'arena, A>,
+fn check_list_destructure_keys<'arena>(
+    context: &mut Context<'_, 'arena>,
     target_span: Span,
     source_expression: Option<&Expression<'arena>>,
     array_type: &TUnion,
-) where
-    A: Arena,
-{
+) {
     let mut has_string_signal = false;
     let mut has_negative_signal = false;
 
@@ -1523,15 +1491,12 @@ fn check_list_destructure_keys<'arena, A>(
     }
 }
 
-fn analyze_assignment_target<'ctx, 'arena, A>(
+fn analyze_assignment_target<'ctx, 'arena>(
     expression: &Expression<'arena>,
-    context: &mut Context<'ctx, 'arena, A>,
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     match expression {
         Expression::Variable(Variable::Nested(nested)) => {
             nested.variable.analyze(context, block_context, artifacts)?;
@@ -1574,16 +1539,14 @@ where
     Ok(())
 }
 
-fn handle_assignment_with_boolean_logic<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn handle_assignment_with_boolean_logic<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &AnalysisArtifacts,
     variable_expression_id: Span,
     source_expression: &Expression<'arena>,
     variable_id: Word,
-) where
-    A: Arena,
-{
+) {
     let Some(right_clauses) = get_formula(
         source_expression.span(),
         source_expression.span(),
@@ -1627,15 +1590,12 @@ fn handle_assignment_with_boolean_logic<'ctx, 'arena, A>(
 
 /// The type an assignment's target declares: a typed PHP# local's type, or the type of a property of `this` as `this`
 /// reads it, with the type arguments its class's header names.
-fn declared_target_type<A>(
+fn declared_target_type(
     target_expression: &Expression<'_>,
     target_variable_id: Option<&Word>,
-    context: &Context<'_, '_, A>,
+    context: &Context<'_, '_>,
     block_context: &BlockContext<'_>,
-) -> Option<Rc<TUnion>>
-where
-    A: Arena,
-{
+) -> Option<Rc<TUnion>> {
     if let Some((local_type, _)) = target_variable_id.and_then(|variable_id| block_context.local_types.get(variable_id))
     {
         return Some(Rc::clone(local_type));

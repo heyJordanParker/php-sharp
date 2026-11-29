@@ -1,8 +1,8 @@
+use mago_allocator::LocalArena;
 use std::sync::Arc;
 
 use foldhash::HashMap;
 use foldhash::HashSet;
-use mago_allocator::Arena;
 use mago_word::Word;
 use mago_word::WordMap;
 use mago_word::WordSet;
@@ -47,14 +47,10 @@ pub mod block_flags;
 pub mod scope;
 pub mod utils;
 
-#[derive(Debug)]
 #[allow(clippy::field_scoped_visibility_modifiers)]
 #[allow(clippy::struct_field_names)]
-pub struct Context<'ctx, 'arena, A>
-where
-    A: Arena,
-{
-    pub(super) arena: &'arena A,
+pub struct Context<'ctx, 'arena> {
+    pub(super) arena: &'arena LocalArena,
     pub(super) codebase: &'ctx CodebaseMetadata,
     pub(super) source_file: &'ctx File,
     /// The dialect of the analyzed program.
@@ -69,7 +65,7 @@ where
     /// The name each import of a `.sharp` file gives its class, as the file writes it: the name after `as`, or else the
     /// last segment of the class name. Keyed by the lowercase full name of the class. Shared as `scope` is.
     pub(super) imported_names: Arc<WordMap<Word>>,
-    pub(super) collector: Collector<'ctx, 'arena, A>,
+    pub(super) collector: Collector<'ctx, 'arena, LocalArena>,
     pub(super) statement_span: Span,
     pub(super) plugin_registry: &'ctx PluginRegistry,
     pub(super) external_analysis_session: Option<&'ctx ExternalAnalysisSession>,
@@ -97,12 +93,9 @@ where
     pub(crate) local_changes: HashSet<Span>,
 }
 
-impl<'ctx, 'arena, A> Context<'ctx, 'arena, A>
-where
-    A: Arena,
-{
+impl<'ctx, 'arena> Context<'ctx, 'arena> {
     pub fn new(
-        arena: &'arena A,
+        arena: &'arena LocalArena,
         codebase: &'ctx CodebaseMetadata,
         source: &'ctx File,
         dialect: Dialect,
@@ -110,7 +103,7 @@ where
         settings: &'ctx Settings,
         statement_span: Span,
         comments: &'arena [Trivia<'arena>],
-        collector: Collector<'ctx, 'arena, A>,
+        collector: Collector<'ctx, 'arena, LocalArena>,
         plugin_registry: &'ctx PluginRegistry,
         external_analysis_session: Option<&'ctx ExternalAnalysisSession>,
         additional_symbol_references: Option<&'ctx SymbolReferences>,
@@ -239,12 +232,12 @@ where
     pub fn get_assertion_context_from_block(
         &self,
         block_context: &BlockContext<'ctx>,
-    ) -> AssertionContext<'ctx, 'arena, A> {
+    ) -> AssertionContext<'ctx, 'arena> {
         self.get_assertion_context(block_context.scope.get_class_like_name())
     }
 
     #[inline]
-    pub fn get_assertion_context(&self, this_class_name: Option<Word>) -> AssertionContext<'ctx, 'arena, A> {
+    pub fn get_assertion_context(&self, this_class_name: Option<Word>) -> AssertionContext<'ctx, 'arena> {
         AssertionContext {
             arena: self.arena,
             resolved_names: self.resolved_names,
@@ -291,7 +284,7 @@ where
         elements
     }
 
-    pub fn record<T>(&mut self, callback: impl FnOnce(&mut Context<'ctx, 'arena, A>) -> T) -> (T, IssueCollection) {
+    pub fn record<T>(&mut self, callback: impl FnOnce(&mut Context<'ctx, 'arena>) -> T) -> (T, IssueCollection) {
         self.collector.start_recording();
         let result = callback(self);
         let issues = self.collector.finish_recording().unwrap_or_default();

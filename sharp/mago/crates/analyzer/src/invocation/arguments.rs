@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use foldhash::HashMap;
 
-use mago_allocator::Arena;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::ttype::TType;
@@ -144,18 +143,15 @@ pub(super) fn record_received_argument_type(
 /// are one PHP array key, as `5` and `"5"` are, fails where it crosses, since only its data shows that. A reference
 /// parameter that takes an array refuses a value that may be several collections, since the array plain PHP writes
 /// back doesn't say which of them it is. Returns whether the parameter takes the argument, false when it refused the call.
-pub(super) fn check_array_crossing<A>(
-    context: &mut Context<'_, '_, A>,
+pub(super) fn check_array_crossing(
+    context: &mut Context<'_, '_>,
     passed: &TUnion,
     parameter: InvocationTargetParameter<'_>,
     parameter_type: &TUnion,
     argument_offset: usize,
     input_expression: &Expression<'_>,
     invocation_target: &InvocationTarget<'_>,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     let refused_key = parameter_type
         .types
         .iter()
@@ -246,8 +242,8 @@ pub(super) fn is_array_multisort(invocation_target: &InvocationTarget<'_>) -> bo
 }
 
 /// Analyzes an argument expression and stores its inferred type.
-pub fn analyze_and_store_argument_type<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub fn analyze_and_store_argument_type<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     invocation_target: &InvocationTarget<'ctx>,
@@ -256,10 +252,7 @@ pub fn analyze_and_store_argument_type<'ctx, 'arena, A>(
     analyzed_argument_types: &mut HashMap<usize, (TUnion, Span)>,
     referenced_parameter: bool,
     expected_type: Option<&TUnion>,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     if argument_offset != usize::MAX && analyzed_argument_types.contains_key(&argument_offset) {
         return Ok(());
     }
@@ -319,14 +312,11 @@ where
 
 /// `parameter_type` as an issue shows it. A type parameter of a PHP# collection method that the call left open, as `R`
 /// of `flatMap`, shows as its bound, as TypeScript shows `unknown`, since no code the user writes names it.
-fn shown_parameter_type<'parameter, A>(
-    context: &Context<'_, '_, A>,
+fn shown_parameter_type<'parameter>(
+    context: &Context<'_, '_>,
     invocation_target: &InvocationTarget<'_>,
     parameter_type: &'parameter TUnion,
-) -> Cow<'parameter, TUnion>
-where
-    A: Arena,
-{
+) -> Cow<'parameter, TUnion> {
     let (Some(FunctionLikeIdentifier::Method(class, _)), Some(metadata)) =
         (invocation_target.get_function_like_identifier(), invocation_target.get_function_like_metadata())
     else {
@@ -350,16 +340,13 @@ where
 /// one the shape declares, unless the shape is open, its value fits the key's type, and it gives every key the shape
 /// requires. Gives `false` after reporting each misfit, or `None` where the literal fits, or the argument is no such
 /// literal with keys fixed at compile time, which the parameter's type then checks as any other value.
-fn check_map_literal_shape<A>(
-    context: &mut Context<'_, '_, A>,
+fn check_map_literal_shape(
+    context: &mut Context<'_, '_>,
     artifacts: &AnalysisArtifacts,
     parameter_type: &TUnion,
     argument: &Expression<'_>,
     invocation_target: &InvocationTarget<'_>,
-) -> Option<bool>
-where
-    A: Arena,
-{
+) -> Option<bool> {
     if !context.dialect.is_sharp() || !context.source_file.is_project || !parameter_type.is_single() {
         return None;
     }
@@ -384,7 +371,7 @@ where
     let target = invocation_target.guess_name(context);
     let shown = parameter_type.get_id();
     let mut fits = true;
-    let mut report = |context: &mut Context<'_, '_, A>, message: String, span: Span| {
+    let mut report = |context: &mut Context<'_, '_>, message: String, span: Span| {
         fits = false;
         context.collector.report_with_code(
             IssueCode::InvalidArgument,
@@ -436,18 +423,15 @@ where
     (!fits).then_some(false)
 }
 
-pub fn verify_argument_type<'arena, A>(
-    context: &mut Context<'_, 'arena, A>,
+pub fn verify_argument_type<'arena>(
+    context: &mut Context<'_, 'arena>,
     artifacts: &AnalysisArtifacts,
     input_type: &TUnion,
     parameter_type: &TUnion,
     argument_offset: usize,
     input_expression: &Expression<'arena>,
     invocation_target: &InvocationTarget<'_>,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     let target_kind_str = invocation_target.guess_kind(context);
     let effective_parameter_name = invocation_target.get_effective_parameter_name(argument_offset);
     let argument_label = effective_parameter_name.map_or_else(
@@ -1029,12 +1013,9 @@ fn effects_outside(codebase: &CodebaseMetadata, input_type: &TUnion, parameter_t
 /// a pure one with `uses none`, since one without `uses` takes on each caller's effects, and a constructor parameter
 /// that declares a field writes it as the field does, pure without `uses`. A parameter written as a type parameter, as
 /// `List.add`'s `T item`, takes the type its type argument writes.
-pub(super) fn display_for_parameter<A>(
+pub(super) fn display_for_parameter(
     parameter: Option<InvocationTargetParameter<'_>>,
-) -> fn(&Context<'_, '_, A>, &TUnion) -> String
-where
-    A: Arena,
-{
+) -> fn(&Context<'_, '_>, &TUnion) -> String {
     match parameter {
         Some(InvocationTargetParameter::FunctionLike(metadata))
             if !metadata.flags.is_promoted_property()
@@ -1075,14 +1056,11 @@ fn get_list_accepting_set_type(parameter_type: &TUnion) -> Option<TUnion> {
 /// Gets the element type when unpacking an argument with the spread operator. In PHP# a type that may not be iterable
 /// adds no element type, as `report_non_list_spread` reports it, and neither does an empty list, as in
 /// `Math.max(0, ...[])`, so a value of only such types gives `None`.
-pub fn get_unpacked_argument_type<A>(
-    context: &mut Context<'_, '_, A>,
+pub fn get_unpacked_argument_type(
+    context: &mut Context<'_, '_>,
     argument_value_type: &TUnion,
     span: Span,
-) -> Option<TUnion>
-where
-    A: Arena,
-{
+) -> Option<TUnion> {
     let mut potential_element_types = Vec::new();
     let mut reported_an_error = false;
 
@@ -1151,10 +1129,7 @@ where
 /// Reports a spread, in a PHP# file, of a value that may not be a list, such as an `array<string, int>`, a
 /// `Traversable` or an `int`, whatever parameters it fills. Spec section 7 spreads an existing list, and `[]` is the
 /// empty one.
-pub fn report_non_list_spread<A>(context: &mut Context<'_, '_, A>, argument_value_type: &TUnion, span: Span)
-where
-    A: Arena,
-{
+pub fn report_non_list_spread(context: &mut Context<'_, '_>, argument_value_type: &TUnion, span: Span) {
     if !context.dialect.is_sharp() {
         return;
     }

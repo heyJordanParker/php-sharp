@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_bytes::BytesDisplay;
 use mago_word::Word;
 use mago_word::word;
@@ -277,15 +276,12 @@ impl ResolvedClassname {
 /// The code uses the class it names, spec section 5, whichever class declares the member it reaches through it, as
 /// `Widget::make()` uses `Widget` when its parent declares `make`. A name of a class alias uses the alias, which the
 /// codebase resolves to its target.
-fn resolve_named_class<A>(
-    context: &mut Context<'_, '_, A>,
+fn resolve_named_class(
+    context: &mut Context<'_, '_>,
     block_context: &BlockContext<'_>,
     artifacts: &mut AnalysisArtifacts,
     name_node: &Identifier<'_>,
-) -> ResolvedClassname
-where
-    A: Arena,
-{
+) -> ResolvedClassname {
     let fqcn = word(context.resolved_names.get(name_node));
     artifacts.symbol_references.add_reference_to_symbol(&block_context.scope, context.codebase.class_key(fqcn), false);
 
@@ -317,14 +313,11 @@ fn defaults_user<'ctx>(
 /// interface's default body, which [`resolve_method_from_metadata`](crate::resolver::static_method) finds in the trait
 /// of its default bodies. The class must implement the interface. The PHP# class that uses the trait keeps each body
 /// under a protected name its subclasses call too, which a plain PHP class that uses it gives none.
-fn resolve_super_of<A>(
-    context: &mut Context<'_, '_, A>,
+fn resolve_super_of(
+    context: &mut Context<'_, '_>,
     block_context: &BlockContext<'_>,
     super_of: &SuperOf<'_>,
-) -> ResolvedClassname
-where
-    A: Arena,
-{
+) -> ResolvedClassname {
     let interface_name = word(context.resolved_names.get(&super_of.interface));
     let interface = context.codebase.get_interface(interface_name);
     let interface_display =
@@ -386,15 +379,12 @@ where
 /// Resolves a PHP# type parameter written as a class, in `new TItem(…)` or `TItem.make()`: the class of the type
 /// argument the code runs with, as `typeof(TItem)` gives it, which is any class its bound holds. `new` of it gives a
 /// `TItem`. A type parameter whose bound holds a type that is not a class can't be one.
-fn resolve_type_parameter<'ctx, A>(
-    context: &mut Context<'ctx, '_, A>,
+fn resolve_type_parameter<'ctx>(
+    context: &mut Context<'ctx, '_>,
     block_context: &BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     name: &Identifier<'_>,
-) -> Vec<ResolvedClassname>
-where
-    A: Arena,
-{
+) -> Vec<ResolvedClassname> {
     let parameter = get_type_from_hint(context, block_context, artifacts, &Hint::Identifier(*name));
     artifacts.record_tested_type(name, parameter.clone());
 
@@ -462,15 +452,13 @@ pub(crate) fn holds_no_class(class_value_type: &TUnion) -> bool {
 /// says, "creates objects" for `new (value)()`. The class value of a type parameter is reported as the type parameter
 /// is where it is written as a class. The
 /// caller types the refused expression `TAtomic::Error`, so nothing reports again on it.
-pub(crate) fn report_class_value_of_no_class<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn report_class_value_of_no_class(
+    context: &mut Context<'_, '_>,
     value: &Expression<'_>,
     value_type: &TUnion,
     does: &str,
     help: &str,
-) where
-    A: Arena,
-{
+) {
     let parameter = value_type.types.iter().find_map(|atomic| match atomic {
         TAtomic::Scalar(TScalar::ClassLikeString(TClassLikeString::Generic { parameter_name, .. })) => {
             Some(parameter_name)
@@ -525,15 +513,12 @@ pub(crate) fn generic_class_type<'artifacts>(
 /// Counter<Order>`, which the type argument the code runs with fits, as a class value takes those its type names, spec
 /// section 11. PHP#'s `Self` takes its class's own type parameters, as `Counter<T>` names them inside `Counter`, spec
 /// section 25.
-pub(crate) fn statics_type_arguments<A>(
-    context: &Context<'_, '_, A>,
+pub(crate) fn statics_type_arguments(
+    context: &Context<'_, '_>,
     block_context: &BlockContext<'_>,
     artifacts: &AnalysisArtifacts,
     class_expression: &Expression<'_>,
-) -> Option<Vec<TUnion>>
-where
-    A: Arena,
-{
+) -> Option<Vec<TUnion>> {
     if let Expression::Self_(_) = class_expression.unparenthesized()
         && context.dialect.is_sharp()
     {
@@ -561,16 +546,13 @@ where
 ///
 /// It reports errors for syntactically invalid uses (e.g., `self` outside a class)
 /// or when an expression's type is fundamentally incompatible with being a class name.
-pub fn resolve_classnames_from_expression<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub fn resolve_classnames_from_expression<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     class_expression: &Expression<'arena>,
     class_is_analyzed: bool,
-) -> Result<Vec<ResolvedClassname>, AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<Vec<ResolvedClassname>, AnalysisError> {
     let mut possible_types = vec![];
     match class_expression.unparenthesized() {
         Expression::Identifier(name_node) if context.resolved_names.is_type_parameter(name_node) => {
@@ -911,13 +893,7 @@ pub fn get_class_name_from_atomic(codebase: &CodebaseMetadata, atomic: &TAtomic)
     get_class_name_from_atomic_impl(codebase, atomic, None)
 }
 
-fn get_intersections_from_metadata<A>(
-    context: &Context<'_, '_, A>,
-    metadata: &ClassLikeMetadata,
-) -> Vec<ResolvedClassname>
-where
-    A: Arena,
-{
+fn get_intersections_from_metadata(context: &Context<'_, '_>, metadata: &ClassLikeMetadata) -> Vec<ResolvedClassname> {
     if metadata.kind.is_enum() {
         return vec![];
     }
@@ -952,10 +928,7 @@ where
     intersections
 }
 
-pub fn report_non_existent_class_like<A>(context: &mut Context<'_, '_, A>, span: Span, classname: Word)
-where
-    A: Arena,
-{
+pub fn report_non_existent_class_like(context: &mut Context<'_, '_>, span: Span, classname: Word) {
     if report_missing_class(context, classname.as_bytes(), span) {
         return;
     }
@@ -980,10 +953,7 @@ where
 /// - the short name of exactly one class-like the file doesn't import, as `Math` (spec section 23), which is never PHP's
 ///   `Closure`, as [`is_php_closure`] says, nor a class only the standard library names, as [`is_hidden_php_class`]
 ///   says.
-pub(crate) fn report_unknown_sharp_class<A>(context: &mut Context<'_, '_, A>, name: &[u8], span: Span) -> bool
-where
-    A: Arena,
-{
+pub(crate) fn report_unknown_sharp_class(context: &mut Context<'_, '_>, name: &[u8], span: Span) -> bool {
     if !context.dialect.is_sharp() {
         return false;
     }
@@ -1037,10 +1007,7 @@ where
 /// the code meant, as [`report_unknown_sharp_class`] says, or else the missing type by its PHP# name, as
 /// [`report_missing_sharp_type`] says. Returns whether it reported, which it does in every `.sharp` file, so a plain
 /// PHP file alone keeps the caller's own error for a name that is no PHP# type's.
-pub(crate) fn report_missing_class<A>(context: &mut Context<'_, '_, A>, name: &[u8], span: Span) -> bool
-where
-    A: Arena,
-{
+pub(crate) fn report_missing_class(context: &mut Context<'_, '_>, name: &[u8], span: Span) -> bool {
     // A PHP# type written in another case names nothing, from any code, and the error names the type, spec section 24.
     if crate::utils::casing::report_sharp_class_like_in_another_case(context, name, span) {
         return true;
@@ -1058,10 +1025,7 @@ where
 /// Reports the class `name`, which no analyzed file or stub declares, by its PHP# name, where Mago reports a PHP class
 /// form, so no message on a `.sharp` file names one. A name one `Error` or `Exception` ending away from a class the file
 /// reaches by its bare name gets that class suggested, as `OutOfRangeError` gets `OutOfRangeException`.
-fn report_missing_sharp_type<A>(context: &mut Context<'_, '_, A>, name: &[u8], span: Span)
-where
-    A: Arena,
-{
+fn report_missing_sharp_type(context: &mut Context<'_, '_>, name: &[u8], span: Span) {
     let name = mago_bytes::trim_start_byte(name, b'\\');
     let short = short_name(name);
     let written = short.as_bytes();
@@ -1089,10 +1053,7 @@ where
 /// Reports `name`, written at `span` in a PHP# file where it names nothing, as the PHP# keyword it spells in another
 /// case, as `this` for `THIS`, and returns whether it reported. Spec section 2: a keyword in another case is an
 /// ordinary name, so only a name that names nothing gets the keyword suggested.
-pub(crate) fn report_keyword_in_another_case<A>(context: &mut Context<'_, '_, A>, name: &[u8], span: Span) -> bool
-where
-    A: Arena,
-{
+pub(crate) fn report_keyword_in_another_case(context: &mut Context<'_, '_>, name: &[u8], span: Span) -> bool {
     let Some(keyword) = SHARP_KEYWORDS
         .into_iter()
         .find(|keyword| keyword.as_bytes() != name && keyword.as_bytes().eq_ignore_ascii_case(name))
@@ -1109,10 +1070,7 @@ where
 /// Reports the full class name `full_name`, written at `span` in a PHP# file's code, which spec section 23 keeps in
 /// `import` lines, with the import to add. A full name counts as an import, spec section 32, so a class outside the
 /// lists of the file's namespace is reported as that import would be. Returns true.
-pub(crate) fn report_full_class_name<A>(context: &mut Context<'_, '_, A>, full_name: &[u8], span: Span) -> bool
-where
-    A: Arena,
-{
+pub(crate) fn report_full_class_name(context: &mut Context<'_, '_>, full_name: &[u8], span: Span) -> bool {
     if !check_listed_import(context, full_name, span) {
         return true;
     }
@@ -1137,10 +1095,7 @@ where
 /// `class` of the codebase that has it, as `Json` names `Sharp.Encoding.Json` (spec section 23), with the import to add.
 /// Returns whether it reported. A class of `Sharp.Internal`, which only the standard library imports (spec section
 /// 15), gets no import.
-fn report_not_imported<A>(context: &mut Context<'_, '_, A>, name: &[u8], class: Word, span: Span) -> bool
-where
-    A: Arena,
-{
+fn report_not_imported(context: &mut Context<'_, '_>, name: &[u8], class: Word, span: Span) -> bool {
     if context.scope.resolve(NameKind::Default, name).1
         || (!context.source_file.is_standard_library && is_sharp_internal(class.as_bytes()))
     {

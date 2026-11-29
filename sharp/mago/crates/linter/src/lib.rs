@@ -40,20 +40,14 @@ pub mod rule_meta;
 pub mod scope;
 pub mod settings;
 
-#[derive(Debug, Clone)]
-pub struct Linter<'arena, A>
-where
-    A: Arena,
-{
-    arena: &'arena A,
+#[derive(Clone)]
+pub struct Linter<'arena> {
+    arena: &'arena LocalArena,
     registry: Arc<RuleRegistry>,
     php_version: PHPVersion,
 }
 
-impl<'arena, A> Linter<'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Linter<'arena> {
     /// Creates a new Linter instance.
     ///
     /// # Arguments
@@ -63,7 +57,12 @@ where
     /// * `only` - If `Some`, only the rules with the specified codes will be loaded.
     ///   If `None`, all rules enabled by the settings will be loaded.
     /// * `include_disabled` - If `true`, includes rules that are disabled in the settings.
-    pub fn new(arena: &'arena A, settings: &Settings, only: Option<&[String]>, include_disabled: bool) -> Self {
+    pub fn new(
+        arena: &'arena LocalArena,
+        settings: &Settings,
+        only: Option<&[String]>,
+        include_disabled: bool,
+    ) -> Self {
         Self {
             arena,
             php_version: settings.php_version,
@@ -78,7 +77,7 @@ where
     /// * `arena` - The bump allocator to use for memory management.
     /// * `registry` - The rule registry to use for linting.
     /// * `php_version` - The PHP version to use for linting.
-    pub fn from_registry(arena: &'arena A, registry: Arc<RuleRegistry>, php_version: PHPVersion) -> Self {
+    pub fn from_registry(arena: &'arena LocalArena, registry: Arc<RuleRegistry>, php_version: PHPVersion) -> Self {
         Self { arena, registry, php_version }
     }
 
@@ -164,10 +163,7 @@ fn is_constant_expression_context(kind: NodeKind) -> bool {
     )
 }
 
-fn walk<'ctx, 'arena, A>(root: Node<'ctx, 'arena>, ctx: &mut LintContext<'ctx, 'arena, A>, excluded_rules: &[usize])
-where
-    A: Arena,
-{
+fn walk<'ctx, 'arena>(root: Node<'ctx, 'arena>, ctx: &mut LintContext<'ctx, 'arena>, excluded_rules: &[usize]) {
     enum Op<'ctx, 'arena> {
         Enter(Node<'ctx, 'arena>),
         Exit { in_scope: bool, in_constant_expression: bool },

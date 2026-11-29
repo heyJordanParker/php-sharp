@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_bytes::BytesDisplay;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
 use mago_codex::metadata::machine::MachineMetadata;
@@ -31,10 +30,7 @@ use crate::utils::quoted_source;
 /// Checks the graph of a PHP# machine, spec section 20.2: an entry point or a move reaches every case, a case with no
 /// move out is `final` and a `final` case has none, and every case reaches a `final` one when the machine has one.
 /// Each refusal names the case, at its name.
-pub(crate) fn check_machine<A>(context: &mut Context<'_, '_, A>, machine: &ClassLikeMetadata)
-where
-    A: Arena,
-{
+pub(crate) fn check_machine(context: &mut Context<'_, '_>, machine: &ClassLikeMetadata) {
     let Some(graph) = &machine.machine else {
         return;
     };
@@ -107,13 +103,11 @@ fn reachable(graph: &MachineMetadata, start: impl IntoIterator<Item = Word>) -> 
 /// entry point gave, so it is refused there. An interface's property has no storage and no `set`, so nothing writes
 /// it, and each implementer's own property is checked instead. A computed property stores nothing, so it holds no
 /// machine a write could change, and the stored properties it reads are checked instead.
-pub(crate) fn check_machine_properties<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn check_machine_properties(
+    context: &mut Context<'_, '_>,
     class: &ClassLikeMetadata,
     members: &[ClassLikeMember<'_>],
-) where
-    A: Arena,
-{
+) {
     if class.kind.is_interface() {
         return;
     }
@@ -193,16 +187,14 @@ pub(crate) fn check_machine_properties<A>(
 /// only by a move of the value it holds, called on `place` itself or on a name a type pattern bound from `place`, as
 /// `this.status = draft.pay(5)` after `this.status is OrderStatus.Draft draft`. A constructor may start it with an
 /// entry point of the machine, and so may any write `starts` names: one to a `late` property, and `new`'s initializer.
-pub(crate) fn check_machine_write<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn check_machine_write(
+    context: &mut Context<'_, '_>,
     block_context: &BlockContext<'_>,
     place: &str,
     declared: &TUnion,
     value: &Expression<'_>,
     starts: bool,
-) where
-    A: Arena,
-{
+) {
     let Some(machine) = machine_of(context, declared) else {
         return;
     };
@@ -250,10 +242,7 @@ pub(crate) fn check_machine_write<A>(
 /// bound from `place` that nothing assigns after, spec section 21. A call never changes the name, as `held.remove()`
 /// the binder takes as a write from its name alone, since spec section 26 lets only a collection's extension take its
 /// receiver by `ref`, and a case's value is no collection.
-fn holds_value_of<A>(context: &Context<'_, '_, A>, receiver: &Expression<'_>, place: &str) -> bool
-where
-    A: Arena,
-{
+fn holds_value_of(context: &Context<'_, '_>, receiver: &Expression<'_>, place: &str) -> bool {
     let receiver = receiver.unparenthesized();
     if quoted_source(context, receiver.span()) == place {
         return true;
@@ -284,16 +273,13 @@ pub(crate) enum CaseMember {
 /// to every case that isn't `final`, so `member` at `span` on `object`, whose type `receiver` is the machine or a union
 /// of its cases, is refused when a case the value may be lacks it, with the test that narrows it to a case that has
 /// it. Returns whether it refused the member.
-pub(crate) fn check_case_member<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn check_case_member(
+    context: &mut Context<'_, '_>,
     object: &Expression<'_>,
     receiver: &TUnion,
     member: CaseMember,
     span: Span,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     let mut machine: Option<&ClassLikeMetadata> = None;
     let mut held: Vec<Word> = Vec::new();
     for atomic in receiver.types.iter().filter(|atomic| !atomic.is_null()) {
@@ -402,15 +388,13 @@ fn bound_name(case: &[u8]) -> String {
 
 /// Refuses a case of a PHP# machine built outside the machine, spec section 20.2: only its entry points and moves
 /// build a case that carries data, through the static method of the case's name, as `OrderStatus.Paid(5)`.
-pub(crate) fn check_case_built<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn check_case_built(
+    context: &mut Context<'_, '_>,
     block_context: &BlockContext<'_>,
     class: &ClassLikeMetadata,
     method: Word,
     span: Span,
-) where
-    A: Arena,
-{
+) {
     let Some(graph) = &class.machine else {
         return;
     };
@@ -440,10 +424,7 @@ pub(crate) fn check_case_built<A>(
 }
 
 /// The machine whose value `union` holds: the machine itself, or the machine of a case of it.
-fn machine_of<'ctx, A>(context: &Context<'ctx, '_, A>, union: &TUnion) -> Option<&'ctx ClassLikeMetadata>
-where
-    A: Arena,
-{
+fn machine_of<'ctx>(context: &Context<'ctx, '_>, union: &TUnion) -> Option<&'ctx ClassLikeMetadata> {
     union.types.iter().find_map(|atomic| {
         let TAtomic::Object(TObject::Named(object)) = atomic else {
             return None;
@@ -462,14 +443,11 @@ where
 
 /// The method `value` calls on `machine` itself, as `open` in `OrderStatus.open()`, the static call PHP# writes as a
 /// method call on the class's name.
-fn machine_call<'ast, A>(
-    context: &Context<'_, '_, A>,
+fn machine_call<'ast>(
+    context: &Context<'_, '_>,
     machine: &ClassLikeMetadata,
     value: &'ast Expression<'_>,
-) -> Option<&'ast [u8]>
-where
-    A: Arena,
-{
+) -> Option<&'ast [u8]> {
     let Expression::Call(Call::Method(call)) = value.unparenthesized() else {
         return None;
     };
@@ -486,10 +464,7 @@ where
 }
 
 /// Whether `value` calls an entry point of `machine`, as `OrderStatus.open()`.
-fn calls_entry_point<A>(context: &Context<'_, '_, A>, machine: &ClassLikeMetadata, value: &Expression<'_>) -> bool
-where
-    A: Arena,
-{
+fn calls_entry_point(context: &Context<'_, '_>, machine: &ClassLikeMetadata, value: &Expression<'_>) -> bool {
     machine_call(context, machine, value).is_some_and(|called| {
         machine
             .machine
@@ -518,10 +493,7 @@ fn example_entry_point(graph: &MachineMetadata) -> BytesDisplay<'_> {
     BytesDisplay(graph.entry_points.first().map_or(b"start".as_slice(), |entry_point| entry_point.name.as_bytes()))
 }
 
-fn report<A>(context: &mut Context<'_, '_, A>, span: Span, message: String, help: String)
-where
-    A: Arena,
-{
+fn report(context: &mut Context<'_, '_>, span: Span, message: String, help: String) {
     context.collector.report_with_code(
         IssueCode::InvalidMachine,
         Issue::error(message).with_annotation(Annotation::primary(span)).with_help(help),
