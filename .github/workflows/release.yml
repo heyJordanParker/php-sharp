@@ -240,7 +240,7 @@ jobs:
       - name: Homebrew has the build's formulae
         if: runner.os == 'macOS'
         env:
-          FORMULAE: autoconf bison re2c pkgconf libsodium
+          FORMULAE: autoconf bison re2c pkgconf
         run: |
           # shellcheck disable=SC2086 # FORMULAE is a list of formulae.
           brew list --versions $FORMULAE

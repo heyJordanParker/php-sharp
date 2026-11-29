@@ -195,9 +195,7 @@ fn codes(issues: &IssueCollection) -> BTreeMap<String, Vec<String>> {
 #[test]
 fn declaration_refinements_reach_declarations_bodies_and_incremental_removal() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the declaration refinement test") {
-        return;
-    }
+    common::require_php_sdk(repository);
 
     let (refined, holder_id) = database(true);
     let mut incremental = service(&refined, registry(repository));
@@ -249,9 +247,7 @@ fn declaration_refinements_reach_declarations_bodies_and_incremental_removal() {
 #[test]
 fn a_restored_analysis_with_a_refining_host_rechecks_an_edit_as_a_fresh_analysis_does() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the restored refinement test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     const KEY: &[u8] = b"refined";
 
     for (before, after) in [(true, false), (false, true)] {
@@ -279,9 +275,7 @@ fn a_restored_analysis_with_a_refining_host_rechecks_an_edit_as_a_fresh_analysis
 #[test]
 fn an_analysis_the_refining_hosts_take_over_reports_what_an_analysis_with_them_reports() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the hosts' takeover test") {
-        return;
-    }
+    common::require_php_sdk(repository);
 
     let (database, _) = factory_database("special");
     let mut taken_over = service(&database, Arc::new(PluginRegistry::with_library_providers()));
@@ -304,9 +298,7 @@ fn an_analysis_the_refining_hosts_take_over_reports_what_an_analysis_with_them_r
 #[test]
 fn a_return_taken_from_the_body_reaches_callers_and_follows_body_edits() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the body return test") {
-        return;
-    }
+    common::require_php_sdk(repository);
 
     let (special, factory_id) = factory_database("special");
     let mut incremental = service(&special, registry(repository));
@@ -387,9 +379,7 @@ fn analyzed(log: &Path) -> BTreeSet<String> {
 #[test]
 fn a_body_edit_of_a_return_taken_from_the_body_rechecks_its_callers_along_the_chain_alone() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the body return recheck test") {
-        return;
-    }
+    common::require_php_sdk(repository);
 
     let temporary = tempfile::tempdir().expect("a temporary folder");
     let log = temporary.path().join("analyzed.log");
@@ -461,9 +451,7 @@ public abstract class Notice
 #[test]
 fn a_host_refines_a_sharp_member_only_to_a_type_sharp_writes_that_fits_it() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the PHP# member refinement test") {
-        return;
-    }
+    common::require_php_sdk(repository);
 
     let mut database = Database::new(common::database_configuration("/refinement-proof", vec![Cow::Borrowed(b".")]));
     let refined = "<?php\n\nnamespace Proof;\n\nfinal class Refined {}\n";
@@ -517,9 +505,7 @@ fn a_host_refines_a_sharp_member_only_to_a_type_sharp_writes_that_fits_it() {
 #[test]
 fn a_host_refinement_never_hides_an_error_in_a_sharp_declaration() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the PHP# declaration check test") {
-        return;
-    }
+    common::require_php_sdk(repository);
 
     let crate_class = "<?php\n\nnamespace Proof;\n\n/** @template T */\nfinal class Crate\n{\n    /** @param T $item */\n    public function __construct(public mixed $item) {}\n}\n";
     let shelf = "namespace Proof;\n\nimport Proof.Crate as ProofCrate;\nimport Proof.Spec as ProofSpec;\n\nextern ProofCrate uses none;\nextern ProofSpec uses none;\n\n[Refined]\npublic class Shelf\n{\n    public Crate make()\n    {\n        return new Crate<Spec>(new Spec());\n    }\n}\n";
@@ -596,9 +582,7 @@ final class Unpacker
 #[test]
 fn a_host_refines_a_parent_in_any_case_a_traits_required_parent_and_an_anonymous_class() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the header refinement test") {
-        return;
-    }
+    common::require_php_sdk(repository);
 
     let refined = "<?php\n\nnamespace Proof;\n\nfinal class Refined {}\n";
     let mut database = Database::new(common::database_configuration("/refinement-proof", vec![Cow::Borrowed(b".")]));
@@ -714,9 +698,7 @@ fn compiled_consumer(
 #[test]
 fn a_sharp_caller_of_a_chain_of_returns_taken_from_bodies_names_every_file_and_changes_key_with_the_return() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the body return compile test") {
-        return;
-    }
+    common::require_php_sdk(repository);
 
     let assert_chain = |relays: &[(&str, &str)], read: &str, files: &[&str]| {
         let (special, inputs) = compiled_consumer(repository, "special", relays, read);

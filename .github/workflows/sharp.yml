@@ -314,7 +314,7 @@ jobs:
       - name: Unpack the engine mago links
         run: tar --zstd -xf "$RUNNER_TEMP/mago-engine.tar.zst"
       # sharp/bin/check mago-checks runs them, as it does on a machine: typos, cargo deny's advisories of both lockfiles,
-      # the PHP SDK's tests, cargo check of the workspace and of the PHP# bridge alone, the fuzz crate's Cargo.lock, no
+      # the PHP SDK's tests, the fuzz crate's Cargo.lock, no
       # file watcher in the bridge, the PHP SDK's generated NodeKind, rustfmt and clippy, then the test-run mago, which
       # analyzes the standard library and formats, lints and analyzes the Composer code, with the issues as annotations.
       # sharp/bin/build-mago --test-run builds that mago, linking BUILD_MAGO_ENGINE's engine.
@@ -814,7 +814,7 @@ jobs:
       # A job never installs on the self-hosted Mac, so it checks that Homebrew already has the build's formulae.
       - name: Homebrew has the build's formulae
         env:
-          FORMULAE: autoconf bison re2c pkgconf libsodium
+          FORMULAE: autoconf bison re2c pkgconf
         run: |
           # shellcheck disable=SC2086 # FORMULAE is a list of formulae.
           brew list --versions $FORMULAE

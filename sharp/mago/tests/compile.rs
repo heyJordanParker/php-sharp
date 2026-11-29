@@ -9,7 +9,6 @@ use std::process::Stdio;
 use mago_database::clock::poll_until;
 use mago_database::process;
 use mago_sharp_bridge::unit::GENERATION_LOCK;
-use mago_sharp_bridge::unit::GENERATION_PREFIX;
 use mago_sharp_bridge::unit::Library;
 use mago_sharp_bridge::unit::header;
 use mago_sharp_bridge::unit::inputs_changed;
@@ -506,9 +505,7 @@ final class ReadsTheCompiledFile implements Plugin, BeforeAnalysisHook
 #[test]
 fn a_host_sees_each_php_sharp_file_compiled_from_its_current_source() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the host compile test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     let word = |word: &str| {
@@ -593,9 +590,7 @@ final class RequestsAUrl implements Plugin, BeforeAnalysisHook
 #[test]
 fn an_extension_host_requests_a_url_through_curl() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the host curl test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     std::thread::spawn(move || {
@@ -674,9 +669,7 @@ const SYSTEM_FILES: &str =
 #[test]
 fn a_host_that_constructs_a_standard_library_class_starts_on_a_tree_compiled_without_hosts() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the host compile test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project_with_a_host_constructing_system_files();
     let root = directory.path();
     let without_hosts = process::output(
@@ -697,9 +690,7 @@ fn a_host_that_constructs_a_standard_library_class_starts_on_a_tree_compiled_wit
 #[test]
 fn a_host_that_constructs_a_standard_library_class_starts_on_a_clean_tree_and_the_next_compile_writes_nothing() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the host compile test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project_with_a_host_constructing_system_files();
     let root = directory.path();
 
@@ -803,9 +794,7 @@ fn analyze_with_cache(root: &Path, cache: &Path) -> Output {
 #[test]
 fn a_host_starts_on_the_edited_rule_it_asks_as_it_loads_on_the_first_analyze_after_the_edit() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the edited rule host test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project_with_a_host_asking_a_rule();
     let root = directory.path();
     let cache = tempfile::tempdir().unwrap();
@@ -859,9 +848,7 @@ fn project_with_a_host_scanning(host: &str, rules: &str, root: &str) -> tempfile
 #[test]
 fn a_host_that_finds_its_rules_by_scanning_a_folder_under_its_own_gets_every_rule_s_result_on_a_clean_tree() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the scanning host test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project_with_a_host_scanning("app/Rules/host.php", "__DIR__", "dirname(__DIR__, 2)");
     let root = directory.path();
     let cache = tempfile::tempdir().unwrap();
@@ -878,9 +865,7 @@ fn a_host_that_finds_its_rules_by_scanning_a_folder_under_its_own_gets_every_rul
 #[test]
 fn a_host_that_loads_a_class_outside_its_folder_that_nothing_names_fails_naming_the_class_the_host_and_the_rule() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the outside class host test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory =
         project_with_a_host_scanning("tools/host.php", "dirname(__DIR__) . '/app/Rules'", "dirname(__DIR__)");
     let root = directory.path();
@@ -905,9 +890,7 @@ fn a_host_that_loads_a_class_outside_its_folder_that_nothing_names_fails_naming_
 #[test]
 fn a_compile_error_in_a_file_no_host_reaches_reports_that_file_and_every_host_runs() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the unreached error host test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project_with_a_host_asking_a_rule();
     let root = directory.path();
     let broken = "namespace App;\n\npublic class Broken\n{\n    public int count() => \"none\";\n}\n";
@@ -928,9 +911,7 @@ fn a_compile_error_in_a_file_no_host_reaches_reports_that_file_and_every_host_ru
 #[test]
 fn a_host_that_loads_a_refused_rule_gets_its_errors_on_the_first_compile_with_an_empty_cache() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the refused rule host test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project_with_a_host_asking_a_rule();
     let root = directory.path();
     let refused = "namespace App.Rules;\n\npublic class Naming\n{\n    public static string message()\n    {\n        nope = 1 + 2;\n        return \"x\";\n    }\n}\n";
@@ -978,9 +959,7 @@ fn a_project_with_a_host_and_a_standard_library_of_another_release_is_told_to_ma
 #[test]
 fn a_host_starts_on_a_rule_that_calls_an_extern_declared_helper_on_the_first_compile() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the extern helper host test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let host = HOST_ASKING_A_RULE_AS_IT_LOADS.replace(
         "spl_autoload_register(",
         "require dirname(__DIR__) . '/vendor/acme/framework/helpers.php';\n\nspl_autoload_register(",
@@ -1027,9 +1006,7 @@ fn a_host_starts_on_a_rule_that_calls_an_extern_declared_helper_on_the_first_com
 #[test]
 fn analyze_compiles_the_sharp_folder_and_the_hosts_folder_from_one_lowering() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the one lowering test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     write(
@@ -1133,9 +1110,7 @@ final class SleepsOnEachFile implements Plugin, AfterFileAnalysisHook
 #[test]
 fn analyze_logs_each_host_rule_s_time_slowest_first_at_the_debug_level() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the host rule times test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     write(root, "tools/host.php", HOST_OF_A_SLOW_RULE_AND_A_QUICK_ONE);
@@ -1259,9 +1234,7 @@ final class SleepsOnEachCall implements Plugin, FunctionReturnTypeProvider
 #[test]
 fn analyze_logs_a_slow_host_provider_before_a_quick_one_at_the_debug_level() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the host provider times test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     write(
@@ -1308,9 +1281,7 @@ fn analyze_logs_a_slow_host_provider_before_a_quick_one_at_the_debug_level() {
 #[test]
 fn analyses_that_start_together_after_an_edit_each_give_their_hosts_the_current_tree() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the hosts compile race test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     write(root, "tools/host.php", HOST_READING_THE_COMPILED_FILE);
@@ -1416,9 +1387,7 @@ final class ReadsTheCompiledFileTwice implements Plugin, BeforeAnalysisHook
 #[test]
 fn a_later_run_rewrites_the_hosts_folder_only_once_the_hosts_reading_it_are_done() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the hosts folder reader test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     let word = |word: &str| {
@@ -1468,9 +1437,7 @@ fn a_later_run_rewrites_the_hosts_folder_only_once_the_hosts_reading_it_are_done
 #[test]
 fn a_compile_with_a_host_enabled_runs_every_time() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the compile with a host test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     write(
@@ -1530,9 +1497,7 @@ final class DeletesASource implements Plugin, BeforeAnalysisHook
 #[test]
 fn a_source_deleted_while_the_compile_runs_fails_nothing_and_the_next_compile_leaves_it_out() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the deleted source compile test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let with_host = |root: &Path| {
         write(root, "tools/host.php", HOST_DELETING_A_SOURCE);
         write(
@@ -1565,9 +1530,7 @@ fn a_source_deleted_while_the_compile_runs_fails_nothing_and_the_next_compile_le
 #[test]
 fn the_hosts_compile_keeps_its_record_whatever_its_worker_threads_log() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the hosts compile record test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     write(root, "tools/host.php", HOST_READING_THE_COMPILED_FILE);
@@ -1642,9 +1605,7 @@ final class ReadsTheCompiledFile implements Rule
 #[test]
 fn a_linter_host_sees_each_php_sharp_file_compiled_on_a_fresh_tree() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the linter host compile test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     write(
@@ -1733,9 +1694,7 @@ final class SleepsOnEachClass implements Rule
 #[test]
 fn lint_logs_a_slow_host_linter_rule_before_a_quick_one_at_the_debug_level() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the host linter rule times test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     write(root, "app/Plain.php", "<?php\n\nnamespace App;\n\nfinal class Plain {}\n");
@@ -1817,9 +1776,7 @@ final class LogsItsProcess implements Plugin, BeforeAnalysisHook
 #[test]
 fn a_watch_starts_the_hosts_again_when_a_php_sharp_file_changes() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the host watch test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     let word = |word: &str| {
@@ -1904,9 +1861,7 @@ final class LogsEachFile implements Plugin, AfterFileAnalysisHook
 #[test]
 fn a_watch_keeps_a_worker_that_never_loaded_the_edited_class() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the worker keeping watch test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     let word = |word: &str| {
@@ -2085,9 +2040,7 @@ fn a_watch_reports_the_vendor_files_the_autoload_maps_served_through_deletes_cre
 #[test]
 fn a_watch_whose_changes_hold_a_deleted_file_reports_its_dependents_and_keeps_watching() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the deleted file watch test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     let price =
@@ -2142,9 +2095,7 @@ fn a_watch_whose_changes_hold_a_deleted_file_reports_its_dependents_and_keeps_wa
 #[test]
 fn a_watch_starts_the_hosts_again_when_another_run_compiled_an_edit_while_it_waited() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the host watch test after another run") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     let word = |word: &str| {
@@ -2220,9 +2171,7 @@ fn a_watch_starts_the_hosts_again_when_another_run_compiled_an_edit_while_it_wai
 #[test]
 fn a_typing_host_loads_a_class_only_its_typing_makes_correct_on_a_fresh_tree() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the typing host compile test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     write(
@@ -2300,9 +2249,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
 #[test]
 fn a_whole_analyze_with_a_return_type_host_reports_what_an_analysis_of_every_file_with_the_host_reports() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the return-type host analyze test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     write(
@@ -2348,9 +2295,7 @@ fn a_whole_analyze_with_a_return_type_host_reports_what_an_analysis_of_every_fil
 #[test]
 fn analyze_logs_each_phase_s_time_at_the_debug_level() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the phase times test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     write(root, "tools/host.php", BOX_HOST);
@@ -2445,9 +2390,7 @@ final class Stubs implements Plugin, InitializationHook
 #[test]
 fn a_whole_analyze_with_a_stub_host_or_a_hook_host_reports_what_an_analysis_of_every_file_with_the_host_reports() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the stub and hook host analyze test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     for (host, reported) in [
         (
             STUB_HOST,
@@ -2534,9 +2477,7 @@ final class MarkerRule implements Plugin, AfterFileAnalysisHook
 #[test]
 fn compile_hides_the_host_errors_an_ignore_entry_or_the_baseline_hides_from_analyze() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the host error suppression compile test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     write(
@@ -2622,9 +2563,7 @@ final class SharpOnlyRule implements Plugin, NodeAnalysisHook
 #[test]
 fn compile_runs_the_node_hooks_only_in_the_php_sharp_files_it_lowers() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the scoped node hooks compile test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     write(root, "tools/host.php", SHARP_ONLY_HOST);
@@ -2645,9 +2584,7 @@ fn compile_runs_the_node_hooks_only_in_the_php_sharp_files_it_lowers() {
 #[test]
 fn compile_reports_a_hosts_issue_only_on_the_projects_own_files() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the host issue scope compile test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project(ORDER, &MONEY.replace("return 100;", "return 100; // host-error-here"));
     let root = directory.path();
     write(
@@ -2677,9 +2614,7 @@ fn compile_reports_a_hosts_issue_only_on_the_projects_own_files() {
 #[test]
 fn compile_reports_a_hosts_issue_on_a_file_of_an_includes_folder_outside_vendor() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the host issue in an includes folder compile test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     write(
@@ -2814,9 +2749,7 @@ final class Signing implements Plugin, MethodReturnTypeProvider, CallableSignatu
 #[test]
 fn a_missing_collection_method_names_the_collection_type_when_a_host_signs_methods() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the collection method message test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     write(
@@ -2977,12 +2910,13 @@ fn compile_replaces_a_compiled_file_by_rename_so_no_reader_sees_a_partial_file()
     assert_eq!(files_under(&root.join(".sharp/current/app")), [Path::new("Order.sharpc")], "no temporary file is left");
 }
 
-/// A compile writes a new generation of `.sharp` and switches `.sharp/current` to it: each compiled file that didn't
-/// change is a hard link to the last generation's, and only a changed one is written. A generation whose lock file a
-/// process holds shared stays, and the first compile after its lock is let go deletes it.
+/// A compile writes only the changed files and a new tree of `.sharp/trees` for each folder on their paths, and
+/// switches `.sharp/current` to the new root tree: a folder no change reaches is the last generation's tree, and an
+/// unchanged file in a new tree is a hard link to the last generation's. A process that holds the old root tree's lock
+/// reads every compiled file of it unchanged, and the first compile after its lock is let go deletes it.
 #[cfg(unix)]
 #[test]
-fn compile_links_each_unchanged_file_into_a_new_generation_and_deletes_the_old_one_once_no_process_holds_it() {
+fn compile_writes_a_tree_for_each_changed_folder_and_keeps_the_old_one_while_a_process_holds_it() {
     use std::os::unix::fs::MetadataExt;
 
     let directory = project(ORDER, MONEY);
@@ -2992,16 +2926,82 @@ fn compile_links_each_unchanged_file_into_a_new_generation_and_deletes_the_old_o
     let inode = |path: &Path| std::fs::metadata(path).unwrap().ino();
     let money = inode(&old.join("vendor/acme/money/src/Money.sharpc"));
     let order = inode(&old.join("app/Order.sharpc"));
+    let read_old: Vec<(PathBuf, Vec<u8>)> =
+        files_under(&old).into_iter().map(|file| (file.clone(), std::fs::read(old.join(&file)).unwrap())).collect();
     let held = std::fs::File::open(old.join(GENERATION_LOCK)).unwrap();
     held.lock_shared().unwrap();
 
     write(root, "app/Order.sharp", &ORDER.replace("extra + 1", "extra + 2"));
     compile_succeeds(root);
 
-    assert_ne!(std::fs::canonicalize(root.join(".sharp/current")).unwrap(), old, "the compile switched the link");
+    let new = std::fs::canonicalize(root.join(".sharp/current")).unwrap();
+    assert_ne!(new, old, "the compile switched the link");
+    assert_eq!(
+        std::fs::read_link(new.join("vendor")).unwrap(),
+        std::fs::read_link(old.join("vendor")).unwrap(),
+        "a folder no change reaches is the last generation's tree"
+    );
     assert_eq!(inode(&compiled(root, MONEY_PATH)), money, "the unchanged file is the last generation's");
     assert_ne!(inode(&compiled(root, "app/Order.sharp")), order, "the changed file is written anew");
-    assert!(old.is_dir(), "a generation a process holds stays");
+    for (file, bytes) in &read_old {
+        assert_eq!(&std::fs::read(old.join(file)).unwrap(), bytes, "{} of the held generation", file.display());
+    }
+
+    drop(held);
+    compile_succeeds(root);
+    assert!(!old.exists(), "the compile after the lock is let go deletes the old generation");
+}
+
+/// After two edits, the collect leaves only the trees `.sharp/current` reaches.
+#[cfg(unix)]
+#[test]
+fn compile_leaves_no_tree_the_current_generation_does_not_reach() {
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    compile_succeeds(root);
+    for extra in ["extra + 2", "extra + 3"] {
+        write(root, "app/Order.sharp", &ORDER.replace("extra + 1", extra));
+        compile_succeeds(root);
+    }
+
+    let trees = root.join(".sharp/trees");
+    let mut reached = vec![std::fs::canonicalize(root.join(".sharp/current")).unwrap()];
+    let mut next = 0;
+    while next < reached.len() {
+        for entry in std::fs::read_dir(&reached[next]).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_symlink() {
+                reached.push(std::fs::canonicalize(&path).unwrap());
+            }
+        }
+        next += 1;
+    }
+    reached.sort();
+    reached.dedup();
+    let mut kept: Vec<PathBuf> =
+        std::fs::read_dir(&trees).unwrap().map(|entry| std::fs::canonicalize(entry.unwrap().path()).unwrap()).collect();
+    kept.sort();
+    assert_eq!(kept, reached);
+}
+
+/// A generation folder an earlier release wrote, a whole copy of the compiled files, stays while a process holds its
+/// lock, so the process keeps its files, and the first compile after its lock is let go deletes it.
+#[cfg(unix)]
+#[test]
+fn compile_keeps_an_earlier_release_s_generation_folder_while_a_process_holds_it() {
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    compile_succeeds(root);
+    let old = root.join(".sharp/generation-1-1");
+    std::fs::create_dir_all(old.join("app")).unwrap();
+    std::fs::write(old.join("app/Order.sharpc"), b"compiled").unwrap();
+    std::fs::write(old.join(GENERATION_LOCK), b"").unwrap();
+    let held = std::fs::File::open(old.join(GENERATION_LOCK)).unwrap();
+    held.lock_shared().unwrap();
+
+    write(root, "app/Order.sharp", &ORDER.replace("extra + 1", "extra + 2"));
+    compile_succeeds(root);
+    assert_eq!(std::fs::read(old.join("app/Order.sharpc")).unwrap(), b"compiled", "a held generation keeps its files");
 
     drop(held);
     compile_succeeds(root);
@@ -3717,8 +3717,8 @@ fn compile_names_the_path_below_the_sharp_folder_it_cannot_open() {
     );
 }
 
-/// A folder of `.sharp` the compile can't create, here the folder of its new generation, is named as the folder, not as
-/// a compiled file it would hold. Root writes into a folder of mode 555, so the test has nothing to show there.
+/// A folder of `.sharp` the compile can't create, here its `trees` folder, is named as the folder, not as a compiled
+/// file it would hold. Root writes into a folder of mode 555, so the test has nothing to show there.
 #[cfg(unix)]
 #[test]
 fn compile_names_the_folder_of_the_sharp_folder_it_cannot_create() {
@@ -3729,6 +3729,7 @@ fn compile_names_the_folder_of_the_sharp_folder_it_cannot_create() {
     compile_succeeds(&root);
     write(&root, "app/Order.sharp", &ORDER.replace("extra + 1", "extra + 2"));
     let compiled = root.join(".sharp");
+    std::fs::remove_dir_all(compiled.join("trees")).unwrap();
     std::fs::set_permissions(&compiled, std::fs::Permissions::from_mode(0o555)).unwrap();
     if std::fs::create_dir(compiled.join("probe")).is_ok() {
         std::fs::remove_dir(compiled.join("probe")).unwrap();
@@ -3741,7 +3742,7 @@ fn compile_names_the_folder_of_the_sharp_folder_it_cannot_create() {
 
     assert!(!output.status.success(), "{}", printed(&output));
     assert!(
-        printed(&output).contains(&format!("can't create the folder `{}", compiled.join(GENERATION_PREFIX).display())),
+        printed(&output).contains(&format!("can't create the folder `{}", compiled.join("trees").display())),
         "{}",
         printed(&output)
     );
@@ -5099,9 +5100,7 @@ fn a_compile_after_a_body_edit_gives_what_a_full_compile_gives() {
 #[test]
 fn a_compile_with_an_extension_host_after_a_body_edit_gives_what_a_full_compile_gives() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the compile with a host after an edit") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let hosted = |root: &Path| {
         write(root, "app/Cart.sharp", CART);
         write(root, MONEY_PATH, &MONEY.replace("return 100;", "return \"100\";"));
@@ -5193,9 +5192,7 @@ fn scan_only(root: &Path, cache: &Path) -> Output {
 #[test]
 fn a_scan_only_run_after_a_compile_restores_the_stored_analysis_and_gives_its_hooks_the_same_codebase() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the scan-only restore test") {
-        return;
-    }
+    common::require_php_sdk(repository);
     let directory = library_project(&[
         ("app/Shapes/Shape.sharp", "namespace App.Shapes;\n\npublic class Shape\n{\n    public int sides() => 0;\n}\n"),
         (
@@ -5332,4 +5329,56 @@ fn a_standard_library_compiled_file_of_another_release_is_refused() {
         "{}",
         printed(&output)
     );
+}
+
+/// The refusal of a standard library whose codex was compiled from other sources than the library beside it.
+fn other_sources_refusal() -> String {
+    format!(
+        "This project's PHP# standard library doesn't match its compiled codex: the codex was compiled from other sources. Reinstall heyjordanparker/php-sharp-composer {}.",
+        env!("MAGO_RELEASE")
+    )
+}
+
+/// A codex names the hash of the library sources it was compiled from, so a library file changed after it was written
+/// is refused, by a compile after one that passed and by a compile with no `.sharp/` folder, as a crate whose hash
+/// differs from the one its dependent recorded is (#1202).
+#[test]
+fn a_codex_compiled_from_other_library_sources_is_refused() {
+    let directory = library_project(&[("app/Order.sharp", ORDER)]);
+    let root = directory.path();
+    compile_succeeds(root);
+    let int = root.join("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Int.sharp");
+    let source = std::fs::read_to_string(&int).unwrap();
+    std::fs::write(&int, format!("{source}\n")).unwrap();
+
+    let incremental = compile(root);
+    std::fs::remove_dir_all(root.join(".sharp")).unwrap();
+    let cold = compile(root);
+
+    for output in [incremental, cold] {
+        assert!(!output.status.success(), "{}", printed(&output));
+        assert!(printed(&output).contains(&other_sources_refusal()), "{}", printed(&output));
+    }
+}
+
+/// The codex is an input of the compile, so a codex that doesn't match the library is refused by the next compile, and
+/// putting the matching one back makes the compile after it pass (#1202).
+#[test]
+fn a_corrected_codex_clears_the_refusal_incrementally() {
+    let directory = library_project(&[("app/Order.sharp", ORDER)]);
+    let root = directory.path();
+    compile_succeeds(root);
+    let codex = root.join("vendor/heyjordanparker/php-sharp-composer/.sharp/library.codex");
+    let matching = std::fs::read(&codex).unwrap();
+    let mut other = matching.clone();
+    let sources = matching.iter().position(|byte| *byte == b'\n').unwrap() + 1;
+    other[sources] ^= 0xff;
+    std::fs::write(&codex, other).unwrap();
+
+    let refused = compile(root);
+    std::fs::write(&codex, matching).unwrap();
+
+    assert!(!refused.status.success(), "{}", printed(&refused));
+    assert!(printed(&refused).contains(&other_sources_refusal()), "{}", printed(&refused));
+    compile_succeeds(root);
 }

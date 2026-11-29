@@ -67,17 +67,31 @@ use mago_orchestrator::service::incremental_analysis::compile::Compilation;
 use mago_orchestrator::service::incremental_analysis::compile::CompiledFiles;
 use mago_orchestrator::service::incremental_analysis::compile::Folder;
 use mago_orchestrator::service::incremental_analysis::compile::INTERNAL_COMPILER_ERROR;
+use mago_php_version::PHPVersion;
 use mago_reporting::CompiledIgnoreSet;
 use mago_reporting::IssueCollection;
 use mago_reporting::Level;
 use mago_reporting::baseline::Baseline;
 use mago_server::Server;
 use mago_sharp_bridge::unit;
+use mago_span::HasSpan;
+use mago_span::Position;
+use mago_syntax::cst::Access;
+use mago_syntax::cst::Argument;
+use mago_syntax::cst::AssignmentOperator;
+use mago_syntax::cst::Call;
 use mago_syntax::cst::ClassLikeMember;
+use mago_syntax::cst::ClassLikeMemberSelector;
+use mago_syntax::cst::Expression;
+use mago_syntax::cst::Method;
+use mago_syntax::cst::MethodBody;
 use mago_syntax::cst::Program;
 use mago_syntax::cst::Statement;
+use mago_syntax::cst::Variable;
 use mago_syntax::dialect::Dialect;
 use mago_syntax::parser::parse_file;
+use mago_syntax::walker::MutWalker;
+use mago_word::word;
 
 use crate::baseline::unserialize_baseline;
 use crate::commands::analyze::decode_prelude;
@@ -174,6 +188,9 @@ struct Candidate {
     undeclared: Vec<Undeclared>,
     /// The full names of the classes it declares, as PHP writes them, which turn PHP# with it.
     declares: Vec<String>,
+    /// The full name of each plain PHP class it reaches whose constructor only stores what it is given, as
+    /// [`storing_constructor`] finds it, which takes `extern <Class>.__construct uses none;` (spec section 29).
+    storing_constructors: Vec<String>,
 }
 
 /// The project's declarations file the command owns, `Stubs/Externs.sharp` in the first PSR-4 folder, in that folder's
@@ -399,6 +416,13 @@ impl ConvertCommand {
                             folder_lines.entry(needed.folder.clone()).or_insert_with(|| needed.line()).clone()
                         })
                         .collect();
+                    let storing_constructors = undeclared
+                        .iter()
+                        .filter_map(|undeclared| match undeclared {
+                            Undeclared::Class(class) => storing_constructor(session.server.codebase(), database, class),
+                            Undeclared::Function(..) => None,
+                        })
+                        .collect();
                     candidates.push(Candidate {
                         name,
                         path: file.path.clone(),
@@ -407,6 +431,7 @@ impl ConvertCommand {
                         extern_namespaces,
                         undeclared,
                         declares,
+                        storing_constructors,
                     });
                 }
                 Err(reasons) => outcome.refused.entry(name).or_default().extend(reasons),
@@ -1338,8 +1363,95 @@ impl Externs {
             };
             added |= put_line(&mut lines, Line::Extern, line);
         }
+        let storing: BTreeSet<&String> = candidates
+            .iter()
+            .flat_map(|candidate| &candidate.storing_constructors)
+            .filter(|class| !converts(class))
+            .collect();
+        for class in storing {
+            let line = format!("extern {}.__construct uses none;", imported(&mut lines, class, &mut added));
+            added |= put_line(&mut lines, Line::Extern, line);
+        }
 
         added.then(|| (self.held.clone(), format!("{}\n", lines.join("\n")).into_bytes()))
+    }
+}
+
+/// The class that declares the constructor a `new` of the plain PHP class `class`, by its full PHP name, runs, when
+/// that constructor only stores what it is given, spec section 29: each statement of its body assigns a parameter or a
+/// constant to a property of `$this`, or calls `parent::__construct(…)` with parameters and constants, whose parent's
+/// constructor stores only in turn. A body that does anything else, or a constructor no PHP file declares, gives
+/// `None`, so the class line's effects stand.
+fn storing_constructor(codebase: &CodebaseMetadata, database: &Database<'_>, class: &str) -> Option<String> {
+    let class = codebase.get_class_like(word(class.trim_start_matches('\\')))?;
+    let declaring = codebase.get_class_like(codebase.get_declaring_method_class(class.name, word("__construct"))?)?;
+    if declaring.flags.is_sharp() || declaring.flags.is_built_in() {
+        return None;
+    }
+    let constructor = codebase.get_method(declaring.name, word("__construct"))?;
+    let file = database.get_ref(&constructor.span.file_id).ok()?;
+    let arena = LocalArena::new();
+    let program = parse_file(&arena, file);
+    let mut found = ConstructorBody { start: constructor.span.start, stores: None, calls_parent: false };
+    found.walk_program(program, &mut ());
+    if !found.stores? {
+        return None;
+    }
+    if found.calls_parent {
+        let parent = codebase.get_class_like(declaring.direct_parent_class?)?;
+        storing_constructor(codebase, database, parent.original_name.as_str_lossy().as_ref())?;
+    }
+
+    Some(declaring.original_name.as_str_lossy().trim_start_matches('\\').to_owned())
+}
+
+/// Finds the method that starts at `start` and records whether its body only stores, as [`storing_constructor`]
+/// reads it, and whether it calls `parent::__construct(…)`.
+struct ConstructorBody {
+    start: Position,
+    stores: Option<bool>,
+    calls_parent: bool,
+}
+
+impl<'ast, 'arena> MutWalker<'ast, 'arena, ()> for ConstructorBody {
+    fn walk_in_method(&mut self, method: &'ast Method<'arena>, _: &mut ()) {
+        if method.span().start != self.start {
+            return;
+        }
+        let parameters: Vec<&[u8]> =
+            method.parameter_list.parameters.iter().map(|parameter| parameter.variable.name).collect();
+        let stored = |value: &Expression<'_>| {
+            matches!(value, Expression::Variable(Variable::Direct(variable)) if parameters.contains(&variable.name))
+                || value.is_constant(&PHPVersion::LATEST, false)
+        };
+        let statement_stores = |statement: &Statement<'_>| {
+            let Statement::Expression(statement) = statement else {
+                return false;
+            };
+            match statement.expression {
+                Expression::Assignment(assignment) => {
+                    matches!(assignment.operator, AssignmentOperator::Assign(_))
+                        && matches!(assignment.lhs, Expression::Access(Access::Property(access))
+                            if matches!(access.object, Expression::Variable(Variable::Direct(this)) if this.name == b"$this"))
+                        && stored(assignment.rhs)
+                }
+                Expression::Call(Call::StaticMethod(call)) => {
+                    self.calls_parent = true;
+                    matches!(call.class, Expression::Parent(_))
+                        && matches!(&call.method, ClassLikeMemberSelector::Identifier(name)
+                            if name.value.eq_ignore_ascii_case(b"__construct"))
+                        && call.argument_list.arguments.iter().all(|argument| match argument {
+                            Argument::Positional(argument) => argument.ellipsis.is_none() && stored(argument.value),
+                            Argument::Named(argument) => stored(argument.value),
+                        })
+                }
+                _ => false,
+            }
+        };
+        self.stores = Some(match &method.body {
+            MethodBody::Concrete(block) => block.statements.iter().all(statement_stores),
+            MethodBody::Abstract(_) | MethodBody::Expression(_) => false,
+        });
     }
 }
 
@@ -1772,14 +1884,12 @@ final class CountsWorkers implements Plugin, BeforeAnalysisHook, AfterAnalysisHo
 ])))->run();
 "#;
 
-    /// Whether the PHP SDK's Composer dependencies are installed, which `MAGO_REQUIRE_PHP_SDK_TESTS` requires.
-    fn php_sdk() -> bool {
-        let available = Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/autoload.php").is_file();
+    /// Fails the test unless the PHP SDK's Composer dependencies are installed, which `sharp/bin/build-mago` installs.
+    fn require_php_sdk() {
         assert!(
-            available || std::env::var_os("MAGO_REQUIRE_PHP_SDK_TESTS").is_none(),
-            "vendor dependencies are required for the extension host tests"
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/autoload.php").is_file(),
+            "The PHP SDK isn't installed: run `composer install` in sharp/mago."
         );
-        available
     }
 
     /// The configuration of a project at `root` of `files`, as [`project`] builds it, with an extension host `counter` of
@@ -1836,9 +1946,7 @@ final class CountsWorkers implements Plugin, BeforeAnalysisHook, AfterAnalysisHo
     /// proofs of three sinks, each split kept with its hosts while it proved its parts, had 1, 2, 3, 4, 3 and 2.
     #[test]
     fn each_proof_stops_its_hosts_before_the_next_proof_starts_its_own() {
-        if !php_sdk() {
-            return;
-        }
+        require_php_sdk();
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().canonicalize().unwrap();
         let mut files: Vec<(String, String)> = (0..5).map(clean).collect();
@@ -1860,9 +1968,7 @@ final class CountsWorkers implements Plugin, BeforeAnalysisHook, AfterAnalysisHo
     /// on top of the five clean interfaces accepted, and the host's after-analysis hooks make no progress there.
     #[test]
     fn a_proof_that_cannot_finish_keeps_its_files_plain_php_and_the_run_reports_the_rest() {
-        if !php_sdk() {
-            return;
-        }
+        require_php_sdk();
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().canonicalize().unwrap();
         let mut files: Vec<(String, String)> = (0..5).map(clean).collect();
@@ -1904,9 +2010,7 @@ final class CountsWorkers implements Plugin, BeforeAnalysisHook, AfterAnalysisHo
     /// when those hosts find an issue.
     #[test]
     fn a_proof_of_the_written_files_that_cannot_finish_still_reports_them_and_fails() {
-        if !php_sdk() {
-            return;
-        }
+        require_php_sdk();
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().canonicalize().unwrap();
         let configuration = hosted(&root, &[clean(0), clean(1)], Some("the proof of the written files"));
@@ -1937,9 +2041,7 @@ final class CountsWorkers implements Plugin, BeforeAnalysisHook, AfterAnalysisHo
     /// the run still names them, logs the error, and fails as when those hosts find an issue.
     #[test]
     fn a_compile_of_the_written_files_for_the_hosts_that_fails_still_reports_them_and_fails() {
-        if !php_sdk() {
-            return;
-        }
+        require_php_sdk();
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().canonicalize().unwrap();
         let configuration = hosted(&root, &[clean(0), clean(1)], None);
@@ -2299,6 +2401,62 @@ final class CountsWorkers implements Plugin, BeforeAnalysisHook, AfterAnalysisHo
     /// Spec section 29: every plain PHP class a converted file reaches needs an `extern` line, so the run writes one that
     /// says `uses any` for each class the project's lines leave out, with its import, under its namespace's last part
     /// before its name where another import takes its name, and the converted file compiles with them.
+    /// Spec section 29: a converted subclass's constructor that calls its plain PHP parent's runs that constructor's
+    /// line, so a parent whose constructor only stores what it is given takes `extern <Parent>.__construct uses none;`
+    /// beside its class line, and the subclass converts.
+    #[test]
+    fn a_subclass_of_a_plain_php_class_whose_constructor_only_stores_converts() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let files = [
+            (
+                "Lib/Zoo/Animal.php".to_owned(),
+                "<?php\n\nnamespace Acme\\Zoo;\n\nabstract class Animal\n{\n    public string $name = '';\n\n    public function __construct(string $name, protected int $legs = 4)\n    {\n        $this->name = $name;\n    }\n}\n".to_owned(),
+            ),
+            (
+                "Contracts/Cat.php".to_owned(),
+                "<?php\n\nnamespace Generated\\Contracts;\n\nfinal class Cat extends \\Acme\\Zoo\\Animal\n{\n    public function __construct(string $name)\n    {\n        parent::__construct($name, 4);\n    }\n}\n".to_owned(),
+            ),
+        ];
+        let configuration = project(&root, &files);
+        let path = root.join("src/Contracts/Cat.php");
+        let (exit_code, outcome) =
+            ConvertCommand { paths: vec![path], dry_run: false }.run(configuration, ColorChoice::Never).unwrap();
+
+        assert_eq!(exit_code, ExitCode::SUCCESS);
+        assert_eq!(outcome.converted.len(), 1, "{:#?}", outcome.refused);
+        assert_eq!(
+            std::fs::read_to_string(root.join("src/Stubs/Externs.sharp")).unwrap(),
+            "namespace Generated.Stubs;\n\nimport Acme.Zoo.Animal;\n\nextern Animal uses any;\nextern Animal.__construct uses none;\n"
+        );
+    }
+
+    /// Spec section 29: a plain PHP parent whose constructor does more than store, here reading the clock, takes no
+    /// constructor line, so its class line's effects stand and the subclass stays plain PHP.
+    #[test]
+    fn a_subclass_of_a_plain_php_class_whose_constructor_does_more_stays_plain_php() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let files = [
+            (
+                "Lib/Stamped.php".to_owned(),
+                "<?php\n\nnamespace Acme;\n\nclass Stamped\n{\n    public int $at = 0;\n\n    public function __construct()\n    {\n        $this->at = time();\n    }\n}\n".to_owned(),
+            ),
+            (
+                "Contracts/Visit.php".to_owned(),
+                "<?php\n\nnamespace Generated\\Contracts;\n\nfinal class Visit extends \\Acme\\Stamped\n{\n    public function __construct()\n    {\n        parent::__construct();\n    }\n}\n".to_owned(),
+            ),
+        ];
+        let configuration = project(&root, &files);
+        let path = root.join("src/Contracts/Visit.php");
+        let (_, outcome) =
+            ConvertCommand { paths: vec![path], dry_run: false }.run(configuration, ColorChoice::Never).unwrap();
+
+        assert_eq!(outcome.converted.len(), 0);
+        let externs = std::fs::read_to_string(root.join("src/Stubs/Externs.sharp")).unwrap_or_default();
+        assert!(!externs.contains("__construct"), "{externs}");
+    }
+
     #[test]
     fn a_converted_file_that_calls_plain_php_classes_compiles_with_their_uses_any_lines() {
         let directory = tempfile::tempdir().unwrap();
@@ -2399,6 +2557,7 @@ final class CountsWorkers implements Plugin, BeforeAnalysisHook, AfterAnalysisHo
             text: Vec::new(),
             extern_namespaces: Vec::new(),
             undeclared: Vec::new(),
+            storing_constructors: Vec::new(),
             declares: Vec::new(),
         };
         let panicked = IssueCollection::from(vec![
@@ -2459,6 +2618,7 @@ final class CountsWorkers implements Plugin, BeforeAnalysisHook, AfterAnalysisHo
             text: Vec::new(),
             extern_namespaces: Vec::new(),
             undeclared: Vec::new(),
+            storing_constructors: Vec::new(),
             declares: Vec::new(),
         };
         let issue = |line: u32, members: &[&str]| {

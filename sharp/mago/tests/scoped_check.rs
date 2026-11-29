@@ -101,9 +101,7 @@ fn reports_the_duplicate_route_in(issues: &[Value], file: &str) -> bool {
 
 fn the_scoped_check_is_the_whole_check_filtered(source: &str) {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the scoped check test") {
-        return;
-    }
+    common::require_php_sdk(repository);
 
     let directory = workspace(repository, source);
 
@@ -144,9 +142,7 @@ fn a_project_with_no_source_paths_is_checked_whole_around_the_named_file() {
 #[test]
 fn a_scoped_check_runs_node_hooks_only_in_the_named_files() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the scoped check test") {
-        return;
-    }
+    common::require_php_sdk(repository);
 
     let directory = workspace(repository, SOURCE_PATHS);
     std::fs::write(directory.path().join("src/Third.php"), "<?php\n\n// node hook: fail\nfunction third(): void {}\n")
@@ -175,9 +171,7 @@ fn a_scoped_check_runs_node_hooks_only_in_the_named_files() {
 #[test]
 fn every_way_of_naming_a_file_checks_it_against_the_whole_project() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the scoped check test") {
-        return;
-    }
+    common::require_php_sdk(repository);
 
     let directory = workspace(repository, SOURCE_PATHS);
     for arguments in [&["init", "--quiet"][..], &["add", "src/Second.php"][..]] {
@@ -202,9 +196,7 @@ fn every_way_of_naming_a_file_checks_it_against_the_whole_project() {
 #[test]
 fn a_substituted_file_is_checked_in_place_of_the_file_it_replaces() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the scoped check test") {
-        return;
-    }
+    common::require_php_sdk(repository);
 
     let directory = workspace(repository, SOURCE_PATHS);
     let mutated = directory.path().join("tmp/Second.php");

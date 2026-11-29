@@ -646,6 +646,11 @@ $externs[] = 'extern ZipArchive uses Files;';
 foreach (['PDO' => 'Database', 'PDOStatement' => 'Database', 'Random\\Engine\\Mt19937' => 'Random', 'Random\\Randomizer' => 'Random', 'SplFileObject' => 'Console, Files'] as $class => $effects) {
     $imports[] = 'import ' . str_replace('\\', '.', $class) . ';';
     $externs[] = 'extern ' . basename(str_replace('\\', '/', $class)) . " uses $effects;";
+    // Building a Randomizer stores its engine and draws nothing, so its constructor has no effect, spec section 29,
+    // as every constructor has none, while each draw keeps `Random`.
+    if ($class === 'Random\\Randomizer') {
+        $externs[] = 'extern Randomizer.__construct uses none;';
+    }
 }
 $imports[] = 'import WeakMap as PhpWeakMap;';
 $externs[] = 'extern PhpWeakMap uses none;';

@@ -18,9 +18,7 @@ use crate::common;
 #[test]
 fn external_linter_issue_preserves_suggested_edits() -> Result<(), Box<dyn std::error::Error>> {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !common::php_sdk_is_available(repository, "the external linter SDK test") {
-        return Ok(());
-    }
+    common::require_php_sdk(repository);
 
     let host =
         common::host(&repository.join("composer/tests/Sdk/worker.php"), common::NO_DEADLINE, common::NO_DEADLINE, &[]);
