@@ -22,4 +22,8 @@ runs:
         container=$(docker create "$image" none)
         docker cp "$container:/debs" "$debs"
         docker rm "$container"
-        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-download "$debs"/*.deb
+        # apt fetches a .deb its command line names through its file method, which --no-download refuses, and takes one
+        # its archive cache holds as fetched, so the files are that cache, as PACKAGES downloaded them into it.
+        mkdir "$debs/partial"
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-download \
+          -o "Dir::Cache::archives=$debs" "$debs"/*.deb
