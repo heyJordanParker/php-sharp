@@ -115,7 +115,11 @@ def lanes():
                 stalled.append(f"{lane} has no builder")
             continue
         agent, kind = match.group(1), match.group(2).rstrip(",|")
-        logs = glob.glob(os.path.join(SUBAGENTS, "*", "subagents", f"agent-{agent}.jsonl"))
+        # A builder is this session's subagent (agent-<id>.jsonl) or, when cmod runs a background agent as a
+        # session of its own, that session (<session id>.jsonl beside the project's other sessions).
+        logs = glob.glob(os.path.join(SUBAGENTS, "*", "subagents", f"agent-{agent}.jsonl")) + glob.glob(
+            os.path.join(SUBAGENTS, f"{agent}*.jsonl")
+        )
         if not logs:
             rows.append(f"  {lane:<9} {agent} {kind}: no transcript found")
             stalled.append(f"{lane}'s builder has no transcript")
@@ -128,8 +132,9 @@ def lanes():
         rows.append(f"  {lane:<9} {agent} {kind:<17} idle {idle} min" + (", done" if done else ", its run is going" if running else ""))
         if idle >= IDLE and not done and not running:
             stalled.append(f"{lane} idle {idle} min")
-        if kind != "claude":
-            stalled.append(f"{lane} runs {kind}, not claude")
+        # Builders run as the php-sharp-builder agent, whose definition declares ssh: enabled (SKILL.md section 4).
+        if kind != "php-sharp-builder":
+            stalled.append(f"{lane} runs {kind}, not php-sharp-builder")
     stalled += [f"{' and '.join(held)} both hold {path}" for path, held in owners.items() if len(held) > 1]
     # The disk check lives here as well as in SKILL.md step 3: that step was deleted on 11-23 00:48, and on 11-24 the
     # disk sat at 0.5 to 4 GiB from 06:56 to 10:14 with the lanes stopped (log.md 11-24 10:14).
