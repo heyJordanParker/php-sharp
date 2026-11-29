@@ -25,6 +25,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
+use std::time::Duration;
+use std::time::SystemTime;
 
 use clap::ColorChoice;
 use clap::Parser;
@@ -114,6 +116,7 @@ use crate::commands::analyze::server_settings;
 use crate::commands::args::reporting::default_reporting_format;
 use crate::commands::outcome::CommandOutcome;
 use crate::config::Configuration;
+use crate::config::Environment;
 use crate::config::extension::ExtensionHostConfiguration;
 use crate::consts::BUILD_ID;
 use crate::consts::PRELUDE_BYTES;
@@ -167,7 +170,31 @@ fn objects(hosts_folder: &Path) -> Objects {
     Objects::at(hosts_folder.join(OBJECTS))
 }
 
-/// The hosts' folder of the project at `root`, in the cache of `configuration`'s environment.
+/// The folder in mago's cache that holds each project's hosts' folder, its store.
+const HOSTS: &str = "hosts";
+
+/// The file in [`HOSTS`] whose modification time is when [`clean_hosts`] last deleted the stores no command used.
+const LAST_CLEAN: &str = "last-clean";
+
+/// How long a store keeps its place after a command last used it, as Cargo's `gc.auto` keeps what it can recreate
+/// locally for `max-src-age`, a month.
+const KEPT_UNUSED: Duration = Duration::from_hours(30 * 24);
+
+/// How often [`clean_hosts`] looks for stores no command used, as Cargo's `gc.auto.frequency`, once a day.
+const CLEAN_EVERY: Duration = Duration::from_hours(24);
+
+/// How old a store's modification time is before a use sets it to now, so a busy store costs one `stat` per command
+/// and one write per hour.
+const MARKED_EVERY: Duration = Duration::from_hours(1);
+
+/// The file in a project's hosts' folder that names the project's root, which [`delete_stores_of_gone_projects`] reads.
+const ROOT: &str = "root";
+
+/// The hosts' folder of the project at `root`, in the cache of `configuration`'s environment. One already there is
+/// marked used, as [`mark_used`] marks it, so [`clean_hosts`] keeps it. One that isn't is made, naming `root` in its
+/// [`ROOT`] file, after [`delete_stores_of_gone_projects`] deletes the folders whose project is gone, as pnpm's store
+/// prune deletes what no project links: a project's first compile, which costs seconds already, pays for it, and no
+/// edit's compile does.
 ///
 /// # Errors
 ///
@@ -175,11 +202,93 @@ fn objects(hosts_folder: &Path) -> Objects {
 fn hosts_folder_of(configuration: &Configuration, root: &Path) -> Result<PathBuf, Error> {
     let project: String =
         unit::source_hash(root.as_os_str().as_encoded_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
-
-    Ok(mago_sharp_lean::cache_root(&configuration.environment)
+    let hosts = mago_sharp_lean::cache_root(&configuration.environment)
         .map_err(|error| OrchestratorError::General(error.to_string()))?
-        .join("hosts")
-        .join(project))
+        .join(HOSTS);
+    let folder = hosts.join(project);
+    if folder.is_dir() {
+        mark_used(&folder, SystemTime::now());
+    } else {
+        delete_stores_of_gone_projects(&hosts);
+        // A folder the cache can't take fails the store that writes into it, which warns once, as `store_analysis`
+        // says, and a root that isn't UTF-8 goes unnamed, so the age clean alone deletes its folder.
+        if let Err(error) = std::fs::create_dir_all(&folder)
+            .and_then(|()| root.to_str().map_or(Ok(()), |root| std::fs::write(folder.join(ROOT), root)))
+        {
+            tracing::debug!("The hosts' folder {} names no project: {error}.", folder.display());
+        }
+    }
+
+    Ok(folder)
+}
+
+/// Deletes each project's hosts' folder in `hosts` whose [`ROOT`] file names a folder that is gone, as a deleted
+/// temporary project or a moved checkout leaves it: no compile can read it again. A folder that names no root, as each
+/// one 0.8.107 wrote, is left to [`clean_hosts`], and one it can't delete stays for the next try.
+fn delete_stores_of_gone_projects(hosts: &Path) {
+    let Ok(entries) = std::fs::read_dir(hosts) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let store = entry.path();
+        let Ok(root) = std::fs::read_to_string(store.join(ROOT)) else {
+            continue;
+        };
+        if matches!(Path::new(&root).try_exists(), Ok(false))
+            && let Err(error) = std::fs::remove_dir_all(&store)
+        {
+            tracing::debug!("The hosts' folder {} of the gone project {root} stays: {error}.", store.display());
+        }
+    }
+}
+
+/// Sets the modification time of `store`, a project's hosts' folder, to `now` when it is more than [`MARKED_EVERY`]
+/// older, which is the store's last use to [`clean_hosts`]. A store that isn't there yet, or one whose time can't be
+/// set, stays as it is: the first compile writes the one, and the other is only deleted sooner.
+fn mark_used(store: &Path, now: SystemTime) {
+    let Ok(modified) = std::fs::metadata(store).and_then(|metadata| metadata.modified()) else {
+        return;
+    };
+    if now.duration_since(modified).is_ok_and(|age| age > MARKED_EVERY)
+        && let Err(error) = std::fs::File::open(store).and_then(|folder| folder.set_modified(now))
+    {
+        tracing::debug!("The hosts' folder {} keeps its time: {error}.", store.display());
+    }
+}
+
+/// Deletes each project's hosts' folder in mago's cache of `environment` that no command used in the [`KEPT_UNUSED`]
+/// before `now`, by its modification time, as [`mark_used`] sets it, once per [`CLEAN_EVERY`], which [`LAST_CLEAN`]
+/// records, as Cargo's `gc.auto` cleans its cache. A project compiled again after its folder is gone builds it again,
+/// as a first compile does. A folder it can't delete stays for the next clean, and no error fails the command.
+pub(crate) fn clean_hosts(environment: &Environment, now: SystemTime) {
+    let Ok(cache) = mago_sharp_lean::cache_root(environment) else {
+        return;
+    };
+    let hosts = cache.join(HOSTS);
+    let last_clean = hosts.join(LAST_CLEAN);
+    let cleaned = std::fs::metadata(&last_clean).and_then(|metadata| metadata.modified());
+    if cleaned.is_ok_and(|cleaned| !now.duration_since(cleaned).is_ok_and(|age| age > CLEAN_EVERY)) {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(&hosts) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let store = entry.path();
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        let unused = metadata.modified().is_ok_and(|used| now.duration_since(used).is_ok_and(|age| age > KEPT_UNUSED));
+        if metadata.is_dir()
+            && unused
+            && let Err(error) = std::fs::remove_dir_all(&store)
+        {
+            tracing::debug!("The unused hosts' folder {} stays for the next clean: {error}.", store.display());
+        }
+    }
+    if let Err(error) = std::fs::File::create(&last_clean).and_then(|file| file.set_modified(now)) {
+        tracing::debug!("The clean of {} isn't recorded: {error}.", hosts.display());
+    }
 }
 
 /// The tree of the analysis the last compile into `folder` stored, which the folder's [`ANALYSIS`] ref names.
@@ -4282,5 +4391,134 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         assert!(outcome(&["app/Order.sharp", "app/Gone.sharp"]).report_database(&root).unwrap().is_none());
         let read = outcome(&["app/Order.sharp"]).report_database(&root).unwrap().expect("app/Order.sharp is there");
         assert!(read.get_by_name(b"app/Order.sharp").is_ok());
+    }
+
+    /// The environment whose mago cache is `mago` in `cache`, and that cache's [`HOSTS`] folder.
+    fn cache_at(cache: &Path) -> (Environment, PathBuf) {
+        let environment = Environment::from([("XDG_CACHE_HOME".into(), cache.as_os_str().to_owned())]);
+
+        (environment, cache.join("mago").join(HOSTS))
+    }
+
+    /// Sets the modification time of `path` to `age` before `now`.
+    fn dated(path: &Path, now: SystemTime, age: Duration) {
+        std::fs::File::open(path).unwrap().set_modified(now - age).unwrap();
+    }
+
+    const DAY: Duration = Duration::from_hours(24);
+
+    /// A clean deletes each project's store no command used for 30 days, keeps one used since, and records when it
+    /// ran.
+    #[test]
+    fn a_clean_deletes_each_hosts_store_unused_for_thirty_days_and_keeps_the_rest() {
+        let cache = tempfile::tempdir().unwrap();
+        let (environment, hosts) = cache_at(cache.path());
+        let now = SystemTime::now();
+        for (store, age) in [("unused", 31 * DAY), ("used", 29 * DAY)] {
+            std::fs::create_dir_all(hosts.join(store).join(OBJECTS)).unwrap();
+            dated(&hosts.join(store), now, age);
+        }
+
+        clean_hosts(&environment, now);
+
+        let mut kept: Vec<String> = std::fs::read_dir(&hosts)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        kept.sort();
+        assert_eq!(kept, [LAST_CLEAN, "used"]);
+    }
+
+    /// A clean runs at most once a day: one an hour after the last deletes nothing, however long a store went unused.
+    #[test]
+    fn a_clean_runs_at_most_once_a_day() {
+        let cache = tempfile::tempdir().unwrap();
+        let (environment, hosts) = cache_at(cache.path());
+        let now = SystemTime::now();
+        std::fs::create_dir_all(hosts.join("unused")).unwrap();
+        dated(&hosts.join("unused"), now, 31 * DAY);
+        std::fs::write(hosts.join(LAST_CLEAN), "").unwrap();
+        dated(&hosts.join(LAST_CLEAN), now, Duration::from_hours(1));
+
+        clean_hosts(&environment, now);
+
+        assert!(hosts.join("unused").is_dir());
+    }
+
+    /// The project of [`project`] with mago's cache in `cache`.
+    fn project_in(cache: &Path) -> (tempfile::TempDir, PathBuf, Configuration) {
+        let (directory, root, _) = project();
+        let mut environment = test_environment();
+        environment.insert("XDG_CACHE_HOME".into(), cache.as_os_str().to_owned());
+        let configuration = Configuration::load(
+            CliOverrides {
+                workspace: Some(root.clone()),
+                config: Some(root.join("mago.toml")),
+                no_version_check: true,
+                ..Default::default()
+            },
+            environment,
+        )
+        .unwrap();
+
+        (directory, root, configuration)
+    }
+
+    /// The store of the project at `root`, which its compile wrote.
+    fn compiled_store(configuration: &Configuration, root: &Path) -> PathBuf {
+        compile(configuration, ColorChoice::Never).unwrap();
+        let store = hosts_folder_of(configuration, root).unwrap();
+        assert!(store.is_dir(), "the compile keeps its analysis in the store");
+
+        store
+    }
+
+    /// A project's first compile deletes the store of each project whose folder is gone, which no compile can read
+    /// again, and names its own project in its store.
+    #[test]
+    fn a_new_store_deletes_the_stores_whose_project_is_gone() {
+        let cache = tempfile::tempdir().unwrap();
+        let (gone, gone_root, gone_configuration) = project_in(cache.path());
+        let gone_store = compiled_store(&gone_configuration, &gone_root);
+        drop(gone);
+        let (_directory, root, configuration) = project_in(cache.path());
+
+        let store = compiled_store(&configuration, &root);
+
+        assert!(!gone_store.exists(), "the store of the deleted project is gone");
+        assert_eq!(std::fs::read_to_string(store.join(ROOT)).unwrap(), root.to_str().unwrap());
+    }
+
+    /// A project's first compile keeps the store of each project whose folder is there.
+    #[test]
+    fn a_store_whose_project_is_there_stays() {
+        let cache = tempfile::tempdir().unwrap();
+        let (_first, first_root, first) = project_in(cache.path());
+        let first_store = compiled_store(&first, &first_root);
+        let (_second, second_root, second) = project_in(cache.path());
+
+        let second_store = compiled_store(&second, &second_root);
+
+        assert!(first_store.is_dir(), "the first project's store stays");
+        assert!(second_store.is_dir());
+    }
+
+    /// A compile that reads the project's store marks it used, so a store a month old that the compile reads again is
+    /// dated now and no clean deletes it.
+    #[test]
+    fn a_compile_marks_its_hosts_store_used() {
+        let cache = tempfile::tempdir().unwrap();
+        let (_directory, root, configuration) = project_in(cache.path());
+        compile(&configuration, ColorChoice::Never).unwrap();
+        let store = hosts_folder_of(&configuration, &root).unwrap();
+        assert!(store.is_dir(), "the compile keeps its analysis in the store");
+        dated(&store, SystemTime::now(), 31 * DAY);
+        write(&root, "app/Order.sharp", "namespace App;\n\npublic class Order\n{\n    public int total() => 2;\n}\n");
+        let compiled_at = SystemTime::now();
+
+        compile(&configuration, ColorChoice::Never).unwrap();
+
+        let used = std::fs::metadata(&store).unwrap().modified().unwrap();
+        assert!(used >= compiled_at, "{used:?} is before the compile at {compiled_at:?}");
     }
 }
