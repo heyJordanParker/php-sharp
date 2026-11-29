@@ -130,6 +130,7 @@ use crate::utils::names::display_sharp_type;
 use crate::utils::names::display_type;
 use crate::utils::names::sharp_class_like_name;
 use crate::utils::names::sharp_method_declaration;
+use crate::utils::quoted_source;
 use crate::utils::template::find_broken_marker;
 use crate::utils::template::find_template_uses;
 use crate::visibility::dotted;
@@ -1330,6 +1331,10 @@ pub(crate) fn analyze_class_like<'ctx, 'ast, 'arena>(
             implemented_types.push(type_name);
         }
     }
+    if let Some(inheritance) = inheritance_ast {
+        let class_span = name_span.unwrap_or(declaration_span);
+        report_base_class_after_interface(context, class_like_metadata, inheritance, class_span);
+    }
 
     // The traits of a PHP# header compose as one `use` statement does, before the class's own `use` statements.
     let trait_uses: Vec<(Span, Vec<&Identifier<'arena>>)> = inheritance_ast
@@ -2272,6 +2277,57 @@ fn report_inheritance_cycle(
     );
 
     Some(start)
+}
+
+/// Reports a PHP# class whose header names an interface before its base class, spec section 22, at the base class's
+/// name. It reads the header in the order it was written, which the codebase's base class and interfaces don't keep.
+fn report_base_class_after_interface(
+    context: &mut Context<'_, '_>,
+    class_like: &ClassLikeMetadata,
+    inheritance: &Inheritance<'_>,
+    class_span: Span,
+) {
+    if !class_like.kind.is_class() || class_like.flags.is_struct() {
+        return;
+    }
+    let Some(parent) = class_like.direct_parent_class else {
+        return;
+    };
+    let entries: Vec<(Option<Word>, Span)> = inheritance
+        .types
+        .iter()
+        .map(|hint| {
+            let name = match hint {
+                Hint::Identifier(identifier) => Some(*identifier),
+                Hint::Generic(generic) if !generic.is_iterable() => Some(Identifier::Local(generic.name)),
+                _ => None,
+            };
+            let key = name
+                .and_then(|name| context.resolved_names.resolve(&name))
+                .map(|resolved| context.codebase.class_key(word(resolved)));
+
+            (key, hint.span())
+        })
+        .collect();
+    let Some(base) = entries.iter().position(|(key, _)| *key == Some(parent)) else {
+        return;
+    };
+    let is_interface = |key: &Option<Word>| key.is_some_and(|key| context.codebase.get_interface(key).is_some());
+    if !entries[..base].iter().any(|(key, _)| is_interface(key)) {
+        return;
+    }
+
+    let written: Vec<String> = entries.iter().map(|(_, span)| quoted_source(context, *span)).collect();
+    let others = written.iter().enumerate().filter(|(index, _)| *index != base).map(|(_, text)| text.as_str());
+    let header = std::iter::once(written[base].as_str()).chain(others).collect::<Vec<_>>().join(", ");
+    let header = format!("{} : {header}", quoted_source(context, class_span));
+
+    context.collector.report_with_code(
+        IssueCode::InvalidExtend,
+        Issue::error(format!("`{}` is the base class, so it comes first: `{header}`.", written[base]))
+            .with_annotation(Annotation::primary(entries[base].1).with_message("Named after an interface here."))
+            .with_help(format!("Write `{header}`.")),
+    );
 }
 
 #[allow(clippy::unwrap_used)]

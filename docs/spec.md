@@ -5062,11 +5062,51 @@ if (items.count() > 0) { … }
 
 ## 22. Inheritance
 
-The class header lists the base class and interfaces after `:`. The checker knows which name is the class. A class or an interface that inherits from itself, through its own header or a chain of headers, is a compile error that names the chain.
+The class header lists the base class first, then the interfaces, after `:`. A class or an interface that inherits from itself, through its own header or a chain of headers, is a compile error that names the chain.
 
 <!-- example class-header -->
 ```csharp
-public class Page : DatabaseEntity, Linkable, Shareable { … }
+// app/Named.sharp
+namespace App;
+
+public interface Named
+{
+    string name();
+}
+```
+
+<!-- example class-header -->
+```csharp
+// app/Shape.sharp
+namespace App;
+
+public class Shape
+{
+    public virtual string name() => "shape";
+}
+```
+
+<!-- example class-header: alone -->
+```csharp
+// app/Circle.sharp
+namespace App;
+
+public class Circle : Named, Shape        // compile error: `Shape` is the base class, so it comes first: `Circle : Shape, Named`
+public class Circle : Shape, Named        // compiles
+{
+    public override string name() => super.name() + " circle";
+}
+```
+
+<!-- example class-header -->
+```csharp
+// app/Label.sharp
+namespace App;
+
+public class Label : Named                // no base class: compiles, unchanged
+{
+    public string name() => "label";
+}
 ```
 
 <!-- example inheritance-cycle -->

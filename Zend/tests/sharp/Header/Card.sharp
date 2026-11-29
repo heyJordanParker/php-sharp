@@ -3,7 +3,7 @@ namespace Demo;
 import Lib.Named;
 import Lib.Shelf;
 
-public class Card : Named, Shelf, Linkable
+public class Card : Shelf, Named, Linkable
 {
     public override Card copy()
     {

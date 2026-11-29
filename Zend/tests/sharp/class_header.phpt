@@ -1,5 +1,5 @@
 --TEST--
-A PHP# class header names its parent class and its interfaces in any order
+A PHP# class header names its parent class first, then its interfaces
 --FILE--
 <?php
 
