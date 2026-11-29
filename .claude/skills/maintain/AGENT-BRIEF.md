@@ -5,7 +5,7 @@ An agent brief is the comment the maintainer posts on an issue when it moves to 
 ## Principles
 
 ### The design is decided before the brief is posted
-A builder builds once when the brief holds every design call. A design question found after the build costs a whole round of builds and tests.
+A builder builds once when the brief holds every design call. A design question found after the build costs a whole round of builds and tests. When one comes back, its facts are checked with the maintainer's own commands and the design is derived again from the problem, from first principles: the language owner, 11-29, "I don't care what options builders give you. YOU own this. YOU come up with options from first principles."
 
 ### The brief names every file the change touches
 The maintainer read the code the change reaches, so the brief lists each file it edits, adds or deletes. That list is the builder's lane, and the maintainer keeps lanes from overlapping. A brief that deletes, renames or changes the signature of a name lists every file `git grep -w <name> origin/master` finds, since on 11-29 three briefs (#1147, #1242, #1245) sent their builders back for files that search would have listed. A brief written before the last release is read against the code again before its dispatch, and its files and design are corrected by a `Brief update:` first.

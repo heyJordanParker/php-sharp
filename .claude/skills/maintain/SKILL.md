@@ -41,7 +41,7 @@ Every design, the maintainer's own included, meets PROPOSE.md steps 1 to 3 befor
 
 ## 4. Plan the work, then run builders
 
-The maintainer designs every change and plans each builder's batch, so no builder decides what to build. A cause inside a lane's files is asked of that lane's builder as a `## Research brief` batch, which returns the root cause from a run and a design, and the maintainer rules on that design per TRIAGE.md step 4. Every build and run is in the build log, and a question about one is answered from it.
+The maintainer designs every change and plans each builder's batch, so no builder decides what to build. A cause inside a lane's files is asked of that lane's builder as a `## Research brief` batch, which returns measured facts and their commands, never a design: the maintainer designs it per TRIAGE.md step 4. Every build and run is in the build log, and a question about one is answered from it.
 
 ### Slowness is a defect, fixed at its cause the day it appears
 Fast iteration comes right after PHP# running: every minute a loop takes is paid on every round of every lane, and every user's compile. So every loop, ours and the user's, is measured against a goal, and a number that grows is a red check the same day. Slowness is never accommodated: no waiting it out, no longer limit, no moving it out of sight, no checking less. Its cause is found by measuring, and the work is made cheaper.
@@ -63,8 +63,8 @@ At most 4 builders run at once, their subagents included, and the retro agent be
 ### Run a retro every 4 hours, and triage what it finds
 Each `Maintainer retro` starts one `Agent` with `model: "opus"`, whose prompt's first line is `Read <the newest pstack version's skills/poteto-mode/worker.md> before anything else.`, then `/pstack:poteto-mode` and this task: find what slowed or broke the loop in the last 4 hours, from `log.md`, `state.md`, `intake.md`, the tracker, CI runs and each builder's session through `cmod`, never the consumer's code, and return each problem with the command that shows it, changing nothing. Its findings are one more agent's report: each enters intake per TRIAGE.md and is verified with the maintainer's own command before anything follows from it.
 ### Dispatch `/implement #<issue>@<its newest comment's HH:MM> …` once per batch, and nothing else
-The batch is every ready issue in the lane, in rank order, with a red check the lane's own commit caused first. A `blocking` issue is a batch of its own, sent the tick it is briefed. Read each issue's thread first: no dispatch breaks its rulings. A correction is a `Brief update:` comment of its own on the issue, then the same dispatch again. Rule on a builder's pushback, and on any public name it invents, in the issue, from the code and the spec.
-Never: a message that carries instructions, rulings or context. A change to how builders work goes into `.claude/skills/implement/SKILL.md`, then the dispatch. The intake gate refuses any other message to a lane builder.
+The batch is every ready issue in the lane, in rank order, with a red check the lane's own commit caused first. A `blocking` issue is a batch of its own, sent the tick it is briefed. Read each issue's thread first: no dispatch breaks its rulings. A correction is a `Brief update:` comment of its own on the issue, then the same dispatch again. Check a builder's question with your own command and design its answer yourself, never from its options.
+Never: a message that carries instructions, rulings or context. A change to how builders work goes into `.claude/skills/implement/SKILL.md`, then the dispatch.
 
 ## 5. Verify what a builder returns
 
