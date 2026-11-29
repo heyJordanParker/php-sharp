@@ -400,11 +400,14 @@ function literal(string $text): ?string
 }
 
 /**
- * Reads a block's lines: code, annotation, nesting depth and the top-level construct each belongs to.
+ * Reads a block's lines: code, annotation, nesting depth and the top-level construct each belongs to. A line of
+ * $blank, which a variant leaves empty, reads as an empty line, so a refused header written above the one that compiles
+ * takes the body below both.
  *
+ * @param array<int, true> $blank
  * @return list<array{code: string, comment: ?string, bare: string, expect: array, depth: int, delta: int, construct: int}>
  */
-function read_block(array $block): array
+function read_block(array $block, array $blank = []): array
 {
     $quote = null;
     $depth = 0;
@@ -412,6 +415,9 @@ function read_block(array $block): array
     $read = [];
     $previous = null;
     foreach ($block['lines'] as $index => $text) {
+        if (isset($blank[$index])) {
+            $text = '';
+        }
         // A template string open across lines nests like a bracket, so its lines stay one statement.
         $inside = $quote !== null;
         [$code, $comment, $bare] = split_line($text, $quote);
@@ -988,7 +994,8 @@ function variant_files(array $example, array $reads, array $variant): array
     $files = [];
     $entry = 0;
     foreach ($example['blocks'] as $b => $block) {
-        foreach (build_files($block, $b, $reads[$b], $variant[$b] ?? []) as $file) {
+        $blank = $variant[$b] ?? [];
+        foreach (build_files($block, $b, $blank === [] ? $reads[$b] : read_block($block, $blank), $blank) as $file) {
             if ($file['entry'] === 'script') {
                 $file['path'] = 'entry' . ($entry++ ?: '') . '.php';
             } elseif ($file['path'] === null) {
