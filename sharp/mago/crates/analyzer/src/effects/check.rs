@@ -115,13 +115,13 @@ pub(crate) fn getters_never_write_this(effects: &Effects, codebase: &CodebaseMet
             ))
             .with_code(IssueCode::GetterWritesThis.as_str())
             .with_annotation(Annotation::primary(impurity.span))
-            .with_note("A getter may have any effect, but it never changes its object.")
+            .with_note("A getter has no effects, and it never changes its object.")
             .with_help("Write the change in a method, and call it before the read.")
         })
         .collect()
 }
 
-/// Spec sections 10, 20 and 29: a struct and an enum are values, so their methods, `get` bodies and operators have no
+/// Spec sections 10, 20 and 29: a struct and an enum are values, so their methods and operators have no
 /// effects, as a Swift value type's computed members are pure by convention and Rust's `Copy` values carry no I/O. A
 /// data case is its enum's. A change of state is no effect, so only an effect is refused, naming the member and the
 /// effect: "`Money.inEuros` has the effect `Http`, and a struct has no effects", or "`Money.check` may have any effect"
@@ -130,14 +130,10 @@ pub(crate) fn values_have_no_effects(effects: &Effects, codebase: &CodebaseMetad
     effects
         .bodies_with_effects()
         .filter_map(|(body, member, imports, _, impurity)| {
-            let (Body::Method(class, _) | Body::Accessor(class, _, _)) = body else {
+            // A `get` body has no effects in any class, which `accessors_have_no_effects` refuses once.
+            let Body::Method(class, _) = body else {
                 return None;
             };
-            if let Body::Accessor(_, _, accessor) = body
-                && accessor.as_bytes() != b"get"
-            {
-                return None;
-            }
             let metadata = codebase.get_class_like(class)?;
             // An enum with a case that carries data runs as a class, and each such case as its final subclass.
             let (kind, value_class) = if metadata.flags.is_struct() {
@@ -448,33 +444,56 @@ pub(crate) fn constructors_have_no_effects(effects: &Effects, codebase: &Codebas
         .collect()
 }
 
-/// Spec section 6.1: a property's reads may have effects, its writes never do. So each write body that reaches an
-/// effect, a `set`, an `init` or a behavior's `set`, which run as the `set` body, or a `willSet` or `didSet`, is refused
-/// once, at the call that leads to the effect: "`Ledger.total`'s `set` calls `Audit.record`, which has the effect
-/// `Database`, and a property's write has no effects." The write's callers take none of that effect, so none is refused
-/// again.
-pub(crate) fn writes_have_no_effects(effects: &Effects, codebase: &CodebaseMetadata) -> IssueCollection {
+/// Spec section 6.1: building and reading data never has an effect, so no property accessor reaches one. Each accessor
+/// body that reaches an effect, a `get`, which a `lazy` property's body and a behavior's `get` run as, a `set`, which an
+/// `init` and a behavior's `set` run as, or a `willSet` or `didSet`, is refused once, at the call that leads to the
+/// effect: "`Ledger.loaded`'s `get` calls `Audit.count`, which has the effect `Database`, and a property's read has no
+/// effects." The accessor's callers take none of that effect, so none is refused again.
+pub(crate) fn accessors_have_no_effects(effects: &Effects, codebase: &CodebaseMetadata) -> IssueCollection {
     effects
         .bodies_with_effects()
         .filter_map(|(body, member, imports, _, impurity)| {
             let Body::Accessor(class, _, accessor) = body else {
                 return None;
             };
-            if !super::is_write(body) {
-                return None;
-            }
+            let kind = if accessor.as_bytes() == b"get" { "read" } else { "write" };
             let class_name = |class| sharp_class_like_name(codebase, imports, class);
             let effect_name = |effect| sharp_effect_name(codebase, imports, effect);
             let declaring = class_name(codebase.get_class_like(class)?.original_name);
 
             Some(
                 Issue::error(format!(
-                    "`{declaring}.{member}`'s `{accessor}` {}, and a property's write has no effects.",
+                    "`{declaring}.{member}`'s `{accessor}` {}, and a property's {kind} has no effects.",
                     impurity.describe(&class_name, &effect_name)
                 ))
                 .with_code(IssueCode::IncompatibleEffects.as_str())
                 .with_annotation(Annotation::primary(impurity.span).with_message("The effect comes from here."))
                 .with_help("Write it as a method."),
+            )
+        })
+        .collect()
+}
+
+/// Spec section 25: `parse` and `createInstance` build only a class whose construction is pure, so where the class is
+/// known, through `typeof(X)` or the type argument a call gives a method that builds it, one whose constructor has an
+/// effect is refused at that call: "`Connection`'s constructor has the effect `Database`, so `parse` can't build it."
+/// A class value whose class is unknown builds such a class at run time only as a `ParseError`.
+pub(crate) fn builds_have_pure_constructions(effects: &Effects, codebase: &CodebaseMetadata) -> IssueCollection {
+    effects
+        .unbuildable()
+        .filter_map(|(span, class, member, imports)| {
+            let class_name = |class| sharp_class_like_name(codebase, imports, class);
+            let built = class_name(codebase.get_class_like(class)?.original_name);
+            let has = match super::construction_effect(codebase, class)?.named() {
+                Some(effect) => format!("has the effect `{}`", sharp_effect_name(codebase, imports, effect)),
+                None => "may have any effect".to_owned(),
+            };
+
+            Some(
+                Issue::error(format!("`{built}`'s constructor {has}, so `{member}` can't build it."))
+                    .with_code(IssueCode::IncompatibleEffects.as_str())
+                    .with_annotation(Annotation::primary(span).with_message("The build comes from here."))
+                    .with_help("Build it with `new`."),
             )
         })
         .collect()

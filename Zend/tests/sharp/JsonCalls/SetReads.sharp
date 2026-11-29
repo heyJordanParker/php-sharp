@@ -1,0 +1,19 @@
+namespace Demo;
+
+import Sharp.Encoding.Json;
+
+// Reads of a PHP array into a Set, a struct's Set field and a Map of string keys and one of int keys, through `typeof(T).parse`.
+public class SetReads
+{
+    public static string set(Any? value) => Json.encode(typeof(Set<string>).parse(value).unwrap());
+
+    public static string tagged(Any? value) => Json.encode(typeof(TaggedSet).parse(value).unwrap().tags);
+
+    public static string map(Any? value) => Json.encode(typeof(Map<string, int>).parse(value).unwrap());
+
+    public static string intKeyed(Any? value)
+    {
+        const map = typeof(Map<int, string>).parse(value).unwrap();
+        return `${map.keys()[0] is int} ${Json.encode(map)}`;
+    }
+}

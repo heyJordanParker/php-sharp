@@ -1,10 +1,10 @@
 namespace ExactNames;
 
-import Lib.Framework;
+import Illuminate.Support.Fluent;
 
-public class Job : Framework
+public class Job : Fluent<string, Any?>
 {
-    protected override string handle() => "job";
+    public override Any? value(Any? key, Any? default = null) => key is string name ? `job ${name}` : null;
 
-    public string describeit() => "a second method beside describeIt";
+    public string Value() => "a second method beside value";
 }

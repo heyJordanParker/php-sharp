@@ -1,10 +1,11 @@
 namespace Rush;
 
-import Lib.Model;
+import Illuminate.Database.Eloquent.Model;
 
 public class Order : Model
 {
     protected override string table { get; set; } = "orders";
+    protected override List<string> refreshes { get; set; } = ["total"];
 
     public string tableName()
     {

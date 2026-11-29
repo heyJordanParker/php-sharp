@@ -1,6 +1,6 @@
 namespace Demo;
 
-import Lib.Slots;
+import Illuminate.Support.Collection as SupportCollection;
 
 public class IndexRead
 {
@@ -32,13 +32,13 @@ public class IndexRead
 
     public static bool passed(List<int> values, int index)
     {
-        const fixed = new Slots<int>(3);
-        return fixed.offsetExists(values[index]);
+        const empty = new SupportCollection<int, int>();
+        return empty.offsetExists(values[index]);
     }
 
-    public static int? size(Map<string, Slots<int>> arrays, string key)
+    public static int? size(Map<string, SupportCollection<int, int>> collections, string key)
     {
-        return arrays[key]?.getSize();
+        return collections[key]?.count();
     }
 
     public static int? count(Map<string, List<int>> lists, string key)

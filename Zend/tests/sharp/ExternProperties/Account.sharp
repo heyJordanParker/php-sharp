@@ -1,12 +1,10 @@
 namespace ExternProperties;
 
-import Lib.Columns;
+import Illuminate.Database.Eloquent.Model;
 
-extern Columns uses any;
-
-// An `extern` property with `set` writes what the plain PHP parent's `__set` stores and reads what its `__get` gives,
+// An `extern` property with `set` writes what Eloquent's `Model`'s `__set` stores and reads what its `__get` gives,
 // under the key `[Key]` names. PHP declares no property for either.
-public class Account : Columns
+public class Account : Model
 {
     public extern string email { get; set; }
 

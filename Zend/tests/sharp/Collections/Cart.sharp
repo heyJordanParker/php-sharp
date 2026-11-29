@@ -1,6 +1,6 @@
 namespace Demo;
 
-import Lib.Slots;
+import Illuminate.Support.Collection as SupportCollection;
 
 public class Cart
 {
@@ -22,7 +22,7 @@ public class Cart
                 total += size * 10;
             }
         }
-        return total + Slots.fromArray(this.prices()).getSize();
+        return total + new SupportCollection<int, int>(this.prices()).count();
     }
 
     public List<int> prices()
