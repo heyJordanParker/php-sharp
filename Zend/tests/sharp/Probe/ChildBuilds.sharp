@@ -1,0 +1,36 @@
+namespace App.Probe;
+
+import InvalidArgumentException;
+
+// Builds a PHP# class over a plain PHP parent through a class value, as a storage layer builds what it reads. The
+// checker can't see through a `Class<Object>`, so each build reaches the engine's own check.
+public static class ChildBuilds
+{
+    public static string parseConnection() => ChildBuilds.read(ChildBuilds.connection().parse([:]));
+
+    public static string createConnection() => ChildBuilds.create(ChildBuilds.connection());
+
+    public static string parsePure() => ChildBuilds.read(ChildBuilds.pure().parse([:]));
+
+    public static string createPure() => ChildBuilds.create(ChildBuilds.pure());
+
+    private static Class<Object> connection() => typeof(ConnectionChild);
+
+    private static Class<Object> pure() => typeof(PureChild);
+
+    private static string read(Result<Object, ParseError> result) => match (result) {
+        Result.Ok(Object built) => "Ok",
+        Result.Err(ParseError error) => `Err ${error.message}`,
+    };
+
+    private static string create(Class<Object> kind)
+    {
+        try {
+            kind.createInstance([]);
+
+            return "built";
+        } catch (InvalidArgumentException failure) {
+            return `InvalidArgumentException: ${failure.getMessage()}`;
+        }
+    }
+}

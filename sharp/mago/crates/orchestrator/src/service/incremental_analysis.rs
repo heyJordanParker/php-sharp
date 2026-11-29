@@ -423,6 +423,16 @@ impl std::fmt::Debug for IncrementalAnalysisService {
 }
 
 impl IncrementalAnalysisService {
+    /// The session a run's hooks and listings read the project through, whose texts a plugin parses resolve their names
+    /// against the tables this service's files resolve against.
+    fn external_session(&self) -> ExternalAnalysisSession {
+        ExternalAnalysisSession::from_files(self.database.files()).resolving_names_with(
+            self.namespace_classes.clone(),
+            self.changing_members.clone(),
+            self.extern_namespaces.clone(),
+        )
+    }
+
     /// Ends a run that exits next: drops the plugin registry, which holds the extension hosts' processes, and the
     /// autoloader, and leaks the rest, which the process's exit frees at once.
     pub fn leak(mut self) {
@@ -890,7 +900,8 @@ impl IncrementalAnalysisService {
             self.database.files().filter(|file| plan.selects(file)).map(|file| file.id).collect()
         });
         let hosts = Phase::start("hosts");
-        let answered: Vec<FileId> = match self.plugin_registry.create_external_analysis_session(self.database.files()) {
+        let answered: Vec<FileId> = match self.plugin_registry.has_external_analyzer().then(|| self.external_session())
+        {
             Some(session) => {
                 let files: Vec<FileId> = requests.files().collect();
                 let answered = files
@@ -2276,7 +2287,7 @@ impl IncrementalAnalysisService {
             return Ok(analysis_result);
         }
 
-        let session = ExternalAnalysisSession::from_files(self.database.files());
+        let session = self.external_session();
         let listings_before: HashMap<Listing, u64> = unchanged_file_ids
             .iter()
             .filter_map(|file_id| self.file_states.get(file_id))
@@ -2791,7 +2802,7 @@ impl IncrementalAnalysisService {
     /// this to answer "what's the type of `$obj` here?".
     #[must_use]
     pub fn analyze_file_with_artifacts(&self, file_id: FileId) -> Option<(IssueCollection, AnalysisArtifacts)> {
-        let external_session = self.plugin_registry.create_external_analysis_session(self.database.files());
+        let external_session = self.plugin_registry.has_external_analyzer().then(|| self.external_session());
         let file = self.database.get(&file_id).ok()?;
 
         let arena = LocalArena::new();
@@ -2842,7 +2853,7 @@ impl IncrementalAnalysisService {
     /// This is useful for LSP single-file analysis. It uses the current codebase
     /// state for type resolution but only reports issues for the specified file.
     pub fn analyze_file(&self, file_id: FileId) -> IssueCollection {
-        let external_session = self.plugin_registry.create_external_analysis_session(self.database.files());
+        let external_session = self.plugin_registry.has_external_analyzer().then(|| self.external_session());
         let Ok(file) = self.database.get(&file_id) else {
             tracing::error!("File with ID {:?} not found in database", file_id);
             return IssueCollection::default();
@@ -2991,7 +3002,7 @@ impl IncrementalAnalysisService {
         #[cfg(not(target_arch = "wasm32"))]
         let snapshot_count = AtomicU64::new(0);
         let external_session =
-            self.plugin_registry.create_external_analysis_session(self.database.files()).map(Arc::new);
+            self.plugin_registry.has_external_analyzer().then(|| self.external_session()).map(Arc::new);
         plugin_registry.prepare_external_analyzer().map_err(mago_analyzer::error::AnalysisError::from)?;
         let after_file = !self.scan_only
             && plugin_registry
