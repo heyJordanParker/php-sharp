@@ -125,6 +125,4 @@ extern UniqueConstraintViolationException uses any;
 extern Users uses any;
 extern Wallet uses any;
 extern Witness uses any;
-// Witness.say prints where PHP# code ran, so a test's observers and accessors may call it, as a property's write has no effects.
-extern Witness.say uses none;
 extern Wrapper uses any;
