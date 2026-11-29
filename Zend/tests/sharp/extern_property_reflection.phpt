@@ -1,36 +1,62 @@
 --TEST--
-An extern property is a property of its class that Class<T>.properties() lists with its type, its access and its [Key], whose get and set call the plain PHP parent's __get and __set with its key, as each PHP# read and write of it does, so a member named like the key never takes the write, and plain PHP reaches the parent as before
+An extern property is a property of its class that Class<T>.properties() lists with its type, its access and its [Key], whose get and set call Eloquent's __get and __set with its key, as each PHP# read and write of it does, so a member named like the key never takes the write, and plain PHP reaches the parent as before
 --FILE--
 <?php
-require __DIR__ . '/harness/Entries.inc';
 require __DIR__ . '/vendor/autoload.php';
 
+// Prints the Eloquent members each step reached, as `Entry` recorded them.
+function trace(ExternProperties\Entry $entry): void
+{
+    foreach ($entry->taken() as $call) {
+        echo $call, "\n";
+    }
+}
+
 $entry = new ExternProperties\Entry();
-var_dump($entry->store('written'));
-var_dump($entry->charge(250));
-var_dump($entry->noted('first'));
-var_dump($entry->held());
-var_dump($entry->reflected());
-var_dump($entry->attributes());
+trace($entry);
+$stored = $entry->store('written');
+trace($entry);
+var_dump($stored);
+$charged = $entry->charge(250);
+trace($entry);
+var_dump($charged);
+$noted = $entry->noted('first');
+trace($entry);
+var_dump($noted);
+$held = $entry->held();
+trace($entry);
+var_dump($held);
+$reflected = $entry->reflected();
+trace($entry);
+var_dump($reflected);
+var_dump($entry->getAttributes());
 $entry->note = new DateTimeImmutable('2026-01-01');
-var_dump(isset($entry->note), get_class($entry->note));
+trace($entry);
+$isset = isset($entry->note);
+trace($entry);
+$class = get_class($entry->note);
+trace($entry);
+var_dump($isset, $class);
 unset($entry->note);
-var_dump(isset($entry->note), property_exists($entry, 'stored'), property_exists($entry, 'note'));
+trace($entry);
+$isset = isset($entry->note);
+trace($entry);
+var_dump($isset, property_exists($entry, 'stored'), property_exists($entry, 'note'));
 ?>
 --EXPECT--
-__set a
-__get a
+setAttribute a
+getAttribute a
 string(7) "written"
-__set total_cents
-__get total_cents
-__set total_cents
-__get total_cents
-__set total_cents
-__get total_cents
-__set total_cents
-__get total_cents
-__set total_cents
-__get total_cents
+setAttribute total_cents
+getAttribute total_cents
+setAttribute total_cents
+getAttribute total_cents
+setAttribute total_cents
+getAttribute total_cents
+setAttribute total_cents
+getAttribute total_cents
+setAttribute total_cents
+getAttribute total_cents
 array(4) {
   [0]=>
   int(250)
@@ -41,26 +67,26 @@ array(4) {
   [3]=>
   int(251)
 }
-__get note
-__set note
-__get note
+getAttribute note
+setAttribute note
+getAttribute note
 array(2) {
   [0]=>
   string(5) "first"
   [1]=>
   string(5) "first"
 }
-__get total_cents
-__set total_cents
-__get total_cents
-__set total_cents
-__get total_cents
-__set total_cents
-__get note
+getAttribute total_cents
+setAttribute total_cents
+getAttribute total_cents
+setAttribute total_cents
+getAttribute total_cents
+setAttribute total_cents
+getAttribute note
 int(4)
-__set a
-__get a
-__get a
+setAttribute a
+getAttribute a
+getAttribute a
 array(16) {
   [0]=>
   array(5) {
@@ -76,10 +102,12 @@ array(16) {
     string(4) "note"
   }
   [1]=>
-  array(2) {
+  array(3) {
     [0]=>
-    string(5) "calls"
+    string(5) "trace"
     [1]=>
+    string(5) "calls"
+    [2]=>
     string(10) "attributes"
   }
   [2]=>
@@ -125,13 +153,15 @@ array(3) {
   ["note"]=>
   string(5) "first"
 }
-__set note
-__isset note
-__get note
+setAttribute note
+offsetExists note
+getAttribute note
+getAttribute note
 bool(true)
 string(17) "DateTimeImmutable"
-__unset note
-__isset note
+offsetUnset note
+offsetExists note
+getAttribute note
 bool(false)
 bool(false)
 bool(false)

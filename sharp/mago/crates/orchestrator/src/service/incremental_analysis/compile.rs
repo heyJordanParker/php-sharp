@@ -745,7 +745,7 @@ impl IncrementalAnalysisService {
         // file whose code isn't PHP# doesn't lower, so its language errors alone refuse it.
         let mut hosts = hosts.map(|hosts| Target::new(hosts, language_errors(&errors)));
         let mut first = Target::new(folder, errors);
-        let session = self.plugin_registry.create_external_analysis_session(self.database.files());
+        let session = self.plugin_registry.has_external_analyzer().then(|| self.external_session());
         let (library, rest): (Vec<_>, Vec<_>) = files.iter().partition(|file| file.is_standard_library);
         let reach = Reach::new(&self.codebase, &self.native_symbol_references);
         let effects = self.effects();
@@ -1540,7 +1540,7 @@ impl IncrementalAnalysisService {
             file_reads.signatures.push(Read { name, fingerprint: hash });
         });
 
-        let session = ExternalAnalysisSession::from_files(self.database.files());
+        let session = self.external_session();
         let answered = |listing: &Listing| Read {
             name: word(listing_name(listing)),
             fingerprint: listing.answer(&self.codebase, &session),
@@ -1767,7 +1767,7 @@ impl IncrementalAnalysisService {
         let reach =
             Reach::reaching_files(&self.codebase, &self.native_symbol_references, |file_id| ids.contains(&file_id));
         let (errors, _) = self.errors(|issues| issues);
-        let session = self.plugin_registry.create_external_analysis_session(self.database.files());
+        let session = self.plugin_registry.has_external_analyzer().then(|| self.external_session());
         let translations = self.checked_all(
             &library,
             &InlineForms::default(),
@@ -1805,7 +1805,7 @@ impl IncrementalAnalysisService {
         let files = self.sharp_files();
         let library: Vec<&Arc<File>> = files.iter().filter(|file| file.is_standard_library).collect();
         let (errors, _) = self.errors(refusing);
-        let session = self.plugin_registry.create_external_analysis_session(self.database.files());
+        let session = self.plugin_registry.has_external_analyzer().then(|| self.external_session());
         let reach = Reach::new(&self.codebase, &self.native_symbol_references);
         let effects = self.effects();
         let lowered = self.lower_all(&library, &InlineForms::default(), &errors, &reach, &effects, session.as_ref())?;
@@ -1854,7 +1854,7 @@ impl IncrementalAnalysisService {
             .collect();
         let reached_files: Vec<&Arc<File>> = files.iter().collect();
         let (errors, _) = self.errors(|issues| issues);
-        let session = self.plugin_registry.create_external_analysis_session(self.database.files());
+        let session = self.plugin_registry.has_external_analyzer().then(|| self.external_session());
         let translations = self.checked_all(
             &reached_files,
             &InlineForms::default(),

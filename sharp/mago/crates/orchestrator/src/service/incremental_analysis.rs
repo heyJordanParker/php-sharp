@@ -423,6 +423,16 @@ impl std::fmt::Debug for IncrementalAnalysisService {
 }
 
 impl IncrementalAnalysisService {
+    /// The session a run's hooks and listings read the project through, whose texts a plugin parses resolve their names
+    /// against the tables this service's files resolve against.
+    fn external_session(&self) -> ExternalAnalysisSession {
+        ExternalAnalysisSession::from_files(self.database.files()).resolving_names_with(
+            self.namespace_classes.clone(),
+            self.changing_members.clone(),
+            self.extern_namespaces.clone(),
+        )
+    }
+
     /// Ends a run that exits next: drops the plugin registry, which holds the extension hosts' processes, and the
     /// autoloader, and leaks the rest, which the process's exit frees at once.
     pub fn leak(mut self) {
@@ -2073,17 +2083,9 @@ impl IncrementalAnalysisService {
 
             symbol_references.remove_body_references_for_symbols(&declared, &changed_file_names);
 
-            // Collect class_like names from changed files so we exclude them from safe_symbols.
-            // Changed classes had their old metadata removed and fresh (unpopulated) metadata added,
-            // so the populator must repopulate them to rebuild parent resolution, overridden_method_ids, etc.
-            let changed_class_like_names: WordSet =
-                new_file_scans.iter().flat_map(|(_, metadata)| metadata.class_likes.keys().copied()).collect();
-            let safe_symbols: WordSet = merged_codebase
-                .class_likes
-                .keys()
-                .copied()
-                .filter(|name| !changed_class_like_names.contains(name))
-                .collect();
+            let scanned_classes = scanned_class_likes(&new_file_scans);
+            let safe_symbols: WordSet =
+                merged_codebase.class_likes.keys().copied().filter(|name| !scanned_classes.contains(name)).collect();
             populate_codebase_targeted(
                 &mut merged_codebase,
                 &mut symbol_references,
@@ -2215,7 +2217,7 @@ impl IncrementalAnalysisService {
         }
 
         let before_analysis_reads = before_analysis_reads(&self.before_analysis_reads);
-        let session = ExternalAnalysisSession::from_files(self.database.files());
+        let session = self.external_session();
         let listings_before: HashMap<Listing, u64> = unchanged_file_ids
             .iter()
             .filter_map(|file_id| self.file_states.get(file_id))
@@ -2246,11 +2248,10 @@ impl IncrementalAnalysisService {
                 .collect::<Vec<_>>()
         };
         // A class-like that is gone counts too, so its namespace and its name are checked as an added one's are.
-        let scanned_class_likes: WordSet =
-            new_file_scans.iter().flat_map(|(_, metadata)| metadata.class_likes.keys().copied()).collect();
+        let scanned_classes = scanned_class_likes(&new_file_scans);
         let scanned_namespaces: WordSet =
-            scanned_class_likes.iter().chain(&removed_class_likes).flat_map(namespaces_of).collect();
-        let scanned_lowercase_class_likes: WordSet = scanned_class_likes
+            scanned_classes.iter().chain(&removed_class_likes).flat_map(namespaces_of).collect();
+        let scanned_lowercase_class_likes: WordSet = scanned_classes
             .iter()
             .map(|name| mago_word::ascii_lowercase_word(name.as_bytes()))
             .chain(removed_class_likes.iter().copied())
@@ -2294,8 +2295,10 @@ impl IncrementalAnalysisService {
             &file_reads,
         );
 
-        let safe_symbols = std::mem::take(&mut merged_codebase.safe_symbols);
-        let safe_symbol_members = std::mem::take(&mut merged_codebase.safe_symbol_members);
+        let mut safe_symbols = std::mem::take(&mut merged_codebase.safe_symbols);
+        safe_symbols.retain(|name| !scanned_classes.contains(name));
+        let mut safe_symbol_members = std::mem::take(&mut merged_codebase.safe_symbol_members);
+        safe_symbol_members.retain(|(class, _)| !scanned_classes.contains(class));
 
         let mut dirty_symbols: HashSet<(mago_word::Word, mago_word::Word)> = diff.get_changed().clone();
         dirty_symbols.extend(declared);
@@ -2747,7 +2750,7 @@ impl IncrementalAnalysisService {
     /// this to answer "what's the type of `$obj` here?".
     #[must_use]
     pub fn analyze_file_with_artifacts(&self, file_id: FileId) -> Option<(IssueCollection, AnalysisArtifacts)> {
-        let external_session = self.plugin_registry.create_external_analysis_session(self.database.files());
+        let external_session = self.plugin_registry.has_external_analyzer().then(|| self.external_session());
         let file = self.database.get(&file_id).ok()?;
 
         let arena = LocalArena::new();
@@ -2798,7 +2801,7 @@ impl IncrementalAnalysisService {
     /// This is useful for LSP single-file analysis. It uses the current codebase
     /// state for type resolution but only reports issues for the specified file.
     pub fn analyze_file(&self, file_id: FileId) -> IssueCollection {
-        let external_session = self.plugin_registry.create_external_analysis_session(self.database.files());
+        let external_session = self.plugin_registry.has_external_analyzer().then(|| self.external_session());
         let Ok(file) = self.database.get(&file_id) else {
             tracing::error!("File with ID {:?} not found in database", file_id);
             return IssueCollection::default();
@@ -2947,7 +2950,7 @@ impl IncrementalAnalysisService {
         #[cfg(not(target_arch = "wasm32"))]
         let snapshot_count = AtomicU64::new(0);
         let external_session =
-            self.plugin_registry.create_external_analysis_session(self.database.files()).map(Arc::new);
+            self.plugin_registry.has_external_analyzer().then(|| self.external_session()).map(Arc::new);
         plugin_registry.prepare_external_analyzer().map_err(mago_analyzer::error::AnalysisError::from)?;
         let after_file = !self.scan_only
             && plugin_registry
@@ -3445,6 +3448,10 @@ fn reaches_extension(codebase: &CodebaseMetadata, references: &SymbolReferences)
     });
 
     reaches_extension
+}
+
+fn scanned_class_likes(new_file_scans: &[(FileId, CodebaseMetadata)]) -> WordSet {
+    new_file_scans.iter().flat_map(|(_, metadata)| metadata.class_likes.keys().copied()).collect()
 }
 
 /// The file of each populated PHP# declaration in `codebase` whose bound names a type that population left missing and
@@ -4299,6 +4306,39 @@ mod tests {
             only_incr.is_empty() && only_full.is_empty(),
             "After file deletion, incremental != full.\n  Only in incremental: {only_incr:?}\n  Only in full: {only_full:?}"
         );
+    }
+
+    #[test]
+    fn a_php_sharp_override_of_a_plain_variadic_method_scanned_again_after_a_deletion_compiles_as_from_scratch() {
+        let mut db = make_database(vec![
+            (
+                "src/Base.php",
+                "<?php\n\nnamespace Plain;\n\nclass Base\n{\n    public function append(...$values): static\n    {\n        return $this;\n    }\n}\n",
+            ),
+            ("src/Other.php", "<?php\n\nnamespace Plain;\n\nclass Other {}\n"),
+            (
+                "src/Words.sharp",
+                "namespace App;\n\nimport Plain.Base;\n\npublic class Words : Base\n{\n    public override Self append(List<Any?> values) => this;\n}\n",
+            ),
+        ]);
+        let mut service = make_service(&db);
+        service.analyze().expect("the project analyzes");
+
+        db.delete(FileId::new(b"src/Other.php"));
+        service.update_database(db.read_only());
+        let incremental = service
+            .recheck(None, &HashSet::from_iter([FileId::new(b"src/Words.sharp")]))
+            .expect("the project analyzes over its saved analysis");
+        let full = make_service(&db).analyze().expect("the project analyzes from scratch");
+
+        let refused: Vec<_> = incremental
+            .issues
+            .iter()
+            .filter(|issue| issue.code.as_deref() == Some("incompatible-parameter-count"))
+            .map(|issue| issue.message.clone())
+            .collect();
+        assert_eq!(refused, Vec::<String>::new());
+        assert_eq!(diff_issues(&incremental.issues, &full.issues), (vec![], vec![]));
     }
 
     #[test]

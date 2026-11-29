@@ -13,6 +13,11 @@ use mago_codex::graph::strongly_connected_parts;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::function_like::FunctionLikeMetadata;
+use mago_codex::ttype::SharpType;
+use mago_codex::ttype::atomic::TAtomic;
+use mago_codex::ttype::atomic::generic::TGenericParameter;
+use mago_codex::ttype::get_sharp_type;
+use mago_codex::ttype::union::TUnion;
 use mago_database::file::FileId;
 use mago_names::ACCEPTS_ANY_EFFECT;
 use mago_names::EMIT_EFFECT;
@@ -182,8 +187,9 @@ pub(crate) enum Built {
 pub(crate) enum TypeArgument {
     /// A type. `class` is the class-like it names, if it names one, whose attributes a read creates with no effects
     /// when [`built_by_sharp`] holds for it in the codebase the effects are solved against, and with every effect
-    /// otherwise.
-    Type { class: Option<Word> },
+    /// otherwise. `unbuildable` is the class whose construction has an effect that a `parse` of the type builds, as
+    /// [`parse_builds`] finds it.
+    Type { class: Option<Word>, unbuildable: Option<Word> },
     /// The type parameter at this index of the calling body's own method, which its callers give in turn.
     Parameter(u32),
 }
@@ -227,6 +233,66 @@ pub(crate) fn construction_effect(codebase: &CodebaseMetadata, class: Word) -> O
 /// Whether building an object of `class` has no effect, as [`construction_effect`] gives it.
 pub(crate) fn construction_is_pure(codebase: &CodebaseMetadata, class: Word) -> bool {
     construction_effect(codebase, class).is_none()
+}
+
+/// The first class whose construction has an effect that a `parse` of a value of `parsed` builds, spec section 25,
+/// anywhere inside it: the type's own class, a collection's keys and elements, a nullable's inner type, the fields a
+/// struct's or class's `parse` reads, and each variant of a family, as the parse reads them. Each type parameter the
+/// walk meets goes to `parameter`, since the type argument a call gives it is built too. `walked` holds the classes
+/// already walked.
+pub(crate) fn parse_builds(
+    codebase: &CodebaseMetadata,
+    parsed: &TUnion,
+    parameter: &mut impl FnMut(&TGenericParameter),
+    walked: &mut Vec<Word>,
+) -> Option<Word> {
+    parsed.types.iter().find_map(|atomic| match atomic {
+        TAtomic::GenericParameter(generic) => {
+            parameter(generic);
+
+            None
+        }
+        _ => match get_sharp_type(atomic)? {
+            SharpType::List(element) | SharpType::Set(element) | SharpType::Iterable(element) => {
+                parse_builds(codebase, element, parameter, walked)
+            }
+            SharpType::Map(key, value) => parse_builds(codebase, key, parameter, walked)
+                .or_else(|| parse_builds(codebase, value, parameter, walked)),
+            SharpType::Class(class, _) => class_parse_builds(codebase, class, parameter, walked),
+            _ => None,
+        },
+    })
+}
+
+/// [`parse_builds`] of a value of `class`: the class itself when its construction has an effect, and otherwise what
+/// the parse of each of its fields, or of each of its variants for a family, builds.
+fn class_parse_builds(
+    codebase: &CodebaseMetadata,
+    class: Word,
+    parameter: &mut impl FnMut(&TGenericParameter),
+    walked: &mut Vec<Word>,
+) -> Option<Word> {
+    if !construction_is_pure(codebase, class) {
+        return Some(class);
+    }
+    let metadata = codebase.get_class_like(class).filter(|metadata| metadata.flags.is_sharp())?;
+    if walked.contains(&metadata.name) {
+        return None;
+    }
+    walked.push(metadata.name);
+    if metadata.tag_key().is_some() {
+        return codebase
+            .variants(metadata)
+            .into_iter()
+            .find_map(|(_, variant)| class_parse_builds(codebase, variant.name, parameter, walked));
+    }
+    if !codebase.parses(metadata.name) {
+        return None;
+    }
+    let fields: Vec<TUnion> =
+        codebase.struct_parse_fields(metadata.name).into_iter().map(|field| field.r#type.clone()).collect();
+
+    fields.iter().find_map(|field| parse_builds(codebase, field, parameter, walked))
 }
 
 /// Whether `body` builds an object of a class that PHP# declares, as each class it extends is: its constructor, a named
@@ -1119,21 +1185,19 @@ fn through<'call>(codebase: &CodebaseMetadata, item: Item, call: &'call Call) ->
     let effect = match item {
         Item::Effect(_) => Some(item),
         Item::AttributesOf(index) => match call.type_arguments.get(index as usize) {
-            Some(TypeArgument::Type { class: Some(class) }) => {
+            Some(TypeArgument::Type { class: Some(class), .. }) => {
                 (!built_by_sharp(codebase, *class)).then_some(Item::Effect(Effect::Any))
             }
             Some(TypeArgument::Parameter(own)) => Some(Item::AttributesOf(*own)),
-            Some(TypeArgument::Type { class: None }) | None => Some(Item::Effect(Effect::Any)),
+            Some(TypeArgument::Type { class: None, .. }) | None => Some(Item::Effect(Effect::Any)),
         },
-        // A build of the type argument the call gives is refused at the call when that class's construction has an
-        // effect, and passes on as the caller's own type parameter. A class no call names is built at run time only
-        // when its construction is pure, so it reaches nothing.
+        // A build of the type argument the call gives is refused at the call when the type builds a class whose
+        // construction has an effect, anywhere inside it, and passes on as the caller's own type parameter. A type no
+        // call names is built at run time only when its construction is pure, so it reaches nothing.
         Item::Builds(index, member) => match call.type_arguments.get(index as usize) {
-            Some(TypeArgument::Type { class: Some(class) }) => {
-                (!construction_is_pure(codebase, *class)).then_some(Item::Unbuildable(*class, member))
-            }
+            Some(TypeArgument::Type { unbuildable: Some(class), .. }) => Some(Item::Unbuildable(*class, member)),
             Some(TypeArgument::Parameter(own)) => Some(Item::Builds(*own, member)),
-            Some(TypeArgument::Type { class: None }) | None => None,
+            Some(TypeArgument::Type { unbuildable: None, .. }) | None => None,
         },
         // A refused build is the body's that names the class, and no caller's.
         Item::Changed(_) | Item::Unbuildable(..) => None,

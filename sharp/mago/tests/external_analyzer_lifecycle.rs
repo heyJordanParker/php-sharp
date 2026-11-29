@@ -695,6 +695,76 @@ final class LooksUpTheRouteFirst implements Plugin, BeforeAnalysisHook
 (new Worker(new Extension('acme/routes', 'Routes', '1.0.0', analyzerPlugins: [new LooksUpTheRouteFirst()])))->run();
 "#;
 
+/// An extension host whose after-file hook parses texts through the codebase: a text no file holds, and each analyzed
+/// file's own text under its own name, which it compares with the file's analyzed source.
+const HOST_PARSING_TEXTS: &str = r#"<?php
+
+declare(strict_types=1);
+
+use Mago\Sdk\Analyzer\AfterFileAnalysisContext;
+use Mago\Sdk\Analyzer\AfterFileAnalysisHook;
+use Mago\Sdk\Analyzer\Plugin;
+use Mago\Sdk\Analyzer\PluginDefinition;
+use Mago\Sdk\Analyzer\PluginRegistry;
+use Mago\Sdk\Extension;
+use Mago\Sdk\Reporting\Issue;
+use Mago\Sdk\Reporting\Level;
+use Mago\Sdk\SourceLocation;
+use Mago\Sdk\Span;
+use Mago\Sdk\Syntax\NodeKind;
+use Mago\Sdk\Syntax\SourceFile;
+use Mago\Sdk\Worker;
+
+final class ParsesTexts implements Plugin, AfterFileAnalysisHook
+{
+    public function getDefinition(): PluginDefinition
+    {
+        return new PluginDefinition('parses', 'Parses', 'Parses texts through the codebase.');
+    }
+
+    public function register(PluginRegistry $registry): void
+    {
+        $registry->registerAfterFileAnalysisHook($this);
+    }
+
+    public function getRequirements(): array
+    {
+        return [];
+    }
+
+    public function afterFileAnalysis(AfterFileAnalysisContext $context): void
+    {
+        $file = $context->analysis->file;
+        $here = new SourceLocation($file, new Span(0, 1));
+        $loaded = $context->analysis->getSourceFile();
+        $parsed = $context->codebase->parse($file, $loaded->contents);
+        $names = static fn(SourceFile $source): array => array_map(
+            static fn($name): array => [$name->span->start, $name->span->end, $name->name, $name->binding?->name],
+            $source->getResolvedNames(),
+        );
+        $context->report(Level::Note, 'same', Issue::at(sprintf(
+            '%s parses into %d nodes and %d names, and its analyzed source has %d nodes and %d names, %s',
+            $file,
+            count($parsed->getNodes()),
+            count($parsed->getResolvedNames()),
+            count($loaded->getNodes()),
+            count($loaded->getResolvedNames()),
+            $names($parsed) === $names($loaded) ? 'the same names' : 'other names',
+        ), $here));
+
+        if (str_ends_with($file, '.php')) {
+            $text = $context->codebase->parse('a.php', "<?php\n\necho 1;\necho 2;\necho 3;\n");
+            $context->report(Level::Note, 'text', Issue::at(sprintf(
+                'a.php holds %d statements',
+                count($text->getNodes(NodeKind::Statement)),
+            ), $here));
+        }
+    }
+}
+
+(new Worker(new Extension('acme/parses', 'Parses', '1.0.0', analyzerPlugins: [new ParsesTexts()])))->run();
+"#;
+
 /// The plugin registry of an extension host `acme` whose worker `source` registers, a PHP file written into
 /// `directory`, with `DEADLINE` and `backstop`.
 fn deadline_registry(source: &str, directory: &Path, backstop: Duration) -> PluginRegistry {
@@ -890,4 +960,50 @@ fn a_class_a_before_analysis_hook_looked_up_rechecks_the_file_that_declares_it()
     let route = service.reload_classes(&[word(b"route")].into_iter().collect()).expect("the worker reloads");
 
     assert_eq!(route, vec![FileId::new(b"src/Route.php")]);
+}
+
+/// A hook parses a text no file holds, and parses each analyzed file's own text, a PHP file's under a `.php` name and
+/// a PHP# file's under a `.sharp` name, into the nodes and resolved names of the source the analysis gives the file.
+/// The text's opening tag is a statement too, so its three `echo` lines make four.
+#[test]
+fn a_hook_parses_a_text_into_the_source_file_the_analysis_gives_a_loaded_file() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+
+    let temporary = tempfile::tempdir().expect("temporary host directory should be created");
+    let registry = deadline_registry(HOST_PARSING_TEXTS, temporary.path(), UNREACHED_BACKSTOP);
+    let mut database = deadline_database();
+    database.add(File::new(
+        Cow::Borrowed(b"src/Order.sharp"),
+        FileType::Host,
+        None,
+        Cow::Borrowed(
+            b"namespace App;\n\npublic class Order\n{\n    public int total(List<int> prices) => prices.count();\n}\n",
+        ),
+    ));
+    let mut service = IncrementalAnalysisService::new(
+        database.read_only(),
+        Default::default,
+        Settings::new(PHPVersion::PHP85),
+        ParserSettings::default(),
+        Arc::new(registry),
+    );
+
+    let result = service.analyze().expect("the analysis should succeed");
+
+    let mut parsed: Vec<&str> = result
+        .issues
+        .iter()
+        .filter(|issue| issue.code.as_deref().is_some_and(|code| code.starts_with("parses/")))
+        .map(|issue| issue.message.as_str())
+        .collect();
+    parsed.sort_unstable();
+    assert_eq!(
+        parsed,
+        [
+            "a.php holds 4 statements",
+            "src/Order.sharp parses into 44 nodes and 2 names, and its analyzed source has 44 nodes and 2 names, the same names",
+            "src/Route.php parses into 20 nodes and 2 names, and its analyzed source has 20 nodes and 2 names, the same names",
+        ]
+    );
 }

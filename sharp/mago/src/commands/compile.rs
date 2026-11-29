@@ -1557,6 +1557,11 @@ fn write_compiled(compiled: Option<PathBuf>, bytes: &[u8]) -> Result<Written, Da
 /// The folder of the `.sharp` folder that holds every tree of every generation, each at the hex of its hash.
 const TREES: &str = "trees";
 
+/// Whether `path` is a compiled file's, whose inputs a generation lists.
+fn is_unit(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| extension == "sharpc")
+}
+
 /// The generation of the `.sharp` folder a compile writes, as Git writes a commit's trees: each folder is an immutable
 /// tree of [`TREES`], named by the hash of its entries, and a compile writes only the files that changed and a new tree
 /// for each folder on their paths. A new tree holds an unchanged file as a hard link to the current one and an unchanged
@@ -1570,6 +1575,9 @@ struct Generation {
     current: PathBuf,
     /// Each file of the generation, by its path under the current link.
     files: Mutex<BTreeMap<PathBuf, GenerationFile>>,
+    /// Every input the generation's compiled files record, which [`Generation::publish`] lists once each in its
+    /// [`unit::GENERATION_INPUTS`] file.
+    inputs: Mutex<Vec<unit::Input>>,
 }
 
 /// A file of a [`Generation`]: the hash of its bytes, and the file written for it, or none when the current file at its
@@ -1596,7 +1604,12 @@ impl Generation {
         let trees = compiled_folder.join(TREES);
         std::fs::create_dir_all(&trees).map_err(|error| DatabaseError::io(IOAction::CreateFolder, &trees, error))?;
 
-        Ok(Self { trees, current: compiled_folder.join(unit::CURRENT_GENERATION), files: Mutex::default() })
+        Ok(Self {
+            trees,
+            current: compiled_folder.join(unit::CURRENT_GENERATION),
+            files: Mutex::default(),
+            inputs: Mutex::default(),
+        })
     }
 
     /// The path under the current link of `path`, a file readers will find there.
@@ -1611,6 +1624,9 @@ impl Generation {
     ///
     /// Returns the error of writing the file.
     fn write(&self, path: &Path, bytes: &[u8]) -> Result<bool, DatabaseError> {
+        if is_unit(path) {
+            self.record_inputs(unit::inputs(bytes));
+        }
         let hash = unit::source_hash(bytes);
         let unchanged = std::fs::read(path).ok().as_deref() == Some(bytes);
         let written = if unchanged {
@@ -1639,6 +1655,9 @@ impl Generation {
     ///
     /// Returns the error of reading the file.
     fn keep(&self, path: &Path, hash: Option<[u8; 16]>) -> Result<(), DatabaseError> {
+        if is_unit(path) {
+            self.record_inputs(unit::read_inputs(path)?);
+        }
         let hash = match hash {
             Some(hash) => hash,
             None => unit::source_hash(
@@ -1653,13 +1672,24 @@ impl Generation {
         Ok(())
     }
 
-    /// Writes the tree of each folder that changed, then makes the root tree the current generation, with one rename of
-    /// a new link over the current link, then deletes each tree of `compiled_folder` no generation reaches.
+    /// Adds the inputs of a compiled file of the generation, none when they don't fit in it.
+    fn record_inputs(&self, inputs: Option<Vec<unit::Input>>) {
+        self.inputs.lock().unwrap_or_else(PoisonError::into_inner).extend(inputs.unwrap_or_default());
+    }
+
+    /// Writes the generation's [`unit::GENERATION_INPUTS`] file and the tree of each folder that changed, then makes
+    /// the root tree the current generation, with one rename of a new link over the current link, then deletes each
+    /// tree of `compiled_folder` no generation reaches. Gives the inputs file's path and the hash of its bytes, which the
+    /// record keeps as an output, so a compile with nothing else to do writes it again when it is gone.
     ///
     /// # Errors
     ///
-    /// Returns the error of writing a tree, of making or renaming the link, or of deleting a tree.
-    fn publish(self, compiled_folder: &Path) -> Result<(), DatabaseError> {
+    /// Returns the error of writing a file or a tree, of making or renaming the link, or of deleting a tree.
+    fn publish(self, compiled_folder: &Path) -> Result<(PathBuf, [u8; 16]), DatabaseError> {
+        let inputs = std::mem::take(&mut *self.inputs.lock().unwrap_or_else(PoisonError::into_inner));
+        let listed = unit::generation_inputs(inputs, BUILD_ID);
+        let list = self.current.join(unit::GENERATION_INPUTS);
+        self.write(&list, &listed)?;
         let mut root = GenerationFolder::default();
         for (path, file) in self.files.into_inner().unwrap_or_else(PoisonError::into_inner) {
             let mut folder = &mut root;
@@ -1682,8 +1712,9 @@ impl Generation {
             .map_err(|error| DatabaseError::io(IOAction::WriteFile, &link, error))?;
         std::fs::rename(&link, &self.current)
             .map_err(|error| DatabaseError::io(IOAction::WriteFile, &self.current, error))?;
+        collect_generations(compiled_folder)?;
 
-        collect_generations(compiled_folder)
+        Ok((list, unit::source_hash(&listed)))
     }
 }
 
@@ -2499,7 +2530,7 @@ fn compiled(
         }
     }
     if let Some(generation) = generation {
-        generation.publish(&compiled_folder)?;
+        published.push(generation.publish(&compiled_folder)?);
     } else if releases_library {
         collect_generations(&compiled_folder)?;
     }

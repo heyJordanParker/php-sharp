@@ -31,6 +31,9 @@ use mago_extension::Value;
 use mago_extension::WorkerError;
 use mago_extension::WorkerRequestHandler;
 use mago_names::ResolvedNames;
+use mago_names::resolver::ChangingMembers;
+use mago_names::resolver::ExternNamespaces;
+use mago_names::resolver::NamespaceClasses;
 use mago_php_version::PHPVersion;
 use mago_reporting::IssueCollection;
 use mago_span::Span;
@@ -144,6 +147,16 @@ pub struct ExternalAnalysisSession {
     reads: Mutex<RecordedReads>,
     member_reads: MemberReads,
     rule_times: RuleTimes,
+    names: NameTables,
+}
+
+/// The tables a project file's names resolve against, as `NameResolver::resolve_in` takes them, which a text a plugin
+/// parses resolves against too, so it gives the names the same text gives in a loaded file.
+#[derive(Debug, Default)]
+struct NameTables {
+    namespace_classes: NamespaceClasses,
+    changing_members: ChangingMembers,
+    extern_namespaces: ExternNamespaces,
 }
 
 /// What the metadata a session writes resolves a PHP# member read in an attribute argument against, spec section 23.
@@ -171,7 +184,23 @@ impl ExternalAnalysisSession {
             reads: Mutex::default(),
             member_reads: MemberReads::Codebase,
             rule_times: RuleTimes::new(),
+            names: NameTables::default(),
         }
+    }
+
+    /// This session, where a text a plugin parses resolves its names against the tables a project file's names
+    /// resolve against: the class-likes `Sharp` imports by default that the project declares, the extension members
+    /// that change their receiver, and the namespaces of extern classes.
+    #[must_use]
+    pub fn resolving_names_with(
+        mut self,
+        namespace_classes: NamespaceClasses,
+        changing_members: ChangingMembers,
+        extern_namespaces: ExternNamespaces,
+    ) -> Self {
+        self.names = NameTables { namespace_classes, changing_members, extern_namespaces };
+
+        self
     }
 
     /// The session that writes the codebase-scan payload of `file`, whose member reads resolve against `scan`, the
@@ -374,7 +403,7 @@ impl ExternalAnalyzerTelemetry {
                 self.metadata_queries.fetch_add(1, Ordering::Relaxed);
                 self.metadata_query_ns.fetch_add(duration_nanos(elapsed), Ordering::Relaxed);
             }
-            protocol::NestedRequestKind::AnalysisQuery => {
+            protocol::NestedRequestKind::AnalysisQuery | protocol::NestedRequestKind::Parse => {
                 self.analysis_queries.fetch_add(1, Ordering::Relaxed);
                 self.analysis_query_ns.fetch_add(duration_nanos(elapsed), Ordering::Relaxed);
             }

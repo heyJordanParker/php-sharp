@@ -1,0 +1,8 @@
+namespace App.Probe;
+
+import Connection;
+
+// A PHP# class that runs its plain PHP parent's constructor, which has the effect `Database`.
+internal final class ConnectionChild : Connection
+{
+}

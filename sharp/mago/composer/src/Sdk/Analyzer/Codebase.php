@@ -24,6 +24,9 @@ use Mago\Sdk\Internal\Analyzer\MetadataCodec;
 use Mago\Sdk\Internal\Analyzer\Protocol;
 use Mago\Sdk\Internal\HostClient;
 use Mago\Sdk\Internal\Protocol\ValueReader;
+use Mago\Sdk\PHPVersion;
+use Mago\Sdk\Syntax\NodeKind;
+use Mago\Sdk\Syntax\SourceFile;
 
 use function array_key_exists;
 use function array_keys;
@@ -43,13 +46,18 @@ use function strtolower;
 final class Codebase
 {
     /**
+     * `$phpVersion` and `$nodeKinds` decode a text {@see parse()} gives, as they decode an analyzed file's source.
      * `$reads` records every read, cached or not, when the codebase serves one file's hooks or providers.
+     *
+     * @param list<NodeKind> $nodeKinds
      *
      * @internal
      */
     public function __construct(
         protected readonly HostClient $host,
         protected readonly MetadataCache $cache,
+        protected readonly PHPVersion $phpVersion,
+        protected readonly array $nodeKinds,
         protected readonly ?CodebaseReads $reads = null,
     ) {}
 
@@ -60,6 +68,20 @@ final class Codebase
     public function generation(): int
     {
         return $this->cache->generation;
+    }
+
+    /**
+     * Parses `$text` as a file named `$name` holds it, as PHP# when the name ends in `.sharp` and as PHP otherwise, into
+     * the syntax tree and resolved names the analysis gives a file it loaded. The text need not be any file of the
+     * project, and nothing is read from disk. A text that doesn't parse gives its tree with the parse's errors in it,
+     * as a loaded file's does.
+     */
+    public function parse(string $name, string $text): SourceFile
+    {
+        $generation = $this->cache->generation;
+        $response = $this->host->request(Protocol::writeParseRequest($generation, $name, $text));
+
+        return Protocol::readParseResponse($response, $generation, $name, $this->phpVersion, $this->nodeKinds);
     }
 
     public function getClass(string $name): ?ClassLikeMetadata

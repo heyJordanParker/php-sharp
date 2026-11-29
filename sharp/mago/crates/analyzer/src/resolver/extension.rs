@@ -8,6 +8,7 @@ use mago_codex::identifier::method::MethodIdentifier;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::flags::MetadataFlags;
 use mago_codex::metadata::function_like::FunctionLikeMetadata;
+use mago_codex::metadata::ttype::TypeMetadata;
 use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::array::TArray;
 use mago_codex::ttype::atomic::object::TObject;
@@ -162,7 +163,8 @@ where
         .iter()
         .filter_map(|(_, method)| Some((*method, codebase.get_method_by_id(method)?)))
         .filter(|(method, metadata)| {
-            (!is_class_value || is_class_value_member(metadata))
+            metadata.extension_receiver.is_none()
+                && (!is_class_value || is_class_value_member(metadata))
                 && fits(context, receiver, method.get_class_name(), metadata)
         })
         .collect();
@@ -425,7 +427,7 @@ fn fits<A>(context: &Context<'_, '_, A>, receiver: &TUnion, class: Word, metadat
 where
     A: Arena,
 {
-    metadata.parameters.first().and_then(|parameter| parameter.get_type_metadata()).is_some_and(|parameter| {
+    receiver_of(metadata).is_some_and(|parameter| {
         metadata.template_types.is_empty()
             || parameter.type_union.types.iter().any(|atomic| matches!(atomic, TAtomic::GenericParameter(_)))
             || is_same_kind(context, receiver, class, metadata, &parameter.type_union)
@@ -449,7 +451,7 @@ where
         metadata.template_types.iter().map(|(name, template)| (*name, vec![template.clone()])).collect(),
         HashMap::default(),
     );
-    let Some(parameter) = metadata.parameters.first().and_then(|parameter| parameter.get_type_metadata()) else {
+    let Some(parameter) = receiver_of(metadata) else {
         unreachable!(
             "a receiver meets only an extension member whose receiver, its first parameter, has a type, as fit checks"
         );
@@ -484,7 +486,7 @@ fn fit<A>(
 where
     A: Arena,
 {
-    let parameter = metadata.parameters.first().and_then(|parameter| parameter.get_type_metadata()).ok_or(None)?;
+    let parameter = receiver_of(metadata).ok_or(None)?;
     let parameter = if metadata.template_types.is_empty() {
         Cow::Borrowed(&parameter.type_union)
     } else {
@@ -572,9 +574,7 @@ fn most_specific<'ctx, A>(
 where
     A: Arena,
 {
-    let receiver = |metadata: &'ctx FunctionLikeMetadata| {
-        metadata.parameters.first().and_then(|parameter| parameter.get_type_metadata())
-    };
+    let receiver = |metadata: &'ctx FunctionLikeMetadata| receiver_of(metadata);
     let ranked: Vec<_> = candidates
         .iter()
         .filter(|(_, metadata)| !receiver(metadata).is_some_and(|own| is_refused_type(&own.type_union)))
@@ -731,10 +731,10 @@ pub fn is_collection_member(class: Word, metadata: &FunctionLikeMetadata) -> boo
 /// as `ListMembers.add` is a `List`'s. None for any other member.
 #[must_use]
 pub fn collection_member_kind(class: Word, metadata: &FunctionLikeMetadata) -> Option<CollectionKind> {
-    let receiver = &metadata.parameters.first()?.get_type_metadata()?.type_union;
+    let receiver = &receiver_of(metadata)?.type_union;
     let kind = CollectionKind::of(receiver.types.first()?)?;
 
-    (metadata.flags.is_extension_method()
+    ((metadata.flags.is_extension_method() || metadata.extension_receiver.is_some())
         && is_standard_library_member_on(class, metadata, |atomic| CollectionKind::of(atomic) == Some(kind)))
     .then_some(kind)
 }
@@ -791,16 +791,12 @@ fn is_standard_library_member_on(
     kind: impl Fn(&TAtomic) -> bool,
 ) -> bool {
     class.as_bytes().get(..6).is_some_and(|root| root.eq_ignore_ascii_case(b"sharp\\"))
-        && metadata
-            .parameters
-            .first()
-            .and_then(|receiver| receiver.get_type_metadata())
-            .is_some_and(|receiver| receiver.type_union.types.iter().all(kind))
+        && receiver_of(metadata).is_some_and(|receiver| receiver.type_union.types.iter().all(kind))
 }
 
 /// Whether the extension member `metadata` extends `Class`, spec section 25: its receiver is a class value.
 fn is_class_value_member(metadata: &FunctionLikeMetadata) -> bool {
-    metadata.parameters.first().and_then(|receiver| receiver.get_type_metadata()).is_some_and(|receiver| {
+    receiver_of(metadata).is_some_and(|receiver| {
         receiver.type_union.types.iter().all(|atomic| matches!(atomic, TAtomic::Scalar(TScalar::ClassLikeString(_))))
     })
 }
@@ -812,4 +808,61 @@ fn is_class_member(class: Word, metadata: &FunctionLikeMetadata) -> bool {
     is_standard_library_member_on(class, metadata, |atomic| {
         matches!(atomic, TAtomic::Scalar(TScalar::ClassLikeString(_)))
     })
+}
+
+/// The type an extension member extends, spec section 26: a static member's written type, or an instance member's
+/// first parameter, the receiver.
+fn receiver_of(metadata: &FunctionLikeMetadata) -> Option<&TypeMetadata> {
+    match &metadata.extension_receiver {
+        Some(receiver) => Some(receiver),
+        None => metadata.parameters.first().and_then(|parameter| parameter.get_type_metadata()),
+    }
+}
+
+/// The static extension member `name` a call on the type `receiver` runs, spec section 26, with the type arguments the
+/// type gives its block's type parameters, as `Map<string, int>.parse(x)` gives `TKey` and `TValue` of
+/// `extension<TKey, TValue>(Map<TKey, TValue>)`. It resolves as an instance member does: those of the file's namespace
+/// and its imports, then the standard library's, the most specific receiver winning. Two that stay are reported as
+/// ambiguous, and the first runs. None when no static member of the name fits the type.
+pub(crate) fn resolve_static_extension<A>(
+    context: &mut Context<'_, '_, A>,
+    receiver: &TUnion,
+    name: &LocalIdentifier<'_>,
+) -> Option<(MethodIdentifier, TemplateResult)>
+where
+    A: Arena,
+{
+    let codebase = context.codebase;
+    let (own, others): (Vec<(MethodIdentifier, &FunctionLikeMetadata)>, Vec<_>) = codebase
+        .extensions
+        .get(&word(name.value))?
+        .iter()
+        .filter_map(|(_, method)| Some((*method, codebase.get_method_by_id(method)?)))
+        .filter(|(method, metadata)| {
+            metadata.extension_receiver.is_some() && fits(context, receiver, method.get_class_name(), metadata)
+        })
+        .partition(|(method, _)| is_imported_or_in_namespace(context, method.get_class_name()));
+    let in_scope = if own.is_empty() {
+        others
+            .into_iter()
+            .filter(|(method, metadata)| is_imported_by_default(context, method.get_class_name(), metadata))
+            .collect()
+    } else {
+        own
+    };
+    let in_scope = most_specific(context, in_scope);
+    let (method, metadata) = *in_scope.first()?;
+    if in_scope.len() > 1 {
+        let written = String::from_utf8_lossy(name.value);
+        let (message, help) = ambiguity(context, &in_scope, &written);
+        let receiver = display_type(context, receiver);
+        context.collector.report_with_code(
+            IssueCode::AmbiguousObjectMethodAccess,
+            Issue::error(format!("{message} each add the static `{written}` to `{receiver}`."))
+                .with_annotation(Annotation::primary(name.span()).with_message("Called here."))
+                .with_help(help),
+        );
+    }
+
+    Some((method, receiver_type_arguments(context, receiver, metadata).0))
 }

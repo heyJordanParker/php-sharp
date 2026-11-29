@@ -4140,10 +4140,10 @@ fn an_extension_holds_only_methods_and_computed_properties() {
     }
 }
 
-/// An extension member is an instance member of its receiver: it takes only an access modifier.
+/// An extension member takes only an access modifier, and `static` for a static method, spec section 26.
 #[test]
 fn an_extension_member_takes_only_an_access_modifier() {
-    for (modifier, column) in [("static", 16), ("abstract", 16), ("virtual", 16), ("override", 16)] {
+    for (modifier, column) in [("abstract", 16), ("virtual", 16), ("override", 16)] {
         let code = format!(
             "namespace App.Shared;\n\npublic static class TextExtensions\n{{\n    extension(string value)\n    {{\n        public {modifier} string slug() => value;\n    }}\n}}\n"
         );

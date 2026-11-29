@@ -12,6 +12,7 @@ use foldhash::HashSet;
 use foldhash::fast::RandomState;
 
 use mago_algebra::assertion_set::Conjunction;
+use mago_allocator::LocalArena;
 use mago_codex::assertion::Assertion;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::metadata::CodebaseMetadata;
@@ -93,7 +94,9 @@ use mago_extension::RuleTimes;
 use mago_extension::Value;
 use mago_extension::ValueReader;
 use mago_extension::ValueWriter;
+use mago_extension::source::SourceSnapshot;
 use mago_extension::source::write_node_kind_values;
+use mago_names::resolver::NameResolver;
 use mago_php_version::PHPVersion;
 use mago_reporting::AnnotationKind;
 use mago_reporting::Issue;
@@ -101,6 +104,7 @@ use mago_reporting::Level;
 use mago_span::HasSpan;
 use mago_syntax::cst::NodeKind;
 use mago_syntax::dialect::Dialect;
+use mago_syntax::parser::parse_file;
 use mago_text_edit::Safety;
 use mago_word::Word;
 use mago_word::WordSet;
@@ -134,6 +138,7 @@ use crate::external::PropertyTarget;
 use crate::external::ProviderRegistration;
 use crate::external::error::ExternalAnalyzerError;
 use crate::external::error::protocol;
+use crate::external::lifecycle;
 use crate::external::metadata;
 use crate::external::reads::ResponseReads;
 use crate::invocation::EffectiveCallableSignature;
@@ -164,6 +169,8 @@ const CLASS_INITIALIZER_REQUEST: u16 = 17;
 const ASSERTION_REQUEST: u16 = 18;
 pub(super) const CODEBASE_SCAN_REQUEST: u16 = 19;
 const CALL_FORWARDING_REQUEST: u16 = 20;
+/// A plugin's parse of a source text no analyzed file holds, as `Codebase::parse` sends it.
+const PARSE_REQUEST: u16 = 21;
 const DESCRIBE_RESPONSE: u16 = 0x8001;
 const RETURN_TYPE_RESPONSE: u16 = 0x8002;
 const TYPE_COMPARISON_RESPONSE: u16 = 0x8003;
@@ -177,6 +184,7 @@ const CLASS_INITIALIZER_RESPONSE: u16 = 0x8011;
 const ASSERTION_RESPONSE: u16 = 0x8012;
 const CODEBASE_SCAN_RESPONSE: u16 = 0x8013;
 const CALL_FORWARDING_RESPONSE: u16 = 0x8014;
+const PARSE_RESPONSE: u16 = 0x8015;
 const MAXIMUM_EXTENSIONS: usize = 0x4000;
 const MAXIMUM_PLUGINS: usize = 0x4000;
 const MAXIMUM_PROVIDERS: usize = 0x0001_0000;
@@ -314,6 +322,7 @@ pub(super) enum NestedRequestKind {
     CodebaseQuery,
     AnalysisQuery,
     SymbolReferenceQuery,
+    Parse,
 }
 
 pub(super) fn encode_describe_request(php_version: PHPVersion) -> Vec<Value> {
@@ -3339,8 +3348,55 @@ where
             reader.finish()?;
             Ok((NestedRequestKind::CodebaseQuery, writer.finish()))
         }
+        PARSE_REQUEST => {
+            handle_parse_request(payload, codebase, session).map(|response| (NestedRequestKind::Parse, response))
+        }
         unknown => Err(protocol(format!("unknown nested analyzer request kind {unknown}"))),
     }
+}
+
+/// Parses the source text a plugin sends under a file name, as PHP# when the name ends in `.sharp` and as PHP
+/// otherwise, and answers with the text and its snapshot: the complete syntax tree, its parse errors among its nodes,
+/// and its names resolved against the project's tables, as `GET_SOURCE_FILE` answers for a file the analysis loaded.
+fn handle_parse_request(
+    payload: &[Value],
+    codebase: &CodebaseMetadata,
+    session: &ExternalAnalysisSession,
+) -> Result<Vec<Value>, ExternalAnalyzerError> {
+    let mut reader = message_reader(payload, PARSE_REQUEST)?;
+    let generation = reader.read_u64("parse generation")?;
+    if generation != session.generation() {
+        return Err(protocol(format!("parse generation {generation} does not match {}", session.generation())));
+    }
+    let name = reader.read_bytes("parsed file name")?.to_vec();
+    let text = reader.read_bytes("parsed source text")?.to_vec();
+    reader.finish()?;
+
+    let file = File::ephemeral(Cow::Owned(name), Cow::Owned(text));
+    let arena = LocalArena::new();
+    let program = parse_file(&arena, &file);
+    let names = &session.names;
+    let resolved_names = NameResolver::new(&arena).resolve_in(
+        program,
+        &names.namespace_classes,
+        &names.changing_members,
+        &names.extern_namespaces,
+    );
+    let mut snapshot =
+        SourceSnapshot::complete_with_target_filter(program, &resolved_names, |_| false).map_err(|error| {
+            protocol(format!("failed to snapshot parsed `{}`: {error}", String::from_utf8_lossy(&file.name)))
+        })?;
+    snapshot.rename(&lifecycle::analyzed_names(program, &resolved_names, codebase));
+
+    let mut writer = message_writer(PARSE_RESPONSE);
+    writer.write_u64(generation);
+    writer.write_bytes(&file.name)?;
+    writer.write_bytes(&file.contents)?;
+    snapshot.write_values_to(&mut writer).map_err(|error| {
+        protocol(format!("failed to encode parsed `{}`: {error}", String::from_utf8_lossy(&file.name)))
+    })?;
+
+    Ok(writer.finish())
 }
 
 fn decode_type<'type_info, F>(

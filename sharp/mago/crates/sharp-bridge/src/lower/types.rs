@@ -1827,6 +1827,27 @@ impl<'analysis> Types<'analysis> {
         })
     }
 
+    /// The static extension member, spec section 26, that the call `call` on a type runs, as `string.blank()` runs
+    /// `blank` of `extension(string)`: the public static method of its static class, which takes no receiver. None for
+    /// any other call.
+    #[must_use]
+    pub fn static_extension(&self, call: &Expression) -> Option<Declaration> {
+        let mut callees = self.artifacts.get_callees(call);
+        let (Some(CallTarget::FunctionLike { callee: FunctionLikeIdentifier::Method(class, method), .. }), None) =
+            (callees.next(), callees.next())
+        else {
+            return None;
+        };
+        let metadata = self.codebase.get_method(*class, *method)?;
+
+        metadata.extension_receiver.is_some().then(|| Declaration {
+            kind: DeclarationKind::StaticMethod,
+            class: self.class_declaration(*class).name,
+            name: metadata.original_name,
+            public: true,
+        })
+    }
+
     /// Whether the member `member` of the class `class` a call runs is a property that holds a function, spec section
     /// 14.3, which the call calls, where it is no method.
     pub(crate) fn holds_function(&self, class: Word, member: Word) -> bool {
