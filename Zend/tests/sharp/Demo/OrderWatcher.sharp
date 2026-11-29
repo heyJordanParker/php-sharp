@@ -1,0 +1,23 @@
+namespace Demo;
+
+import Sharp.Data.Notification;
+import Sharp.Data.PostgresDatabase;
+import Sharp.Time.Duration;
+
+// Waits for the next order a `NOTIFY orders` announces, as a worker that a database wakes does.
+public class OrderWatcher
+{
+    private PostgresDatabase database;
+
+    public OrderWatcher(PostgresDatabase database)
+    {
+        this.database = database;
+    }
+
+    public string? next()
+    {
+        this.database.listen("orders");
+        Notification? arrived = this.database.wait(Duration.ofSeconds(30));
+        return arrived?.payload;
+    }
+}
