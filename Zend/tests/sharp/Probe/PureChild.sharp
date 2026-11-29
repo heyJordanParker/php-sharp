@@ -1,0 +1,8 @@
+namespace App.Probe;
+
+import PureConnection;
+
+// A PHP# class that runs its plain PHP parent's constructor, whose `extern` line says `uses none`.
+internal final class PureChild : PureConnection
+{
+}
