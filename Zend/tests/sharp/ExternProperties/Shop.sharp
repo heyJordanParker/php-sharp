@@ -1,12 +1,21 @@
 namespace ExternProperties;
 
-import Lib.Catalog;
-import Lib.Item;
+import Illuminate.Database.Eloquent.Concerns.HasRelationships;
+import Illuminate.Database.Eloquent.Model;
 
-// An `extern` property is the one the plain PHP parent's `__get` gives, of the type the class states, beside a method
-// of its name. PHP declares no property for it, so a read reaches `__get`.
-public class Shop : Catalog
+extern HasRelationships uses none;
+
+// An `extern` property is the one Eloquent's `__get` gives, a relation the model loaded, of the type the class states,
+// beside a method of its name. PHP declares no property for it, so a read reaches `__get`. `wrong` holds an object of
+// another class.
+public class Shop : Model
 {
+    public Shop() : super()
+    {
+        this.setRelation("featured", new Item("featured"));
+        this.setRelation("wrong", new Answers());
+    }
+
     public extern Item featured { get; }
 
     public extern Item wrong { get; }

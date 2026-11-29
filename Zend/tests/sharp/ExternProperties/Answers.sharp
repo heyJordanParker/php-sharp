@@ -1,14 +1,16 @@
 namespace ExternProperties;
 
-import Lib.JsonRow;
+import Illuminate.Database.Eloquent.Model;
 
-extern JsonRow uses none;
+extern Model uses none;
 
-// An `extern` Map property whose plain PHP `__get` gives a PHP array, as `json_decode` does, enters PHP# as the `Map`
-// it declares, spec section 14.3, so a `Map` member reads it. A key write, an append and a removal change a copy of
-// the collection, which `__set` stores.
-public class Answers : JsonRow
+// An `extern` Map property whose plain PHP `__get` gives a PHP array, as Eloquent's `array` cast decodes its JSON,
+// enters PHP# as the `Map` it declares, spec section 14.3, so a `Map` member reads it. A key write, an append and a
+// removal change a copy of the collection, which `__set` stores.
+public class Answers : Model
 {
+    protected override Map<string, string> casts { get; set; } = ["answers": "array", "lines": "array"];
+
     public extern Map<string, string?> answers { get; set; }
 
     public extern List<string> lines { get; set; }
