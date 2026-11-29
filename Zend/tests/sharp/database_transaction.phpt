@@ -70,13 +70,13 @@ $root = container_project('database-transaction', [
         SHARP,
 ]);
 
-// A refusal Postgres gives a transaction another one changed what it read.
+// The refusal SQLite gives a writer another transaction's write blocks, SQLITE_BUSY.
 final class Conflict extends PDOException
 {
-    protected $code = '40001';
+    public ?array $errorInfo = ['HY000', 5, 'database is locked'];
 }
 
-$database = new Sharp\Data\SystemDatabase('sqlite::memory:');
+$database = new Sharp\Data\SystemSqliteDatabase(':memory:');
 $database->execute('CREATE TABLE stock (sku TEXT PRIMARY KEY, count INTEGER)');
 $database->execute("INSERT INTO stock (sku, count) VALUES ('tea', 10)");
 $stock = new App\Shop\Stock($database);

@@ -27,7 +27,7 @@ pub const SET_MEMBERS: (&str, &str) = library_file!("Sharp/SetMembers.sharp");
 /// The lazy operations of an `Iterable`, as `LIST_MEMBERS` are a `List`'s members.
 pub const ITERABLE_MEMBERS: (&str, &str) = library_file!("Sharp/IterableMembers.sharp");
 
-pub const EFFECT_CLASSES: [(&str, &str); 68] = [
+pub const EFFECT_CLASSES: [(&str, &str); 75] = [
     LIST_MEMBERS,
     library_file!("Sharp/Error.sharp"),
     library_file!("Sharp/Result.sharp"),
@@ -53,6 +53,9 @@ pub const EFFECT_CLASSES: [(&str, &str); 68] = [
     library_file!("Sharp/Interop/PhpGlobals.sharp"),
     library_file!("Sharp/Interop/Superglobal.sharp"),
     library_file!("Sharp/Data/Database.sharp"),
+    library_file!("Sharp/Data/Notification.sharp"),
+    library_file!("Sharp/Data/PostgresDatabase.sharp"),
+    library_file!("Sharp/Data/DatabaseConnection.sharp"),
     library_file!("Sharp/Time/Duration.sharp"),
     library_file!("Sharp/Time/Instant.sharp"),
     library_file!("Sharp/Time/DateTime.sharp"),
@@ -82,7 +85,9 @@ pub const EFFECT_CLASSES: [(&str, &str); 68] = [
     library_file!("Sharp/Net/SystemMail.sharp"),
     library_file!("Sharp/Net/SystemDns.sharp"),
     library_file!("Sharp/Interop/SystemPhpGlobals.sharp"),
-    library_file!("Sharp/Data/SystemDatabase.sharp"),
+    library_file!("Sharp/Data/SystemPostgresDatabase.sharp"),
+    library_file!("Sharp/Data/SystemMySqlDatabase.sharp"),
+    library_file!("Sharp/Data/SystemSqliteDatabase.sharp"),
     library_file!("Sharp/Data/SystemCache.sharp"),
     library_file!("Sharp/Testing/FakeEnvironment.sharp"),
     library_file!("Sharp/Testing/FakeClock.sharp"),
@@ -94,6 +99,8 @@ pub const EFFECT_CLASSES: [(&str, &str); 68] = [
     library_file!("Sharp/Testing/FakeMail.sharp"),
     library_file!("Sharp/Testing/FakeDns.sharp"),
     library_file!("Sharp/Testing/FakePhpGlobals.sharp"),
+    library_file!("Sharp/Testing/FakeAnswers.sharp"),
     library_file!("Sharp/Testing/FakeDatabase.sharp"),
+    library_file!("Sharp/Testing/FakePostgresDatabase.sharp"),
     library_file!("Sharp/Testing/FakeCache.sharp"),
 ];

@@ -8,7 +8,7 @@ pcntl
 require __DIR__ . '/vendor/autoload.php';
 
 $path = sys_get_temp_dir() . '/sharp-transaction-concurrent-' . getmypid() . '.sqlite';
-$setup = new Sharp\Data\SystemDatabase("sqlite:$path");
+$setup = new Sharp\Data\SystemSqliteDatabase($path);
 $setup->execute('CREATE TABLE stock (sku TEXT PRIMARY KEY, count INTEGER)');
 $setup->execute("INSERT INTO stock (sku, count) VALUES ('tea', 10)");
 unset($setup);
@@ -19,7 +19,7 @@ unset($setup);
 // more, whatever the timing.
 function sell(string $path, $peer): int
 {
-    $database = new Sharp\Data\SystemDatabase("sqlite:$path");
+    $database = new Sharp\Data\SystemSqliteDatabase($path);
     $runs = 0;
     $database->transaction(function () use ($database, $peer, &$runs): void {
         $runs++;
@@ -51,7 +51,7 @@ $runs = sell($path, $parentEnd);
 pcntl_waitpid($child, $status);
 $childRuns = pcntl_wexitstatus($status);
 
-$database = new Sharp\Data\SystemDatabase("sqlite:$path");
+$database = new Sharp\Data\SystemSqliteDatabase($path);
 echo 'count: ', $database->scalar("SELECT count FROM stock WHERE sku = 'tea'"), "\n";
 echo 'runs: ', min($runs, $childRuns), ' and ', max($runs, $childRuns), "\n";
 unset($database);
