@@ -6302,32 +6302,26 @@ static void sharp_reflection_close(sharp_reflection *reflection)
 }
 
 /* Builds in `value` an object of `ce` that holds `slots`, `count` of them, which it takes: one for each stored
- * property `ce` declares, in the order it declares them. It is the value's engine-only creation, as sharp_bytes_wrap
- * builds a `Bytes`, with no constructor, as the engine's own reflection builds each ReflectionMethod. Each value
+ * property `ce` declares, in the order it declares them, which is the order of the object's property table. It is the
+ * value's engine-only creation, as sharp_bytes_wrap builds a `Bytes`, with no constructor, and it writes each slot at
+ * its place in the table, as the engine's own reflection writes a ReflectionMethod's name and class. Each value
  * class's constructor is `internal`, so no PHP# code builds one, and each slot holds what that constructor would have
  * stored. False with an exception when the object can't be made. */
 static bool sharp_reflection_value(zval *value, zend_class_entry *ce, zval *slots, uint32_t count)
 {
+	ZEND_ASSERT((uint32_t) ce->default_properties_count == count);
 	if (object_init_to_build(value, ce) != SUCCESS) {
 		for (uint32_t i = 0; i < count; i++) {
 			zval_ptr_dtor(&slots[i]);
 		}
 		return false;
 	}
-	zend_object *object = Z_OBJ_P(value);
-	uint32_t slot = 0;
-	const zend_property_info *info;
-	ZEND_HASH_MAP_FOREACH_PTR(&ce->properties_info, info) {
-		if (info->flags & (ZEND_ACC_STATIC | ZEND_ACC_VIRTUAL)) {
-			continue;
-		}
-		ZEND_ASSERT(slot < count);
-		zval *stored = OBJ_PROP(object, info->offset);
-		ZEND_ASSERT(Z_TYPE_P(stored) == IS_UNDEF);
-		ZVAL_COPY_VALUE(stored, &slots[slot++]);
-		Z_PROP_FLAG_P(stored) = 0;
-	} ZEND_HASH_FOREACH_END();
-	ZEND_ASSERT(slot == count);
+	zval *stored = Z_OBJ_P(value)->properties_table;
+	for (uint32_t i = 0; i < count; i++) {
+		ZEND_ASSERT(Z_TYPE(stored[i]) == IS_UNDEF);
+		ZVAL_COPY_VALUE(&stored[i], &slots[i]);
+		Z_PROP_FLAG_P(&stored[i]) = 0;
+	}
 
 	return true;
 }
