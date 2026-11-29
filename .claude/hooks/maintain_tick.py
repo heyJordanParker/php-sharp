@@ -259,6 +259,10 @@ def backlog():
         if numbers and not numbers & issues.keys() and not heading.startswith(("Speed:", "Wait:")):
             closed.append(entry)
             continue
+        # Each target keeps its own entry, as the speed check reads them by target, so two targets one issue moves are
+        # not duplicates: #1242 moves both edit to feedback and edit peak memory (11-29).
+        if heading.startswith(("Speed:", "Wait:")):
+            continue
         for number in numbers:
             named.setdefault(number, []).append(heading[:70])
     # An entry whose every issue is closed is done, so it moves to the archive as archive_finished moves a checked one.
