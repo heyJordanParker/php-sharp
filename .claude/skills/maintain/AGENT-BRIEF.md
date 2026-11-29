@@ -20,7 +20,7 @@ Each criterion is a command and what it prints, or a program and what it gives, 
 The brief copies the approved program from the rulings record as the spec's examples, and the spec text around them describes those lines. A rule the change seems to need beyond them goes to the language owner as a proposal first.
 
 ### One way, made cheaper
-A brief's design is the one way the job is done: it adds no fallback attempt, no second path, no cache, no skip and no check that decides whether a test runs. A speed brief names the work it makes cheaper and the measure that shows it, on the frozen project for the compile or on the last green run's job timeline for CI.
+A brief's design is the one way the job is done: it adds no fallback attempt, no second path, no cache, no skip and no check that decides whether a test runs. A speed brief names the work it makes cheaper and the measure that shows it, on the frozen project for the compile or on the last green run's job timeline for CI. PHP# is never slower than PHP: work PHP# does at run time that PHP's own engine also does costs at most what PHP's costs, the language owner's words of 11-29: "php# should be a faster language, not a slower one". A criterion's number is that bar, another target he set, or the before count it must beat, never a figure the brief picks: #1265's "within 3 times `getMethods()`" allowed PHP# to be slower.
 
 ### Explicit scope boundaries
 State what is out of scope, so the builder doesn't widen the change.
