@@ -379,9 +379,11 @@ def main():
         return 0
     # The tick's cron prompt is the whole SOP, since a prompt reaches the session whole on every tick and a hook's
     # context needn't: this session ran an 11-28 snapshot of its hooks, which /hooks didn't reload (11-29).
+    # The prompt is the tick's name alone: the `sop <n>` hooks below put the whole SOP, read from its files at that
+    # moment, into every tick, so a copy in the prompt only went stale with each SOP commit and cost a 50 KB recreate
+    # (11-29, three in one evening).
     if sys.argv[1:] == ["cron-prompt"]:
-        project = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
-        print(f"{TICK}\n\nsop-version: {sop_version(project)}\n\n" + "\n\n".join(sop_parts(project)))
+        print(TICK)
         return 0
     if sys.argv[1:] == ["report"]:
         print(report())
@@ -406,8 +408,8 @@ def main():
             bench = f"SPEED NUMBERS: ~/.claude/orchestrate/php-sharp/bench.md could not be read: {error}."
         measured = targets()
         project = os.environ.get("CLAUDE_PROJECT_DIR") or event.get("cwd", "")
-        stale = ("" if f"sop-version: {sop_version(project)}" in prompt else
-                 "TICK INPUT STALE: this tick's prompt doesn't hold the current SOP. Recreate the tick: `CronList`, "
+        stale = ("" if prompt == TICK else
+                 "TICK INPUT STALE: this tick's prompt is more than its name. Recreate the tick: `CronList`, "
                  "`CronDelete` the job, then `CronCreate` at `7,37 * * * *` with exactly what "
                  "`python3 .claude/hooks/maintain_tick.py cron-prompt` prints.\n\n")
         context = f"{stale}{mods_off(event.get('session_id', ''))}{lanes()}\n\n{measured}\n\n{speed_entries(measured)}\n{backlog()}\n{upstream_engine()}\n\n{bench}"
@@ -450,19 +452,6 @@ SOP_FILES = ("SKILL.md", "TRIAGE.md", "PROPOSE.md", "AGENT-BRIEF.md", "SHIP.md")
 # in as parts under that size, one hook command each, and settings.json runs SOP_PARTS of them on each event.
 PART_LIMIT = 9_000
 SOP_PARTS = 7
-
-
-def sop_version(project: str) -> str:
-    """The SOP files' combined SHA-256, first 12 characters, which the tick's prompt names."""
-    import hashlib
-    digest = hashlib.sha256()
-    for name in SOP_FILES:
-        try:
-            with open(os.path.join(project, ".claude", "skills", "maintain", name), "rb") as fh:
-                digest.update(fh.read())
-        except OSError:
-            digest.update(name.encode())
-    return digest.hexdigest()[:12]
 
 
 def sop_parts(project: str) -> list:
