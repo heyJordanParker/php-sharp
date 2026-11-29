@@ -2,7 +2,7 @@
 PHP# SystemClock reads the time and sleeps for a Duration, a FakeClock reads its instant until sleep or advance moves it and returns from sleep at once, and SystemRandom and a seeded FakeRandom give values in the ranges Random names
 --FILE--
 <?php
-require __DIR__ . '/effect_classes.inc';
+require __DIR__ . '/vendor/autoload.php';
 
 use Sharp\Time\Duration;
 

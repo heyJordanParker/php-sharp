@@ -2,7 +2,7 @@
 PHP# Files reads and writes whole files and folders, returns null for a missing one, and refuses a URL
 --FILE--
 <?php
-require __DIR__ . '/effect_classes.inc';
+require __DIR__ . '/vendor/autoload.php';
 
 $files = new Sharp\IO\SystemFiles();
 $folder = sys_get_temp_dir() . '/sharp-effect-files-' . getmypid();

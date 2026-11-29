@@ -12,7 +12,14 @@ namespace {
     use Billing\Operators;
     use Billing\Order;
 
-    require __DIR__ . '/attempt.inc';
+    function attempt(callable $call): void
+    {
+        try {
+            var_dump($call());
+        } catch (Throwable $e) {
+            echo get_class($e), ': ', $e->getMessage(), ' in ', basename($e->getFile()), ' on line ', $e->getLine(), "\n";
+        }
+    }
     require __DIR__ . '/vendor/autoload.php';
 
     $amount = static fn (Money $money): string => "$money->cents $money->currency";

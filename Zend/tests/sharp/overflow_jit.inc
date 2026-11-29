@@ -8,7 +8,14 @@ final class PhpOverflow
     public static function preInc(int $a) { $x = $a; return ++$x; }
 }
 
-require __DIR__ . '/attempt.inc';
+function attempt(callable $call): void
+{
+    try {
+        var_dump($call());
+    } catch (\Throwable $e) {
+        echo get_class($e), ': ', $e->getMessage(), ' in ', basename($e->getFile()), ' on line ', $e->getLine(), "\n";
+    }
+}
 require __DIR__ . '/harness/Overflow.inc';
 require __DIR__ . '/vendor/autoload.php';
 

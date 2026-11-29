@@ -2,7 +2,14 @@
 Data in and out, spec section 10: Json.encode writes a struct by its keys, a value as text by its toString() and a family's variant with its name under the tag's key, leaving out a null field marked omitNull, and Json.parse<T> and Query.parse<T> read it back through the one reader: a list of structs, a tagged data enum, a tagged abstract class and a sealed interface by their names, a union of two structs and a union of scalars in the order the field writes them, a scalar from JSON as it is and from a query's text, and a query's number from its text, each bad field one ParseError problem under its path, a long text cut at 40 bytes. typeof(Self).withTag builds a family's variant by its name, or gives null
 --FILE--
 <?php
-require __DIR__ . '/attempt.inc';
+function attempt(callable $call): void
+{
+    try {
+        var_dump($call());
+    } catch (Throwable $e) {
+        echo get_class($e), ': ', $e->getMessage(), ' in ', basename($e->getFile()), ' on line ', $e->getLine(), "\n";
+    }
+}
 require __DIR__ . '/vendor/autoload.php';
 
 use DataInOut\Ledger;

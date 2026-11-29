@@ -2,7 +2,6 @@
 A plain PHP closure that crosses into a PHP# function type has each call's result checked: a wrong type throws the crossing's TypeError naming the function type, and text that is not UTF-8 is made valid
 --FILE--
 <?php
-require __DIR__ . '/effect_classes.inc';
 require __DIR__ . '/vendor/autoload.php';
 
 use Demo\Library;

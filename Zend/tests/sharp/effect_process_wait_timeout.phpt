@@ -2,7 +2,7 @@
 PHP# ChildProcess.wait takes a timeout, as Process.run does: past it, the program and every program it started are ended, wait throws RuntimeException, readError still gives what it wrote, and wait gives -1, and a program that exits within it gives its exit code
 --FILE--
 <?php
-require __DIR__ . '/effect_classes.inc';
+require __DIR__ . '/vendor/autoload.php';
 
 use Sharp\Time\Duration;
 
