@@ -3,7 +3,6 @@ A PHP# class value reaches plain PHP that takes a class name as that name, with 
 --FILE--
 <?php
 
-require __DIR__ . '/harness/Factory.inc';
 require __DIR__ . '/vendor/autoload.php';
 
 var_dump(get_class(Classes\ClassValues::made()));
