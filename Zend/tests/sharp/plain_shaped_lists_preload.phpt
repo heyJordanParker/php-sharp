@@ -1,10 +1,5 @@
 --TEST--
 Plain PHP's arrays keyed by int alone arrive as a preloaded PHP# reader's Lists as in a request with no preloading, a constant one the optimizer folds into the reader included
---INI--
-opcache.enable=1
-opcache.enable_cli=1
-opcache.optimization_level=-1
-opcache.preload={PWD}/plain_shaped_lists_preload.inc
 --EXTENSIONS--
 opcache
 --SKIPIF--
@@ -13,8 +8,23 @@ if (PHP_OS_FAMILY == 'Windows') die('skip Preloading is not supported on Windows
 ?>
 --FILE--
 <?php
+// The server's own preload script, and the request it then serves, each naming this folder as TESTS.
+$folder = sys_get_temp_dir() . '/sharp-plain-shaped-lists-preload-' . getmypid();
+is_dir($folder) || mkdir($folder);
+file_put_contents("$folder/preload.php", "<?php const TESTS = " . var_export(__DIR__, true) . ";\n" . <<<'SCRIPT'
+
+require TESTS . '/harness/Pivot.inc';
+require TESTS . '/ShapedLists/ShapedLists.sharp';
+SCRIPT);
+file_put_contents("$folder/request.php", "<?php const TESTS = " . var_export(__DIR__, true) . ";\n" . <<<'SCRIPT'
 var_dump(class_exists(Demo\Pivot::class, false), class_exists(Demo\ShapedLists::class, false));
 echo implode("\n", Demo\ShapedLists::read()), "\n";
+SCRIPT);
+echo shell_exec(escapeshellarg(getenv('TEST_PHP_EXECUTABLE')) . ' -n ' . getenv('TEST_PHP_EXTRA_ARGS') . ' -d opcache.enable=1 -d opcache.enable_cli=1 -d opcache.optimization_level=-1'
+    . ' -d ' . escapeshellarg("opcache.preload=$folder/preload.php") . ' ' . escapeshellarg("$folder/request.php") . ' 2>&1');
+unlink("$folder/preload.php");
+unlink("$folder/request.php");
+rmdir($folder);
 ?>
 --EXPECT--
 bool(true)

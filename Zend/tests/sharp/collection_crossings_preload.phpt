@@ -1,10 +1,5 @@
 --TEST--
 Plain PHP preloaded with PHP# classes reads each Map and Set they give as a PHP array, though the optimizer and the JIT know every class and property it reads
---INI--
-opcache.enable=1
-opcache.enable_cli=1
-opcache.optimization_level=-1
-opcache.preload={PWD}/collection_crossings_preload.inc
 --EXTENSIONS--
 opcache
 --SKIPIF--
@@ -13,6 +8,89 @@ if (PHP_OS_FAMILY == 'Windows') die('skip Preloading is not supported on Windows
 ?>
 --FILE--
 <?php
+// The server's own preload script, and the request it then serves, each naming this folder as TESTS.
+$folder = sys_get_temp_dir() . '/sharp-collection-crossings-preload-' . getmypid();
+is_dir($folder) || mkdir($folder);
+file_put_contents("$folder/preload.php", "<?php const TESTS = " . var_export(__DIR__, true) . ";\n" . <<<'SCRIPT'
+
+require TESTS . '/harness/Probe.inc';
+require TESTS . '/Crossings/Level.sharp';
+require TESTS . '/Crossings/Weather.sharp';
+require TESTS . '/Crossings/Holdings.sharp';
+require TESTS . '/Crossings/Crossings.sharp';
+
+// Plain PHP readers preloaded with the PHP# classes, so the optimizer and the JIT know each class and property they
+// read, and must still leave each Map and Set read to the code that gives plain PHP its PHP array.
+function preloaded_payload(Demo\Holdings $holdings): mixed
+{
+    return $holdings->payload;
+}
+
+function preloaded_payload_count(Demo\Holdings $holdings): int
+{
+    return count($holdings->payload);
+}
+
+function preloaded_rows(Demo\Holdings $holdings): mixed
+{
+    return $holdings->rows;
+}
+
+function preloaded_counts(): mixed
+{
+    return Demo\Holdings::$counts;
+}
+
+function preloaded_counts_index(): mixed
+{
+    return Demo\Holdings::$counts['c'];
+}
+
+function preloaded_payload_index(Demo\Holdings $holdings): mixed
+{
+    return $holdings->payload['id'];
+}
+
+// A plain PHP subclass whose index read of its parent's property the optimizer and the JIT resolve.
+final class PreloadedHoldings extends Demo\Holdings
+{
+    public function ownPayloadIndex(): mixed
+    {
+        return $this->payload['id'];
+    }
+}
+
+function preloaded_sizes(): mixed
+{
+    return Demo\Crossings::sizes();
+}
+
+function preloaded_sizes_merged(): array
+{
+    return array_merge(Demo\Crossings::sizes(), ['c' => 3]);
+}
+
+function preloaded_limits(): mixed
+{
+    return Demo\Holdings::LIMITS;
+}
+
+// What plain PHP gets from `$read`, a read of a Map two of whose keys are one PHP array key: the ValueError it throws.
+function preloaded_refused(Closure $read): string
+{
+    try {
+        return get_debug_type($read());
+    } catch (ValueError $e) {
+        return $e->getMessage();
+    }
+}
+
+function preloaded_mixed_codes(): mixed
+{
+    return Demo\Holdings::$mixedCodes;
+}
+SCRIPT);
+file_put_contents("$folder/request.php", "<?php const TESTS = " . var_export(__DIR__, true) . ";\n" . <<<'SCRIPT'
 var_dump(class_exists(Demo\Holdings::class, false));
 
 function received(mixed $value): string
@@ -40,6 +118,12 @@ for ($round = 0; $round < 100; $round++) {
     $output = ob_get_clean();
 }
 echo $output;
+SCRIPT);
+echo shell_exec(escapeshellarg(getenv('TEST_PHP_EXECUTABLE')) . ' -n ' . getenv('TEST_PHP_EXTRA_ARGS') . ' -d opcache.enable=1 -d opcache.enable_cli=1 -d opcache.optimization_level=-1'
+    . ' -d ' . escapeshellarg("opcache.preload=$folder/preload.php") . ' ' . escapeshellarg("$folder/request.php") . ' 2>&1');
+unlink("$folder/preload.php");
+unlink("$folder/request.php");
+rmdir($folder);
 ?>
 --EXPECT--
 bool(true)
