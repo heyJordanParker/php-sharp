@@ -227,12 +227,51 @@ jobs:
         with:
           end: true
 
+  # The image of the .deb files .github/actions/engine-packages installs, made on each runner the engine builds on:
+  # BUILD_MAGO_ENGINE's ubuntu-24.04, and release.yml's ubuntu-24.04-arm and ubuntu-22.04, whose x86_64 binary keeps
+  # Ubuntu 22.04's glibc. BUILD_MAGO_ENGINE needs it, so the run's engine build installs the image its tree names, and
+  # the staging run makes the images release.yml's builds of its tree install: as base-images.yml's job in a workflow of
+  # its own, its push raced BUILD_MAGO_ENGINE's pull, which got "manifest unknown" 5 seconds before it (#1275). The
+  # action explains the tag, and a run whose tags the registry holds makes nothing.
+  PACKAGES:
+    if: *checked
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, ubuntu-22.04]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    permissions:
+      actions: write
+      contents: read
+      packages: write
+    steps:
+      - name: git checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Measure the job's CPU-seconds and peak memory
+        uses: ./.github/actions/usage
+      - name: Log in to ghcr.io
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Make the image of the engine's packages, when the registry lacks its tag
+        uses: ./.github/actions/engine-packages
+        with:
+          make: true
+      - *cancel-failed-run
+      - name: Write the job's CPU-seconds and peak memory
+        if: always()
+        uses: ./.github/actions/usage
+        with:
+          end: true
+
   # The engine MAGO_CHECKS's test-run mago links, which sharp/bin/build-mago --engine builds at -O2 from the static
   # archives of the packages .github/actions/engine-packages installs, so SPEED counts a mago on the engine users run.
   # It builds on Ubuntu 24.04, whose glibc 2.39 is older than the image's 2.41, so that mago runs in the image, where
   # SPEED counts it, and on PLAIN_PHP's runner (#853). BUILD_LINUX's mago links BUILD_LINUX's own engine (#955).
   BUILD_MAGO_ENGINE:
-    needs: CHANGES
+    needs: [CHANGES, PACKAGES]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -904,6 +943,7 @@ jobs:
     if: always() && (github.event_name == 'push' || github.event_name == 'pull_request')
     needs:
       - CHANGES
+      - PACKAGES
       - BUILD_MAGO_ENGINE
       - BUILD_LINUX
       - MAGO_CHECKS

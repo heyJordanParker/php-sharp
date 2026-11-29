@@ -5,27 +5,72 @@ description: >-
   readline on libedit, and it links libxml2's archive, whose static flags name liblzma's. Each job that builds that
   engine on the runner, sharp.yml's BUILD_MAGO_ENGINE and release.yml's Linux build, installs this one list, since a
   job's own copy drifts: the ASAN job's left out liblzma-dev and libedit-dev, and every link check of its configure
-  failed from "checking for curl_easy_perform in -lcurl... no" on. The .deb files come from the image base-images.yml's
-  PACKAGES job pushes each day, so the install reads no Ubuntu mirror: three pull request runs failed on 11-29 when
-  security.ubuntu.com didn't answer their apt-get (#1275).
+  failed from "checking for curl_easy_perform in -lcurl... no" on.
+
+  The .deb files come from an image of them on ghcr.io, so the install reads no Ubuntu mirror: three pull request runs
+  failed on 11-29 when security.ubuntu.com didn't answer their apt-get (#1275). With make, sharp.yml's PACKAGES job
+  makes that image, which the engine builds need, so one job in one workflow makes what the build installs. The tag
+  names the image's inputs, the blob hash of the list and this file, which downloads it, and the runner's Ubuntu release
+  and architecture, so make pushes a tag the registry lacks and does nothing when it holds it, as a content-addressed
+  build output is made once per input.
+
+inputs:
+  make:
+    description: true to make the image of this runner's packages when the registry lacks its tag, not install them.
+    required: false
+    default: ''
 
 runs:
   using: composite
   steps:
-    - name: apt
+    - name: Name the image of this runner's packages
+      id: image
       shell: bash
       run: |
-        # The tag base-images.yml's PACKAGES job pushes: the blob hash of the list and that workflow, which downloads it.
-        hash=$(cat "$GITHUB_ACTION_PATH/packages.txt" "$GITHUB_ACTION_PATH/../../workflows/base-images.yml" | git hash-object --stdin)
-        image="ghcr.io/heyjordanparker/php-sharp-engine-packages:$hash-$(dpkg --print-architecture)"
+        # shellcheck source=/dev/null # The runner's own os-release, which names its Ubuntu release.
+        . /etc/os-release
+        hash=$(cat "$GITHUB_ACTION_PATH/packages.txt" "$GITHUB_ACTION_PATH/action.yml" | git hash-object --stdin)
+        echo "name=ghcr.io/heyjordanparker/php-sharp-engine-packages:$hash-$VERSION_CODENAME-$(dpkg --print-architecture)" >> "$GITHUB_OUTPUT"
+    # apt downloads against an empty package status, as an offline apt mirror is built, so the image holds every package
+    # the list depends on, not only those this runner image lacks, which a runner on the next image may lack too.
+    - name: Make the image, when the registry lacks its tag
+      if: inputs.make == 'true'
+      shell: bash
+      env:
+        IMAGE: ${{ steps.image.outputs.name }}
+      run: |
+        if missing=$(docker manifest inspect "$IMAGE" 2>&1); then
+          echo "The registry holds $IMAGE."
+          exit 0
+        fi
+        if [[ $missing != *"no such manifest"* ]]; then
+          echo "$missing" >&2
+          exit 1
+        fi
+        mapfile -t packages < "$GITHUB_ACTION_PATH/packages.txt"
+        context="$RUNNER_TEMP/engine-packages"
+        mkdir -p "$context/debs/partial"
+        sudo apt-get update
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --download-only \
+          -o "Dir::Cache::archives=$context/debs" -o Dir::State::status=/dev/null "${packages[@]}"
+        sudo rm -r "$context/debs/partial" "$context/debs/lock"
+        ls "$context/debs"
+        printf 'FROM scratch\nCOPY debs/ /debs/\n' | docker build --tag "$IMAGE" --file - "$context"
+        docker push "$IMAGE"
+    - name: Install the packages from the image
+      if: inputs.make != 'true'
+      shell: bash
+      env:
+        IMAGE: ${{ steps.image.outputs.name }}
+      run: |
         debs="$RUNNER_TEMP/engine-packages"
-        docker pull --quiet "$image"
+        docker pull --quiet "$IMAGE"
         # The image is FROM scratch and has no command, so docker create takes one it never runs.
-        container=$(docker create "$image" none)
+        container=$(docker create "$IMAGE" none)
         docker cp "$container:/debs" "$debs"
         docker rm "$container"
         # apt fetches a .deb its command line names through its file method, which --no-download refuses, and takes one
-        # its archive cache holds as fetched, so the files are that cache, as PACKAGES downloaded them into it.
+        # its archive cache holds as fetched, so the files are that cache, as make downloaded them into it.
         mkdir "$debs/partial"
         sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-download \
           -o "Dir::Cache::archives=$debs" "$debs"/*.deb
