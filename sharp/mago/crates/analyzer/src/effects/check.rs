@@ -521,8 +521,13 @@ pub(crate) fn builds(codebase: &CodebaseMetadata, class: Word, method: Word) -> 
 }
 
 /// Whether `parse`, a method of `class`, is `static Result<Self, ParseError> parse(Any? value)`, the `parse` spec
-/// section 10 gives a type, which the engine reads each of its values through.
-fn is_a_types_parse(codebase: &CodebaseMetadata, class: &ClassLikeMetadata, parse: &FunctionLikeMetadata) -> bool {
+/// section 10 gives a type, which the engine reads each of its values through. `builds` and the declaration check of a
+/// type's own `parse` both ask it, so the two never disagree on which method is a type's `parse`.
+pub(crate) fn is_a_types_parse(
+    codebase: &CodebaseMetadata,
+    class: &ClassLikeMetadata,
+    parse: &FunctionLikeMetadata,
+) -> bool {
     let named = |union: &TUnion, name: Word| {
         union.is_single()
             && matches!(union.get_single(), TAtomic::Object(TObject::Named(object))
