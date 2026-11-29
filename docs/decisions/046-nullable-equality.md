@@ -9,7 +9,14 @@
 ### Chosen: lifted `==` and `!=`
 
 <!-- example decision-046-chosen: statements
-Money total = new Money(0, "USD");
+public class Money
+{
+    public static Money zero { get; } = new Money(0);
+    public Money(public int amount { get; }) { }
+    public static bool operator ==(Money a, Money b) => a.amount == b.amount;
+    public int hash() => this.amount;
+}
+Money total = new Money(0);
 -->
 ```csharp
 Money? price = null;

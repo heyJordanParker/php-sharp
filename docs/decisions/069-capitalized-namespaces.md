@@ -12,6 +12,7 @@ Section 5 makes a file's namespace match its folder, so every source folder unde
 
 ### Chosen: every part of a namespace is capitalized
 
+<!-- example decision-069-chosen: ignore superseded by spec section 23 -->
 ```csharp
 namespace App.Store.Orders;                 // compiles
 namespace App.store;                        // compile error: `store` must start with a capital letter
@@ -25,6 +26,7 @@ A full name reads the same way in every file: `App.Store.Order` is capitalized a
 
 ### Rejected: only types are capitalized
 
+<!-- example decision-069-rejected: ignore a rejected option -->
 ```csharp
 namespace App.Store.Orders;                 // compiles
 namespace App.store;                        // would compile

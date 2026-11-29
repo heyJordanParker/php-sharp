@@ -1,6 +1,6 @@
 # Spec examples
 
-`docs/spec.md` is the definition of PHP# v1, and `README.md` shows its first example. Every rule comes with code annotated `// compiles`, `// compile error: …`, `// throws …` or the value a line gives. `sharp/bin/spec` compiles every one of those blocks with the `mago` built from `sharp/mago/`, runs the ones that claim a runtime result on the engine, and compares each annotated line with its annotation.
+`docs/spec.md` is the definition of PHP# v1, `README.md` shows its first example, and each decision record in `docs/decisions/` shows the option it chose. Every rule comes with code annotated `// compiles`, `// compile error: …`, `// throws …` or the value a line gives. `sharp/bin/spec` compiles every one of those blocks with the `mago` built from `sharp/mago/`, runs the ones that claim a runtime result on the engine, and compares each annotated line with its annotation.
 
 An example that fails is listed in `sharp/baseline/spec/`, one empty file each. Their count was the v1 meter, and every example passes today, so the folder is gone. CI keeps the list honest: an example that passes leaves it, an example off it passes, and an example the base already checked never joins it.
 
@@ -12,7 +12,7 @@ An example that fails is listed in `sharp/baseline/spec/`, one empty file each. 
 
 ## The marker
 
-Every `csharp`, `ts` and `php` block in `docs/spec.md` and `README.md` has a marker on the line before its fence. A block without one fails the check, so a new example can't skip it. `text`, `lean` and `sh` blocks show messages, proofs and commands, and are not checked. Any other fence language fails the check.
+Every `csharp`, `ts` and `php` block in `docs/spec.md`, `README.md` and the decision records has a marker on the line before its fence. A block without one fails the check, so a new example can't skip it. `text`, `lean` and `sh` blocks show messages, proofs and commands, and are not checked. Any other fence language fails the check.
 
 ```text
 <!-- example <id>[: <shape>][ in <Class>][ alone[ <lines>]]
@@ -20,7 +20,7 @@ Every `csharp`, `ts` and `php` block in `docs/spec.md` and `README.md` has a mar
 -->
 ```
 
-- **`<id>`** names the example, in kebab case, and is unique across both files. It never changes when the text around the block moves. The section is the heading the block sits under.
+- **`<id>`** names the example, in kebab case, and is unique across every file. It never changes when the text around the block moves. The section is the heading the block sits under, and in a decision record it is the record's number, as `decision-050`, whose ids start `decision-050-`.
 - **`<shape>`** says how the block becomes a file:
   - none: the block is a whole `.sharp` or `.php` file.
   - `members`: the block's lines go in the body of a class.
@@ -30,7 +30,7 @@ Every `csharp`, `ts` and `php` block in `docs/spec.md` and `README.md` has a mar
 - **Setup lines** are compiled with the block and never rendered. They are PHP# for a PHP# block and PHP for a PHP block.
 - **Two blocks with the same `<id>`** are one example with two files, such as a plain PHP caller and the PHP# class it calls. The blocks must be next to each other.
 - **A template** replaces the shape when none fits. It is the setup with a line holding only `…`, where the block goes. The block's namespace, import and type declaration lines still go to the head of the file, and every other line goes in the `…` slot.
-- **`<!-- example <id>: ignore <reason> -->`** skips a block that is not complete code by design. Only one block has it: `naming-values` in §16. Adding `ignore` to an example that had none counts as adding an entry to the list, also under a new id: an ignored block whose code a checked example ran at the base fails the comparison.
+- **`<!-- example <id>: ignore <reason> -->`** skips a block that is not complete code by design. Only one block of the spec has it: `naming-values` in §16. A decision record skips two kinds of block: each rejected option's, as `ignore a rejected option`, and a chosen option's that the spec later reversed, as `ignore superseded by spec section 29`, which names the section that holds today's rule. Such a record keeps the example as it was decided, and a line under its title names that section, as a superseded architecture decision record does. Adding `ignore` to an example that had none counts as adding an entry to the list, also under a new id: an ignored block whose code a checked example ran at the base fails the comparison.
 
 **Run lines** follow the closing fence of the example's last block in a second hidden comment, for a claim the block itself can't run:
 
@@ -210,7 +210,7 @@ sharp/baseline/spec/
 └── §12/iterables
 ```
 
-- **The section** is the heading the block sits under, as in `§6.1`, or `README`.
+- **The section** is the heading the block sits under, as in `§6.1`, `README`, or the decision record's number, as in `decision-050`.
 - **The id** is the marker's. A line number would change on every spec edit.
 
 `sharp/bin/spec` fails on a file that is not empty, on a path that is not `<section>/<id>`, and on an id listed under two sections.
@@ -245,9 +245,9 @@ No file of the pull request runs, which is what makes `pull_request_target` safe
           php "$RUNNER_TEMP/spec" --base "$BASE"
 ```
 
-`SPEC_GUARD` runs `--base`. It reads `docs/spec.md` and `README.md` at the base with `git show` and lists `sharp/baseline/spec/` there with `git ls-tree`, and it reads all three from the merge commit's checkout. It lists the changed files with `git diff --name-only --no-renames -z`. With `--no-renames`, as `CHANGES` uses, a renamed file shows its old path too, so a guarded file can't move unseen. With `-z`, git doesn't quote a path that holds a non-ASCII byte, so a path such as `sharp/baseline/spec/§6.1/map-reads` still matches. The base must be a commit in the repository, and any git call that fails fails the check.
+`SPEC_GUARD` runs `--base`. It reads `docs/spec.md`, `README.md` and the decision records at the base with `git show`, lists `docs/decisions/` and `sharp/baseline/spec/` there with `git ls-tree`, and reads all of them from the merge commit's checkout. It lists the changed files with `git diff --name-only --no-renames -z`. With `--no-renames`, as `CHANGES` uses, a renamed file shows its old path too, so a guarded file can't move unseen. With `-z`, git doesn't quote a path that holds a non-ASCII byte, so a path such as `sharp/baseline/spec/§6.1/map-reads` still matches. The base must be a commit in the repository, and any git call that fails fails the check.
 
-**The guard reads no symbolic link.** Before it reads anything, each job fails when the pull request's tree holds a symbolic link at `docs/spec.md`, `README.md`, `sharp/baseline/spec` or a guarded file, anywhere in `sharp/baseline/spec/`, or at a folder above any of them. It checks both git's mode `120000` in `git ls-files -s` and `is_link()` on the checkout. A link could point to a file outside the checkout, and the job's log is public, so the message names the link's path and never its target. A commit with no `sharp/baseline/spec/` lists no example. The checker finds the repository from its own folder, and from the working directory when it runs outside a repository, as the copy in `$RUNNER_TEMP` does.
+**The guard reads no symbolic link.** Before it reads anything, each job fails when the pull request's tree holds a symbolic link at `docs/spec.md`, `README.md`, a decision record, `sharp/baseline/spec` or a guarded file, anywhere in `sharp/baseline/spec/`, or at a folder above any of them. It checks both git's mode `120000` in `git ls-files -s` and `is_link()` on the checkout. A link could point to a file outside the checkout, and the job's log is public, so the message names the link's path and never its target. A commit with no `sharp/baseline/spec/` lists no example. The checker finds the repository from its own folder, and from the working directory when it runs outside a repository, as the copy in `$RUNNER_TEMP` does.
 
 `SPEC_GUARD` and `COMPLETES` join the `master merge gate` ruleset after this lands. Until then a pull request's guard runs only from a base that has this workflow, so this pull request, whose base has none, proves the guard locally.
 

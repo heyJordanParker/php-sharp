@@ -10,6 +10,9 @@ A string-backed enum case's `value` is a `literal-string` wherever the case come
 
 ### Chosen: a string-backed enum
 
+<!-- example decision-098-chosen: members
+import Illuminate.Database.Query.Builder;
+-->
 ```csharp
 public enum SortColumn : string
 {
@@ -24,6 +27,7 @@ The type holds the allow-list, so the checker proves at compile time that only i
 
 ### Rejected: a list checked while the code runs
 
+<!-- example decision-098-rejected: ignore a rejected option -->
 ```csharp
 query.orderByRaw(Sql.identifier(column, ["name", "created_at"]));                   // compiles, and throws for any other name
 ```

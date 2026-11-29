@@ -10,6 +10,13 @@ Section 18 later added `toString()`, so a template takes any type that declares 
 
 ### Chosen: `int`, `float`, `string` and `bool`, and a `bool` prints its name
 
+<!-- example decision-070-chosen: statements
+int count = 3;
+bool isPaid = true;
+Status status = Status.from("paid");
+List<int> items = [1, 2];
+Order order = new Order();
+-->
 ```csharp
 const a = `Total: ${count}`;   // int: "Total: 3"
 const b = `Paid: ${isPaid}`;   // bool: "Paid: true"
@@ -22,6 +29,7 @@ Each value a template accepts has one text, and the reader knows it from the typ
 
 ### Rejected: only numbers and strings
 
+<!-- example decision-070-rejected-1: ignore a rejected option -->
 ```csharp
 const a = `Total: ${count}`;   // int: "Total: 3"
 const b = `Paid: ${isPaid}`;   // would be a compile error
@@ -34,6 +42,7 @@ Every `bool` would need `isPaid ? "true" : "false"` written out, for a text the 
 
 ### Rejected: anything prints a default text
 
+<!-- example decision-070-rejected-2: ignore a rejected option -->
 ```csharp
 const a = `Total: ${count}`;   // int: "Total: 3"
 const b = `Paid: ${isPaid}`;   // bool: "Paid: true"

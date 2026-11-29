@@ -14,6 +14,7 @@ A release renamed the mark `[DynamicallyAccessed]`, and made too wide a compile 
 
 ### Chosen: a mark on the attribute class
 
+<!-- example decision-095-chosen: ignore superseded by spec section 5 -->
 ```csharp
 import Attribute;
 
@@ -37,6 +38,7 @@ The attribute's author knows whether a framework reads it to reach the member, a
 
 ### Rejected: any attribute
 
+<!-- example decision-095-rejected-1: ignore a rejected option -->
 ```csharp
 [Deprecated]
 public void voided() { }            // no warning, though nothing reaches it
@@ -46,6 +48,7 @@ This was the rule before. An attribute that only describes the member, as `[Depr
 
 ### Rejected: a mark on each member
 
+<!-- example decision-095-rejected-2: ignore a rejected option -->
 ```csharp
 [Route]
 [ReachedByReflection]

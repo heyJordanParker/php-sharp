@@ -10,6 +10,11 @@ Each lifetime means the same thing under every host: the CLI, FrankenPHP in and 
 - **A scope follows the fiber that runs in it.** A fiber started inside `Scope.run` belongs to that scope, and a `Scope.run` inside a fiber is that fiber's own. A `scoped` service resolved after its scope ended throws `Sharp\ContainerError`.
 - **An app holds at most 65,536 run-time types read from input.** The types an app makes as it runs, from `unserialize` and from substitutions such as `Node<List<T>>`, live as long as the app. The program bounds the ones its substitutions make, so those never fail. Only input can invent new type texts without end, so past the limit a new type text from input fails as other bad input does, and every type the app holds, and every new one the program makes, keeps working.
 
+<!-- example decision-078-chosen
+namespace App.Jobs;
+
+import Sharp.Scope;
+-->
 ```csharp
 public class Worker
 {

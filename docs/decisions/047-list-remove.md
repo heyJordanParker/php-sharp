@@ -14,6 +14,9 @@ List<string> tags = ["a", "b", "a"];
 tags.remove("a");                     // compiles; runs: true, and tags is ["b", "a"]
 tags.remove("z");                     // compiles; runs: false, and tags is unchanged
 ```
+<!-- run decision-047-chosen
+tags;                                 // ["b", "a"]
+-->
 
 One call removes one element, and the result says whether there was one to remove. Removing every equal element stays one line, with `filter`.
 

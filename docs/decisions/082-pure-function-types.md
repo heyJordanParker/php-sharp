@@ -9,6 +9,24 @@
 - **`uses none` beside another effect is a compile error,** and so is `uses none` on a method, which is pure without `uses`.
 - **An override takes on effects wherever the method it overrides does.** A call through the overridden method may pass a function with any effect, so the override's parameter takes on each caller's effects too, and may not state them, `uses none` included. A plain PHP `callable` or `Closure` parameter counts as one that takes on effects.
 
+<!-- example decision-082-chosen: statements
+namespace App.Shop;
+import App.Cart;
+import App.PaymentGateway;
+import App.StripeGateway;
+Pricing pricing = new Pricing();
+private Rates rates = new Rates();
+public class Rates
+{
+    private PaymentGateway gateway = new StripeGateway();
+
+    public int convert(int cents)
+    {
+        this.gateway.charge(new Cart());
+        return cents;
+    }
+}
+-->
 ```csharp
 public class Pricing
 {
@@ -43,6 +61,7 @@ public class PureRater : Rater
 
 ### Rejected: no way to write it, so a pure function is kept only through a constructor
 
+<!-- example decision-082-rejected-1: ignore a rejected option -->
 ```csharp
 public void setRate(Function<int(int)> rate) => this.rate = rate;    // compile error: rate takes on its caller's effects
 Pricing pricing = new Pricing((cents) => cents * 2);                  // a constructor property keeps it
@@ -52,6 +71,7 @@ Setters, registration methods and builders are common, and none of them could ke
 
 ### Rejected: an override that states effects its overridden parameter takes on
 
+<!-- example decision-082-rejected-2: ignore a rejected option -->
 ```csharp
 public class PureRater : Rater
 {

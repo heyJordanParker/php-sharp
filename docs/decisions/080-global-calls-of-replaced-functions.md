@@ -18,6 +18,7 @@ This replaces decision 76's rule that `global.` reaches every plain PHP function
 
 ### Chosen: a replaced function is reached through its member only
 
+<!-- example decision-080-chosen: ignore superseded by spec section 23 -->
 ```csharp
 public class Report
 {
@@ -36,6 +37,7 @@ Each replaced function has one spelling, the standard library's, so a reader nev
 
 ### Rejected: `global.` reaches every plain PHP function
 
+<!-- example decision-080-rejected: ignore a rejected option -->
 ```csharp
 public void say() { global.printf("Pruned"); }                                   // compiles; has Console, with no Console in the constructor
 public string label(string name) => global.trim(name);                           // compiles, beside name.trim()

@@ -8,6 +8,7 @@ Each type argument of a generic class has its own static members: `Counter<Order
 
 ### Chosen: static members per type argument
 
+<!-- example decision-061-chosen: statements -->
 ```csharp
 public class Counter<T>
 {
@@ -23,6 +24,7 @@ Generics are reified (decision 7), so `Counter<Order>` and `Counter<User>` are t
 
 ### Rejected: one set of static members shared by every type argument
 
+<!-- example decision-061-rejected: ignore a rejected option -->
 ```csharp
 public class Counter<T>
 {

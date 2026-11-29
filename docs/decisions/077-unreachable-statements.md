@@ -14,6 +14,7 @@ The checker refuses the first statement of the block that never runs, once per b
 
 ### Chosen: a statement that never runs is a compile error
 
+<!-- example decision-077-chosen: members -->
 ```csharp
 public int total(List<int> prices)
 {
@@ -34,6 +35,7 @@ The checker's analysis stops reading a block where the block ends, so it never c
 
 ### Rejected: dead code compiles and is still checked
 
+<!-- example decision-077-rejected: ignore a rejected option -->
 ```csharp
 public int total(int sum)
 {

@@ -16,6 +16,7 @@ A module is where `foreign` objects are created. This replaces "created once, wh
 
 ### Chosen: a module per namespace folder, checked at compile time
 
+<!-- example decision-056-chosen-1 -->
 ```csharp
 // app/Shop/Module.sharp
 namespace App.Shop;
@@ -39,18 +40,49 @@ module
 }
 ```
 
+<!-- example decision-056-chosen-2
+// app/Shop/Module.sharp
+namespace App.Shop;
+
+import App.Flags.FeatureFlags;
+import App.Mail.Mailer;
+import App.Mail.QueueMailer;
+import App.Mail.SmtpMailer;
+
+module
+{
+    singleton FeatureFlags = FeatureFlags;
+    transient QueueMailer = QueueMailer;
+    transient SmtpMailer = SmtpMailer;
+…
+}
+-->
 ```csharp
 // in a module that binds FeatureFlags, QueueMailer and SmtpMailer
 scoped Mailer(FeatureFlags flags, QueueMailer queue, SmtpMailer smtp) = flags.enabled("queue-mail") ? queue : smtp;   // compiles: runs once per request, job or command
 ```
 
+<!-- example decision-056-chosen-3
+namespace App.Shop;
+
+import App.Mail.Mailer;
+import App.Mail.QueueMailer;
+-->
 ```csharp
 // app/Shop/Module.Production.sharp
 module : App.Shop
 {
     singleton Mailer = QueueMailer;                                            // compiles: in production, replaces App.Shop's SmtpMailer
 }
+```
 
+<!-- example decision-056-chosen-3
+namespace App.Shop;
+
+import App.Mail.Mailer;
+import Tests.Fakes.FakeMailer;
+-->
+```csharp
 // tests/Shop/CheckoutTest.sharp
 module : App.Shop
 {
@@ -58,13 +90,27 @@ module : App.Shop
 }
 ```
 
+<!-- example decision-056-chosen-4
+namespace App.Shop;
+
+import App.Mail.Mailer;
+import App.PaymentGateway;
+-->
 ```csharp
 // app/Shop/Checkout.sharp
 public class Checkout
 {
     public Checkout(private Mailer mailer, private PaymentGateway gateway) { }
 }
+```
 
+<!-- example decision-056-chosen-4
+namespace App.Shop;
+
+import App.Mail.Mailer;
+import App.Mail.SmtpMailer;
+-->
+```csharp
 // app/Shop/Module.sharp
 module
 {
@@ -81,6 +127,7 @@ A class no module binds would be built through its constructor, as Laravel's con
 
 ### Rejected: runtime resolution by type, with registration at startup
 
+<!-- example decision-056-rejected-1: ignore a rejected option -->
 ```csharp
 public class AppServiceProvider : ServiceProvider
 {
@@ -95,6 +142,7 @@ Laravel's container works this way. A missing service shows at startup or at fir
 
 ### Rejected: startup code that creates every object by hand
 
+<!-- example decision-056-rejected-2: ignore a rejected option -->
 ```csharp
 public class Main
 {
@@ -114,6 +162,7 @@ A `given` value declared in scope fills each constructor parameter marked `using
 
 ### Rejected: attributes
 
+<!-- example decision-056-rejected-3: ignore a rejected option -->
 ```csharp
 public class Checkout
 {

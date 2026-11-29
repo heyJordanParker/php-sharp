@@ -8,6 +8,10 @@ In PHP# code, an `int` value where a `float` is expected is a compile error that
 
 ### Chosen: refuse the int
 
+<!-- example decision-073-chosen: statements alone 1-4,6
+int count = 3;
+int n = 2;
+-->
 ```csharp
 float total = 0;                     // compile error: `int` is not `float`: write 0.0
 float total = 0.0;                   // compiles
@@ -24,6 +28,7 @@ Every change from `int` to `float` is written where it happens, so a reader sees
 
 ### Rejected: an int converts to a float, as PHP converts it
 
+<!-- example decision-073-rejected: ignore a rejected option -->
 ```csharp
 float total = 0;                     // would compile
 float total = 0.0;                   // compiles

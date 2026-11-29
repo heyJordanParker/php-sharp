@@ -8,6 +8,7 @@ A `List` literal where a `Map` is declared, or a `Map` literal where a `List` is
 
 ### Chosen: refuse the literal of the other collection
 
+<!-- example decision-068-chosen: statements -->
 ```csharp
 Map<string, int> counts = [];                  // compile error: `[]` is an empty List. An empty Map is written `[:]`.
 List<string> tags = [:];                       // compile error: `[:]` is an empty Map. An empty List is written `[]`.
@@ -18,6 +19,7 @@ A literal means one collection wherever it is written, so a reader knows what `[
 
 ### Rejected: the declared type decides
 
+<!-- example decision-068-rejected: ignore a rejected option -->
 ```csharp
 Map<string, int> counts = [];                  // would compile: an empty Map
 List<string> tags = [:];                       // would compile: an empty List

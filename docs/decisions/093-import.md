@@ -10,6 +10,7 @@ The language owner's ruling of 11-11. It replaces [decision 83](083-php-through-
 
 ### Chosen: an attribute on a body-less static method
 
+<!-- example decision-093-chosen -->
 ```csharp
 import Sharp.Interop.Import;
 
@@ -27,6 +28,7 @@ A PHP# project has no plain PHP files, so the built-ins the standard library lac
 
 ### Rejected: a plain PHP class of the project
 
+<!-- example decision-093-rejected-1: ignore a rejected option -->
 ```php
 final class Words
 {
@@ -38,6 +40,7 @@ This was decision 83's rule. A PHP# project would keep plain PHP files for it al
 
 ### Rejected: `global.` calls
 
+<!-- example decision-093-rejected-2: ignore a rejected option -->
 ```csharp
 global.levenshtein(a, b);                             // global names no class (decision 83)
 ```

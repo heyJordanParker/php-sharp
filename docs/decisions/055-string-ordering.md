@@ -8,6 +8,7 @@
 
 ### Chosen: byte order
 
+<!-- example decision-055-chosen: statements -->
 ```csharp
 "10" < "9";                       // true: the byte "1" sorts before the byte "9"
 "Zebra" < "apple";                // true: capitals sort before lowercase
@@ -19,6 +20,7 @@ One order holds on every server and for every string. Two strings that compare e
 
 ### Rejected: PHP's comparison
 
+<!-- example decision-055-rejected-1: ignore a rejected option -->
 ```php
 "10" < "9";                       // false: two numeric strings compare as numbers
 "10" < "9a";                      // true: "9a" is not numeric, so the strings compare byte by byte
@@ -28,6 +30,7 @@ The order depends on the content, so sorting a list of codes changes when one co
 
 ### Rejected: locale collation
 
+<!-- example decision-055-rejected-2: ignore a rejected option -->
 ```php
 setlocale(LC_COLLATE, "de_DE.UTF-8");
 strcoll("Zebra", "apple");        // its sign depends on the locale LC_COLLATE names; under the C locale it is negative

@@ -8,7 +8,9 @@ A type argument is fixed by the call's arguments or by the declared type the res
 
 ### Chosen: fixed by the arguments or the declared type, and an error otherwise
 
-<!-- example decision-050-chosen: statements alone
+<!-- example decision-050-chosen: statements
+namespace App.Typed;
+import App.Order;
 public class Inbox { public bool holds<TItem>(List<TItem> items, Any value) => true; }
 Cache cache = new Cache();
 Inbox inbox = new Inbox();
@@ -21,9 +23,9 @@ public class Cache
 }
 
 List<Order> orders = cache.get("orders");               // compiles: the declared type fixes T as List<Order>
-const orders = cache.get<List<Order>>("orders");        // compiles: the call names T
+const named = cache.get<List<Order>>("orders");         // compiles: the call names T
 inbox.holds(orders, message);                           // compiles: orders fixes TItem as Order
-const orders = cache.get("orders");                     // compile error: nothing fixes T; write cache.get<List<Order>>("orders")
+const unfixed = cache.get("orders");                    // compile error: nothing fixes T; write cache.get<List<Order>>("orders")
 ```
 
 Generics are reified (decision 7), so every type argument reaches the running program. Each one is a type the code chose, either through an argument, through the declared type, or written out.

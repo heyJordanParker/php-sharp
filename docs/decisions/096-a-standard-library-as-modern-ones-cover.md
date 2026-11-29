@@ -10,6 +10,10 @@ The standard library is measured against what modern standard libraries cover, d
 
 ### Chosen: the operations modern standard libraries offer
 
+<!-- example decision-096-chosen: statements
+public class Item { public int price { get; } = 1; }
+List<Item> items = [new Item()];
+-->
 ```csharp
 "7".padStart(3, "0");              // "007"
 items.sortedBy(item => item.price) // the items, lowest price first
@@ -19,6 +23,7 @@ The map says what a developer expects a modern standard library to offer, and th
 
 ### Rejected: PHP's built-ins, as one codebase calls them
 
+<!-- example decision-096-rejected: ignore a rejected option -->
 ```php
 str_pad('7', 3, '0', STR_PAD_LEFT);   // the built-in the map was organized by
 ```

@@ -9,6 +9,10 @@ A method takes on the effects of each function it is given, with nothing written
 - **A function parameter in `uses` is a parse error that says to delete it,** with or without a body.
 - **Passing the parameter to a plain PHP `callable` or `Closure` parameter keeps it inside the call.** A plain PHP library that keeps the callable is plain PHP running it later, and PHP# trusts the plain PHP side through its `extern`, as it does everywhere else. So `Events.on(listener)` takes on its listener's effects when it registers, through `Internal.listen`.
 
+<!-- example decision-079-chosen: statements in Carts<T>
+List<Cart> carts = [new Cart()];
+private PaymentGateway gateway = new StripeGateway();
+-->
 ```csharp
 // in the standard library's List<T>
 public List<TResult> map<TResult>(Function<TResult(T)> f);          // map takes on the effects of the f it calls
@@ -27,6 +31,7 @@ A call already shows what it passes, so the effects come from the call, as they 
 
 ### Rejected: `uses f`, as decision 6 chose
 
+<!-- example decision-079-rejected-1: ignore a rejected option -->
 ```csharp
 public List<TResult> map<TResult>(Function<TResult(T)> f) uses f;
 public Charge charge(Cart cart, Function<Cart(Cart)> prepare) uses prepare => this.gateway.charge(prepare(cart));
@@ -36,6 +41,7 @@ Every method that takes a function repeats its parameter's name, and a method th
 
 ### Rejected: a function parameter that takes on effects and may escape
 
+<!-- example decision-079-rejected-2: ignore a rejected option -->
 ```csharp
 public Holder keep(Function<string()> body) => new Holder(body);   // would compile
 ```

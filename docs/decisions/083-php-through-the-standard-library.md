@@ -40,6 +40,7 @@ Every other built-in class a project's code named before has a standard library 
 
 ### Chosen: PHP through the standard library, and a library's root functions through its namespace
 
+<!-- example decision-083-chosen: ignore superseded by spec section 23 -->
 ```csharp
 // app/Http/CartsController.sharp
 namespace App.Http;
@@ -61,6 +62,7 @@ PHP# code never names a PHP function, constant or argument order, so a reader an
 
 ### Rejected: `global.` for the built-ins the standard library has no member for
 
+<!-- example decision-083-rejected-1: ignore a rejected option -->
 ```csharp
 public int distance(string a, string b) => global.levenshtein(a, b);       // compiles
 public int timeout() => global.CURLOPT_TIMEOUT;                             // compiles
@@ -70,6 +72,7 @@ PHP's names, argument orders and constants leak into PHP# code, and every built-
 
 ### Rejected: messages that name the replacement, from a table in the checker
 
+<!-- example decision-083-rejected-2: ignore a rejected option -->
 ```csharp
 public string bare(string name) => trim(name);                              // compile error: write name.trim()
 ```
@@ -78,6 +81,7 @@ The checker keeps a copy of the library's names in its own table, which goes sta
 
 ### Rejected: PHP's built-in classes as plain PHP classes
 
+<!-- example decision-083-rejected-3: ignore a rejected option -->
 ```csharp
 import PDO;                                                                  // compiles
 public PDO open() => new PDO("sqlite::memory:");                             // compiles
@@ -87,6 +91,7 @@ PHP reaches PHP# code through its classes as it did through its functions: `PDO`
 
 ### Rejected: a standard library alias for every built-in class
 
+<!-- example decision-083-rejected-4: ignore a rejected option -->
 ```csharp
 import Sharp.Data.Pdo;                                                       // the same class as PHP's PDO, under the library's name
 ```
@@ -95,6 +100,7 @@ An alias renames PHP's class and keeps all of PHP in it: its methods, argument o
 
 ### Rejected: a root function through the namespace its folder names
 
+<!-- example decision-083-rejected-5: ignore a rejected option -->
 ```csharp
 import Illuminate.Collections;                                              // Laravel declares no class in Illuminate\Collections
 public Any? all() => Collections.collect([1]);

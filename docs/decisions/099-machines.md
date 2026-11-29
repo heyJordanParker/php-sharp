@@ -10,6 +10,7 @@ A value that moves between cases is declared as a `machine`. It lists its cases 
 
 ### Chosen: one construct that holds the cases and their moves
 
+<!-- example decision-099-chosen -->
 ```csharp
 public machine OrderStatus : string
 {

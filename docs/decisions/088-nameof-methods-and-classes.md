@@ -10,6 +10,13 @@ The language owner's ruling of 11-11. It extends [decision 52](052-nameof.md).
 
 ### Chosen: `nameof` names a method and a class, and `Class<T>.name()` gives the full name
 
+<!-- example decision-088-chosen: statements
+namespace App.Orders;
+public class Route { public static void get(string path, string action) { } }
+public class OrdersController { public void index() { } private void audit() { } }
+public class Counted { }
+Counted row = new Counted();
+-->
 ```csharp
 Route.get("/orders", nameof(OrdersController.index));        // compiles: "index", checked against OrdersController
 nameof(OrdersController.indx);                               // compile error: OrdersController declares or inherits no property, field or method indx
@@ -22,6 +29,7 @@ A router or an action lookup that takes a method's name as a string gets one the
 
 ### Rejected: a method reference with a name
 
+<!-- example decision-088-rejected-1: ignore a rejected option -->
 ```csharp
 OrdersController.index.name;                                 // OrdersController.index reads a static value, and an instance method has none without an object
 ```
@@ -30,6 +38,7 @@ OrdersController.index.name;                                 // OrdersController
 
 ### Rejected: PHP's backslashes in `name()`
 
+<!-- example decision-088-rejected-2: ignore a rejected option -->
 ```csharp
 Class.of(row).name();                                        // would be "App\Orders\Counted"
 ```

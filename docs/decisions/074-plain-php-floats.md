@@ -8,6 +8,11 @@ An `int` from plain PHP becomes a `float` wherever PHP# expects a `float`, such 
 
 ### Chosen: every int becomes a float
 
+<!-- example decision-074-chosen: statements
+$price = new App\Price();
+$cell = App\Cell::empty();
+$report = new App\Report();
+-->
 ```php
 <?php declare(strict_types=1);
 
@@ -20,6 +25,7 @@ One rule covers every place a `float` is expected, and it is the rule PHP alread
 
 ### Rejected: convert at a `float` parameter, throw in a collection
 
+<!-- example decision-074-rejected-1: ignore a rejected option -->
 ```php
 <?php declare(strict_types=1);
 
@@ -32,6 +38,7 @@ The same `int` passes one PHP# method and throws at the next, depending on wheth
 
 ### Rejected: every int throws
 
+<!-- example decision-074-rejected-2: ignore a rejected option -->
 ```php
 <?php declare(strict_types=1);
 
@@ -44,6 +51,7 @@ A call that works against a plain PHP method with a `float` parameter throws aga
 
 ### Rejected: ints pass through unchanged
 
+<!-- example decision-074-rejected-3: ignore a rejected option -->
 ```php
 <?php declare(strict_types=1);
 
