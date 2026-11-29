@@ -2992,11 +2992,13 @@ impl IncrementalAnalysisService {
         let references_changed = before.references != self.external_symbol_references;
         let external_symbol_references = before.references;
         let effective_skip_files = if references_changed { HashSet::default() } else { skip_files.clone() };
-        let project_files = self.database.files().filter(|file| file.file_type == FileType::Host);
-        let (held, to_analyze) = project_files.fold((0, 0), |(held, to_analyze), file| {
-            (held + 1, to_analyze + usize::from(!effective_skip_files.contains(&file.id)))
-        });
-        tracing::debug!("Analyzed {to_analyze} of {held} files.");
+        if external_session.is_some() {
+            let project_files = self.database.files().filter(|file| file.file_type == FileType::Host);
+            let (held, to_analyze) = project_files.fold((0, 0), |(held, to_analyze), file| {
+                (held + 1, to_analyze + usize::from(!effective_skip_files.contains(&file.id)))
+            });
+            tracing::debug!("Analyzed {to_analyze} of {held} files with the extension hosts.");
+        }
         // Changed references analyze every file again, the ones the pass meant to skip too, so no class stays safe.
         if references_changed {
             codebase.safe_symbols.clear();

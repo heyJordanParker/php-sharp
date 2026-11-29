@@ -347,7 +347,7 @@ impl AnalyzeCommand {
         if let Some(external_analyzer) = external_analyzer {
             orchestrator.set_external_analyzer_handle(external_analyzer);
         }
-        // The run reports from the compile's one analysis, which ran with the hosts and the stubs they declare.
+        // The run reports from the compile's analysis, or from the analysis with the hosts that followed it.
         let (mut server, mut issues) = match loaded {
             Loaded::Analysis(server, issues) => {
                 load_inputs_duration = load_inputs_start.map(|s| s.elapsed());
