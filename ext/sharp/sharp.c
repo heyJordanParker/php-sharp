@@ -15016,21 +15016,23 @@ static void sharp_read_map_entries(zval *value)
 	ZVAL_COPY_VALUE(value, &entries);
 }
 
-/* The collection class `ce` makes of the array `value`, through its static `from`, as a struct's parse crosses a PHP
- * array into a Map or a Set. */
+static sharp_table_object *sharp_table_object_create(zend_class_entry *ce, uint32_t size);
+static bool sharp_map_fill_entries(zend_object *map, HashTable *entries);
+
+/* The Map or the Set, `ce`, a parse makes of the PHP array `value`: a Map of its entries under PHP's keys, as `Map.from`
+ * makes, or a Set of its elements, each once in their first order, as `toSet()` makes. */
 static void sharp_read_collection(zend_class_entry *ce, zval *value)
 {
-	zend_function *from = zend_hash_str_find_ptr(&ce->function_table, "from", sizeof("from") - 1);
-	zval made;
-
-	zend_call_known_function(from, NULL, ce, &made, 1, value, NULL);
-	if (!EG(exception)) {
-		zval_ptr_dtor(value);
-		ZVAL_COPY_VALUE(value, &made);
+	sharp_table_object *made = sharp_table_object_create(ce, zend_hash_num_elements(Z_ARRVAL_P(value)));
+	bool filled = ce == sharp_ce_set ? sharp_set_fill(&made->std, Z_ARRVAL_P(value))
+		: sharp_map_fill_entries(&made->std, Z_ARRVAL_P(value));
+	if (!filled) {
+		OBJ_RELEASE(&made->std);
+		return;
 	}
+	zval_ptr_dtor(value);
+	ZVAL_OBJ(value, &made->std);
 }
-
-static sharp_table_object *sharp_table_object_create(zend_class_entry *ce, uint32_t size);
 
 /* The Map a read of `Map<string, TValue>` makes of the PHP array `value`, spec section 12: each key is a `string`, the
  * int key PHP's array makes of an all-digit key such as "4156" the string of its digits, as a JSON object's keys are
@@ -18119,6 +18121,33 @@ ZEND_METHOD(Sharp_Map, __unserialize)
 	}
 }
 
+/* A PHP array's entries put into the Map `map`, under the keys PHP holds them by, as `Map.from` and a parse that reads
+ * a PHP array into a Map make it. False after an exception. */
+static bool sharp_map_fill_entries(zend_object *map, HashTable *entries)
+{
+	sharp_table *table = sharp_table_to_fill(map);
+	if (!table) {
+		return false;
+	}
+
+	zend_ulong index;
+	zend_string *name;
+	zval *element;
+	ZEND_HASH_FOREACH_KEY_VAL(entries, index, name, element) {
+		zval key;
+		if (name) {
+			ZVAL_STR(&key, name);
+		} else {
+			ZVAL_LONG(&key, (zend_long) index);
+		}
+		if (!sharp_table_put(table, &key, element)) {
+			return false;
+		}
+	} ZEND_HASH_FOREACH_END();
+
+	return true;
+}
+
 /* A PHP array's entries, under the keys PHP holds them by, of the type arguments PHP# code passes. */
 ZEND_METHOD(Sharp_Map, from)
 {
@@ -18133,23 +18162,10 @@ ZEND_METHOD(Sharp_Map, from)
 
 	sharp_table_object *map = sharp_table_object_create(sharp_ce_map, zend_hash_num_elements(entries));
 	RETVAL_OBJ(&map->std);
-	if (!sharp_table_made_with(execute_data, &map->std, type_arguments, 2)) {
+	if (!sharp_table_made_with(execute_data, &map->std, type_arguments, 2)
+			|| !sharp_map_fill_entries(&map->std, entries)) {
 		RETURN_THROWS();
 	}
-	zend_ulong index;
-	zend_string *name;
-	zval *element;
-	ZEND_HASH_FOREACH_KEY_VAL(entries, index, name, element) {
-		zval key;
-		if (name) {
-			ZVAL_STR(&key, name);
-		} else {
-			ZVAL_LONG(&key, (zend_long) index);
-		}
-		if (!sharp_table_put(&map->table, &key, element)) {
-			RETURN_THROWS();
-		}
-	} ZEND_HASH_FOREACH_END();
 }
 
 /* An array's elements, each once, in their first order: a PHP# Set literal's, as `new \Sharp\Set([...])` lowers it,
