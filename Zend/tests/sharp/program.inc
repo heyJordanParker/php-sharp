@@ -21,7 +21,7 @@ public class Import
 
     public ExitCode main()
     {
-        if (this.environment.arguments.count() < 2) {
+        if (this.environment.arguments().count() < 2) {
             return new ExitCode(64);
         }
 
