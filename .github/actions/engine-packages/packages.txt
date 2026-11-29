@@ -1,0 +1,13 @@
+autoconf
+bison
+cmake
+pkg-config
+re2c
+libedit-dev
+libicu-dev
+liblzma-dev
+libsodium-dev
+libsqlite3-dev
+libssl-dev
+libxml2-dev
+zlib1g-dev
