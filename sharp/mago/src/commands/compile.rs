@@ -2056,7 +2056,8 @@ pub(crate) fn compile_with_hosts(
 ) -> Result<(Started, Outcome, Loaded), Error> {
     let hosts = HostsCompile::new(configuration)?;
     let keeping = if analysis { Keeping::Analysis } else { Keeping::Files };
-    let (outcome, _, loaded, started) = compiled(configuration, color_choice, hosts.enabled.then_some(&hosts), keeping)?;
+    let (outcome, _, loaded, started) =
+        compiled(configuration, color_choice, hosts.enabled.then_some(&hosts), keeping)?;
 
     Ok((started, outcome, loaded))
 }
@@ -2196,12 +2197,18 @@ fn compiled(
         let last = CompiledFiles::decode(
             &std::fs::read(hosts.folder.join(COMPILED_FILES)).unwrap_or_default(),
             BUILD_ID,
-            configuration_hash(configuration),
+            configuration_hash(&hosts.configuration),
         );
         // A record the compile can't delete is in a folder it then fails to write its compiled files to.
         let _ = std::fs::remove_file(&record_path);
-        let record =
-            Record::start(configuration, &root, &sources, &hosts.folder, filesystems.clone(), autoloader.as_deref());
+        let record = Record::start(
+            &hosts.configuration,
+            &root,
+            &sources,
+            &hosts.folder,
+            filesystems.clone(),
+            autoloader.as_deref(),
+        );
 
         (hosts, outputs, last, record)
     });
@@ -2568,7 +2575,7 @@ fn compiled(
     if let (Some((hosts, outputs, _, record)), Some(compiled), Some(stamped)) = (hosts, hosts_compiled, hosts_stamped) {
         let folder = &hosts.folder;
         write_hosts(
-            configuration,
+            &hosts.configuration,
             &root,
             folder,
             &sources,
@@ -3189,16 +3196,25 @@ impl Status {
 /// Whether each filesystem, by its device, records every write in a file's status change time.
 type Filesystems = HashMap<u64, bool>;
 
-/// The hash of the settings of `configuration` that change what a compile writes: the PHP version, the sources, and the
+/// The hash of the settings of `configuration` that change what a compile writes: the PHP version, the sources, the
 /// parser's and the analyzer's settings, from their debug form, which holds every field, the ones serde skips included,
-/// as the deprecated `perform-heuristic-checks`. The extension hosts, the threads, the stack size, the version checks,
-/// the linter's, the formatter's and the guard's settings, the editor URL, the configuration file and the command-line
-/// flags change nothing a compile writes, since every compile lowers from the analysis without the hosts, so runs that
-/// differ only there share one compile.
+/// as the deprecated `perform-heuristic-checks`, and each enabled extension host's file, environment, PHP settings and
+/// the hash of its file's code, since the compile lowers from its one analysis with the hosts. The threads, the stack
+/// size, the version checks, the linter's, the formatter's and the guard's settings, the editor URL, the configuration
+/// file, the command-line flags and a disabled host change nothing a compile writes, so runs that differ only there
+/// share one compile.
 fn configuration_hash(configuration: &Configuration) -> [u8; 16] {
-    let Configuration { php_version, source, parser, analyzer, .. } = configuration;
+    let Configuration { php_version, source, parser, analyzer, extension_hosts, .. } = configuration;
+    let hosts: Vec<String> = extension_hosts
+        .iter()
+        .filter(|(_, host)| host.enabled)
+        .map(|(name, host)| {
+            let code = std::fs::read(host.host_file(name).file).ok().map(|bytes| unit::source_hash(&bytes));
+            format!("{name}{:?}{:?}{:?}{code:?}", host.file, host.environment, host.ini)
+        })
+        .collect();
 
-    unit::source_hash(format!("{php_version:?}{source:?}{parser:?}{analyzer:?}").as_bytes())
+    unit::source_hash(format!("{php_version:?}{source:?}{parser:?}{analyzer:?}{hosts:?}").as_bytes())
 }
 
 /// Each file the loader reads, as the walk of `listing` found it, by the name the database gives it, as [`Found`]
@@ -4137,22 +4153,28 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         }
     }
 
-    /// Each setting that changes what a compile writes enters the record's header, the ones serde skips included, so a
-    /// change to any of them makes the next compile run, and a change to any other setting keeps the record current.
+    /// Each setting that changes what a compile writes enters the record's header, the ones serde skips included, an
+    /// enabled extension host among them, so a change to any of them makes the next compile run, and a change to any
+    /// other setting keeps the record current.
     #[test]
     fn only_a_setting_that_changes_what_a_compile_writes_changes_the_configuration_hash() {
         let base = Configuration::from_workspace(PathBuf::from("/project"));
         type Change = fn(&mut Configuration);
-        let written: [(&str, Change); 5] = [
+        let written: [(&str, Change); 6] = [
             ("php-version", |changed| changed.php_version = PHPVersion::PHP80),
             ("source", |changed| changed.source.excludes.push("legacy".to_owned())),
             ("parser", |changed| changed.parser.enable_short_tags ^= true),
             ("analyzer", |changed| changed.analyzer.find_unused_definitions ^= true),
             ("analyzer.perform-heuristic-checks", |changed| changed.analyzer.perform_heuristic_checks = Some(false)),
-        ];
-        let unwritten: [(&str, Change); 13] = [
             ("extension-hosts", |changed| {
                 changed.extension_hosts.insert("acme".to_owned(), ExtensionHostConfiguration::default());
+            }),
+        ];
+        let unwritten: [(&str, Change); 13] = [
+            ("extension-hosts.enabled", |changed| {
+                let mut disabled = ExtensionHostConfiguration::default();
+                disabled.enabled = false;
+                changed.extension_hosts.insert("acme".to_owned(), disabled);
             }),
             ("version", |changed| changed.version = Some("0.6".to_owned())),
             ("threads", |changed| changed.threads += 1),

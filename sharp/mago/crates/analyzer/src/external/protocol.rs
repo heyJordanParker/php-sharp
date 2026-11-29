@@ -933,34 +933,6 @@ pub(super) fn encode_provider_request<'type_info>(
     Ok(request)
 }
 
-/// The invocation a return-type request for `target` sends, as [`encode_provider_request`] encodes it, which a request
-/// recorded without the hosts keeps and [`return_type_request_payload`] sends once they start.
-pub(super) fn encode_return_type_invocation(
-    target: ProviderTarget<'_>,
-    invocation: &Invocation<'_, '_, '_>,
-    artifacts: &AnalysisArtifacts,
-    source_file: &File,
-    codebase: &CodebaseMetadata,
-    calling_function_like: Option<FunctionLikeIdentifier>,
-) -> Result<Value, ExternalAnalyzerError> {
-    encode_provider_invocation(
-        RETURN_TYPE_REQUEST,
-        target,
-        invocation,
-        artifacts,
-        source_file,
-        codebase,
-        false,
-        calling_function_like,
-    )
-    .map(|(invocation, _)| invocation)
-}
-
-/// The payload of a return-type request of `invocation` to the providers at `provider_indices`.
-pub(super) fn return_type_request_payload(generation: u64, provider_indices: &[u16], invocation: Value) -> Vec<Value> {
-    provider_request_payload(RETURN_TYPE_REQUEST, generation, provider_indices, invocation)
-}
-
 fn provider_request_payload(
     message_kind: u16,
     generation: u64,

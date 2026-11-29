@@ -66,6 +66,7 @@ use mago_codex::scanner::var_tag_class_likes;
 use mago_codex::signature::DefSignatureNode;
 use mago_codex::signature::FileSignature;
 use mago_codex::signature_builder;
+use mago_codex::symbol::SymbolIdentifier;
 use mago_codex::ttype::TType;
 use mago_codex::ttype::TypeRef;
 use mago_codex::ttype::atomic::TAtomic;
@@ -2049,7 +2050,6 @@ impl IncrementalAnalysisService {
             })
             .collect();
 
-        let extension_reads = extension_reads(&self.file_states, &self.before_analysis_reads);
         if body_only {
             let mut merged_codebase = std::mem::take(&mut self.codebase);
             // Two-pass update: remove all old entries first, then add all new entries.
@@ -2207,10 +2207,6 @@ impl IncrementalAnalysisService {
             self.store_parse_issues(per_file_parse_issues);
 
             self.codebase = merged_codebase;
-            if self.dropped_a_read(&extension_reads) {
-                return self.analyze();
-            }
-
             self.symbol_references = std::mem::take(&mut analysis_result.symbol_references);
             self.refresh_late_reference_issues();
             analysis_result.issues = self.collect_all_issues();
@@ -2218,12 +2214,20 @@ impl IncrementalAnalysisService {
             return Ok(analysis_result);
         }
 
+        let before_analysis_reads = before_analysis_reads(&self.before_analysis_reads);
         let session = ExternalAnalysisSession::from_files(self.database.files());
         let listings_before: HashMap<Listing, u64> = unchanged_file_ids
             .iter()
             .filter_map(|file_id| self.file_states.get(file_id))
-            .flat_map(|state| &state.reads.listings)
-            .chain(&extension_reads.listings)
+            .flat_map(|state| {
+                state
+                    .reads
+                    .listings
+                    .iter()
+                    .chain(&state.reads.extension.issues.listings)
+                    .chain(&state.reads.extension.code.listings)
+            })
+            .chain(&before_analysis_reads.listings)
             .copied()
             .collect::<HashSet<_>>()
             .into_iter()
@@ -2274,8 +2278,21 @@ impl IncrementalAnalysisService {
         merged_codebase.safe_symbols.clear();
         merged_codebase.safe_symbol_members.clear();
 
-        let (mut invalid_files, extension_symbol_changed) =
-            merged_codebase.mark_safe_symbols(&diff, &self.native_symbol_references, &extension_reads.symbols);
+        let names: HashMap<FileId, mago_word::Word> = unchanged_file_ids
+            .iter()
+            .filter_map(|file_id| Some((*file_id, mago_word::word(self.database.get(file_id).ok()?.name.as_ref()))))
+            .collect();
+        let file_reads: Vec<(mago_word::Word, &HashSet<SymbolIdentifier>)> = names
+            .iter()
+            .filter_map(|(file_id, name)| Some((*name, &self.file_states.get(file_id)?.reads.extension)))
+            .flat_map(|(name, reads)| [(name, &reads.issues.symbols), (name, &reads.code.symbols)])
+            .collect();
+        let (mut invalid_files, extension_symbol_changed) = merged_codebase.mark_safe_symbols(
+            &diff,
+            &self.native_symbol_references,
+            &before_analysis_reads.symbols,
+            &file_reads,
+        );
 
         let safe_symbols = std::mem::take(&mut merged_codebase.safe_symbols);
         let safe_symbol_members = std::mem::take(&mut merged_codebase.safe_symbol_members);
@@ -2299,9 +2316,9 @@ impl IncrementalAnalysisService {
             .filter(|(listing, answer)| listing.answer(&merged_codebase, &session) != *answer)
             .map(|(listing, _)| listing)
             .collect();
-        // Every file counts the extension callbacks' reads as its own, so a change to one runs every file again.
+        // Every file counts the before-analysis hooks' reads as its own, so a change to one runs every file again.
         let extension_read_changed = extension_symbol_changed
-            || extension_reads.listings.iter().any(|listing| changed_listings.contains(listing));
+            || before_analysis_reads.listings.iter().any(|listing| changed_listings.contains(listing));
         let in_changed_module_namespace = |name: &mago_word::Word| {
             changed_module_namespaces.contains(&mago_word::empty_word())
                 || namespaces_of(name).iter().any(|namespace| changed_module_namespaces.contains(namespace))
@@ -2309,7 +2326,13 @@ impl IncrementalAnalysisService {
         for file_id in &unchanged_file_ids {
             if self.file_states.get(file_id).is_some_and(|state| {
                 extension_read_changed
-                    || state.reads.listings.iter().any(|listing| changed_listings.contains(listing))
+                    || state
+                        .reads
+                        .listings
+                        .iter()
+                        .chain(&state.reads.extension.issues.listings)
+                        .chain(&state.reads.extension.code.listings)
+                        .any(|listing| changed_listings.contains(listing))
                     || !changed_module_namespaces.is_empty()
                         && (!state.entry_keys.modules.is_empty()
                             || state
@@ -2514,10 +2537,6 @@ impl IncrementalAnalysisService {
         self.store_parse_issues(per_file_parse_issues);
 
         self.codebase = merged_codebase;
-        if self.dropped_a_read(&extension_reads) {
-            return self.analyze();
-        }
-
         self.symbol_references = std::mem::take(&mut analysis_result.symbol_references);
         self.refresh_late_reference_issues();
         analysis_result.issues = self.collect_all_issues();
@@ -2644,10 +2663,6 @@ impl IncrementalAnalysisService {
                 })
             })
             .collect()
-    }
-
-    fn dropped_a_read(&self, held: &FileReads) -> bool {
-        !extension_reads(&self.file_states, &self.before_analysis_reads).includes(held)
     }
 
     /// Each class-like, by its lowercase name, that the files `scanned` and the files no longer in `current` declared
@@ -2978,10 +2993,10 @@ impl IncrementalAnalysisService {
         let external_symbol_references = before.references;
         let effective_skip_files = if references_changed { HashSet::default() } else { skip_files.clone() };
         let project_files = self.database.files().filter(|file| file.file_type == FileType::Host);
-        let (held, analyzed) = project_files.fold((0, 0), |(held, analyzed), file| {
-            (held + 1, analyzed + usize::from(!effective_skip_files.contains(&file.id)))
+        let (held, to_analyze) = project_files.fold((0, 0), |(held, to_analyze), file| {
+            (held + 1, to_analyze + usize::from(!effective_skip_files.contains(&file.id)))
         });
-        tracing::debug!("Analyzed {analyzed} of {held} files.");
+        tracing::debug!("Analyzed {to_analyze} of {held} files.");
         // Changed references analyze every file again, the ones the pass meant to skip too, so no class stays safe.
         if references_changed {
             codebase.safe_symbols.clear();
@@ -3702,11 +3717,17 @@ fn extensions_in(codebase: &CodebaseMetadata, file_id: FileId) -> Vec<(Word, Met
     extensions
 }
 
-/// What the extension hooks, issue filters and providers read from the codebase in the last analysis of each file, and
-/// the before-analysis hooks in the last analysis, taken as read by every file. A hook or provider may keep what it
-/// read before the analysis or for one file on its own object, as a rule keeps the methods a search found or a class's
-/// ancestors, and answer any later file of its worker from it with no read of its own. Which files a worker takes first
-/// changes from run to run, so only the reads of every file together name what each file read.
+/// What the before-analysis hooks read from the codebase in the last analysis, which every file counts as its own:
+/// such a hook runs once, before any file, so what it read may decide any file's results.
+fn before_analysis_reads(before_analysis: &ExtensionReads) -> FileReads {
+    let mut reads = before_analysis.code.clone();
+    reads.extend(before_analysis.issues.clone());
+
+    reads
+}
+
+/// Every read the extension hooks, issue filters and providers made in the last analysis, the before-analysis hooks'
+/// and each file's together.
 fn extension_reads(file_states: &HashMap<FileId, Shared<FileState>>, before_analysis: &ExtensionReads) -> FileReads {
     let mut reads = code_reads(file_states, before_analysis);
     reads.extend(before_analysis.issues.clone());
@@ -3717,8 +3738,8 @@ fn extension_reads(file_states: &HashMap<FileId, Shared<FileState>>, before_anal
     reads
 }
 
-/// What the plugins that register a provider read from the codebase in the last analysis, in any callback, which can
-/// change any file's analyzed code, taken as read by every file for the reasons [`extension_reads`] gives.
+/// Every read the plugins that register a provider made in the last analysis, in any callback, the before-analysis
+/// ones' and each file's together, which can change the analyzed code.
 fn code_reads(file_states: &HashMap<FileId, Shared<FileState>>, before_analysis: &ExtensionReads) -> FileReads {
     let mut reads = before_analysis.code.clone();
     for state in file_states.values() {

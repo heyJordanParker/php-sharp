@@ -1066,7 +1066,8 @@ impl SymbolReferences {
     ///
     /// * `codebase`: The codebase whose class hierarchy the cascade follows.
     /// * `codebase_diff`: Information about added, deleted, or modified symbols/signatures.
-    /// * `read`: The symbols the extension callbacks read, which every file counts as its own.
+    /// * `read`: The symbols the extension callbacks read before the analysis, which every file counts as its own.
+    /// * `file_reads`: The symbols the extension callbacks read for each file, by its logical name.
     ///
     /// # Returns
     ///
@@ -1074,7 +1075,7 @@ impl SymbolReferences {
     /// symbol/member pairs whose signature or body is invalid (including propagated ones), and `partially_invalid`
     /// contains symbols with at least one invalid member, and classes whose direct parent, interface or trait changed.
     /// `invalid_files` contains logical file names whose top-level code references a symbol with an invalid
-    /// signature, and `read_invalid` whether `read` names one.
+    /// signature, or whose `file_reads` name one, and `read_invalid` whether `read` names one.
     #[inline]
     #[must_use]
     pub fn get_invalid_symbols(
@@ -1082,6 +1083,7 @@ impl SymbolReferences {
         codebase: &CodebaseMetadata,
         codebase_diff: &CodebaseDiff,
         read: &HashSet<SymbolIdentifier>,
+        file_reads: &[(Word, &HashSet<SymbolIdentifier>)],
     ) -> (HashSet<SymbolIdentifier>, WordSet, WordSet, bool) {
         let mut invalid_signatures: HashSet<SymbolIdentifier> = HashSet::default();
         let mut partially_invalid_symbols = WordSet::default();
@@ -1185,10 +1187,14 @@ impl SymbolReferences {
 
         // A read names a class-like as the extension wrote it: exactly, as a PHP# one's key is, or by its key, spec
         // section 24, which a deleted PHP# class-like no longer has.
-        let read_invalid = read.iter().any(|&(class, member)| {
-            invalid_signatures.contains(&(class, member))
-                || invalid_signatures.contains(&(codebase.class_key(class), member))
-        });
+        let names_invalid = |read: &HashSet<SymbolIdentifier>| {
+            read.iter().any(|&(class, member)| {
+                invalid_signatures.contains(&(class, member))
+                    || invalid_signatures.contains(&(codebase.class_key(class), member))
+            })
+        };
+        let read_invalid = names_invalid(read);
+        invalid_files.extend(file_reads.iter().filter(|(_, read)| names_invalid(read)).map(|(file, _)| *file));
 
         let mut all_invalid_symbols = invalid_signatures;
         all_invalid_symbols.extend(invalid_bodies);
@@ -1612,7 +1618,7 @@ mod tests {
         diff = diff.with_changed(changed);
 
         let (invalid, partially_invalid, invalid_files, _) =
-            refs.get_invalid_symbols(&CodebaseMetadata::default(), &diff, &HashSet::default());
+            refs.get_invalid_symbols(&CodebaseMetadata::default(), &diff, &HashSet::default(), &[]);
 
         assert!(invalid.contains(&(class_a, empty_word())));
         assert!(invalid.contains(&(class_b, method_foo)));
@@ -1633,7 +1639,7 @@ mod tests {
         diff = diff.with_changed(changed);
 
         let (_, _, invalid_files, _) =
-            references.get_invalid_symbols(&CodebaseMetadata::default(), &diff, &HashSet::default());
+            references.get_invalid_symbols(&CodebaseMetadata::default(), &diff, &HashSet::default(), &[]);
         assert_eq!(invalid_files.len(), 1);
         assert!(invalid_files.contains(&file));
     }
@@ -1651,7 +1657,7 @@ mod tests {
         diff = diff.with_changed(changed);
 
         let read_invalid = |read: HashSet<SymbolIdentifier>| {
-            references.get_invalid_symbols(&CodebaseMetadata::default(), &diff, &read).3
+            references.get_invalid_symbols(&CodebaseMetadata::default(), &diff, &read, &[]).3
         };
         assert!(read_invalid(HashSet::from_iter([(child, empty_word())])));
         assert!(!read_invalid(HashSet::from_iter([(word("other"), empty_word())])));
@@ -1696,7 +1702,7 @@ mod tests {
         }
         let diff = crate::diff::CodebaseDiff::new().with_changed(HashSet::from_iter([attribute]));
         let invalid =
-            |references: &SymbolReferences| references.get_invalid_symbols(&codebase, &diff, &HashSet::default());
+            |references: &SymbolReferences| references.get_invalid_symbols(&codebase, &diff, &HashSet::default(), &[]);
         assert_eq!(invalid(&attributes), invalid(&code));
     }
     /// A change whose cascade reaches more than 5,000 symbols invalidates every one of them: a chain of 6,000 classes,
@@ -1711,7 +1717,7 @@ mod tests {
         let diff = crate::diff::CodebaseDiff::new().with_changed(HashSet::from_iter([(class(0), empty_word())]));
 
         let (invalid, _, _, _) =
-            references.get_invalid_symbols(&CodebaseMetadata::default(), &diff, &HashSet::default());
+            references.get_invalid_symbols(&CodebaseMetadata::default(), &diff, &HashSet::default(), &[]);
 
         assert!((0..6000).all(|index| invalid.contains(&(class(index), empty_word()))));
     }

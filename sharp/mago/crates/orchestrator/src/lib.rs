@@ -44,7 +44,6 @@ use mago_analyzer::external::ExternalAnalyzer;
 use mago_analyzer::external::ExternalAnalyzerHandle;
 use mago_analyzer::plugin::PluginRegistry;
 use mago_analyzer::plugin::create_registry_with_plugins;
-use mago_analyzer::plugin::error::PluginResult;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_composer::autoload::Autoload;
 use mago_composer::autoload::vendor_folder;

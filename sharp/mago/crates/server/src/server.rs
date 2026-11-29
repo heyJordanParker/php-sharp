@@ -9,7 +9,6 @@ use foldhash::HashSet;
 use mago_analyzer::analysis_result::AnalysisResult;
 use mago_analyzer::artifacts::AnalysisArtifacts;
 use mago_analyzer::effects::Effects;
-use mago_analyzer::plugin::PluginRegistry;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::reference::SymbolReferences;
 use mago_database::Database;
