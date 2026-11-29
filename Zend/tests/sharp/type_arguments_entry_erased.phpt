@@ -5,9 +5,9 @@ A plain PHP generic class's type arguments are erased, so plain PHP passes any o
 require __DIR__ . '/type_arguments_entry.inc';
 
 use Checks\Pages;
-use Lib\Holder;
+use Illuminate\Support\Collection;
 
-attempt(fn () => Pages::keep(new Holder()));
+attempt(fn () => Pages::keep(new Collection()));
 ?>
 --EXPECT--
 kept

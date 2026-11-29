@@ -3,4 +3,5 @@ namespace Rush;
 public class RushOrder : Order
 {
     protected override string table { get; set; } = "rush_orders";
+    protected override List<string> refreshes { get; set; } = ["total", "rush"];
 }

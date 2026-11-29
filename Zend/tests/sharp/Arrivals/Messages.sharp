@@ -1,6 +1,6 @@
 namespace Arrivals;
 
-import Lib.MessageBag;
+import Illuminate.Support.MessageBag;
 import Sharp.Encoding.Json;
 
 extern MessageBag uses none;
@@ -11,7 +11,7 @@ public class Messages
 {
     public static List<string> read()
     {
-        const bag = new MessageBag();
+        const bag = new MessageBag().add("price", "The price must be at least 0.");
         const messages = bag.messages();
         const cast = messages as Map<string, List<string>>;
         List<string> lines = [Json.encode(messages), cast == null ? "null" : "map"];

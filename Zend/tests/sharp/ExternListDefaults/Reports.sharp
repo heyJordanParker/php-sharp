@@ -1,14 +1,15 @@
 namespace ExternListDefaults;
 
-import Lib.Database.Db;
+import Illuminate.Database.Connection;
+import Illuminate.Support.Str;
 
 public static class Reports
 {
-    public static int bound() => Db.select("select * from plans").count();
+    public static int bound(Connection db) => db.select("select 1 as one").count();
 
-    public static int recent() => Db.recent();
+    public static string columns(Connection db) => db.table("plans").select().toSql();
 
-    public static int given() => Db.select("select * from plans where id = ?", [7, 8]).count();
+    public static int given(Connection db) => db.select("select ? as id union select ?", [7, 8]).count();
 
-    public static Map<string, string> headers() => Db.headers();
+    public static string slug() => Str.slug("a@b");
 }

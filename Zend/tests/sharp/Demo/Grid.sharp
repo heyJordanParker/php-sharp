@@ -1,6 +1,6 @@
 namespace Demo;
 
-import Lib.RowSet;
+import Illuminate.Support.Collection as SupportCollection;
 
 public class Grid
 {
@@ -235,7 +235,7 @@ public class Grid
         return this.table;
     }
 
-    public static List<int> doubled(RowSet rows) => rows[0].map(n => n * 2);
+    public static List<int> doubled(SupportCollection<int, List<int>> rows) => rows[0].map(n => n * 2);
 
     public static List<int> replaced(List<int> sizes, int at, int value)
     {

@@ -13,7 +13,6 @@ final class Summary
     }
 }
 
-require __DIR__ . '/harness/Slots.inc';
 require __DIR__ . '/vendor/autoload.php';
 
 $cart = new \Demo\Cart();

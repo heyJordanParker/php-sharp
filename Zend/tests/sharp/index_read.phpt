@@ -3,7 +3,7 @@ A bare PHP# index read throws OutOfRangeException on a missing key, and ?? and ?
 --FILE--
 <?php
 
-use Lib\Slots;
+use Illuminate\Support\Collection;
 
 function attempt(callable $call): void
 {
@@ -13,7 +13,6 @@ function attempt(callable $call): void
         echo get_class($e), ': ', $e->getMessage(), ' in ', basename($e->getFile()), ' on line ', $e->getLine(), "\n";
     }
 }
-require __DIR__ . '/harness/Slots.inc';
 require __DIR__ . '/vendor/autoload.php';
 
 for ($round = 0; $round < 100; $round++) {
@@ -30,8 +29,8 @@ for ($round = 0; $round < 100; $round++) {
     attempt(fn () => Demo\IndexRead::literal(2));
     attempt(fn () => Demo\IndexRead::passed([1, 7], 0));
     attempt(fn () => Demo\IndexRead::passed([1, 7], 2));
-    attempt(fn () => Demo\IndexRead::size(['a' => new Slots(4)], 'a'));
-    attempt(fn () => Demo\IndexRead::size(['a' => new Slots(4)], 'b'));
+    attempt(fn () => Demo\IndexRead::size(['a' => new Collection([1, 2, 3, 4])], 'a'));
+    attempt(fn () => Demo\IndexRead::size(['a' => new Collection([1, 2, 3, 4])], 'b'));
     attempt(fn () => Demo\IndexRead::count(['a' => [1, 2]], 'a'));
     attempt(fn () => Demo\IndexRead::count(['a' => [1, 2]], 'b'));
     $output = ob_get_clean();

@@ -6,7 +6,6 @@ if (is_file(__DIR__ . '/COMPOSER.JSON')) die('skip the disk ignores case, so the
 ?>
 --FILE--
 <?php
-require __DIR__ . '/harness/Framework.inc';
 require __DIR__ . '/harness/Grid.inc';
 require __DIR__ . '/harness/Magic.inc';
 require __DIR__ . '/vendor/autoload.php';
@@ -51,7 +50,7 @@ attempt(fn () => call_user_func([$order, 'TOTAL']));
 
 echo "== a plain PHP parent's own code and its __call, under a PHP# child\n";
 $job = new ExactNames\Job();
-echo $job->run(), ' | ', $job->describeIt(), ' | ', $job->describeit(), ' | ', $job->DescribeIt(), "\n";
+echo $job['a'], ' | ', $job->value('b'), ' | ', $job->Value(), ' | ', json_encode($job->VALUE('x')->getAttributes()), "\n";
 
 echo "== a plain PHP class below a PHP# class\n";
 class LegacyOrder extends ExactNames\Order
@@ -131,7 +130,7 @@ bool(false)
 ReflectionException: Method ExactNames\Order::TOTAL() does not exist
 TypeError: call_user_func(): Argument #1 ($callback) must be a valid callback, class ExactNames\Order does not have a method "TOTAL"
 == a plain PHP parent's own code and its __call, under a PHP# child
-job framework | framework | a second method beside describeIt | forwarded DescribeIt
+job a | job b | a second method beside value | {"VALUE":"x"}
 == a plain PHP class below a PHP# class
 12 2
 Error: Call to undefined method LegacyOrder::EXTRA(); did you mean extra()?
