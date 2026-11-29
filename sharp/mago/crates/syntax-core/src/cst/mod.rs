@@ -24,6 +24,8 @@ impl<'arena, T> Sequence<'arena, T> {
     where
         A: Arena,
     {
+        const { assert!(!std::mem::needs_drop::<T>(), "an arena slice never drops its nodes") };
+
         Self { nodes: nodes.leak() }
     }
 
@@ -166,6 +168,13 @@ impl<'arena, T, Tok> TokenSeparatedSequence<'arena, T, Tok> {
     where
         A: Arena,
     {
+        const {
+            assert!(
+                !std::mem::needs_drop::<T>() && !std::mem::needs_drop::<Tok>(),
+                "an arena slice never drops its nodes or tokens"
+            );
+        };
+
         Self { nodes: nodes.leak(), tokens: tokens.leak() }
     }
 

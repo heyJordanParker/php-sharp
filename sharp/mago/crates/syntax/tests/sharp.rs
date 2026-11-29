@@ -5759,6 +5759,27 @@ fn an_extension_declares_its_type_parameters_before_its_receiver() {
     }
 }
 
+#[test]
+fn a_generic_extension_in_a_namespace_keeps_its_receiver_parameter() {
+    const CODE: &str = "namespace BoundExtensions;\n\npublic static class Sizes\n{\n    extension<TItem>(Heap<TItem> heap)\n    {\n        public int size() => heap.count();\n    }\n}\n";
+    let arena = LocalArena::new();
+    let program = parse(&arena, "fuzz.sharp", CODE);
+
+    assert!(program.errors.is_empty(), "{:#?}", program.errors);
+    let Some(Statement::Namespace(namespace)) = program.statements.first() else {
+        panic!("expected a namespace, got {:#?}", program.statements);
+    };
+    let Some(Statement::Class(class)) = namespace.statements().first() else {
+        panic!("expected a class, got {:#?}", namespace.statements());
+    };
+    let [ClassLikeMember::Extension(extension)] = class.members.as_slice() else {
+        panic!("expected an extension, got {:#?}", class.members);
+    };
+    let receivers: Vec<&str> =
+        extension.receiver_parameter().iter().map(|parameter| source(CODE, *parameter)).collect();
+    assert_eq!(receivers, ["Heap<TItem> heap"]);
+}
+
 /// `extension` starts an extension only at the start of a member, before `(`. After a modifier it is a return type,
 /// before a name a member's type, and in a body a call.
 #[test]

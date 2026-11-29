@@ -66,3 +66,9 @@ fn repeated_unclosed_braced_string_interpolation() {
     let code = include_str!("fixtures/unclosed_braced_string_interpolation.php").repeat(1000);
     runner::parse_file_test("repeated_unclosed_braced_string_interpolation", &code, 4028);
 }
+
+#[test]
+fn unclosed_braced_string_interpolation_before_many_statements() {
+    let code = format!("<?php\n\"{{$x\n{}", "f();\n".repeat(20_000));
+    runner::parse_file_test("unclosed_braced_string_interpolation_before_many_statements", &code, 1);
+}
