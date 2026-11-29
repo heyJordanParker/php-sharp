@@ -4285,13 +4285,16 @@ fn compiles_that_start_together_on_an_empty_cache_each_prove_their_law_and_leave
 
 #[test]
 fn compile_rebuilds_a_library_build_that_lost_its_lakefile_or_its_runner_and_proves_its_law() {
+    // One cache keeps its library build through both losses, as a user's does, so the library builds from an empty
+    // cache once. Each compile is a new project, whose law has no proof yet, so each compile reaches the library build
+    // (#1233).
+    let cache = tempfile::tempdir().unwrap();
+    let compile_in_cache = |project: &tempfile::TempDir| {
+        process::output(command(project.path(), "never").env("XDG_CACHE_HOME", cache.path())).unwrap()
+    };
+    let output = compile_in_cache(&lawful_project(&[("app/Shared/Money.sharp", LAWFUL_MONEY)]));
+    assert!(output.status.success(), "{}", printed(&output));
     for lost in ["lakefile.toml", ".lake/build/bin"] {
-        let cache = tempfile::tempdir().unwrap();
-        let compile_in_cache = |project: &tempfile::TempDir| {
-            process::output(command(project.path(), "never").env("XDG_CACHE_HOME", cache.path())).unwrap()
-        };
-        let output = compile_in_cache(&lawful_project(&[("app/Shared/Money.sharp", LAWFUL_MONEY)]));
-        assert!(output.status.success(), "{}", printed(&output));
         let lost_path = library_builds(cache.path()).remove(0).join(lost);
         if lost_path.is_dir() {
             std::fs::remove_dir_all(&lost_path).unwrap();

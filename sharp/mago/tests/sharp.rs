@@ -1254,22 +1254,33 @@ const SYNTAX_FORMS: [(&str, &str); 9] = [
     ),
 ];
 
-/// Each form that replaces a PHP function is accepted today: the checker finds no error, and the file compiles.
+/// Each form that replaces a PHP function is accepted today: the checker finds no error, and the file compiles. Each
+/// form is a class of its own in one project, which one compile checks, as a compiler's suite compiles its cases in one
+/// batch and checks each case by name (#1233).
 #[test]
 fn compile_accepts_each_form_that_replaces_a_php_function() {
+    let directory = library_workspace("namespace App;\n\npublic class Page\n{\n}\n");
+    let root = directory.path();
+    let class =
+        |function: &str| -> String { function.split('_').map(|word| word[..1].to_uppercase() + &word[1..]).collect() };
+    for (function, form) in SYNTAX_FORMS {
+        let class = class(function);
+        write(
+            root,
+            &format!("src/App/{class}.sharp"),
+            &format!("namespace App;\n\npublic class {class}\n{{\n    {form}\n}}\n"),
+        );
+    }
+
+    let output = run(root, "compile", &[]);
+    let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     let refused: Vec<String> = SYNTAX_FORMS
         .into_iter()
-        .filter_map(|(function, form)| {
-            let directory = library_workspace(&format!("namespace App;\n\npublic class Page\n{{\n    {form}\n}}\n"));
-            let output = run(directory.path(), "compile", &[]);
-            let printed =
-                format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-
-            (!output.status.success()).then(|| format!("{function}: {form}\n{printed}"))
-        })
+        .filter(|(function, _)| !root.join(format!(".sharp/current/src/App/{}.sharpc", class(function))).is_file())
+        .map(|(function, form)| format!("{function}: {form}"))
         .collect();
 
-    assert!(refused.is_empty(), "{}", refused.join("\n"));
+    assert!(output.status.success() && refused.is_empty(), "{}\n{printed}", refused.join("\n"));
 }
 
 /// A `.php` file keeps Mago's default: code after a `throw` is reported unreachable and not analyzed, so its error is
