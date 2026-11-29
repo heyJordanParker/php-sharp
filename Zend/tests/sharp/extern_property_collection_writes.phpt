@@ -1,8 +1,7 @@
 --TEST--
-A key write, an append and a removal on an extern collection property change a copy, which the plain PHP parent's __set stores, spec section 14.3, so its JSON-decoding __get reads each change back
+A key write, an append and a removal on an extern collection property change a copy, which Eloquent's __set stores as its array cast's JSON, spec section 14.3, so its __get reads each change back
 --FILE--
 <?php
-require __DIR__ . '/harness/JsonRow.inc';
 require __DIR__ . '/vendor/autoload.php';
 
 echo implode("\n", ExternProperties\Answers::edit('color', 'size')), "\n";
