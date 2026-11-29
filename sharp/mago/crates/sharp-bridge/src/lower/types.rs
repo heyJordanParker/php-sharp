@@ -507,7 +507,7 @@ impl<'analysis> Types<'analysis> {
 
     /// What reflection reads of the fully qualified class name `class` when it is a PHP# class-like, spec section 25:
     /// a first line of its type parameters' names joined by `, `, then a line per property, constant and method it
-    /// declares, `$tags set private: List<string>`, `::LIMIT: int` and `first virtual: Function<$0?(List<$0>, int)>`,
+    /// declares, the properties and the methods each in the order of their names, since their sets keep none, `$tags set private: List<string>`, `::LIMIT: int` and `first virtual: Function<$0?(List<$0>, int)>`,
     /// a property with what writes
     /// it as [`setter_text`] spells it, then `virtual` for a member a subclass may replace and `override` for one named
     /// in `overrides`, the names, a property's without `$`, of the members the declaration writes `override` on, and
@@ -537,7 +537,9 @@ impl<'analysis> Types<'analysis> {
         let sealed = self.codebase.is_enum_or_final_class(class);
         let names: Vec<String> = metadata.template_types.keys().map(ToString::to_string).collect();
         let mut lines = vec![names.join(", ")];
-        for property in metadata.properties.values() {
+        let mut properties: Vec<_> = metadata.properties.values().collect();
+        properties.sort_by(|left, right| left.name.0.as_bytes().cmp(right.name.0.as_bytes()));
+        for property in properties {
             // A closed PHP# property is final in the codex, spec section 22, and a private one is never inherited.
             let open = !sealed && !property.flags.is_final() && property.read_visibility != Visibility::Private;
             lines.push(format!(
@@ -567,8 +569,9 @@ impl<'analysis> Types<'analysis> {
             lines.push(format!("::{}: {}", String::from_utf8_lossy(name), written(declared)));
         }
         // Reflection never reads a hidden method, as `#statics`, so it has no line.
-        let methods = metadata.methods.iter().filter(|method| !method.as_bytes().contains(&b'#'));
-        for method in methods.filter_map(|method| self.codebase.get_method(class, *method)) {
+        let mut methods: Vec<_> = metadata.methods.iter().filter(|method| !method.as_bytes().contains(&b'#')).collect();
+        methods.sort_by(|left, right| left.as_bytes().cmp(right.as_bytes()));
+        for method in methods.into_iter().filter_map(|method| self.codebase.get_method(class, *method)) {
             let parameters: Vec<String> =
                 method.parameters.iter().map(|parameter| written(parameter.type_metadata.as_ref())).collect();
             // A closed PHP# method is final in the codex, as a private one and a constructor are never replaced.

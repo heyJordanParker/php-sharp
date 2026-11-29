@@ -392,77 +392,6 @@ final class ServerOwnersPlugin implements Plugin, NodeAnalysisHook
 }
 
 /**
- * A node hook that keeps each class's parents it read in a field, keyed by the analysis's generation, as an app's rule
- * keeps a class it read for one file and answers every later file of the analysis from it. In a file marked `extends: Class Parent` it reports at each
- * class declaration whether `Class` extends `Parent`. Each report counts the hook's runs in its file in this worker, so
- * a test sees whether Mago ran it again.
- */
-final class ServerParentsPlugin implements Plugin, NodeAnalysisHook
-{
-    /** @var array<string, array<string, true>> */
-    private array $parents = [];
-
-    private ?int $generation = null;
-
-    /** @var array<string, int> */
-    private array $runs = [];
-
-    public function getDefinition(): PluginDefinition
-    {
-        return new PluginDefinition('server-parents', 'Server parents', 'A node hook that keeps a class in a field.');
-    }
-
-    public function register(PluginRegistry $registry): void
-    {
-        $registry->registerNodeAnalysisHook($this);
-    }
-
-    public function getTargets(): array
-    {
-        return [NodeKind::Class_];
-    }
-
-    public function getRequirements(): array
-    {
-        return [];
-    }
-
-    public function analyze(NodeAnalysisContext $context): void
-    {
-        $contents = $context->analysis->getSourceFile()->contents;
-        $marker = strpos($contents, 'extends: ');
-        if ($marker === false) {
-            return;
-        }
-
-        if ($this->generation !== $context->codebase->generation()) {
-            $this->generation = $context->codebase->generation();
-            $this->parents = [];
-        }
-
-        $start = $marker + strlen('extends: ');
-        [$class, $parent] = explode(' ', substr($contents, $start, strcspn($contents, "\t\n\v\f\r", $start)), 2);
-        $key = strtolower($class);
-        if (!array_key_exists($key, $this->parents)) {
-            $this->parents[$key] = [];
-            foreach ($context->codebase->getClassLike($class)->parentClasses ?? [] as $read) {
-                $this->parents[$key][strtolower($read)] = true;
-            }
-        }
-
-        $file = $context->analysis->file;
-        $runs = ($this->runs[$file] ?? 0) + 1;
-        $this->runs[$file] = $runs;
-        $extends = array_key_exists(strtolower($parent), $this->parents[$key]) ? 'extends' : 'does not extend';
-        $context->report(
-            Level::Warning,
-            'parents',
-            Issue::new("Run {$runs} of `{$file}`: `{$class}` {$extends} `{$parent}`.", $context->node->span),
-        );
-    }
-}
-
-/**
  * A property type provider that answers `App\Models\Order::$items` from the methods with a `#[Relation]` attribute, in
  * a project that declares `App\Models\Line`: `int` while any class has a relation. It reads `Line` and searches when it
  * is asked, and the codebase answers the same reads again from its cache for the rest of the analysis in that
@@ -549,7 +478,6 @@ final class ServerAuditPlugin implements Plugin, AfterFileAnalysisHook
         new ServerReadsPlugin(),
         new ServerModelPlugin(),
         new ServerOwnersPlugin(),
-        new ServerParentsPlugin(),
         new ServerRelationsPlugin(),
         new ServerAuditPlugin(),
     ],

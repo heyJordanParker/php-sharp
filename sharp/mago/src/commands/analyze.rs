@@ -347,8 +347,8 @@ impl AnalyzeCommand {
         if let Some(external_analyzer) = external_analyzer {
             orchestrator.set_external_analyzer_handle(external_analyzer);
         }
-        // The run reports from the compile's analysis, which the hosts take over with the stubs they declare.
-        let (mut server, mut issues) = match loaded.taken_over(&orchestrator)? {
+        // The run reports from the compile's analysis, or from the analysis with the hosts that followed it.
+        let (mut server, mut issues) = match loaded {
             Loaded::Analysis(server, issues) => {
                 load_inputs_duration = load_inputs_start.map(|s| s.elapsed());
                 service_run_start = trace_enabled.then(Instant::now);

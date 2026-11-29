@@ -9,7 +9,6 @@ use foldhash::HashSet;
 use mago_analyzer::analysis_result::AnalysisResult;
 use mago_analyzer::artifacts::AnalysisArtifacts;
 use mago_analyzer::effects::Effects;
-use mago_analyzer::external::ReturnTypeRequests;
 use mago_analyzer::plugin::PluginRegistry;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::reference::SymbolReferences;
@@ -143,6 +142,14 @@ impl Server {
         self
     }
 
+    /// Analyze and report in every file again, with the node-analysis hooks in each, as before
+    /// [`Server::scoped_to`].
+    #[must_use]
+    pub fn unscoped(mut self) -> Self {
+        self.scope = None;
+        self
+    }
+
     /// Borrow the workspace file database.
     #[must_use]
     pub fn database(&self) -> &Database<'static> {
@@ -196,13 +203,38 @@ impl Server {
     /// Take the analysis the tree `root` of `objects` holds, as [`Server::persist`] stored it under `key` in an earlier
     /// run, as the server's last, so [`Server::analyze_changed`] rechecks only what changed since. Returns whether it
     /// took it: it takes none when the tree holds no analysis the service restores, as
-    /// [`IncrementalAnalysisService::restore`] says, and the next pass analyzes the whole workspace.
+    /// [`IncrementalAnalysisService::restore`] says, and the next pass analyzes the whole workspace. With `hosts`, the
+    /// key of the extension hosts, it also takes the analysis with those hosts the tree holds, for
+    /// [`Server::analyze_with_hosts`] to recheck from.
     ///
     /// # Errors
     ///
     /// Returns [`ServerError`] when the restored analysis can't read what it needs again.
-    pub fn restore(&mut self, objects: &Objects, root: ObjectId, key: &[u8]) -> Result<bool, ServerError> {
-        Ok(self.service.restore(objects, root, key)?)
+    pub fn restore(
+        &mut self,
+        objects: &Objects,
+        root: ObjectId,
+        key: &[u8],
+        hosts: Option<&[u8]>,
+    ) -> Result<bool, ServerError> {
+        Ok(self.service.restore(objects, root, key, hosts)?)
+    }
+
+    /// Analyze with the extension hosts of `plugin_registry`, whose key is `hosts`, as their own analysis over the one
+    /// the last pass left, as [`IncrementalAnalysisService::analyze_with_hosts`] does, which keeps the last pass's
+    /// analysis for [`Server::persist`] to store beside the hosts'.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ServerError`] if the underlying analysis fails. The failed
+    /// pass leaves no state behind: the next pass analyzes the whole workspace.
+    pub fn analyze_with_hosts(
+        &mut self,
+        plugin_registry: Arc<PluginRegistry>,
+        hosts: Vec<u8>,
+    ) -> Result<AnalysisResult, ServerError> {
+        self.service.update_database(self.database.read_only());
+        self.pass(|service| service.analyze_with_hosts(plugin_registry, hosts))
     }
 
     /// Stores the last analysis's state in `objects` under `key`, for [`Server::restore`] in a later run, writing only
@@ -247,22 +279,6 @@ impl Server {
         } else {
             self.pass(IncrementalAnalysisService::analyze)
         }
-    }
-
-    /// Analyze the database, with the stubs the hosts declare in it, with the extension hosts of `plugin_registry`, from
-    /// the last analysis, which ran without them and recorded `requests`, as
-    /// [`IncrementalAnalysisService::analyze_with_hosts`] does.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ServerError`] if the analysis fails. The failed pass leaves no state behind.
-    pub fn analyze_with_hosts(
-        &mut self,
-        plugin_registry: Arc<PluginRegistry>,
-        requests: &ReturnTypeRequests,
-    ) -> Result<AnalysisResult, ServerError> {
-        self.service.update_database(self.database.read_only());
-        self.pass(|service| service.analyze_with_hosts(plugin_registry, requests))
     }
 
     /// Take in that the compiled files of `classes`, each a lowercase class name, changed: start again each extension
@@ -460,7 +476,8 @@ fn reported_in(mut result: AnalysisResult, files: Option<&HashSet<FileId>>) -> A
 
 /// The file `issue` is reported in: its primary annotation's file, else its first annotation's, or
 /// `None` when it names no file.
-fn reported_file(issue: &Issue) -> Option<FileId> {
+#[must_use]
+pub fn reported_file(issue: &Issue) -> Option<FileId> {
     issue
         .annotations
         .iter()

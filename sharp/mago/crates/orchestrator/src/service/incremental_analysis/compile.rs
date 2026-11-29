@@ -4403,9 +4403,23 @@ mod tests {
             service.codebase.safe_symbols.clear();
             service.codebase.safe_symbol_members.clear();
             let unchanged: Vec<FileId> = files.iter().copied().filter(|file_id| *file_id != edited.id).collect();
-            let extension_reads = super::super::extension_reads(&service.file_states, &service.before_analysis_reads);
-            let (mut invalid_files, extension_symbol_changed) =
-                service.codebase.mark_safe_symbols(&diff, &service.native_symbol_references, &extension_reads.symbols);
+            let before_analysis_reads = super::super::before_analysis_reads(&service.before_analysis_reads);
+            let file_reads: Vec<(Word, &HashSet<SymbolIdentifier>)> = unchanged
+                .iter()
+                .filter_map(|file_id| {
+                    Some((
+                        mago_word::word(name(file_id).as_bytes()),
+                        &service.file_states.get(file_id)?.reads.extension,
+                    ))
+                })
+                .flat_map(|(name, reads)| [(name, &reads.issues.symbols), (name, &reads.code.symbols)])
+                .collect();
+            let (mut invalid_files, extension_symbol_changed) = service.codebase.mark_safe_symbols(
+                &diff,
+                &service.native_symbol_references,
+                &before_analysis_reads.symbols,
+                &file_reads,
+            );
             if extension_symbol_changed {
                 invalid_files.extend(unchanged.iter().map(|file_id| mago_word::word(name(file_id).as_bytes())));
             }

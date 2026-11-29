@@ -1661,7 +1661,7 @@ fn a_field_is_a_property_group_of_one_property() {
                 null
                 null
                 null
-                ZVAL "\n$count set private: int\n$calc set protected virtual: Lib.Calc\nparse: Function<Sharp.Result<App.Tenant.Report, Sharp.ParseError>(Map<string, Any?>|Object)>\n__construct: Function<Any?(Lib.Calc)>"
+                ZVAL "\n$calc set protected virtual: Lib.Calc\n$count set private: int\n__construct: Function<Any?(Lib.Calc)>\nparse: Function<Sharp.Result<App.Tenant.Report, Sharp.ParseError>(Map<string, Any?>|Object)>"
         "#}
     );
 }
@@ -1795,7 +1795,7 @@ fn a_field_without_an_access_modifier_is_a_private_property() {
                 null
                 null
                 null
-                ZVAL "\n$cache set private: Map<string, App.Shop.Plan>\n$priceOf set private: Function<App.Shop.Money(App.Shop.Offer) uses Sharp.Net.Http>\n$charge set private: Function<App.Shop.Charge(App.Shop.Cart) uses Sharp.Net.Http>\nparse: Function<Sharp.Result<App.Shop.Checkout, Sharp.ParseError>(Map<string, Any?>|Object)>\n__construct: Function<Any?(Function<App.Shop.Money(App.Shop.Offer) uses Sharp.Net.Http>, Function<App.Shop.Charge(App.Shop.Cart) uses Sharp.Net.Http>)>"
+                ZVAL "\n$cache set private: Map<string, App.Shop.Plan>\n$charge set private: Function<App.Shop.Charge(App.Shop.Cart) uses Sharp.Net.Http>\n$priceOf set private: Function<App.Shop.Money(App.Shop.Offer) uses Sharp.Net.Http>\n__construct: Function<Any?(Function<App.Shop.Money(App.Shop.Offer) uses Sharp.Net.Http>, Function<App.Shop.Charge(App.Shop.Cart) uses Sharp.Net.Http>)>\nparse: Function<Sharp.Result<App.Shop.Checkout, Sharp.ParseError>(Map<string, Any?>|Object)>"
         "#}
     );
 }
@@ -2738,7 +2738,7 @@ fn a_static_property_runs_each_accessor_form_and_each_write_through_its_hidden_m
                     null
                     null
                     null
-                    ZVAL "\n$hits set internal: int\n$note set internal: string?\n$twice: int\n$thrice: int\n$label set private: string\nparse: Function<Sharp.Result<Meter, Sharp.ParseError>(Map<string, Any?>|Object)>\nlog: Function<void(string?)>\nrun: Function<void()>"
+                    ZVAL "\n$hits set internal: int\n$label set private: string\n$note set internal: string?\n$thrice: int\n$twice: int\nlog: Function<void(string?)>\nparse: Function<Sharp.Result<Meter, Sharp.ParseError>(Map<string, Any?>|Object)>\nrun: Function<void()>"
                 null
                 null
         "##}
@@ -2878,7 +2878,7 @@ fn a_static_property_with_accessors_runs_them_as_hidden_static_methods() {
                   null
                   null
                   null
-                  ZVAL "\n$total set private: int\n$doubled: int\nparse: Function<Sharp.Result<Tally, Sharp.ParseError>(Map<string, Any?>|Object)>\nrun: Function<int()>"
+                  ZVAL "\n$doubled: int\n$total set private: int\nparse: Function<Sharp.Result<Tally, Sharp.ParseError>(Map<string, Any?>|Object)>\nrun: Function<int()>"
               null
               null
         "#}
@@ -3106,7 +3106,7 @@ fn a_static_initial_value_that_is_not_constant_runs_once_when_its_class_s_static
                     null
                     null
                     null
-                    ZVAL "\n$calc: Lib.Calc\n$next set private: int\n$most set private: int\n$size: int\n$name set private: string\n::MOST: int\nparse: Function<Sharp.Result<App.Tenant.Report, Sharp.ParseError>(Map<string, Any?>|Object)>"
+                    ZVAL "\n$calc: Lib.Calc\n$most set private: int\n$name set private: string\n$next set private: int\n$size: int\n::MOST: int\nparse: Function<Sharp.Result<App.Tenant.Report, Sharp.ParseError>(Map<string, Any?>|Object)>"
                 null
                 null
         "##}
@@ -4620,7 +4620,7 @@ fn a_non_constant_initial_value_runs_at_the_start_of_the_constructor() {
                 null
                 null
                 null
-                ZVAL "\n$total set internal: int\n$calc set private: Lib.Calc\nparse: Function<Sharp.Result<App.Tenant.Report, Sharp.ParseError>(Map<string, Any?>|Object)>\n__construct: Function<Any?(int)>"
+                ZVAL "\n$calc set private: Lib.Calc\n$total set internal: int\n__construct: Function<Any?(int)>\nparse: Function<Sharp.Result<App.Tenant.Report, Sharp.ParseError>(Map<string, Any?>|Object)>"
         "#}
     );
 }
@@ -4685,7 +4685,7 @@ fn a_class_with_a_non_constant_initial_value_and_no_constructor_gets_one() {
                 null
                 null
                 null
-                ZVAL "\n$calc set private: Lib.Calc\nparse: Function<Sharp.Result<App.Tenant.Report, Sharp.ParseError>(Map<string, Any?>|Object)>\n__construct: Function<Any?()>"
+                ZVAL "\n$calc set private: Lib.Calc\n__construct: Function<Any?()>\nparse: Function<Sharp.Result<App.Tenant.Report, Sharp.ParseError>(Map<string, Any?>|Object)>"
         "#}
     );
 }
@@ -5861,7 +5861,7 @@ fn a_get_only_property_gets_its_initial_value_in_the_constructor() {
                 null
                 null
                 null
-                ZVAL "\n$code: string\nparse: Function<Sharp.Result<Report, Sharp.ParseError>(Map<string, Any?>|Object)>\n__construct: Function<Any?()>"
+                ZVAL "\n$code: string\n__construct: Function<Any?()>\nparse: Function<Sharp.Result<Report, Sharp.ParseError>(Map<string, Any?>|Object)>"
         "#}
     );
 }
@@ -5969,7 +5969,7 @@ fn a_nullable_member_s_initial_null_is_its_default() {
                 null
                 null
                 null
-                ZVAL "\n$key set private: (int|string)?\n$owner set internal: Lib.Calc?\n$total set private: int?\n$start set private: int?\n$limit: int?\nparse: Function<Sharp.Result<App.Tenant.Report, Sharp.ParseError>(Map<string, Any?>|Object)>\n__construct: Function<Any?()>"
+                ZVAL "\n$key set private: (int|string)?\n$limit: int?\n$owner set internal: Lib.Calc?\n$start set private: int?\n$total set private: int?\n__construct: Function<Any?()>\nparse: Function<Sharp.Result<App.Tenant.Report, Sharp.ParseError>(Map<string, Any?>|Object)>"
         "#}
     );
     let members = lowered.child(class, 2);
@@ -13602,7 +13602,7 @@ fn a_type_parameter_is_its_bound_and_its_list_lowers_to_nothing() {
                   null
                   ZVAL "Lib.DatabaseEntity"
                   null
-                  ZVAL "TItem\n$rows set private: List<$0>\nfirst: Function<$0()>\nparse: Function<Sharp.Result<App.Tenant.PaginatedList<$0>, Sharp.ParseError>(Map<string, Any?>|Object)>\n__construct: Function<Any?(List<$0>)>\nfind: Function<$0?(int)>"
+                  ZVAL "TItem\n$rows set private: List<$0>\n__construct: Function<Any?(List<$0>)>\nfind: Function<$0?(int)>\nfirst: Function<$0()>\nparse: Function<Sharp.Result<App.Tenant.PaginatedList<$0>, Sharp.ParseError>(Map<string, Any?>|Object)>"
               null
               null
         "#}
@@ -16109,7 +16109,7 @@ fn new_of_a_generic_php_sharp_class_carries_its_type_arguments() {
               null
               ZVAL "App.DatabaseEntity, Any?"
               null
-              ZVAL "TItem, TKey\n$rows set private: List<$0>\nnested: Function<App.PaginatedList<$0, List<$1>?>()>\nparse: Function<Sharp.Result<App.PaginatedList<$0, $1>, Sharp.ParseError>(Map<string, Any?>|Object)>\n__construct: Function<Any?(List<$0>)>\ncopy: Function<App.PaginatedList<$0, $1>()>"
+              ZVAL "TItem, TKey\n$rows set private: List<$0>\n__construct: Function<Any?(List<$0>)>\ncopy: Function<App.PaginatedList<$0, $1>()>\nnested: Function<App.PaginatedList<$0, List<$1>?>()>\nparse: Function<Sharp.Result<App.PaginatedList<$0, $1>, Sharp.ParseError>(Map<string, Any?>|Object)>"
         "#}
     );
     // A class without type parameters has no bounds, so no slot for type arguments.
@@ -16803,7 +16803,7 @@ fn super_of_an_interface_calls_a_protected_alias_of_its_default_body() {
                 null
                 null
                 null
-                ZVAL "\nparse: Function<Sharp.Result<App.Both, Sharp.ParseError>(Map<string, Any?>|Object)>\ndescribe virtual override: Function<string()>"
+                ZVAL "\ndescribe virtual override: Function<string()>\nparse: Function<Sharp.Result<App.Both, Sharp.ParseError>(Map<string, Any?>|Object)>"
         "#}
     );
 }
@@ -17622,7 +17622,7 @@ fn an_enum_with_data_is_an_abstract_class_and_each_case_a_final_subclass() {
                     null
                     null
                     null
-                    ZVAL "\nPaying: Function<App.CheckoutState.Paying(string)>\nop_Equality: Function<bool(Any?, Any?)>\nlabel: Function<string()>"
+                    ZVAL "\nPaying: Function<App.CheckoutState.Paying(string)>\nlabel: Function<string()>\nop_Equality: Function<bool(Any?, Any?)>"
                   METHOD [17] "op_Equality" @3-3
                     PARAM_LIST
                       PARAM
@@ -17830,7 +17830,7 @@ fn an_enum_with_data_is_an_abstract_class_and_each_case_a_final_subclass() {
                     null
                     null
                     null
-                    ZVAL "\nsame: Function<bool(App.CheckoutState, App.CheckoutState)>\nparse: Function<Sharp.Result<App.Shop, Sharp.ParseError>(Map<string, Any?>|Object)>\nopen: Function<App.CheckoutState()>\npay: Function<App.CheckoutState()>"
+                    ZVAL "\nopen: Function<App.CheckoutState()>\nparse: Function<Sharp.Result<App.Shop, Sharp.ParseError>(Map<string, Any?>|Object)>\npay: Function<App.CheckoutState()>\nsame: Function<bool(App.CheckoutState, App.CheckoutState)>"
                 null
                 null
         "#}
@@ -18076,7 +18076,7 @@ fn virtual_lowers_to_nothing_and_override_to_the_override_attribute() {
                     null
                     null
                     null
-                    ZVAL "\nsize virtual: Function<int()>\nparse: Function<Sharp.Result<Thumbnail, Sharp.ParseError>(Map<string, Any?>|Object)>\nname virtual override: Function<string()>"
+                    ZVAL "\nname virtual override: Function<string()>\nparse: Function<Sharp.Result<Thumbnail, Sharp.ParseError>(Map<string, Any?>|Object)>\nsize virtual: Function<int()>"
                 null
                 null
         "#}
@@ -18129,7 +18129,7 @@ fn final_override_lowers_to_a_final_method_with_the_override_attribute() {
                     null
                     null
                     null
-                    ZVAL "\nparse: Function<Sharp.Result<Thumbnail, Sharp.ParseError>(Map<string, Any?>|Object)>\nname override: Function<string()>"
+                    ZVAL "\nname override: Function<string()>\nparse: Function<Sharp.Result<Thumbnail, Sharp.ParseError>(Map<string, Any?>|Object)>"
                 null
                 null
         "#}
@@ -18186,7 +18186,7 @@ fn an_override_of_a_property_with_no_type_has_no_type() {
                 null
                 null
                 null
-                ZVAL "\n$timestamps set public virtual override: bool\n$table set protected virtual override: string\nparse: Function<Sharp.Result<Order, Sharp.ParseError>(Map<string, Any?>|Object)>"
+                ZVAL "\n$table set protected virtual override: string\n$timestamps set public virtual override: bool\nparse: Function<Sharp.Result<Order, Sharp.ParseError>(Map<string, Any?>|Object)>"
         "#}
     );
 }
@@ -18410,7 +18410,7 @@ fn an_override_that_narrows_a_typed_property_runs_with_the_parent_type_and_check
                 null
                 null
                 null
-                ZVAL "\n$table set protected virtual override: string\n$level set public virtual override: int\nparse: Function<Sharp.Result<Order, Sharp.ParseError>(Map<string, Any?>|Object)>"
+                ZVAL "\n$level set public virtual override: int\n$table set protected virtual override: string\nparse: Function<Sharp.Result<Order, Sharp.ParseError>(Map<string, Any?>|Object)>"
         "#}
     );
 }
@@ -18562,7 +18562,7 @@ fn an_override_with_accessor_bodies_and_an_abstract_property_are_their_php_hooks
                 null
                 null
                 null
-                ZVAL "\n$table set protected virtual override: string\n$kind virtual: string"
+                ZVAL "\n$kind virtual: string\n$table set protected virtual override: string"
         "#}
     );
 }
@@ -18648,7 +18648,7 @@ fn internal_runs_as_public_with_the_engine_flag() {
                   null
                   null
                   null
-                  ZVAL "\n$stock set internal: int\n$id init internal: int\n$views set internal: int\n::MAX: int\nsecret: Function<int()>\nparse: Function<Sharp.Result<Shop, Sharp.ParseError>(Map<string, Any?>|Object)>"
+                  ZVAL "\n$id init internal: int\n$stock set internal: int\n$views set internal: int\n::MAX: int\nparse: Function<Sharp.Result<Shop, Sharp.ParseError>(Map<string, Any?>|Object)>\nsecret: Function<int()>"
               null
               null
         "#}
@@ -19025,7 +19025,7 @@ fn a_subclass_method_with_a_union_variadic_spreads_it_into_the_parent_method() {
                     null
                     null
                     null
-                    ZVAL "\ntotal virtual override: Function<float|int(string, float|int)>\nparse: Function<Sharp.Result<App.Tenant.Account, Sharp.ParseError>(Map<string, Any?>|Object)>"
+                    ZVAL "\nparse: Function<Sharp.Result<App.Tenant.Account, Sharp.ParseError>(Map<string, Any?>|Object)>\ntotal virtual override: Function<float|int(string, float|int)>"
                 null
                 null
         "#}
@@ -19281,7 +19281,7 @@ fn self_is_static_and_required_adds_no_flag() {
                 null
                 null
                 null
-                ZVAL "\nfromSchema: Function<Self(Lib.Row)>\ncounted: Function<Self|int(Lib.Row)>\n__construct: Function<Any?(Lib.Row)>\nfind: Function<Self?(Lib.Row)>"
+                ZVAL "\n__construct: Function<Any?(Lib.Row)>\ncounted: Function<Self|int(Lib.Row)>\nfind: Function<Self?(Lib.Row)>\nfromSchema: Function<Self(Lib.Row)>"
         "#}
     );
 }
@@ -28131,7 +28131,7 @@ fn attributes_are_attribute_lists_of_attribute_groups_on_their_declarations() {
                   null
                   null
                   null
-                  ZVAL "\n$total: int\n$count set private: int\nparse: Function<Sharp.Result<App.Tenant.Report, Sharp.ParseError>(Map<string, Any?>|Object)>\n__construct: Function<Any?(int)>\nrun: Function<void(int)>"
+                  ZVAL "\n$count set private: int\n$total: int\n__construct: Function<Any?(int)>\nparse: Function<Sharp.Result<App.Tenant.Report, Sharp.ParseError>(Map<string, Any?>|Object)>\nrun: Function<void(int)>"
               ATTRIBUTE_LIST
                 ATTRIBUTE_GROUP
                   ATTRIBUTE
@@ -29163,7 +29163,7 @@ fn an_extern_property_is_a_hidden_static_and_its_read_calls_get_checked_where_it
                 null
                 null
                 null
-                ZVAL "\n$owner extern: string\nowner: Function<string()>\nparse: Function<Sharp.Result<App.Tenant.Row, Sharp.ParseError>(Map<string, Any?>|Object)>\n__construct: Function<Any?()>\nrun: Function<string()>"
+                ZVAL "\n$owner extern: string\n__construct: Function<Any?()>\nowner: Function<string()>\nparse: Function<Sharp.Result<App.Tenant.Row, Sharp.ParseError>(Map<string, Any?>|Object)>\nrun: Function<string()>"
         "#}
     );
 }
@@ -31638,7 +31638,7 @@ fn a_backed_enum_is_a_final_enum_class_with_its_backing_type_cases_and_methods()
                     null
                     null
                     null
-                    ZVAL "\n$value: string\n$name: string\nfrom: Function<App.Tenant.Status(string)>\ntryFrom: Function<App.Tenant.Status?(string)>\nparse: Function<App.Tenant.Status(string)>\ncases: Function<List<App.Tenant.Status>()>\ntitle: Function<string()>"
+                    ZVAL "\n$name: string\n$value: string\ncases: Function<List<App.Tenant.Status>()>\nfrom: Function<App.Tenant.Status(string)>\nparse: Function<App.Tenant.Status(string)>\ntitle: Function<string()>\ntryFrom: Function<App.Tenant.Status?(string)>"
                 ATTRIBUTE_LIST
                   ATTRIBUTE_GROUP
                     ATTRIBUTE
@@ -31727,7 +31727,7 @@ fn a_pure_enum_is_a_final_enum_class_of_unit_cases_without_a_backing_type() {
                     null
                     null
                     null
-                    ZVAL "\n$name: string\nsize: Function<int()>\nlabel: Function<string()>\ncases: Function<List<Suit>()>"
+                    ZVAL "\n$name: string\ncases: Function<List<Suit>()>\nlabel: Function<string()>\nsize: Function<int()>"
                 null
                 null
         "#}
@@ -31785,7 +31785,7 @@ fn an_int_backed_enum_is_a_final_enum_class_of_int_cases() {
                     null
                     null
                     null
-                    ZVAL "\n$value: int\n$name: string\nfrom: Function<Rank(int)>\ntryFrom: Function<Rank?(int)>\ncases: Function<List<Rank>()>"
+                    ZVAL "\n$name: string\n$value: int\ncases: Function<List<Rank>()>\nfrom: Function<Rank(int)>\ntryFrom: Function<Rank?(int)>"
                 null
                 ZVAL [1] "int"
         "#}
@@ -31840,7 +31840,7 @@ fn an_enum_header_is_the_interface_name_list() {
                     null
                     null
                     null
-                    ZVAL "\n$value: string\n$name: string\nfrom: Function<App.Tenant.Status(string)>\ntryFrom: Function<App.Tenant.Status?(string)>\ncases: Function<List<App.Tenant.Status>()>"
+                    ZVAL "\n$name: string\n$value: string\ncases: Function<List<App.Tenant.Status>()>\nfrom: Function<App.Tenant.Status(string)>\ntryFrom: Function<App.Tenant.Status?(string)>"
                 null
                 ZVAL [1] "string"
         "#}
@@ -31916,7 +31916,7 @@ fn an_enum_constant_is_a_class_constant_group_that_reads_a_case() {
                 null
                 null
                 null
-                ZVAL "\n$value: string\n$name: string\n::Default: App.Tenant.Status\nfrom: Function<App.Tenant.Status(string)>\ntryFrom: Function<App.Tenant.Status?(string)>\ncases: Function<List<App.Tenant.Status>()>"
+                ZVAL "\n$name: string\n$value: string\n::Default: App.Tenant.Status\ncases: Function<List<App.Tenant.Status>()>\nfrom: Function<App.Tenant.Status(string)>\ntryFrom: Function<App.Tenant.Status?(string)>"
         "#}
     );
 }
@@ -32101,7 +32101,7 @@ fn an_enum_method_lowers_a_list_literal_a_function_type_and_a_lambda_as_a_class_
                     null
                     null
                     null
-                    ZVAL "\n$name: string\nmatches: Function<Function<bool(Suit)>()>\ncases: Function<List<Suit>()>\nall: Function<List<Suit>()>"
+                    ZVAL "\n$name: string\nall: Function<List<Suit>()>\ncases: Function<List<Suit>()>\nmatches: Function<Function<bool(Suit)>()>"
                 null
                 null
         "#}
@@ -32179,7 +32179,7 @@ fn an_enum_returns_self_and_holds_a_union_typed_constant() {
                   null
                   null
                   null
-                  ZVAL "\n$value: string\n$name: string\n::Key: int|string\nfrom: Function<App.Status(string)>\nfirst: Function<App.Status()>\ntryFrom: Function<App.Status?(string)>\ncases: Function<List<App.Status>()>\nall: Function<List<App.Status>()>"
+                  ZVAL "\n$name: string\n$value: string\n::Key: int|string\nall: Function<List<App.Status>()>\ncases: Function<List<App.Status>()>\nfirst: Function<App.Status()>\nfrom: Function<App.Status(string)>\ntryFrom: Function<App.Status?(string)>"
               null
               ZVAL [1] "string"
         "#}
@@ -33693,7 +33693,7 @@ fn interface_equality_runs_on_its_trait_and_an_enum_compares_its_cases_by_its_ow
                 null
                 null
                 null
-                ZVAL "\nhash: Function<int()>\nop_Equality: Function<bool(App.Coin, App.Coin)>\nGold: Function<App.Coin.Gold(int)>"
+                ZVAL "\nGold: Function<App.Coin.Gold(int)>\nhash: Function<int()>\nop_Equality: Function<bool(App.Coin, App.Coin)>"
         "#}
     );
 }
@@ -36099,7 +36099,7 @@ fn a_struct_is_a_final_class_whose_op_equality_compares_each_property() {
                     null
                     null
                     null
-                    ZVAL "\n$x: int\n$y: float\n$total: App.Money?\n$made set private: int\n$sum: float\nmoved: Function<App.Point(int)>\nop_Equality: Function<bool(Any?, Any?)>\nparse: Function<Sharp.Result<App.Point, Sharp.ParseError>(Map<string, Any?>|Object)>\n__construct: Function<Any?(int, float, App.Money?)>"
+                    ZVAL "\n$made set private: int\n$sum: float\n$total: App.Money?\n$x: int\n$y: float\n__construct: Function<Any?(int, float, App.Money?)>\nmoved: Function<App.Point(int)>\nop_Equality: Function<bool(Any?, Any?)>\nparse: Function<Sharp.Result<App.Point, Sharp.ParseError>(Map<string, Any?>|Object)>"
                 null
                 null
         "#}
@@ -37112,7 +37112,7 @@ fn a_backed_struct_with_no_fields_holds_the_value_its_constructor_takes() {
                     null
                     null
                     null
-                    ZVAL "\n$value: int\nop_Equality: Function<bool(Any?, Any?)>\n__construct: Function<void(int)>\nparse: Function<Sharp.Result<App.UserId, Sharp.ParseError>(int)>"
+                    ZVAL "\n$value: int\n__construct: Function<void(int)>\nop_Equality: Function<bool(Any?, Any?)>\nparse: Function<Sharp.Result<App.UserId, Sharp.ParseError>(int)>"
                 null
                 null
         "##}
