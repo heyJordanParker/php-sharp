@@ -31,8 +31,9 @@ runs:
         . /etc/os-release
         hash=$(cat "$GITHUB_ACTION_PATH/packages.txt" "$GITHUB_ACTION_PATH/action.yml" | git hash-object --stdin)
         echo "name=ghcr.io/heyjordanparker/php-sharp-engine-packages:$hash-$VERSION_CODENAME-$(dpkg --print-architecture)" >> "$GITHUB_OUTPUT"
-    # apt downloads against an empty package status, as an offline apt mirror is built, so the image holds every package
-    # the list depends on, not only those this runner image lacks, which a runner on the next image may lack too.
+    # apt downloads against an empty package status, and the folder gets the Packages index apt reads a source by, as an
+    # offline apt mirror is built, so the image holds every package the list depends on, not only those this runner image
+    # lacks, which a runner on the next image may lack too.
     - name: Make the image, when the registry lacks its tag
       if: inputs.make == 'true'
       shell: bash
@@ -55,6 +56,7 @@ runs:
         sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --download-only \
           -o "Dir::Cache::archives=$context/debs" -o Dir::State::status=/dev/null "${packages[@]}"
         sudo rm -r "$context/debs/partial" "$context/debs/lock"
+        (cd "$context/debs" && apt-ftparchive packages . > Packages)
         ls "$context/debs"
         printf 'FROM scratch\nCOPY debs/ /debs/\n' | docker build --tag "$IMAGE" --file - "$context"
         docker push "$IMAGE"
@@ -70,8 +72,15 @@ runs:
         container=$(docker create "$IMAGE" none)
         docker cp "$container:/debs" "$debs"
         docker rm "$container"
-        # apt fetches a .deb its command line names through its file method, which --no-download refuses, and takes one
-        # its archive cache holds as fetched, so the files are that cache, as make downloaded them into it.
+        # The folder is apt's one source, as an offline apt mirror is served, and the install names only the list, so apt
+        # takes a dependency's file only where the installed version doesn't satisfy it, as an install from a mirror does:
+        # naming every file upgraded 8 libraries the build had and removed the 6 packages pinned to them (#1275).
+        echo "deb [trusted=yes] file:$debs ./" > "$RUNNER_TEMP/engine-packages.list"
+        source=(-o "Dir::Etc::SourceList=$RUNNER_TEMP/engine-packages.list" -o Dir::Etc::SourceParts=- -o APT::Get::List-Cleanup=0)
+        sudo apt-get update "${source[@]}"
+        mapfile -t packages < "$GITHUB_ACTION_PATH/packages.txt"
+        # apt fetches a file: source's .deb through its file method, which --no-download refuses, and takes one its
+        # archive cache holds as fetched, so the files are that cache, as make downloaded them into it.
         mkdir "$debs/partial"
-        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-download \
-          -o "Dir::Cache::archives=$debs" "$debs"/*.deb
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-download "${source[@]}" \
+          -o "Dir::Cache::archives=$debs" "${packages[@]}"
