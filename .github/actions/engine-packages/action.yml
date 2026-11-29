@@ -15,7 +15,9 @@ runs:
     - name: apt
       shell: bash
       run: |
-        image="ghcr.io/heyjordanparker/php-sharp-engine-packages:$(git hash-object "$GITHUB_ACTION_PATH/packages.txt")-$(dpkg --print-architecture)"
+        # The tag base-images.yml's PACKAGES job pushes: the blob hash of the list and that workflow, which downloads it.
+        hash=$(cat "$GITHUB_ACTION_PATH/packages.txt" "$GITHUB_ACTION_PATH/../../workflows/base-images.yml" | git hash-object --stdin)
+        image="ghcr.io/heyjordanparker/php-sharp-engine-packages:$hash-$(dpkg --print-architecture)"
         debs="$RUNNER_TEMP/engine-packages"
         docker pull --quiet "$image"
         # The image is FROM scratch and has no command, so docker create takes one it never runs.
