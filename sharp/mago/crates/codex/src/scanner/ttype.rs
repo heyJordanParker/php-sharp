@@ -321,39 +321,7 @@ fn union_from_hint(
                     is_readonly: false,
                 }))
             } else {
-                match generic.name.value {
-                    name if built_in_generic_arity(name) != Some(arguments.len()) => get_mixed_keyed_array(),
-                    b"List" => get_list(arguments.swap_remove(0)),
-                    b"Map" => {
-                        let value = arguments.swap_remove(1);
-
-                        get_keyed_array(arguments.swap_remove(0), value)
-                    }
-                    b"Set" => wrap_atomic(TAtomic::Array(TArray::Set(Arc::new(arguments.swap_remove(0))))),
-                    // Spec section 12: anything a loop can read, PHP's `iterable` of its elements.
-                    b"Iterable" => {
-                        wrap_atomic(TAtomic::Iterable(TIterable::sharp_of(Arc::new(arguments.swap_remove(0)))))
-                    }
-                    // A class value of one class, or of a type parameter, names it. Of any other type it holds that
-                    // whole type, as `Class<int|string>` holds `int|string`, spec section 25.
-                    b"Class" => {
-                        let held = arguments.swap_remove(0);
-                        let class = if held.is_single() {
-                            builder::get_class_strings_of(TClassLikeStringKind::Class, held.clone(), generic.span())
-                                .ok()
-                        } else {
-                            None
-                        };
-
-                        class.unwrap_or_else(|| {
-                            wrap_atomic(TAtomic::Scalar(TScalar::ClassLikeString(TClassLikeString::OfType {
-                                kind: TClassLikeStringKind::Class,
-                                constraint: Arc::new(held),
-                            })))
-                        })
-                    }
-                    _ => get_mixed_keyed_array(),
-                }
+                get_union_of_built_in_generic(generic.name.value, arguments, generic.span())
             }
         }
         // Spec section 30: a tuple is the sealed list of its element types, which a PHP list holds while the code runs.
@@ -521,4 +489,43 @@ pub fn merge_type_preserving_nullability(
     } else {
         docblock_type
     }
+}
+
+/// The type a PHP# built-in generic type names with `arguments`, spec sections 12 and 25: `List<T>`, `Map<K, V>`,
+/// `Set<T>`, `Iterable<T>` or `Class<T>`, written at `span`. A name with another count of type arguments, or no
+/// built-in generic's, is a PHP array of anything.
+pub fn get_union_of_built_in_generic(name: &[u8], mut arguments: Vec<TUnion>, span: Span) -> TUnion {
+match name {
+    name if built_in_generic_arity(name) != Some(arguments.len()) => get_mixed_keyed_array(),
+    b"List" => get_list(arguments.swap_remove(0)),
+    b"Map" => {
+        let value = arguments.swap_remove(1);
+
+        get_keyed_array(arguments.swap_remove(0), value)
+    }
+    b"Set" => wrap_atomic(TAtomic::Array(TArray::Set(Arc::new(arguments.swap_remove(0))))),
+    // Spec section 12: anything a loop can read, PHP's `iterable` of its elements.
+    b"Iterable" => {
+        wrap_atomic(TAtomic::Iterable(TIterable::sharp_of(Arc::new(arguments.swap_remove(0)))))
+    }
+    // A class value of one class, or of a type parameter, names it. Of any other type it holds that
+    // whole type, as `Class<int|string>` holds `int|string`, spec section 25.
+    b"Class" => {
+        let held = arguments.swap_remove(0);
+        let class = if held.is_single() {
+            builder::get_class_strings_of(TClassLikeStringKind::Class, held.clone(), span)
+                .ok()
+        } else {
+            None
+        };
+
+        class.unwrap_or_else(|| {
+            wrap_atomic(TAtomic::Scalar(TScalar::ClassLikeString(TClassLikeString::OfType {
+                kind: TClassLikeStringKind::Class,
+                constraint: Arc::new(held),
+            })))
+        })
+    }
+    _ => get_mixed_keyed_array(),
+}
 }

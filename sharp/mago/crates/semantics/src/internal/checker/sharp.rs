@@ -63,6 +63,7 @@ use mago_syntax::cst::EnumCaseItem;
 use mago_syntax::cst::Event;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Extension;
+use mago_syntax::cst::ExtensionReceiver;
 use mago_syntax::cst::Extern;
 use mago_syntax::cst::For;
 use mago_syntax::cst::ForBody;
@@ -1154,11 +1155,12 @@ fn enter(node: Node<'_, '_>, place: Place, context: &mut Context<'_, '_, '_>) ->
             Some(Place::TypeParameter)
         }
         (Node::FunctionLikeParameterList(_), Place::Extension) => Some(Method),
+        (Node::Hint(_), Place::Extension) => enter(node, Parameter, context),
         (Node::ClassLikeMember(ClassLikeMember::Method(method)), Place::Extension)
             if let Some(readonly) = &method.readonly
                 && let Some(extension) = enclosing_extension(context.program, method.span()) =>
         {
-            let receiver = extension.parameter_list.parameters.first().map_or_else(String::new, |receiver| {
+            let receiver = extension.receiver_parameter().map_or_else(String::new, |receiver| {
                 String::from_utf8_lossy(context.get_code_snippet(receiver)).into_owned()
             });
             context.report(
@@ -1728,7 +1730,7 @@ fn enter(node: Node<'_, '_>, place: Place, context: &mut Context<'_, '_, '_>) ->
         // Every other parameter takes none, as `broken_rule` says.
         (Node::Modifier(Modifier::Ref(keyword)), Parameter)
             if enclosing_extension(context.program, keyword.span)
-                .is_some_and(|extension| extension.parameter_list.span().contains(&keyword.span.start)) =>
+                .is_some_and(|extension| extension.receiver.span().contains(&keyword.span.start)) =>
         {
             Some(Parameter)
         }
@@ -3226,8 +3228,8 @@ fn check_extension_type_parameters(
     type_parameters: &TypeParameterList,
     context: &mut Context<'_, '_, '_>,
 ) {
-    if let [receiver] = extension.parameter_list.parameters.as_slice() {
-        let receiver_type = receiver.hint.as_ref();
+    if matches!(extension.receiver, ExtensionReceiver::Type(_)) || extension.receiver_parameter().is_some() {
+        let receiver_type = extension.receiver_hint();
         let used: Vec<Span> = receiver_type.map_or_else(Vec::new, |hint| {
             Node::Hint(hint).filter_map(|node| match node {
                 Node::Identifier(name) => match context.names.binding(*name) {
@@ -3344,19 +3346,22 @@ fn check_struct_declaration(r#struct: &Struct, context: &mut Context<'_, '_, '_>
     }
 }
 
-/// Checks an extension block of a static class, spec section 26: one receiver, a parameter with no modifier but `ref`,
-/// default or `...`, and members that are methods or computed properties of the receiver, each with only an access
-/// modifier, naming the receiver and never `this`. A static class has no constructor, in an extension either. Any code
+/// Checks an extension block of a static class, spec section 26: one receiver, a type alone or a parameter with no
+/// modifier but `ref`, default or `...`, and members that are methods or computed properties of the receiver, each with
+/// only an access modifier and `static` for a static method, naming the receiver and never `this`. A block whose
+/// receiver is a type alone holds only static members. A static class has no constructor, in an extension either. Any code
 /// may extend `Class<T>`, whose own members still win, spec section 25, and take its receiver by `ref` to change it in
 /// place, as C# 14 lets any code.
 fn check_extension(extension: &Extension, context: &mut Context<'_, '_, '_>) {
-    let receivers = &extension.parameter_list.parameters;
-    let refused_receiver = match receivers.as_slice() {
-        [receiver] => (!matches!(receiver.modifiers.as_slice(), [] | [Modifier::Ref(_)])
-            || receiver.default_value.is_some()
-            || receiver.ellipsis.is_some())
-        .then(|| receiver.span()),
-        _ => Some(extension.parameter_list.span()),
+    let refused_receiver = match &extension.receiver {
+        ExtensionReceiver::Type(_) => None,
+        ExtensionReceiver::Parameters(list) => match list.parameters.as_slice() {
+            [receiver] => (!matches!(receiver.modifiers.as_slice(), [] | [Modifier::Ref(_)])
+                || receiver.default_value.is_some()
+                || receiver.ellipsis.is_some())
+            .then(|| receiver.span()),
+            _ => Some(list.span()),
+        },
     };
     if let Some(span) = refused_receiver {
         context.report(
@@ -3369,7 +3374,11 @@ fn check_extension(extension: &Extension, context: &mut Context<'_, '_, '_>) {
     if let Some(type_parameters) = extension.type_parameters {
         check_extension_type_parameters(extension, type_parameters, context);
     }
-    let receiver = receivers.first().map_or(b"value".as_slice(), |receiver| receiver.variable.name);
+    let receiver = extension.receiver_parameter().map_or(b"value".as_slice(), |receiver| receiver.variable.name);
+    let nameless = match &extension.receiver {
+        ExtensionReceiver::Type(receiver) => Some(BytesDisplay(context.get_code_snippet(&receiver.hint)).to_string()),
+        ExtensionReceiver::Parameters(_) => None,
+    };
     let this = format!("An extension member names its receiver: write `{}`, not `this`.", BytesDisplay(receiver));
     let class = enclosing_class(context.program, extension.span()).map(|class| class.name.value);
     for member in &extension.members {
@@ -3388,6 +3397,7 @@ fn check_extension(extension: &Extension, context: &mut Context<'_, '_, '_>) {
             ClassLikeMember::Property(Property::Computed(property)) => {
                 (&property.modifiers, Node::PropertyHookConcreteExpressionBody(&property.body))
             }
+
             member => {
                 context.report(
                     Issue::error(
@@ -3399,11 +3409,24 @@ fn check_extension(extension: &Extension, context: &mut Context<'_, '_, '_>) {
                 continue;
             }
         };
-        // Spec section 5's `internal` is an access modifier.
-        for modifier in modifiers
-            .iter()
-            .filter(|modifier| !modifier.is_read_visibility() && !matches!(modifier, Modifier::Internal(_)))
+        let method = matches!(member, ClassLikeMember::Method(_));
+        if let Some(receiver_type) = &nameless
+            && !(method && modifiers.contains_static())
         {
+            context.report(
+                Issue::error(format!(
+                    "An instance member reads its receiver by name: write `extension({receiver_type} value)`."
+                ))
+                .with_annotation(Annotation::primary(member.span()).with_message("Declared here."))
+                .with_help("A block whose receiver has no name holds only static members."),
+            );
+        }
+        // Spec section 5's `internal` is an access modifier, and a method may be `static`.
+        for modifier in modifiers.iter().filter(|modifier| {
+            !modifier.is_read_visibility()
+                && !matches!(modifier, Modifier::Internal(_))
+                && !(method && matches!(modifier, Modifier::Static(_)))
+        }) {
             context.report(
                 Issue::error(format!(
                     "An extension member takes only an access modifier: remove `{}`.",
@@ -6625,7 +6648,7 @@ fn is_ref_receiver(local: &Local, context: &Context<'_, '_, '_>) -> bool {
 
         class.members.iter().any(|member| {
             matches!(member, ClassLikeMember::Extension(extension)
-            if extension.parameter_list.parameters.first().is_some_and(|receiver| {
+            if extension.receiver_parameter().is_some_and(|receiver| {
                 receiver.variable.span == local.declaration && receiver.is_by_ref_receiver()
             }))
         })
@@ -6823,6 +6846,14 @@ pub fn check_binding_errors(context: &mut Context<'_, '_, '_>) {
                     .with_annotation(Annotation::primary(name).with_message("Declared again here."))
                     .with_annotation(Annotation::secondary(earlier.declaration).with_message("First declared here."))
                     .with_help("Rename one of the two locals. A block cannot redeclare a name its enclosing blocks declare, as in C#'s rule CS0136.")
+            }
+            BindingError::ReceiverInStaticMember { name, receiver } => {
+                let name_text = BytesDisplay(context.get_code_snippet(name));
+
+                Issue::error(format!("A static member can't read the receiver `{name_text}`."))
+                    .with_annotation(Annotation::primary(name).with_message("Read here."))
+                    .with_annotation(Annotation::secondary(receiver.declaration).with_message("Declared here."))
+                    .with_help("Drop the name for static members.")
             }
             BindingError::LocalAsType { name, local } => {
                 let name_text = BytesDisplay(context.get_code_snippet(name));

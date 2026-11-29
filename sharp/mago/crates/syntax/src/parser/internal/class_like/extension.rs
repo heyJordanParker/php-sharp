@@ -2,9 +2,14 @@ use mago_allocator::prelude::*;
 
 use crate::T;
 use crate::cst::cst::Extension;
+use crate::cst::cst::ExtensionReceiver;
+use crate::cst::cst::ExtensionReceiverType;
+use crate::cst::cst::FunctionLikeParameterList;
 use crate::cst::sequence::Sequence;
+use crate::cst::sequence::TokenSeparatedSequence;
 use crate::error::ParseError;
 use crate::parser::Parser;
+use crate::parser::internal::function_like::parameter::ExtensionReceiverPart;
 
 impl<'arena, A> Parser<'_, 'arena, A>
 where
@@ -21,11 +26,11 @@ where
     }
 
     /// Parses a PHP# extension block, spec section 26: `extension`, its type parameters, its receiver as a parameter
-    /// list, and the members it adds in braces.
+    /// list or a type alone, and the members it adds in braces.
     pub(crate) fn parse_extension(&mut self) -> Result<Extension<'arena>, ParseError<'arena>> {
         let extension = self.expect_any_keyword()?;
         let type_parameters = self.parse_optional_type_parameter_list()?.map(|list| &*self.arena.alloc(list));
-        let parameter_list = self.parse_function_like_parameter_list()?;
+        let receiver = self.parse_extension_receiver()?;
         let left_brace = self.stream.eat_span(T!["{"])?;
         let mut members = self.new_vec();
         while let Some(token) = self.stream.lookahead(0)?
@@ -47,10 +52,41 @@ where
         Ok(Extension {
             extension,
             type_parameters,
-            parameter_list,
+            receiver,
             left_brace,
             members: Sequence::new(members),
             right_brace: self.stream.eat_span(T!["}"])?,
         })
+    }
+
+    /// Parses an extension block's receiver: `(Type)` alone, or a parameter list, where a type alone is refused.
+    fn parse_extension_receiver(&mut self) -> Result<ExtensionReceiver<'arena>, ParseError<'arena>> {
+        let result = self.parse_comma_separated_sequence(T!["("], T![")"], Self::parse_extension_receiver_part)?;
+        if let [ExtensionReceiverPart::Type(hint)] = result.sequence.nodes {
+            return Ok(ExtensionReceiver::Type(ExtensionReceiverType {
+                left_parenthesis: result.open,
+                hint: hint.clone(),
+                right_parenthesis: result.close,
+            }));
+        }
+
+        let mut parameters = self.new_vec();
+        for part in result.sequence.nodes {
+            match part {
+                ExtensionReceiverPart::Parameter(parameter) => parameters.push(parameter.clone()),
+                ExtensionReceiverPart::Type(_) => {
+                    self.errors.push(ParseError::UnexpectedToken(&[], b")", result.close));
+                }
+            }
+        }
+
+        Ok(ExtensionReceiver::Parameters(FunctionLikeParameterList {
+            left_parenthesis: result.open,
+            parameters: TokenSeparatedSequence::from_slices(
+                self.arena.alloc_slice_fill_iter(parameters),
+                result.sequence.tokens,
+            ),
+            right_parenthesis: result.close,
+        }))
     }
 }

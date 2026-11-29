@@ -3394,18 +3394,23 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
     /// `public string slug(string separator)` in `extension(string value)` runs as php-src's grammar builds
     /// `public static function slug(string $value, string $separator): string`. A computed property is the one that
     /// takes only the receiver and returns its expression: `public bool isBlank => …;` runs as
-    /// `public static function isBlank(string $value): bool { return …; }`.
+    /// `public static function isBlank(string $value): bool { return …; }`. A static member takes only its own
+    /// parameters: `public static string blank()` in `extension(string)` runs as `public static function blank(): string`.
     fn extension_member(&mut self, extension: &Extension, member: &ClassLikeMember) -> u32 {
-        let [receiver] = extension.parameter_list.parameters.as_slice() else {
-            unreachable!("semantics refuses an extension without exactly one receiver");
+        let receiver = || {
+            extension.receiver_parameter().unwrap_or_else(|| {
+                unreachable!("semantics refuses an instance member of an extension without exactly one receiver")
+            })
         };
 
         match member {
             ClassLikeMember::Method(method) => {
                 self.enter(method.name.value);
+                let receiver = (!method.modifiers.contains_static()).then(receiver);
                 let (parameters, statements) = self.extension_parameters(
                     word(method.name.value),
-                    std::iter::once(receiver).chain(&method.parameter_list.parameters),
+                    receiver.into_iter().chain(&method.parameter_list.parameters),
+                    &method.parameter_list,
                 );
                 let body = self.method_body(&method.body, method.returns_value(), statements);
                 let crossing =
@@ -3441,7 +3446,8 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
                     unreachable!("semantics refuses a computed property without a type");
                 };
                 self.enter(property.variable.name);
-                let (parameters, mut statements) = self.extension_parameters(word(property.variable.name), [receiver]);
+                let (parameters, mut statements) =
+                    self.extension_parameters(word(property.variable.name), [receiver()], &extension.receiver);
                 let line = self.line(&property.body);
                 let value = self.expression(property.body.expression);
                 statements.push(self.node(SHARP_AST_RETURN, 0, line, &[value]));
@@ -3464,13 +3470,15 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
         }
     }
 
-    /// The parameter list of the extension member `name`, the receiver first, ending with the metadata a call from
-    /// plain PHP is checked against, as a method's does, with the statements that make each `Map` or `Set` a PHP array
-    /// gives the object, as a method's body starts with.
+    /// The parameter list of the extension member `name`, the receiver first for an instance member, ending with the
+    /// metadata a call from plain PHP is checked against, as a method's does, with the statements that make each `Map`
+    /// or `Set` a PHP array gives the object, as a method's body starts with. The list is on the line of its first
+    /// parameter, or of `written` for a member that takes none.
     fn extension_parameters<'parameter, 'ast>(
         &mut self,
         name: Word,
         parameters: impl IntoIterator<Item = &'parameter FunctionLikeParameter<'ast>> + Clone,
+        written: &impl HasSpan,
     ) -> (u32, Vec<u32>)
     where
         'ast: 'parameter,
@@ -3481,9 +3489,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
             line.get_or_insert(self.line(parameter));
             lowered.push(self.parameter(parameter, None));
         }
-        let Some(line) = line else {
-            unreachable!("an extension's member takes its receiver");
-        };
+        let line = line.unwrap_or_else(|| self.line(written));
         let metadata = self.types.method_metadata(word(self.class), name);
         lowered.extend(self.parameter_metadata(metadata, line));
 

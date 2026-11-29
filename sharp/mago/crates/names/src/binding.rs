@@ -161,6 +161,8 @@ pub struct MethodParts<'ast, 'arena> {
     pub body: &'ast MethodBody<'arena>,
     pub returns_value: bool,
     pub returns_by_reference: bool,
+    /// The type a static extension member extends, spec section 26, which a call names before `.`.
+    pub extension_receiver: Option<&'ast Hint<'arena>>,
 }
 
 impl<'ast, 'arena> MethodParts<'ast, 'arena> {
@@ -181,6 +183,7 @@ impl<'ast, 'arena> MethodParts<'ast, 'arena> {
             body: &method.body,
             returns_value: method.returns_value(),
             returns_by_reference: method.ampersand.is_some(),
+            extension_receiver: None,
         }
     }
 
@@ -227,6 +230,7 @@ impl<'ast, 'arena> MethodParts<'ast, 'arena> {
             body: &operator.body,
             returns_value: true,
             returns_by_reference: false,
+            extension_receiver: None,
         })
     }
 
@@ -290,6 +294,7 @@ impl<'ast, 'arena> MethodParts<'ast, 'arena> {
             body: &accessor.body,
             returns_value: name == b"offsetGet",
             returns_by_reference: false,
+            extension_receiver: None,
         })
     }
 
@@ -312,12 +317,13 @@ impl<'ast, 'arena> MethodParts<'ast, 'arena> {
             body: &named_constructor.body,
             returns_value: false,
             returns_by_reference: false,
+            extension_receiver: None,
         }
     }
 
     /// The parts of an extension method, spec section 26, as the public static method of its static class it runs as:
-    /// `static`, with the extension's receiver before its own parameters. Semantics refuses an extension without one
-    /// receiver, whose methods have none.
+    /// `static`, with the extension's receiver before its own parameters. A static member takes only its own. Semantics
+    /// refuses an instance member of a block without one receiver parameter, which has none.
     #[must_use]
     pub fn of_extension_method<A>(
         arena: &'arena A,
@@ -335,7 +341,11 @@ impl<'ast, 'arena> MethodParts<'ast, 'arena> {
             attribute_lists: &method.attribute_lists,
             modifiers: static_modifiers(arena, extension, &method.modifiers),
             type_parameters: block_type_parameters_first(arena, extension, method.type_parameters),
-            parameter_list: receiver_first(arena, extension, &method.parameter_list)?,
+            parameter_list: if method.modifiers.contains_static() {
+                &method.parameter_list
+            } else {
+                receiver_first(arena, extension, &method.parameter_list)?
+            },
             return_type_hint: method.return_type_hint.as_ref(),
             readonly: None,
             on: method.on,
@@ -343,6 +353,7 @@ impl<'ast, 'arena> MethodParts<'ast, 'arena> {
             body: &method.body,
             returns_value: method.returns_value(),
             returns_by_reference: method.ampersand.is_some(),
+            extension_receiver: if method.modifiers.contains_static() { extension.receiver_hint() } else { None },
         })
     }
 
@@ -358,10 +369,11 @@ impl<'ast, 'arena> MethodParts<'ast, 'arena> {
         A: Arena,
         'arena: 'ast,
     {
+        let receiver = extension.receiver.span();
         let own = arena.alloc(FunctionLikeParameterList {
-            left_parenthesis: extension.parameter_list.left_parenthesis,
+            left_parenthesis: receiver.subspan(0, 1),
             parameters: TokenSeparatedSequence::empty(),
-            right_parenthesis: extension.parameter_list.right_parenthesis,
+            right_parenthesis: receiver.subspan(receiver.length() - 1, receiver.length()),
         });
         let body = &property.body;
 
@@ -387,19 +399,25 @@ impl<'ast, 'arena> MethodParts<'ast, 'arena> {
             })),
             returns_value: true,
             returns_by_reference: false,
+            extension_receiver: None,
         })
     }
 }
 
 /// An extension member's modifiers with `static`, written at the `extension` keyword, as the static method it runs as.
-fn static_modifiers<'arena, A>(
+/// A static member's are its own.
+fn static_modifiers<'ast, 'arena, A>(
     arena: &'arena A,
     extension: &Extension<'arena>,
-    modifiers: &Sequence<'arena, Modifier<'arena>>,
-) -> &'arena Sequence<'arena, Modifier<'arena>>
+    modifiers: &'ast Sequence<'arena, Modifier<'arena>>,
+) -> &'ast Sequence<'arena, Modifier<'arena>>
 where
     A: Arena,
+    'arena: 'ast,
 {
+    if modifiers.contains_static() {
+        return modifiers;
+    }
     let r#static = Modifier::Static(Keyword { span: extension.extension.span, value: b"static" });
 
     arena.alloc(Sequence::from_slice(arena.alloc_slice_fill_iter(modifiers.iter().cloned().chain([r#static]))))
@@ -437,9 +455,7 @@ fn receiver_first<'arena, A>(
 where
     A: Arena,
 {
-    let [receiver] = extension.parameter_list.parameters.as_slice() else {
-        return None;
-    };
+    let receiver = extension.receiver_parameter()?;
     let parameters = arena.alloc_slice_fill_iter(std::iter::once(receiver).chain(own.parameters.iter()).cloned());
 
     Some(arena.alloc(FunctionLikeParameterList {
@@ -502,6 +518,14 @@ pub enum BindingError {
         name: Span,
         /// The local it names.
         local: Local,
+    },
+    /// The receiver name of an extension block read in one of its static members, spec section 26, which take no
+    /// receiver. The name binds as the receiver, so this is the only error it causes.
+    ReceiverInStaticMember {
+        /// The name where it is read.
+        name: Span,
+        /// The receiver parameter.
+        receiver: Local,
     },
 }
 

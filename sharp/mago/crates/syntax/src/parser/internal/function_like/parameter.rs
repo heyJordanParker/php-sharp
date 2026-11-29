@@ -9,6 +9,22 @@ use crate::error::ParseError;
 use crate::parser::Parser;
 use mago_allocator::prelude::*;
 use mago_span::HasSpan;
+use mago_span::Span;
+
+/// One part of an extension block's receiver as parsed: a parameter, or a type alone.
+pub(crate) enum ExtensionReceiverPart<'arena> {
+    Parameter(FunctionLikeParameter<'arena>),
+    Type(Hint<'arena>),
+}
+
+impl HasSpan for ExtensionReceiverPart<'_> {
+    fn span(&self) -> Span {
+        match self {
+            Self::Parameter(parameter) => parameter.span(),
+            Self::Type(hint) => hint.span(),
+        }
+    }
+}
 
 impl<'arena, A> Parser<'_, 'arena, A>
 where
@@ -54,11 +70,38 @@ where
         self.parse_parameter(true)
     }
 
+    /// Parses an extension block's receiver, spec section 26: a type alone before `)`, as in `(Map<TKey, TValue>)`, or
+    /// a parameter, as in `(string value)`.
+    pub(crate) fn parse_extension_receiver_part(&mut self) -> Result<ExtensionReceiverPart<'arena>, ParseError<'arena>> {
+        self.parse_parameter_or_type(true, true)
+    }
+
     /// Parses a parameter. A PHP# method's parameter must have a type, and a lambda's may leave it out.
     fn parse_parameter(&mut self, typed: bool) -> Result<FunctionLikeParameter<'arena>, ParseError<'arena>> {
+        match self.parse_parameter_or_type(typed, false)? {
+            ExtensionReceiverPart::Parameter(parameter) => Ok(parameter),
+            ExtensionReceiverPart::Type(_) => unreachable!("only an extension receiver reads a type alone"),
+        }
+    }
+
+    fn parse_parameter_or_type(
+        &mut self,
+        typed: bool,
+        receiver: bool,
+    ) -> Result<ExtensionReceiverPart<'arena>, ParseError<'arena>> {
         let attribute_lists = self.parse_attribute_list_sequence()?;
         let modifiers = self.parse_modifier_sequence()?;
         let mut hint = self.parse_optional_type_hint()?;
+
+        if receiver
+            && attribute_lists.is_empty()
+            && modifiers.is_empty()
+            && !matches!(&hint, Some(Hint::Intersection(_)))
+            && self.stream.is_at(T![")"])?
+            && let Some(hint) = hint
+        {
+            return Ok(ExtensionReceiverPart::Type(hint));
+        }
 
         // In PHP#, `int &value` reads as the intersection `int & value` until the parameter ends there: it is the type
         // `int` and the parameter `value` by reference, which the checker refuses in PHP#'s words.
@@ -147,7 +190,7 @@ where
             self.errors.push(ParseError::ComputedParameterInSharp(arrow));
         }
 
-        Ok(parameter)
+        Ok(ExtensionReceiverPart::Parameter(parameter))
     }
 
     fn parse_optional_function_like_parameter_default_value(

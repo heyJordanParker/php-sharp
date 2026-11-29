@@ -33,6 +33,7 @@ use mago_syntax::cst::Method;
 use mago_syntax::cst::MethodBody;
 use mago_syntax::cst::MethodCall;
 use mago_syntax::cst::Modifier;
+use mago_syntax::cst::ModifierSequenceExt;
 use mago_syntax::cst::Node;
 use mago_syntax::cst::Pattern;
 use mago_syntax::cst::Property;
@@ -306,18 +307,20 @@ pub fn inline_forms(checked: &CheckedProgram<'_>) -> Vec<(Vec<u8>, InlineForm)> 
                     }
                 }
                 ClassLikeMember::Extension(extension) => {
-                    let [receiver] = extension.parameter_list.parameters.as_slice() else {
-                        unreachable!("semantics refuses an extension without exactly one receiver");
-                    };
+                    let receiver = extension.receiver_parameter();
                     for member in &extension.members {
                         match member {
                             ClassLikeMember::Method(method) => {
-                                let built = method_forms(&lowering, word(name), method, Some(receiver));
+                                let receiver = receiver.filter(|_| !method.modifiers.contains_static());
+                                let built = method_forms(&lowering, word(name), method, receiver);
                                 if !built.is_empty() && public(method.name.value) {
                                     forms.extend(built);
                                 }
                             }
                             ClassLikeMember::Property(Property::Computed(property)) => {
+                                let Some(receiver) = receiver else {
+                                    unreachable!("semantics refuses a computed property of an extension without one receiver");
+                                };
                                 let form = lowering().form(
                                     word(name),
                                     word(property.variable.name),
