@@ -15,17 +15,6 @@ SUBAGENTS = os.path.expanduser("~/.claude/projects/-Users-jordan-Developer-php-s
 IDLE = 10
 
 
-def container_mounts():
-    """Every running process's command line and every running container's mounted folders, so a lane whose script or
-    container runs in its worktree counts as working."""
-    commands = subprocess.run(["ps", "-axo", "command="], capture_output=True, text=True).stdout
-    running = subprocess.run(["docker", "ps", "-q"], capture_output=True, text=True).stdout.split()
-    if not running:
-        return commands
-    return commands + subprocess.run(["docker", "inspect", "--format", "{{range .Mounts}}{{.Source}} {{end}}", *running],
-                                     capture_output=True, text=True).stdout
-
-
 def waits_on_its_run(log):
     """Whether a builder started a background run its transcript has no end notice for. A builder waiting on its own
     suite writes nothing to its transcript, so its idle minutes grow: on 11-25 the laws and engine lanes were flagged
@@ -102,7 +91,6 @@ def lanes():
     except OSError as error:
         return f"LANES: {STATE} could not be read: {error}."
     rows, stalled, owners = [], [], {}
-    mounts = container_mounts()
     for line in lines:
         lane = line[2:].split(":", 1)[0]
         listed = re.search(r"files: ([^|]+)", line)
@@ -128,7 +116,10 @@ def lanes():
         # A lane whose batch landed and waits only for its release is marked `| done:` in state.md, so its idle
         # builder holds no batch to send again: on 11-25 the tracer lane was flagged idle after #817 merged.
         done = "| done:" in line
-        running = f"worktrees/{lane.lower()}" in mounts or waits_on_its_run(logs[0])
+        # Only a background task the builder started counts as its run: every build runs on the Studio, and each
+        # builder's own claude process names its lane's worktree, so a process search here marked every lane as
+        # working, and the CI and speed lanes sat idle 157 and 57 minutes unflagged (retro, 11-29).
+        running = waits_on_its_run(logs[0])
         rows.append(f"  {lane:<9} {agent} {kind:<17} idle {idle} min" + (", done" if done else ", its run is going" if running else ""))
         if idle >= IDLE and not done and not running:
             stalled.append(f"{lane} idle {idle} min")
