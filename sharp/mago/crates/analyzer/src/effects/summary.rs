@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 use foldhash::HashMap;
 use foldhash::HashSet;
-use mago_allocator::Arena;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
@@ -97,17 +96,15 @@ use crate::utils::names::is_prelude_stub;
 /// by `member`, and whose parameters are declared at `parameters`, into `artifacts`, with the summary of each lambda
 /// written in it, and with the function values the analysis gave places since the last body. A constructor's
 /// `initializer` runs before `code`.
-pub(crate) fn record<'ast, 'arena, A>(
-    context: &Context<'_, 'arena, A>,
+pub(crate) fn record<'ast, 'arena>(
+    context: &Context<'_, 'arena>,
     artifacts: &mut AnalysisArtifacts,
     body: Body,
     member: Word,
     parameters: Vec<Span>,
     initializer: Option<&'ast ConstructorInitializer<'arena>>,
     code: FunctionLikeBody<'ast, 'arena>,
-) where
-    A: Arena,
-{
+) {
     let class = match body {
         Body::Method(class, _)
         | Body::Accessor(class, _, _)
@@ -149,15 +146,13 @@ pub(crate) fn record_uses_none(artifacts: &mut AnalysisArtifacts, body: Body, no
 /// property's accessors, so a read calls each behavior's `get` and a write each one's `set`, on the behavior the object
 /// keeps, and a read or write carries what they do: their effects, and their writes of the behavior's own fields as
 /// writes of `this`, which a `get` never makes (spec section 6.1).
-pub(crate) fn record_behaviors<A>(
-    context: &Context<'_, '_, A>,
+pub(crate) fn record_behaviors(
+    context: &Context<'_, '_>,
     block_context: &BlockContext<'_>,
     artifacts: &mut AnalysisArtifacts,
     property: Word,
     behaviors: &[(Word, Span)],
-) where
-    A: Arena,
-{
+) {
     let Some(class) = block_context.scope.get_class_like() else {
         unreachable!("a property is analyzed in its class's scope");
     };
@@ -200,13 +195,7 @@ pub(crate) fn record_behaviors<A>(
 /// its `set` accessor, and calls the `parse` of each struct or class a field's type holds. The `parse` of a family calls
 /// the `parse` of one of its variants. It makes the object it gives, so it changes no state. A call that reaches an effect object has its class's effect,
 /// as a written call does.
-pub(crate) fn record_parse<A>(
-    context: &Context<'_, '_, A>,
-    artifacts: &mut AnalysisArtifacts,
-    class: &ClassLikeMetadata,
-) where
-    A: Arena,
-{
+pub(crate) fn record_parse(context: &Context<'_, '_>, artifacts: &mut AnalysisArtifacts, class: &ClassLikeMetadata) {
     let codebase = context.codebase;
     let span = class.span;
     // A `parse` builds its object and has no effect, as a constructor has none, spec section 29.
@@ -329,17 +318,15 @@ const CLASS_MEMBERS: &[u8] = b"Sharp\\ClassMembers";
 /// runs, so it holds the value to the effects every one of those types lists, and refuses it with `code`, the code a
 /// value of the wrong type gets in that place, naming `declared` as `display` writes it. A collection holds each of its
 /// elements in its element type, so a value's elements are held to the place's, at any depth.
-pub(crate) fn record_function_values<A>(
-    context: &Context<'_, '_, A>,
+pub(crate) fn record_function_values(
+    context: &Context<'_, '_>,
     artifacts: &mut AnalysisArtifacts,
     value: &TUnion,
     declared: &TUnion,
-    display: fn(&Context<'_, '_, A>, &TUnion) -> String,
+    display: fn(&Context<'_, '_>, &TUnion) -> String,
     span: Span,
     code: IssueCode,
-) where
-    A: Arena,
-{
+) {
     if !context.dialect.is_sharp() {
         return;
     }
@@ -441,8 +428,8 @@ fn function_value_runs(codebase: &CodebaseMetadata, function: Word) -> Runs {
 /// The summary of `body`, a body of the class `class`, the summaries of the lambdas written in it, and the sets of the
 /// program they read whole.
 #[allow(clippy::too_many_arguments)]
-fn summarize<'ast, 'arena, A>(
-    context: &Context<'_, 'arena, A>,
+fn summarize<'ast, 'arena>(
+    context: &Context<'_, 'arena>,
     artifacts: &AnalysisArtifacts,
     class: Word,
     body: Body,
@@ -450,10 +437,7 @@ fn summarize<'ast, 'arena, A>(
     parameters: Vec<Span>,
     initializer: Option<&'ast ConstructorInitializer<'arena>>,
     code: FunctionLikeBody<'ast, 'arena>,
-) -> (EffectSummary, Vec<EffectSummary>, HashSet<Listing>)
-where
-    A: Arena,
-{
+) -> (EffectSummary, Vec<EffectSummary>, HashSet<Listing>) {
     let imports = Arc::clone(&context.imported_names);
     let scope = Arc::clone(&context.scope);
     let empty_summary = || EffectSummary {
@@ -571,11 +555,8 @@ pub(crate) fn initial_values(codebase: &CodebaseMetadata) -> Vec<(Word, Word)> {
 }
 
 /// The state of one body's walk.
-struct Recorder<'analysis, 'ctx, 'ast, 'arena, A>
-where
-    A: Arena,
-{
-    context: &'analysis Context<'ctx, 'arena, A>,
+struct Recorder<'analysis, 'ctx, 'ast, 'arena> {
+    context: &'analysis Context<'ctx, 'arena>,
     artifacts: &'analysis AnalysisArtifacts,
     /// The lowercase name of the class the body belongs to.
     class: Word,
@@ -605,10 +586,7 @@ where
     listings: HashSet<Listing>,
 }
 
-impl<'ctx, 'ast, 'arena, A> Recorder<'_, 'ctx, 'ast, 'arena, A>
-where
-    A: Arena,
-{
+impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
     fn codebase(&self) -> &'ctx CodebaseMetadata {
         self.context.codebase
     }
@@ -1954,13 +1932,7 @@ struct SummaryWalker;
 
 impl SummaryWalker {
     /// Walks what a write reads to reach its place, leaving out the place itself.
-    fn walk_place<'ast, 'arena, A>(
-        &self,
-        place: &'ast Expression<'arena>,
-        recorder: &mut Recorder<'_, '_, 'ast, 'arena, A>,
-    ) where
-        A: Arena,
-    {
+    fn walk_place<'ast, 'arena>(&self, place: &'ast Expression<'arena>, recorder: &mut Recorder<'_, '_, 'ast, 'arena>) {
         match place.unparenthesized() {
             Expression::Access(Access::Property(access)) => self.walk_expression(access.object, recorder),
             Expression::Access(Access::NullSafeProperty(access)) => self.walk_expression(access.object, recorder),
@@ -1974,11 +1946,8 @@ impl SummaryWalker {
     }
 }
 
-impl<'ast, 'arena, A> Walker<'ast, 'arena, Recorder<'_, '_, 'ast, 'arena, A>> for SummaryWalker
-where
-    A: Arena,
-{
-    fn walk_closure(&self, closure: &'ast Closure<'arena>, recorder: &mut Recorder<'_, '_, 'ast, 'arena, A>) {
+impl<'ast, 'arena> Walker<'ast, 'arena, Recorder<'_, '_, 'ast, 'arena>> for SummaryWalker {
+    fn walk_closure(&self, closure: &'ast Closure<'arena>, recorder: &mut Recorder<'_, '_, 'ast, 'arena>) {
         let code = FunctionLikeBody::Statements(closure.body.statements.as_slice(), closure.body.span());
         recorder.record_lambda(closure.span(), &closure.parameter_list, code);
     }
@@ -1986,15 +1955,15 @@ where
     fn walk_arrow_function(
         &self,
         arrow_function: &'ast ArrowFunction<'arena>,
-        recorder: &mut Recorder<'_, '_, 'ast, 'arena, A>,
+        recorder: &mut Recorder<'_, '_, 'ast, 'arena>,
     ) {
         let code = FunctionLikeBody::Expression(arrow_function.expression);
         recorder.record_lambda(arrow_function.span(), &arrow_function.parameter_list, code);
     }
 
-    fn walk_anonymous_class(&self, _: &'ast AnonymousClass<'arena>, _: &mut Recorder<'_, '_, 'ast, 'arena, A>) {}
+    fn walk_anonymous_class(&self, _: &'ast AnonymousClass<'arena>, _: &mut Recorder<'_, '_, 'ast, 'arena>) {}
 
-    fn walk_assignment(&self, assignment: &'ast Assignment<'arena>, recorder: &mut Recorder<'_, '_, 'ast, 'arena, A>) {
+    fn walk_assignment(&self, assignment: &'ast Assignment<'arena>, recorder: &mut Recorder<'_, '_, 'ast, 'arena>) {
         recorder.operator(assignment.span(), &[assignment.lhs, assignment.rhs]);
         recorder.assign(assignment);
         self.walk_place(assignment.lhs, recorder);
@@ -2004,7 +1973,7 @@ where
     fn walk_in_local_declaration(
         &self,
         declaration: &'ast LocalDeclaration<'arena>,
-        recorder: &mut Recorder<'_, '_, 'ast, 'arena, A>,
+        recorder: &mut Recorder<'_, '_, 'ast, 'arena>,
     ) {
         if declaration.is_using() {
             recorder.dispose(declaration);
@@ -2021,67 +1990,63 @@ where
         }
     }
 
-    fn walk_in_for_of(&self, for_of: &'ast ForOf<'arena>, recorder: &mut Recorder<'_, '_, 'ast, 'arena, A>) {
+    fn walk_in_for_of(&self, for_of: &'ast ForOf<'arena>, recorder: &mut Recorder<'_, '_, 'ast, 'arena>) {
         let roots = recorder.roots(for_of.expression);
         for variable in for_of.target.variables() {
             recorder.bind(variable.name.span, roots.clone());
         }
     }
 
-    fn walk_in_is(&self, is: &'ast Is<'arena>, recorder: &mut Recorder<'_, '_, 'ast, 'arena, A>) {
+    fn walk_in_is(&self, is: &'ast Is<'arena>, recorder: &mut Recorder<'_, '_, 'ast, 'arena>) {
         let roots = recorder.roots(is.value);
         recorder.subjects.push(roots);
     }
 
-    fn walk_out_is(&self, _: &'ast Is<'arena>, recorder: &mut Recorder<'_, '_, 'ast, 'arena, A>) {
+    fn walk_out_is(&self, _: &'ast Is<'arena>, recorder: &mut Recorder<'_, '_, 'ast, 'arena>) {
         recorder.subjects.pop();
     }
 
     fn walk_in_pattern_match(
         &self,
         pattern_match: &'ast PatternMatch<'arena>,
-        recorder: &mut Recorder<'_, '_, 'ast, 'arena, A>,
+        recorder: &mut Recorder<'_, '_, 'ast, 'arena>,
     ) {
         let roots = recorder.roots(pattern_match.expression);
         recorder.subjects.push(roots);
     }
 
-    fn walk_out_pattern_match(&self, _: &'ast PatternMatch<'arena>, recorder: &mut Recorder<'_, '_, 'ast, 'arena, A>) {
+    fn walk_out_pattern_match(&self, _: &'ast PatternMatch<'arena>, recorder: &mut Recorder<'_, '_, 'ast, 'arena>) {
         recorder.subjects.pop();
     }
 
     /// A pattern's variable holds the value the pattern tests.
-    fn walk_in_type_pattern(
-        &self,
-        pattern: &'ast TypePattern<'arena>,
-        recorder: &mut Recorder<'_, '_, 'ast, 'arena, A>,
-    ) {
+    fn walk_in_type_pattern(&self, pattern: &'ast TypePattern<'arena>, recorder: &mut Recorder<'_, '_, 'ast, 'arena>) {
         if let Some(variable) = &pattern.variable {
             let roots = recorder.subjects.last().cloned().unwrap_or_default();
             recorder.bind(variable.span, roots);
         }
     }
 
-    fn walk_in_call(&self, call: &'ast CallExpression<'arena>, recorder: &mut Recorder<'_, '_, 'ast, 'arena, A>) {
+    fn walk_in_call(&self, call: &'ast CallExpression<'arena>, recorder: &mut Recorder<'_, '_, 'ast, 'arena>) {
         recorder.call(call);
     }
 
     fn walk_in_instantiation(
         &self,
         instantiation: &'ast Instantiation<'arena>,
-        recorder: &mut Recorder<'_, '_, 'ast, 'arena, A>,
+        recorder: &mut Recorder<'_, '_, 'ast, 'arena>,
     ) {
         recorder.instantiate(instantiation);
     }
 
-    fn walk_in_emit(&self, emit: &'ast Emit<'arena>, recorder: &mut Recorder<'_, '_, 'ast, 'arena, A>) {
+    fn walk_in_emit(&self, emit: &'ast Emit<'arena>, recorder: &mut Recorder<'_, '_, 'ast, 'arena>) {
         recorder.emit(emit);
     }
 
     fn walk_in_constructor_initializer(
         &self,
         initializer: &'ast ConstructorInitializer<'arena>,
-        recorder: &mut Recorder<'_, '_, 'ast, 'arena, A>,
+        recorder: &mut Recorder<'_, '_, 'ast, 'arena>,
     ) {
         recorder.constructor_initializer(initializer);
     }
@@ -2089,7 +2054,7 @@ where
     fn walk_in_property_access(
         &self,
         access: &'ast PropertyAccess<'arena>,
-        recorder: &mut Recorder<'_, '_, 'ast, 'arena, A>,
+        recorder: &mut Recorder<'_, '_, 'ast, 'arena>,
     ) {
         // `Class.name` reads a static, which runs its class's `get` body too.
         recorder.read_property(access.object, &access.property, access.span());
@@ -2098,7 +2063,7 @@ where
     fn walk_in_null_safe_property_access(
         &self,
         access: &'ast NullSafePropertyAccess<'arena>,
-        recorder: &mut Recorder<'_, '_, 'ast, 'arena, A>,
+        recorder: &mut Recorder<'_, '_, 'ast, 'arena>,
     ) {
         recorder.read_property(access.object, &access.property, access.span());
     }
@@ -2106,27 +2071,23 @@ where
     fn walk_in_constant_access(
         &self,
         name: &'ast ConstantAccess<'arena>,
-        recorder: &mut Recorder<'_, '_, 'ast, 'arena, A>,
+        recorder: &mut Recorder<'_, '_, 'ast, 'arena>,
     ) {
         recorder.read_member(name);
     }
 
-    fn walk_in_binary(&self, binary: &'ast Binary<'arena>, recorder: &mut Recorder<'_, '_, 'ast, 'arena, A>) {
+    fn walk_in_binary(&self, binary: &'ast Binary<'arena>, recorder: &mut Recorder<'_, '_, 'ast, 'arena>) {
         recorder.operator(binary.span(), &[binary.lhs, binary.rhs]);
     }
 
-    fn walk_in_unary_prefix(&self, unary: &'ast UnaryPrefix<'arena>, recorder: &mut Recorder<'_, '_, 'ast, 'arena, A>) {
+    fn walk_in_unary_prefix(&self, unary: &'ast UnaryPrefix<'arena>, recorder: &mut Recorder<'_, '_, 'ast, 'arena>) {
         recorder.operator(unary.span(), &[unary.operand]);
         if unary.operator.is_increment_or_decrement() {
             recorder.write(unary.operand, unary.span(), None);
         }
     }
 
-    fn walk_in_unary_postfix(
-        &self,
-        unary: &'ast UnaryPostfix<'arena>,
-        recorder: &mut Recorder<'_, '_, 'ast, 'arena, A>,
-    ) {
+    fn walk_in_unary_postfix(&self, unary: &'ast UnaryPostfix<'arena>, recorder: &mut Recorder<'_, '_, 'ast, 'arena>) {
         recorder.write(unary.operand, unary.span(), None);
     }
 }

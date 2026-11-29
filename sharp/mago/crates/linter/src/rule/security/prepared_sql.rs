@@ -1,5 +1,4 @@
 use indoc::indoc;
-use mago_allocator::Arena;
 use schemars::JsonSchema;
 
 use mago_reporting::Annotation;
@@ -106,10 +105,7 @@ impl LintRule for PreparedSqlRule {
         Self { meta: Self::meta(), cfg: settings.config }
     }
 
-    fn check<'arena, A>(&self, ctx: &mut LintContext<'_, 'arena, A>, node: Node<'_, 'arena>)
-    where
-        A: Arena,
-    {
+    fn check<'arena>(&self, ctx: &mut LintContext<'_, 'arena>, node: Node<'_, 'arena>) {
         let Node::MethodCall(method_call) = node else {
             return;
         };
@@ -177,10 +173,7 @@ fn is_wpdb_prepare_call(expr: &Expression) -> bool {
     }
 }
 
-fn contains_unsafe_variables<A>(ctx: &LintContext<'_, '_, A>, expr: &Expression) -> bool
-where
-    A: Arena,
-{
+fn contains_unsafe_variables(ctx: &LintContext<'_, '_>, expr: &Expression) -> bool {
     match expr {
         Expression::Literal(_) => false,
         Expression::CompositeString(composite_string) => {

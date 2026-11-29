@@ -3,7 +3,6 @@ PHP# type.attributes<TAttribute>() gives the attributes a class value's class de
 --FILE--
 <?php
 
-require __DIR__ . '/harness/Factory.inc';
 require __DIR__ . '/vendor/autoload.php';
 
 var_dump(Classes\ClassValues::topics(Classes\Badge::class));

@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use mago_allocator::Arena;
 use mago_codex::identifier::method::MethodIdentifier;
 use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::derived::TDerived;
@@ -32,15 +31,12 @@ use crate::visibility::is_visible_from_scope;
 /// written. A `keyof X` is a string no literal is, so it compares and keys a `Map` as a string from data does.
 /// `nameof(X)` is the class's own name, spec section 25, the part of its name after the last `.`.
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for NameOf<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         artifacts.set_expression_type(self, get_literal_string(word(self.named())));
 
         let name = word(context.resolved_names.get(&self.class));

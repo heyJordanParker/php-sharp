@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use std::fmt::Write as _;
 use std::rc::Rc;
 
@@ -31,15 +30,12 @@ use crate::utils::expression::get_variable_id;
 use crate::utils::names::display_variable_name;
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for Variable<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         match self {
             Variable::Direct(var) => var.analyze(context, block_context, artifacts),
             Variable::Indirect(var) => var.analyze(context, block_context, artifacts),
@@ -49,15 +45,12 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Variable<'arena> {
 }
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for DirectVariable<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         let resulting_type = read_variable(context, block_context, artifacts, self.name, self.span());
 
         artifacts.set_rc_expression_type(self, resulting_type);
@@ -67,15 +60,12 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for DirectVariable<'arena> {
 }
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for IndirectVariable<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         self.expression.analyze(context, block_context, artifacts)?;
 
         let resulting_type = match artifacts.get_rc_expression_type(&self.expression).cloned() {
@@ -109,15 +99,12 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for IndirectVariable<'arena> {
 }
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for NestedVariable<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         self.variable.analyze(context, block_context, artifacts)?;
 
         let resulting_type = match artifacts.get_rc_expression_type(&self.variable).cloned() {
@@ -149,16 +136,13 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for NestedVariable<'arena> {
     }
 }
 
-pub(crate) fn read_variable<'ctx, A>(
-    context: &mut Context<'ctx, '_, A>,
+pub(crate) fn read_variable<'ctx>(
+    context: &mut Context<'ctx, '_>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     variable_name_bytes: &[u8],
     variable_span: Span,
-) -> Rc<TUnion>
-where
-    A: Arena,
-{
+) -> Rc<TUnion> {
     let variable_atom = word(variable_name_bytes);
     let variable_name = display_variable_name(context, variable_name_bytes);
     block_context.add_conditionally_referenced_variable_atom(variable_name_bytes, variable_atom);

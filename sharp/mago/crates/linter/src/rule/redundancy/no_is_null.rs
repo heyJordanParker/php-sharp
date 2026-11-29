@@ -1,5 +1,4 @@
 use indoc::indoc;
-use mago_allocator::Arena;
 use schemars::JsonSchema;
 
 use mago_reporting::Annotation;
@@ -95,10 +94,7 @@ impl LintRule for NoIsNullRule {
         Self { meta: Self::meta(), cfg: settings.config }
     }
 
-    fn check<'arena, A>(&self, ctx: &mut LintContext<'_, 'arena, A>, node: Node<'_, 'arena>)
-    where
-        A: Arena,
-    {
+    fn check<'arena>(&self, ctx: &mut LintContext<'_, 'arena>, node: Node<'_, 'arena>) {
         let Node::FunctionCall(function_call) = node else {
             return;
         };
@@ -159,13 +155,10 @@ struct SurroundingContext {
 /// Walk up from the `is_null(...)` call collecting consecutive `!` operators
 /// and the redundant parens between them, so the fix can consume the whole run
 /// in one edit and pick `===` vs `!==` from the parity.
-fn surrounding_context<'arena, A>(
-    ctx: &LintContext<'_, 'arena, A>,
+fn surrounding_context<'arena>(
+    ctx: &LintContext<'_, 'arena>,
     function_call: &'arena FunctionCall<'arena>,
-) -> SurroundingContext
-where
-    A: Arena,
-{
+) -> SurroundingContext {
     let mut span = function_call.span();
     let mut negated = false;
     let mut n = 0;

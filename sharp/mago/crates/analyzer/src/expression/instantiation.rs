@@ -3,7 +3,6 @@ use foldhash::fast::RandomState;
 use indexmap::IndexMap;
 use itertools::Itertools;
 
-use mago_allocator::Arena;
 use mago_bytes::BytesDisplay;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::identifier::method::MethodIdentifier;
@@ -86,15 +85,12 @@ use crate::visibility::check_internal_reach;
 use crate::visibility::check_method_visibility;
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for Instantiation<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         // PHP#'s `new (type)(…)` creates an object from a class value, spec section 25, and only a class's `Class`
         // creates one: a `Class<int>` or a `Class<int|string>` holds a type that is no class.
         // As a call with an invalid target, a full name, as `new App.Order()` writes, gets no type.
@@ -280,15 +276,13 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Instantiation<'arena> {
 /// Spec section 29: an effect object is created in a module binding, and nowhere else, so a `.sharp` file's `new` of
 /// an effect class, or of a class that extends one, is refused outside a binding's expression, a lambda in it included.
 /// A fake extends only an abstract effect class, and any code creates it.
-fn check_effect_object_outside_module<A>(
-    context: &mut Context<'_, '_, A>,
+fn check_effect_object_outside_module(
+    context: &mut Context<'_, '_>,
     metadata: &ClassLikeMetadata,
     class: &Word,
     span: Span,
     class_span: Span,
-) where
-    A: Arena,
-{
+) {
     if !context.dialect.is_sharp() {
         return;
     }
@@ -319,15 +313,13 @@ fn check_effect_object_outside_module<A>(
 /// Reports a PHP# `new` that leaves a required property unset, spec sections 6.1 and 10. The object initializer names
 /// every required property the constructor that runs does not assign: the main constructor, or a named constructor
 /// together with the main constructor it runs first.
-fn check_required_properties<A>(
-    context: &mut Context<'_, '_, A>,
+fn check_required_properties(
+    context: &mut Context<'_, '_>,
     class: Word,
     constructor: Option<&ConstructorName<'_>>,
     initializer: Option<&ObjectInitializer<'_>>,
     span: Span,
-) where
-    A: Arena,
-{
+) {
     let Some(metadata) = context.codebase.get_class_like(class) else {
         return;
     };
@@ -383,15 +375,12 @@ fn check_required_properties<A>(
 /// it takes them from that type. A class that does not exist is reported here, as `typeof` of one is. The checker
 /// refuses type arguments after a name that is not a class's, so that has the error type, and nothing reports again.
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for GenericClass<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         if !matches!(self.class, Expression::ConstantAccess(class)
             if context.resolved_names.binding(&class.name) == Some(Binding::Class))
         {
@@ -438,8 +427,8 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for GenericClass<'arena> {
 /// Analyzes `new` of `classname` with its main constructor, or with the PHP# named `constructor` it declares, spec
 /// section 9.1.
 #[allow(clippy::too_many_arguments)]
-fn analyze_class_instantiation<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn analyze_class_instantiation<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     classname: &ResolvedClassname,
@@ -448,10 +437,7 @@ fn analyze_class_instantiation<'ctx, 'arena, A>(
     type_arguments: Option<&TypeArgumentList<'arena>>,
     constructor: Option<&ConstructorName<'arena>>,
     argument_list: Option<&ArgumentList<'arena>>,
-) -> Result<TUnion, AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<TUnion, AnalysisError> {
     if classname.is_invalid() {
         argument_list.analyze(context, block_context, artifacts)?;
 
@@ -1109,10 +1095,7 @@ where
 
 /// The type of a `new` the analysis refused and reported: in a `.sharp` file the refused type, so nothing that uses the
 /// object reports the same mistake again, and in a PHP file `never`, which creates no object.
-fn refused_instantiation<A>(context: &Context<'_, '_, A>) -> TUnion
-where
-    A: Arena,
-{
+fn refused_instantiation(context: &Context<'_, '_>) -> TUnion {
     if context.dialect.is_sharp() { TUnion::from_atomic(TAtomic::Error) } else { get_never() }
 }
 
@@ -1120,15 +1103,13 @@ where
 /// neither its arguments nor the declared type its object goes into fix, `unfixed`, as C#'s CS0411 refuses a call it
 /// can't infer, and those a plain PHP value fixes as a type PHP# can't write, `unwritable`, which the engine can't
 /// carry.
-fn report_unfixed_type_arguments<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_unfixed_type_arguments(
+    context: &mut Context<'_, '_>,
     class: &ClassLikeMetadata,
     unfixed: &[Word],
     unwritable: &[(Word, TUnion)],
     span: Span,
-) where
-    A: Arena,
-{
+) {
     let class_name = short_name(class.original_name);
     let parameters = class.template_types.keys().map(ToString::to_string).collect::<Vec<_>>().join(", ");
     let help = format!("Write the type arguments, as in `new {class_name}<{parameters}>(…)`.");
@@ -1164,14 +1145,11 @@ fn report_unfixed_type_arguments<A>(
 /// which spec section 11 refuses, as C# does (CS0305), with the type parameters to write. Each type
 /// argument of a PHP# class has its own static members, so a bare `Counter.count` names none of them. Returns whether
 /// it refused it, so the caller gives the refused type no type the next check would report again.
-pub(crate) fn report_missing_type_arguments<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn report_missing_type_arguments(
+    context: &mut Context<'_, '_>,
     class: &ClassLikeMetadata,
     span: Span,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     if !context.dialect.is_sharp() || class.template_types.values().all(|template| template.default.is_some()) {
         return false;
     }
@@ -1196,13 +1174,10 @@ where
 
 /// The generic PHP# class that `class`, a bare class name before a static member as in `Counter.count`, names without
 /// its type arguments in a PHP# file, with its bounds, the type arguments a plain PHP call of the member runs with.
-pub(crate) fn bare_generic_class<'ctx, A>(
-    context: &Context<'ctx, '_, A>,
+pub(crate) fn bare_generic_class<'ctx>(
+    context: &Context<'ctx, '_>,
     class: &Expression<'_>,
-) -> Option<(&'ctx ClassLikeMetadata, Vec<TUnion>)>
-where
-    A: Arena,
-{
+) -> Option<(&'ctx ClassLikeMetadata, Vec<TUnion>)> {
     let name = match class {
         Expression::Identifier(name) => name,
         Expression::ConstantAccess(access) if context.resolved_names.binding(&access.name) == Some(Binding::Class) => {
@@ -1222,17 +1197,14 @@ where
 ///
 /// This function validates that the arguments passed to an anonymous class instantiation
 /// match the constructor signature, similar to how regular class instantiation is validated.
-pub fn analyze_anonymous_class_constructor<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub fn analyze_anonymous_class_constructor<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     class_like_metadata: &'ctx ClassLikeMetadata,
     argument_list: Option<&PartialArgumentList<'arena>>,
     instantiation_span: Span,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     let classlike_name = class_like_metadata.name;
 
     let constructor_id = MethodIdentifier::new(classlike_name, word("__construct"));

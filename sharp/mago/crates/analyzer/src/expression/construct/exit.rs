@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::ttype::get_int_or_string;
 use mago_codex::ttype::get_mixed;
@@ -18,15 +17,12 @@ use crate::error::AnalysisError;
 use crate::expression::call::report_missing_function;
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for ExitConstruct<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         let is_sharp = context.dialect.is_sharp();
 
         analyze_construct_inputs(
@@ -58,15 +54,12 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for ExitConstruct<'arena> {
 }
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for DieConstruct<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         analyze_construct_inputs(
             context,
             block_context,

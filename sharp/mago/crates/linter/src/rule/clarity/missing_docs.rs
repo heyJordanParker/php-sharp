@@ -2,7 +2,6 @@ use indoc::indoc;
 use regex::bytes::Regex;
 use schemars::JsonSchema;
 
-use mago_allocator::Arena;
 use mago_reporting::Annotation;
 use mago_reporting::Issue;
 use mago_reporting::Level;
@@ -189,10 +188,7 @@ impl LintRule for MissingDocsRule {
         Self { meta: Self::meta(), cfg: settings.config.clone(), exclusions }
     }
 
-    fn check<'arena, A>(&self, ctx: &mut LintContext<'_, 'arena, A>, node: Node<'_, 'arena>)
-    where
-        A: Arena,
-    {
+    fn check<'arena>(&self, ctx: &mut LintContext<'_, 'arena>, node: Node<'_, 'arena>) {
         let Node::Program(program) = node else {
             return;
         };
@@ -204,14 +200,12 @@ impl LintRule for MissingDocsRule {
 }
 
 impl MissingDocsRule {
-    fn check_statement<'ast, 'arena, A>(
+    fn check_statement<'ast, 'arena>(
         &self,
-        ctx: &mut LintContext<'_, 'arena, A>,
+        ctx: &mut LintContext<'_, 'arena>,
         program: &'ast Program<'arena>,
         stmt: &'ast Statement<'arena>,
-    ) where
-        A: Arena,
-    {
+    ) {
         match stmt {
             Statement::Function(func) if self.cfg.functions => {
                 let names = [func.name.value];
@@ -266,14 +260,12 @@ impl MissingDocsRule {
         }
     }
 
-    fn check_members<'ast, 'arena, A>(
+    fn check_members<'ast, 'arena>(
         &self,
-        ctx: &mut LintContext<'_, 'arena, A>,
+        ctx: &mut LintContext<'_, 'arena>,
         program: &'ast Program<'arena>,
         members: impl Iterator<Item = &'ast ClassLikeMember<'arena>>,
-    ) where
-        A: Arena,
-    {
+    ) {
         for member in members {
             match member {
                 ClassLikeMember::Constant(constant) if self.cfg.constants => {
@@ -297,17 +289,15 @@ impl MissingDocsRule {
         }
     }
 
-    fn check_docs<'ast, 'arena, A>(
+    fn check_docs<'ast, 'arena>(
         &self,
-        ctx: &mut LintContext<'_, 'arena, A>,
+        ctx: &mut LintContext<'_, 'arena>,
         program: &'ast Program<'arena>,
         node: &'ast impl HasSpan,
         subject: &'static str,
         names: &[&[u8]],
         exclusions: &[Regex],
-    ) where
-        A: Arena,
-    {
+    ) {
         if is_excluded(names, exclusions) {
             return;
         }

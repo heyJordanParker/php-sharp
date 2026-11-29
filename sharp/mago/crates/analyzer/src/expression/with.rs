@@ -36,15 +36,12 @@ use crate::utils::quoted_source;
 /// `point`, and each value is written to the copy as a property write. It copies a struct or a class, so an enum or an
 /// event is refused, and its values are only analyzed.
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for With<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         self.object.analyze(context, block_context, artifacts)?;
 
         let object_type = artifacts.get_expression_type(self.object).cloned().unwrap_or_else(get_mixed);
@@ -76,10 +73,7 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for With<'arena> {
 }
 
 /// The name and the kind, as "an enum" or "an event", of the first class-like of `object_type` that `with` can't copy.
-fn uncopyable<A>(context: &Context<'_, '_, A>, object_type: &TUnion) -> Option<(String, &'static str)>
-where
-    A: Arena,
-{
+fn uncopyable(context: &Context<'_, '_>, object_type: &TUnion) -> Option<(String, &'static str)> {
     object_type.types.iter().find_map(|atomic| {
         let TAtomic::Object(object) = atomic else {
             return None;
@@ -107,8 +101,8 @@ pub(crate) const CREATED_OBJECT_PREFIX: &[u8] = b"$-created-";
 /// "`with`", names what tried. A property that holds a machine takes a move of the value `copied`, the object `with`
 /// copies, holds there, or an entry point from `new`, spec section 20.2. The creation at `span` has the type
 /// `object_type`.
-pub(crate) fn analyze_object_initializer<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub(crate) fn analyze_object_initializer<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     span: Span,
@@ -116,10 +110,7 @@ pub(crate) fn analyze_object_initializer<'ctx, 'arena, A>(
     initializer: &ObjectInitializer<'arena>,
     copied: Option<&Expression<'arena>>,
     creator: &str,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     let created = concat_word!(CREATED_OBJECT_PREFIX, u32_word(span.start.offset));
     block_context.locals.insert(created, Rc::new(object_type.clone()));
     let object = context.arena.alloc(new_synthetic_variable(context.arena, created.as_bytes(), span));
@@ -189,10 +180,7 @@ where
 }
 
 /// The type the property `name` of the first class of `object_type` that declares it is declared with.
-fn declared_type<A>(context: &Context<'_, '_, A>, object_type: &TUnion, name: &[u8]) -> Option<TUnion>
-where
-    A: Arena,
-{
+fn declared_type(context: &Context<'_, '_>, object_type: &TUnion, name: &[u8]) -> Option<TUnion> {
     let property_name = concat_word!(b"$", name);
 
     object_type.types.iter().find_map(|atomic| {
@@ -208,10 +196,7 @@ where
 /// Whether a class of `object_type` has a get-only property named `name`, with no `init` or `set`: a PHP# `{ get; }`
 /// or computed property, or a plain PHP `readonly` one. Gives whether that class is PHP#'s, whose property can be
 /// declared `init`.
-fn get_only_class<A>(context: &Context<'_, '_, A>, object_type: &TUnion, name: &[u8]) -> Option<bool>
-where
-    A: Arena,
-{
+fn get_only_class(context: &Context<'_, '_>, object_type: &TUnion, name: &[u8]) -> Option<bool> {
     let property_name = concat_word!(b"$", name);
 
     object_type.types.iter().find_map(|atomic| {

@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_span::HasSpan;
 use mago_syntax::cst::For;
 
@@ -10,15 +9,12 @@ use crate::error::AnalysisError;
 use crate::statement::r#loop;
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for For<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         // A PHP# counter is a local declared before the loop runs, so it takes its written type as any local does.
         if let Some(declaration) = &self.declaration {
             declaration.analyze(context, block_context, artifacts)?;

@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use std::ops::Deref;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -154,17 +153,14 @@ impl HasSpan for FunctionLikeBody<'_, '_> {
 /// none. Spec section 14.2: a parameter without a type has the type `inferred_parameter_types` gives it from the type
 /// the lambda is written for, so the engine tests a closure of it by that type, as the checker assigns it. A type that
 /// names a type parameter stays unwritten, since it may be another function's.
-pub fn resolve_closure_like_type<A>(
-    context: &Context<'_, '_, A>,
+pub fn resolve_closure_like_type(
+    context: &Context<'_, '_>,
     closure_span: Span,
     function_metadata: &FunctionLikeMetadata,
     inner_has_returned: bool,
     inner_artifacts: AnalysisArtifacts,
     inferred_parameter_types: Option<&HashMap<usize, TUnion>>,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let function_identifier = FunctionLikeIdentifier::for_closure(context.source_file, closure_span);
 
     let mut signature = get_signature_of_function_like_metadata(
@@ -244,14 +240,12 @@ where
 /// a test narrowed such a local to only when no write can run after the lambda is created, as TypeScript 5.4 decides,
 /// and otherwise reads it at its declared type. It assigns it only values of that type. Every local around the lambda
 /// stays in scope in it, captured or not.
-pub fn capture_lambda_locals<A>(
-    context: &Context<'_, '_, A>,
+pub fn capture_lambda_locals(
+    context: &Context<'_, '_>,
     lambda: Span,
     block_context: &mut BlockContext<'_>,
     lambda_block_context: &mut BlockContext<'_>,
-) where
-    A: Arena,
-{
+) {
     lambda_block_context.enclosing_locals =
         block_context.enclosing_locals.iter().chain(block_context.locals.keys()).copied().collect();
     for (name, local) in context.resolved_names.captures(&lambda) {
@@ -287,10 +281,7 @@ pub fn capture_lambda_locals<A>(
 
 /// The parameter types a closure takes from the callable types it is written for, by position, as a call's argument
 /// takes them from its parameter's type.
-pub fn closure_parameter_types<A>(context: &Context<'_, '_, A>, expected: &TUnion) -> HashMap<usize, TUnion>
-where
-    A: Arena,
-{
+pub fn closure_parameter_types(context: &Context<'_, '_>, expected: &TUnion) -> HashMap<usize, TUnion> {
     let mut parameter_types: HashMap<usize, TUnion> = HashMap::default();
     let signatures = expected.types.iter().filter_map(|atomic| match atomic {
         TAtomic::Callable(TCallable::Signature(signature)) => Some(signature),
@@ -314,13 +305,11 @@ where
 /// Refuses each parameter of a PHP# lambda that writes no type where nothing gives it one, spec section 14.2: no
 /// function type the lambda is written for, and no parameter of the method it is passed to, as C#'s CS8917 refuses a
 /// lambda whose delegate type nothing infers. `inferred` holds the types [`closure_parameter_types`] gave.
-pub fn report_untyped_lambda_parameters<A>(
-    context: &mut Context<'_, '_, A>,
+pub fn report_untyped_lambda_parameters(
+    context: &mut Context<'_, '_>,
     parameter_list: &FunctionLikeParameterList<'_>,
     inferred: Option<&HashMap<usize, TUnion>>,
-) where
-    A: Arena,
-{
+) {
     if !context.dialect.is_sharp() {
         return;
     }
@@ -345,10 +334,7 @@ pub fn report_untyped_lambda_parameters<A>(
 /// Refuses a PHP# lambda whose expression body gives a value where every function type it is written for returns
 /// `void`, spec section 14.1, as C#'s CS0201 refuses one: the body is a call, a change of a variable or `new`, or it
 /// throws. A conditional of two such bodies is still refused, as in C#, and told to choose with `if`.
-pub fn report_value_for_void<A>(context: &mut Context<'_, '_, A>, expected: &TUnion, body: &Expression<'_>)
-where
-    A: Arena,
-{
+pub fn report_value_for_void(context: &mut Context<'_, '_>, expected: &TUnion, body: &Expression<'_>) {
     let Some(function_type) = void_function_type(context, expected) else {
         return;
     };
@@ -376,10 +362,7 @@ where
 
 /// Refuses each `return` with a value in a PHP# lambda's block body where every function type it is written for
 /// returns `void`, as C#'s CS8030 does. A lambda nested in the block returns for itself, so its `return`s are its own.
-pub fn report_returned_value_for_void<A>(context: &mut Context<'_, '_, A>, expected: &TUnion, body: &Block<'_>)
-where
-    A: Arena,
-{
+pub fn report_returned_value_for_void(context: &mut Context<'_, '_>, expected: &TUnion, body: &Block<'_>) {
     let Some(function_type) = void_function_type(context, expected) else {
         return;
     };
@@ -393,10 +376,7 @@ where
 
 /// The function type a PHP# lambda is written for, as code writes it, when every function type it is written for
 /// returns `void`.
-fn void_function_type<A>(context: &Context<'_, '_, A>, expected: &TUnion) -> Option<String>
-where
-    A: Arena,
-{
+fn void_function_type(context: &Context<'_, '_>, expected: &TUnion) -> Option<String> {
     if !context.dialect.is_sharp() {
         return None;
     }
@@ -429,10 +409,7 @@ fn has_effect(expression: &Expression<'_>) -> bool {
 }
 
 /// Refuses `value`, a value a PHP# lambda gives where `function_type`, written as code writes it, returns `void`.
-fn report_void_value<A>(context: &mut Context<'_, '_, A>, function_type: &str, value: Span)
-where
-    A: Arena,
-{
+fn report_void_value(context: &mut Context<'_, '_>, function_type: &str, value: Span) {
     context.collector.report_with_code(
         IssueCode::InvalidReturnStatement,
         Issue::error(format!(
@@ -444,10 +421,7 @@ where
 
 /// The result type a lambda takes from the callable types it is written for, as its parameters take theirs. A `void`
 /// result gives its body no declared type, as a `void` method's body gets none.
-fn closure_result_type<A>(context: &Context<'_, '_, A>, expected: &TUnion) -> Option<TUnion>
-where
-    A: Arena,
-{
+fn closure_result_type(context: &Context<'_, '_>, expected: &TUnion) -> Option<TUnion> {
     expected
         .types
         .iter()
@@ -470,14 +444,12 @@ where
 /// from them (section 14.3), and a generic call infers the type arguments nothing else fixes from it (section 11).
 /// `??`, `?:` and `match` give it to the sides and arms their value comes from, and a collection literal gives each
 /// element the element type.
-pub fn expect_type<A>(
-    context: &Context<'_, '_, A>,
+pub fn expect_type(
+    context: &Context<'_, '_>,
     artifacts: &mut AnalysisArtifacts,
     expression: &Expression<'_>,
     expected: Option<&TUnion>,
-) where
-    A: Arena,
-{
+) {
     if context.dialect.is_sharp()
         && takes_declared_type(expression)
         && let Some(expected) = expected
@@ -512,13 +484,11 @@ pub fn is_member_read(expression: &Expression<'_>) -> bool {
 
 /// Joins the type each variable a closure captured by reference has at the end of the closure into its type in the
 /// enclosing block, because the closure may have run.
-pub fn merge_captured_references<A>(
-    context: &Context<'_, '_, A>,
+pub fn merge_captured_references(
+    context: &Context<'_, '_>,
     block_context: &mut BlockContext<'_>,
     mut closure_block_context: BlockContext<'_>,
-) where
-    A: Arena,
-{
+) {
     for referenced_variable in closure_block_context.references_to_external_scope {
         let Some(inner_type) = closure_block_context.locals.remove(&referenced_variable) else {
             continue;
@@ -538,8 +508,8 @@ pub fn merge_captured_references<A>(
     }
 }
 
-pub fn analyze_function_like<'ctx, 'ast, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub fn analyze_function_like<'ctx, 'ast, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     parent_artifacts: &mut AnalysisArtifacts,
     block_context: &mut BlockContext<'ctx>,
     function_like_metadata: &'ctx FunctionLikeMetadata,
@@ -547,10 +517,7 @@ pub fn analyze_function_like<'ctx, 'ast, 'arena, A>(
     initializer: Option<&'ast ConstructorInitializer<'arena>>,
     body: FunctionLikeBody<'ast, 'arena>,
     inferred_parameter_types: Option<HashMap<usize, TUnion>>,
-) -> Result<AnalysisArtifacts, AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<AnalysisArtifacts, AnalysisError> {
     let mut previous_type_resolution_context = std::mem::replace(
         &mut context.type_resolution_context,
         function_like_metadata.type_resolution_context.clone().unwrap_or_default(),
@@ -776,16 +743,13 @@ where
 
 /// Analyzes `value`, an expression body, as the value the function-like returns, against its declared return type or
 /// the function type a lambda goes into.
-fn analyze_returned_expression<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn analyze_returned_expression<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     function_like_metadata: &'ctx FunctionLikeMetadata,
     value: &Expression<'arena>,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     let declared = function_like_metadata.return_type_metadata.as_ref().map(|return_type| &return_type.type_union);
     analyze_returned_value(context, block_context, artifacts, value, declared)?;
     block_context.conditionally_referenced_variable_ids.clear();
@@ -801,16 +765,13 @@ where
 /// the body returns one, so a `void` call there gives none, spec section 14.1. A lambda's result is its callee's, and a
 /// result that holds a type parameter or is `Any?` takes a lambda that gives nothing too, as Kotlin's `() -> Any?`
 /// takes a `Unit` lambda, so `Scope.run(() => job.handle())` compiles.
-pub(crate) fn analyze_returned_value<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub(crate) fn analyze_returned_value<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     value: &Expression<'arena>,
     declared: Option<&TUnion>,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     let uses_value = match declared {
         Some(declared) => !declared.is_void(),
         None => artifacts
@@ -836,14 +797,12 @@ where
 }
 
 /// Narrows `block_context` to where `condition`, which the analysis has typed, holds, as a branch it decides is.
-fn assume<'ctx, A>(
-    context: &mut Context<'ctx, '_, A>,
+fn assume<'ctx>(
+    context: &mut Context<'ctx, '_>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &AnalysisArtifacts,
     condition: &Expression<'_>,
-) where
-    A: Arena,
-{
+) {
     let thresholds = context.settings.algebra_thresholds();
     let clauses = get_formula(
         condition.span(),
@@ -887,17 +846,14 @@ pub(crate) fn record_signature_types(artifacts: &mut AnalysisArtifacts, function
     }
 }
 
-fn add_parameter_types_to_context<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn add_parameter_types_to_context<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     function_like_metadata: &'ctx FunctionLikeMetadata,
     parameter_list: &FunctionLikeParameterList<'arena>,
     mut inferred_parameter_types: Option<HashMap<usize, TUnion>>,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     let is_overriding_method = function_like_metadata.kind.is_method()
         && block_context
             .scope
@@ -1149,17 +1105,14 @@ where
 /// without a body has its defaults analyzed too, since PHP# lowers each one into the PHP it compiles to, with the type
 /// the analysis gives it. A PHP# method's default that is not constant is recorded as a body of its own for the effect
 /// rules, which each call that leaves the argument out runs, and so does `Parameter.defaultValue()`.
-pub(crate) fn analyze_parameter_default<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub(crate) fn analyze_parameter_default<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     function_like_metadata: &'ctx FunctionLikeMetadata,
     parameter_metadata: &'ctx FunctionLikeParameterMetadata,
     default: &Expression<'arena>,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     // Spec section 9: a PHP# default is any expression, which runs each time a call leaves the argument out.
     if context.dialect.is_sharp() {
         default.analyze(context, block_context, artifacts)?;
@@ -1215,16 +1168,14 @@ pub(crate) fn body_return_type(function_like: &FunctionLikeMetadata) -> Option<&
 
 /// Reports a body that can end without returning a value, though the `kind` named `name`, declared at `declaration`,
 /// returns `expected_type`: a function, or a PHP# `get` accessor, which returns its property's type.
-pub(crate) fn report_missing_return<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn report_missing_return(
+    context: &mut Context<'_, '_>,
     kind: &str,
     name: Word,
     declaration: Span,
     body: Span,
     expected_type: &TUnion,
-) where
-    A: Arena,
-{
+) {
     let expected_return_type_id = display_type(context, expected_type);
 
     let help_message = if expected_type.is_nullable() {
@@ -1255,10 +1206,7 @@ pub(crate) fn report_missing_return<A>(
 
 /// Spec section 7: a PHP# `never` method whose `body` can return: a block that reaches its closing brace, its last
 /// byte, or an expression body whose value it returns.
-fn report_never_returning<A>(context: &mut Context<'_, '_, A>, name: Word, body: &FunctionLikeBody<'_, '_>)
-where
-    A: Arena,
-{
+fn report_never_returning(context: &mut Context<'_, '_>, name: Word, body: &FunctionLikeBody<'_, '_>) {
     let issue = match body {
         FunctionLikeBody::Expression(value) | FunctionLikeBody::ExpressionStatement(value) => {
             Issue::error(format!("`{name}` is `never`, and its body returns a value."))
@@ -1293,16 +1241,13 @@ fn is_unresolved_template_with_mixed_bound(union: &TUnion) -> bool {
     }
 }
 
-fn expand_type_metadata<'ctx, A>(
-    context: &Context<'ctx, '_, A>,
+fn expand_type_metadata<'ctx>(
+    context: &Context<'ctx, '_>,
     block_context: &BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     function_like_metadata: &FunctionLikeMetadata,
     type_metadata: &TypeMetadata,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     add_symbol_references(
         context.codebase,
         &type_metadata.type_union,
@@ -1330,15 +1275,12 @@ where
     if function_like_metadata.flags.is_sharp() { known_type_or_error(signature_union) } else { signature_union }
 }
 
-pub(super) fn add_properties_to_context<'ctx, A>(
-    context: &Context<'ctx, '_, A>,
+pub(super) fn add_properties_to_context<'ctx>(
+    context: &Context<'ctx, '_>,
     block_context: &mut BlockContext<'ctx>,
     class_like_metadata: &'ctx ClassLikeMetadata,
     function_like_metadata: Option<&'ctx FunctionLikeMetadata>,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     let Some(calling_class) = block_context.scope.get_class_like_name() else {
         return Ok(());
     };
@@ -1433,10 +1375,7 @@ where
 }
 
 /// A closure's declared receiver with its class references resolved, as the body holds `$this`.
-pub fn expand_receiver<A>(context: &Context<'_, '_, A>, receiver: &TUnion) -> TUnion
-where
-    A: Arena,
-{
+pub fn expand_receiver(context: &Context<'_, '_>, receiver: &TUnion) -> TUnion {
     let mut expanded = receiver.clone();
     expander::expand_union(context.codebase, &mut expanded, &TypeExpansionOptions::default());
     expanded
@@ -1444,10 +1383,7 @@ where
 
 /// The class a closure's declared receiver names, which member access in its body resolves
 /// against. A receiver bounded by a type parameter names its bound's class.
-pub fn receiver_class<'ctx, A>(context: &Context<'ctx, '_, A>, receiver: &TUnion) -> Option<&'ctx ClassLikeMetadata>
-where
-    A: Arena,
-{
+pub fn receiver_class<'ctx>(context: &Context<'ctx, '_>, receiver: &TUnion) -> Option<&'ctx ClassLikeMetadata> {
     expand_receiver(context, receiver).types.iter().find_map(|atomic| match atomic {
         TAtomic::Object(TObject::Named(named)) => context.codebase.get_class_like(named.name),
         TAtomic::GenericParameter(TGenericParameter { constraint, .. }) => receiver_class(context, constraint),
@@ -1462,14 +1398,11 @@ where
 /// - Class template parameters (preserves generics)
 /// - Required interfaces and parent classes (intersection types)
 /// - Method-level where constraints (when `function_like_metadata` is provided)
-pub fn get_this_type<A>(
-    context: &Context<'_, '_, A>,
+pub fn get_this_type(
+    context: &Context<'_, '_>,
     class_like_metadata: &ClassLikeMetadata,
     function_like_metadata: Option<&FunctionLikeMetadata>,
-) -> TObject
-where
-    A: Arena,
-{
+) -> TObject {
     if class_like_metadata.kind.is_enum() {
         return TObject::Enum(TEnum { name: class_like_metadata.original_name, case: None });
     }
@@ -1551,10 +1484,7 @@ where
 
 /// The class `static` names in the body `scope` holds. PHP#'s `Self` is that class with its own type parameters, as
 /// `this` is, spec section 11, so a body checks what it returns as `Self` against `Box<TItem>`, not a bare `Box`.
-pub fn get_scope_static_class_type<A>(context: &Context<'_, '_, A>, scope: &ScopeContext<'_>) -> StaticClassType
-where
-    A: Arena,
-{
+pub fn get_scope_static_class_type(context: &Context<'_, '_>, scope: &ScopeContext<'_>) -> StaticClassType {
     match scope.get_class_like() {
         Some(class) if context.dialect.is_sharp() => {
             StaticClassType::Object(get_this_type(context, class, scope.get_function_like()))
@@ -1624,14 +1554,12 @@ fn add_symbol_references(
 
 /// Flags declared return types that are strictly wider than the union of every
 /// value the body actually returns.
-fn check_return_type_width<'ctx, A>(
-    context: &mut Context<'ctx, '_, A>,
+fn check_return_type_width<'ctx>(
+    context: &mut Context<'ctx, '_>,
     block_context: &BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     function_like_metadata: &'ctx FunctionLikeMetadata,
-) where
-    A: Arena,
-{
+) {
     // Spec section 14.4: a `?` on a PHP# method that never returns null compiles, as in Kotlin and C#, so a PHP# file
     // checks the width only as a PHP file does.
     if !context.settings.find_overly_wide_return_types {
@@ -1691,15 +1619,13 @@ fn check_return_type_width<'ctx, A>(
     }
 }
 
-fn check_return_type_metadata_width<'ctx, A>(
-    context: &mut Context<'ctx, '_, A>,
+fn check_return_type_metadata_width<'ctx>(
+    context: &mut Context<'ctx, '_>,
     block_context: &BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     function_like_metadata: &'ctx FunctionLikeMetadata,
     return_type_metadata: &TypeMetadata,
-) where
-    A: Arena,
-{
+) {
     let declared = &return_type_metadata.type_union;
     if declared.is_mixed()
         || declared.is_void()
@@ -1808,14 +1734,11 @@ fn check_return_type_metadata_width<'ctx, A>(
 /// (returning `None`) when a branch we need to remove can't be unambiguously
 /// located in the source text, e.g. because it's expressed differently than its
 /// canonical id (a type alias, a differently-cased keyword, ...).
-fn get_narrowed_return_type_text<A>(
-    context: &Context<'_, '_, A>,
+fn get_narrowed_return_type_text(
+    context: &Context<'_, '_>,
     return_span: Span,
     unused_atomics: &[&TAtomic],
-) -> Option<String>
-where
-    A: Arena,
-{
+) -> Option<String> {
     let start = return_span.start_offset() as usize;
     let end = return_span.end_offset() as usize;
     let source_text = std::str::from_utf8(context.source_file.contents.get(start..end)?).ok()?;
@@ -1911,14 +1834,12 @@ fn split_top_level_union_members(text: &str) -> Vec<&str> {
     segments
 }
 
-fn check_thrown_types<'ctx, A>(
-    context: &mut Context<'ctx, '_, A>,
+fn check_thrown_types<'ctx>(
+    context: &mut Context<'ctx, '_>,
     block_context: &BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     function_like_metadata: &'ctx FunctionLikeMetadata,
-) where
-    A: Arena,
-{
+) {
     if !context.check_throws() {
         // If the setting is disabled, or the file is PHP#, we skip the check.
         return;
@@ -2005,10 +1926,7 @@ fn check_thrown_types<'ctx, A>(
 /// Returns `true` if the exception is:
 /// - In `unchecked_exception_classes` (exact match only)
 /// - In `unchecked_exceptions` or is a subclass of any exception in that set (hierarchy-aware)
-fn is_exception_unchecked<A>(context: &Context<'_, '_, A>, exception_name: Word) -> bool
-where
-    A: Arena,
-{
+fn is_exception_unchecked(context: &Context<'_, '_>, exception_name: Word) -> bool {
     // A setting names a class-like as written, which the codebase keys, spec section 24, so the PHP# `NotFound` names
     // no `NOTFOUND`.
     let exception = context.codebase.class_key(exception_name);
@@ -2083,16 +2001,14 @@ fn type_contains_function_template_param(
 /// - The PHP# `body`, as `catch (TError error)` names it, since a call can write its type argument
 /// - A bound the checker refused, as `TOther` in `<TOther, THolder : Order & TOther>`, since that bound bounds nothing
 ///   and its refusal settles what it names
-pub fn check_unused_function_template_parameters<'ctx, A>(
-    context: &mut Context<'ctx, '_, A>,
+pub fn check_unused_function_template_parameters<'ctx>(
+    context: &mut Context<'ctx, '_>,
     function_like_metadata: &'ctx FunctionLikeMetadata,
     name_span: Span,
     kind_str: &str,
     display_name: Word,
     body: Option<FunctionLikeBody<'_, '_>>,
-) where
-    A: Arena,
-{
+) {
     if !context.settings.find_unused_definitions {
         return;
     }
@@ -2175,15 +2091,13 @@ pub fn check_unused_function_template_parameters<'ctx, A>(
 }
 
 /// Verifies that a parameter's default value is assignable to the parameter's declared type.
-fn check_parameter_default_value<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn check_parameter_default_value<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     parameter_metadata: &'ctx FunctionLikeParameterMetadata,
     declared_type: &TUnion,
     default_expression: &Expression<'arena>,
     artifacts: &mut AnalysisArtifacts,
-) where
-    A: Arena,
-{
+) {
     check_sharp_literal_kind(context, None, artifacts, default_expression, declared_type);
 
     // A PHP# type holds null only when it is written with `?`, so its `Any` and its type parameters are checked and it
@@ -2256,10 +2170,7 @@ fn check_parameter_default_value<'ctx, 'arena, A>(
 ///
 /// This function scans the type union for unresolved `TReference::Symbol` entries,
 /// which indicate types that were not found during the population phase.
-pub fn report_undefined_type_references<A>(context: &mut Context<'_, '_, A>, type_metadata: &TypeMetadata)
-where
-    A: Arena,
-{
+pub fn report_undefined_type_references(context: &mut Context<'_, '_>, type_metadata: &TypeMetadata) {
     if !type_metadata.inferred {
         report_undefined_types(context, &type_metadata.type_union, type_metadata.span);
     }
@@ -2268,10 +2179,7 @@ where
 /// Reports each type a PHP# bound of `templates` names that no analyzed file or stub declares, once, where the bound is
 /// written, spec section 11. Population reads such a bound as the refused type, so a use of its type parameter reports
 /// nothing more. A bound the checker refuses is the checker's one error.
-pub(crate) fn report_undefined_bound_types<A>(context: &mut Context<'_, '_, A>, templates: &TemplateTypes)
-where
-    A: Arena,
-{
+pub(crate) fn report_undefined_bound_types(context: &mut Context<'_, '_>, templates: &TemplateTypes) {
     for template in templates.values().filter(|template| !template.bound_refused) {
         if let Some(bound) = &template.written_bound {
             report_undefined_type_references(context, bound);
@@ -2281,10 +2189,7 @@ where
 
 /// Reports each type `type_union`, written at `span`, names that no analyzed file or stub declares, a PHP# type in
 /// another case than the type declares among them, which names nothing, spec section 24.
-pub(crate) fn report_undefined_types<A>(context: &mut Context<'_, '_, A>, type_union: &TUnion, span: Span)
-where
-    A: Arena,
-{
+pub(crate) fn report_undefined_types(context: &mut Context<'_, '_>, type_union: &TUnion, span: Span) {
     for type_ref in type_union.get_all_child_nodes() {
         if let TypeRef::Atomic(TAtomic::Reference(TReference::Symbol { name, .. })) = type_ref {
             report_undefined_type(context, *name, span);
@@ -2293,10 +2198,7 @@ where
 }
 
 /// Reports the type `name`, written at `span`, as not found in the codebase.
-pub(crate) fn report_undefined_type<A>(context: &mut Context<'_, '_, A>, name: Word, span: Span)
-where
-    A: Arena,
-{
+pub(crate) fn report_undefined_type(context: &mut Context<'_, '_>, name: Word, span: Span) {
     if report_missing_class(context, name.as_bytes(), span) {
         return;
     }
@@ -2340,14 +2242,11 @@ pub enum HintPlace {
 /// rather than at whichever call first happens to reach it. Returns whether a class in it has the
 /// wrong number of type arguments or none, so a type in a body gives what it tests no type the
 /// next check would report again.
-pub fn report_invalid_template_arguments<A>(
-    context: &mut Context<'_, '_, A>,
+pub fn report_invalid_template_arguments(
+    context: &mut Context<'_, '_>,
     type_metadata: &TypeMetadata,
     place: HintPlace,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     if type_metadata.inferred {
         return false;
     }
@@ -2397,15 +2296,7 @@ where
 /// Spec section 24: `&` joins at most one class with any number of interfaces, as Swift's `Order & Shareable` and
 /// Java's `<T extends Order & Shareable>` do, since an object has one class above it at each step. Reports the PHP#
 /// intersection of `first` and `joined` written at `span` when two of its types are classes, and returns whether it did.
-fn report_classes_joined<A>(
-    context: &mut Context<'_, '_, A>,
-    first: &TNamedObject,
-    joined: &[TAtomic],
-    span: Span,
-) -> bool
-where
-    A: Arena,
-{
+fn report_classes_joined(context: &mut Context<'_, '_>, first: &TNamedObject, joined: &[TAtomic], span: Span) -> bool {
     let codebase = context.codebase;
     let classes: Vec<Word> = std::iter::once(first)
         .chain(joined.iter().filter_map(|atomic| match atomic {
@@ -2439,18 +2330,15 @@ where
 /// from `bounds`, such as a call's receiver type arguments, and from `arguments`. Returns whether their number fits. In
 /// a `.sharp` file the report speaks of type arguments, names classes by their short names, as PHP# writes them, and
 /// names a method with its type parameters where it names one of them, as in `Repository.count<TQuery>`'s `TQuery`.
-pub fn check_template_arguments<A>(
-    context: &mut Context<'_, '_, A>,
+pub fn check_template_arguments(
+    context: &mut Context<'_, '_>,
     owner: impl std::fmt::Display,
     owner_span: Span,
     templates: &TemplateTypes,
     arguments: &[TUnion],
     span: Span,
     bounds: &TemplateResult,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     let codebase = context.codebase;
     let is_sharp = context.dialect.is_sharp();
     let owner = if is_sharp { mago_names::short_name(owner.to_string()) } else { owner.to_string() };
@@ -2620,15 +2508,13 @@ pub(crate) fn is_union_for_a_class_bound(codebase: &CodebaseMetadata, bound: &TU
 /// Reports the union `argument` written at `span` for the type parameter `template_name`, declared at `owner_span`,
 /// whose bound `bound` is a class, as [`is_union_for_a_class_bound`] finds it. `written` is the type to write instead:
 /// the owner with `bound` for that type argument, as `Builder<Maker>`.
-pub(crate) fn report_union_for_a_class_bound<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn report_union_for_a_class_bound(
+    context: &mut Context<'_, '_>,
     template_name: Word,
     (argument, bound): (&TUnion, &TUnion),
     written: &str,
     (span, owner_span): (Span, Span),
-) where
-    A: Arena,
-{
+) {
     let argument = display_type(context, argument);
     let bound = display_type(context, bound);
     context.collector.report_with_code(
@@ -2653,16 +2539,14 @@ pub(crate) fn report_union_for_a_class_bound<A>(
 /// one that marks it `required` declares, and a plain PHP class never does, so a plain PHP class is refused at `span`
 /// as the argument of a type parameter the code of `owner` calls a named constructor through, as Swift refuses a type
 /// that keeps no `required init`.
-fn report_plain_named_constructor_argument<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_plain_named_constructor_argument(
+    context: &mut Context<'_, '_>,
     owner: &str,
     template_name: Word,
     template: &GenericTemplate,
     argument: &TUnion,
     span: Span,
-) where
-    A: Arena,
-{
+) {
     let codebase = context.codebase;
     let (GenericParent::ClassLike(class) | GenericParent::FunctionLike((class, _))) = template.defining_entity;
     let Some((_, _, constructor)) = codebase.get_class_like(class).and_then(|class| {
@@ -2723,14 +2607,12 @@ pub(crate) fn abstract_called_static(
 /// Reports `argument_class` supplied at `span` for `template_name`, whose code calls the static `method` through it,
 /// which the class leaves abstract, as [`abstract_called_static`] finds it. The help names a class below it that
 /// declares the static, when one exists, to pass as itself.
-pub(crate) fn report_abstract_called_static<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn report_abstract_called_static(
+    context: &mut Context<'_, '_>,
     template_name: Word,
     (argument_class, method): (Word, Word),
     span: Span,
-) where
-    A: Arena,
-{
+) {
     let codebase = context.codebase;
     let mut declaring: Vec<Word> = codebase
         .get_all_descendants(argument_class)
@@ -2771,10 +2653,7 @@ pub(crate) fn report_abstract_called_static<A>(
 /// Reports each PHP# `Map` written in `type_union` whose key type has no `==` and `hash()`, or is a struct that holds a
 /// class instance, and each `Set` whose element type does, spec section 12: a `Set`'s element takes exactly what a
 /// `Map`'s key takes. A key type that names no type is reported as a type that cannot be found.
-pub fn report_collection_keys_without_equality<A>(context: &mut Context<'_, '_, A>, type_union: &TUnion, span: Span)
-where
-    A: Arena,
-{
+pub fn report_collection_keys_without_equality(context: &mut Context<'_, '_>, type_union: &TUnion, span: Span) {
     if !context.dialect.is_sharp() {
         return;
     }
@@ -2817,14 +2696,11 @@ where
 /// for a PHP# member, the type its source writes, since a host's refinement, or the result a host takes from the body,
 /// only narrows a valid declaration and never hides an error in it. A PHP# file is then valid or not whatever hosts
 /// are loaded. For plain PHP, `effective`, which its docblock may write.
-pub(crate) fn written_type<'member, A>(
-    context: &Context<'_, '_, A>,
+pub(crate) fn written_type<'member>(
+    context: &Context<'_, '_>,
     effective: &'member TypeMetadata,
     declared: Option<&'member TypeMetadata>,
-) -> &'member TypeMetadata
-where
-    A: Arena,
-{
+) -> &'member TypeMetadata {
     match declared {
         Some(declared) if context.dialect.is_sharp() => declared,
         _ => effective,
@@ -2832,24 +2708,19 @@ where
 }
 
 /// Whether `member_type` is a host's refinement of a PHP# member, which [`report_host_refinement`] reports.
-pub(crate) fn refined_by_host<A>(context: &Context<'_, '_, A>, member_type: &TypeMetadata) -> bool
-where
-    A: Arena,
-{
+pub(crate) fn refined_by_host(context: &Context<'_, '_>, member_type: &TypeMetadata) -> bool {
     context.dialect.is_sharp() && member_type.host_refinement.is_some()
 }
 
 /// Reports each refinement a host gave the result and the parameters of `function_like`, as
 /// [`report_host_refinement`] does, a method without a body included. Plain PHP may pass each parameter of a lambda,
 /// and of a method that isn't private.
-pub(crate) fn report_signature_refinements<'ctx, A>(
-    context: &mut Context<'ctx, '_, A>,
+pub(crate) fn report_signature_refinements<'ctx>(
+    context: &mut Context<'ctx, '_>,
     block_context: &BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     function_like: &FunctionLikeMetadata,
-) where
-    A: Arena,
-{
+) {
     if let Some(refined) =
         function_like.return_type_metadata.as_ref().filter(|refined| refined_by_host(context, refined))
     {
@@ -2890,17 +2761,14 @@ pub(crate) fn report_signature_refinements<'ctx, A>(
 /// type either, since the engine checks each value it takes against `declared` alone. A result may narrow, since the
 /// checker holds the PHP# body to it. Returns whether `refined` is a host's refinement of a PHP# member, which the
 /// caller's own docblock report then leaves alone.
-pub(crate) fn report_host_refinement<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn report_host_refinement(
+    context: &mut Context<'_, '_>,
     member: &str,
     refined: &TypeMetadata,
     declared: Option<&TypeMetadata>,
     expanded: Option<(&TUnion, &TUnion)>,
     plain_gives: bool,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     let Some(refinement) = refined.host_refinement.as_deref().filter(|_| context.dialect.is_sharp()) else {
         return false;
     };
@@ -2955,14 +2823,11 @@ where
 }
 
 /// `function_like` as a message names it: a method through its class, as "`Notice.merged`", and a lambda as "a lambda".
-fn display_signature<A>(
-    context: &Context<'_, '_, A>,
+fn display_signature(
+    context: &Context<'_, '_>,
     block_context: &BlockContext<'_>,
     function_like: &FunctionLikeMetadata,
-) -> String
-where
-    A: Arena,
-{
+) -> String {
     match block_context.scope.get_class_like_name() {
         Some(class) if function_like.kind.is_method() => {
             format!("`{}`", display_member(context, class, function_like.original_name))
@@ -2972,15 +2837,12 @@ where
 }
 
 /// `parameter` of `function_like` as a message names it: "the parameter `extra` of `Notice.merged`".
-fn display_parameter<A>(
-    context: &Context<'_, '_, A>,
+fn display_parameter(
+    context: &Context<'_, '_>,
     block_context: &BlockContext<'_>,
     function_like: &FunctionLikeMetadata,
     parameter: &FunctionLikeParameterMetadata,
-) -> String
-where
-    A: Arena,
-{
+) -> String {
     format!(
         "the parameter `{}` of {}",
         display_variable_name(context, parameter.get_name().0),

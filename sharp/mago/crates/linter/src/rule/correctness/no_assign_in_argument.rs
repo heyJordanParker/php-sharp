@@ -1,5 +1,4 @@
 use indoc::indoc;
-use mago_allocator::Arena;
 use schemars::JsonSchema;
 
 use mago_reporting::Annotation;
@@ -90,10 +89,7 @@ impl LintRule for NoAssignInArgumentRule {
         Self { meta: Self::meta(), cfg: settings.config }
     }
 
-    fn check<'arena, A>(&self, ctx: &mut LintContext<'_, 'arena, A>, node: Node<'_, 'arena>)
-    where
-        A: Arena,
-    {
+    fn check<'arena>(&self, ctx: &mut LintContext<'_, 'arena>, node: Node<'_, 'arena>) {
         match node {
             Node::ArgumentList(list) => {
                 for argument in list.arguments.iter() {
@@ -117,14 +113,12 @@ impl LintRule for NoAssignInArgumentRule {
 }
 
 impl NoAssignInArgumentRule {
-    fn check_expression_for_assignment<'arena, A>(
+    fn check_expression_for_assignment<'arena>(
         &self,
-        ctx: &mut LintContext<'_, 'arena, A>,
+        ctx: &mut LintContext<'_, 'arena>,
         expression: &Expression<'arena>,
         argument_list_span: Span,
-    ) where
-        A: Arena,
-    {
+    ) {
         if let Some(assignment) = get_assignment_from_expression(expression) {
             let mut issue = Issue::new(self.cfg.level(), "Avoid assignments in function call arguments.")
                     .with_code(self.meta.code)

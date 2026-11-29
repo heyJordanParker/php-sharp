@@ -6,7 +6,6 @@ use foldhash::HashSet;
 use foldhash::fast::RandomState;
 use indexmap::IndexMap;
 use itertools::Itertools;
-use mago_allocator::Arena;
 
 use mago_bytes::BytesDisplay;
 use mago_codex::context::ScopeContext;
@@ -149,16 +148,14 @@ pub mod r#struct;
 pub mod unused_members;
 
 /// Reports a duplicate definition issue for class-like types, naming the class-like as the analyzed file writes it.
-fn report_duplicate_definition<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_duplicate_definition(
+    context: &mut Context<'_, '_>,
     title: &str,
     kind: &str,
     name: Word,
     duplicate_span: Span,
     original_span: Span,
-) where
-    A: Arena,
-{
+) {
     // Spec section 23: a class-like a project declares in the standard library's namespace is refused for that, and the
     // library's class-like keeps the name.
     let full_name = name.as_bytes();
@@ -216,10 +213,7 @@ fn report_duplicate_definition<A>(
 /// Where the declaration at `original_span` that keeps a duplicated name is, as a duplicate's error says it: in the
 /// file the codebase names, the one whose name sorts first, as "in `app/Shop/Cart.sharp`", or "elsewhere" in a file
 /// it names none for, a built-in's.
-pub(crate) fn defined_in<A>(context: &Context<'_, '_, A>, original_span: Span) -> String
-where
-    A: Arena,
-{
+pub(crate) fn defined_in(context: &Context<'_, '_>, original_span: Span) -> String {
     context
         .codebase
         .file_name(original_span.file_id)
@@ -229,13 +223,11 @@ where
 /// Refuses a class-like whose full name is also a namespace, as `App\Tenant\Store` is beside a class in
 /// `App\Tenant\Store\`, when either is PHP#: spec section 23. A plain PHP class may still share its name with a
 /// namespace of plain PHP, as PHP allows.
-fn report_class_like_named_as_a_namespace<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_class_like_named_as_a_namespace(
+    context: &mut Context<'_, '_>,
     class_like_metadata: &ClassLikeMetadata,
     name_span: Span,
-) where
-    A: Arena,
-{
+) {
     let name = class_like_metadata.name;
     // The codebase keeps a namespace after its last class-like leaves it, so the class-likes decide.
     if !context.codebase.namespace_exists(name) {
@@ -294,13 +286,11 @@ fn report_class_like_named_as_a_namespace<A>(
 /// Refuses a PHP# class-like whose namespace, or a namespace above it, is the full name of a plain PHP class-like:
 /// spec section 23 counts plain PHP classes the checker sees. The plain PHP file reports the clash as well, but
 /// `mago compile` prints only `.sharp` files' errors, so the PHP# file reports it too.
-fn report_namespace_named_as_a_plain_php_class_like<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_namespace_named_as_a_plain_php_class_like(
+    context: &mut Context<'_, '_>,
     class_like_metadata: &ClassLikeMetadata,
     name_span: Span,
-) where
-    A: Arena,
-{
+) {
     if !context.dialect.is_sharp() {
         return;
     }
@@ -528,13 +518,11 @@ fn type_contains_template_param(type_union: &TUnion, param_name: Word, defining_
 ///
 /// A PHP# interface's type parameter is always used, since each implementer gives it a type argument that reflection
 /// and `is` read.
-fn check_unused_template_parameters<'ctx, A>(
-    context: &mut Context<'ctx, '_, A>,
+fn check_unused_template_parameters<'ctx>(
+    context: &mut Context<'ctx, '_>,
     class_like_metadata: &'ctx ClassLikeMetadata,
     members: &[ClassLikeMember<'_>],
-) where
-    A: Arena,
-{
+) {
     if !context.settings.find_unused_definitions {
         return;
     }
@@ -652,15 +640,12 @@ fn check_unused_template_parameters<'ctx, A>(
 }
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for Class<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         let name = context.resolved_names.get(&self.name);
 
         let Some(class_like_metadata) = context.codebase.get_class_like(word(name)) else {
@@ -812,15 +797,12 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Class<'arena> {
 }
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for Interface<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         let name = context.resolved_names.get(&self.name);
         let Some(class_like_metadata) = context.codebase.get_class_like(word(name)) else {
             tracing::warn!("Interface {} not found in codebase", BytesDisplay(name));
@@ -902,15 +884,12 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Interface<'arena> {
 /// A PHP# event, spec section 15, analyzes as the final class it runs as, whose constructor's parameters are its
 /// get-only properties. Its header names interfaces only, because no event extends another.
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for Event<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         _block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         // The scanner registers every event, or the class-like declared first under its name.
         let name = context.resolved_names.get(&self.name);
 
@@ -921,15 +900,12 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Event<'arena> {
     }
 }
 
-fn analyze_event<'ctx, 'arena, A>(
+fn analyze_event<'ctx, 'arena>(
     event: &Event<'arena>,
     class_like_metadata: &'ctx ClassLikeMetadata,
-    context: &mut Context<'ctx, 'arena, A>,
+    context: &mut Context<'ctx, 'arena>,
     artifacts: &mut AnalysisArtifacts,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     // An interface or a class declared first in the file under the event's name keeps it, and has no constructor.
     if class_like_metadata.span != event.span() {
         let name = class_like_metadata.original_name;
@@ -1001,15 +977,12 @@ where
 }
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for Trait<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         let name = context.resolved_names.get(&self.name);
         let Some(class_like_metadata) = context.codebase.get_class_like(word(name)) else {
             tracing::warn!("Trait {} not found in codebase", BytesDisplay(name));
@@ -1084,15 +1057,12 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Trait<'arena> {
 /// `Module.sharp` is also its namespace's class-like `Module`, and its laws are analyzed as a class's. Semantics
 /// already refused a module its file can't hold, and the scanner registered none.
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for Module<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         _block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         let span = self.span();
         let Some(module) = context.codebase.modules.iter().find(|module| module.span == span) else {
             return Ok(());
@@ -1112,16 +1082,13 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Module<'arena> {
     }
 }
 
-fn analyze_module<'ctx, 'arena, A>(
+fn analyze_module<'ctx, 'arena>(
     module: &Module<'arena>,
     name: Word,
     class_like_metadata: &'ctx ClassLikeMetadata,
-    context: &mut Context<'ctx, 'arena, A>,
+    context: &mut Context<'ctx, 'arena>,
     artifacts: &mut AnalysisArtifacts,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     if class_like_metadata.span != module.span() {
         report_duplicate_definition(context, "Module", "module", name, module.span(), class_like_metadata.span);
         return Ok(());
@@ -1142,15 +1109,12 @@ where
 }
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for Enum<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         let name = context.resolved_names.get(&self.name);
 
         let Some(class_like_metadata) = context.codebase.get_class_like(word(name)) else {
@@ -1221,14 +1185,12 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Enum<'arena> {
     }
 }
 
-fn check_duplicate_enum_case_values<'arena, A>(
-    context: &mut Context<'_, 'arena, A>,
+fn check_duplicate_enum_case_values<'arena>(
+    context: &mut Context<'_, 'arena>,
     artifacts: &AnalysisArtifacts,
     enum_name: &[u8],
     r#enum: &Enum<'arena>,
-) where
-    A: Arena,
-{
+) {
     let mut seen: Vec<(Word, &[u8], Span)> = Vec::new();
 
     for member in &r#enum.members {
@@ -1291,8 +1253,8 @@ fn check_duplicate_enum_case_values<'arena, A>(
     }
 }
 
-pub(crate) fn analyze_class_like<'ctx, 'ast, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub(crate) fn analyze_class_like<'ctx, 'ast, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     artifacts: &mut AnalysisArtifacts,
     name_span: Option<Span>,
     declaration_span: Span,
@@ -1301,10 +1263,7 @@ pub(crate) fn analyze_class_like<'ctx, 'ast, 'arena, A>(
     inheritance_ast: Option<&'ast Inheritance<'arena>>,
     class_like_metadata: &'ctx ClassLikeMetadata,
     members: &'ast [ClassLikeMember<'arena>],
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     if context.settings.diff && context.codebase.safe_symbols.contains(&class_like_metadata.name) {
         return Ok(());
     }
@@ -1879,10 +1838,7 @@ where
 /// `IteratorAggregate<int, T>`, declares or inherits `Iterable<T> elements()`, the one member a loop, `toList()` and the
 /// lazy operations read. An abstract class may leave it to its subclasses. A class without one is refused with the
 /// member to declare, and one whose `elements()` returns no `Iterable<T>` with the type it returns.
-fn check_sharp_elements<A>(context: &mut Context<'_, '_, A>, class_like_metadata: &ClassLikeMetadata)
-where
-    A: Arena,
-{
+fn check_sharp_elements(context: &mut Context<'_, '_>, class_like_metadata: &ClassLikeMetadata) {
     let iterated = word("iteratoraggregate");
     if !context.codebase.is_sharp_iterable(class_like_metadata.name) {
         return;
@@ -1960,10 +1916,7 @@ where
 /// in a project, as too wide does, since a library's callers are unknown: an interface's members count, and an
 /// `internal` or private member, an `internal` class's members and an override, which keeps its parent's types, as
 /// a plain PHP parent's `mixed` is `Any?`, are exempt.
-fn check_public_types_named<A>(context: &mut Context<'_, '_, A>, class: &ClassLikeMetadata)
-where
-    A: Arena,
-{
+fn check_public_types_named(context: &mut Context<'_, '_>, class: &ClassLikeMetadata) {
     if !class.flags.is_project() || class.flags.is_internal_reach() {
         return;
     }
@@ -2046,10 +1999,7 @@ fn unnamed_type(atomic: &TAtomic) -> Option<&TAtomic> {
 /// each error with an annotation at `class_span` that names the class, as a signature check's has. The engine links the
 /// class against the PHP# type, spec section 22, and `mago compile` refuses each error in it that names the class and a
 /// PHP# declaration, as `IncrementalAnalysisService::unlinkable_plain_php_classes` finds them.
-fn report_in_class<A>(context: &mut Context<'_, '_, A>, class_span: Span, name: Word)
-where
-    A: Arena,
-{
+fn report_in_class(context: &mut Context<'_, '_>, class_span: Span, name: Word) {
     let issues = context.collector.finish_recording().unwrap_or_default();
     context.collector.extend(issues.into_iter().map(|issue| {
         if issue.level < Level::Error || issue.annotations.iter().any(|annotation| annotation.span == class_span) {
@@ -2066,10 +2016,7 @@ where
 /// as the method and a read as the field, as Eloquent's `$casts` and `casts()` are, so the class overrides either one.
 /// An ancestor's private member is not among the members the class inherits, and two members of one body are the
 /// semantics check's. A method's name is the class's key of it, spec section 24.
-fn report_members_named_like_inherited_members<A>(context: &mut Context<'_, '_, A>, class: &ClassLikeMetadata)
-where
-    A: Arena,
-{
+fn report_members_named_like_inherited_members(context: &mut Context<'_, '_>, class: &ClassLikeMetadata) {
     let is_own = |declaring: Word| context.codebase.class_key(declaring) == class.name;
 
     let mut clashes = vec![];
@@ -2125,14 +2072,11 @@ where
 /// Reports a plain PHP class, declared at `span`, that implements a PHP# interface with default bodies without using
 /// the interface's trait `<Interface>\Defaults`, through which alone it gets them, spec section 22, and returns those
 /// traits, whose methods need no report of their own.
-fn report_missing_defaults<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_missing_defaults(
+    context: &mut Context<'_, '_>,
     class_like_metadata: &ClassLikeMetadata,
     span: Span,
-) -> Vec<Word>
-where
-    A: Arena,
-{
+) -> Vec<Word> {
     if context.dialect.is_sharp() || !class_like_metadata.kind.is_class() {
         return Vec::new();
     }
@@ -2172,17 +2116,15 @@ where
 /// Reports a PHP# class or event, declared at `span`, that does not give the property `property_name` that `parent`
 /// states at `stated`. An event gives its properties through its parameters, which are set once, by `new`, spec
 /// section 15, so it cannot give a property stated with `set`.
-fn report_unstated_property<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_unstated_property(
+    context: &mut Context<'_, '_>,
     class_like_metadata: &ClassLikeMetadata,
     span: Span,
     parent: &ClassLikeMetadata,
     property_name: Word,
     parent_property: &PropertyMetadata,
     stated: Span,
-) where
-    A: Arena,
-{
+) {
     let name = display_class_like_name(context, class_like_metadata.original_name);
     let property = display_property_name(context, property_name);
     let mixed = get_mixed();
@@ -2222,17 +2164,15 @@ fn report_unstated_property<A>(
 /// Reports each case of the PHP# enum `enum_metadata`, among its `members`, that gives no value to the property
 /// `property_name` that `parent` states at `stated`, which neither the enum nor the case declares: every case is a value
 /// of the interface, spec sections 20 and 22, and a case gives the property by a field of its name.
-fn report_cases_without_property<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_cases_without_property(
+    context: &mut Context<'_, '_>,
     enum_metadata: &ClassLikeMetadata,
     members: &[ClassLikeMember<'_>],
     parent: &ClassLikeMetadata,
     property_name: Word,
     parent_property: &PropertyMetadata,
     stated: Span,
-) where
-    A: Arena,
-{
+) {
     let enum_name = display_class_like_name(context, enum_metadata.original_name);
     let property = display_property_name(context, property_name);
     let parent_name = display_class_like_name(context, parent.original_name);
@@ -2307,15 +2247,12 @@ fn inheritance_cycle<'ctx>(
 /// Reports `class_like` when it inherits from itself through the bases its header names, as C#'s CS0146 and Java
 /// refuse, at the header name that starts the chain, and returns that name. The populator links no type as its own
 /// base, so a class that names itself is still among its interfaces.
-fn report_inheritance_cycle<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_inheritance_cycle(
+    context: &mut Context<'_, '_>,
     class_like: &ClassLikeMetadata,
     extended_types: &[Identifier<'_>],
     implemented_types: &[Identifier<'_>],
-) -> Option<Word>
-where
-    A: Arena,
-{
+) -> Option<Word> {
     let chain = inheritance_cycle(context.codebase, class_like)?;
     let start = chain[1].name;
     let written = extended_types
@@ -2338,13 +2275,11 @@ where
 }
 
 #[allow(clippy::unwrap_used)]
-fn check_class_like_extends<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn check_class_like_extends<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     class_like_metadata: &'ctx ClassLikeMetadata,
     extended_types: &[Identifier<'arena>],
-) where
-    A: Arena,
-{
+) {
     // This check only applies to classes and interfaces, which can use `extends`.
     if !class_like_metadata.kind.is_class() && !class_like_metadata.kind.is_interface() {
         return;
@@ -2579,14 +2514,12 @@ fn check_class_like_extends<'ctx, 'arena, A>(
 }
 
 /// Reports `class`, which implements the sealed `interface` at `span` from another namespace, spec section 20.1.
-fn report_outside_implementer<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_outside_implementer(
+    context: &mut Context<'_, '_>,
     class: &ClassLikeMetadata,
     interface: &ClassLikeMetadata,
     span: Span,
-) where
-    A: Arena,
-{
+) {
     let (class_name, interface_name) =
         (dotted(class.original_name.as_bytes()), dotted(interface.original_name.as_bytes()));
     let namespace = interface_name.rsplit_once('.').map_or("", |(namespace, _)| namespace);
@@ -2605,13 +2538,11 @@ fn report_outside_implementer<A>(
 /// Spec section 19: every type that implements an interface that extends `Equatable` has `==`, so the interface's values
 /// compare by their own types'. A class-like without it, as [`missing_equality`] decides, is refused at the first
 /// interface of its header that extends `Equatable`.
-fn report_implementer_without_equality<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_implementer_without_equality(
+    context: &mut Context<'_, '_>,
     class_like_metadata: &ClassLikeMetadata,
     implemented_types: &[Identifier<'_>],
-) where
-    A: Arena,
-{
+) {
     let Some((interface, span)) = implemented_types.iter().find_map(|implemented_type| {
         let interface = context.codebase.get_class_like(word(context.resolved_names.get(implemented_type)))?;
 
@@ -2644,15 +2575,13 @@ fn report_implementer_without_equality<A>(
 }
 
 #[allow(clippy::unwrap_used)]
-fn check_class_like_implements<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn check_class_like_implements<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     artifacts: &mut AnalysisArtifacts,
     class_like_metadata: &'ctx ClassLikeMetadata,
     implemented_types: &[Identifier<'arena>],
     checked_signatures: &mut HashSet<(Word, Word)>,
-) where
-    A: Arena,
-{
+) {
     // This check only applies to classes and enums, which can use `implements`.
     if !class_like_metadata.kind.is_class() && !class_like_metadata.kind.is_enum() {
         // A separate check in the semantic analyzer will catch `implements` on an invalid type like a trait or interface.
@@ -2850,13 +2779,11 @@ fn check_class_like_implements<'ctx, 'arena, A>(
 }
 
 #[allow(clippy::unwrap_used)]
-fn check_class_like_use<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn check_class_like_use<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     class_like_metadata: &'ctx ClassLikeMetadata,
     used_types: &[&Identifier<'arena>],
-) where
-    A: Arena,
-{
+) {
     let using_kind_str = class_like_metadata.kind.as_str();
     let using_kind_capitalized =
         format!("{}{}", using_kind_str.chars().next().unwrap().to_uppercase(), &using_kind_str[1..]);
@@ -3017,15 +2944,13 @@ impl HasSpan for InheritanceKind {
     }
 }
 
-fn check_template_parameters<'ctx, A>(
-    context: &mut Context<'ctx, '_, A>,
+fn check_template_parameters<'ctx>(
+    context: &mut Context<'ctx, '_>,
     class_like_metadata: &'ctx ClassLikeMetadata,
     parent_metadata: &'ctx ClassLikeMetadata,
     actual_parameters_count: usize,
     inheritance: InheritanceKind,
-) where
-    A: Arena,
-{
+) {
     let expected_parameters_count = parent_metadata.template_types.len();
     let min_required_parameters_count =
         parent_metadata.template_types.values().take_while(|t| t.default.is_none()).count();
@@ -3381,12 +3306,10 @@ fn should_skip_enum_builtin_interface(class_like_metadata: &ClassLikeMetadata, i
     class_like_metadata.kind.is_enum() && (interface_fqcn == b"backedenum" || interface_fqcn == b"unitenum")
 }
 
-fn check_template_variance_positions<'ctx, A>(
-    context: &mut Context<'ctx, '_, A>,
+fn check_template_variance_positions<'ctx>(
+    context: &mut Context<'ctx, '_>,
     class_like_metadata: &'ctx ClassLikeMetadata,
-) where
-    A: Arena,
-{
+) {
     if class_like_metadata.template_variance.is_empty() {
         return;
     }
@@ -3481,13 +3404,11 @@ fn check_template_variance_positions<'ctx, A>(
 
 /// Checks spec section 11.1 on every member of a PHP# class or interface another class reaches, and on the generic
 /// types of its header: an `out` type parameter is only handed out, and an `in` type parameter is only taken in.
-fn check_sharp_template_variance<A>(
-    context: &mut Context<'_, '_, A>,
+fn check_sharp_template_variance(
+    context: &mut Context<'_, '_>,
     class_like_metadata: &ClassLikeMetadata,
     inheritance: Option<&Inheritance<'_>>,
-) where
-    A: Arena,
-{
+) {
     if !class_like_metadata.template_variance.iter().any(|variance| !variance.is_invariant()) {
         return;
     }
@@ -3528,14 +3449,12 @@ fn check_sharp_template_variance<A>(
 /// header, as `Strings : Ints, Feeder<string>` does when `Ints` is a `Feeder<int>`. It implements it once, as a header
 /// that names it twice is refused, so the refusal names each way it is reached. Each method of the class-like reached
 /// twice is marked checked, since its return type merges to `never` and reports nothing true.
-fn check_sharp_reached_twice<A>(
-    context: &mut Context<'_, '_, A>,
+fn check_sharp_reached_twice(
+    context: &mut Context<'_, '_>,
     class_like_metadata: &ClassLikeMetadata,
     inheritance: Option<&Inheritance<'_>>,
     checked_signatures: &mut HashSet<(Word, Word)>,
-) where
-    A: Arena,
-{
+) {
     let header: Vec<&ClassLikeMetadata> = inheritance
         .iter()
         .flat_map(|inheritance| inheritance.names())
@@ -3614,12 +3533,7 @@ fn check_sharp_reached_twice<A>(
 /// inherits a method whose return positions merge (by intersection) to an
 /// uninhabited type, so no class could ever implement it. A class that declares
 /// the method itself is left to the per-path override checks.
-fn check_uninhabitable_diamonds<'ctx, A>(
-    context: &mut Context<'ctx, '_, A>,
-    class_like_metadata: &'ctx ClassLikeMetadata,
-) where
-    A: Arena,
-{
+fn check_uninhabitable_diamonds<'ctx>(context: &mut Context<'ctx, '_>, class_like_metadata: &'ctx ClassLikeMetadata) {
     if class_like_metadata.template_extended_parameter_paths.is_empty() {
         return;
     }
@@ -3695,14 +3609,12 @@ fn check_uninhabitable_diamonds<'ctx, A>(
 /// Spec section 19: a subclass inherits its parent's operators, which are static, and PHP# has no overloading by
 /// parameter types, so a class cannot declare an operator a parent declares. Each refusal marks the parent's method
 /// checked, so `check_abstract_method_signatures` does not report the same declaration as a final-method override.
-fn check_inherited_operators<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn check_inherited_operators<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     class_like_metadata: &'ctx ClassLikeMetadata,
     members: &[ClassLikeMember<'arena>],
     checked_signatures: &mut HashSet<(Word, Word)>,
-) where
-    A: Arena,
-{
+) {
     let Some(parent) =
         class_like_metadata.direct_parent_class.and_then(|parent| context.codebase.get_class_like(parent))
     else {
@@ -3739,14 +3651,12 @@ fn check_inherited_operators<'ctx, 'arena, A>(
     }
 }
 
-fn check_abstract_method_signatures<'ctx, A>(
-    context: &mut Context<'ctx, '_, A>,
+fn check_abstract_method_signatures<'ctx>(
+    context: &mut Context<'ctx, '_>,
     artifacts: &mut AnalysisArtifacts,
     class_like_metadata: &'ctx ClassLikeMetadata,
     checked_signatures: &mut HashSet<(Word, Word)>,
-) where
-    A: Arena,
-{
+) {
     for (method_name_atom, overridden_method_ids) in &class_like_metadata.overridden_method_ids {
         let method_name_str = method_name_atom.as_ref();
 
@@ -3901,13 +3811,11 @@ fn check_abstract_method_signatures<'ctx, A>(
     }
 }
 
-fn check_trait_method_conflicts<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn check_trait_method_conflicts<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     class_like_metadata: &'ctx ClassLikeMetadata,
     trait_uses: &[(Span, Vec<&Identifier<'arena>>)],
-) where
-    A: Arena,
-{
+) {
     let trait_uses = resolve_trait_uses(context, trait_uses);
 
     for i in 0..trait_uses.len() {
@@ -4038,14 +3946,12 @@ fn check_trait_method_conflicts<'ctx, 'arena, A>(
     }
 }
 
-fn check_trait_property_conflicts<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn check_trait_property_conflicts<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     class_like_metadata: &'ctx ClassLikeMetadata,
     trait_uses: &[(Span, Vec<&Identifier<'arena>>)],
     members: &[ClassLikeMember<'arena>],
-) where
-    A: Arena,
-{
+) {
     let trait_uses = resolve_trait_uses(context, trait_uses);
 
     let mut class_properties: IndexMap<Word, &PropertyMetadata> = IndexMap::new();
@@ -4250,17 +4156,15 @@ fn check_property_compatibility(prop1: &PropertyMetadata, prop2: &PropertyMetada
     Ok(())
 }
 
-fn report_trait_property_conflict<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_trait_property_conflict(
+    context: &mut Context<'_, '_>,
     class_name: Word,
     property_name: Word,
     trait1_name: Word,
     trait2_name: Word,
     conflict_span: Span,
     conflict: PropertyConflict,
-) where
-    A: Arena,
-{
+) {
     let conflict_description = conflict.describe();
     let issue_code = conflict.get_issue_code();
 
@@ -4460,10 +4364,7 @@ fn widens_parameter(
 /// of the method checks its result against one member's type, so the members agree on it. A generic member's type
 /// parameters are the first member's in the same place, as an override's are its parent's, so two members that
 /// declare one generic signature agree.
-fn check_untyped_implementations<A>(context: &mut Context<'_, '_, A>, class: &ClassLikeMetadata, class_span: Span)
-where
-    A: Arena,
-{
+fn check_untyped_implementations(context: &mut Context<'_, '_>, class: &ClassLikeMetadata, class_span: Span) {
     let codebase = context.codebase;
     for (method_id, method) in class
         .declaring_method_ids
@@ -4527,15 +4428,13 @@ where
     }
 }
 
-fn check_interface_method_signatures<'ctx, A>(
-    context: &mut Context<'ctx, '_, A>,
+fn check_interface_method_signatures<'ctx>(
+    context: &mut Context<'ctx, '_>,
     artifacts: &mut AnalysisArtifacts,
     class_like_metadata: &'ctx ClassLikeMetadata,
     interface_metadata: &'ctx ClassLikeMetadata,
     checked_signatures: &mut HashSet<(Word, Word)>,
-) where
-    A: Arena,
-{
+) {
     for (method_name_atom, interface_method_id) in &interface_metadata.declaring_method_ids {
         let method_name_str = method_name_atom.as_ref();
         let interface_fqcn_word = interface_method_id.get_class_name();
@@ -4648,15 +4547,13 @@ fn check_interface_method_signatures<'ctx, A>(
 /// Runs `report`, the signature checks of `method`, which `method_class` gives `class_like_metadata`, with the span its
 /// reports go at, and reports what it reports. PHP links a method a plain PHP trait gives the class as the class's own,
 /// so its mismatch is the class's, reported at the class's name with the trait's method beside it, naming the trait.
-fn report_method_signature<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn report_method_signature<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     class_like_metadata: &ClassLikeMetadata,
     method_class: Word,
     method: &FunctionLikeMetadata,
-    report: impl FnOnce(&mut Context<'ctx, 'arena, A>, Span),
-) where
-    A: Arena,
-{
+    report: impl FnOnce(&mut Context<'ctx, 'arena>, Span),
+) {
     let method_span = method.name_span.unwrap_or(method.span);
     let trait_name = context
         .codebase
@@ -4684,17 +4581,14 @@ fn report_method_signature<'ctx, 'arena, A>(
 /// spec section 9.1, and returns whether it did. PHP refuses the pair, a static and an instance method of one name, so
 /// the class is refused once, in the words the user wrote, and the signature checks that would follow are skipped. Two
 /// named constructors of one name are a subclass's own, checked as any static method pair is.
-fn report_named_constructor_clash<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_named_constructor_clash(
+    context: &mut Context<'_, '_>,
     child_class: &ClassLikeMetadata,
     child_method: &FunctionLikeMetadata,
     parent_class: &ClassLikeMetadata,
     parent_method: &FunctionLikeMetadata,
     primary_span: Span,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     let child_is_constructor = child_method.flags.is_named_constructor();
     if child_is_constructor == parent_method.flags.is_named_constructor() {
         return false;
@@ -4741,13 +4635,11 @@ pub(crate) fn requiring_class(
 /// Reports a PHP# class with objects of its own that inherits a `required` named constructor instead of declaring its
 /// own, spec section 11, as Swift requires each subclass to provide a `required init`. A named constructor is not
 /// inherited, and `new TItem.fromJson(…)` can create any class below the one that requires it.
-fn check_required_named_constructors<A>(
-    context: &mut Context<'_, '_, A>,
+fn check_required_named_constructors(
+    context: &mut Context<'_, '_>,
     class_like_metadata: &ClassLikeMetadata,
     span: Span,
-) where
-    A: Arena,
-{
+) {
     if class_like_metadata.flags.is_abstract() {
         return;
     }
@@ -4783,14 +4675,11 @@ fn check_required_named_constructors<A>(
 /// The class whose own constructor is written `required` nearest above the PHP# class `class_like_metadata`, when
 /// `method_name` is the constructor, spec section 25: `new Self(…)` creates any class below it with the arguments that
 /// constructor takes, so each constructor below it is compared with that one, not with its parent's.
-fn required_constructor_class<A>(
-    context: &Context<'_, '_, A>,
+fn required_constructor_class(
+    context: &Context<'_, '_>,
     class_like_metadata: &ClassLikeMetadata,
     method_name: Word,
-) -> Option<Word>
-where
-    A: Arena,
-{
+) -> Option<Word> {
     if !class_like_metadata.flags.is_sharp() || method_name.as_bytes() != b"__construct" {
         return None;
     }
@@ -4811,17 +4700,15 @@ where
 /// that constructor leaves out, whether it adds one or drops the default the `required` constructor gives. The message
 /// names the shortest `new Self(…)`, and the code stays the one the signature check found. A parameter without a type,
 /// which only a file the parser refused declares, reads as `Any?`.
-fn report_required_constructor_mismatch<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_required_constructor_mismatch(
+    context: &mut Context<'_, '_>,
     child_name: &Word,
     parent_name: &Word,
     child_method: &FunctionLikeMetadata,
     parent_method: &FunctionLikeMetadata,
     incompatibility: method_signature::SignatureCompatibilityIssue,
     primary_span: Span,
-) where
-    A: Arena,
-{
+) {
     use method_signature::SignatureCompatibilityIssue;
 
     let name = |parameter: &FunctionLikeParameterMetadata| {
@@ -4896,17 +4783,15 @@ fn report_required_constructor_mismatch<A>(
     );
 }
 
-fn report_signature_compatibility_issue<'ctx, A>(
-    context: &mut Context<'ctx, '_, A>,
+fn report_signature_compatibility_issue<'ctx>(
+    context: &mut Context<'ctx, '_>,
     child_class: &'ctx ClassLikeMetadata,
     parent_class: &'ctx ClassLikeMetadata,
     method_name: Word,
     child_method: &FunctionLikeMetadata,
     incompatibility: SignatureCompatibilityIssue,
     primary_span: Span,
-) where
-    A: Arena,
-{
+) {
     let child_name = display_class_like_name(context, child_class.original_name);
     let parent_name = display_class_like_name(context, parent_class.original_name);
     let child_class_span = child_class.name_span.unwrap_or(child_class.span);
@@ -5402,15 +5287,13 @@ fn report_signature_compatibility_issue<'ctx, A>(
 ///
 /// Parameters and returns already get this check; a property never did, so a `@var` narrowing a
 /// native type to something unrelated was silently trusted everywhere the property was read.
-fn report_property_type_mismatch<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_property_type_mismatch(
+    context: &mut Context<'_, '_>,
     class_like_metadata: &ClassLikeMetadata,
     property: &PropertyMetadata,
     docblock_type: &TypeMetadata,
     native_type: &TypeMetadata,
-) where
-    A: Arena,
-{
+) {
     let options = TypeExpansionOptions {
         self_class: Some(class_like_metadata.name),
         static_class_type: StaticClassType::Name(class_like_metadata.name),
@@ -5460,13 +5343,11 @@ fn report_property_type_mismatch<A>(
 /// The members these tags declare have no CST of their own, so they are never
 /// visited by the analyzers that perform this check for real methods and
 /// properties.
-fn check_docblock_declared_members<A>(
-    context: &mut Context<'_, '_, A>,
+fn check_docblock_declared_members(
+    context: &mut Context<'_, '_>,
     class_like_metadata: &ClassLikeMetadata,
     declaration_span: Span,
-) where
-    A: Arena,
-{
+) {
     for pseudo_method_name in &class_like_metadata.pseudo_methods {
         let Some(metadata) = context.codebase.function_likes.get(&(class_like_metadata.name, *pseudo_method_name))
         else {
@@ -5510,16 +5391,14 @@ fn check_docblock_declared_members<A>(
 
 /// Reports a PHP# override of a plain PHP property whose type `declaring_type` does not fit `parent_type`, the parent's
 /// type at `parent_span`, which `parent_label` names, as in "the parent's `@var` type", and `note` explains.
-fn report_unfit_override<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_unfit_override(
+    context: &mut Context<'_, '_>,
     (child_display, parent_display): (&str, &str),
     declaring_type: &TypeMetadata,
     (parent_type, parent_span): (&TUnion, Span),
     parent_label: &str,
     note: &'static str,
-) where
-    A: Arena,
-{
+) {
     if is_type_compatible(context.codebase, context.dialect, &declaring_type.type_union, parent_type) {
         return;
     }
@@ -5545,15 +5424,13 @@ fn report_unfit_override<A>(
 /// Reports a PHP# override of a plain PHP property that has no `set`, an `init`, or a `set` narrower than the parent's,
 /// spec section 6.1. The parent's own code writes the property at any time, which a get-only or an `init` property
 /// promises no code does, and an override may widen an access level but never narrow one.
-fn report_plain_php_override_set<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_plain_php_override_set(
+    context: &mut Context<'_, '_>,
     property: &PropertyMetadata,
     parent: &PropertyMetadata,
     (child_display, parent_display, parent_class): (&str, &str, Word),
     (span, parent_span): (Span, Span),
-) where
-    A: Arena,
-{
+) {
     let settable = |property: &PropertyMetadata| {
         !property.flags.is_readonly()
             && !property.flags.is_init()
@@ -5593,12 +5470,7 @@ fn report_plain_php_override_set<A>(
 }
 
 #[allow(clippy::similar_names)]
-fn check_class_like_properties<'ctx, A>(
-    context: &mut Context<'ctx, '_, A>,
-    class_like_metadata: &'ctx ClassLikeMetadata,
-) where
-    A: Arena,
-{
+fn check_class_like_properties<'ctx>(context: &mut Context<'ctx, '_>, class_like_metadata: &'ctx ClassLikeMetadata) {
     if class_like_metadata.kind.is_enum() {
         return;
     }
@@ -6261,10 +6133,7 @@ fn check_class_like_properties<'ctx, A>(
 /// the engine links the class against it. A property the class declares answers to every interface above it. One it
 /// inherits answers to the interfaces the class names itself, because a base class that names an interface answers for
 /// it there. A base class's `private` property counts, as PHP links against it too.
-fn check_interface_properties<A>(context: &mut Context<'_, '_, A>, class_like_metadata: &ClassLikeMetadata)
-where
-    A: Arena,
-{
+fn check_interface_properties(context: &mut Context<'_, '_>, class_like_metadata: &ClassLikeMetadata) {
     let codebase = context.codebase;
     let names_itself = |interface_name: &Word| {
         class_like_metadata.direct_parent_interfaces.iter().any(|named| {
@@ -6300,16 +6169,14 @@ where
 /// type reads a generic interface's type parameters as the type arguments the class's header gives it, as `TItem` is
 /// `int` under `: Holder<int>`. A property the class inherits, or takes from a plain PHP trait, is reported on the
 /// class's name, naming the base class or the trait to change.
-fn report_unfit_interface_property<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_unfit_interface_property(
+    context: &mut Context<'_, '_>,
     class_like_metadata: &ClassLikeMetadata,
     owner: &ClassLikeMetadata,
     interface: &ClassLikeMetadata,
     property: &PropertyMetadata,
     stated: &PropertyMetadata,
-) where
-    A: Arena,
-{
+) {
     let name = display_class_like_name(context, class_like_metadata.original_name);
     let interface_name = display_class_like_name(context, interface.original_name);
     let property_name = display_property_name(context, property.name.0);
@@ -6328,7 +6195,7 @@ fn report_unfit_interface_property<A>(
 
         (format!(", from `{declarer_name}`"), format!(" in `{declarer_name}`"))
     };
-    let report = |context: &mut Context<'_, '_, A>, code: IssueCode, given: String, stated: String, help: String| {
+    let report = |context: &mut Context<'_, '_>, code: IssueCode, given: String, stated: String, help: String| {
         let issue = Issue::error(format!(
             "`{name}` gives `{property_name}` {given}{from}, and `{interface_name}` states it {stated}."
         ));
@@ -6432,13 +6299,11 @@ fn report_unfit_interface_property<A>(
     }
 }
 
-fn check_class_like_constants<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn check_class_like_constants<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     class_like_metadata: &'ctx ClassLikeMetadata,
     members: &[ClassLikeMember<'arena>],
-) where
-    A: Arena,
-{
+) {
     for member in members {
         let ClassLikeMember::Constant(constant) = member else {
             continue;
@@ -6724,13 +6589,11 @@ fn check_class_like_constants<'ctx, 'arena, A>(
 ///
 /// In PHP, a readonly class can only use traits where all properties are declared readonly.
 /// Using a trait with non-readonly properties in a readonly class causes a fatal error.
-fn check_readonly_class_trait_properties<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn check_readonly_class_trait_properties<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     class_like_metadata: &'ctx ClassLikeMetadata,
     trait_uses: &[(Span, Vec<&Identifier<'arena>>)],
-) where
-    A: Arena,
-{
+) {
     if !class_like_metadata.flags.is_readonly() {
         return;
     }
@@ -6765,14 +6628,12 @@ fn check_readonly_class_trait_properties<'ctx, 'arena, A>(
 /// default bodies, which PHP refuses, or a default body and the base class, whose body PHP would replace. A header
 /// trait replaces the base class's method, as PHP's `use` does. A computed property's default body beside another
 /// default body, a header trait's property or the base class's property is reported alike.
-fn check_members_given_twice<A>(
-    context: &mut Context<'_, '_, A>,
+fn check_members_given_twice(
+    context: &mut Context<'_, '_>,
     class_like_metadata: &ClassLikeMetadata,
     header_traits: &[Word],
     name_span: Span,
-) where
-    A: Arena,
-{
+) {
     let mut traits: Vec<&ClassLikeMetadata> =
         header_traits.iter().filter_map(|header_trait| context.codebase.get_trait(*header_trait)).collect();
     traits.extend(context.codebase.get_defaults_traits(class_like_metadata));
@@ -6906,13 +6767,10 @@ fn check_members_given_twice<A>(
 }
 
 /// The fully qualified names of the traits in each group of `trait_uses`, beside the span the group's errors point at.
-fn resolve_trait_uses<A>(
-    context: &Context<'_, '_, A>,
+fn resolve_trait_uses(
+    context: &Context<'_, '_>,
     trait_uses: &[(Span, Vec<&Identifier<'_>>)],
-) -> Vec<(Span, Vec<Word>)>
-where
-    A: Arena,
-{
+) -> Vec<(Span, Vec<Word>)> {
     trait_uses
         .iter()
         .map(|(span, trait_names)| {

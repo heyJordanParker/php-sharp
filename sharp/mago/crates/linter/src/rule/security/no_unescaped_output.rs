@@ -1,5 +1,4 @@
 use indoc::indoc;
-use mago_allocator::Arena;
 use schemars::JsonSchema;
 
 use mago_reporting::Annotation;
@@ -91,10 +90,7 @@ impl LintRule for NoUnescapedOutputRule {
         Self { meta: Self::meta(), cfg: settings.config }
     }
 
-    fn check<'arena, A>(&self, ctx: &mut LintContext<'_, 'arena, A>, node: Node<'_, 'arena>)
-    where
-        A: Arena,
-    {
+    fn check<'arena>(&self, ctx: &mut LintContext<'_, 'arena>, node: Node<'_, 'arena>) {
         match node {
             Node::Echo(echo) => {
                 // Check each expression in the echo statement
@@ -133,10 +129,7 @@ impl LintRule for NoUnescapedOutputRule {
 }
 
 impl NoUnescapedOutputRule {
-    fn report_unescaped_output<A>(&self, ctx: &mut LintContext<'_, '_, A>, span: mago_span::Span, context: &str)
-    where
-        A: Arena,
-    {
+    fn report_unescaped_output(&self, ctx: &mut LintContext<'_, '_>, span: mago_span::Span, context: &str) {
         let issue = Issue::new(self.cfg.level(), "All output should be escaped to prevent XSS vulnerabilities")
             .with_code(self.meta.code)
             .with_annotation(Annotation::primary(span).with_message(format!("Unescaped output in {context}")))
@@ -148,10 +141,7 @@ impl NoUnescapedOutputRule {
 }
 
 /// Check if an expression needs escaping before output (with context)
-fn needs_escaping_with_context<A>(expr: &Expression, ctx: &LintContext<'_, '_, A>) -> bool
-where
-    A: Arena,
-{
+fn needs_escaping_with_context(expr: &Expression, ctx: &LintContext<'_, '_>) -> bool {
     match expr {
         // Literal strings and numbers are generally safe
         Expression::Literal(Literal::String(_)) => false,

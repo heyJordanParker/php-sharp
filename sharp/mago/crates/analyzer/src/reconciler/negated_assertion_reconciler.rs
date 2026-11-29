@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use std::borrow::Cow;
 use std::sync::Arc;
 
@@ -29,18 +28,15 @@ use crate::reconciler::Context;
 use crate::reconciler::simple_negated_assertion_reconciler;
 use crate::reconciler::trigger_issue_for_impossible;
 
-pub(crate) fn reconcile<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn reconcile(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
     old_var_type_atom: Word,
     span: Option<&Span>,
     negated: bool,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let is_equality = assertion.has_equality();
     if is_equality && assertion.has_literal_value() {
         if existing_var_type.is_mixed() {
@@ -105,14 +101,12 @@ where
     existing_var_type
 }
 
-fn subtract_complex_type<A>(
-    context: &Context<'_, '_, A>,
+fn subtract_complex_type(
+    context: &Context<'_, '_>,
     assertion_type: &TAtomic,
     existing_var_type: &mut TUnion,
     can_be_disjunct: &mut bool,
-) where
-    A: Arena,
-{
+) {
     let mut acceptable_types = vec![];
 
     let existing_atomic_types = std::mem::take(existing_var_type.types.to_mut());
@@ -250,18 +244,15 @@ fn subtract_complex_type<A>(
     existing_var_type.types = Cow::Owned(acceptable_types);
 }
 
-fn handle_literal_negated_equality<A>(
-    context: &mut Context<'_, '_, A>,
+fn handle_literal_negated_equality(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
     old_var_type_atom: Word,
     span: Option<&Span>,
     negated: bool,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let Some(assertion_type) = assertion.get_type() else {
         return get_never();
     };

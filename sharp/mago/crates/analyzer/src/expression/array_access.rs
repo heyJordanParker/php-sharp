@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_word::word;
 use std::rc::Rc;
 
@@ -35,15 +34,12 @@ use crate::utils::is_compile_time_string;
 use crate::utils::quoted_source;
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for ArrayAccess<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         let keyed_array_var_id = get_array_access_id(
             self,
             block_context.scope.get_class_like_name(),
@@ -132,7 +128,7 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for ArrayAccess<'arena> {
         });
 
         if let Some(container_type) = container_type {
-            let read = |context: &mut Context<'ctx, 'arena, A>| {
+            let read = |context: &mut Context<'ctx, 'arena>| {
                 get_array_target_type_given_index(
                     context,
                     block_context,
@@ -196,14 +192,12 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for ArrayAccess<'arena> {
 /// Refuses an index a PHP# constant value reads outside the list a constant holds, as `Billing.PLANS[5]` where `PLANS`
 /// holds 2 elements: a constant's value is known before the code runs, so its index is known to miss. An index the
 /// checker can't know throws `OutOfRangeException` when it runs, as in a method body.
-fn check_constant_list_index<A>(
+fn check_constant_list_index(
     access: &ArrayAccess<'_>,
     index_type: &TUnion,
-    context: &mut Context<'_, '_, A>,
+    context: &mut Context<'_, '_>,
     block_context: &BlockContext<'_>,
-) where
-    A: Arena,
-{
+) {
     let span = access.span();
     if context.dialect.is_sharp()
         && (block_context.flags.inside_constant_expression()
@@ -247,14 +241,12 @@ fn check_constant_list_index<A>(
 /// keys run without gaps, and keeps its element type, before `?.` too. A place is the collections it is declared as, whatever
 /// literal it holds, and a place that may be a `Map` is read as one. A place that may be a `Set` has no index at all,
 /// which the `Set`'s own rule refuses, so this rule adds no second report to its bare read.
-pub(crate) fn check_sharp_map_read<'arena, A>(
+pub(crate) fn check_sharp_map_read<'arena>(
     access: &ArrayAccess<'arena>,
-    context: &mut Context<'_, 'arena, A>,
+    context: &mut Context<'_, 'arena>,
     block_context: &BlockContext<'_>,
     artifacts: &mut AnalysisArtifacts,
-) where
-    A: Arena,
-{
+) {
     let kinds = get_indexed_kinds(access, context, block_context, artifacts);
     if !kinds.map {
         return;
@@ -279,10 +271,7 @@ pub(crate) fn check_sharp_map_read<'arena, A>(
 /// Spec section 12: in an application, a `Map` key that is a string fixed at compile time, read or written, names a
 /// field of a fixed shape, and a fixed shape is a struct. Keys from data, as `counts[tag]`, are a `Map`'s own. Gives
 /// whether it reported `key`, which a library never is.
-pub(crate) fn report_fixed_map_key<A>(context: &mut Context<'_, '_, A>, key: &Expression<'_>) -> bool
-where
-    A: Arena,
-{
+pub(crate) fn report_fixed_map_key(context: &mut Context<'_, '_>, key: &Expression<'_>) -> bool {
     if !context.dialect.is_sharp() || !context.source_file.is_project {
         return false;
     }
@@ -302,15 +291,12 @@ where
 /// it changes the element the list stores. A change through a `Map` index is refused, as Go refuses `m[k].x = 5`,
 /// because a `Map` read is a copy. Gives whether `access`, which a change goes through, indexes a `List` alone. A
 /// place that may be a `Set` has no index, which the `Set`'s own rule refuses, so it gets no second report.
-pub(crate) fn check_change_through_index<'arena, A>(
+pub(crate) fn check_change_through_index<'arena>(
     access: &ArrayAccess<'arena>,
-    context: &mut Context<'_, 'arena, A>,
+    context: &mut Context<'_, 'arena>,
     block_context: &BlockContext<'_>,
     artifacts: &AnalysisArtifacts,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     let kinds = get_indexed_kinds(access, context, block_context, artifacts);
     if kinds.map && !kinds.set {
         context.collector.report_with_code(
@@ -330,15 +316,12 @@ where
 /// Spec section 12: "`x[i] ?? fallback` is a compile error that names `getOrNull`", whatever the element type, since a
 /// `List` index throws past either end and never reads null for a missing index. `??=` reads the index first, so its
 /// left side is refused too. Gives whether `lhs`, the left side of `??`, is such an index.
-pub(crate) fn check_sharp_list_coalesce<'arena, A>(
+pub(crate) fn check_sharp_list_coalesce<'arena>(
     lhs: &Expression<'arena>,
-    context: &mut Context<'_, 'arena, A>,
+    context: &mut Context<'_, 'arena>,
     block_context: &BlockContext<'_>,
     artifacts: &AnalysisArtifacts,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     let Expression::ArrayAccess(access) = lhs.unparenthesized() else {
         return false;
     };
@@ -366,15 +349,12 @@ struct IndexedKinds {
 }
 
 /// The collections `access` indexes may be. A place is the collections it is declared as, whatever literal it holds.
-fn get_indexed_kinds<'arena, A>(
+fn get_indexed_kinds<'arena>(
     access: &ArrayAccess<'arena>,
-    context: &Context<'_, 'arena, A>,
+    context: &Context<'_, 'arena>,
     block_context: &BlockContext<'_>,
     artifacts: &AnalysisArtifacts,
-) -> IndexedKinds
-where
-    A: Arena,
-{
+) -> IndexedKinds {
     let kinds = |container: &TUnion| {
         let has = |kind: fn(&TArray) -> bool| {
             container.types.iter().any(|atomic| matches!(atomic, TAtomic::Array(array) if kind(array)))

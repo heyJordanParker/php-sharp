@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_word::word;
 use std::rc::Rc;
 
@@ -18,15 +17,12 @@ use crate::error::AnalysisError;
 use crate::utils::names::display_atomic;
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for Throw<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         let was_inside_throw = block_context.flags.inside_throw();
         block_context.flags.set_inside_throw(true);
         self.exception.analyze(context, block_context, artifacts)?;

@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_names::IMPORT;
 use mago_names::binding;
 use mago_names::binding::MethodParts;
@@ -89,17 +88,14 @@ use crate::visibility::Visibility;
 
 /// Scans a method, or a PHP# operator as the static method it runs as.
 #[inline]
-pub fn scan_method<'arena, A>(
+pub fn scan_method<'arena>(
     functionlike_id: (Word, Word),
     method: &MethodParts<'arena, 'arena>,
     class_like_metadata: &ClassLikeMetadata,
-    context: &Context<'_, 'arena, A>,
+    context: &Context<'_, 'arena>,
     scope: &mut NamespaceScope,
     type_resolution_context: Option<TypeResolutionContext>,
-) -> Option<FunctionLikeMetadata>
-where
-    A: Arena,
-{
+) -> Option<FunctionLikeMetadata> {
     let span = method.span;
 
     let mut flags = MetadataFlags::origin_flags(context.file.file_type);
@@ -282,16 +278,13 @@ where
 
 /// Scans a PHP# law, spec section 28, as a static method that returns `bool`, so its body is analyzed as one.
 #[inline]
-pub(crate) fn scan_law<'arena, A>(
+pub(crate) fn scan_law<'arena>(
     law: &'arena Law<'arena>,
     class_like_metadata: &ClassLikeMetadata,
-    context: &Context<'_, 'arena, A>,
+    context: &Context<'_, 'arena>,
     scope: &NamespaceScope,
     type_resolution_context: &TypeResolutionContext,
-) -> FunctionLikeMetadata
-where
-    A: Arena,
-{
+) -> FunctionLikeMetadata {
     let mut metadata = FunctionLikeMetadata::new(
         FunctionLikeKind::Method,
         class_like_metadata.method_key(word(law.name.value)),
@@ -333,16 +326,13 @@ where
 /// Scans a PHP# binding's expression, spec section 32, as the lambda it runs as: it takes the binding's parameters and
 /// returns the binding's service, so its body is analyzed as one and a value that is no service is refused.
 #[inline]
-pub(crate) fn scan_binding_expression<'arena, A>(
+pub(crate) fn scan_binding_expression<'arena>(
     name: Word,
     binding: &'arena Binding<'arena>,
     service: TypeMetadata,
-    context: &Context<'_, 'arena, A>,
+    context: &Context<'_, 'arena>,
     scope: &NamespaceScope,
-) -> FunctionLikeMetadata
-where
-    A: Arena,
-{
+) -> FunctionLikeMetadata {
     let mut metadata = FunctionLikeMetadata::new(
         FunctionLikeKind::Closure,
         name,
@@ -373,18 +363,15 @@ where
 /// as, which spans `span` and is named at `name_span`: it takes `parameters`, and each sets the public get-only property
 /// of its name, which this adds to the class. A parameter's type reads the class's type parameters from `type_context`.
 #[inline]
-pub(crate) fn scan_promoted_constructor<'arena, A>(
+pub(crate) fn scan_promoted_constructor<'arena>(
     span: Span,
     name_span: Span,
     parameters: &'arena FunctionLikeParameterList<'arena>,
     type_context: &TypeResolutionContext,
     class_like_metadata: &mut ClassLikeMetadata,
-    context: &Context<'_, 'arena, A>,
+    context: &Context<'_, 'arena>,
     scope: &NamespaceScope,
-) -> FunctionLikeMetadata
-where
-    A: Arena,
-{
+) -> FunctionLikeMetadata {
     let name = word(b"__construct");
     let mut metadata = FunctionLikeMetadata::new(
         FunctionLikeKind::Method,
@@ -427,13 +414,10 @@ where
 /// Scans the constructor a PHP# class without one gets for its initial values that are not constant, spec section
 /// 9.1: public and without parameters, it sets those values, then calls the base class's constructor.
 #[inline]
-pub(crate) fn scan_initial_values_constructor<'arena, A>(
+pub(crate) fn scan_initial_values_constructor<'arena>(
     class: &'arena Class<'arena>,
-    context: &Context<'_, 'arena, A>,
-) -> FunctionLikeMetadata
-where
-    A: Arena,
-{
+    context: &Context<'_, 'arena>,
+) -> FunctionLikeMetadata {
     let name = word(b"__construct");
     let mut metadata = FunctionLikeMetadata::new(
         FunctionLikeKind::Method,
@@ -450,18 +434,15 @@ where
 }
 
 #[inline]
-pub fn scan_function<'arena, A>(
+pub fn scan_function<'arena>(
     functionlike_id: (Word, Word),
     function: &'arena Function<'arena>,
     classname: Option<Word>,
-    context: &Context<'_, 'arena, A>,
+    context: &Context<'_, 'arena>,
     scope: &mut NamespaceScope,
     type_resolution_context: TypeResolutionContext,
     constants: Option<&WordMap<ConstantMetadata>>,
-) -> Option<FunctionLikeMetadata>
-where
-    A: Arena,
-{
+) -> Option<FunctionLikeMetadata> {
     let verdict = evaluate_version_attributes(&function.attribute_lists, context, context.php_version);
 
     let mut flags = MetadataFlags::origin_flags(context.file.file_type);
@@ -531,17 +512,14 @@ where
 }
 
 #[inline]
-pub fn scan_closure<'arena, A>(
+pub fn scan_closure<'arena>(
     functionlike_id: (Word, Word),
     closure: &'arena Closure<'arena>,
     classname: Option<Word>,
-    context: &Context<'_, 'arena, A>,
+    context: &Context<'_, 'arena>,
     scope: &mut NamespaceScope,
     type_resolution_context: TypeResolutionContext,
-) -> FunctionLikeMetadata
-where
-    A: Arena,
-{
+) -> FunctionLikeMetadata {
     let span = closure.span();
 
     let mut flags = MetadataFlags::origin_flags(context.file.file_type);
@@ -592,17 +570,14 @@ where
 }
 
 #[inline]
-pub fn scan_arrow_function<'arena, A>(
+pub fn scan_arrow_function<'arena>(
     functionlike_id: (Word, Word),
     arrow_function: &'arena ArrowFunction<'arena>,
     classname: Option<Word>,
-    context: &Context<'_, 'arena, A>,
+    context: &Context<'_, 'arena>,
     scope: &mut NamespaceScope,
     type_resolution_context: TypeResolutionContext,
-) -> FunctionLikeMetadata
-where
-    A: Arena,
-{
+) -> FunctionLikeMetadata {
     let span = arrow_function.span();
 
     let mut flags = MetadataFlags::origin_flags(context.file.file_type);
@@ -651,16 +626,14 @@ where
     metadata
 }
 
-fn scan_function_like_docblock<A>(
+fn scan_function_like_docblock(
     span: Span,
     functionlike_id: (Word, Word),
     metadata: &mut FunctionLikeMetadata,
     classname: Option<Word>,
-    context: &Context<'_, '_, A>,
+    context: &Context<'_, '_>,
     scope: &mut NamespaceScope,
-) where
-    A: Arena,
-{
+) {
     let Some(document) = parse_docblock(context, span) else {
         metadata.has_docblock = false;
 
@@ -1182,10 +1155,7 @@ fn parse_assertions_from_tag(
 /// assign. Both arms of an `if`/`else` and every arm of a `match` must assign, and a path that throws needs nothing,
 /// since no object comes out of it. A call to another method assigns nothing, and a loop's body may not run, so a
 /// `return` inside a loop counts what was assigned before the loop.
-pub(crate) fn definitely_assigned_properties<A>(body: &MethodBody, context: &Context<'_, '_, A>) -> WordSet
-where
-    A: Arena,
-{
+pub(crate) fn definitely_assigned_properties(body: &MethodBody, context: &Context<'_, '_>) -> WordSet {
     let mut assignment = DefiniteAssignment { context, returned: None };
     let end = match body {
         MethodBody::Concrete(block) => assignment.statements(block.statements.as_slice(), Some(WordSet::default())),
@@ -1207,16 +1177,13 @@ fn meet(left: Assigned, right: Assigned) -> Assigned {
     }
 }
 
-struct DefiniteAssignment<'context, 'ctx, 'arena, A> {
-    context: &'context Context<'ctx, 'arena, A>,
+struct DefiniteAssignment<'context, 'ctx, 'arena> {
+    context: &'context Context<'ctx, 'arena>,
     /// What every `return` seen so far had assigned.
     returned: Assigned,
 }
 
-impl<A> DefiniteAssignment<'_, '_, '_, A>
-where
-    A: Arena,
-{
+impl DefiniteAssignment<'_, '_, '_> {
     fn statements(&mut self, statements: &[Statement<'_>], mut assigned: Assigned) -> Assigned {
         for statement in statements {
             if assigned.is_none() {

@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::array::TArray;
 use mago_codex::ttype::atomic::object::TObject;
@@ -34,15 +33,12 @@ mod null_coalesce;
 mod spaceship;
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for Binary<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         match &self.operator {
             BinaryOperator::Addition(_)
             | BinaryOperator::Subtraction(_)
@@ -122,15 +118,12 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Binary<'arena> {
     }
 }
 
-fn compute_instanceof_type<A>(
+fn compute_instanceof_type(
     binary: &Binary<'_>,
-    context: &Context<'_, '_, A>,
+    context: &Context<'_, '_>,
     block_context: &BlockContext<'_>,
     artifacts: &AnalysisArtifacts,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let Some(lhs_type) = artifacts.get_rc_expression_type(binary.lhs) else {
         return get_bool();
     };

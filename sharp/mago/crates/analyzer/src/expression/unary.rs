@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use std::collections::BTreeMap;
 use std::ops::Add;
 use std::ops::Sub;
@@ -79,15 +78,12 @@ use crate::utils::php_emulation::str_is_numeric_bytes;
 use crate::utils::php_emulation::string_to_int;
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for UnaryPrefix<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         let is_negation = matches!(self.operator, UnaryPrefixOperator::Not(_));
         let is_reference = matches!(self.operator, UnaryPrefixOperator::Reference(_));
         let is_variable_reference = is_reference && matches!(self.operand, Expression::Variable(Variable::Direct(_)));
@@ -537,15 +533,12 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for UnaryPrefix<'arena> {
 }
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for UnaryPostfix<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         let was_in_general_use = block_context.flags.inside_general_use();
         block_context.flags.set_inside_general_use(true);
         let (analyzed, read_issues) = read_before_write(context, artifacts, self.operand, |context, artifacts| {
@@ -602,10 +595,7 @@ fn adjust_numeric_string(value: Option<&[u8]>, adjustment: i64) -> Vec<TAtomic> 
     vec![TAtomic::Scalar(TScalar::int()), TAtomic::Scalar(TScalar::float())]
 }
 
-fn report_deprecated_string_increment<A>(context: &mut Context<'_, '_, A>, operand_span: Span, value: &[u8])
-where
-    A: Arena,
-{
+fn report_deprecated_string_increment(context: &mut Context<'_, '_>, operand_span: Span, value: &[u8]) {
     if context.settings.version < PHPVersion::PHP83 || str_is_numeric_bytes(value) {
         return;
     }
@@ -628,10 +618,7 @@ where
     );
 }
 
-fn report_deprecated_string_decrement<A>(context: &mut Context<'_, '_, A>, operand_span: Span, value: &[u8])
-where
-    A: Arena,
-{
+fn report_deprecated_string_decrement(context: &mut Context<'_, '_>, operand_span: Span, value: &[u8]) {
     if context.settings.version < PHPVersion::PHP83 || str_is_numeric_bytes(value) {
         return;
     }
@@ -645,14 +632,12 @@ where
     );
 }
 
-fn report_ineffective_increment_or_decrement<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_ineffective_increment_or_decrement(
+    context: &mut Context<'_, '_>,
     operand_span: Span,
     operation: &str,
     operand_type: &str,
-) where
-    A: Arena,
-{
+) {
     if context.settings.version < PHPVersion::PHP83 {
         return;
     }
@@ -683,16 +668,13 @@ fn report_ineffective_increment_or_decrement<A>(
 /// An `TUnion` representing the type of the operand *after* the increment operation.
 ///
 /// Returns `mixed|any` if the operand's type cannot be determined or if a fatal error occurs.
-fn increment_operand<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn increment_operand<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     operand: &Expression<'arena>,
     operation_span: Span,
-) -> Result<Rc<TUnion>, AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<Rc<TUnion>, AnalysisError> {
     let Some(operand_type) = artifacts.get_expression_type(operand) else {
         return Ok(Rc::new(get_mixed()));
     };
@@ -935,16 +917,13 @@ where
 /// # Returns
 ///
 /// An `TUnion` representing the type of the operand *after* the decrement operation.
-fn decrement_operand<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn decrement_operand<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     operand: &Expression<'arena>,
     operation_span: Span,
-) -> Result<Rc<TUnion>, AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<Rc<TUnion>, AnalysisError> {
     // Changed return to Result for consistency
     let Some(operand_type) = artifacts.get_expression_type(operand) else {
         return Ok(Rc::new(get_mixed()));
@@ -1162,14 +1141,12 @@ where
     Ok(resulting_type_union)
 }
 
-fn report_redundant_type_cast<'ast, 'arena, A>(
+fn report_redundant_type_cast<'ast, 'arena>(
     cast_operator: &'ast UnaryPrefixOperator,
     expression: &'ast UnaryPrefix<'arena>,
     known_type: &TUnion,
-    context: &mut Context<'_, 'arena, A>,
-) where
-    A: Arena,
-{
+    context: &mut Context<'_, 'arena>,
+) {
     let known_type = display_type(context, known_type);
 
     context.collector.propose_with_code(
@@ -1192,14 +1169,11 @@ fn report_redundant_type_cast<'ast, 'arena, A>(
     );
 }
 
-fn cast_type_to_array<'arena, A>(
+fn cast_type_to_array<'arena>(
     operand_type: &TUnion,
-    context: &mut Context<'_, 'arena, A>,
+    context: &mut Context<'_, 'arena>,
     cast_expression: &UnaryPrefix<'arena>,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     if operand_type.is_never() {
         context.collector.report_with_code(
             IssueCode::InvalidTypeCast,
@@ -1328,14 +1302,11 @@ where
     TUnion::from_vec(combine(resulting_array_atomics, context.codebase, context.settings.combiner_options()))
 }
 
-fn cast_type_to_bool<'arena, A>(
+fn cast_type_to_bool<'arena>(
     operand_type: &TUnion,
-    context: &mut Context<'_, 'arena, A>,
+    context: &mut Context<'_, 'arena>,
     cast_expression: &UnaryPrefix<'arena>,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     if operand_type.is_never() {
         return get_never();
     }
@@ -1383,14 +1354,11 @@ where
     get_bool()
 }
 
-fn cast_type_to_float<'arena, A>(
+fn cast_type_to_float<'arena>(
     operand_type: &TUnion,
-    context: &mut Context<'_, 'arena, A>,
+    context: &mut Context<'_, 'arena>,
     cast_expression: &UnaryPrefix<'arena>,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     if operand_type.is_never() {
         return get_never();
     }
@@ -1657,15 +1625,12 @@ impl NumericInterval {
     }
 }
 
-fn cast_type_to_int<A>(
+fn cast_type_to_int(
     operand_type: &TUnion,
     operand: &Expression<'_>,
     artifacts: &AnalysisArtifacts,
-    context: &Context<'_, '_, A>,
-) -> TUnion
-where
-    A: Arena,
-{
+    context: &Context<'_, '_>,
+) -> TUnion {
     if operand_type.has_float()
         && let Some(integer) =
             NumericInterval::from_expression(operand, artifacts).and_then(NumericInterval::into_integer)
@@ -1746,14 +1711,11 @@ where
     TUnion::from_vec(combine(possibilities, context.codebase, context.settings.combiner_options()))
 }
 
-fn cast_type_to_object<'arena, A>(
+fn cast_type_to_object<'arena>(
     operand_type: &TUnion,
-    context: &mut Context<'_, 'arena, A>,
+    context: &mut Context<'_, 'arena>,
     cast_expression: &UnaryPrefix<'arena>,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let mut possibilities = vec![];
     for t in operand_type.types.as_ref() {
         match t {
@@ -1816,17 +1778,14 @@ where
     TUnion::from_vec(combine(possibilities, context.codebase, context.settings.combiner_options()))
 }
 
-pub fn cast_type_to_string<'ctx, A>(
+pub fn cast_type_to_string<'ctx>(
     operand_type: &TUnion,
     operand_expression_id: Option<&[u8]>,
-    context: &mut Context<'ctx, '_, A>,
+    context: &mut Context<'ctx, '_>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     expression_span: Span,
-) -> Result<TUnion, AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<TUnion, AnalysisError> {
     let (has_array, has_non_array) = operand_type
         .types
         .iter()
@@ -2129,17 +2088,14 @@ where
     Ok(TUnion::from_vec(combine(possibilities, context.codebase, context.settings.combiner_options())))
 }
 
-fn find_to_string_in_intersections<'ctx, A>(
+fn find_to_string_in_intersections<'ctx>(
     atomic: &TAtomic,
     operand_expression_id: Option<&[u8]>,
-    context: &mut Context<'ctx, '_, A>,
+    context: &mut Context<'ctx, '_>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     expression_span: Span,
-) -> Option<Result<TUnion, AnalysisError>>
-where
-    A: Arena,
-{
+) -> Option<Result<TUnion, AnalysisError>> {
     let intersection_types = atomic.get_intersection_types()?;
     let to_string_id = word(b"__toString");
 

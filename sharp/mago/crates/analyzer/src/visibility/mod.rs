@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_word::Word;
 use mago_word::word;
 
@@ -45,15 +44,12 @@ use mago_bytes::BytesDisplay;
 /// [`CodebaseMetadata::is_held_to_namespace`] holds. PHP# code reaches it from the namespace or one below it. Plain PHP
 /// code reaches it as the engine lets it when the code runs: from code whose [`code_name`] continues the namespace past
 /// a backslash, so top-level code and a closure outside any class never do.
-pub(crate) fn reaches_internal<A>(
-    context: &Context<'_, '_, A>,
+pub(crate) fn reaches_internal(
+    context: &Context<'_, '_>,
     scope: &ScopeContext<'_>,
     class: &ClassLikeMetadata,
     held: bool,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     if !class.flags.is_sharp() || !held {
         return true;
     }
@@ -162,17 +158,14 @@ pub(crate) fn dotted(name: &[u8]) -> String {
 /// belongs to the class that declares it, so `Self.name` reaches only a member every subclass sees, as Swift's
 /// `Self.name` does. Reports `Self.name` at `span`, with `code`, when `name` is a private member of `class`, the class
 /// the code is in, and returns whether it did.
-pub(crate) fn report_private_self_member<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn report_private_self_member(
+    context: &mut Context<'_, '_>,
     class: Word,
     name: &[u8],
     is_private: bool,
     span: Span,
     code: IssueCode,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     if !is_private {
         return false;
     }
@@ -195,16 +188,13 @@ where
 
 /// Checks that the code of `scope` reaches `class`, or its `member`, by [`reaches_internal`], and reports at `span`
 /// when it does not. No `member` checks the class itself: its name in a PHP# import, or its `new` in plain PHP.
-pub(crate) fn check_internal_reach<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn check_internal_reach(
+    context: &mut Context<'_, '_>,
     scope: &ScopeContext<'_>,
     class: &ClassLikeMetadata,
     member: Option<Member>,
     span: Span,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     let held = match member {
         None => class.flags.is_internal_reach(),
         Some(member) => context.codebase.is_held_to_namespace(class.name, member),
@@ -271,10 +261,7 @@ where
 /// file is production code, spec section 32: production code can't use a test file's class, by an import or by a
 /// name of its own namespace that needs none, as `new FakeOwners()` or the type `FakeOwners`. A test file is one of
 /// a folder `composer.json` lists under `autoload-dev`.
-pub(crate) fn check_test_file_classes<A>(context: &mut Context<'_, '_, A>)
-where
-    A: Arena,
-{
+pub(crate) fn check_test_file_classes(context: &mut Context<'_, '_>) {
     let file = context.source_file.id;
     if context.codebase.is_test_file(file) {
         return;
@@ -308,10 +295,7 @@ where
 /// file is production code, spec section 5: a production install leaves the package out, so the class-like is missing
 /// where the code runs. A name of a class-like's `:` header says which class-like extends or implements it, and the
 /// name of an import line is left to the names that use it.
-pub(crate) fn check_dev_package_classes<A>(context: &mut Context<'_, '_, A>, program: &Program<'_>)
-where
-    A: Arena,
-{
+pub(crate) fn check_dev_package_classes(context: &mut Context<'_, '_>, program: &Program<'_>) {
     let file = context.source_file.id;
     let mut names: Vec<(u32, u32, &str, &ClassLikeMetadata)> = context
         .resolved_names
@@ -412,17 +396,14 @@ impl<'ast, 'arena> Walker<'ast, 'arena, WrittenNames<'arena>> for HeaderNames {
 ///
 /// `true` if the method is visible, `false` otherwise. An error is reported to the
 /// context buffer if the method is not visible.
-pub fn check_method_visibility<A>(
-    context: &mut Context<'_, '_, A>,
+pub fn check_method_visibility(
+    context: &mut Context<'_, '_>,
     scope: &ScopeContext<'_>,
     fqcn: Word,
     method_name: Word,
     access_span: Span,
     member_span: Option<Span>,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     let calling_class = scope.get_class_like_name();
     let declaring_class = context.codebase.get_declaring_method_class(fqcn, method_name).unwrap_or_else(|| word(fqcn));
 
@@ -483,15 +464,12 @@ where
 ///
 /// Returns `true` when the method is visible (or when visibility cannot be determined), and
 /// `false` only when the method definitively exists but is inaccessible from the current scope.
-pub fn is_method_visible<'ctx, A>(
-    context: &Context<'ctx, '_, A>,
+pub fn is_method_visible<'ctx>(
+    context: &Context<'ctx, '_>,
     block_context: &BlockContext<'ctx>,
     fqcn: Word,
     method_name: Word,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     let declaring_class = context.codebase.get_declaring_method_class(fqcn, method_name).unwrap_or_else(|| word(fqcn));
 
     if context.codebase.get_declaring_method(fqcn, method_name).is_none() {
@@ -514,17 +492,14 @@ where
 /// static access, so this entry point resolves annotation-blind; instance accesses go through
 /// [`check_resolved_property_read_visibility`] with a resolution from
 /// [`resolve_declared_property`] instead.
-pub fn check_static_property_read_visibility<'ctx, A>(
-    context: &mut Context<'ctx, '_, A>,
+pub fn check_static_property_read_visibility<'ctx>(
+    context: &mut Context<'ctx, '_>,
     block_context: &BlockContext<'ctx>,
     fqcn: Word,
     property_name: &[u8],
     access_span: Span,
     member_span: Option<Span>,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     let property_name = word(property_name);
 
     let Some(class_metadata) = context.codebase.get_class_like(fqcn) else {
@@ -546,16 +521,13 @@ where
 
 /// Checks if a property access already resolved by [`resolve_declared_property`] is readable
 /// from the current scope and reports a detailed error if it is not.
-pub(crate) fn check_resolved_property_read_visibility<'ctx, A>(
-    context: &mut Context<'ctx, '_, A>,
+pub(crate) fn check_resolved_property_read_visibility<'ctx>(
+    context: &mut Context<'ctx, '_>,
     block_context: &BlockContext<'ctx>,
     resolution: &DeclaredProperty<'_>,
     access_span: Span,
     member_span: Option<Span>,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     let DeclaredProperty { declaring_class: declaring_class_metadata, property: property_metadata, kind } = *resolution;
     let property_name = property_metadata.name.0;
 
@@ -674,17 +646,14 @@ where
 }
 
 /// The write-access counterpart of [`check_resolved_property_read_visibility`].
-pub(crate) fn check_resolved_property_write_visibility<'ctx, A>(
-    context: &mut Context<'ctx, '_, A>,
+pub(crate) fn check_resolved_property_write_visibility<'ctx>(
+    context: &mut Context<'ctx, '_>,
     block_context: &BlockContext<'ctx>,
     resolution: &DeclaredProperty<'_>,
     access_span: Span,
     member_span: Option<Span>,
     creating: bool,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     let DeclaredProperty { declaring_class: declaring_class_metadata, property: property_metadata, kind } = *resolution;
     let property_name = property_metadata.name.0;
 
@@ -872,15 +841,13 @@ where
 /// Reports a write at `span`, by the code of `scope` outside its namespace, to the property `property_name` of
 /// `class`, named as it reads: "`Transaction.status` is set only inside `App.Shop.Payments`", and in plain PHP in the
 /// engine's words, as the engine refuses the write when it runs.
-fn report_set_outside_namespace<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_set_outside_namespace(
+    context: &mut Context<'_, '_>,
     scope: &ScopeContext<'_>,
     class: &ClassLikeMetadata,
     property_name: Word,
     span: Span,
-) where
-    A: Arena,
-{
+) {
     let property = display_member(context, class.original_name, property_name);
     let message = if context.dialect.is_sharp() {
         format!("`{property}` is set only inside `{}`.", dotted(declared_namespace(class)))
@@ -908,14 +875,12 @@ fn report_set_outside_namespace<A>(
 
 /// Reports a write at `span` to a PHP# property stated get-only with `{ get; }`, named as it reads: `orderId` of
 /// `OrderEvent`.
-fn report_get_only_write<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_get_only_write(
+    context: &mut Context<'_, '_>,
     declaring_class: &ClassLikeMetadata,
     property: &PropertyMetadata,
     span: Span,
-) where
-    A: Arena,
-{
+) {
     let class = display_class_like_name(context, declaring_class.original_name);
     let name = display_property_name(context, property.name.0);
 
@@ -935,17 +900,15 @@ fn report_get_only_write<A>(
 /// `readonly`, not the declared visibility, is what forbids the write here, so naming the
 /// effective write visibility would name one the declaration does not carry.
 #[allow(clippy::too_many_arguments)]
-fn report_readonly_write_scope_issue<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_readonly_write_scope_issue(
+    context: &mut Context<'_, '_>,
     calling_class: Option<Word>,
     declaring_class: &ClassLikeMetadata,
     property: &PropertyMetadata,
     visibility: Visibility,
     access_span: Span,
     member_span: Option<Span>,
-) where
-    A: Arena,
-{
+) {
     let class_name = display_class_like_name(context, declaring_class.original_name);
     let property_name = property.name.0;
 
@@ -1083,8 +1046,8 @@ const fn is_in_a_file(flags: MetadataFlags) -> bool {
 
 /// Reports an access the member's visibility refuses. `definition_span` is where the member is declared, when that is
 /// [in a file](is_in_a_file) the developer can open.
-fn report_visibility_issue<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_visibility_issue(
+    context: &mut Context<'_, '_>,
     calling_class: Option<Word>,
     code: IssueCode,
     title: String,
@@ -1093,9 +1056,7 @@ fn report_visibility_issue<A>(
     member_span: Option<Span>,
     definition_span: Option<Span>,
     help_text: String,
-) where
-    A: Arena,
-{
+) {
     let current_scope_str = if let Some(current_class) = calling_class {
         // PHP keeps the lowercase name Mago looks the class up by, and PHP# names the class as it is declared.
         let current_class =

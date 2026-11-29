@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use std::sync::Arc;
 
 use mago_codex::misc::VariableIdentifier;
@@ -31,14 +30,11 @@ pub mod function_partial_application;
 pub mod method_partial_application;
 pub mod static_method_partial_application;
 
-fn create_closure_from_first_class_callable<A>(
-    context: &Context<'_, '_, A>,
+fn create_closure_from_first_class_callable(
+    context: &Context<'_, '_>,
     mut signature: TCallableSignature,
     template_result: &TemplateResult,
-) -> TAtomic
-where
-    A: Arena,
-{
+) -> TAtomic {
     for parameter in signature.get_parameters_mut() {
         if let Some(parameter_type) = parameter.get_type_signature() {
             *parameter = parameter.clone().with_type_signature(Some(Arc::new(inferred_type_replacer::replace(
@@ -74,15 +70,12 @@ where
 }
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for PartialApplication<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         match self {
             PartialApplication::Function(function_partial_application) => {
                 function_partial_application.analyze(context, block_context, artifacts)
@@ -134,18 +127,15 @@ fn find_parameter_index_by_name(
 ///
 /// A `TAtomic::Callable` containing the new closure signature with only placeholder parameters
 /// and all template types replaced with their inferred concrete types
-fn create_closure_from_partial_application<'ctx, 'arena, A>(
-    context: &Context<'ctx, 'arena, A>,
+fn create_closure_from_partial_application<'ctx, 'arena>(
+    context: &Context<'ctx, 'arena>,
     invocation: &Invocation<'ctx, '_, 'arena>,
     callable_signature: &TCallableSignature,
     argument_list: &PartialArgumentList<'_>,
     original_parameters: &[InvocationTargetParameter<'_>],
     template_result: &TemplateResult,
     parameter_types: &WordMap<TUnion>,
-) -> TAtomic
-where
-    A: Arena,
-{
+) -> TAtomic {
     let parameters = callable_signature.get_parameters();
     let arguments = &argument_list.arguments;
 

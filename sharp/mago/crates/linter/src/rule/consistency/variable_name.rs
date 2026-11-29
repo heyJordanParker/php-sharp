@@ -1,5 +1,4 @@
 use indoc::indoc;
-use mago_allocator::Arena;
 use mago_span::Span;
 use schemars::JsonSchema;
 
@@ -103,10 +102,7 @@ impl LintRule for VariableNameRule {
         Self { meta: Self::meta(), cfg: settings.config }
     }
 
-    fn check<'arena, A>(&self, ctx: &mut LintContext<'_, 'arena, A>, node: Node<'_, 'arena>)
-    where
-        A: Arena,
-    {
+    fn check<'arena>(&self, ctx: &mut LintContext<'_, 'arena>, node: Node<'_, 'arena>) {
         match node {
             Node::Assignment(assignment) => {
                 self.check_assignment(ctx, assignment);
@@ -120,10 +116,7 @@ impl LintRule for VariableNameRule {
 }
 
 impl VariableNameRule {
-    fn check_assignment<'arena, A>(&self, ctx: &mut LintContext<'_, 'arena, A>, assignment: &Assignment<'arena>)
-    where
-        A: Arena,
-    {
+    fn check_assignment<'arena>(&self, ctx: &mut LintContext<'_, 'arena>, assignment: &Assignment<'arena>) {
         if !assignment.operator.is_assign() {
             return;
         }
@@ -141,13 +134,7 @@ impl VariableNameRule {
         self.check_variable_name(ctx, name, variable.span());
     }
 
-    fn check_parameter<'arena, A>(
-        &self,
-        ctx: &mut LintContext<'_, 'arena, A>,
-        parameter: &FunctionLikeParameter<'arena>,
-    ) where
-        A: Arena,
-    {
+    fn check_parameter<'arena>(&self, ctx: &mut LintContext<'_, 'arena>, parameter: &FunctionLikeParameter<'arena>) {
         if !self.cfg.check_parameters {
             return;
         }
@@ -161,10 +148,7 @@ impl VariableNameRule {
         self.check_variable_name(ctx, name, parameter.variable.span());
     }
 
-    fn check_variable_name<A>(&self, ctx: &mut LintContext<'_, '_, A>, name: &[u8], span: Span)
-    where
-        A: Arena,
-    {
+    fn check_variable_name(&self, ctx: &mut LintContext<'_, '_>, name: &[u8], span: Span) {
         let Some(name_str) = std::str::from_utf8(name).ok() else { return };
         let name = name_str;
         let clean_name = name.trim_start_matches(|c: char| c == '$' || c == '_' || c.is_ascii_digit());

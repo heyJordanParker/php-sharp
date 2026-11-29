@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use std::cell::RefCell;
 use std::collections::hash_map::Entry;
 use std::rc::Rc;
@@ -43,15 +42,12 @@ use crate::statement::report_hint_type_arguments;
 use crate::utils::names::display_class_like_name;
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for Try<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         let mut catch_actions = vec![];
         let mut all_catches_leave = !self.catch_clauses.is_empty();
 
@@ -475,28 +471,23 @@ fn intersect_definitely_defined_locals(definitely_defined_locals: &mut Option<Wo
 /// The classes a catch clause's `hint` catches, and the type each of them gives the caught value when it is not the
 /// class itself: a generic PHP# class with its type arguments, or a type parameter, which catches the classes of its
 /// bound and gives the value its own type. A hint that catches no class stands for `Throwable`.
-fn get_caught_classes<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn get_caught_classes<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     hint: &Hint<'arena>,
-) -> (WordSet, WordMap<Vec<TAtomic>>)
-where
-    A: Arena,
-{
+) -> (WordSet, WordMap<Vec<TAtomic>>) {
     let mut caught_identifiers: WordMap<Span> = WordMap::default();
     let mut caught_types: WordMap<Vec<TAtomic>> = WordMap::default();
 
-    fn walk<'ctx, 'arena, A>(
-        context: &mut Context<'ctx, 'arena, A>,
+    fn walk<'ctx, 'arena>(
+        context: &mut Context<'ctx, 'arena>,
         block_context: &BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
         hint: &Hint<'arena>,
         caught: &mut WordMap<Span>,
         caught_types: &mut WordMap<Vec<TAtomic>>,
-    ) where
-        A: Arena,
-    {
+    ) {
         match hint {
             Hint::Identifier(identifier) if context.resolved_names.is_type_parameter(identifier) => {
                 let parameter = get_type_from_hint(context, block_context, artifacts, hint);

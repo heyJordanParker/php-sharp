@@ -29,7 +29,7 @@ mago-bytes = { workspace = true }
 mago-casing = { workspace = true }
 mago-word = { workspace = true, features = ["serde"] }
 mago-span = { workspace = true, features = ["serde"] }
-mago-names = { workspace = true, features = ["serde"] }
+mago-names = { workspace = true }
 mago-database = { workspace = true }
 mago-algebra = { workspace = true }
 mago-php-version = { workspace = true }

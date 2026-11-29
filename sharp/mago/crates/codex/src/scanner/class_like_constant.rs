@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_names::ResolvedNames;
 use mago_names::scope::NamespaceScope;
 use mago_phpdoc_syntax::cst::TagValue;
@@ -41,17 +40,14 @@ use crate::ttype::resolution::TypeResolutionContext;
 use super::super::ttype::union::TUnion;
 
 #[inline]
-pub fn scan_class_like_constants<'arena, A>(
+pub fn scan_class_like_constants<'arena>(
     class_like_metadata: &mut ClassLikeMetadata,
     constant: &'arena ClassLikeConstant<'arena>,
     classname: Option<Word>,
     type_context: &TypeResolutionContext,
-    context: &Context<'_, 'arena, A>,
+    context: &Context<'_, 'arena>,
     scope: &NamespaceScope,
-) -> Vec<ClassLikeConstantMetadata>
-where
-    A: Arena,
-{
+) -> Vec<ClassLikeConstantMetadata> {
     let verdict = evaluate_version_attributes(&constant.attribute_lists, context, context.php_version);
 
     let attributes = scan_attribute_lists(&constant.attribute_lists, context, scope, classname);

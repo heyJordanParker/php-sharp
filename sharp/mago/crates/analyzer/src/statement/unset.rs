@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -30,15 +29,12 @@ use crate::utils::names::display_member;
 use mago_word::concat_word;
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for Unset<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         let was_inside_unset = block_context.flags.inside_unset();
         block_context.flags.set_inside_unset(true);
 
@@ -333,14 +329,12 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Unset<'arena> {
     }
 }
 
-fn check_property_unset<'arena, A>(
-    context: &mut Context<'_, 'arena, A>,
+fn check_property_unset<'arena>(
+    context: &mut Context<'_, 'arena>,
     artifacts: &AnalysisArtifacts,
     unset_keyword_span: Span,
     value: &Expression<'arena>,
-) where
-    A: Arena,
-{
+) {
     let Expression::Access(Access::Property(property_access)) = value else {
         return;
     };

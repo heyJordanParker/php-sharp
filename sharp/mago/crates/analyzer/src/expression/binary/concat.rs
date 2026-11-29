@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use std::rc::Rc;
 
 use mago_word::concat_word;
@@ -61,15 +60,12 @@ fn collect_concat_operands<'ast, 'arena>(binary: &'ast Binary<'arena>) -> Vec<&'
 /// 2. Analyze each leaf operand (non-concat expressions don't cause deep recursion)
 /// 3. Validate and compute the result type by folding left-to-right
 #[inline(never)]
-pub fn analyze_string_concat_operation<'ctx, 'arena, A>(
+pub fn analyze_string_concat_operation<'ctx, 'arena>(
     binary: &Binary<'arena>,
-    context: &mut Context<'ctx, 'arena, A>,
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     let operands = collect_concat_operands(binary);
 
     for operand in &operands {
@@ -96,14 +92,12 @@ where
 }
 
 #[inline]
-fn analyze_string_concat_operand<'arena, A>(
-    context: &mut Context<'_, 'arena, A>,
+fn analyze_string_concat_operand<'arena>(
+    context: &mut Context<'_, 'arena>,
     artifacts: &AnalysisArtifacts,
     operand: &Expression<'arena>,
     side: &'static str,
-) where
-    A: Arena,
-{
+) {
     let Some(operand_type) = artifacts.get_expression_type(operand) else {
         return;
     };

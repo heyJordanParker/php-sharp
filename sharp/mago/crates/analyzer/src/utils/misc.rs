@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use std::rc::Rc;
 
 use foldhash::HashMap;
@@ -22,14 +21,7 @@ use crate::utils::names::display_variable_name;
 
 /// Checks for two types of logical issues between a set of existing assertions (`formula_1`)
 /// and a new set of assertions (`formula_2`) from a conditional expression.
-pub fn check_for_paradox<A>(
-    context: &mut Context<'_, '_, A>,
-    formula_1: &[Rc<Clause>],
-    formula_2: &[Clause],
-    span: Span,
-) where
-    A: Arena,
-{
+pub fn check_for_paradox(context: &mut Context<'_, '_>, formula_1: &[Rc<Clause>], formula_2: &[Clause], span: Span) {
     let algebra_thresholds = context.settings.algebra_thresholds();
     let formula_1_hashes: HashMap<u32, Span> = formula_1.iter().map(|c| (c.hash, c.condition_span)).collect();
     let mut formula_2_hashes: HashMap<u32, Span> = HashMap::default();
@@ -80,14 +72,12 @@ pub fn check_for_paradox<A>(
     }
 }
 
-fn report_redundant_condition<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_redundant_condition(
+    context: &mut Context<'_, '_>,
     redundant_clause: &Clause,
     redundant_span: Span,
     original_span: Span,
-) where
-    A: Arena,
-{
+) {
     let (kind, title) = if redundant_clause.to_string() == "isset" {
         (IssueCode::RedundantIssetCheck, "Redundant `isset` check")
     } else {
@@ -112,15 +102,13 @@ fn report_redundant_condition<A>(
     );
 }
 
-fn report_paradoxical_condition<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_paradoxical_condition(
+    context: &mut Context<'_, '_>,
     original_clause: &Clause,
     negated_conflicting_clause: &Clause,
     paradox_span: Span,
     algebra_thresholds: &AlgebraThresholds,
-) where
-    A: Arena,
-{
+) {
     let Some(conflicting_clause) = negate_formula(vec![negated_conflicting_clause.clone()], algebra_thresholds) else {
         return;
     };
@@ -154,10 +142,7 @@ fn report_paradoxical_condition<A>(
 
 /// Returns `clause` as the analyzed file writes it. In a `.sharp` file each variable and type is written as PHP#
 /// writes it, and the clause reads as the `||` of its parts, as `count is 2 || done`. PHP gets the clause's own text.
-fn display_clause<A>(context: &Context<'_, '_, A>, clause: &Clause) -> String
-where
-    A: Arena,
-{
+fn display_clause(context: &Context<'_, '_>, clause: &Clause) -> String {
     if !context.dialect.is_sharp() {
         return clause.to_string();
     }

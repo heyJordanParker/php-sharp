@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_syntax::cst::Construct;
 
 use crate::analyzable::Analyzable;
@@ -15,15 +14,12 @@ mod isset;
 mod print;
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for Construct<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         match self {
             Construct::Isset(isset_construct) => isset_construct.analyze(context, block_context, artifacts),
             Construct::Include(construct) => construct.analyze(context, block_context, artifacts),

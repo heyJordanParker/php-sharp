@@ -4,7 +4,6 @@ use std::collections::HashSet;
 use indoc::indoc;
 use schemars::JsonSchema;
 
-use mago_allocator::Arena;
 use mago_bytes::BytesDisplay;
 use mago_bytes::trim_start_byte;
 use mago_database::file::HasFileId;
@@ -102,10 +101,7 @@ impl LintRule for NoRedundantUseRule {
         Self { meta: Self::meta(), cfg: settings.config }
     }
 
-    fn check<'arena, A>(&self, ctx: &mut LintContext<'_, 'arena, A>, node: Node<'_, 'arena>)
-    where
-        A: Arena,
-    {
+    fn check<'arena>(&self, ctx: &mut LintContext<'_, 'arena>, node: Node<'_, 'arena>) {
         let Node::Program(program) = node else { return };
 
         let mut check_inline_mentions = false;
@@ -262,7 +258,7 @@ impl LintRule for NoRedundantUseRule {
 }
 
 mod utils {
-    use mago_allocator::Arena;
+    use mago_allocator::LocalArena;
     use mago_allocator::collections::HashSet;
     use mago_database::file::FileId;
     use mago_span::Span;
@@ -375,15 +371,12 @@ mod utils {
         }
     }
 
-    pub(super) fn is_item_used<'arena, A>(
+    pub(super) fn is_item_used<'arena>(
         decl: &UseDeclaration<'_>,
-        used_fqns: &HashSet<'arena, &'arena [u8], A>,
+        used_fqns: &HashSet<'arena, &'arena [u8], LocalArena>,
         docblocks: &Vec<&[u8]>,
         inline_contents: &Vec<&[u8]>,
-    ) -> bool
-    where
-        A: Arena,
-    {
+    ) -> bool {
         let alias = get_alias(decl.item);
 
         if docblocks.iter().any(|doc| contains_word(doc, alias.as_bytes())) {
@@ -483,13 +476,10 @@ mod utils {
         walker.contents
     }
 
-    pub(super) fn build_used_fqn_set<'arena, A>(
-        ctx: &LintContext<'_, 'arena, A>,
+    pub(super) fn build_used_fqn_set<'arena>(
+        ctx: &LintContext<'_, 'arena>,
         declarations: &[UseDeclaration<'_>],
-    ) -> HashSet<'arena, &'arena [u8], A>
-    where
-        A: Arena,
-    {
+    ) -> HashSet<'arena, &'arena [u8], LocalArena> {
         let mut import_starts = HashSet::with_capacity_in(declarations.len(), ctx.arena);
         import_starts.extend(declarations.iter().map(|declaration| declaration.item.name.span().start.offset));
 

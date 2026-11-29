@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_span::HasSpan;
 use mago_syntax::cst::While;
 
@@ -10,15 +9,12 @@ use crate::error::AnalysisError;
 use crate::statement::r#loop;
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for While<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         r#loop::analyze_for_or_while_loop(
             context,
             block_context,

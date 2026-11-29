@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use std::cmp::Ordering;
 
 use mago_algebra::assertion_set::AssertionSet;
@@ -69,14 +68,11 @@ pub enum OtherValuePosition {
     Right,
 }
 
-pub fn scrape_assertions<A>(
+pub fn scrape_assertions(
     mut expression: &Expression,
     artifacts: &AnalysisArtifacts,
-    assertion_context: AssertionContext<'_, '_, A>,
-) -> Vec<WordMap<AssertionSet>>
-where
-    A: Arena,
-{
+    assertion_context: AssertionContext<'_, '_>,
+) -> Vec<WordMap<AssertionSet>> {
     expression = unwrap_expression(expression);
 
     // A PHP# `is` asserts what the PHP it runs as asserts.
@@ -277,13 +273,10 @@ where
 const COUNT_FUNCTIONS: &[&[u8]] = &[b"count", b"sizeof", b"psl\\iter\\count"];
 
 /// The named call `expression` makes, or `None` when it makes none.
-fn get_expression_named_call<'ast, 'arena, A>(
+fn get_expression_named_call<'ast, 'arena>(
     expression: &'ast Expression<'arena>,
-    assertion_context: AssertionContext<'_, '_, A>,
-) -> Option<NamedCall<'ast, 'arena>>
-where
-    A: Arena,
-{
+    assertion_context: AssertionContext<'_, '_>,
+) -> Option<NamedCall<'ast, 'arena>> {
     let Expression::Call(call) = expression else {
         return None;
     };
@@ -315,14 +308,11 @@ fn process_custom_assertions(expression_span: Span, artifacts: &AnalysisArtifact
     assertions
 }
 
-fn scrape_special_function_call_assertions<A>(
-    assertion_context: AssertionContext<'_, '_, A>,
+fn scrape_special_function_call_assertions(
+    assertion_context: AssertionContext<'_, '_>,
     artifacts: &AnalysisArtifacts,
     function_call: &NamedCall<'_, '_>,
-) -> WordMap<AssertionSet>
-where
-    A: Arena,
-{
+) -> WordMap<AssertionSet> {
     let mut if_types = WordMap::default();
 
     if function_call.calls(&[b"array_key_exists", b"key_exists"]) {
@@ -739,16 +729,13 @@ fn add_possible_key_argument_type(
     }
 }
 
-pub(super) fn scrape_equality_assertions<A>(
+pub(super) fn scrape_equality_assertions(
     left: &Expression,
     is_identity: bool,
     right: &Expression,
     artifacts: &AnalysisArtifacts,
-    assertion_context: AssertionContext<'_, '_, A>,
-) -> Vec<WordMap<AssertionSet>>
-where
-    A: Arena,
-{
+    assertion_context: AssertionContext<'_, '_>,
+) -> Vec<WordMap<AssertionSet>> {
     if let Some(assertions) = scrape_class_constant_equality_assertions(
         left,
         right,
@@ -826,16 +813,13 @@ where
     vec![]
 }
 
-fn scrape_inequality_assertions<A>(
+fn scrape_inequality_assertions(
     left: &Expression,
     is_identity: bool,
     right: &Expression,
     artifacts: &AnalysisArtifacts,
-    assertion_context: AssertionContext<'_, '_, A>,
-) -> Vec<WordMap<AssertionSet>>
-where
-    A: Arena,
-{
+    assertion_context: AssertionContext<'_, '_>,
+) -> Vec<WordMap<AssertionSet>> {
     if let Some(assertions) = scrape_class_constant_equality_assertions(
         left,
         right,
@@ -927,16 +911,13 @@ where
 
 /// Scrapes assertions for comparisons like `$foo::class === Bar::class`.
 /// This is treated as equivalent to an `instanceof` check.
-fn scrape_class_constant_equality_assertions<A>(
+fn scrape_class_constant_equality_assertions(
     left: &Expression,
     right: &Expression,
     artifacts: &AnalysisArtifacts,
-    assertion_context: AssertionContext<'_, '_, A>,
+    assertion_context: AssertionContext<'_, '_>,
     negated: bool,
-) -> Option<Vec<WordMap<AssertionSet>>>
-where
-    A: Arena,
-{
+) -> Option<Vec<WordMap<AssertionSet>>> {
     let left_class_part = is_class_constant_access(left);
     let right_class_part = is_class_constant_access(right);
 
@@ -1023,13 +1004,10 @@ fn is_static_class_reference(expr: &Expression) -> bool {
     )
 }
 
-pub(crate) fn get_class_type_relations<A>(
+pub(crate) fn get_class_type_relations(
     expression: &Expression,
-    assertion_context: AssertionContext<'_, '_, A>,
-) -> Vec<(Word, Word)>
-where
-    A: Arena,
-{
+    assertion_context: AssertionContext<'_, '_>,
+) -> Vec<(Word, Word)> {
     ensure_sufficient_stack(|| {
         let expression = unwrap_expression(expression);
         if let Expression::Binary(binary) = expression {
@@ -1085,16 +1063,13 @@ where
     })
 }
 
-fn get_empty_array_equality_assertions<A>(
+fn get_empty_array_equality_assertions(
     left: &Expression,
     is_identity: bool,
     right: &Expression,
-    assertion_context: AssertionContext<'_, '_, A>,
+    assertion_context: AssertionContext<'_, '_>,
     null_position: OtherValuePosition,
-) -> Vec<WordMap<AssertionSet>>
-where
-    A: Arena,
-{
+) -> Vec<WordMap<AssertionSet>> {
     let mut if_types = WordMap::default();
     let base_conditional = match null_position {
         OtherValuePosition::Left => right,
@@ -1114,16 +1089,13 @@ where
     if if_types.is_empty() { vec![] } else { vec![if_types] }
 }
 
-fn get_empty_array_inequality_assertions<A>(
+fn get_empty_array_inequality_assertions(
     left: &Expression,
     is_identity: bool,
     right: &Expression,
-    assertion_context: AssertionContext<'_, '_, A>,
+    assertion_context: AssertionContext<'_, '_>,
     null_position: OtherValuePosition,
-) -> Vec<WordMap<AssertionSet>>
-where
-    A: Arena,
-{
+) -> Vec<WordMap<AssertionSet>> {
     let mut if_types = WordMap::default();
     let base_conditional = match null_position {
         OtherValuePosition::Left => right,
@@ -1143,16 +1115,13 @@ where
     if if_types.is_empty() { vec![] } else { vec![if_types] }
 }
 
-fn get_enum_case_equality_assertions<A>(
+fn get_enum_case_equality_assertions(
     left: &Expression,
     right: &Expression,
-    assertion_context: AssertionContext<'_, '_, A>,
+    assertion_context: AssertionContext<'_, '_>,
     artifacts: &AnalysisArtifacts,
     enum_case_position: OtherValuePosition,
-) -> Vec<WordMap<AssertionSet>>
-where
-    A: Arena,
-{
+) -> Vec<WordMap<AssertionSet>> {
     let (variable_expression, Some(enum_case_type)) = (match enum_case_position {
         OtherValuePosition::Left => (right, artifacts.get_expression_type(left)),
         OtherValuePosition::Right => (left, artifacts.get_expression_type(right)),
@@ -1171,16 +1140,13 @@ where
     vec![if_types]
 }
 
-fn get_enum_case_inequality_assertions<A>(
+fn get_enum_case_inequality_assertions(
     left: &Expression,
     right: &Expression,
-    assertion_context: AssertionContext<'_, '_, A>,
+    assertion_context: AssertionContext<'_, '_>,
     artifacts: &AnalysisArtifacts,
     enum_case_position: OtherValuePosition,
-) -> Vec<WordMap<AssertionSet>>
-where
-    A: Arena,
-{
+) -> Vec<WordMap<AssertionSet>> {
     let (variable_expression, Some(enum_case_type)) = (match enum_case_position {
         OtherValuePosition::Left => (right, artifacts.get_expression_type(left)),
         OtherValuePosition::Right => (left, artifacts.get_expression_type(right)),
@@ -1199,15 +1165,12 @@ where
     vec![if_types]
 }
 
-fn get_null_equality_assertions<A>(
+fn get_null_equality_assertions(
     left: &Expression,
     right: &Expression,
-    assertion_context: AssertionContext<'_, '_, A>,
+    assertion_context: AssertionContext<'_, '_>,
     null_position: OtherValuePosition,
-) -> Vec<WordMap<AssertionSet>>
-where
-    A: Arena,
-{
+) -> Vec<WordMap<AssertionSet>> {
     let mut if_types = WordMap::default();
     let base_conditional = match null_position {
         OtherValuePosition::Left => right,
@@ -1234,15 +1197,12 @@ where
     vec![if_types]
 }
 
-fn get_null_inequality_assertions<A>(
+fn get_null_inequality_assertions(
     left: &Expression,
     right: &Expression,
-    assertion_context: AssertionContext<'_, '_, A>,
+    assertion_context: AssertionContext<'_, '_>,
     null_position: OtherValuePosition,
-) -> Vec<WordMap<AssertionSet>>
-where
-    A: Arena,
-{
+) -> Vec<WordMap<AssertionSet>> {
     let mut if_types = WordMap::default();
     let base_conditional = match null_position {
         OtherValuePosition::Left => right,
@@ -1273,15 +1233,12 @@ where
     if if_types.is_empty() { vec![] } else { vec![if_types] }
 }
 
-fn get_false_inquality_assertions<A>(
+fn get_false_inquality_assertions(
     left: &Expression,
     right: &Expression,
-    assertion_context: AssertionContext<'_, '_, A>,
+    assertion_context: AssertionContext<'_, '_>,
     false_position: OtherValuePosition,
-) -> Vec<WordMap<AssertionSet>>
-where
-    A: Arena,
-{
+) -> Vec<WordMap<AssertionSet>> {
     let mut if_types = WordMap::default();
     let base_conditional = match false_position {
         OtherValuePosition::Left => right,
@@ -1297,15 +1254,12 @@ where
     vec![if_types]
 }
 
-fn get_true_inquality_assertions<A>(
+fn get_true_inquality_assertions(
     left: &Expression,
     right: &Expression,
-    assertion_context: AssertionContext<'_, '_, A>,
+    assertion_context: AssertionContext<'_, '_>,
     true_position: OtherValuePosition,
-) -> Vec<WordMap<AssertionSet>>
-where
-    A: Arena,
-{
+) -> Vec<WordMap<AssertionSet>> {
     let mut if_types = WordMap::default();
     let base_conditional = match true_position {
         OtherValuePosition::Left => right,
@@ -1321,16 +1275,13 @@ where
     vec![if_types]
 }
 
-fn scrape_lesser_than_assertions<A>(
+fn scrape_lesser_than_assertions(
     left: &Expression,
     operator: &BinaryOperator,
     right: &Expression,
     artifacts: &AnalysisArtifacts,
-    assertion_context: AssertionContext<'_, '_, A>,
-) -> Vec<WordMap<AssertionSet>>
-where
-    A: Arena,
-{
+    assertion_context: AssertionContext<'_, '_>,
+) -> Vec<WordMap<AssertionSet>> {
     match resolve_count_comparison(left, right, artifacts, assertion_context) {
         (None, Some(number_on_right)) => {
             let mut if_types = WordMap::default();
@@ -1534,16 +1485,13 @@ where
     if if_types.is_empty() { vec![] } else { vec![if_types] }
 }
 
-fn scrape_greater_than_assertions<A>(
+fn scrape_greater_than_assertions(
     left: &Expression,
     operator: &BinaryOperator,
     right: &Expression,
     artifacts: &AnalysisArtifacts,
-    assertion_context: AssertionContext<'_, '_, A>,
-) -> Vec<WordMap<AssertionSet>>
-where
-    A: Arena,
-{
+    assertion_context: AssertionContext<'_, '_>,
+) -> Vec<WordMap<AssertionSet>> {
     match resolve_count_comparison(left, right, artifacts, assertion_context) {
         (None, Some(number_on_right)) => {
             let mut if_types = WordMap::default();
@@ -1749,15 +1697,12 @@ where
     if if_types.is_empty() { vec![] } else { vec![if_types] }
 }
 
-fn scrape_instanceof_assertions<A>(
+fn scrape_instanceof_assertions(
     left: &Expression,
     right: &Expression,
     artifacts: &AnalysisArtifacts,
-    context: AssertionContext<'_, '_, A>,
-) -> Vec<WordMap<AssertionSet>>
-where
-    A: Arena,
-{
+    context: AssertionContext<'_, '_>,
+) -> Vec<WordMap<AssertionSet>> {
     let mut if_types = WordMap::default();
 
     let left = unwrap_expression(left);
@@ -1869,15 +1814,12 @@ where
 /// If the expression is not a size comparison, or the other operand is not an
 /// integer literal, it returns `(None, None)`. The returned tuple will never
 /// contain a value for both the left and right sides.
-fn resolve_count_comparison<A>(
+fn resolve_count_comparison(
     left: &Expression,
     right: &Expression,
     artifacts: &AnalysisArtifacts,
-    assertion_context: AssertionContext<'_, '_, A>,
-) -> (Option<i64>, Option<i64>)
-where
-    A: Arena,
-{
+    assertion_context: AssertionContext<'_, '_>,
+) -> (Option<i64>, Option<i64>) {
     if is_count_or_size_of_call(left, assertion_context) {
         (None, get_expression_integer_value(artifacts, right).and_then(|integer| integer.get_literal_value()))
     } else if is_count_or_size_of_call(right, assertion_context) {
@@ -1921,20 +1863,14 @@ fn get_expression_array_key(artifacts: &AnalysisArtifacts, expression: &Expressi
     artifacts.get_expression_type(expression).and_then(mago_codex::ttype::union::TUnion::get_single_array_key)
 }
 
-fn is_count_or_size_of_call<A>(expression: &Expression, assertion_context: AssertionContext<'_, '_, A>) -> bool
-where
-    A: Arena,
-{
+fn is_count_or_size_of_call(expression: &Expression, assertion_context: AssertionContext<'_, '_>) -> bool {
     is_function_call_to_one_of(expression, assertion_context, COUNT_FUNCTIONS)
 }
 
-fn get_strlen_argument_expression_id<A>(
-    assertion_context: AssertionContext<'_, '_, A>,
+fn get_strlen_argument_expression_id(
+    assertion_context: AssertionContext<'_, '_>,
     expression: &Expression,
-) -> Option<Word>
-where
-    A: Arena,
-{
+) -> Option<Word> {
     if !is_function_call_to_one_of(expression, assertion_context, &[b"strlen"]) {
         return None;
     }
@@ -1944,29 +1880,23 @@ where
 
 /// Whether `expression` passes one argument to one of `functions`, each a full name.
 #[inline]
-fn is_function_call_to_one_of<A>(
+fn is_function_call_to_one_of(
     expression: &Expression,
-    assertion_context: AssertionContext<'_, '_, A>,
+    assertion_context: AssertionContext<'_, '_>,
     functions: &[&[u8]],
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     get_expression_named_call(expression, assertion_context)
         .is_some_and(|call| call.argument_list.arguments.len() == 1 && call.calls(functions))
 }
 
-fn get_true_equality_assertions<A>(
+fn get_true_equality_assertions(
     left: &Expression,
     is_identity: bool,
     right: &Expression,
     artifacts: &AnalysisArtifacts,
-    assertion_context: AssertionContext<'_, '_, A>,
+    assertion_context: AssertionContext<'_, '_>,
     true_position: OtherValuePosition,
-) -> Vec<WordMap<AssertionSet>>
-where
-    A: Arena,
-{
+) -> Vec<WordMap<AssertionSet>> {
     let mut if_types = WordMap::default();
     let base_conditional = match true_position {
         OtherValuePosition::Left => right,
@@ -1989,15 +1919,12 @@ where
     }
 }
 
-pub fn has_typed_value_comparison<A>(
+pub fn has_typed_value_comparison(
     left: &Expression,
     right: &Expression,
     artifacts: &AnalysisArtifacts,
-    assertion_context: AssertionContext<'_, '_, A>,
-) -> Option<OtherValuePosition>
-where
-    A: Arena,
-{
+    assertion_context: AssertionContext<'_, '_>,
+) -> Option<OtherValuePosition> {
     let left_var_id = assertion_context.get_expression_id(left);
 
     let right_var_id = assertion_context.get_expression_id(right);
@@ -2033,16 +1960,13 @@ where
     None
 }
 
-fn get_false_equality_assertions<A>(
+fn get_false_equality_assertions(
     left: &Expression,
     is_identity: bool,
     right: &Expression,
-    assertion_context: AssertionContext<'_, '_, A>,
+    assertion_context: AssertionContext<'_, '_>,
     false_position: OtherValuePosition,
-) -> Vec<WordMap<AssertionSet>>
-where
-    A: Arena,
-{
+) -> Vec<WordMap<AssertionSet>> {
     let mut if_types = WordMap::default();
     let base_conditional = match false_position {
         OtherValuePosition::Left => right,
@@ -2064,17 +1988,14 @@ where
     vec![]
 }
 
-fn get_typed_value_equality_assertions<A>(
+fn get_typed_value_equality_assertions(
     left: &Expression,
     is_identity: bool,
     right: &Expression,
     artifacts: &AnalysisArtifacts,
-    assertion_context: AssertionContext<'_, '_, A>,
+    assertion_context: AssertionContext<'_, '_>,
     typed_value_position: OtherValuePosition,
-) -> Vec<WordMap<AssertionSet>>
-where
-    A: Arena,
-{
+) -> Vec<WordMap<AssertionSet>> {
     let mut if_types = WordMap::default();
 
     let (var_name, other_value_var_name, var_type, other_value_type) = match typed_value_position {
@@ -2127,17 +2048,14 @@ where
     if if_types.is_empty() { vec![] } else { vec![if_types] }
 }
 
-fn get_typed_value_inequality_assertions<A>(
+fn get_typed_value_inequality_assertions(
     left: &Expression,
     is_identity: bool,
     right: &Expression,
     artifacts: &AnalysisArtifacts,
-    assertion_context: AssertionContext<'_, '_, A>,
+    assertion_context: AssertionContext<'_, '_>,
     typed_value_position: OtherValuePosition,
-) -> Vec<WordMap<AssertionSet>>
-where
-    A: Arena,
-{
+) -> Vec<WordMap<AssertionSet>> {
     let mut if_types = WordMap::default();
 
     let (var_name, other_value_var_name, var_type, other_value_type) = match typed_value_position {
@@ -2187,13 +2105,10 @@ where
 }
 
 #[inline]
-fn get_first_argument_expression_id<A>(
-    assertion_context: AssertionContext<'_, '_, A>,
+fn get_first_argument_expression_id(
+    assertion_context: AssertionContext<'_, '_>,
     expression: &Expression,
-) -> Option<Word>
-where
-    A: Arena,
-{
+) -> Option<Word> {
     let argument_list = get_expression_named_call(expression, assertion_context)?.argument_list;
 
     if argument_list.arguments.len() != 1 {

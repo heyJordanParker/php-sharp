@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use std::rc::Rc;
 
 use mago_bytes::BytesDisplay;
@@ -72,15 +71,12 @@ pub mod property_access;
 pub mod static_property_access;
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for Access<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         match self {
             // As after an invalid call target, the read is an error, so nothing reports again on what it reads.
             Access::Property(PropertyAccess {
@@ -270,15 +266,12 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Access<'arena> {
 /// `object` is the chain before `last`, its last member name or the method a call calls, and `is_call` says whether
 /// `object.last(…)` calls it. It runs at the chain's outermost member, which the analysis reaches first, and returns
 /// whether it reported, so the caller analyzes nothing inside the chain.
-pub(crate) fn report_full_name<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn report_full_name(
+    context: &mut Context<'_, '_>,
     object: &Expression<'_>,
     last: Option<&LocalIdentifier<'_>>,
     is_call: bool,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     if !context.dialect.is_sharp() {
         return false;
     }
@@ -340,15 +333,12 @@ where
 
 /// Reports the chain `root` and the member `names` after it, innermost last, as [`report_full_name`] describes, when
 /// `root` names no class. Returns whether it reported.
-fn report_full_name_in<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_full_name_in(
+    context: &mut Context<'_, '_>,
     root: &Identifier<'_>,
     names: &[&LocalIdentifier<'_>],
     is_call: bool,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     let resolved = context.resolved_names.get(root);
 
     // A root the file doesn't import starts a full name, or a name relative to the file's namespace, as `Shop.Order`
@@ -370,16 +360,13 @@ where
 /// `is_call` says the code calls it, as `Lib.request()` beside the class `Lib\Request`, or when no class has the name
 /// in the case the code writes it, as the function value `Lib.request`. `Lib.Request` names the class. Returns
 /// whether it reported.
-fn report_full_name_from<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_full_name_from(
+    context: &mut Context<'_, '_>,
     root: &Identifier<'_>,
     start: Vec<u8>,
     names: &[&LocalIdentifier<'_>],
     is_call: bool,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     let mut full_name = start;
     // `written_parts` counts the parts of `full_name` the code writes: one in `Pdf.render` after `import Vendor.Pdf;`.
     for (written_parts, (index, name)) in (1..).zip(names.iter().enumerate().rev()) {
@@ -429,14 +416,12 @@ where
 /// Reports the PHP# read `read` of `name.member` when `name` names no class, no namespace the file imports, and no
 /// namespace with a function or constant of that member's name, so the read reaches nothing. The read is refused, so
 /// nothing that uses it reports again.
-fn report_unknown_class_read<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_unknown_class_read(
+    context: &mut Context<'_, '_>,
     artifacts: &mut AnalysisArtifacts,
     read: &PropertyAccess<'_>,
     name: &Identifier<'_>,
-) where
-    A: Arena,
-{
+) {
     artifacts.set_expression_type(read, TUnion::from_atomic(TAtomic::Error));
     report_unknown_member_owner(context, name);
 }
@@ -444,10 +429,7 @@ fn report_unknown_class_read<A>(
 /// Reports `name`, written before a member, as in `name.member` and `name.member(…)`, when it names no class, no
 /// namespace the file imports, and no namespace with a function or constant of that member's name: what the spec says
 /// the code meant, as [`report_unknown_sharp_class`] says, or else the name that names nothing.
-pub(crate) fn report_unknown_member_owner<A>(context: &mut Context<'_, '_, A>, name: &Identifier<'_>)
-where
-    A: Arena,
-{
+pub(crate) fn report_unknown_member_owner(context: &mut Context<'_, '_>, name: &Identifier<'_>) {
     let resolved = context.resolved_names.get(name);
     if crate::utils::casing::report_sharp_class_like_in_another_case(context, resolved, name.span())
         || report_unknown_sharp_class(context, resolved, name.span())
@@ -469,15 +451,13 @@ where
 /// Reports a PHP# member read or call whose member is a method on some classes the receiver can be and a property on
 /// others. The lowering reads a method as its closure and calls a property's function, so it needs one kind of member
 /// on every class. `is_call` says whether `object.member(…)` calls it.
-pub(crate) fn report_member_of_mixed_kinds<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn report_member_of_mixed_kinds(
+    context: &mut Context<'_, '_>,
     artifacts: &AnalysisArtifacts,
     object: &Expression<'_>,
     member: &ClassLikeMemberSelector<'_>,
     is_call: bool,
-) where
-    A: Arena,
-{
+) {
     let ClassLikeMemberSelector::Identifier(name) = member else {
         return;
     };
@@ -506,15 +486,12 @@ pub(crate) fn report_member_of_mixed_kinds<A>(
 
 /// Whether the PHP# call `object.name(…)` is refused by [`report_member_of_mixed_kinds`], as a method on some classes
 /// the receiver can be and a property on others.
-pub(crate) fn is_call_of_mixed_kinds<A>(
-    context: &Context<'_, '_, A>,
+pub(crate) fn is_call_of_mixed_kinds(
+    context: &Context<'_, '_>,
     artifacts: &AnalysisArtifacts,
     object: &Expression<'_>,
     name: &LocalIdentifier<'_>,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     member_kinds(context, artifacts, object, name, true).is_some_and(|kinds| {
         kinds.split_first().is_some_and(|((first, _), rest)| rest.iter().any(|(kind, _)| kind != first))
     })
@@ -523,16 +500,13 @@ where
 /// The kind of member `name` is on each class the PHP# receiver `object` can be, paired with that class: 0 for a method
 /// and 1 for a property. None when the receiver can be a value that is no object. `is_call` says whether
 /// `object.name(…)` calls it.
-fn member_kinds<A>(
-    context: &Context<'_, '_, A>,
+fn member_kinds(
+    context: &Context<'_, '_>,
     artifacts: &AnalysisArtifacts,
     object: &Expression<'_>,
     name: &LocalIdentifier<'_>,
     is_call: bool,
-) -> Option<Vec<(usize, Word)>>
-where
-    A: Arena,
-{
+) -> Option<Vec<(usize, Word)>> {
     if !context.dialect.is_sharp() {
         return None;
     }
@@ -580,17 +554,14 @@ where
 /// The error for a member that is not one kind on every class the receiver can be, with the short name of the first
 /// class, or none when every class gives one kind. `kinds` pairs each class with its kind, an index into `kind_names`,
 /// and the message names each kind's classes once, in alphabetical order, as a union keeps no written order.
-fn mixed_kinds_issue<A>(
-    context: &Context<'_, '_, A>,
+fn mixed_kinds_issue(
+    context: &Context<'_, '_>,
     object: &Expression<'_>,
     name: &LocalIdentifier<'_>,
     is_call: bool,
     kind_names: &[&str],
     mut kinds: Vec<(usize, Word)>,
-) -> Option<(Issue, String)>
-where
-    A: Arena,
-{
+) -> Option<(Issue, String)> {
     kinds.sort_unstable_by(|(a_kind, a), (b_kind, b)| a_kind.cmp(b_kind).then(a.as_bytes().cmp(b.as_bytes())));
     kinds.dedup();
     let (first_kind, first_class) = *kinds.first()?;
@@ -627,27 +598,22 @@ where
 }
 
 /// The source text of `object`, as the message names it.
-fn receiver_text<A>(context: &Context<'_, '_, A>, object: &Expression<'_>) -> String
-where
-    A: Arena,
-{
+fn receiver_text(context: &Context<'_, '_>, object: &Expression<'_>) -> String {
     String::from_utf8_lossy(&context.source_file.contents[object.span().to_range_usize()]).into_owned()
 }
 
 /// Spec section 11: a static method of a generic PHP# class runs with its class's type arguments ahead of its own, so
 /// the value at `span` of the method `name` of `class`, read through `class_expression`, as `Counter<int>.bump` or
 /// `Self.bump`, keeps them, as a call through it does. A class written without its type arguments gives the value none.
-fn record_class_type_arguments<A>(
-    context: &Context<'_, '_, A>,
+fn record_class_type_arguments(
+    context: &Context<'_, '_>,
     block_context: &BlockContext<'_>,
     artifacts: &mut AnalysisArtifacts,
     class_expression: &Expression<'_>,
     class: Word,
     name: &LocalIdentifier<'_>,
     span: Span,
-) where
-    A: Arena,
-{
+) {
     let Some(type_arguments) = statics_type_arguments(context, block_context, artifacts, class_expression) else {
         return;
     };
@@ -668,8 +634,8 @@ fn record_class_type_arguments<A>(
 /// enum case, then the static method as a closure, then the static property, as PHP's `$type::name`. `Self`, which is
 /// no value to analyze, is `object_is_analyzed`.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn analyze_class_value_member<'ctx, 'ast, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub(crate) fn analyze_class_value_member<'ctx, 'ast, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     object: &'ast Expression<'arena>,
@@ -677,10 +643,7 @@ pub(crate) fn analyze_class_value_member<'ctx, 'ast, 'arena, A>(
     span: Span,
     classes: Vec<Word>,
     object_is_analyzed: bool,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     const CONSTANT: usize = 0;
     const STATIC_PROPERTY: usize = 1;
     const STATIC_METHOD: usize = 2;
@@ -749,22 +712,19 @@ where
 /// called only when `object` is not null, so `analyze` also runs with the type of `object` itself as its values that
 /// are not null, and the result at `span` can also be the `null` the access stops at. `object` keeps its own type
 /// afterwards.
-pub(crate) fn analyze_through_value<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub(crate) fn analyze_through_value<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     object: &Expression<'arena>,
     is_null_safe: bool,
     span: Span,
     analyze: impl FnOnce(
-        &mut Context<'ctx, 'arena, A>,
+        &mut Context<'ctx, 'arena>,
         &mut BlockContext<'ctx>,
         &mut AnalysisArtifacts,
     ) -> Result<(), AnalysisError>,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     if !is_null_safe {
         return analyze_rest_of_chain(context, block_context, artifacts, object, false, analyze);
     }
@@ -793,21 +753,18 @@ where
 /// part may not run, so the locals afterwards join the ones from before as an `if` with no `else` joins them: a local
 /// it changed holds its type from before or its new one, a local it removed stays removed, and a local it added is
 /// gone. Nothing the narrowing proved outlives the chain.
-pub(crate) fn analyze_rest_of_chain<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub(crate) fn analyze_rest_of_chain<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     object: &Expression<'arena>,
     is_null_safe: bool,
     analyze: impl FnOnce(
-        &mut Context<'ctx, 'arena, A>,
+        &mut Context<'ctx, 'arena>,
         &mut BlockContext<'ctx>,
         &mut AnalysisArtifacts,
     ) -> Result<(), AnalysisError>,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     let receivers: Vec<&Expression<'arena>> =
         is_null_safe.then_some(object).into_iter().chain(get_nullsafe_base_expressions(object)).collect();
     if !context.dialect.is_sharp() || receivers.is_empty() {
@@ -849,16 +806,14 @@ where
 /// type parameter, `TEntity.find(7)`, which the error names, or by the member alone for a class value of no class, as a
 /// `Class<int>`. `verb` is how the code reaches it, `"call"`, `"read"` or
 /// `"write"`. The access is a refused value, so nothing reports again on it.
-pub(crate) fn refuse_static_through_class_value<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn refuse_static_through_class_value(
+    context: &mut Context<'_, '_>,
     artifacts: &mut AnalysisArtifacts,
     object: &Expression<'_>,
     name: &LocalIdentifier<'_>,
     verb: &str,
     span: Span,
-) where
-    A: Arena,
-{
+) {
     let object_type = artifacts.get_expression_type(object);
     let parameter = object_type.and_then(|object_type| {
         object_type.types.iter().find_map(|atomic| match atomic {
@@ -890,15 +845,12 @@ pub(crate) fn refuse_static_through_class_value<A>(
 /// Whether a read of the property `name`, as `$total`, of `object` takes the property's declared type, whatever a test
 /// or an assignment narrowed it to. A PHP# property never narrows, spec section 21, but the storage an accessor reads
 /// as `field`, which only that accessor names, keeps what its assignment gives it, as a local does.
-pub(super) fn reads_declared_type<A>(
-    context: &Context<'_, '_, A>,
+pub(super) fn reads_declared_type(
+    context: &Context<'_, '_>,
     block_context: &BlockContext<'_>,
     object: &Expression<'_>,
     name: Option<Word>,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     let reads_own_storage = (matches!(object, Expression::Self_(_)) || is_this(object, context.resolved_names))
         && name.is_some_and(|name| block_context.scope.get_property_hook().is_some_and(|(hooked, _)| hooked == name));
 
@@ -909,15 +861,13 @@ where
 /// Kotlin refuses a smart cast on a mutable property. So the read `id` at `span` takes `declared`, the property's
 /// declared type. When a test or an assignment narrowed it, or the hidden variable a pattern's PHP tests it through, an
 /// error at the read says so and binds the tested value to a name, as it does at a read of a local a lambda assigns.
-pub(super) fn explain_unnarrowed_property<A>(
-    context: &mut Context<'_, '_, A>,
+pub(super) fn explain_unnarrowed_property(
+    context: &mut Context<'_, '_>,
     block_context: &BlockContext<'_>,
     id: Word,
     span: Span,
     declared: &TUnion,
-) where
-    A: Arena,
-{
+) {
     let narrowed_type = |held: Word| {
         block_context.locals.get(&held).filter(|narrowed| narrowed.get_id() != declared.get_id()).map(Rc::clone)
     };
@@ -946,10 +896,7 @@ pub(super) fn explain_unnarrowed_property<A>(
 
 /// Whether PHP# `Class.name` reads the static method `name`: the class has no static property of that name, which the
 /// engine finds first, and its method of that name is static.
-fn is_static_method_value<A>(context: &Context<'_, '_, A>, class: Word, name: Word) -> bool
-where
-    A: Arena,
-{
+fn is_static_method_value(context: &Context<'_, '_>, class: Word, name: Word) -> bool {
     context.codebase.get_declaring_property_class(class, concat_word!("$", name)).is_none()
         && context
             .codebase

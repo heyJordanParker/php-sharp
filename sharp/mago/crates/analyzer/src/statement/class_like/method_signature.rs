@@ -39,7 +39,6 @@ use mago_word::word;
 use crate::context::Context;
 use crate::utils::names::display_sharp_type;
 use crate::utils::template::written_type;
-use mago_allocator::Arena;
 use mago_names::short_name;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -844,10 +843,7 @@ pub(super) fn erased_type_help(name: impl std::fmt::Display, erased_parent_type:
 /// but has no `array`, `Closure`, `callable`, `Sharp\Map` or `Sharp\Set`, so a PHP# file writes a type with any of
 /// them in it as PHP's, as in PHP's `Closure` or PHP's `array|null`. No PHP# declaration erases to an `iterable`, and
 /// an `array` beside one joins it, so PHP's form never holds one.
-pub(super) fn display_erased<A>(erased: &TUnion, context: &Context<'_, '_, A>) -> String
-where
-    A: Arena,
-{
+pub(super) fn display_erased(erased: &TUnion, context: &Context<'_, '_>) -> String {
     let is_php_only = erased.types.iter().any(|atomic| match atomic {
         TAtomic::Array(_) | TAtomic::Callable(_) => true,
         TAtomic::Object(TObject::Named(object)) => [b"Closure".as_slice(), b"Sharp\\Map", b"Sharp\\Set"]

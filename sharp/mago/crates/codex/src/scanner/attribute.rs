@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_names::scope::NamespaceScope;
 use mago_span::HasSpan;
 use mago_syntax::cst::Access;
@@ -32,15 +31,12 @@ use crate::scanner::Context;
 use crate::scanner::inference::infer;
 
 #[inline]
-pub fn scan_attribute_lists<'arena, A>(
+pub fn scan_attribute_lists<'arena>(
     attribute_lists: &'arena Sequence<'arena, AttributeList<'arena>>,
-    context: &Context<'_, 'arena, A>,
+    context: &Context<'_, 'arena>,
     scope: &NamespaceScope,
     enclosing_class: Option<Word>,
-) -> Vec<AttributeMetadata>
-where
-    A: Arena,
-{
+) -> Vec<AttributeMetadata> {
     let mut metadata = vec![];
 
     for attribute_list in attribute_lists {
@@ -82,14 +78,11 @@ where
     metadata
 }
 
-fn evaluate<'arena, A>(
-    context: &Context<'_, 'arena, A>,
+fn evaluate<'arena>(
+    context: &Context<'_, 'arena>,
     expression: &'arena Expression<'arena>,
     enclosing_class: Option<Word>,
-) -> ConstantExpression
-where
-    A: Arena,
-{
+) -> ConstantExpression {
     let unsupported = || ConstantExpression::Unsupported(expression.span());
     let class_name = |class: &'arena Expression<'arena>| match class {
         Expression::Identifier(identifier) => Some(word(context.resolved_names.get(identifier))),
@@ -204,16 +197,13 @@ where
 }
 
 #[inline]
-pub fn get_attribute_flags<'arena, A>(
+pub fn get_attribute_flags<'arena>(
     class_like_name: Word,
     attribute_lists: &'arena Sequence<'arena, AttributeList<'arena>>,
-    context: &Context<'_, 'arena, A>,
+    context: &Context<'_, 'arena>,
     scope: &NamespaceScope,
     classname: Option<Word>,
-) -> Option<AttributeFlags>
-where
-    A: Arena,
-{
+) -> Option<AttributeFlags> {
     if class_like_name.as_bytes().eq_ignore_ascii_case(b"Attribute") {
         return Some(AttributeFlags::TARGET_CLASS);
     }

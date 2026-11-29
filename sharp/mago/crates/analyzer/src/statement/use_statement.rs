@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_names::scope::php_name;
 use mago_reporting::Annotation;
@@ -29,15 +28,12 @@ use mago_bytes::BytesDisplay;
 use mago_bytes::trim_start_byte;
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for Use<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         _block_context: &mut BlockContext<'ctx>,
         _artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         match &self.items {
             UseItems::Sequence(sequence) => {
                 for item in sequence.items.iter() {
@@ -83,10 +79,7 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Use<'arena> {
     }
 }
 
-fn check_class_like_import<A>(context: &mut Context<'_, '_, A>, name: &Identifier<'_>, fqn: Word)
-where
-    A: Arena,
-{
+fn check_class_like_import(context: &mut Context<'_, '_>, name: &Identifier<'_>, fqn: Word) {
     if !context.codebase.class_like_exists(fqn) && !context.codebase.namespace_exists(fqn) {
         report_non_existent_import(context, name.span(), fqn.as_bytes(), "class, interface, trait, or enum");
     }
@@ -98,10 +91,7 @@ where
 /// spec section 24 capitalizes every type, so `import Log;` never names PHP's `log()`, and PHP's `Closure` is no class
 /// it names. A class PHP builds in is one only the standard library names (decision 83), so outside it the import names
 /// nothing. Returns whether it reported.
-pub(crate) fn check_sharp_import<A>(context: &mut Context<'_, '_, A>, name: &Identifier<'_>) -> bool
-where
-    A: Arena,
-{
+pub(crate) fn check_sharp_import(context: &mut Context<'_, '_>, name: &Identifier<'_>) -> bool {
     let fqn = php_name(name);
     // The class the import names, which a namespace the project gives a library maps to PHP's root class, as
     // `WordPress.WP_Post` to `WP_Post`.
@@ -217,10 +207,7 @@ pub(crate) fn holds_function_or_constant(codebase: &CodebaseMetadata, namespace:
 /// The imports of the class-likes directly in the namespace `namespace` that a file imports to name, as
 /// `` `import Sharp.Encoding.Json;` ``, in the order of their names, or `None` when it holds no class-like the file can
 /// name. A module, which no code names, and a default name, which needs no import, are left out.
-fn imports_of_namespace<A>(context: &Context<'_, '_, A>, namespace: &[u8]) -> Option<Vec<String>>
-where
-    A: Arena,
-{
+fn imports_of_namespace(context: &Context<'_, '_>, namespace: &[u8]) -> Option<Vec<String>> {
     let classes: Vec<_> = context
         .codebase
         .class_likes
@@ -248,10 +235,7 @@ where
 
 /// Spec section 15: PHP# code listens with `Events.on` and raises events with `emit`, so only the standard library
 /// imports `Sharp.Internal`, the namespace of the engine's functions, or a name under it.
-pub(crate) fn check_internal_import<A>(context: &mut Context<'_, '_, A>, name: &Identifier<'_>)
-where
-    A: Arena,
-{
+pub(crate) fn check_internal_import(context: &mut Context<'_, '_>, name: &Identifier<'_>) {
     if context.source_file.is_standard_library || !is_sharp_internal(&php_name(name)) {
         return;
     }
@@ -264,10 +248,7 @@ where
     );
 }
 
-fn check_typed_import<A>(context: &mut Context<'_, '_, A>, name: &Identifier<'_>, fqn: Word, use_type: &UseType<'_>)
-where
-    A: Arena,
-{
+fn check_typed_import(context: &mut Context<'_, '_>, name: &Identifier<'_>, fqn: Word, use_type: &UseType<'_>) {
     match use_type {
         UseType::Function(_) => {
             if !context.codebase.function_exists(fqn) {
@@ -282,14 +263,12 @@ where
     }
 }
 
-fn check_maybe_typed_import<A>(
-    context: &mut Context<'_, '_, A>,
+fn check_maybe_typed_import(
+    context: &mut Context<'_, '_>,
     name: &Identifier<'_>,
     fqn: Word,
     use_type: Option<&UseType<'_>>,
-) where
-    A: Arena,
-{
+) {
     match use_type {
         Some(UseType::Function(_)) => {
             if !context.codebase.function_exists(fqn) {
@@ -309,10 +288,7 @@ fn check_maybe_typed_import<A>(
     }
 }
 
-pub(crate) fn report_non_existent_import<A>(context: &mut Context<'_, '_, A>, span: Span, fqn: &[u8], symbol_type: &str)
-where
-    A: Arena,
-{
+pub(crate) fn report_non_existent_import(context: &mut Context<'_, '_>, span: Span, fqn: &[u8], symbol_type: &str) {
     let fqn = if context.dialect.is_sharp() {
         String::from_utf8_lossy(fqn).replace('\\', ".")
     } else {

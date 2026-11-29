@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use std::borrow::Cow;
 
 use foldhash::HashMap;
@@ -190,16 +189,14 @@ fn calls_collection_member(invocation: &Invocation<'_, '_, '_>) -> bool {
 /// spec section 13, with the `readonly` to declare: on the receiver of an extension member, which the message names as
 /// the call, on the parameter of a PHP# method, on the element type of a collection, or on the type argument a class's
 /// type parameter takes. A plain PHP parameter takes no `readonly`, since PHP# does not check plain PHP.
-fn report_readonly_argument<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_readonly_argument(
+    context: &mut Context<'_, '_>,
     block_context: &BlockContext<'_>,
     invocation: &Invocation<'_, '_, '_>,
     parameter: InvocationTargetParameter<'_>,
     (parameter_type, argument_type): (&TUnion, &TUnion),
     argument: &Expression<'_>,
-) where
-    A: Arena,
-{
+) {
     let target = invocation.target.guess_name(context);
     let readonly_type = display_type(context, &parameter_type.clone().to_readonly());
     let function = invocation.target.get_function_like_metadata();
@@ -247,17 +244,14 @@ fn report_readonly_argument<A>(
     );
 }
 
-fn narrow_class_related_argument<A>(
-    context: &Context<'_, '_, A>,
+fn narrow_class_related_argument(
+    context: &Context<'_, '_>,
     block_context: &BlockContext<'_>,
     target: &InvocationTarget<'_>,
     class_related_argument_variables: Option<&WordSet>,
     expression: &Expression<'_>,
     argument_type: &TUnion,
-) -> Option<TUnion>
-where
-    A: Arena,
-{
+) -> Option<TUnion> {
     let argument_variable = get_block_expression_id(expression, context, block_context)?;
     if !class_related_argument_variables?.contains(&argument_variable) {
         return None;
@@ -322,8 +316,8 @@ pub(super) fn adjust_offset_for_variadic(target: &InvocationTarget<'_>, argument
 }
 
 /// Analyzes and verifies arguments passed to a function, method, or callable.
-pub fn analyze_invocation<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub fn analyze_invocation<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     invocation: &mut Invocation<'ctx, '_, 'arena>,
@@ -331,10 +325,7 @@ pub fn analyze_invocation<'ctx, 'arena, A>(
     class_related_argument_variables: Option<&WordSet>,
     template_result: &mut TemplateResult,
     parameter_types: &mut WordMap<TUnion>,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     // Spec section 23: a PHP# call of a plain PHP function, method or constructor whose `extern` line states its
     // signature takes the line's parameters, each function type with the effects its `uses` lists, and gives the line's
     // return type. Plain PHP's own calls keep the declaration's.
@@ -1831,10 +1822,7 @@ where
 /// `result`, a call's result type, with each object of a subclass of a class `declared` names written as that class,
 /// with the type arguments the subclass gives it, so the declared type fixes them: `Result.Ok<T, TError>` goes into
 /// `Result<int, PaymentError>` as `Result<T, TError>`, spec section 31.
-fn as_declared_ancestor<A>(context: &Context<'_, '_, A>, result: TUnion, declared: &TUnion) -> TUnion
-where
-    A: Arena,
-{
+fn as_declared_ancestor(context: &Context<'_, '_>, result: TUnion, declared: &TUnion) -> TUnion {
     let codebase = context.codebase;
     let ancestors: Vec<&ClassLikeMetadata> = declared
         .types
@@ -1868,14 +1856,11 @@ where
 /// The type parameters a call fixes: the target's own, after those of the generic PHP# class a static call names
 /// without its type arguments, as `Holder.of(5)` names `Holder`, spec section 11. The class's type arguments are the
 /// ones the class or its header gives otherwise, as in `Holder<int>.of(5)`, which bind them before any argument.
-fn call_template_types<A>(
-    context: &Context<'_, '_, A>,
+fn call_template_types(
+    context: &Context<'_, '_>,
     invocation: &Invocation<'_, '_, '_>,
     template_result: &TemplateResult,
-) -> Option<TemplateTypes>
-where
-    A: Arena,
-{
+) -> Option<TemplateTypes> {
     let own = invocation.target.get_template_types()?;
     let InvocationTarget::FunctionLike { metadata, method_context: Some(method_context), .. } = &invocation.target
     else {
@@ -1902,16 +1887,14 @@ where
 /// `violated_templates`, whose own issue names the bound. Plain PHP's generics keep their fallback. A bound the checker
 /// refused fixes nothing it names, as `TB` in `<TA : TB & Shape, TB>`, so such a type parameter is left to the
 /// refusal's one error.
-fn report_unfixed_type_arguments<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_unfixed_type_arguments(
+    context: &mut Context<'_, '_>,
     invocation: &Invocation<'_, '_, '_>,
     metadata: &FunctionLikeMetadata,
     template_types: &TemplateTypes,
     type_arguments: &[Option<TUnion>],
     violated_templates: &WordSet,
-) where
-    A: Arena,
-{
+) {
     let unfixed: Vec<_> = template_types
         .iter()
         .zip(type_arguments)
@@ -1975,13 +1958,11 @@ fn report_unfixed_type_arguments<A>(
 /// Spec section 7: a PHP# spread of unknown length fills only a `...` parameter, as Kotlin spreads only into a `vararg`
 /// and TypeScript spreads a list that is no tuple only into a rest parameter. `placement`, such a spread that would start
 /// before it, is refused with the parameters it may not fill, into a PHP# method and into plain PHP alike.
-fn report_spread_of_unknown_length<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_spread_of_unknown_length(
+    context: &mut Context<'_, '_>,
     invocation: &Invocation<'_, '_, '_>,
     placement: &SpreadPlacement<'_, '_>,
-) where
-    A: Arena,
-{
+) {
     // A parameter a named argument fills is no parameter the spread may fill.
     let named: Vec<Word> = invocation
         .arguments_source
@@ -2024,17 +2005,15 @@ fn report_spread_of_unknown_length<A>(
 /// is refused, as Go refuses a type argument of `comparable` without `==`. Each place that fixes a type argument it
 /// does not write checks it here. A type argument the call or its receiver writes, in `written`, is refused where it
 /// is written, and one of `violated_templates` by the issue that names its bound.
-pub(crate) fn report_type_arguments_without_equality<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn report_type_arguments_without_equality(
+    context: &mut Context<'_, '_>,
     span: Span,
     method_name: &str,
     template_types: &TemplateTypes,
     type_arguments: &[Option<TUnion>],
     written: Option<&TemplateResult>,
     violated_templates: &WordSet,
-) where
-    A: Arena,
-{
+) {
     for ((name, template), type_argument) in template_types.iter().zip(type_arguments) {
         let Some(type_argument) = type_argument else {
             continue;
@@ -2069,16 +2048,14 @@ pub(crate) fn report_type_arguments_without_equality<A>(
 /// calls through its type parameter, as [`abstract_called_static`] finds it, is refused at the first argument whose
 /// parameter names that type parameter, or at the call. One the call or its receiver writes, in `written`, is refused
 /// where it is written.
-fn report_abstract_called_statics<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_abstract_called_statics(
+    context: &mut Context<'_, '_>,
     invocation: &Invocation<'_, '_, '_>,
     metadata: &FunctionLikeMetadata,
     template_types: &TemplateTypes,
     type_arguments: &[Option<TUnion>],
     written: Option<&TemplateResult>,
-) where
-    A: Arena,
-{
+) {
     let arguments = invocation.arguments_source.get_arguments();
     for ((name, template), type_argument) in template_types.iter().zip(type_arguments) {
         let Some(type_argument) = type_argument else {
@@ -2117,14 +2094,12 @@ fn report_abstract_called_statics<A>(
 /// The engine carries a PHP# call's type arguments as their PHP# text, so one a plain PHP value fixes as a type only a
 /// PHP docblock writes, such as `array-key` or an `array{…}` shape, is refused at the call. Writing the type argument
 /// fixes it as a type PHP# writes.
-fn report_unwritable_type_arguments<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_unwritable_type_arguments(
+    context: &mut Context<'_, '_>,
     invocation: &Invocation<'_, '_, '_>,
     template_types: &TemplateTypes,
     type_arguments: &[TUnion],
-) where
-    A: Arena,
-{
+) {
     for ((name, _), type_argument) in template_types.iter().zip(type_arguments) {
         // A type argument that names a missing type, as a declared `Result<Unknown, PaymentError>` gives it, is refused
         // where the type is written.
@@ -2150,15 +2125,12 @@ fn report_unwritable_type_arguments<A>(
 
 /// Installs a provider-supplied signature for an explicit callable identity.
 ///
-pub(crate) fn apply_callable_signature<'ctx, 'arena, A>(
-    context: &Context<'ctx, 'arena, A>,
+pub(crate) fn apply_callable_signature<'ctx, 'arena>(
+    context: &Context<'ctx, 'arena>,
     artifacts: &AnalysisArtifacts,
     identifier: &FunctionLikeIdentifier,
     invocation: &mut Invocation<'ctx, '_, 'arena>,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     let Some(signature) = context.plugin_registry.get_function_like_callable_signature(
         context.codebase,
         context.source_file,
@@ -2176,8 +2148,8 @@ where
 
 /// Instantiates first-class generic callables from the surrounding call's other arguments.
 #[allow(clippy::too_many_arguments)]
-fn infer_generic_callable_arguments<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn infer_generic_callable_arguments<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     invocation: &Invocation<'ctx, '_, 'arena>,
     template_result: &mut TemplateResult,
     parameter_types: &WordMap<TUnion>,
@@ -2186,9 +2158,7 @@ fn infer_generic_callable_arguments<'ctx, 'arena, A>(
     calling_class_like_metadata: Option<&'ctx ClassLikeMetadata>,
     calling_instance_type: Option<&TAtomic>,
     method_class_type: Option<&StaticClassType>,
-) where
-    A: Arena,
-{
+) {
     for (argument_offset, argument) in invocation.arguments_source.iter_arguments().enumerate() {
         let Some((argument_type, argument_span)) = analyzed_argument_types.get(&argument_offset) else {
             continue;
@@ -2279,10 +2249,7 @@ fn infer_generic_callable_arguments<'ctx, 'arena, A>(
     }
 }
 
-fn callable_argument_has_template_parameter<A>(context: &Context<'_, '_, A>, argument_type: &TUnion) -> bool
-where
-    A: Arena,
-{
+fn callable_argument_has_template_parameter(context: &Context<'_, '_>, argument_type: &TUnion) -> bool {
     argument_type.types.iter().any(|atomic| match atomic {
         TAtomic::Callable(TCallable::Signature(signature)) if signature.get_source().is_some() => signature
             .get_parameters()
@@ -2314,18 +2281,15 @@ fn remove_template_bounds_from_argument(template_result: &mut TemplateResult, ar
 }
 
 /// Gets the effective parameter type, expanding class-relative types based on call context.
-fn get_parameter_type<'ctx, A>(
-    context: &Context<'ctx, '_, A>,
+fn get_parameter_type<'ctx>(
+    context: &Context<'ctx, '_>,
     invocation_target: &InvocationTarget<'_>,
     invocation_target_parameter: Option<InvocationTargetParameter<'_>>,
     base_class_metadata: Option<&'ctx ClassLikeMetadata>,
     calling_class_like_metadata: Option<&'ctx ClassLikeMetadata>,
     calling_instance_type: Option<&TAtomic>,
     method_class_type: Option<&StaticClassType>,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let Some(invocation_target_parameter) = invocation_target_parameter else {
         return get_mixed();
     };
@@ -2389,17 +2353,14 @@ fn without_method_template_bounds(key_function: &TUnion) -> TUnion {
 
 /// Expands `self`/`static`/`parent` and class-level context in a type declared on a function-like,
 /// relative to the class the invocation is dispatched against.
-fn resolve_type_in_class_context<'ctx, A>(
-    context: &Context<'ctx, '_, A>,
+fn resolve_type_in_class_context<'ctx>(
+    context: &Context<'ctx, '_>,
     ttype: TUnion,
     base_class_metadata: Option<&'ctx ClassLikeMetadata>,
     calling_class_like_metadata: Option<&'ctx ClassLikeMetadata>,
     calling_instance_type: Option<&TAtomic>,
     method_class_type: Option<&StaticClassType>,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     if contains_parameter_variable(&ttype) {
         return ttype;
     }
@@ -2469,17 +2430,14 @@ fn contains_parameter_variable(union: &TUnion) -> bool {
     })
 }
 
-fn resolve_parameter_type_for_invocation<'ctx, 'arena, A>(
-    context: &Context<'ctx, 'arena, A>,
+fn resolve_parameter_type_for_invocation<'ctx, 'arena>(
+    context: &Context<'ctx, 'arena>,
     invocation: &Invocation<'ctx, '_, 'arena>,
     template_result: &TemplateResult,
     parameter_types: &WordMap<TUnion>,
     base_class_metadata: Option<&ClassLikeMetadata>,
     base_parameter_type: TUnion,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let has_parameter_variable = contains_parameter_variable(&base_parameter_type);
     let has_template_bindings = template_result.has_template_types() || !template_result.lower_bounds.is_empty();
     let mut parameter_type = if has_template_bindings {
@@ -2596,15 +2554,13 @@ fn exact_spread_length(spread: &TUnion) -> Option<usize> {
 }
 
 /// Adds statically known unpacked elements to the invocation's parameter map.
-fn populate_parameter_types_from_unpacked<A>(
-    context: &Context<'_, '_, A>,
+fn populate_parameter_types_from_unpacked(
+    context: &Context<'_, '_>,
     argument_type: &TUnion,
     invocation_target: &InvocationTarget<'_>,
     starting_parameter_position: usize,
     parameter_types: &mut WordMap<TUnion>,
-) where
-    A: Arena,
-{
+) {
     let alternative_count = argument_type.types.len();
     let mut candidate_types: WordMap<(TUnion, usize)> = WordMap::default();
 
@@ -2700,16 +2656,14 @@ fn populate_parameter_types_from_unpacked<A>(
     }
 }
 
-fn insert_unpacked_parameter_type<A>(
-    context: &Context<'_, '_, A>,
+fn insert_unpacked_parameter_type(
+    context: &Context<'_, '_>,
     invocation_target: &InvocationTarget<'_>,
     parameter_offset: usize,
     element_type: &TUnion,
     definitely_supplied: bool,
     parameter_types: &mut WordMap<(TUnion, bool)>,
-) where
-    A: Arena,
-{
+) {
     let parameter_offset = adjust_offset_for_variadic(invocation_target, parameter_offset);
     let Some(parameter_name) = invocation_target.get_parameter(parameter_offset).and_then(|p| p.get_name()) else {
         return;
@@ -2730,8 +2684,8 @@ fn insert_unpacked_parameter_type<A>(
     parameter_types.insert(parameter_name.0, parameter_type);
 }
 
-fn validate_keyed_array_elements<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn validate_keyed_array_elements<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     artifacts: &AnalysisArtifacts,
     keyed_array: &mago_codex::ttype::atomic::array::keyed::TKeyedArray,
     argument_expression: &Expression<'arena>,
@@ -2745,9 +2699,7 @@ fn validate_keyed_array_elements<'ctx, 'arena, A>(
     starting_parameter_position: usize,
     target_kind_str: &str,
     target_name_str: &str,
-) where
-    A: Arena,
-{
+) {
     use mago_word::concat_word;
 
     let invocation_target = &invocation.target;
@@ -2866,14 +2818,11 @@ fn validate_keyed_array_elements<'ctx, 'arena, A>(
 ///
 /// Returns `Some(ClosureBindScope)` if this is a Closure::bind/bindTo call with extractable scope,
 /// `None` otherwise.
-fn detect_closure_bind_scope<'ctx, 'arena, A>(
-    context: &Context<'ctx, 'arena, A>,
+fn detect_closure_bind_scope<'ctx, 'arena>(
+    context: &Context<'ctx, 'arena>,
     invocation: &Invocation<'ctx, '_, 'arena>,
     analyzed_argument_types: &HashMap<usize, (TUnion, mago_span::Span)>,
-) -> Option<ClosureBindScope>
-where
-    A: Arena,
-{
+) -> Option<ClosureBindScope> {
     let identifier = invocation.target.get_function_like_identifier()?;
 
     let FunctionLikeIdentifier::Method(class_id, method_id) = identifier else {
@@ -2908,10 +2857,7 @@ where
 
 /// Extracts a class name from a scope argument (typically the 3rd argument to Closure::bind).
 /// This handles cases like `Foo::class`, `'Foo'`, or a class instance type.
-fn extract_class_name_from_scope_arg<A>(context: &Context<'_, '_, A>, scope_type: &TUnion) -> Option<Word>
-where
-    A: Arena,
-{
+fn extract_class_name_from_scope_arg(context: &Context<'_, '_>, scope_type: &TUnion) -> Option<Word> {
     for atomic in scope_type.types.as_ref() {
         match atomic {
             TAtomic::Scalar(TScalar::ClassLikeString(TClassLikeString::Literal { value })) => {

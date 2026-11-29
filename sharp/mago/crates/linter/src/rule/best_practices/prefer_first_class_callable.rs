@@ -1,5 +1,4 @@
 use indoc::indoc;
-use mago_allocator::Arena;
 use schemars::JsonSchema;
 
 use mago_php_version::PHPVersion;
@@ -104,10 +103,7 @@ impl LintRule for PreferFirstClassCallableRule {
         Self { meta: Self::meta(), cfg: settings.config }
     }
 
-    fn check<'arena, A>(&self, ctx: &mut LintContext<'_, 'arena, A>, node: Node<'_, 'arena>)
-    where
-        A: Arena,
-    {
+    fn check<'arena>(&self, ctx: &mut LintContext<'_, 'arena>, node: Node<'_, 'arena>) {
         if let Node::ArrowFunction(arrow_function) = node {
             let Expression::Call(call) = arrow_function.expression else {
                 return;

@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use std::rc::Rc;
 
 use mago_codex::ttype::add_optional_union_type;
@@ -25,15 +24,12 @@ use crate::resolver::static_property::resolve_static_properties;
 use crate::utils::expression::get_static_property_access_expression_id;
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for StaticPropertyAccess<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         analyze_static_property_access(
             context,
             block_context,
@@ -48,16 +44,13 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for StaticPropertyAccess<'arena> {
 /// class value, `type.name`, analyzed its class value to find it is one, so it is `class_is_analyzed`. Such a read
 /// records the type arguments the value carries, as one through `Counter<Order>` records its own, which a memoized read
 /// skips, so it is not memoized.
-pub(crate) fn analyze_static_property_access<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub(crate) fn analyze_static_property_access<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     access: StaticProperty<'_, 'arena>,
     class_is_analyzed: bool,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     let property_access_id = (!class_is_analyzed)
         .then(|| {
             get_static_property_access_expression_id(
@@ -146,15 +139,12 @@ where
 
 /// Adds symbol reference for a memoized static property access, and records the type arguments it reads a generic PHP#
 /// class's statics with, which the class it names gives, since an access with type arguments is never memoized.
-fn add_memoized_static_property_reference<'ctx, 'arena, A>(
-    context: &Context<'ctx, 'arena, A>,
+fn add_memoized_static_property_reference<'ctx, 'arena>(
+    context: &Context<'ctx, 'arena>,
     block_context: &BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     access: StaticProperty<'_, 'arena>,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     let Some(property_name) = access.name.direct_name() else {
         return Ok(());
     };

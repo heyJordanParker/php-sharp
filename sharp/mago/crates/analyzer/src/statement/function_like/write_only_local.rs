@@ -1,6 +1,5 @@
 use foldhash::HashMap;
 use foldhash::HashSet;
-use mago_allocator::Arena;
 use mago_bytes::BytesDisplay;
 use mago_names::ResolvedNames;
 use mago_names::binding::Binding;
@@ -36,10 +35,7 @@ use crate::context::Context;
 /// such as `+=`, `++`, a `ref` member call whose value the code uses, as Swift counts a mutating call as a read and a
 /// write, and a lambda that captures it, a change in the lambda included, since the local outlives the lambda. A
 /// `catch` variable keeps its own rules.
-pub(crate) fn check_write_only_locals<'arena, A>(context: &mut Context<'_, 'arena, A>, program: &Program<'arena>)
-where
-    A: Arena,
-{
+pub(crate) fn check_write_only_locals<'arena>(context: &mut Context<'_, 'arena>, program: &Program<'arena>) {
     let mut uses = LocalUses {
         names: context.resolved_names,
         collection_changes: &context.local_changes,

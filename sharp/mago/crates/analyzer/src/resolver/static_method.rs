@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use std::sync::Arc;
 
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
@@ -68,17 +67,14 @@ use crate::visibility::is_method_visible;
 /// 2. Resolving the `method` selector to get potential method names.
 /// 3. Finding matching methods and validating them against static access rules.
 /// 4. Reporting issues like calling a non-static method, or calling a method on an interface.
-pub fn resolve_static_method_targets<'ctx, 'ast, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub fn resolve_static_method_targets<'ctx, 'ast, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     class_expr: &'ast Expression<'arena>,
     method_selector: &'ast ClassLikeMemberSelector<'arena>,
     access_span: Span,
-) -> Result<MethodResolutionResult, AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<MethodResolutionResult, AnalysisError> {
     let mut result = MethodResolutionResult::default();
 
     let class_resolutions = resolve_classnames_from_expression(context, block_context, artifacts, class_expr, false)?;
@@ -150,8 +146,8 @@ where
     Ok(result)
 }
 
-fn resolve_method_from_classname<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn resolve_method_from_classname<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &BlockContext<'ctx>,
     current_class_metadata: Option<&'ctx ClassLikeMetadata>,
     method_name: Word,
@@ -161,10 +157,7 @@ fn resolve_method_from_classname<'ctx, 'arena, A>(
     result: &mut MethodResolutionResult,
     selector: &ClassLikeMemberSelector<'arena>,
     access_span: Span,
-) -> Vec<ResolvedMethod>
-where
-    A: Arena,
-{
+) -> Vec<ResolvedMethod> {
     let mut resolve_method_from_class_id =
         |fq_class_id: Word,
          is_relative: bool,
@@ -450,8 +443,8 @@ where
     resolved_methods
 }
 
-fn resolve_method_from_metadata<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn resolve_method_from_metadata<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &BlockContext<'ctx>,
     current_class_metadata: Option<&'ctx ClassLikeMetadata>,
     method_name: Word,
@@ -463,10 +456,7 @@ fn resolve_method_from_metadata<'ctx, 'arena, A>(
     access_span: Span,
     class_span: Span,
     has_magic_static_call: bool,
-) -> Option<ResolvedMethod>
-where
-    A: Arena,
-{
+) -> Option<ResolvedMethod> {
     // Spec section 22: `super<HasLabel>.label()` runs the interface's default body, which the trait of its default
     // bodies holds.
     let defining_class_metadata = if classname.is_parent()
@@ -586,16 +576,13 @@ where
     })
 }
 
-fn get_static_class_type<A>(
-    context: &Context<'_, '_, A>,
+fn get_static_class_type(
+    context: &Context<'_, '_>,
     current_class_metadata: Option<&ClassLikeMetadata>,
     classname: &ResolvedClassname,
     fq_class_id: Word,
     defining_class_metadata: &ClassLikeMetadata,
-) -> StaticClassType
-where
-    A: Arena,
-{
+) -> StaticClassType {
     if let Some(current_class_metadata) = current_class_metadata
         && classname.is_relative()
     {
@@ -623,14 +610,11 @@ where
     }
 }
 
-fn get_metadata_object<'ctx, A>(
-    context: &Context<'ctx, '_, A>,
+fn get_metadata_object<'ctx>(
+    context: &Context<'ctx, '_>,
     class_like_metadata: &'ctx ClassLikeMetadata,
     current_class_metadata: &'ctx ClassLikeMetadata,
-) -> TObject
-where
-    A: Arena,
-{
+) -> TObject {
     if class_like_metadata.kind.is_enum() {
         return TObject::Enum(TEnum { name: class_like_metadata.original_name, case: None });
     }
@@ -730,15 +714,12 @@ where
 /// consulted directly because an ancestor's method slot may itself hold a pseudo-method even
 /// though a used trait provides the real one. Inaccessible methods don't count: PHP routes those
 /// calls through `__callStatic`, so the magic handler is still required.
-fn has_real_ancestor_method<'ctx, A>(
-    context: &Context<'ctx, '_, A>,
+fn has_real_ancestor_method<'ctx>(
+    context: &Context<'ctx, '_>,
     block_context: &BlockContext<'ctx>,
     class_metadata: &ClassLikeMetadata,
     method_name: Word,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     class_metadata.all_parent_classes.iter().chain(class_metadata.used_traits.iter()).any(|ancestor_name| {
         context.codebase.get_class_like(*ancestor_name).is_some_and(|ancestor| {
             ancestor.declaring_method_ids.get(&ancestor.method_key(method_name)).is_some_and(|declaring_id| {
@@ -749,10 +730,7 @@ where
     })
 }
 
-fn report_non_static_access<A>(context: &mut Context<'_, '_, A>, method_id: &MethodIdentifier, span: Span)
-where
-    A: Arena,
-{
+fn report_non_static_access(context: &mut Context<'_, '_>, method_id: &MethodIdentifier, span: Span) {
     let class_lower = method_id.get_class_name();
     let method_lower = method_id.get_method_name();
     let method = display_member(
@@ -778,14 +756,12 @@ where
 
 /// Spec section 22: a static method of a PHP# class calls an instance method of its own class or a parent, or an
 /// interface's default body, which runs on `this`.
-fn report_instance_call_without_this<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_instance_call_without_this(
+    context: &mut Context<'_, '_>,
     defining_class: &ClassLikeMetadata,
     method_id: &MethodIdentifier,
     span: Span,
-) where
-    A: Arena,
-{
+) {
     // A default body is a method of its interface's trait, which PHP# code never names.
     let class = context.codebase.get_defaults_interface(defining_class).unwrap_or(defining_class);
     let method = display_member(
@@ -802,10 +778,7 @@ fn report_instance_call_without_this<A>(
     );
 }
 
-fn report_static_call_on_interface<A>(context: &mut Context<'_, '_, A>, name: Word, span: Span, from_class_string: bool)
-where
-    A: Arena,
-{
+fn report_static_call_on_interface(context: &mut Context<'_, '_>, name: Word, span: Span, from_class_string: bool) {
     let name = display_class_like_name(context, name);
     if from_class_string {
         context.collector.report_with_code(
@@ -833,10 +806,7 @@ where
     }
 }
 
-fn report_deprecated_static_access_on_trait<A>(context: &mut Context<'_, '_, A>, name: Word, span: Span)
-where
-    A: Arena,
-{
+fn report_deprecated_static_access_on_trait(context: &mut Context<'_, '_>, name: Word, span: Span) {
     let name = display_class_like_name(context, name);
     context.collector.report_with_code(
         IssueCode::DeprecatedFeature,
@@ -848,16 +818,14 @@ where
 
 /// Reports a warning when a static method is found in a mixin but the target class lacks __callStatic.
 /// This is a warning because a subclass might implement __callStatic.
-fn report_possibly_non_existent_mixin_static_method<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_possibly_non_existent_mixin_static_method(
+    context: &mut Context<'_, '_>,
     class_span: Span,
     selector_span: Span,
     classname: Word,
     method_name: Word,
     mixin_classname: Word,
-) where
-    A: Arena,
-{
+) {
     let mixin_classname = display_class_like_name(context, mixin_classname);
     let method_name = display_method_name(context, classname, method_name);
     let classname = display_class_like_name(context, classname);
@@ -886,16 +854,14 @@ fn report_possibly_non_existent_mixin_static_method<A>(
 
 /// Reports an error when a static method is found in a mixin but the target final class lacks __callStatic.
 /// This is an error because no subclass can exist to implement __callStatic.
-fn report_non_existent_mixin_static_method<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_non_existent_mixin_static_method(
+    context: &mut Context<'_, '_>,
     class_span: Span,
     selector_span: Span,
     classname: Word,
     method_name: Word,
     mixin_classname: Word,
-) where
-    A: Arena,
-{
+) {
     let mixin_classname = display_class_like_name(context, mixin_classname);
     let method_name = display_method_name(context, classname, method_name);
     let classname = display_class_like_name(context, classname);
@@ -925,17 +891,14 @@ fn report_non_existent_mixin_static_method<A>(
 /// Note: For static method calls, we cannot resolve generic mixin types (e.g., `@mixin T`)
 /// to concrete types because static calls don't have an instance with type parameters.
 /// In such cases, we fall back to using the constraint type.
-fn find_static_method_in_mixins<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn find_static_method_in_mixins<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &BlockContext<'ctx>,
     mixins: &[TypeMetadata],
     method_name: Word,
     selector: &ClassLikeMemberSelector<'arena>,
     access_span: Span,
-) -> Option<ResolvedMethod>
-where
-    A: Arena,
-{
+) -> Option<ResolvedMethod> {
     for mixin_type in mixins {
         for mixin_atomic in mixin_type.type_union.types.as_ref() {
             match mixin_atomic {
@@ -994,17 +957,14 @@ where
 }
 
 /// Searches for a static method in a single mixin class.
-fn find_static_method_in_single_mixin<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn find_static_method_in_single_mixin<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &BlockContext<'ctx>,
     mixin_class_name: Word,
     method_name: Word,
     selector: &ClassLikeMemberSelector<'arena>,
     access_span: Span,
-) -> Option<ResolvedMethod>
-where
-    A: Arena,
-{
+) -> Option<ResolvedMethod> {
     let mixin_metadata = context.codebase.get_class_like(mixin_class_name)?;
 
     let method_id = MethodIdentifier::new(mixin_metadata.original_name, method_name);
@@ -1049,16 +1009,13 @@ where
 /// The static extension member a call on a type runs, spec section 26, as `Map<string, int>.parse(x)` runs `parse` of
 /// `extension<TKey, TValue>(Map<TKey, TValue>)`, with the type arguments the call writes for the block's type
 /// parameters. None when the type declares a method of the call's name, or no static extension member of it fits.
-pub fn resolve_static_extension_call<A>(
-    context: &mut Context<'_, '_, A>,
+pub fn resolve_static_extension_call(
+    context: &mut Context<'_, '_>,
     block_context: &BlockContext<'_>,
     artifacts: &mut AnalysisArtifacts,
     class_expr: &Expression<'_>,
     method_selector: &ClassLikeMemberSelector<'_>,
-) -> Option<MethodResolutionResult>
-where
-    A: Arena,
-{
+) -> Option<MethodResolutionResult> {
     let ClassLikeMemberSelector::Identifier(name) = method_selector else {
         return None;
     };
@@ -1083,16 +1040,13 @@ where
 /// The type the class expression of a static call writes, when a static extension member can run on it, spec section
 /// 26: `string`, `int`, `float` or `bool`, a built-in generic type with its type arguments, as `Map<string, int>`, or a
 /// class, with its type arguments, that declares no method `method` of its own. None for any other expression.
-fn written_receiver_type<A>(
-    context: &Context<'_, '_, A>,
+fn written_receiver_type(
+    context: &Context<'_, '_>,
     block_context: &BlockContext<'_>,
     artifacts: &mut AnalysisArtifacts,
     class_expr: &Expression<'_>,
     method: Word,
-) -> Option<TUnion>
-where
-    A: Arena,
-{
+) -> Option<TUnion> {
     let is_class = |name: &Identifier<'_>| context.resolved_names.binding(name) == Some(Binding::Class);
     let (name, arguments) = match class_expr {
         Expression::ConstantAccess(class) if is_class(&class.name) => (&class.name, None),

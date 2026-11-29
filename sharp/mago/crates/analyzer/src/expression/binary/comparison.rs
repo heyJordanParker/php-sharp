@@ -1,7 +1,6 @@
 use std::mem::discriminant;
 use std::rc::Rc;
 
-use mago_allocator::Arena;
 use mago_bytes::BytesDisplay;
 use mago_codex::HASHED_CLASS;
 use mago_codex::context::ScopeContext;
@@ -96,15 +95,12 @@ use crate::utils::template::class_type_arguments;
 /// 5. Reports errors for invalid comparisons (e.g., involving `mixed`).
 /// 6. Reports hints for redundant comparisons where the outcome is statically known.
 /// 7. Establishes data flow from operands to the expression node.
-pub fn analyze_comparison_operation<'ctx, 'arena, A>(
+pub fn analyze_comparison_operation<'ctx, 'arena>(
     binary: &Binary<'arena>,
-    context: &mut Context<'ctx, 'arena, A>,
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     let was_inside_general_use = block_context.flags.inside_general_use();
     block_context.flags.set_inside_general_use(true);
     binary.lhs.analyze(context, block_context, artifacts)?;
@@ -533,10 +529,7 @@ where
 /// Whether `==` never holds for a value of `lhs_type` and one of `rhs_type`. PHP# `==` is `===` on every pair but an
 /// int with a float and two collections, spec section 19, so it never holds where `===` never does. PHP's `==` never
 /// holds where no juggling makes the values equal.
-fn never_equal<A>(context: &Context<'_, '_, A>, lhs_type: &TUnion, rhs_type: &TUnion) -> bool
-where
-    A: Arena,
-{
+fn never_equal(context: &Context<'_, '_>, lhs_type: &TUnion, rhs_type: &TUnion) -> bool {
     let codebase = context.codebase;
     if context.dialect.is_sharp()
         && !mixes_numbers(lhs_type, rhs_type, codebase)
@@ -657,17 +650,14 @@ fn involves_external_reference(expr: &Expression<'_>, block_context: &BlockConte
 /// Checks a single operand of a comparison by `operator` for problematic types, naming it `subject`, as "Left operand in
 /// `<` comparison" names it in PHP and "Left operand of `<`" in PHP#. `other_type` is the other operand's. In PHP# an
 /// `Any` operand is named `Any`, with the check that narrows it. Gives whether it reported the operand.
-fn check_comparison_operand<A>(
-    context: &mut Context<'_, '_, A>,
+fn check_comparison_operand(
+    context: &mut Context<'_, '_>,
     operand: &Expression<'_>,
     operand_type: &TUnion,
     other_type: &TUnion,
     subject: &str,
     operator: &BinaryOperator<'_>,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     let op_str = BytesDisplay(operator.as_bytes());
 
     if operand_type.is_null() {
@@ -860,10 +850,7 @@ fn unsupported_collection<'union>(
 /// Why `==` does not compare `part`, which [`Refusal::Collection`] refuses, spec section 19: it compares a `List`, a
 /// `Map` or a `Set`, and an `Iterable` is none of them, while a type parameter bound by one may be another type. Each
 /// is an `Iterable`, whose `toList()` gives a `List` that `==` compares.
-fn collection_reason<A>(context: &Context<'_, '_, A>, part: &TUnion) -> String
-where
-    A: Arena,
-{
+fn collection_reason(context: &Context<'_, '_>, part: &TUnion) -> String {
     if part.has_iterable() {
         "`==` compares a `List`, a `Map` or a `Set`, and an `Iterable` is none of them".to_owned()
     } else {
@@ -983,15 +970,12 @@ fn union_refusal(
 
 /// Why `operator` cannot compare the elements of a collection of `lhs_type` with those of one of `rhs_type`, read
 /// through nested collections, as "`Cart` declares no `operator ==`".
-fn element_reason<A>(
-    context: &Context<'_, '_, A>,
+fn element_reason(
+    context: &Context<'_, '_>,
     operator: &BinaryOperator<'_>,
     lhs_type: &TUnion,
     rhs_type: &TUnion,
-) -> String
-where
-    A: Arena,
-{
+) -> String {
     let codebase = context.codebase;
     // A union compares as each of its types does, so its reason is that of its first two collections of one kind whose
     // elements `==` cannot compare.
@@ -1023,16 +1007,13 @@ where
 
 /// Why `operator` cannot compare a value of `lhs_type` with one of `rhs_type`, as `refused` gives the reason, read
 /// through nested collections, as "`Cart` declares no `operator ==`".
-fn refusal_reason<A>(
-    context: &Context<'_, '_, A>,
+fn refusal_reason(
+    context: &Context<'_, '_>,
     operator: &BinaryOperator<'_>,
     lhs_type: &TUnion,
     rhs_type: &TUnion,
     refused: Option<Refusal>,
-) -> String
-where
-    A: Arena,
-{
+) -> String {
     let codebase = context.codebase;
     match refused {
         Some(Refusal::Instance) => {
@@ -1361,17 +1342,14 @@ pub(crate) fn get_comparison_method<'ctx>(
 
 /// Runs the operator a PHP# comparison of instances runs, checked as the static call it runs as, and returns what it
 /// returns. `==` lifts a nullable side itself.
-pub(crate) fn analyze_declared_comparison<'arena, A>(
-    context: &mut Context<'_, 'arena, A>,
+pub(crate) fn analyze_declared_comparison<'arena>(
+    context: &mut Context<'_, 'arena>,
     artifacts: &mut AnalysisArtifacts,
     scope: &ScopeContext<'_>,
     binary: &Binary<'arena>,
     lhs_type: &TUnion,
     rhs_type: &TUnion,
-) -> Option<TUnion>
-where
-    A: Arena,
-{
+) -> Option<TUnion> {
     let method = get_comparison_method(&binary.operator, lhs_type, rhs_type, context.codebase)?.chosen()?;
     let (lhs_type, rhs_type) = if matches!(binary.operator, BinaryOperator::Equal(_) | BinaryOperator::NotEqual(_)) {
         (lhs_type.to_non_nullable(), rhs_type.to_non_nullable())
@@ -1386,15 +1364,13 @@ where
 
 /// Spec section 24: `==`, `!=` or a value pattern that compares a string with a string fixed at compile time, as
 /// [`is_compile_time_string`] reads it, selects one of a closed set of values, as [`report_selection`] reports it.
-fn report_compile_time_selection<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_compile_time_selection(
+    context: &mut Context<'_, '_>,
     artifacts: &AnalysisArtifacts,
     binary: &Binary<'_>,
     lhs_type: &TUnion,
     rhs_type: &TUnion,
-) where
-    A: Arena,
-{
+) {
     let operator = binary.operator.span();
     if operator.file_id.is_zero() || !matches!(binary.operator, BinaryOperator::Equal(_) | BinaryOperator::NotEqual(_))
     {
@@ -1431,17 +1407,15 @@ pub(crate) fn is_empty_text(value: &TUnion) -> bool {
 /// of values is a backed enum. The error, at `span`, names both sides. Where `fixed` is `""` and `compared` is text, it
 /// tests for the empty text, and the error names `empty_test`, as `isEmpty`. Two strings from data compare as text,
 /// a member's name from the code, as `method.name`, is no data, and a library is exempt.
-pub(crate) fn report_selection<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn report_selection(
+    context: &mut Context<'_, '_>,
     artifacts: &AnalysisArtifacts,
     selection: &str,
     compared: &Expression<'_>,
     fixed: &Expression<'_>,
     empty_test: Option<&str>,
     span: Span,
-) where
-    A: Arena,
-{
+) {
     if !context.dialect.is_sharp() || !context.source_file.is_project || reads_member_name(context, artifacts, compared)
     {
         return;
@@ -1478,10 +1452,7 @@ pub(crate) fn report_selection<A>(
 
 /// Whether `compared` reads a property the standard library marks `NamesMember`, as `method.name` of each value a
 /// `Method` or a `Method?` holds: a member's name from the code, which no enum can declare (spec section 25).
-fn reads_member_name<A>(context: &Context<'_, '_, A>, artifacts: &AnalysisArtifacts, compared: &Expression<'_>) -> bool
-where
-    A: Arena,
-{
+fn reads_member_name(context: &Context<'_, '_>, artifacts: &AnalysisArtifacts, compared: &Expression<'_>) -> bool {
     let (object, property) = match compared.unparenthesized() {
         Expression::Access(Access::Property(access)) => (access.object, &access.property),
         Expression::Access(Access::NullSafeProperty(access)) => (access.object, &access.property),
@@ -1503,15 +1474,13 @@ where
         })
 }
 
-pub(crate) fn report_sharp_refusal<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn report_sharp_refusal(
+    context: &mut Context<'_, '_>,
     binary: &Binary<'_>,
     refusal: Refusal,
     lhs_type: &TUnion,
     rhs_type: &TUnion,
-) where
-    A: Arena,
-{
+) {
     let operator = &binary.operator;
     let (lhs_name, rhs_name) = (display_operand(context, lhs_type), display_operand(context, rhs_type));
     let op = BytesDisplay(operator.as_bytes());
@@ -1654,15 +1623,12 @@ pub(crate) fn report_sharp_refusal<A>(
 /// compare two keys it returns, of `key_type`, with the report `<` gives. A `null` key sorts before every other key, so
 /// only the other keys must order. A tuple key, as `p => [p.last, p.age]` returns, orders element by element, as Rust
 /// orders tuples, so each element is checked as a key of its own. Gives whether it reported the key.
-pub(crate) fn check_ordered_key<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn check_ordered_key(
+    context: &mut Context<'_, '_>,
     member: &str,
     selector: &Expression<'_>,
     key_type: &TUnion,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     if let Some(elements) = tuple_key_elements(key_type) {
         // Every element is checked, so a key with two unordered elements reports both.
         let mut reported = false;
@@ -1826,8 +1792,8 @@ pub(crate) fn search_refusal(
 /// enum case. A `null_safe` call's help keeps its `?.`. What is `searched` decides the `===` test the help offers
 /// instead, if any, and names an element a key where it is a `Map`'s, and `block_context` holds the locals in scope at
 /// the call, whose names the test's lambda leaves free. Gives whether it reported the search.
-pub(crate) fn check_element_equality<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn check_element_equality(
+    context: &mut Context<'_, '_>,
     block_context: &BlockContext<'_>,
     method: &str,
     receiver: &Expression<'_>,
@@ -1836,10 +1802,7 @@ pub(crate) fn check_element_equality<A>(
     value_type: &TUnion,
     null_safe: bool,
     searched: Searched,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     let equality = BinaryOperator::Equal(value.span());
     let (element_name, value_name) = (
         display_operand(context, &element_type.to_non_nullable()),
@@ -1986,17 +1949,14 @@ where
 /// The lambda's parameter can't reuse the name of a local in scope at the call, spec section 3, as `block_context`
 /// holds them, so it names an element by the initial of `class`, as `l` for a `Line`, or else `element`, or else
 /// `element` with the lowest number no local has. A `null_safe` call's test keeps its `?.`.
-fn same_object_test<A>(
-    context: &Context<'_, '_, A>,
+fn same_object_test(
+    context: &Context<'_, '_>,
     block_context: &BlockContext<'_>,
     (receiver, value): (&Expression<'_>, &Expression<'_>),
     class: Option<&str>,
     null_safe: bool,
     searched: Searched,
-) -> Option<String>
-where
-    A: Arena,
-{
+) -> Option<String> {
     let test = searched.identity_test()?;
     let (receiver, value) = (quoted_source(context, receiver.span()), quoted_source(context, value.span()));
     let free = |name: &String| !block_context.is_local_in_scope(&php_variable_name(name.as_bytes()));
@@ -2086,10 +2046,7 @@ fn equality_refusal(
 /// satisfy it, spec section 11, or `None` when it does: "`Cart` declares no `operator ==`". A type argument of
 /// `Equatable` has `==`, as [`equality_refusal`] decides, and keys a `Map` and fills a `Set`, as [`is_key_type`]
 /// decides. `span` marks where the type argument is written or fixed.
-pub(crate) fn missing_equality<A>(context: &Context<'_, '_, A>, r#type: &TUnion, span: Span) -> Option<String>
-where
-    A: Arena,
-{
+pub(crate) fn missing_equality(context: &Context<'_, '_>, r#type: &TUnion, span: Span) -> Option<String> {
     let codebase = context.codebase;
     let equality = BinaryOperator::Equal(span);
     let r#type = r#type.to_non_nullable();
@@ -2132,10 +2089,7 @@ fn enum_type_arguments<'union>(
 /// The issue that refuses `==` on the struct or the enum one of `lhs_type` and `rhs_type` holds, naming the first
 /// property or field its own `==` cannot compare, as "`RenewRequest` can't compare by value: `plan` is a `Plan`, which
 /// declares no `operator ==`." A function has no equality, as "`Spot` can't be compared: `onMove` is a function."
-fn struct_property_issue<A>(context: &Context<'_, '_, A>, lhs_type: &TUnion, rhs_type: &TUnion) -> Issue
-where
-    A: Arena,
-{
+fn struct_property_issue(context: &Context<'_, '_>, lhs_type: &TUnion, rhs_type: &TUnion) -> Issue {
     let codebase = context.codebase;
     let sides = [lhs_type, rhs_type].map(|side| (side, comparands(side, codebase)));
     let Some((name, property, property_type, reason)) = sides
@@ -2176,15 +2130,12 @@ where
 
 /// Why `==` cannot compare `property`, of `property_type`, as [`struct_property_refusal`] gives `reason`: "`plan` is a
 /// `Plan`, which declares no `operator ==`", or "`onMove` is a function", which has no equality.
-pub(crate) fn property_reason<A>(
-    context: &Context<'_, '_, A>,
+pub(crate) fn property_reason(
+    context: &Context<'_, '_>,
     property: &PropertyMetadata,
     property_type: &TUnion,
     reason: Option<Refusal>,
-) -> String
-where
-    A: Arena,
-{
+) -> String {
     let name = property.name.0.as_bytes();
     let name = BytesDisplay(name.strip_prefix(b"$").unwrap_or(name));
     if is_function(property_type) {
@@ -2275,10 +2226,7 @@ fn unordered_issue(
 
 /// The enum a case of `lhs_type` or `rhs_type` belongs to when its cases have no order, as `Status`, for the help
 /// that names the `operator <=>` it declares to order them.
-fn unordered_enum<A>(context: &Context<'_, '_, A>, lhs_type: &TUnion, rhs_type: &TUnion) -> Option<String>
-where
-    A: Arena,
-{
+fn unordered_enum(context: &Context<'_, '_>, lhs_type: &TUnion, rhs_type: &TUnion) -> Option<String> {
     comparands(lhs_type, context.codebase).into_iter().chain(comparands(rhs_type, context.codebase)).find_map(
         |comparand| match comparand {
             Comparand::Enum(name) => Some(display_class_like_name(context, name).to_string()),
@@ -2293,25 +2241,19 @@ fn holds(atomic: &TAtomic, refused: fn(Comparand) -> bool, codebase: &CodebaseMe
 }
 
 /// The part of `union` that holds a comparand `refused` accepts, as `Cart` of a `Cart|int`.
-fn display_refused_part<A>(context: &Context<'_, '_, A>, union: &TUnion, refused: fn(Comparand) -> bool) -> String
-where
-    A: Arena,
-{
+fn display_refused_part(context: &Context<'_, '_>, union: &TUnion, refused: fn(Comparand) -> bool) -> String {
     let part = union.types.iter().filter(|atomic| holds(atomic, refused, context.codebase)).cloned().collect();
 
     display_operand(context, &TUnion::from_vec(part))
 }
 
 /// The part of the operand of `lhs_type`, or else of `rhs_type`, that holds a comparand `refused` accepts.
-fn display_refused_side<A>(
-    context: &Context<'_, '_, A>,
+fn display_refused_side(
+    context: &Context<'_, '_>,
     lhs_type: &TUnion,
     rhs_type: &TUnion,
     refused: fn(Comparand) -> bool,
-) -> String
-where
-    A: Arena,
-{
+) -> String {
     let side =
         if lhs_type.types.iter().any(|atomic| holds(atomic, refused, context.codebase)) { lhs_type } else { rhs_type };
 
@@ -2348,14 +2290,12 @@ fn get_never_null_operand_compared_with_null<'ast, 'arena, 'types>(
     }
 }
 
-fn report_redundant_null_comparison<'arena, A>(
-    context: &mut Context<'_, 'arena, A>,
+fn report_redundant_null_comparison<'arena>(
+    context: &mut Context<'_, 'arena>,
     binary: &Binary<'arena>,
     operand: &Expression<'arena>,
     operand_type: &TUnion,
-) where
-    A: Arena,
-{
+) {
     let operator_span = binary.operator.span();
     if operator_span.is_zero() {
         // this is a synthetic node, do not report it.
@@ -2383,10 +2323,7 @@ fn report_redundant_null_comparison<'arena, A>(
 /// The PHP# null pattern a check runs, as written: `is null`, `is not null`, or a `match` arm's `null`. The pattern
 /// runs as PHP's `===` of the value it tests, so the check is the pattern of the forms being analyzed that holds that
 /// value. A written operator is no pattern, and gives none.
-fn written_null_pattern<A>(context: &Context<'_, '_, A>, binary: &Binary<'_>) -> Option<String>
-where
-    A: Arena,
-{
+fn written_null_pattern(context: &Context<'_, '_>, binary: &Binary<'_>) -> Option<String> {
     let value = binary.rhs.span();
     let leading = context
         .patterns
@@ -2437,15 +2374,13 @@ fn written_words<'arena>(
 }
 
 /// Helper to report redundant comparison issues.
-fn report_redundant_comparison<'arena, A>(
-    context: &mut Context<'_, 'arena, A>,
+fn report_redundant_comparison<'arena>(
+    context: &mut Context<'_, 'arena>,
     artifacts: &AnalysisArtifacts,
     binary: &Binary<'arena>,
     comparison_description: &str,
     result_value_str: &str,
-) where
-    A: Arena,
-{
+) {
     let operator_span = binary.operator.span();
     if operator_span.is_zero() {
         // this is a synthetic node, do not report it.

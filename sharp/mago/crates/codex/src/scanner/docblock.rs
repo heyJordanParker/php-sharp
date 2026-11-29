@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_phpdoc_syntax::PHPDocParser;
 use mago_phpdoc_syntax::cst::AssertSubject;
 use mago_phpdoc_syntax::cst::Document;
@@ -47,22 +46,16 @@ impl HasSpan for HookParamTag<'_> {
     }
 }
 
-pub fn parse_docblock<'arena, A>(context: &Context<'_, 'arena, A>, node: impl HasSpan) -> Option<Document<'arena>>
-where
-    A: Arena,
-{
+pub fn parse_docblock<'arena>(context: &Context<'_, 'arena>, node: impl HasSpan) -> Option<Document<'arena>> {
     let docblock = context.get_docblock(node)?;
 
     Some(parse_docblock_trivia(context, docblock))
 }
 
-pub fn parse_docblock_trivia<'arena, A>(
-    context: &Context<'_, 'arena, A>,
+pub fn parse_docblock_trivia<'arena>(
+    context: &Context<'_, 'arena>,
     docblock: &'arena Trivia<'arena>,
-) -> Document<'arena>
-where
-    A: Arena,
-{
+) -> Document<'arena> {
     PHPDocParser::parse_with_span(context.arena, docblock.value, docblock.span)
 }
 

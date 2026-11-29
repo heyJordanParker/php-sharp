@@ -1,6 +1,5 @@
 use std::borrow::Cow;
 
-use mago_allocator::Arena;
 use mago_allocator::LocalArena;
 use rust_embed::RustEmbed;
 
@@ -119,10 +118,7 @@ fn get_prelude_metadata(arena: &mut LocalArena, database: &ReadDatabase) -> Code
     metadata
 }
 
-fn scan_file_for_metadata<A>(source_file: &File, arena: &A) -> CodebaseMetadata
-where
-    A: Arena,
-{
+fn scan_file_for_metadata(source_file: &File, arena: &LocalArena) -> CodebaseMetadata {
     let program = parse_file(arena, source_file);
     if program.has_errors() {
         panic!(

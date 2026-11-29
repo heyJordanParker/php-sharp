@@ -9,4 +9,8 @@ final class LegacyCart
     {
         return [new Line()];
     }
+
+    public function register(string $class): void
+    {
+    }
 }

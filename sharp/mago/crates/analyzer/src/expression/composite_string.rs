@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::function_like::FunctionLikeMetadata;
 use mago_codex::ttype::SharpType;
@@ -37,15 +36,12 @@ use crate::utils::expression::get_block_expression_id;
 use crate::utils::quoted_source;
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for CompositeString<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         let mut non_empty = false;
         let mut all_literals = true;
         let mut resulting_strings: Option<Vec<String>> = Some(vec![String::new()]);
@@ -313,10 +309,7 @@ pub(crate) fn text_method_fault(method: &FunctionLikeMetadata) -> Option<TextMet
 
 /// Refuses `part` of a PHP# template, whose type `part_type` declares `toString()`, when one of those methods is plain
 /// PHP's and is not `string toString()`, which the template calls. A PHP# `toString()` is refused where it is declared.
-fn check_to_string<A>(context: &mut Context<'_, '_, A>, part: &StringPart<'_>, part_type: &TUnion) -> bool
-where
-    A: Arena,
-{
+fn check_to_string(context: &mut Context<'_, '_>, part: &StringPart<'_>, part_type: &TUnion) -> bool {
     let refused = to_string_methods(context.codebase, part_type)
         .any(|method| !method.flags.is_sharp() && text_method_fault(method).is_some());
     if refused {
@@ -337,14 +330,11 @@ where
 /// Refuses `part` of a PHP# template in a constant value, a constant's, an enum case's, an attribute argument's or a
 /// pattern's, whose type declares `toString()`: the template calls it, and a constant's value is known before the code
 /// runs. A static field holds a value code computes, and a pattern's `when` compares with one.
-fn report_to_string_in_constant<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_to_string_in_constant(
+    context: &mut Context<'_, '_>,
     block_context: &BlockContext<'_>,
     part: &StringPart<'_>,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     let span = part.span();
     let instead = if context.patterns.iter().any(|(_, pattern)| pattern.span().contains(&span.start)) {
         "compare with it in `when`."
@@ -367,10 +357,7 @@ where
 }
 
 /// Refuses `part` of a PHP# template, whose type `part_type` the template does not show.
-fn report_unshown<A>(context: &mut Context<'_, '_, A>, part: &StringPart<'_>, part_type: &TUnion)
-where
-    A: Arena,
-{
+fn report_unshown(context: &mut Context<'_, '_>, part: &StringPart<'_>, part_type: &TUnion) {
     let name = display_operand(context, part_type);
     let checked_type = part_type.to_non_nullable();
     let help = if part_type.is_mixed() {

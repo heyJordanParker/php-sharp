@@ -1,6 +1,6 @@
 namespace Classes;
 
-import Lib.Factory;
+import Illuminate.Container.Container;
 
 public class ClassValues
 {
@@ -41,7 +41,7 @@ public class ClassValues
         return Class.of(again) == typeof(Crate<Badge>);
     }
 
-    public static Badge fromValue(Class<Badge> type) => Factory.make(type);
+    public static Badge fromValue(Class<Badge> type) => new Container().make(type);
 
     public static string tagOf(Badge badge)
     {
@@ -49,7 +49,7 @@ public class ClassValues
         return ClassValues.tag(type);
     }
 
-    public static Badge made() => Factory.make(typeof(GoldBadge));
+    public static Badge made() => new Container().make(typeof(GoldBadge));
 
     public static List<string> topics(Class<Badge> type) => type.attributes<Listen>().map(listen => listen.topic);
 
@@ -57,5 +57,5 @@ public class ClassValues
 
     public static int every() => typeof(Badge).attributes<Object>().count();
 
-    public static Badge remade(Badge badge) => Factory.make(Class.of(badge));
+    public static Badge remade(Badge badge) => new Container().make(Class.of(badge));
 }

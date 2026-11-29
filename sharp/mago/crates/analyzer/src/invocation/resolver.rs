@@ -1,7 +1,6 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use mago_allocator::Arena;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
@@ -43,16 +42,13 @@ use crate::invocation::MethodTargetContext;
 use crate::resolver::property::specialize_member_type;
 
 /// Resolves a type resulting from an invocation.
-pub fn resolve_invocation_type<'ctx, 'arena, A>(
-    context: &Context<'ctx, 'arena, A>,
+pub fn resolve_invocation_type<'ctx, 'arena>(
+    context: &Context<'ctx, 'arena>,
     invocation: &Invocation<'ctx, '_, 'arena>,
     template_result: &TemplateResult,
     parameters: &WordMap<TUnion>,
     invocation_type: TUnion,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let mut template_result = Cow::Borrowed(template_result);
 
     'populate_templates: {
@@ -127,16 +123,13 @@ where
 }
 
 /// PHP#'s type of `member_type`, which the method `method_context` runs on `receiver` declares, for that receiver.
-fn specialize_for_receiver<'ctx, A>(
-    context: &Context<'ctx, '_, A>,
+fn specialize_for_receiver<'ctx>(
+    context: &Context<'ctx, '_>,
     method_context: &MethodTargetContext<'ctx>,
     receiver: &TObject,
     template_result: &TemplateResult,
     member_type: TUnion,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let self_parameter = match &method_context.class_type {
         StaticClassType::Generic(parameter) => Some(parameter),
         _ => None,
@@ -158,13 +151,10 @@ where
 }
 
 /// The class that declares the method an invocation runs, or the class it runs on when no method was resolved.
-fn get_declaring_class<'ctx, A>(
-    context: &Context<'ctx, '_, A>,
+fn get_declaring_class<'ctx>(
+    context: &Context<'ctx, '_>,
     method_context: &MethodTargetContext<'ctx>,
-) -> &'ctx ClassLikeMetadata
-where
-    A: Arena,
-{
+) -> &'ctx ClassLikeMetadata {
     method_context
         .declaring_method_id
         .and_then(|method| context.codebase.get_class_like(method.get_class_name()))
@@ -174,13 +164,10 @@ where
 /// The receiver of a PHP# member, or of a member PHP# calls, with the context of the method that runs on it: the
 /// object, or the bound of the type parameter a PHP# call's receiver is typed by. A method found through a `@mixin` has
 /// none: its receiver does not inherit the class that declares it, so upstream's expansion types it.
-fn get_sharp_receiver<'target, 'ctx, A>(
-    context: &Context<'ctx, '_, A>,
+fn get_sharp_receiver<'target, 'ctx>(
+    context: &Context<'ctx, '_>,
     invocation: &'target Invocation<'ctx, '_, '_>,
-) -> Option<(&'target MethodTargetContext<'ctx>, &'target TObject)>
-where
-    A: Arena,
-{
+) -> Option<(&'target MethodTargetContext<'ctx>, &'target TObject)> {
     if !context.dialect.is_sharp() && !invocation.target.get_dialect().is_sharp() {
         return None;
     }
@@ -207,10 +194,7 @@ where
 /// Whether the invocation calls a PHP# method value, whose type `specialize_member_type` gave for its receiver when it
 /// was read. The call then replaces only its own type arguments, and binds no `Self` again to the class that declares
 /// the method.
-fn calls_sharp_method_value<A>(context: &Context<'_, '_, A>, invocation: &Invocation<'_, '_, '_>) -> bool
-where
-    A: Arena,
-{
+fn calls_sharp_method_value(context: &Context<'_, '_>, invocation: &Invocation<'_, '_, '_>) -> bool {
     (context.dialect.is_sharp() || invocation.target.get_dialect().is_sharp())
         && matches!(
             invocation.target,
@@ -243,16 +227,13 @@ pub(crate) fn rename_trait_objects(
     }
 }
 
-fn resolve_union<'ctx, 'arena, A>(
-    context: &Context<'ctx, 'arena, A>,
+fn resolve_union<'ctx, 'arena>(
+    context: &Context<'ctx, 'arena>,
     invocation: &Invocation<'ctx, '_, 'arena>,
     template_result: &TemplateResult,
     parameters: &WordMap<TUnion>,
     union_to_resolve: TUnion,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let mut resulting_union = union_to_resolve;
     let mut resulting_atomics = Vec::with_capacity(resulting_union.types.len());
     for atomic_to_resolve in resulting_union.types.into_owned() {
@@ -330,16 +311,13 @@ where
     resulting_union
 }
 
-fn resolve_atomic<'ctx, 'arena, A>(
-    context: &Context<'ctx, 'arena, A>,
+fn resolve_atomic<'ctx, 'arena>(
+    context: &Context<'ctx, 'arena>,
     invocation: &Invocation<'ctx, '_, 'arena>,
     template_result: &TemplateResult,
     parameters: &WordMap<TUnion>,
     atomic_to_resolve: TAtomic,
-) -> Vec<TAtomic>
-where
-    A: Arena,
-{
+) -> Vec<TAtomic> {
     if !matches!(&atomic_to_resolve, TAtomic::Variable(_) | TAtomic::Conditional(_) | TAtomic::Derived(_))
         && !atomic_to_resolve
             .get_all_child_nodes()
@@ -554,15 +532,13 @@ where
     }
 }
 
-fn resolve_intersection_types<'ctx, 'arena, A>(
-    context: &Context<'ctx, 'arena, A>,
+fn resolve_intersection_types<'ctx, 'arena>(
+    context: &Context<'ctx, 'arena>,
     invocation: &Invocation<'ctx, '_, 'arena>,
     template_result: &TemplateResult,
     parameters: &WordMap<TUnion>,
     intersection_types: Option<&mut Vec<TAtomic>>,
-) where
-    A: Arena,
-{
+) {
     let Some(intersection_types) = intersection_types else {
         return;
     };
@@ -578,15 +554,13 @@ fn resolve_intersection_types<'ctx, 'arena, A>(
     .into_owned();
 }
 
-fn resolve_derived<'ctx, 'arena, A>(
-    context: &Context<'ctx, 'arena, A>,
+fn resolve_derived<'ctx, 'arena>(
+    context: &Context<'ctx, 'arena>,
     invocation: &Invocation<'ctx, '_, 'arena>,
     template_result: &TemplateResult,
     parameters: &WordMap<TUnion>,
     derived: &mut TDerived,
-) where
-    A: Arena,
-{
+) {
     match derived {
         TDerived::KeyOf(key_of) => {
             *key_of.get_target_type_mut() =
@@ -652,16 +626,13 @@ fn resolve_derived<'ctx, 'arena, A>(
     }
 }
 
-fn resolve_conditional<'ctx, 'arena, A>(
-    context: &Context<'ctx, 'arena, A>,
+fn resolve_conditional<'ctx, 'arena>(
+    context: &Context<'ctx, 'arena>,
     invocation: &Invocation<'ctx, '_, 'arena>,
     template_result: &TemplateResult,
     parameters: &WordMap<TUnion>,
     conditional: TConditional,
-) -> Vec<TAtomic>
-where
-    A: Arena,
-{
+) -> Vec<TAtomic> {
     let subject = resolve_union(context, invocation, template_result, parameters, (*conditional.subject).clone());
     let target = resolve_union(context, invocation, template_result, parameters, (*conditional.target).clone());
     let then_type = resolve_union(context, invocation, template_result, parameters, (*conditional.then).clone());

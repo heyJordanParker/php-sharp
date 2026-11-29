@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_bytes::BytesDisplay;
 use mago_codex::context::ScopeContext;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
@@ -37,15 +36,12 @@ use crate::utils::names::display_type;
 use crate::utils::names::display_value_type;
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for EnumCase<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         analyze_attributes(
             context,
             block_context,
@@ -66,10 +62,7 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for EnumCase<'arena> {
 
 /// Refuses each name in a PHP# file that names the trait of an interface's default bodies, spec section 22, as
 /// `Greets.Defaults`: PHP# code reaches a default body through its interface, and only plain PHP uses the trait.
-pub(crate) fn report_defaults_trait_names<A>(program: &Program<'_>, context: &mut Context<'_, '_, A>)
-where
-    A: Arena,
-{
+pub(crate) fn report_defaults_trait_names(program: &Program<'_>, context: &mut Context<'_, '_>) {
     for identifier in Node::Program(program).filter_map(|node| match node {
         Node::Identifier(identifier) => Some(*identifier),
         _ => None,
@@ -98,10 +91,7 @@ where
 /// Refuses a dotted type in a PHP# file that names no case of an enum whose cases carry data, spec section 20, as
 /// `Shop.Order` for the class `App.Shop.Order`: PHP# writes a class by its short name, and its full name only in an
 /// `import` line, spec section 23. A name that names no class at all has its own issue where the type is read.
-pub(crate) fn report_dotted_types<A>(program: &Program<'_>, context: &mut Context<'_, '_, A>)
-where
-    A: Arena,
-{
+pub(crate) fn report_dotted_types(program: &Program<'_>, context: &mut Context<'_, '_>) {
     for node in Node::Program(program).filter_map(|node| match node {
         Node::Hint(Hint::Identifier(identifier @ Identifier::Dotted(_))) => Some(*identifier),
         _ => None,
@@ -120,15 +110,12 @@ where
 /// Analyzes a case of a PHP# enum with a case that carries data, spec section 20, which runs as a class named in the
 /// enum's namespace: a class of that name another file declares clashes with the case, and a case's fields have their
 /// types and defaults checked as its constructor's parameters.
-fn analyze_case_class<'ctx, 'arena, A>(
+fn analyze_case_class<'ctx, 'arena>(
     case: &EnumCase<'arena>,
     enum_metadata: &'ctx ClassLikeMetadata,
-    context: &mut Context<'ctx, 'arena, A>,
+    context: &mut Context<'ctx, 'arena>,
     artifacts: &mut AnalysisArtifacts,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     let name = case.item.name();
     let class_name = [enum_metadata.original_name.as_bytes(), b"\\", name.value].concat();
     let Some(case_metadata) = context.codebase.get_class_like(word(&class_name)) else {
@@ -189,15 +176,12 @@ where
 }
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for EnumCaseItem<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         match self {
             EnumCaseItem::Unit(_) | EnumCaseItem::Data(_) => Ok(()),
             EnumCaseItem::Backed(item) => item.analyze(context, block_context, artifacts),
@@ -206,15 +190,12 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for EnumCaseItem<'arena> {
 }
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for EnumCaseBackedItem<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         let Some(current_enum) = block_context.scope.get_class_like() else {
             return Err(AnalysisError::InternalError(
                 "Internal Error: Enum case must be analyzed within an enum scope.".to_string(),

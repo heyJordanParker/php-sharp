@@ -1,7 +1,7 @@
 use indoc::indoc;
+use mago_allocator::LocalArena;
 use schemars::JsonSchema;
 
-use mago_allocator::Arena;
 use mago_allocator::vec::Vec;
 use mago_reporting::Annotation;
 use mago_reporting::Issue;
@@ -85,10 +85,7 @@ impl LintRule for NoRedundantLabelRule {
         Self { meta: Self::meta(), cfg: settings.config }
     }
 
-    fn check<'arena, A>(&self, ctx: &mut LintContext<'_, 'arena, A>, node: Node<'_, 'arena>)
-    where
-        A: Arena,
-    {
+    fn check<'arena>(&self, ctx: &mut LintContext<'_, 'arena>, node: Node<'_, 'arena>) {
         let Node::Program(_) = node else {
             return;
         };
@@ -114,13 +111,11 @@ impl LintRule for NoRedundantLabelRule {
     }
 }
 
-fn collect_labels_and_gotos<'arena, A>(
+fn collect_labels_and_gotos<'arena>(
     node: Node<'_, 'arena>,
-    labels: &mut Vec<'arena, (&'arena [u8], Span), A>,
-    gotos: &mut Vec<'arena, &'arena [u8], A>,
-) where
-    A: Arena,
-{
+    labels: &mut Vec<'arena, (&'arena [u8], Span), LocalArena>,
+    gotos: &mut Vec<'arena, &'arena [u8], LocalArena>,
+) {
     match node {
         Node::Label(label) => labels.push((label.name.value, label.span())),
         Node::Goto(goto) => gotos.push(goto.label.value),
