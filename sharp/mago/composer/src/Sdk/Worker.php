@@ -746,7 +746,7 @@ final class Worker
                 $this->metadataCache = new MetadataCache($request->generation);
             }
 
-            $codebase = new Codebase($host, $this->metadataCache, $codeReads);
+            $codebase = new Codebase($host, $this->metadataCache, $this->phpVersion, $this->nodeKinds, $codeReads);
             $types = new TypeComparator($host, $this->metadataCache, $codeReads);
             foreach ($request->providerIndices as $providerIndex) {
                 $registered = $this->propertyTypeProviders[$providerIndex] ?? null;
@@ -786,7 +786,7 @@ final class Worker
 
             $context = new CallForwardingProviderContext(
                 $this->phpVersion,
-                new Codebase($host, $this->metadataCache, $codeReads),
+                new Codebase($host, $this->metadataCache, $this->phpVersion, $this->nodeKinds, $codeReads),
                 $request->class,
                 $request->member,
                 $request->property,
@@ -827,7 +827,7 @@ final class Worker
                 $this->metadataCache = new MetadataCache($request->generation);
             }
 
-            $codebase = new Codebase($host, $this->metadataCache, $codeReads);
+            $codebase = new Codebase($host, $this->metadataCache, $this->phpVersion, $this->nodeKinds, $codeReads);
             $types = new TypeComparator($host, $this->metadataCache, $codeReads);
             foreach ($request->providerIndices as $providerIndex) {
                 $registered = $this->propertyInitializationProviders[$providerIndex] ?? null;
@@ -871,7 +871,7 @@ final class Worker
                 $this->metadataCache = new MetadataCache($request->generation);
             }
 
-            $codebase = new Codebase($host, $this->metadataCache, $codeReads);
+            $codebase = new Codebase($host, $this->metadataCache, $this->phpVersion, $this->nodeKinds, $codeReads);
             $initializers = [];
             foreach ($request->providerIndices as $providerIndex) {
                 $registered = $this->classInitializerProviders[$providerIndex] ?? null;
@@ -909,9 +909,15 @@ final class Worker
                 $this->metadataCache = new MetadataCache($request->generation);
             }
 
-            $issueCodebase = new Codebase($host, $this->metadataCache, $issueReads);
+            $issueCodebase = new Codebase(
+                $host,
+                $this->metadataCache,
+                $this->phpVersion,
+                $this->nodeKinds,
+                $issueReads,
+            );
             $issueTypes = new TypeComparator($host, $this->metadataCache, $issueReads);
-            $codeCodebase = new Codebase($host, $this->metadataCache, $codeReads);
+            $codeCodebase = new Codebase($host, $this->metadataCache, $this->phpVersion, $this->nodeKinds, $codeReads);
             $codeTypes = new TypeComparator($host, $this->metadataCache, $codeReads);
             $removed = [];
             foreach ($request->issues as $issueIndex => $issue) {
@@ -970,7 +976,7 @@ final class Worker
         if ($this->metadataCache === null || $this->metadataCache->generation !== $request->generation) {
             $this->metadataCache = new MetadataCache($request->generation);
         }
-        $codebase = new Codebase($host, $this->metadataCache, $codeReads);
+        $codebase = new Codebase($host, $this->metadataCache, $this->phpVersion, $this->nodeKinds, $codeReads);
         $types = new TypeComparator($host, $this->metadataCache, $codeReads);
         if ($kind === AnalyzerProtocol::ASSERTION_REQUEST) {
             $providers = $request->invocation->kind === InvocationKind::Function
@@ -1153,7 +1159,7 @@ final class Worker
         if ($this->metadataCache === null || $this->metadataCache->generation !== $request->generation) {
             $this->metadataCache = new MetadataCache($request->generation);
         }
-        $codebase = new Codebase($host, $this->metadataCache);
+        $codebase = new Codebase($host, $this->metadataCache, $this->phpVersion, $this->nodeKinds);
         $types = new TypeComparator($host, $this->metadataCache);
         $reportedIssues = [];
         $contributedReferences = [];
@@ -1176,9 +1182,15 @@ final class Worker
             $issueReads = new CodebaseReads();
             $codeReads = new CodebaseReads();
             $recording = $kind !== AnalyzerProtocol::AFTER_ANALYSIS_REQUEST;
-            $issueCodebase = new Codebase($host, $this->metadataCache, $issueReads);
+            $issueCodebase = new Codebase(
+                $host,
+                $this->metadataCache,
+                $this->phpVersion,
+                $this->nodeKinds,
+                $issueReads,
+            );
             $issueTypes = new TypeComparator($host, $this->metadataCache, $issueReads);
-            $codeCodebase = new Codebase($host, $this->metadataCache, $codeReads);
+            $codeCodebase = new Codebase($host, $this->metadataCache, $this->phpVersion, $this->nodeKinds, $codeReads);
             $codeTypes = new TypeComparator($host, $this->metadataCache, $codeReads);
             foreach ($request->pluginIndices as $pluginIndex) {
                 $registered = $this->analyzerPlugins[$pluginIndex] ?? null;

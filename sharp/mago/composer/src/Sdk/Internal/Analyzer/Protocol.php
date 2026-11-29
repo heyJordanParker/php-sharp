@@ -142,6 +142,7 @@ final class Protocol
     public const CLASS_LIKE_TRAIT = 3;
     public const CLASS_LIKE_ENUM = 4;
     private const TYPE_COMPARISON_BATCH_REQUEST = 16;
+    private const PARSE_REQUEST = 21;
     private const DESCRIBE_RESPONSE = 0x8001;
     private const RETURN_TYPE_RESPONSE = 0x8002;
     private const TYPE_COMPARISON_RESPONSE = 0x8003;
@@ -162,6 +163,7 @@ final class Protocol
     private const ASSERTION_RESPONSE = 0x8012;
     private const CODEBASE_SCAN_RESPONSE = 0x8013;
     private const CALL_FORWARDING_RESPONSE = 0x8014;
+    private const PARSE_RESPONSE = 0x8015;
     private const MAXIMUM_ISSUES = 1_000_000;
     private const MAXIMUM_ISSUE_NOTES = 0x0001_0000;
     private const MAXIMUM_ISSUE_ANNOTATIONS = 0x0001_0000;
@@ -1845,6 +1847,41 @@ final class Protocol
         $reader->finish();
 
         return $results;
+    }
+
+    /**
+     * @return list<null|bool|int|float|string|list<mixed>>
+     */
+    public static function writeParseRequest(int $generation, string $name, string $text): array
+    {
+        $writer = self::createMessage(self::PARSE_REQUEST);
+        $writer->writeU64($generation);
+        $writer->writeBytes($name);
+        $writer->writeBytes($text);
+
+        return $writer->finish();
+    }
+
+    /**
+     * @param list<null|bool|int|float|string|list<mixed>> $payload
+     * @param list<NodeKind> $kinds
+     */
+    public static function readParseResponse(
+        array $payload,
+        int $generation,
+        string $name,
+        PHPVersion $phpVersion,
+        array $kinds,
+    ): SourceFile {
+        [$kind, $reader] = self::readRequest($payload);
+        if ($kind !== self::PARSE_RESPONSE || $reader->readU64() !== $generation || $reader->readBytes() !== $name) {
+            throw new ProtocolException('A parse response does not match its request.');
+        }
+
+        $source = SourceFileCodec::readValues($reader, $phpVersion, $kinds, $name, $reader->readBytes());
+        $reader->finish();
+
+        return $source;
     }
 
     /**
