@@ -5,7 +5,9 @@ description: >-
   readline on libedit, and it links libxml2's archive, whose static flags name liblzma's. Each job that builds that
   engine on the runner, sharp.yml's BUILD_MAGO_ENGINE and release.yml's Linux build, installs this one list, since a
   job's own copy drifts: the ASAN job's left out liblzma-dev and libedit-dev, and every link check of its configure
-  failed from "checking for curl_easy_perform in -lcurl... no" on.
+  failed from "checking for curl_easy_perform in -lcurl... no" on. The .deb files come from the image base-images.yml's
+  PACKAGES job pushes each day, so the install reads no Ubuntu mirror: three pull request runs failed on 11-29 when
+  security.ubuntu.com didn't answer their apt-get (#1275).
 
 runs:
   using: composite
@@ -13,6 +15,11 @@ runs:
     - name: apt
       shell: bash
       run: |
-        sudo apt-get update
-        mapfile -t packages < "$GITHUB_ACTION_PATH/packages.txt"
-        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${packages[@]}"
+        image="ghcr.io/heyjordanparker/php-sharp-engine-packages:$(git hash-object "$GITHUB_ACTION_PATH/packages.txt")-$(dpkg --print-architecture)"
+        debs="$RUNNER_TEMP/engine-packages"
+        docker pull --quiet "$image"
+        # The image is FROM scratch and has no command, so docker create takes one it never runs.
+        container=$(docker create "$image" none)
+        docker cp "$container:/debs" "$debs"
+        docker rm "$container"
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-download "$debs"/*.deb
