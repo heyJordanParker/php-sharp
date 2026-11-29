@@ -797,9 +797,10 @@ jobs:
     needs: CHANGES
     if: github.event_name != 'pull_request'
     runs-on: macos-arm64-local
+    # contents: write publishes each library package the engine's build makes, as sharp/bin/build-mago explains.
     permissions:
       actions: write
-      contents: read
+      contents: write
     steps:
       # actions/checkout's clean removes every file an earlier job of the Mac runner's one work folder left, sharp/build
       # among them, so the job builds everything from its tree.
@@ -818,7 +819,11 @@ jobs:
         run: |
           # shellcheck disable=SC2086 # FORMULAE is a list of formulae.
           brew list --versions $FORMULAE
+      # Each library installs from its package, and a staging run publishes the package of each one it built (#1023).
       - name: Build the debug engine mago links and the PHP# suite runs on
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAGO_DEPS_PUBLISH: ${{ github.event_name == 'push' && '1' || '' }}
         run: sharp/bin/build-mago --engine --debug
       # mago and every test binary of the workspace, in the dev profile, which keeps the debug assertions and overflow
       # checks the tests need, linked with the engine the step before built, as BUILD_LINUX builds them.
