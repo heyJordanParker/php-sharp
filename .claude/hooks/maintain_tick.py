@@ -257,8 +257,12 @@ def backlog():
     named, lines, closed = {}, [], []
     for entry in entries:
         heading = entry.split("\n", 1)[0][3:]
-        numbers = {int(n) for n in re.findall(r"#(\d+)", heading)}
-        if numbers and not numbers & issues.keys():
+        # An entry's issues are the ones its `issue:` box names, never every number its heading mentions in passing,
+        # and a target's entry stays while its target is off its goal, whatever issue it last named (11-29: the first
+        # run archived the longest local loop's entry because its old issue had closed).
+        box = re.search(r"(?m)^\s*- \[[ x]\] issue: ([^\n]*)", entry)
+        numbers = {int(n) for n in re.findall(r"#(\d+)", box.group(1))} if box else set()
+        if numbers and not numbers & issues.keys() and not heading.startswith(("Speed:", "Wait:")):
             closed.append(entry)
             continue
         for number in numbers:
