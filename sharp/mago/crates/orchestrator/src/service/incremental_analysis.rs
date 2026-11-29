@@ -847,8 +847,8 @@ impl IncrementalAnalysisService {
     /// since the service last stored or restored it keeps its blob, unencoded and unwritten. After
     /// [`Self::analyze_with_hosts`] the tree holds the analysis without the hosts as that call kept it, and beside each
     /// file's state and part, what the hosts' analysis holds apart from them, with the rest of the hosts' state in the
-    /// [`HOSTED`] blob after the hosts' key. None before the first analysis, and when a vendor file the autoloader served
-    /// has no path to read again.
+    /// [`HOSTED`] blob after the hosts' key. Every object it adds goes into one pack, which it writes before it gives the
+    /// tree. None before the first analysis, and when a vendor file the autoloader served has no path to read again.
     ///
     /// # Errors
     ///
@@ -884,6 +884,7 @@ impl IncrementalAnalysisService {
             .collect();
         let mut last = self.stored.lock().unwrap_or_else(PoisonError::into_inner);
         let previous = &*last;
+        let batch = objects.batch();
         let stored: Vec<(Vec<u8>, StoredPart, bool)> = named
             .into_par_iter()
             .map(|(name, head, part, hosted_part)| {
@@ -905,7 +906,7 @@ impl IncrementalAnalysisService {
                         };
                         let blob = encode(&(&head, &part, &hosted_part))?;
 
-                        (objects.write_blob(&blob).map_err(not_stored)?, hosted_part.and(hosted_entries), true)
+                        (batch.write_blob(&blob).map_err(not_stored)?, hosted_part.and(hosted_entries), true)
                     }
                 };
                 let (state, hosted) = match head {
@@ -997,7 +998,7 @@ impl IncrementalAnalysisService {
                 hosted.extend(&plain.hosts);
                 hosted.extend(encode(&project)?);
                 hosted_bytes = hosted.len();
-                tree.insert(HOSTED, Kind::Blob, objects.write_blob(&hosted).map_err(not_stored)?);
+                tree.insert(HOSTED, Kind::Blob, batch.write_blob(&hosted).map_err(not_stored)?);
 
                 references
             }
@@ -1010,12 +1011,13 @@ impl IncrementalAnalysisService {
             stored.len(),
             bytes.len()
         );
-        tree.insert(STATE, Kind::Blob, objects.write_blob(&bytes).map_err(not_stored)?);
-        tree.insert(REFERENCES, Kind::Blob, objects.write_blob(&encode(&references)?).map_err(not_stored)?);
+        tree.insert(STATE, Kind::Blob, batch.write_blob(&bytes).map_err(not_stored)?);
+        tree.insert(REFERENCES, Kind::Blob, batch.write_blob(&encode(&references)?).map_err(not_stored)?);
         for (name, part, _) in &stored {
             tree.insert(name.clone(), Kind::Blob, part.id);
         }
-        let root = objects.write_tree(&tree).map_err(not_stored)?;
+        let root = batch.write_tree(&tree).map_err(not_stored)?;
+        batch.finish().map_err(not_stored)?;
         #[cfg(test)]
         {
             *self.encoded_parts.lock().unwrap_or_else(PoisonError::into_inner) =
@@ -4680,8 +4682,11 @@ mod tests {
         let mut restored = make_service(&db);
 
         assert!(!restored.restore(&objects, root, b"another", None).expect("the restore runs"));
-        let state = objects.read_tree(root).unwrap().get(STATE).unwrap().1.to_string();
-        let path = store.path().join(&state[..2]).join(&state[2..]);
+        let path = std::fs::read_dir(store.path().join("pack"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.extension().is_some_and(|extension| extension == "pack"))
+            .expect("the store holds one pack");
         let bytes = std::fs::read(&path).unwrap();
         std::fs::write(&path, &bytes[..bytes.len() / 2]).unwrap();
         assert!(!restored.restore(&objects, root, b"key", None).expect("the restore runs"));
