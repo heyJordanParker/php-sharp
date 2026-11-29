@@ -1,8 +1,8 @@
 namespace ExternProperties;
 
-import Lib.Columns;
+import Illuminate.Database.Eloquent.Model;
 
-public class Payment : Columns
+public class Payment : Model
 {
     [Key("total_cents")]
     public extern int totalCents { get; set; }
