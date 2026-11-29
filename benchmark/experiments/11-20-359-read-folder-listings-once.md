@@ -1,0 +1,1 @@
+- 11-20 edit compile: read folder listings in one call (#359): 1.03 of 38.5 CPU-s at stake; dropped: the gain is small and a stale listing gives a wrong compile

@@ -1,0 +1,1 @@
+- 11-24 lane builds: the engine's build ID names its sources' diff, not the clock, and only the root package reads mago-build-id (#783): one analyzer line 550 to 1,102 -> 468 CPU-s, with mago-engine, mago-extension, mago-syntax and mago-codex fresh, and a rebuild with no edit 36 CPU-s with no unit compiled; kept
