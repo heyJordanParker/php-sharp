@@ -311,7 +311,7 @@ fn build_node_analysis_plan<'ast, 'arena>(
 ///
 /// A case's dotted name, as in the pattern `PaymentResult.Paid(string id)`, names the case's class as name resolution
 /// gives it, as it does in a declared type and in `typeof`. None in a PHP file.
-fn analyzed_names(
+pub(super) fn analyzed_names(
     program: &Program<'_>,
     resolved_names: &ResolvedNames<'_>,
     codebase: &CodebaseMetadata,

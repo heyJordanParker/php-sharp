@@ -1,5 +1,5 @@
 --TEST--
-The engine runs a .sharp file that reads an import only through its declarations after a body edit to the import, before and after a compile that leaves its compiled file as it was, and refuses it once the import's compiled file names other declarations
+The engine runs a .sharp file that reads an import only through its declarations after a body edit to the import, before and after a compile that leaves its compiled file as it was, and refuses it once an import its compiled file names is gone with no compile since
 --FILE--
 <?php
 require __DIR__ . '/project.inc';
@@ -21,7 +21,7 @@ refusal(["$root/Label.sharp", "$root/Money.sharp"]);
 
 file_put_contents("$root/Money.sharp", str_replace('int amount()', 'int amount(int scale = 1)', MONEY));
 run_mago($root);
-file_put_contents($label, $compiled);
+unlink("$root/Money.sharp");
 refusal("$root/Label.sharp");
 remove_project($root);
 ?>

@@ -52,6 +52,12 @@ pub const CURRENT_GENERATION: &str = "current";
 /// deletes the generation while it runs.
 pub const GENERATION_LOCK: &str = "generation.lock";
 
+/// The file in a generation's root tree that lists every input the generation's compiled files record, once each.
+///
+/// [`generation_inputs`] writes it, so a process checks the generation's inputs at its first load without opening a
+/// compiled file.
+pub const GENERATION_INPUTS: &str = "generation.inputs";
+
 /// The last segment of an input that stands for the `.sharp` files of its folder, as in `app/Shop/*.sharp`.
 ///
 /// Its stamp is the listing of the names of the regular files whose name ends in `.sharp` after at least one other
@@ -768,45 +774,135 @@ pub fn is_stale(bytes: &[u8], checker: [u8; 16], key: [u8; 16]) -> bool {
 ///
 /// Returns the error of reading an input or the compiled file of one.
 pub fn inputs_changed(stamps: &Stamps, bytes: &[u8]) -> Result<bool, DatabaseError> {
-    let root = stamps.root();
-    if header(bytes).is_err() {
+    let Some(inputs) = header(bytes).ok().and_then(|_| inputs(bytes)) else {
         return Ok(true);
-    }
-
-    let word = |offset: usize| -> usize {
-        let mut word = [0; 4];
-        word.copy_from_slice(&bytes[offset..offset + 4]);
-        u32::from_le_bytes(word) as usize
     };
-    let count = word(offset_of!(sharp_unit_header, input_count));
-    let texts = size_of::<sharp_unit_header>()
-        + size_of::<sharp_input>() * count
-        + size_of::<sharp_node>() * word(offset_of!(sharp_unit_header, node_count))
-        + size_of::<u32>() * word(offset_of!(sharp_unit_header, children_count));
-    for index in 0..count {
-        let input = size_of::<sharp_unit_header>() + size_of::<sharp_input>() * index;
-        let path_at = input + offset_of!(sharp_input, path);
-        let path = &bytes[texts + word(path_at + offset_of!(sharp_str, offset))..]
-            [..word(path_at + offset_of!(sharp_str, len))];
-        let mut size = [0; 8];
-        size.copy_from_slice(&bytes[input + offset_of!(sharp_input, size)..][..8]);
-        let hash = &bytes[input + offset_of!(sharp_input, hash)..][..16];
-        let declarations = &bytes[input + offset_of!(sharp_input, declarations_hash)..][..16];
-
-        let stamped = stamps.stamp(path)?;
+    for input in inputs {
+        let stamped = stamps.stamp(&input.path)?;
         let current = match &stamped {
             Some(stamped) => (stamped.size, stamped.hash),
             None => (0, [0; 16]),
         };
-        if current == (u64::from_le_bytes(size), hash.try_into().unwrap_or([0; 16])) {
+        if current == (input.size, input.hash) {
             continue;
         }
-        if stamped.is_none() || declarations == [0; 16] || compiled_declarations(root, path)? != declarations {
+        if stamped.is_none()
+            || input.declarations_hash == [0; 16]
+            || compiled_declarations(stamps.root(), &input.path)? != input.declarations_hash
+        {
             return Ok(true);
         }
     }
 
     Ok(false)
+}
+
+/// The inputs the compiled file `bytes` records, or none when its header and inputs don't fit in it.
+#[must_use]
+pub fn inputs(bytes: &[u8]) -> Option<Vec<Input>> {
+    let word = |offset: usize| -> Option<usize> {
+        Some(u32::from_le_bytes(bytes.get(offset..offset + 4)?.try_into().ok()?) as usize)
+    };
+    let count = word(offset_of!(sharp_unit_header, input_count))?;
+    let texts_size = word(offset_of!(sharp_unit_header, texts_size))?;
+    let texts = bytes.get(bytes.len().checked_sub(texts_size)?..)?;
+    let table = bytes.get(size_of::<sharp_unit_header>()..)?.get(..size_of::<sharp_input>() * count)?;
+
+    decode_inputs(table, texts, 0)
+}
+
+/// The inputs the compiled file at `path` records, or none when it is no compiled file whose inputs fit in it.
+///
+/// They are read from its header, its inputs and the texts their paths are in, which [`encode`] stores after the unit's
+/// own texts, so none of its tree is read.
+///
+/// # Errors
+///
+/// Returns the error of opening or reading the file.
+pub fn read_inputs(path: &Path) -> Result<Option<Vec<Input>>, DatabaseError> {
+    use std::io::Read as _;
+    use std::io::Seek as _;
+
+    let failed = |error| DatabaseError::io(IOAction::ReadFile, path, error);
+    let mut file = std::fs::File::open(path).map_err(failed)?;
+    let mut fixed = [0; size_of::<sharp_unit_header>()];
+    if file.read_exact(&mut fixed).is_err() || fixed[..SHARP_UNIT_MAGIC.len()] != SHARP_UNIT_MAGIC {
+        return Ok(None);
+    }
+    let word =
+        |offset: usize| u32::from_le_bytes([fixed[offset], fixed[offset + 1], fixed[offset + 2], fixed[offset + 3]]);
+    let count = word(offset_of!(sharp_unit_header, input_count)) as usize;
+    let tree = size_of::<sharp_node>() as u64 * u64::from(word(offset_of!(sharp_unit_header, node_count)))
+        + size_of::<u32>() as u64 * u64::from(word(offset_of!(sharp_unit_header, children_count)));
+    let texts_size = word(offset_of!(sharp_unit_header, texts_size));
+    let paths_at = word(offset_of!(sharp_unit_header, library_version) + offset_of!(sharp_str, offset));
+    let Some(paths_size) = texts_size.checked_sub(paths_at) else {
+        return Ok(None);
+    };
+    let mut table = vec![0; size_of::<sharp_input>() * count];
+    file.read_exact(&mut table).map_err(failed)?;
+    let mut paths = vec![0; paths_size as usize];
+    file.seek(std::io::SeekFrom::Current((tree + u64::from(paths_at)) as i64)).map_err(failed)?;
+    file.read_exact(&mut paths).map_err(failed)?;
+
+    Ok(decode_inputs(&table, &paths, paths_at as usize))
+}
+
+/// The inputs of the inputs table `table`, whose paths are in `texts`, which starts at the offset `base` of the
+/// file's texts. None when a path doesn't fit in `texts`.
+fn decode_inputs(table: &[u8], texts: &[u8], base: usize) -> Option<Vec<Input>> {
+    table
+        .chunks_exact(size_of::<sharp_input>())
+        .map(|input| {
+            let word =
+                |offset: usize| u32::from_le_bytes(input[offset..offset + 4].try_into().unwrap_or_default()) as usize;
+            let path_at = offset_of!(sharp_input, path);
+            let start = word(path_at + offset_of!(sharp_str, offset)).checked_sub(base)?;
+            let path = texts.get(start..start + word(path_at + offset_of!(sharp_str, len)))?;
+            let hash = |offset: usize| -> [u8; 16] { input[offset..offset + 16].try_into().unwrap_or_default() };
+            Some(Input {
+                path: path.to_vec(),
+                size: u64::from_le_bytes(input[offset_of!(sharp_input, size)..][..8].try_into().unwrap_or_default()),
+                mtime_ns: i64::from_le_bytes(
+                    input[offset_of!(sharp_input, mtime_ns)..][..8].try_into().unwrap_or_default(),
+                ),
+                hash: hash(offset_of!(sharp_input, hash)),
+                declarations_hash: hash(offset_of!(sharp_input, declarations_hash)),
+            })
+        })
+        .collect()
+}
+
+/// The bytes of a generation's [`GENERATION_INPUTS`] file: a compiled file with no tree, by the checker build
+/// `checker`, whose inputs are `inputs`, each once, in byte order of their fields.
+///
+/// # Panics
+///
+/// Panics when a section holds more than a 32-bit size can say.
+#[must_use]
+pub fn generation_inputs(mut inputs: Vec<Input>, checker: [u8; 16]) -> Vec<u8> {
+    inputs.sort_by(|a, b| {
+        (&a.path, a.size, a.mtime_ns, a.hash, a.declarations_hash).cmp(&(
+            &b.path,
+            b.size,
+            b.mtime_ns,
+            b.hash,
+            b.declarations_hash,
+        ))
+    });
+    inputs.dedup();
+    let code = Code {
+        key: [0; 16],
+        source_hash: [0; 16],
+        source_size: 0,
+        node_count: 0,
+        children_count: 0,
+        root: 0,
+        tree: &[],
+        texts: &[],
+    };
+
+    code.encode([0; 16], &inputs, checker, &Library::default())
 }
 
 /// The `declarations_hash` the compiled file of the source `path`, under `root`, names, or all zero when it has no

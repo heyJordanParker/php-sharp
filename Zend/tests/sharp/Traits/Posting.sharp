@@ -1,9 +1,15 @@
 namespace Demo;
 
-import Lib.HasUniqueStringIds;
-import Lib.Persisted;
-import Lib.SoftDeletes;
+import Illuminate.Database.Eloquent.Concerns.HasUniqueStringIds;
+import Illuminate.Database.Eloquent.Model;
+import Illuminate.Database.Eloquent.SoftDeletes;
 
-public class Posting : Persisted, SoftDeletes, HasUniqueStringIds
+extern SoftDeletes uses none;
+extern HasUniqueStringIds uses none;
+
+public class Posting : Model, SoftDeletes, HasUniqueStringIds
 {
+    public override string? newUniqueId() => "posting-1";
+
+    protected override bool isValidUniqueId(Any? value) => value is string;
 }
