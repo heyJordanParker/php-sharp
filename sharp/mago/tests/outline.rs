@@ -600,6 +600,22 @@ fn a_call_on_super_of_an_interface_targets_that_interfaces_method() {
 }
 
 #[test]
+fn a_call_on_super_targets_the_base_class_method() {
+    let (output, outline) = outline_of_source(
+        "app/Shop/Circle.sharp",
+        "namespace Shop;\n\npublic class Circle : Shape, Named\n{\n    public override string name() => super.name() + \" circle\";\n}\n",
+    );
+
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(
+        outline["references"],
+        json!([
+            {"name": "name", "kind": "call", "range": range(4, 43, 4, 47), "receiverType": "Shop.Shape", "target": "Shop.Shape.name", "receiverCall": null}
+        ])
+    );
+}
+
+#[test]
 fn a_file_with_a_missing_brace_prints_the_symbols_before_it_and_its_error() {
     let (output, outline) = outline_of_source(
         "app/Shop/Cart.sharp",
