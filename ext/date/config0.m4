@@ -32,7 +32,9 @@ PHP_INSTALL_HEADERS([ext/date], [php_date.h lib/timelib.h lib/timelib_config.h])
 AC_DEFINE([HAVE_TIMELIB_CONFIG_H], [1],
   [Define to 1 if you have the <timelib_config.h> header file.])
 
-cat > $ext_builddir/lib/timelib_config.h <<EOF
+dnl PHP#: written through a temporary file and kept when its content is the same, so a configure from the same
+dnl inputs leaves the objects that include it current (#815).
+cat > $ext_builddir/lib/timelib_config.h.tmp <<EOF
 #ifdef PHP_WIN32
 # include "config.w32.h"
 #else
@@ -50,3 +52,8 @@ cat > $ext_builddir/lib/timelib_config.h <<EOF
 #define timelib_strndup estrndup
 #define timelib_free    efree
 EOF
+if cmp -s $ext_builddir/lib/timelib_config.h.tmp $ext_builddir/lib/timelib_config.h; then
+  rm -f $ext_builddir/lib/timelib_config.h.tmp
+else
+  mv -f $ext_builddir/lib/timelib_config.h.tmp $ext_builddir/lib/timelib_config.h
+fi
