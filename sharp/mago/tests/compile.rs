@@ -1913,8 +1913,12 @@ fn the_hosts_compile_keeps_its_record_whatever_its_worker_threads_log() {
     assert!(output.status.success(), "{}", printed(&output));
     assert!(printed(&output).contains("parsing error(s) in 'vendor/acme/torn/src/Torn"), "{}", printed(&output));
     let hosts = cache.path().join("mago/hosts");
-    let folder = std::fs::read_dir(&hosts).unwrap().next().expect("the hosts' compile wrote its folder").unwrap();
-    let record = folder.path().join("inputs.json");
+    let folder = std::fs::read_dir(&hosts)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.is_dir())
+        .expect("the hosts' compile wrote its folder");
+    let record = folder.join("inputs.json");
     assert!(record.exists(), "the hosts' compile kept its record");
     let recorded = std::fs::metadata(&record).unwrap().modified().unwrap();
 
@@ -2491,7 +2495,11 @@ fn a_watch_starts_the_hosts_again_when_another_run_compiled_an_edit_while_it_wai
     // The watch lets the hosts' folder go once it waits for a change, so the exclusive lock is taken then, and the
     // watch is stopped while it waits.
     let idle = started && {
-        let hosts = std::fs::read_dir(cache.path().join("mago/hosts")).unwrap().next().unwrap().unwrap().path();
+        let hosts = std::fs::read_dir(cache.path().join("mago/hosts"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.is_dir())
+            .unwrap();
         let lock = std::fs::File::options().write(true).open(hosts.join("compile.lock")).unwrap();
         lock.lock().unwrap();
         signal(libc::SIGSTOP)

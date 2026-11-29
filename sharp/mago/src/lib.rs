@@ -44,6 +44,7 @@
 use std::process::ExitCode;
 use std::time::Duration;
 use std::time::Instant;
+use std::time::SystemTime;
 
 use clap::CommandFactory;
 use clap::Parser;
@@ -204,6 +205,7 @@ pub fn run(main_start: Instant) -> Result<ExitCode, Error> {
     }
 
     let command_start = trace_enabled.then(Instant::now);
+    let environment = configuration.environment.clone();
     let result = match command {
         MagoCommand::Init(cmd) => cmd.execute(configuration, None),
         MagoCommand::Config(cmd) => cmd.execute(configuration),
@@ -238,6 +240,7 @@ pub fn run(main_start: Instant) -> Result<ExitCode, Error> {
         trace!("Command finished in {:?}.", start.elapsed());
         trace!("Total time spent inside main so far: {:?}.", main_start.elapsed());
     }
+    commands::compile::clean_hosts(&environment, SystemTime::now());
 
     result
 }

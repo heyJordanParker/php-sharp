@@ -578,27 +578,38 @@ fn shared(hosts: &[HostFile], kind: Shared) -> Result<Vec<(CString, CString)>, W
 /// Writes mago's SDK into the folder of `cache` the SDK's hash names, unless it is there, and returns its preload
 /// script. A folder is written beside it, named by the process and by `hosts`, the id of the [`Hosts`] that writes
 /// it, and renamed into place, so a run that starts meanwhile never reads half of one, and two that start together
-/// never write into one.
+/// never write into one. Once the SDK is in place, every other folder of `cache` but one whose name starts with the
+/// SDK's hash, as another run's half-written one does, is deleted, so the cache holds the SDK of this mago alone, as
+/// the law checker's builds keep only the current one.
 fn write_sdk(cache: &Path, hosts: u64) -> std::io::Result<PathBuf> {
-    let folder = cache.join(format!("{SDK_HASH:016x}"));
+    let name = format!("{SDK_HASH:016x}");
+    let folder = cache.join(&name);
     let preload = folder.join("preload.php");
-    if preload.is_file() {
-        return Ok(preload);
-    }
-
-    let partial = cache.join(format!("{SDK_HASH:016x}.{}.{hosts}", std::process::id()));
-    for (path, contents) in SDK_FILES {
-        let file = partial.join(path);
-        if let Some(parent) = file.parent() {
-            std::fs::create_dir_all(parent)?;
+    if !preload.is_file() {
+        let partial = cache.join(format!("{name}.{}.{hosts}", std::process::id()));
+        for (path, contents) in SDK_FILES {
+            let file = partial.join(path);
+            if let Some(parent) = file.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(file, contents)?;
         }
-        std::fs::write(file, contents)?;
+        std::fs::write(partial.join("preload.php"), SDK_PRELOAD)?;
+        if let Err(error) = std::fs::rename(&partial, &folder) {
+            std::fs::remove_dir_all(&partial)?;
+            if !preload.is_file() {
+                return Err(error);
+            }
+        }
     }
-    std::fs::write(partial.join("preload.php"), SDK_PRELOAD)?;
-    if let Err(error) = std::fs::rename(&partial, &folder) {
-        std::fs::remove_dir_all(&partial)?;
-        if !preload.is_file() {
-            return Err(error);
+    for entry in std::fs::read_dir(cache)? {
+        let old = entry?.path();
+        let current = old.file_name().is_some_and(|file| file.as_encoded_bytes().starts_with(name.as_bytes()));
+        if old.is_dir() && !current {
+            match std::fs::remove_dir_all(&old) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
         }
     }
 
@@ -785,5 +796,31 @@ mod tests {
                 "extension hosts `routes` and `models` set the PHP setting `memory_limit` to different values, which their shared interpreters can't both run with"
             )
         );
+    }
+
+    /// The SDK cache keeps this mago's SDK alone: the folder another version wrote goes, and the half-written folder of
+    /// this version's SDK that another run is filling stays.
+    #[test]
+    fn writing_the_sdk_deletes_the_other_versions() {
+        let cache = std::env::temp_dir().join(format!("mago-sdk-versions-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&cache);
+        let other = format!("{:016x}", SDK_HASH ^ 1);
+        let partial = format!("{SDK_HASH:016x}.1.2");
+        for folder in [&other, &partial] {
+            std::fs::create_dir_all(cache.join(folder)).unwrap();
+            std::fs::write(cache.join(folder).join("preload.php"), "<?php\n").unwrap();
+        }
+
+        let preload = write_sdk(&cache, 3).unwrap();
+
+        let mut kept: Vec<String> = std::fs::read_dir(&cache)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        kept.sort();
+        assert_eq!(kept, [format!("{SDK_HASH:016x}"), partial]);
+        assert_eq!(preload, cache.join(format!("{SDK_HASH:016x}")).join("preload.php"));
+        assert!(preload.is_file());
+        std::fs::remove_dir_all(&cache).unwrap();
     }
 }
