@@ -23,10 +23,12 @@ declare(strict_types=1);
  *
  * With --project, it measures that folder in place of c2ks and the law corpus, so a real project's before and after is
  * counted as the SPEED job counts, and never waits for a quiet machine (#773). It clones the folder, as `cp -cR` on
- * APFS and `cp --reflink=auto` on Linux do, so the copy takes no new space where the file system shares blocks, deletes
- * the clone's .sharp folder, since a clone keeps each file's modification time and so the stamps an earlier compile
- * recorded, and gives mago an empty cache, both deleted at the end, compiles the standard library package the folder
- * installed, as a release compiles the one it ships, and runs each mago on one thread, so no
+ * APFS and `cp --reflink=auto` on Linux do, so the copy takes no new space where the file system shares blocks, makes
+ * the clone writable, since a measured copy is kept read-only, deletes the clone's .sharp folder, since a clone keeps
+ * each file's modification time and so the stamps an earlier compile recorded, and gives mago an empty cache, both
+ * deleted at the end. It puts this checkout's `sharp/composer` in place of the standard library package the folder
+ * installed, as a path repository installs it, so mago and its library come from one commit, compiles that package, as
+ * a release compiles the one it ships, and runs each mago on one thread, so no
  * interleaving decides which check elaborates a theorem first and the heartbeats are exact: a cold `compile` gives each
  * law's heartbeats and their sum, a no-change `compile` and an `analyze` after a newline is appended to the first
  * .sharp file under app/, by sorted path, give the instructions they retire. The edit's run also gives its user plus
@@ -41,6 +43,8 @@ declare(strict_types=1);
 const LAW_GROWTH = 1.2;
 const CORPUS_GROWTH = 1.05;
 const INSTRUCTION_GROWTH = 1.05;
+/** The PHP# standard library's Composer package, which each measured project installs under `vendor/`. */
+const STANDARD_LIBRARY = 'heyjordanparker/php-sharp-composer';
 
 $arguments = array_slice($argv, 1);
 $mago = array_shift($arguments);
@@ -125,7 +129,7 @@ function measure_generated(string $mago, string $root): array
         $started = microtime(true);
         $project = "{$root}/{$kind}";
         run([PHP_BINARY, __DIR__ . '/c2k.php', $kind, $project], getcwd());
-        run_mago($mago, ['compile'], "{$project}/vendor/heyjordanparker/php-sharp-composer");
+        run_mago($mago, ['compile'], "{$project}/vendor/" . STANDARD_LIBRARY);
         $log = run_mago($mago, ['compile'], $project);
         $laws = laws($log);
         if ($laws === []) {
@@ -163,9 +167,11 @@ function measure_project(string $mago, string $folder, string $root): array
     mkdir($root);
     $clone = PHP_OS_FAMILY === 'Darwin' ? ['cp', '-cR'] : ['cp', '-R', '--reflink=auto'];
     run([...$clone, $folder, $project], getcwd());
+    run(['chmod', '-R', 'u+w', $project], getcwd());
     remove_tree("{$project}/.sharp");
+    install_this_library($project);
     $environment = ['XDG_CACHE_HOME' => "{$root}/cache"];
-    run_mago($mago, ['compile'], "{$project}/vendor/heyjordanparker/php-sharp-composer", $environment);
+    run_mago($mago, ['compile'], "{$project}/vendor/" . STANDARD_LIBRARY, $environment);
 
     $started = microtime(true);
     $log = run_mago($mago, ['--threads', '1', 'compile'], $project, $environment);
@@ -206,6 +212,29 @@ function measure_project(string $mago, string $folder, string $root): array
         'peak_mib' => $edit['peak_mib'],
         'wall_s' => $wall,
     ];
+}
+
+/**
+ * Puts this checkout's `sharp/composer` in place of the standard library package `$project` installed, as a Composer
+ * path repository installs it: the package's files, without a `.sharp` folder an earlier compile left, and its
+ * `installed.json` entry at a dev version, which names no release, so mago's check of its library's release passes.
+ */
+function install_this_library(string $project): void
+{
+    $package = "{$project}/vendor/" . STANDARD_LIBRARY;
+    remove_tree($package);
+    run(['cp', '-R', realpath(__DIR__ . '/../sharp/composer'), $package], getcwd());
+    remove_tree("{$package}/.sharp");
+    $listing = "{$project}/vendor/composer/installed.json";
+    $installed = json_decode(file_get_contents($listing), true, flags: JSON_THROW_ON_ERROR);
+    foreach ($installed['packages'] as &$entry) {
+        if ($entry['name'] === STANDARD_LIBRARY) {
+            $entry['version'] = 'dev-master';
+            $entry['version_normalized'] = 'dev-master';
+        }
+    }
+    unset($entry);
+    file_put_contents($listing, json_encode($installed, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
 }
 
 /** Deletes the folder `$path` and everything under it, when it exists. */
