@@ -10,6 +10,6 @@ Run a long run as one Bash call with `run_in_background`, which runs `ssh mac-st
 
 Every speed number comes from the frozen project, a read-only copy at `~/lanes/speed/work/frozen` on the Studio that no one reads or names: a run clones it with `cp -cR ~/lanes/speed/work/frozen <your lane's runs folder>/<name>` then `chmod -R u+w` on the clone, sets `XDG_CACHE_HOME` to an empty folder, reads only mago's output and counts, and moves the clone to the Trash once its counts are logged.
 
-A trace or any process you start with `sudo` stops only by `sudo kill -TERM <its PID>`, which you record when you start it: `fs_usage` ignores SIGINT, so on 11-29 two traces of exited PIDs ran for 41 and 33 minutes and held the kernel's one trace session from two other lanes. Start a trace on a process that is still running, and stop it the moment that process exits.
+A process you start with `sudo` runs as root, so a signal your own user sends it is refused: stop it with `sudo -n kill -INT <its PID>`, which you record when you start it. On 11-29 two traces of exited PIDs ran for 41 and 33 minutes and held the kernel's one trace session from two other lanes, and `sudo -n kill -INT` ended one at once. Start a trace on a process that is still running, and stop it the moment that process exits.
 
 Before each Studio build, read `df -g /System/Volumes/Data`. Under 20 GiB free, build nothing and tell the maintainer. The turn your pull request merges, move its Studio trees, build folders and scratch to the Trash.
