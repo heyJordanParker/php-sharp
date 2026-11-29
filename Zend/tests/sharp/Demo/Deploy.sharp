@@ -15,12 +15,12 @@ public class Deploy
 
     public List<string> arguments()
     {
-        return this.environment.arguments;
+        return this.environment.arguments();
     }
 
     public string target()
     {
-        return this.environment.arguments[1];
+        return this.environment.arguments()[1];
     }
 
     public string folder()

@@ -48,21 +48,6 @@ $code = 'require ' . var_export(__DIR__ . '/vendor/autoload.php', true) . ';'
     . ' try { (new Demo\Deploy(new Sharp\System\SystemEnvironment()))->target(); } catch (OutOfRangeException $e) { echo get_class($e), "\n"; }';
 echo shell_exec(escapeshellarg(getenv('TEST_PHP_EXECUTABLE')) . ' ' . getenv('TEST_PHP_EXTRA_ARGS') . ' -r ' . escapeshellarg($code) . ' 2>&1');
 
-try {
-    $environment->arguments = [];
-} catch (Error $e) {
-    echo $e->getMessage(), "\n";
-}
-try {
-    $environment->arguments[] = 'extra';
-} catch (Error $e) {
-    echo $e->getMessage(), "\n";
-}
-try {
-    unset($environment->arguments);
-} catch (Error $e) {
-    echo $e->getMessage(), "\n";
-}
 ?>
 --EXPECT--
 string(9) "eu-west-1"
@@ -84,6 +69,3 @@ bool(true)
 Environment.setVariable: the name "SHARP=BROKEN" holds "=" or is empty
 Environment.require: the environment variable "SHARP_UNSET_REGION" is not set
 OutOfRangeException
-Property Sharp\System\SystemEnvironment::$arguments is read-only
-Indirect modification of Sharp\System\SystemEnvironment::$arguments is not allowed
-Cannot unset hooked property Sharp\System\SystemEnvironment::$arguments
