@@ -1,0 +1,17 @@
+namespace App.Probe;
+
+// `value is T` on a type parameter, which the type argument of each call decides.
+public static class TypeParameterTests
+{
+    static bool holds<T>(Any? value) => value is T;
+
+    public static List<bool> run() => [
+        TypeParameterTests.holds<int>(1),
+        TypeParameterTests.holds<int>("one"),
+        TypeParameterTests.holds<string>("one"),
+        TypeParameterTests.holds<List<int>>([1, 2]),
+        TypeParameterTests.holds<List<string>>([1, 2]),
+        TypeParameterTests.holds<int?>(null),
+        TypeParameterTests.holds<int>(null),
+    ];
+}

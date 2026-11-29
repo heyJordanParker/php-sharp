@@ -130,16 +130,10 @@ $class->resetAsLazyProxy($reset, $orders);
 var_dump(arguments($reset));
 
 echo "the constructor\n";
-// PaginatedList's constructor hands this to Lib\Witness::see before it returns.
-Lib\Witness::$look = static function (object $object): void {
-    echo rtrim(get_class($object) . ': ' . implode(', ', arguments($object))), "\n";
-};
-Queue::orders();
-Queue::entities()->copy();
-Queue::page();
-// A named constructor's body runs on the object its new created, which already has its type arguments.
-Queue::flippedPair();
-Lib\Witness::$look = null;
+// Each constructor read its object's type arguments inside its own body, before it returned.
+foreach ([Queue::constructedOrders(), Queue::copiedEntities(), Queue::constructedSubclass(), Queue::flippedConstructed()] as $object) {
+    echo rtrim(get_class($object) . ': ' . implode(', ', $object->typeArguments)), "\n";
+}
 ?>
 --EXPECTF--
 new
@@ -262,8 +256,7 @@ array(1) {
   string(9) "App.Order"
 }
 the constructor
-App\PaginatedList: App.Order
-App\PaginatedList: App.DatabaseEntity
-App\PaginatedList: App.DatabaseEntity
-App\OrderPage:
-App\Pair: App.Order, int
+App\ConstructedList: App.Order
+App\ConstructedList: App.DatabaseEntity
+App\ConstructedOrders:
+App\ConstructedPair: App.Order, int

@@ -2,7 +2,29 @@
 PHP# calls any expression that gives a function and a static field holding one, gives each loop pass its own captured variable, and runs the value of a collection method, an extension method and a plain PHP function, a collection's on the collection as it was, and passes function values to plain PHP callbacks with their parameters' names and types, and a setter stores the pure function its `uses none` parameter takes
 --FILE--
 <?php
-require __DIR__ . '/function_values.inc';
+require_once __DIR__ . '/harness/Callbacks.inc';
+require __DIR__ . '/vendor/autoload.php';
+
+/** Each row runs one rule of spec section 14 on the functions its PHP# code made, the second of two runs, so the JIT has compiled the code it runs. */
+function function_values(): array
+{
+    $values = new Demo\FunctionValues();
+    $rows = [];
+    for ($run = 0; $run < 2; $run++) {
+        $rows = [
+            ...$values->calls(),
+            $values->forOfPasses(),
+            $values->forCounterPasses(),
+            $values->forCounterChangedByALambda(),
+            ...$values->methodValues(),
+            $values->nestedCounterPasses(),
+            ...$values->crossings(),
+            $values->storedRate(),
+        ];
+    }
+
+    return $rows;
+}
 
 foreach (function_values() as $index => $row) {
     echo $index, ': ', json_encode($row), "\n";

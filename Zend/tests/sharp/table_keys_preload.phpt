@@ -1,10 +1,5 @@
 --TEST--
 A Map finds a key, and a Set an element, by PHP#'s ==, and keeps the key it first stored, preloaded, though the optimizer knows every class it calls
---INI--
-opcache.enable=1
-opcache.enable_cli=1
-opcache.optimization_level=-1
-opcache.preload={PWD}/table_keys_preload.inc
 --EXTENSIONS--
 opcache
 --SKIPIF--
@@ -13,8 +8,23 @@ if (PHP_OS_FAMILY == 'Windows') die('skip Preloading is not supported on Windows
 ?>
 --FILE--
 <?php
+// The server's own preload script, and the request it then serves, each naming this folder as TESTS.
+$folder = sys_get_temp_dir() . '/sharp-table-keys-preload-' . getmypid();
+is_dir($folder) || mkdir($folder);
+file_put_contents("$folder/preload.php", "<?php const TESTS = " . var_export(__DIR__, true) . ";\n" . <<<'SCRIPT'
+
+require TESTS . '/Demo/Spot.sharp';
+require TESTS . '/table_keys.inc';
+SCRIPT);
+file_put_contents("$folder/request.php", "<?php const TESTS = " . var_export(__DIR__, true) . ";\n" . <<<'SCRIPT'
 var_dump(function_exists('table_keys_rounds'), class_exists(Demo\Spot::class, false));
 echo table_keys_rounds();
+SCRIPT);
+echo shell_exec(escapeshellarg(getenv('TEST_PHP_EXECUTABLE')) . ' -n ' . getenv('TEST_PHP_EXTRA_ARGS') . ' -d opcache.enable=1 -d opcache.enable_cli=1 -d opcache.optimization_level=-1'
+    . ' -d ' . escapeshellarg("opcache.preload=$folder/preload.php") . ' ' . escapeshellarg("$folder/request.php") . ' 2>&1');
+unlink("$folder/preload.php");
+unlink("$folder/request.php");
+rmdir($folder);
 ?>
 --EXPECT--
 bool(true)

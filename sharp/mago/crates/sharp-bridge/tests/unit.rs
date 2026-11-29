@@ -39,6 +39,7 @@ use mago_sharp_bridge::unit::Library;
 use mago_sharp_bridge::unit::Read;
 use mago_sharp_bridge::unit::Reads;
 use mago_sharp_bridge::unit::SHARP_UNIT_MAGIC;
+use mago_sharp_bridge::unit::Stamps;
 use mago_sharp_bridge::unit::compiled_path;
 use mago_sharp_bridge::unit::encode;
 use mago_sharp_bridge::unit::header;
@@ -573,20 +574,42 @@ fn a_compiled_file_is_current_until_one_of_its_inputs_changes() {
     write(root, "app/Money.sharp", money);
     let bytes = compiled_with_inputs(root, &["app/Report.sharp", "app/Money.sharp", "app/Absent.sharp"]);
 
-    assert!(!inputs_changed(root, &bytes).unwrap(), "every input is as it was stamped");
+    assert!(!inputs_changed(&Stamps::new(root), &bytes).unwrap(), "every input is as it was stamped");
 
     write(root, "app/Money.sharp", "namespace App;\n\npublic class Money\n{\n    public int amount = 0;\n}\n");
-    assert!(inputs_changed(root, &bytes).unwrap(), "an input's bytes changed");
+    assert!(inputs_changed(&Stamps::new(root), &bytes).unwrap(), "an input's bytes changed");
 
     write(root, "app/Money.sharp", money);
-    assert!(!inputs_changed(root, &bytes).unwrap(), "rewriting the same bytes keeps it current");
+    assert!(!inputs_changed(&Stamps::new(root), &bytes).unwrap(), "rewriting the same bytes keeps it current");
 
     write(root, "app/Absent.sharp", "namespace App;\n\npublic class Absent\n{\n}\n");
-    assert!(inputs_changed(root, &bytes).unwrap(), "a file appeared where an input was absent");
+    assert!(inputs_changed(&Stamps::new(root), &bytes).unwrap(), "a file appeared where an input was absent");
 
     fs::remove_file(root.join("app/Absent.sharp")).unwrap();
     fs::remove_file(root.join("app/Money.sharp")).unwrap();
-    assert!(inputs_changed(root, &bytes).unwrap(), "an input that was there is gone");
+    assert!(inputs_changed(&Stamps::new(root), &bytes).unwrap(), "an input that was there is gone");
+}
+
+/// A run stamps an input once for every compiled file that names it, so two compiled files that read one changed input
+/// both report it changed, and one that doesn't read it stays current.
+#[test]
+fn every_compiled_file_that_reads_a_changed_input_reports_it_changed_in_one_run() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let money = "namespace App;\n\npublic class Money\n{\n}\n";
+    write(root, "app/Report.sharp", SOURCE);
+    write(root, "app/Ledger.sharp", SOURCE);
+    write(root, "app/Money.sharp", money);
+    let report = compiled_with_inputs(root, &["app/Report.sharp", "app/Money.sharp"]);
+    let ledger = compiled_with_inputs(root, &["app/Ledger.sharp", "app/Money.sharp"]);
+    let alone = compiled_with_inputs(root, &["app/Report.sharp"]);
+
+    write(root, "app/Money.sharp", "namespace App;\n\npublic class Money\n{\n    public int amount = 0;\n}\n");
+    let stamps = Stamps::new(root);
+
+    assert!(inputs_changed(&stamps, &report).unwrap(), "the first compiled file that reads the input");
+    assert!(inputs_changed(&stamps, &ledger).unwrap(), "the second compiled file that reads the input");
+    assert!(!inputs_changed(&stamps, &alone).unwrap(), "a compiled file that doesn't read it");
 }
 
 /// An input that names the hash of an import's declarations stays current after any edit of the import while the
@@ -610,20 +633,29 @@ fn a_declaration_input_is_current_while_the_compiled_file_of_its_import_names_it
     let inputs = [stamp(&root, b"app/Report.sharp").unwrap().unwrap(), imported];
     let bytes = encode(&lowered(SOURCE), SOURCE.as_bytes(), KEY, DECLARATIONS, &inputs, CHECKER, &library());
 
-    assert!(!inputs_changed(&root, &bytes).unwrap(), "every input is as it was stamped");
+    assert!(!inputs_changed(&Stamps::new(&root), &bytes).unwrap(), "every input is as it was stamped");
 
     write(&root, "app/Money.sharp", &money.replace("=> 1", "=> 2"));
-    assert!(!inputs_changed(&root, &bytes).unwrap(), "a body edit leaves the import's declarations as they were");
+    assert!(
+        !inputs_changed(&Stamps::new(&root), &bytes).unwrap(),
+        "a body edit leaves the import's declarations as they were"
+    );
 
     declarations([6; 16]);
-    assert!(inputs_changed(&root, &bytes).unwrap(), "the import's compiled file names other declarations");
+    assert!(
+        inputs_changed(&Stamps::new(&root), &bytes).unwrap(),
+        "the import's compiled file names other declarations"
+    );
 
     fs::remove_file(root.join(".sharp/current/app/Money.sharpc")).unwrap();
-    assert!(inputs_changed(&root, &bytes).unwrap(), "an import with no compiled file is no current import");
+    assert!(
+        inputs_changed(&Stamps::new(&root), &bytes).unwrap(),
+        "an import with no compiled file is no current import"
+    );
 
     declarations([5; 16]);
     fs::remove_file(root.join("app/Money.sharp")).unwrap();
-    assert!(inputs_changed(&root, &bytes).unwrap(), "an import that is gone declares nothing");
+    assert!(inputs_changed(&Stamps::new(&root), &bytes).unwrap(), "an import that is gone declares nothing");
 }
 
 /// A compile keeps a compiled file while it names the key the compile computes for its source, whatever its inputs'
@@ -685,10 +717,10 @@ fn a_compiled_file_another_checker_build_wrote_keeps_its_inputs_current() {
     let mut other_build = compiled_with_inputs(root, &["app/Report.sharp"]);
     other_build[offset_of!(sharp_unit_header, checker)] ^= 1;
 
-    assert!(!inputs_changed(root, &other_build).unwrap());
-    assert!(inputs_changed(root, b"not a compiled file").unwrap());
+    assert!(!inputs_changed(&Stamps::new(root), &other_build).unwrap());
+    assert!(inputs_changed(&Stamps::new(root), b"not a compiled file").unwrap());
     write(root, "app/Report.sharp", &format!("{SOURCE}\n"));
-    assert!(inputs_changed(root, &other_build).unwrap());
+    assert!(inputs_changed(&Stamps::new(root), &other_build).unwrap());
 }
 
 fn read(name: &str, fingerprint: u64) -> Read {

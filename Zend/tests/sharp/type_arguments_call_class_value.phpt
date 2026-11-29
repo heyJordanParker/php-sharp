@@ -3,7 +3,6 @@ A class value carries its type arguments through plain PHP to new and to a stati
 --FILE--
 <?php
 require __DIR__ . '/type_arguments_calls.inc';
-require __DIR__ . '/harness/Inspector.inc';
 
 use App\Order;
 use Calls\Repository;

@@ -6,11 +6,17 @@
 
 #![allow(clippy::big_endian_bytes, clippy::little_endian_bytes)]
 
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::ffi::OsString;
 use std::io;
 use std::mem::offset_of;
 use std::mem::size_of;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::PoisonError;
 
 use mago_codex::signature::FileSignature;
 use mago_database::error::DatabaseError;
@@ -528,6 +534,78 @@ pub fn header(bytes: &[u8]) -> Result<Header, FormatError> {
 ///
 /// Returns the error of reading the file or the folder, other than its absence.
 pub fn stamp(root: &Path, path: &[u8]) -> Result<Option<Input>, DatabaseError> {
+    stamp_in(root, path, &|full| {
+        Ok(folder_names(full.parent().unwrap_or(full))?.is_some_and(|names| holds(&names, full)))
+    })
+}
+
+/// The stamps of one run, each input's and each folder's taken once and shared by every compiled file it checks.
+///
+/// Each input's [`stamp`], and the names in each folder an input is in, are taken the first time the run asks for them,
+/// as salsa reads each input once per revision. A run makes a table of its own, so it sees each file as it is when the
+/// run first reads it, and no table is kept after its run.
+pub struct Stamps {
+    /// The root the inputs' paths are under.
+    root: PathBuf,
+    /// The stamp of each input path the run asked for.
+    inputs: Mutex<HashMap<Vec<u8>, Option<Input>>>,
+    /// The names in each folder the run looked in, or none for a folder that is not there.
+    folders: Mutex<HashMap<PathBuf, Option<Arc<HashSet<OsString>>>>>,
+}
+
+impl Stamps {
+    /// A run's table of the inputs under `root`, which holds no stamp yet.
+    #[must_use]
+    pub fn new(root: &Path) -> Self {
+        Self { root: root.to_path_buf(), inputs: Mutex::default(), folders: Mutex::default() }
+    }
+
+    /// The root the inputs' paths are under.
+    #[must_use]
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// The [`stamp`] of the input at `path`, taken once in the run.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of reading the file or the folder, other than its absence.
+    pub fn stamp(&self, path: &[u8]) -> Result<Option<Input>, DatabaseError> {
+        if let Some(stamped) = self.inputs.lock().unwrap_or_else(PoisonError::into_inner).get(path) {
+            return Ok(stamped.clone());
+        }
+        let stamped = stamp_in(&self.root, path, &|full| self.folder_holds_name(full))?;
+        self.inputs.lock().unwrap_or_else(PoisonError::into_inner).insert(path.to_vec(), stamped.clone());
+
+        Ok(stamped)
+    }
+
+    /// Whether the folder of the file at `full` holds a file of exactly its name, from the folder's names, listed once
+    /// in the run.
+    fn folder_holds_name(&self, full: &Path) -> Result<bool, DatabaseError> {
+        let folder = full.parent().unwrap_or(full);
+        let listed = self.folders.lock().unwrap_or_else(PoisonError::into_inner).get(folder).cloned();
+        let names = match listed {
+            Some(names) => names,
+            None => {
+                let names = folder_names(folder)?.map(Arc::new);
+                self.folders.lock().unwrap_or_else(PoisonError::into_inner).insert(folder.to_path_buf(), names.clone());
+                names
+            }
+        };
+
+        Ok(names.is_some_and(|names| holds(&names, full)))
+    }
+}
+
+/// The [`stamp`] of the input at `path` under `root`, with `folder_holds_name` saying whether the folder of a file
+/// holds a file of exactly its name.
+fn stamp_in(
+    root: &Path,
+    path: &[u8],
+    folder_holds_name: &dyn Fn(&Path) -> Result<bool, DatabaseError>,
+) -> Result<Option<Input>, DatabaseError> {
     if let Some(folder) = path.strip_suffix(SOURCE_LISTING.as_bytes())
         && (folder.is_empty() || folder.ends_with(b"/"))
     {
@@ -582,25 +660,27 @@ fn file_stamp(path: &[u8], contents: &[u8], mtime_ns: i64) -> Input {
     }
 }
 
-/// Whether the folder of the file at `full` holds a file of exactly its name, case included. A disk that ignores case,
-/// as macOS's does by default, opens `environment.php` for `Environment.php`. Linux does not, so a file is there only
-/// under its exact name, and a compile on either disk stamps the same inputs, as the engine's
-/// `sharp_folder_holds_name` reads them. A folder that is not there holds nothing.
-fn folder_holds_name(full: &Path) -> Result<bool, DatabaseError> {
-    let folder = full.parent().unwrap_or(full);
+/// Whether `names`, the names in the folder of the file at `full`, hold exactly its name, case included. A disk that
+/// ignores case, as macOS's does by default, opens `environment.php` for `Environment.php`. Linux does not, so a file
+/// is there only under its exact name, and a compile on either disk stamps the same inputs, as the engine's
+/// `sharp_folder_holds_name` reads them.
+fn holds(names: &HashSet<OsString>, full: &Path) -> bool {
+    full.file_name().is_some_and(|name| names.contains(name))
+}
+
+/// The names in `folder`, or none when the folder is not there, which holds nothing.
+fn folder_names(folder: &Path) -> Result<Option<HashSet<OsString>>, DatabaseError> {
     let entries = match std::fs::read_dir(folder) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(DatabaseError::io(IOAction::OpenFolder, folder, error)),
     };
+    let mut names = HashSet::new();
     for entry in entries {
-        let entry = entry.map_err(|error| DatabaseError::io(IOAction::WalkFolder, folder, error))?;
-        if Some(entry.file_name().as_os_str()) == full.file_name() {
-            return Ok(true);
-        }
+        names.insert(entry.map_err(|error| DatabaseError::io(IOAction::WalkFolder, folder, error))?.file_name());
     }
 
-    Ok(false)
+    Ok(Some(names))
 }
 
 /// The listing of `folder` that [`SOURCE_LISTING`] stamps.
@@ -676,15 +756,17 @@ pub fn is_stale(bytes: &[u8], checker: [u8; 16], key: [u8; 16]) -> bool {
 
 /// Returns `true` when the compiled file `bytes` is no compiled file this bridge reads, or one of its inputs changed.
 ///
-/// An input under `root` changed when it differs from its stamp, as the engine checks a compiled file's inputs before
-/// it runs one, whichever checker build wrote it: when its size or hash changed, when it is gone, or when a file
-/// appeared where it was absent. An input that names a `declarations_hash` stays current while its file is there and
-/// the compiled file of that file, in the `.sharp` folder at `root`, names the same hash.
+/// An input under the root of `stamps` changed when it differs from the stamp the run's `stamps` give it, as the engine
+/// checks a compiled file's inputs before it runs one, whichever checker build wrote it: when its size or hash changed,
+/// when it is gone, or when a file appeared where it was absent. An input that names a `declarations_hash` stays
+/// current while its file is there and the compiled file of that file, in the `.sharp` folder at the root, names the
+/// same hash.
 ///
 /// # Errors
 ///
 /// Returns the error of reading an input or the compiled file of one.
-pub fn inputs_changed(root: &Path, bytes: &[u8]) -> Result<bool, DatabaseError> {
+pub fn inputs_changed(stamps: &Stamps, bytes: &[u8]) -> Result<bool, DatabaseError> {
+    let root = stamps.root();
     if header(bytes).is_err() {
         return Ok(true);
     }
@@ -709,7 +791,7 @@ pub fn inputs_changed(root: &Path, bytes: &[u8]) -> Result<bool, DatabaseError> 
         let hash = &bytes[input + offset_of!(sharp_input, hash)..][..16];
         let declarations = &bytes[input + offset_of!(sharp_input, declarations_hash)..][..16];
 
-        let stamped = stamp(root, path)?;
+        let stamped = stamps.stamp(path)?;
         let current = match &stamped {
             Some(stamped) => (stamped.size, stamped.hash),
             None => (0, [0; 16]),

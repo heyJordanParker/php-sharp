@@ -1,6 +1,6 @@
 namespace SetValues;
 
-// Each row of set_values.inc: two sets are == when they hold equal elements, in any order, in every place a Set is.
+// Each row of set_values.phpt: two sets are == when they hold equal elements, in any order, in every place a Set is.
 public class Report
 {
     public static List<string> heard { get; set; } = [];

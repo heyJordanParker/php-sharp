@@ -3,7 +3,6 @@ A method reads the type arguments it runs with, its own and its class's, in is, 
 --FILE--
 <?php
 require __DIR__ . '/type_arguments_calls.inc';
-require __DIR__ . '/harness/Inspector.inc';
 
 use App\Box;
 use App\Order;

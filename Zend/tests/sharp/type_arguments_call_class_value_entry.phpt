@@ -3,7 +3,6 @@ A class value enters PHP# from plain PHP, as an argument or a property value, on
 --FILE--
 <?php
 require __DIR__ . '/type_arguments_calls.inc';
-require __DIR__ . '/harness/Inspector.inc';
 
 use Calls\Repository;
 use Calls\Shelf;
