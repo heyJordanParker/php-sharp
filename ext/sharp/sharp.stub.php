@@ -148,9 +148,11 @@ function elements(object $object, bool $pairs): Sequence {}
 
 function properties(string $type): array {}
 
+function fields(string $type): array {}
+
 function methods(string $type): array {}
 
-function constructor(string $type): ?array {}
+function constructor(string $type): ?\Sharp\Constructor {}
 
 function hiddenMethod(string $class, string $name): ?\Closure {}
 

@@ -5769,7 +5769,7 @@ static const sharp_type *sharp_declared_types(const char *given, size_t given_le
 	return types;
 }
 
-/* The access modifier PHP's flags `flags` give a member, as sharp_add_visibility adds it, without `internal`. */
+/* The access modifier PHP's flags `flags` give a member, as sharp_visibility_word gives it, without `internal`. */
 static const char *sharp_php_visibility(uint32_t flags)
 {
 	return (flags & ZEND_ACC_PRIVATE) ? "private" : (flags & ZEND_ACC_PROTECTED) ? "protected" : "public";
@@ -6081,62 +6081,222 @@ static bool sharp_has_constant_default(const zend_function *func, uint32_t offse
 	return constant;
 }
 
-/* Adds to `entry` the access modifier that declares a member of the PHP flags `flags`, spec section 5, an `internal`
- * one by its ZEND_ACC_SHARP_INTERNAL. */
-static void sharp_add_visibility(zval *entry, uint32_t flags)
+static bool sharp_build(zend_class_entry *ce, const sharp_type *arguments, HashTable *parameters, zval *built);
+
+/* The class of the standard library the literal `name` names, as the engine binds the library types it builds itself:
+ * `Sharp\Method`, which reflection gives, and `Sharp\Result\Ok`, which a parse gives. NULL, with any exception its
+ * autoload threw, when it doesn't load. */
+static zend_class_entry *sharp_library_class(const char *name, size_t length)
 {
-	if (flags & ZEND_ACC_PRIVATE) {
-		add_next_index_string(entry, "private");
-	} else if (flags & ZEND_ACC_PROTECTED) {
-		add_next_index_string(entry, "protected");
-	} else if (flags & ZEND_ACC_SHARP_INTERNAL) {
-		add_next_index_string(entry, "internal");
-	} else {
-		add_next_index_string(entry, "public");
-	}
+	zend_string *key = zend_string_init_interned(name, length, false);
+	zend_class_entry *ce = zend_lookup_class(key);
+	zend_string_release(key);
+
+	return ce;
 }
 
-/* Makes `method` the list reflection reads of the method `func`, read on a class value of `ce` whose type arguments are
- * `arguments`, spec section 25: first the list of the class that declares it, its name, its result type as
- * sharp_add_declared_type adds it, its modifiers as sharp_method_declared_types gives them, and its access modifier as
- * sharp_add_visibility adds it, then one list per parameter: its name, its type, "optional" for one a call may leave
- * out or "", "variadic" for the one that takes the rest of a call's arguments or "", and "constant" for one whose
- * default runs no code, see sharp_has_constant_default, or "". False with an exception when no type reads. */
-static bool sharp_method_row(zval *method, const zend_function *func, const zend_class_entry *ce,
-	const sharp_type *arguments)
+/* The class of the standard library value reflection builds, see sharp_library_class, or NULL with an exception. */
+static zend_class_entry *sharp_reflection_class(const char *name, size_t length)
 {
-	smart_str words = {0};
-	const sharp_type *types = sharp_method_declared_types(func, ce, arguments, &words);
-	if (!types) {
-		smart_str_free(&words);
-		zend_throw_error(NULL, "PHP# reads no type for %s::%s(). This is a bug in PHP#",
-			ZSTR_VAL(func->common.scope->name), ZSTR_VAL(func->common.function_name));
-		return false;
-	}
-	uint32_t count = func->common.num_args + !!(func->common.fn_flags & ZEND_ACC_VARIADIC);
-	zval declared;
-	array_init_size(method, count + 1);
-	array_init_size(&declared, 5);
-	add_next_index_str(&declared, zend_string_copy(func->common.scope->name));
-	add_next_index_str(&declared, zend_string_copy(func->common.function_name));
-	sharp_add_declared_type(&declared, types->members[0]);
-	smart_str_0(&words);
-	add_next_index_str(&declared, words.s ? words.s : ZSTR_EMPTY_ALLOC());
-	sharp_add_visibility(&declared, func->common.fn_flags);
-	zend_hash_next_index_insert_new(Z_ARRVAL_P(method), &declared);
-	for (uint32_t i = 0; i < count; i++) {
-		zval parameter;
-		array_init_size(&parameter, 5);
-		add_next_index_string(&parameter, sharp_parameter_name(func, i));
-		sharp_add_declared_type(&parameter, types->members[i + 1]);
-		add_next_index_string(&parameter, i >= func->common.required_num_args ? "optional" : "");
-		/* PHP keeps a variadic parameter after the others, outside num_args. */
-		add_next_index_string(&parameter, i == func->common.num_args ? "variadic" : "");
-		add_next_index_string(&parameter, sharp_has_constant_default(func, i) ? "constant" : "");
-		zend_hash_next_index_insert_new(Z_ARRVAL_P(method), &parameter);
+	zend_class_entry *ce = sharp_library_class(name, length);
+	if (!ce && !EG(exception)) {
+		zend_throw_error(NULL, "%s does not load, so reflection has no value to give", name);
 	}
 
-	return true;
+	return ce;
+}
+
+/* The access modifier that declares a member of the PHP flags `flags`, spec section 5, an `internal` one by its
+ * ZEND_ACC_SHARP_INTERNAL. */
+static const char *sharp_visibility_word(uint32_t flags)
+{
+	return (flags & ZEND_ACC_PRIVATE) ? "private"
+		: (flags & ZEND_ACC_PROTECTED) ? "protected"
+		: (flags & ZEND_ACC_SHARP_INTERNAL) ? "internal"
+		: "public";
+}
+
+/* The case of `Sharp\Visibility` that the access modifier `word`, of `length` bytes, names, into `visibility`. False
+ * with an exception when the enum doesn't load or the word is no access modifier. */
+static bool sharp_visibility_case(const char *word, size_t length, zval *visibility)
+{
+	static const char *const cases[][2] = {
+		{"public", "Public"}, {"internal", "Internal"}, {"protected", "Protected"}, {"private", "Private"},
+	};
+	zend_class_entry *ce = sharp_reflection_class(ZEND_STRL("Sharp\\Visibility"));
+	if (!ce) {
+		return false;
+	}
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		if (strlen(cases[i][0]) == length && memcmp(word, cases[i][0], length) == 0) {
+			ZVAL_OBJ_COPY(visibility, zend_enum_get_case_cstr(ce, cases[i][1]));
+			return true;
+		}
+	}
+	zend_throw_error(NULL, "PHP# reads the visibility %.*s, which is no access modifier. This is a bug in PHP#",
+		(int) length, word);
+
+	return false;
+}
+
+/* What a member's words say, as sharp_method_declared_types and sharp_property_declared_type spell them, each after a
+ * space: its modifiers, and what writes a property, `set` or `init`, then the access modifier that reaches it, which
+ * `writer` holds, NULL for a get-only one. */
+typedef struct {
+	bool is_static;
+	bool is_virtual;
+	bool is_abstract;
+	bool is_override;
+	bool is_init;
+	bool is_extern;
+	bool is_field;
+	bool is_plain;
+	const char *writer;
+	size_t writer_length;
+} sharp_modifiers;
+
+static bool sharp_word_is(const char *word, size_t length, const char *expected)
+{
+	return length == strlen(expected) && memcmp(word, expected, length) == 0;
+}
+
+/* The modifiers `words` spell, see sharp_modifiers. */
+static sharp_modifiers sharp_modifiers_of(const smart_str *words)
+{
+	sharp_modifiers modifiers = {0};
+	const char *word = words->s ? ZSTR_VAL(words->s) : "";
+	const char *end = word + (words->s ? ZSTR_LEN(words->s) : 0);
+	bool writes = false;
+	while (word < end) {
+		const char *space = memchr(word, ' ', end - word);
+		size_t length = (space ? space : end) - word;
+		if (writes) {
+			modifiers.writer = word;
+			modifiers.writer_length = length;
+			writes = false;
+		} else if (sharp_word_is(word, length, "set") || sharp_word_is(word, length, "init")) {
+			writes = true;
+			modifiers.is_init |= sharp_word_is(word, length, "init");
+		} else {
+			modifiers.is_static |= sharp_word_is(word, length, "static");
+			modifiers.is_virtual |= sharp_word_is(word, length, "virtual");
+			modifiers.is_abstract |= sharp_word_is(word, length, "abstract");
+			modifiers.is_override |= sharp_word_is(word, length, "override");
+			modifiers.is_extern |= sharp_word_is(word, length, "extern");
+			modifiers.is_field |= sharp_word_is(word, length, "field");
+			modifiers.is_plain |= sharp_word_is(word, length, "plain");
+		}
+		word += length + 1;
+	}
+
+	return modifiers;
+}
+
+/* Builds in `parameter` the `Sharp\Parameter` at `position` of the method `method` that `declaring` declares, spec
+ * section 25: its name, the class value of its type as declared, whether a call may leave it out, whether it takes
+ * the rest of a call's arguments, and whether its default runs no code. False with an exception. */
+static bool sharp_parameter_value(zval *parameter, zend_string *declaring, zend_string *method, uint32_t position,
+	const char *name, const sharp_type *type, bool optional, bool variadic, bool constant)
+{
+	zend_class_entry *ce = sharp_reflection_class(ZEND_STRL("Sharp\\Parameter"));
+	if (!ce) {
+		return false;
+	}
+	zval arguments;
+	array_init_size(&arguments, 8);
+	add_next_index_str(&arguments, zend_string_copy(declaring));
+	add_next_index_str(&arguments, zend_string_copy(method));
+	add_next_index_long(&arguments, position);
+	add_next_index_string(&arguments, name);
+	add_next_index_str(&arguments, zend_string_copy(sharp_type_class_value(type)));
+	add_next_index_bool(&arguments, optional);
+	add_next_index_bool(&arguments, variadic);
+	add_next_index_bool(&arguments, constant);
+	bool built = sharp_build(ce, NULL, Z_ARRVAL(arguments), parameter);
+	zval_ptr_dtor(&arguments);
+
+	return built;
+}
+
+/* The function type `func` declares, read on a class value of `ce` whose type arguments are `arguments`, as
+ * sharp_method_declared_types reads it with its modifiers in `words`, with a `Sharp\Parameter` of each of its
+ * parameters in `parameters`. NULL with an exception, an Error when no type reads. */
+static const sharp_type *sharp_function_parameters(zval *parameters, const zend_function *func,
+	const zend_class_entry *ce, const sharp_type *arguments, smart_str *words)
+{
+	const sharp_type *types = sharp_method_declared_types(func, ce, arguments, words);
+	if (!types) {
+		zend_throw_error(NULL, "PHP# reads no type for %s::%s(). This is a bug in PHP#",
+			ZSTR_VAL(func->common.scope->name), ZSTR_VAL(func->common.function_name));
+		return NULL;
+	}
+	uint32_t count = func->common.num_args + !!(func->common.fn_flags & ZEND_ACC_VARIADIC);
+	array_init_size(parameters, count);
+	for (uint32_t i = 0; i < count; i++) {
+		zval parameter;
+		/* PHP keeps a variadic parameter after the others, outside num_args. */
+		if (!sharp_parameter_value(&parameter, func->common.scope->name, func->common.function_name, i,
+				sharp_parameter_name(func, i), types->members[i + 1], i >= func->common.required_num_args,
+				i == func->common.num_args, sharp_has_constant_default(func, i))) {
+			zval_ptr_dtor(parameters);
+			return NULL;
+		}
+		zend_hash_next_index_insert_new(Z_ARRVAL_P(parameters), &parameter);
+	}
+
+	return types;
+}
+
+/* Builds in `method` the `Sharp\Method` of the method `name` that `declaring` declares, read on the class value
+ * `read_on`, spec section 25: the modifiers `modifiers` give, the access modifier `visibility`, of `length` bytes, the
+ * class value of its result type `type`, and `parameters`, which it takes. False with an exception. */
+static bool sharp_method_value(zval *method, zend_string *read_on, zend_string *declaring, zend_string *name,
+	const sharp_modifiers *modifiers, const char *visibility, size_t length, const sharp_type *type, zval *parameters)
+{
+	zend_class_entry *ce = sharp_reflection_class(ZEND_STRL("Sharp\\Method"));
+	zval access;
+	if (!ce || !sharp_visibility_case(visibility, length, &access)) {
+		zval_ptr_dtor(parameters);
+		return false;
+	}
+	zval arguments;
+	array_init_size(&arguments, 10);
+	add_next_index_str(&arguments, zend_string_copy(read_on));
+	add_next_index_str(&arguments, zend_string_copy(declaring));
+	add_next_index_str(&arguments, zend_string_copy(name));
+	add_next_index_bool(&arguments, modifiers->is_static);
+	add_next_index_bool(&arguments, modifiers->is_virtual);
+	add_next_index_bool(&arguments, modifiers->is_abstract);
+	add_next_index_bool(&arguments, modifiers->is_override);
+	add_next_index_zval(&arguments, &access);
+	add_next_index_str(&arguments, zend_string_copy(sharp_type_class_value(type)));
+	add_next_index_zval(&arguments, parameters);
+	bool built = sharp_build(ce, NULL, Z_ARRVAL(arguments), method);
+	zval_ptr_dtor(&arguments);
+
+	return built;
+}
+
+/* Builds in `method` the `Sharp\Method` of `func`, read on the class value `read_on` of `ce` whose type arguments are
+ * `arguments`, spec section 25, with its types and modifiers as sharp_function_parameters reads them. False with an
+ * exception. */
+static bool sharp_function_method(zval *method, zend_string *read_on, const zend_function *func,
+	const zend_class_entry *ce, const sharp_type *arguments)
+{
+	zval parameters;
+	smart_str words = {0};
+	const sharp_type *types = sharp_function_parameters(&parameters, func, ce, arguments, &words);
+	if (!types) {
+		smart_str_free(&words);
+		return false;
+	}
+	sharp_modifiers modifiers = sharp_modifiers_of(&words);
+	const char *visibility = sharp_visibility_word(func->common.fn_flags);
+	bool built = sharp_method_value(method, read_on, func->common.scope->name, func->common.function_name, &modifiers,
+		visibility, strlen(visibility), types->members[0], &parameters);
+	smart_str_free(&words);
+
+	return built;
 }
 
 /* The method `name` of `ce`, by the key the engine gives it: as written in a class with exact names, spec section 24,
@@ -6193,34 +6353,6 @@ static const sharp_type *sharp_static_accessor_declared_type(const zend_function
 	return types ? types->members[0] : NULL;
 }
 
-/* Adds to `properties` the row reflection reads of the static property `name`, whose accessors run as the hidden static
- * methods of `get`'s class, read on a class value of `ce` whose type arguments are `arguments`, as
- * Sharp_Internal_properties makes a row: its access modifier is its `get`'s, and `internal` when its storage, `storage`
- * or NULL, which the bridge marks, or its `get` is marked so. False with an Error when no type reads. */
-static bool sharp_add_static_accessor_row(zval *properties, const zend_function *get, const char *name,
-	const zend_property_info *storage, const zend_class_entry *ce, const sharp_type *arguments)
-{
-	smart_str writer = {0};
-	const sharp_type *type = sharp_static_accessor_declared_type(get, name, ce, arguments, &writer);
-	if (!type) {
-		smart_str_free(&writer);
-		zend_throw_error(NULL, "PHP# reads no type for %s::$%s. This is a bug in PHP#", ZSTR_VAL(get->common.scope->name),
-			name);
-		return false;
-	}
-	zval property;
-	array_init_size(&property, 5);
-	add_next_index_str(&property, zend_string_copy(get->common.scope->name));
-	add_next_index_string(&property, name);
-	sharp_add_declared_type(&property, type);
-	sharp_add_visibility(&property, get->common.fn_flags | (storage ? storage->flags & ZEND_ACC_SHARP_INTERNAL : 0));
-	smart_str_0(&writer);
-	add_next_index_str(&property, writer.s ? writer.s : ZSTR_EMPTY_ALLOC());
-	zend_hash_next_index_insert_new(Z_ARRVAL_P(properties), &property);
-
-	return true;
-}
-
 /* Whether `info` is the hidden static the bridge declares for an `extern` property, spec section 14.3, named `name#extern`:
  * it holds the key its plain PHP parent's `__get` and `__set` receive, and carries its access and its attributes, since
  * PHP declares no property of its name. */
@@ -6274,106 +6406,187 @@ static const sharp_type *sharp_extern_type(const zend_property_info *carrier, co
 	return types->members[0];
 }
 
-/* Adds to `properties` the row reflection reads of the `extern` property whose hidden static is `carrier`, read on a class
- * value of `ce` whose type arguments are `arguments`, as Sharp_Internal_properties makes a row: its access and its
- * attributes are its hidden static's, and its type and what writes it its line, see sharp_extern_type. False with an
- * Error when no type reads. */
-static bool sharp_add_extern_row(
-	zval *properties, const zend_property_info *carrier, const zend_class_entry *ce, const sharp_type *arguments)
+/* A property or a field of the class value `read_on` as reflection reads it, spec section 25: the class that declares
+ * it, its name, the PHP flags its access modifier reads from, as sharp_visibility_word reads them, its type as
+ * declared, its modifiers, and whether it runs an accessor, as a hook or a static's hidden static methods do. */
+typedef struct {
+	zend_string *read_on;
+	zend_string *declaring;
+	const char *name;
+	uint32_t flags;
+	const sharp_type *type;
+	sharp_modifiers modifiers;
+	bool runs_accessor;
+} sharp_reflected_property;
+
+/* Adds to `list` what reflection gives of `property`, a `Sharp\Property` or a `Sharp\Field`, or nothing. False with an
+ * exception. */
+typedef bool (*sharp_property_adder)(zval *list, const sharp_reflected_property *property);
+
+/* Adds to `list` the `Sharp\Property` of `property` when it is no field, as `Class<T>.properties()` gives one: the
+ * access modifier that reaches its `set` or `init`, null for a get-only one, whether it has an `init`, and its
+ * modifiers. False with an exception. */
+static bool sharp_add_property(zval *list, const sharp_reflected_property *property)
 {
-	zend_string *name;
-	sharp_declared_member line;
-	const sharp_type *type = sharp_extern_type(carrier, ce, arguments, &name, &line);
-	if (!type) {
-		zend_string_release_ex(name, false);
+	const sharp_modifiers *modifiers = &property->modifiers;
+	if (modifiers->is_field) {
+		return true;
+	}
+	zend_class_entry *ce = sharp_reflection_class(ZEND_STRL("Sharp\\Property"));
+	const char *visibility = sharp_visibility_word(property->flags);
+	zval access, writer;
+	if (!ce || !sharp_visibility_case(visibility, strlen(visibility), &access)) {
 		return false;
 	}
-	zval property;
-	array_init_size(&property, 5);
-	add_next_index_str(&property, zend_string_copy(carrier->ce->name));
-	add_next_index_str(&property, name);
-	sharp_add_declared_type(&property, type);
-	sharp_add_visibility(&property, carrier->flags);
-	add_next_index_stringl(&property, line.words, line.words_length);
-	zend_hash_next_index_insert_new(Z_ARRVAL_P(properties), &property);
+	ZVAL_NULL(&writer);
+	if (modifiers->writer && !sharp_visibility_case(modifiers->writer, modifiers->writer_length, &writer)) {
+		zval_ptr_dtor(&access);
+		return false;
+	}
+	zval arguments, built;
+	array_init_size(&arguments, 12);
+	add_next_index_str(&arguments, zend_string_copy(property->read_on));
+	add_next_index_str(&arguments, zend_string_copy(property->declaring));
+	add_next_index_string(&arguments, property->name);
+	add_next_index_zval(&arguments, &access);
+	add_next_index_str(&arguments, zend_string_copy(sharp_type_class_value(property->type)));
+	add_next_index_zval(&arguments, &writer);
+	add_next_index_bool(&arguments, modifiers->is_init);
+	add_next_index_bool(&arguments, modifiers->is_static);
+	add_next_index_bool(&arguments, modifiers->is_extern);
+	add_next_index_bool(&arguments, modifiers->is_virtual);
+	add_next_index_bool(&arguments, modifiers->is_abstract);
+	add_next_index_bool(&arguments, modifiers->is_override);
+	bool made = sharp_build(ce, NULL, Z_ARRVAL(arguments), &built);
+	zval_ptr_dtor(&arguments);
+	if (made) {
+		zend_hash_next_index_insert_new(Z_ARRVAL_P(list), &built);
+	}
 
-	return true;
+	return made;
 }
 
-/* Spec section 25: what `Class<T>.properties()` reads, the properties and fields of the class `type` names, its own
- * first and then those it inherits, in the order they are declared, at every visibility, its statics included. Each is
- * the list of the class that declares it, its name, its type as sharp_add_declared_type adds it, its access modifier as
- * sharp_add_visibility adds it, and what writes it and its modifiers as sharp_property_declared_type gives them. A
- * static whose accessors run as hidden static methods, see sharp_static_accessor, is read from them in its storage's
- * place. An `extern` property, which PHP declares no property for, follows the stored ones, in the order it is
- * declared, as sharp_add_extern_row reads it, and a static with no storage of the class, as a computed one, follows
- * them, in the order its `get` is declared. A class's are read once a request, see request_reflected. */
-ZEND_FUNCTION(Sharp_Internal_properties)
+/* Adds to `list` the `Sharp\Field` of `property` when it is storage a `Field` reads, as `Class<T>.fields()` gives one,
+ * spec section 25: a field, an auto-property that is neither `virtual` nor `abstract`, spec section 6.1, or a plain PHP
+ * property that declares no hook, whatever a subclass may do, since a `Field` refuses a receiver whose class gives it
+ * one. None runs an accessor. An `extern` property holds no value, spec section 14.3. False with an exception. */
+static bool sharp_add_field(zval *list, const sharp_reflected_property *property)
 {
-	zend_string *value;
+	const sharp_modifiers *modifiers = &property->modifiers;
+	bool storage = modifiers->is_field
+		|| (!modifiers->is_extern && !property->runs_accessor && !modifiers->is_abstract
+			&& (modifiers->is_plain || !modifiers->is_virtual));
+	if (!storage) {
+		return true;
+	}
+	zend_class_entry *ce = sharp_reflection_class(ZEND_STRL("Sharp\\Field"));
+	const char *visibility = sharp_visibility_word(property->flags);
+	zval access;
+	if (!ce || !sharp_visibility_case(visibility, strlen(visibility), &access)) {
+		return false;
+	}
+	zval arguments, built;
+	array_init_size(&arguments, 5);
+	add_next_index_str(&arguments, zend_string_copy(property->declaring));
+	add_next_index_string(&arguments, property->name);
+	add_next_index_zval(&arguments, &access);
+	add_next_index_str(&arguments, zend_string_copy(sharp_type_class_value(property->type)));
+	add_next_index_bool(&arguments, modifiers->is_static);
+	bool made = sharp_build(ce, NULL, Z_ARRVAL(arguments), &built);
+	zval_ptr_dtor(&arguments);
+	if (made) {
+		zend_hash_next_index_insert_new(Z_ARRVAL_P(list), &built);
+	}
 
-	ZEND_PARSE_PARAMETERS_START(1, 1)
-		Z_PARAM_STR(value)
-	ZEND_PARSE_PARAMETERS_END();
+	return made;
+}
 
+/* Adds `property`, of the type `type` and the words `words`, which it frees, to `list` through `add`. False with an
+ * exception, an Error when no type reads. */
+static bool sharp_add_reflected(zval *list, sharp_reflected_property *property, const sharp_type *type,
+	smart_str *words, sharp_property_adder add)
+{
+	if (!type) {
+		smart_str_free(words);
+		zend_throw_error(NULL, "PHP# reads no type for %s::$%s. This is a bug in PHP#", ZSTR_VAL(property->declaring),
+			property->name);
+		return false;
+	}
+	smart_str_0(words);
+	property->type = type;
+	property->modifiers = sharp_modifiers_of(words);
+	bool added = add(list, property);
+	smart_str_free(words);
+
+	return added;
+}
+
+/* Spec section 25: makes `list` what `add` gives of each property and field of the class the class value `value`
+ * names, its own first and then those it inherits, in the order they are declared, at every visibility, its statics
+ * included, with what writes each and its modifiers as sharp_property_declared_type gives them. A static whose
+ * accessors run as hidden static methods, see sharp_static_accessor, is read from them in its storage's place, with
+ * the access modifier of its `get`, and `internal` when its storage, which the bridge marks, or its `get` is marked
+ * so. An `extern` property, which PHP declares no property for, follows the stored ones, in the order it is declared,
+ * with the access of its hidden static and the type and what writes it of its line, see sharp_extern_type, and a
+ * static with no storage of the class, as a computed one, follows them, in the order its `get` is declared. False with
+ * an exception. */
+static bool sharp_read_properties(zval *list, zend_string *value, sharp_property_adder add)
+{
 	const sharp_type *arguments;
 	zend_class_entry *ce = sharp_class_value_declaring(value, &arguments);
 	if (!ce) {
-		RETURN_THROWS();
+		return false;
 	}
-	zend_string *key;
-	zval *read = sharp_reflected('p', ce, arguments, &key);
-	if (read) {
-		zend_string_release_ex(key, false);
-		RETURN_COPY(read);
-	}
-
-	array_init(return_value);
+	array_init(list);
 	zend_property_info *info;
 	ZEND_HASH_FOREACH_PTR(&ce->properties_info, info) {
 		if ((info->flags & ZEND_ACC_SHARP_HIDDEN) || memchr(ZSTR_VAL(info->name), '#', ZSTR_LEN(info->name))) {
 			continue;
 		}
-		const char *unmangled = zend_get_unmangled_property_name(info->name);
+		const char *name = zend_get_unmangled_property_name(info->name);
 		const zend_function *get = (info->flags & ZEND_ACC_STATIC)
-			? sharp_static_accessor(info->ce, unmangled, ZEND_PROPERTY_HOOK_GET)
+			? sharp_static_accessor(info->ce, name, ZEND_PROPERTY_HOOK_GET)
 			: NULL;
+		sharp_reflected_property property = {.read_on = value, .name = name};
+		smart_str words = {0};
+		const sharp_type *type;
 		if (get) {
-			if (!sharp_add_static_accessor_row(return_value, get, unmangled, info, ce, arguments)) {
-				zend_string_release_ex(key, false);
-				zval_ptr_dtor(return_value);
-				RETVAL_NULL();
-				RETURN_THROWS();
-			}
-			continue;
+			property.declaring = get->common.scope->name;
+			property.flags = get->common.fn_flags | (info->flags & ZEND_ACC_SHARP_INTERNAL);
+			property.runs_accessor = true;
+			type = sharp_static_accessor_declared_type(get, name, ce, arguments, &words);
+		} else {
+			property.declaring = info->ce->name;
+			property.flags = info->flags;
+			property.runs_accessor = info->hooks
+				&& (info->hooks[ZEND_PROPERTY_HOOK_GET] || info->hooks[ZEND_PROPERTY_HOOK_SET]);
+			type = sharp_property_declared_type(info, ce, arguments, &words);
 		}
-		smart_str writer = {0};
-		const sharp_type *type = sharp_property_declared_type(info, ce, arguments, &writer);
-		if (!type) {
-			smart_str_free(&writer);
-			zend_string_release_ex(key, false);
-			zend_throw_error(NULL, "PHP# reads no type for %s::$%s. This is a bug in PHP#",
-				ZSTR_VAL(info->ce->name), zend_get_unmangled_property_name(info->name));
-			zval_ptr_dtor(return_value);
-			RETVAL_NULL();
-			RETURN_THROWS();
+		if (!sharp_add_reflected(list, &property, type, &words, add)) {
+			zval_ptr_dtor(list);
+			return false;
 		}
-		zval property;
-		array_init_size(&property, 5);
-		add_next_index_str(&property, zend_string_copy(info->ce->name));
-		add_next_index_string(&property, zend_get_unmangled_property_name(info->name));
-		sharp_add_declared_type(&property, type);
-		sharp_add_visibility(&property, info->flags);
-		smart_str_0(&writer);
-		add_next_index_str(&property, writer.s ? writer.s : ZSTR_EMPTY_ALLOC());
-		zend_hash_next_index_insert_new(Z_ARRVAL_P(return_value), &property);
 	} ZEND_HASH_FOREACH_END();
 	ZEND_HASH_FOREACH_PTR(&ce->properties_info, info) {
-		if (sharp_is_extern_carrier(info) && !sharp_add_extern_row(return_value, info, ce, arguments)) {
-			zend_string_release_ex(key, false);
-			zval_ptr_dtor(return_value);
-			RETVAL_NULL();
-			RETURN_THROWS();
+		if (!sharp_is_extern_carrier(info)) {
+			continue;
+		}
+		zend_string *name;
+		sharp_declared_member line;
+		const sharp_type *type = sharp_extern_type(info, ce, arguments, &name, &line);
+		bool added = type != NULL;
+		if (added) {
+			sharp_reflected_property property = {
+				.read_on = value, .declaring = info->ce->name, .name = ZSTR_VAL(name), .flags = info->flags,
+			};
+			smart_str words = {0};
+			smart_str_appendl(&words, line.words, line.words_length);
+			added = sharp_add_reflected(list, &property, type, &words, add);
+		}
+		zend_string_release_ex(name, false);
+		if (!added) {
+			zval_ptr_dtor(list);
+			return false;
 		}
 	} ZEND_HASH_FOREACH_END();
 	const zend_function *func;
@@ -6385,26 +6598,66 @@ ZEND_FUNCTION(Sharp_Internal_properties)
 			continue;
 		}
 		zend_string *name = zend_string_init(ZSTR_VAL(method), ZSTR_LEN(method) - strlen("#get"), false);
-		bool stored = zend_hash_exists(&ce->properties_info, name);
-		bool added = stored || sharp_add_static_accessor_row(return_value, func, ZSTR_VAL(name), NULL, ce, arguments);
+		bool added = true;
+		if (!zend_hash_exists(&ce->properties_info, name)) {
+			sharp_reflected_property property = {
+				.read_on = value, .declaring = func->common.scope->name, .name = ZSTR_VAL(name),
+				.flags = func->common.fn_flags, .runs_accessor = true,
+			};
+			smart_str words = {0};
+			const sharp_type *type = sharp_static_accessor_declared_type(func, ZSTR_VAL(name), ce, arguments, &words);
+			added = sharp_add_reflected(list, &property, type, &words, add);
+		}
 		zend_string_release_ex(name, false);
 		if (!added) {
-			zend_string_release_ex(key, false);
-			zval_ptr_dtor(return_value);
-			RETVAL_NULL();
-			RETURN_THROWS();
+			zval_ptr_dtor(list);
+			return false;
 		}
 	} ZEND_HASH_FOREACH_END();
-	sharp_reflected_keep(key, return_value);
+
+	return true;
+}
+
+/* Spec section 25: what `Class<T>.properties()` gives, a `Sharp\Property` of each property of the class the class value
+ * `type` names, auto-properties, ones with accessors and computed ones, and no field, as sharp_read_properties reads
+ * them. */
+ZEND_FUNCTION(Sharp_Internal_properties)
+{
+	zend_string *value;
+
+	ZEND_PARSE_PARAMETERS_START(1, 1)
+		Z_PARAM_STR(value)
+	ZEND_PARSE_PARAMETERS_END();
+
+	if (!sharp_read_properties(return_value, value, sharp_add_property)) {
+		RETVAL_NULL();
+		RETURN_THROWS();
+	}
+}
+
+/* Spec section 25: what `Class<T>.fields()` gives, a `Sharp\Field` of each member of the class the class value `type`
+ * names that is storage, as sharp_add_field tells, in the order sharp_read_properties reads them. */
+ZEND_FUNCTION(Sharp_Internal_fields)
+{
+	zend_string *value;
+
+	ZEND_PARSE_PARAMETERS_START(1, 1)
+		Z_PARAM_STR(value)
+	ZEND_PARSE_PARAMETERS_END();
+
+	if (!sharp_read_properties(return_value, value, sharp_add_field)) {
+		RETVAL_NULL();
+		RETURN_THROWS();
+	}
 }
 
 /* Spec section 25: what `Property.getter()` and `Property.setter()` read, the accessors of the property `name` of the
  * class `type` names, as PHP 8.4's ReflectionProperty::getHook gives a hook: a list of the `get` one and the `set` one,
- * each null for an accessor the property runs none of, as a plain stored property runs none. Each is a method row, as
- * sharp_method_row makes one, named `$name::get` or `$name::set` as PHP names a hook, whose result is the property's
- * type read on the class value, as sharp_property_declared_type reads it, or `void`, whose one parameter, `value`, a
- * `set` takes of that type, with the property's modifiers, and the access modifier that reaches its read or its
- * write. A static's are its hidden static methods, see sharp_static_accessor. */
+ * each null for an accessor the property runs none of, as a plain stored property runs none. Each is a `Sharp\Method`,
+ * named `$name::get` or `$name::set` as PHP names a hook, whose result is the property's type read on the class value,
+ * as sharp_property_declared_type reads it, or `void`, whose one parameter, `value`, a `set` takes of that type, with
+ * the property's modifiers, and the access modifier that reaches its read or its write. A static's are its hidden
+ * static methods, see sharp_static_accessor. */
 ZEND_FUNCTION(Sharp_Internal_accessors)
 {
 	zend_string *value;
@@ -6446,17 +6699,7 @@ ZEND_FUNCTION(Sharp_Internal_accessors)
 			ZSTR_VAL(name));
 		RETURN_THROWS();
 	}
-	/* The words open with what writes the property, as `set private`, whose access modifier reaches the `set`, and end
-	 * with its modifiers. */
-	const char *modifiers = words.s ? ZSTR_VAL(words.s) : "";
-	const char *setter = NULL;
-	size_t setter_length = 0;
-	if (strncmp(modifiers, "set ", 4) == 0 || strncmp(modifiers, "init ", 5) == 0) {
-		setter = strchr(modifiers, ' ') + 1;
-		const char *end = strchr(setter, ' ');
-		setter_length = end ? (size_t) (end - setter) : strlen(setter);
-		modifiers = end ? end + 1 : setter + setter_length;
-	}
+	sharp_modifiers modifiers = sharp_modifiers_of(&words);
 
 	array_init_size(return_value, 2);
 	for (int kind = ZEND_PROPERTY_HOOK_GET; kind <= ZEND_PROPERTY_HOOK_SET; kind++) {
@@ -6464,43 +6707,46 @@ ZEND_FUNCTION(Sharp_Internal_accessors)
 			add_next_index_null(return_value);
 			continue;
 		}
-		zval row;
-		zval declared;
-		array_init_size(&row, 2);
-		array_init_size(&declared, 5);
-		add_next_index_str(&declared, zend_string_copy(declaring->name));
-		add_next_index_str(&declared, zend_strpprintf(0, "$%s::%s", ZSTR_VAL(name),
-			kind == ZEND_PROPERTY_HOOK_GET ? "get" : "set"));
-		sharp_add_declared_type(&declared,
-			kind == ZEND_PROPERTY_HOOK_GET ? type : sharp_type_list(ZEND_STRL("void"))->members[0]);
-		add_next_index_string(&declared, modifiers);
-		if (kind == ZEND_PROPERTY_HOOK_SET && setter) {
-			add_next_index_stringl(&declared, setter, setter_length);
-		} else if (get) {
-			sharp_add_visibility(&declared, get->common.fn_flags | (info ? info->flags & ZEND_ACC_SHARP_INTERNAL : 0));
-		} else {
-			sharp_add_visibility(&declared, info->flags);
+		const char *visibility = modifiers.writer;
+		size_t length = modifiers.writer_length;
+		if (kind == ZEND_PROPERTY_HOOK_GET || !visibility) {
+			visibility = sharp_visibility_word(get
+				? get->common.fn_flags | (info ? info->flags & ZEND_ACC_SHARP_INTERNAL : 0)
+				: info->flags);
+			length = strlen(visibility);
 		}
-		zend_hash_next_index_insert_new(Z_ARRVAL(row), &declared);
+		zend_string *accessor = zend_strpprintf(0, "$%s::%s", ZSTR_VAL(name),
+			kind == ZEND_PROPERTY_HOOK_GET ? "get" : "set");
+		zval parameters, method;
+		array_init_size(&parameters, 1);
+		bool built = true;
 		if (kind == ZEND_PROPERTY_HOOK_SET) {
 			zval parameter;
-			array_init_size(&parameter, 5);
-			add_next_index_string(&parameter, "value");
-			sharp_add_declared_type(&parameter, type);
-			add_next_index_string(&parameter, "");
-			add_next_index_string(&parameter, "");
-			add_next_index_string(&parameter, "");
-			zend_hash_next_index_insert_new(Z_ARRVAL(row), &parameter);
+			built = sharp_parameter_value(&parameter, declaring->name, accessor, 0, "value", type, false, false, false);
+			if (built) {
+				zend_hash_next_index_insert_new(Z_ARRVAL(parameters), &parameter);
+			} else {
+				zval_ptr_dtor(&parameters);
+			}
 		}
-		zend_hash_next_index_insert_new(Z_ARRVAL_P(return_value), &row);
+		built = built && sharp_method_value(&method, value, declaring->name, accessor, &modifiers, visibility, length,
+			kind == ZEND_PROPERTY_HOOK_GET ? type : sharp_type_list(ZEND_STRL("void"))->members[0], &parameters);
+		zend_string_release_ex(accessor, false);
+		if (!built) {
+			smart_str_free(&words);
+			zval_ptr_dtor(return_value);
+			RETVAL_NULL();
+			RETURN_THROWS();
+		}
+		zend_hash_next_index_insert_new(Z_ARRVAL_P(return_value), &method);
 	}
 	smart_str_free(&words);
 }
 
-/* Spec section 25: what `Class<T>.methods()` reads, the instance and static methods of the class `type` names, its own
- * first and then those it inherits, in the order they are declared, without its constructor, the magic methods PHP
- * names with `__`, and the methods PHP# runs a member's accessors as, whose names hold `#`, at every visibility. Each is
- * a list of string lists, as sharp_method_row makes it. A class's are read once a request, see request_reflected. */
+/* Spec section 25: what `Class<T>.methods()` gives, a `Sharp\Method` of each instance and static method of the class
+ * `type` names, its own first and then those it inherits, in the order they are declared, without its constructor, the
+ * magic methods PHP names with `__`, and the methods PHP# runs a member's accessors as, whose names hold `#`, at every
+ * visibility, as sharp_function_method builds it. */
 ZEND_FUNCTION(Sharp_Internal_methods)
 {
 	zend_string *value;
@@ -6515,13 +6761,6 @@ ZEND_FUNCTION(Sharp_Internal_methods)
 		RETURN_THROWS();
 	}
 
-	zend_string *key;
-	zval *read = sharp_reflected('m', ce, arguments, &key);
-	if (read) {
-		zend_string_release_ex(key, false);
-		RETURN_COPY(read);
-	}
-
 	array_init(return_value);
 	zend_function *func;
 	ZEND_HASH_MAP_FOREACH_PTR(&ce->function_table, func) {
@@ -6531,19 +6770,18 @@ ZEND_FUNCTION(Sharp_Internal_methods)
 			continue;
 		}
 		zval method;
-		if (!sharp_method_row(&method, func, ce, arguments)) {
-			zend_string_release_ex(key, false);
+		if (!sharp_function_method(&method, value, func, ce, arguments)) {
 			zval_ptr_dtor(return_value);
 			RETVAL_NULL();
 			RETURN_THROWS();
 		}
 		zend_hash_next_index_insert_new(Z_ARRVAL_P(return_value), &method);
 	} ZEND_HASH_FOREACH_END();
-	sharp_reflected_keep(key, return_value);
 }
 
-/* Spec section 25: what `Class<T>.constructor()` reads, the constructor of the class `type` names, its own or the one
- * it inherits, as sharp_method_row gives a method, or null for a class that has none. */
+/* Spec section 25: what `Class<T>.constructor()` gives, the `Sharp\Constructor` of the class `type` names, its own or
+ * the one it inherits, with the class that declares it, its access modifier and a `Sharp\Parameter` of each parameter,
+ * as sharp_function_parameters reads them, or null for a class that has none. */
 ZEND_FUNCTION(Sharp_Internal_constructor)
 {
 	zend_string *value;
@@ -6557,7 +6795,35 @@ ZEND_FUNCTION(Sharp_Internal_constructor)
 	if (!ce) {
 		RETURN_THROWS();
 	}
-	if (ce->constructor && !sharp_method_row(return_value, ce->constructor, ce, arguments)) {
+	const zend_function *constructor = ce->constructor;
+	if (!constructor) {
+		RETURN_NULL();
+	}
+	zend_class_entry *constructor_ce = sharp_reflection_class(ZEND_STRL("Sharp\\Constructor"));
+	if (!constructor_ce) {
+		RETURN_THROWS();
+	}
+	zval parameters, access;
+	smart_str words = {0};
+	bool read = sharp_function_parameters(&parameters, constructor, ce, arguments, &words) != NULL;
+	smart_str_free(&words);
+	if (!read) {
+		RETURN_THROWS();
+	}
+	const char *visibility = sharp_visibility_word(constructor->common.fn_flags);
+	if (!sharp_visibility_case(visibility, strlen(visibility), &access)) {
+		zval_ptr_dtor(&parameters);
+		RETURN_THROWS();
+	}
+	zval values;
+	array_init_size(&values, 3);
+	add_next_index_str(&values, zend_string_copy(constructor->common.scope->name));
+	add_next_index_zval(&values, &access);
+	add_next_index_zval(&values, &parameters);
+	bool built = sharp_build(constructor_ce, NULL, Z_ARRVAL(values), return_value);
+	zval_ptr_dtor(&values);
+	if (!built) {
+		RETVAL_NULL();
 		RETURN_THROWS();
 	}
 }
@@ -15610,11 +15876,8 @@ static void sharp_read_value(const sharp_type *type, zval *value, sharp_read *re
  * `held` or a `Sharp\Result\Err` that holds it, `T` being `type`. Takes `held`. */
 static void sharp_parse_result(const sharp_type *type, bool ok, zval *held, zval *return_value)
 {
-	zend_string *name = ok
-		? zend_string_init_interned("Sharp\\Result\\Ok", sizeof("Sharp\\Result\\Ok") - 1, false)
-		: zend_string_init_interned("Sharp\\Result\\Err", sizeof("Sharp\\Result\\Err") - 1, false);
-	zend_class_entry *ce = zend_lookup_class(name);
-	zend_string_release(name);
+	zend_class_entry *ce = ok ? sharp_library_class(ZEND_STRL("Sharp\\Result\\Ok"))
+		: sharp_library_class(ZEND_STRL("Sharp\\Result\\Err"));
 	if (!ce || object_init_with_constructor(return_value, ce, 1, held, NULL) != SUCCESS) {
 		zval_ptr_dtor(held);
 		if (!EG(exception)) {
@@ -15636,9 +15899,7 @@ static void sharp_parse_result(const sharp_type *type, bool ok, zval *held, zval
  * problem under its path. Takes `problems`. */
 static void sharp_parse_failure(const sharp_type *type, zval *problems, zval *return_value)
 {
-	zend_string *name = zend_string_init_interned("Sharp\\ParseError", sizeof("Sharp\\ParseError") - 1, false);
-	zend_class_entry *ce = zend_lookup_class(name);
-	zend_string_release(name);
+	zend_class_entry *ce = sharp_library_class(ZEND_STRL("Sharp\\ParseError"));
 	zval error;
 	if (!ce || object_init_with_constructor(&error, ce, 1, problems, NULL) != SUCCESS) {
 		zval_ptr_dtor(problems);
