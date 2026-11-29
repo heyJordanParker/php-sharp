@@ -10268,6 +10268,8 @@ zend_class_entry *sharp_new_class(const zval *created, const sharp_type **argume
 	return ce;
 }
 
+static bool sharp_construction_is_pure(const zend_class_entry *ce, const zend_string *file);
+
 /* Throws the InvalidArgumentException of `Class<T>.createInstance` for `ce`, with the reason `format` gives. */
 static ZEND_COLD void sharp_create_refused(const zend_class_entry *ce, const char *format, ...)
 {
@@ -10321,6 +10323,17 @@ ZEND_FUNCTION(Sharp_Internal_createInstance)
 	const sharp_type *arguments;
 	zend_class_entry *ce = sharp_creatable_class(value, &arguments);
 	if (!ce) {
+		RETURN_THROWS();
+	}
+	if (!sharp_construction_is_pure(ce, zend_get_executed_filename_ex())) {
+		if (!EG(exception)) {
+			smart_str name = {0};
+			sharp_class_text(&name, ce);
+			smart_str_0(&name);
+			zend_throw_exception_ex(spl_ce_InvalidArgumentException, 0,
+				"%s's constructor has an effect, so createInstance can't build it", ZSTR_VAL(name.s));
+			smart_str_free(&name);
+		}
 		RETURN_THROWS();
 	}
 	uint32_t count = zend_hash_num_elements(given);
@@ -13646,6 +13659,28 @@ static HashTable *sharp_extern_effects(const zend_function *func, const zend_str
 	return declared && Z_TYPE_P(declared) == IS_ARRAY ? Z_ARRVAL_P(declared) : NULL;
 }
 
+/* Spec section 25: whether building an object of `ce` runs no effect, as `parse` and `createInstance` require: a class
+ * with no constructor, a PHP# class, struct or family whose classes are all PHP#'s, or a plain PHP class whose
+ * constructor's `extern` line says `uses none`. A constructor that isn't user code finds its line from `file`. */
+static bool sharp_construction_is_pure(const zend_class_entry *ce, const zend_string *file)
+{
+	const zend_function *constructor = ce->constructor;
+	if (!constructor) {
+		return true;
+	}
+	const zend_class_entry *scope = ce;
+	while (scope && sharp_class_is_sharp(scope)) {
+		scope = scope->parent;
+	}
+	if (!scope) {
+		return true;
+	}
+	HashTable *effects = sharp_extern_effects(constructor,
+		constructor->type == ZEND_USER_FUNCTION ? constructor->op_array.filename : file);
+
+	return effects && zend_hash_num_elements(effects) == 0 && !EG(exception);
+}
+
 /* Spec section 29: what the calls of one plain PHP method an `extern` line declares ran this request, while
  * sharp.effect_report is set: how many calls, the times they ran each built-in, by its name, as `PDO::query` or
  * `strlen`, and the folder Composer installed the method's package in, a read of a file inside which records
@@ -15337,6 +15372,24 @@ static void sharp_read_sealed(zend_class_entry *ce, const sharp_type *arguments,
 	zval_ptr_dtor(&fields);
 }
 
+/* Spec section 25: the problem of a read into the plain PHP class `ce`, under the read's path, which `parse` never builds,
+ * since plain PHP declares no fields to read: that its constructor has an effect, or else that it is plain PHP. */
+static void sharp_read_plain_refused(const zend_class_entry *ce, sharp_read *read)
+{
+	bool pure = sharp_construction_is_pure(ce, zend_get_executed_filename_ex());
+	if (EG(exception)) {
+		return;
+	}
+	smart_str name = {0};
+	sharp_class_text(&name, ce);
+	smart_str_0(&name);
+	zval text;
+	ZVAL_STR(&text, zend_strpprintf(0, pure ? "%s is plain PHP, which declares no fields, so parse can't build it"
+		: "%s's constructor has an effect, so parse can't build it", ZSTR_VAL(name.s)));
+	smart_str_free(&name);
+	sharp_read_note(&read->texts, read, &text);
+}
+
 /* Spec section 10: builds, in `value`, each struct, class, family's variant, backed struct and enum case `type` holds,
  * as a field `parse` reads builds them, each problem under its path in the read. With the read's `text`, a number or
  * a bool is read from its text, as `Query.parse<T>` reads it. sharp_read_whole checks the whole value after. */
@@ -15503,6 +15556,8 @@ static void sharp_read_value(const sharp_type *type, zval *value, sharp_read *re
 			} else {
 				sharp_read_parsed(read, &built);
 			}
+		} else if (readable && !sharp_class_is_sharp(ce)) {
+			sharp_read_plain_refused(ce, read);
 		}
 	}
 	if (!Z_ISUNDEF(built)) {
