@@ -1,5 +1,4 @@
 use indoc::indoc;
-use mago_allocator::Arena;
 use mago_syntax::cst::UnaryPostfix;
 use mago_syntax::cst::UnaryPrefix;
 use schemars::JsonSchema;
@@ -104,10 +103,7 @@ impl LintRule for NoRedundantElseRule {
         Self { meta: Self::meta(), cfg: settings.config }
     }
 
-    fn check<'arena, A>(&self, ctx: &mut LintContext<'_, 'arena, A>, node: Node<'_, 'arena>)
-    where
-        A: Arena,
-    {
+    fn check<'arena>(&self, ctx: &mut LintContext<'_, 'arena>, node: Node<'_, 'arena>) {
         let Node::If(if_stmt) = node else {
             return;
         };
@@ -164,15 +160,13 @@ impl NoRedundantElseRule {
             .with_help("Hoist the `else` body after the `if`, and convert any `elseif` into a fresh `if` statement.")
     }
 
-    fn report_statement_form<'ast, 'arena, A>(
+    fn report_statement_form<'ast, 'arena>(
         &self,
-        ctx: &mut LintContext<'_, 'arena, A>,
+        ctx: &mut LintContext<'_, 'arena>,
         if_kw_span: Span,
         if_stmt_body: &'ast Statement<'arena>,
         body: &'ast IfStatementBody<'arena>,
-    ) where
-        A: Arena,
-    {
+    ) {
         let trailing_kw_span = body
             .else_clause
             .as_ref()

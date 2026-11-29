@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
 use mago_codex::metadata::class_like_constant::ClassLikeConstantMetadata;
 use mago_codex::metadata::constant::ConstantMetadata;
@@ -16,16 +15,14 @@ use mago_span::Span;
 use crate::code::IssueCode;
 use crate::context::Context;
 
-pub fn check_availability<A>(
-    context: &mut Context<'_, '_, A>,
+pub fn check_availability(
+    context: &mut Context<'_, '_>,
     code: IssueCode,
     kind: &str,
     version_constraint: &VersionConstraint,
     display_name: &(impl std::fmt::Display + ?Sized),
     span: Span,
-) where
-    A: Arena,
-{
+) {
     // The standard library runs only on the PHP# engine, whatever version the project's own code targets.
     let version = if context.source_file.is_standard_library { PHPVersion::ENGINE } else { context.settings.version };
     if version_constraint.allows_version(version) {
@@ -41,14 +38,12 @@ pub fn check_availability<A>(
 ///
 /// `display_name` is rendered verbatim into the message — pass the user's
 /// original casing (e.g. `Foo::bar`) rather than the lowercased lookup key.
-pub fn check_class_like_availability<A>(
-    context: &mut Context<'_, '_, A>,
+pub fn check_class_like_availability(
+    context: &mut Context<'_, '_>,
     metadata: &ClassLikeMetadata,
     display_name: &(impl std::fmt::Display + ?Sized),
     span: Span,
-) where
-    A: Arena,
-{
+) {
     let kind = match metadata.kind {
         SymbolKind::Class => "class",
         SymbolKind::Interface => "interface",
@@ -66,14 +61,12 @@ pub fn check_class_like_availability<A>(
     );
 }
 
-pub fn check_function_availability<A>(
-    context: &mut Context<'_, '_, A>,
+pub fn check_function_availability(
+    context: &mut Context<'_, '_>,
     metadata: &FunctionLikeMetadata,
     display_name: &(impl std::fmt::Display + ?Sized),
     span: Span,
-) where
-    A: Arena,
-{
+) {
     check_availability(
         context,
         IssueCode::UnavailableFunction,
@@ -84,14 +77,12 @@ pub fn check_function_availability<A>(
     );
 }
 
-pub fn check_method_availability<A>(
-    context: &mut Context<'_, '_, A>,
+pub fn check_method_availability(
+    context: &mut Context<'_, '_>,
     metadata: &FunctionLikeMetadata,
     display_name: &(impl std::fmt::Display + ?Sized),
     span: Span,
-) where
-    A: Arena,
-{
+) {
     check_availability(
         context,
         IssueCode::UnavailableMethod,
@@ -102,14 +93,12 @@ pub fn check_method_availability<A>(
     );
 }
 
-pub fn check_property_availability<A>(
-    context: &mut Context<'_, '_, A>,
+pub fn check_property_availability(
+    context: &mut Context<'_, '_>,
     metadata: &PropertyMetadata,
     display_name: &(impl std::fmt::Display + ?Sized),
     span: Span,
-) where
-    A: Arena,
-{
+) {
     check_availability(
         context,
         IssueCode::UnavailableProperty,
@@ -120,14 +109,12 @@ pub fn check_property_availability<A>(
     );
 }
 
-pub fn check_constant_availability<A>(
-    context: &mut Context<'_, '_, A>,
+pub fn check_constant_availability(
+    context: &mut Context<'_, '_>,
     metadata: &ConstantMetadata,
     display_name: &(impl std::fmt::Display + ?Sized),
     span: Span,
-) where
-    A: Arena,
-{
+) {
     check_availability(
         context,
         IssueCode::UnavailableConstant,
@@ -138,14 +125,12 @@ pub fn check_constant_availability<A>(
     );
 }
 
-pub fn check_class_constant_availability<A>(
-    context: &mut Context<'_, '_, A>,
+pub fn check_class_constant_availability(
+    context: &mut Context<'_, '_>,
     metadata: &ClassLikeConstantMetadata,
     display_name: &(impl std::fmt::Display + ?Sized),
     span: Span,
-) where
-    A: Arena,
-{
+) {
     check_availability(
         context,
         IssueCode::UnavailableClassConstant,
@@ -156,14 +141,12 @@ pub fn check_class_constant_availability<A>(
     );
 }
 
-pub fn check_enum_case_availability<A>(
-    context: &mut Context<'_, '_, A>,
+pub fn check_enum_case_availability(
+    context: &mut Context<'_, '_>,
     metadata: &EnumCaseMetadata,
     display_name: &(impl std::fmt::Display + ?Sized),
     span: Span,
-) where
-    A: Arena,
-{
+) {
     check_availability(
         context,
         IssueCode::UnavailableEnumCase,
@@ -175,17 +158,15 @@ pub fn check_enum_case_availability<A>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn report_unavailable<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_unavailable(
+    context: &mut Context<'_, '_>,
     code: IssueCode,
     kind: &str,
     display_name: &(impl std::fmt::Display + ?Sized),
     constraint: &VersionConstraint,
     configured: PHPVersion,
     span: Span,
-) where
-    A: Arena,
-{
+) {
     let configured_str = format_version(configured);
 
     let availability = describe_availability(constraint);

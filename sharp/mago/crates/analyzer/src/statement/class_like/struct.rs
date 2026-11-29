@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_bytes::BytesDisplay;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
@@ -49,15 +48,12 @@ use mago_word::Word;
 /// A PHP# struct, spec section 10, analyzes as the final class it runs as. Its header names interfaces only, because
 /// a struct inherits nothing.
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for Struct<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         _block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         // The scanner registers every struct, or the class-like declared first under its name.
         let name = context.resolved_names.get(&self.name);
 
@@ -68,15 +64,12 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Struct<'arena> {
     }
 }
 
-fn analyze_struct<'ctx, 'arena, A>(
+fn analyze_struct<'ctx, 'arena>(
     r#struct: &Struct<'arena>,
     class_like_metadata: &'ctx ClassLikeMetadata,
-    context: &mut Context<'ctx, 'arena, A>,
+    context: &mut Context<'ctx, 'arena>,
     artifacts: &mut AnalysisArtifacts,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     analyze_class_like_attributes(context, artifacts, r#struct.attribute_lists.as_slice(), class_like_metadata)?;
 
     // A class-like declared first in the file under the struct's name keeps it.
@@ -110,14 +103,7 @@ where
 
 /// Reports what a struct's declaration may not hold, spec section 10, and whether the rest of it can be analyzed as
 /// the class it runs as: a struct's header names no class, since a struct inherits nothing.
-fn check_struct<A>(
-    r#struct: &Struct<'_>,
-    class_like_metadata: &ClassLikeMetadata,
-    context: &mut Context<'_, '_, A>,
-) -> bool
-where
-    A: Arena,
-{
+fn check_struct(r#struct: &Struct<'_>, class_like_metadata: &ClassLikeMetadata, context: &mut Context<'_, '_>) -> bool {
     let mut inherits = false;
     // `Iterable<T>` names no class, spec section 12, so a struct's header may hold it.
     for type_name in r#struct.inheritance.iter().flat_map(Inheritance::names) {
@@ -166,10 +152,7 @@ where
 /// Reports what a backed struct can't be stored as, spec section 10: a backing type other than `string`, `int`,
 /// `float` or `bool`, and, with no fields, a constructor that takes anything but the one value it holds, and with
 /// fields, a missing `value` it is stored as or `parse` that builds it back from that value.
-fn report_unstored_parts<A>(r#struct: &Struct<'_>, class: &ClassLikeMetadata, context: &mut Context<'_, '_, A>)
-where
-    A: Arena,
-{
+fn report_unstored_parts(r#struct: &Struct<'_>, class: &ClassLikeMetadata, context: &mut Context<'_, '_>) {
     let Some(hint) = r#struct.backing_type_hint.as_ref().map(|backing| &backing.hint) else {
         return;
     };
@@ -237,10 +220,7 @@ where
 /// Reports each field of `class`, a struct, whose type holds a class with a static `parse(string)` and a `toString()`
 /// but no backing type, spec section 10, at the field's type: that pair stores nothing, since `toString()` is display
 /// only, and a struct's fields are its stored form.
-fn report_text_pair_fields<A>(class: &ClassLikeMetadata, context: &mut Context<'_, '_, A>)
-where
-    A: Arena,
-{
+fn report_text_pair_fields(class: &ClassLikeMetadata, context: &mut Context<'_, '_>) {
     let codebase = context.codebase;
     for property in class.struct_properties() {
         let Some(written) = property.type_declaration_metadata.as_ref() else {
@@ -273,14 +253,12 @@ where
 /// stores compiles. It reads each variant of a family and each field's type, also inside a collection, `visiting` the
 /// classes it is inside. The parameters come first, so the first reader of a key is a main constructor parameter, the
 /// one `[Key]` can rename.
-pub(crate) fn report_keys_read_twice<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn report_keys_read_twice(
+    context: &mut Context<'_, '_>,
     r#type: &TUnion,
     span: Span,
     visiting: &mut Vec<Word>,
-) where
-    A: Arena,
-{
+) {
     let codebase = context.codebase;
     for atomic in r#type.types.iter() {
         match atomic {
@@ -301,14 +279,12 @@ pub(crate) fn report_keys_read_twice<A>(
 
 /// Reports each key the stored form of `class` would read into two fields, as [`report_keys_read_twice`] does for a
 /// type: those of each of its variants for a family, and those of each class its fields hold.
-fn report_class_keys_read_twice<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_class_keys_read_twice(
+    context: &mut Context<'_, '_>,
     class: &ClassLikeMetadata,
     span: Span,
     visiting: &mut Vec<Word>,
-) where
-    A: Arena,
-{
+) {
     if visiting.contains(&class.name) {
         return;
     }
@@ -329,14 +305,12 @@ fn report_class_keys_read_twice<A>(
 
 /// Reports each key two of `fields`, the stored form of `class`, read, at `span`, the call that stores it, and at the
 /// second field where the codex has its span.
-fn report_fields_read_twice<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_fields_read_twice(
+    context: &mut Context<'_, '_>,
     class: &ClassLikeMetadata,
     fields: &[ParsedField<'_>],
     span: Span,
-) where
-    A: Arena,
-{
+) {
     let reader = |field: &ParsedField<'_>| {
         let kind = if field.is_parameter { "the main constructor parameter" } else { "the property" };
 
@@ -373,10 +347,7 @@ fn report_fields_read_twice<A>(
 /// `[Key]`, and a backed machine's case by its value instead, spec section 20.2. No two variants of one family share a
 /// name, and no field of a variant reads the tag's key. An enum's cases are checked with the enum, which declares
 /// them.
-pub(crate) fn check_family<A>(context: &mut Context<'_, '_, A>, class: &ClassLikeMetadata, name: Span)
-where
-    A: Arena,
-{
+pub(crate) fn check_family(context: &mut Context<'_, '_>, class: &ClassLikeMetadata, name: Span) {
     if let Some(tag) = class.attributes.iter().find(|attribute| attribute.name.as_bytes() == b"Sharp\\Tag") {
         // An enum whose cases carry data runs as an abstract class, spec section 20.
         let is_family_kind =
@@ -410,14 +381,7 @@ where
 /// Reports what breaks `variant`, a class-like of the family `family` whose name is at `name`, spec section 10: a
 /// missing `[Key]` name, a `[Key]` on a backed machine's case, which its value names, spec section 20.2, a name
 /// another variant of the family has, and a field that reads the tag's key.
-fn check_variant<A>(
-    context: &mut Context<'_, '_, A>,
-    family: &ClassLikeMetadata,
-    variant: &ClassLikeMetadata,
-    name: Span,
-) where
-    A: Arena,
-{
+fn check_variant(context: &mut Context<'_, '_>, family: &ClassLikeMetadata, variant: &ClassLikeMetadata, name: Span) {
     let codebase = context.codebase;
     let variant_name = display_class_like_name(context, variant.original_name);
     let family_name = display_class_like_name(context, family.original_name);
@@ -484,10 +448,7 @@ fn check_variant<A>(
 }
 
 /// Reports a `[Key]` on `class`, a class-like that is no variant of a family, where it names nothing, spec section 10.
-fn report_stray_key<A>(context: &mut Context<'_, '_, A>, class: &ClassLikeMetadata)
-where
-    A: Arena,
-{
+fn report_stray_key(context: &mut Context<'_, '_>, class: &ClassLikeMetadata) {
     let Some(key) = class.attributes.iter().find(|attribute| attribute.name.as_bytes() == b"Sharp\\Key") else {
         return;
     };
@@ -510,14 +471,12 @@ where
 /// parameter only through the walk, whose type argument holds no part `parse` builds first. The `parse` of a family
 /// reads the fields of each of its variants, each named with its class. The type itself compiles, so code that never
 /// parses it may hold such a field.
-pub(crate) fn check_struct_parse<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn check_struct_parse(
+    context: &mut Context<'_, '_>,
     r#struct: &ClassLikeMetadata,
     type_arguments: &[TUnion],
     span: Span,
-) where
-    A: Arena,
-{
+) {
     report_class_keys_read_twice(context, r#struct, span, &mut Vec::new());
     let method = "parse";
     let class = display_class_like_name(context, r#struct.original_name);
@@ -571,10 +530,7 @@ fn parsed_classes<'codebase, 'arguments>(
 /// as `Json.parse<T>`, when it is a type no field `parse` reads can hold, spec section 10: the struct parse check's
 /// error for a struct or a PHP# class, and the unreadable part of any other type, as `List<Function<void()>>`. A type
 /// parameter is the caller's to bound, and a class that doesn't exist was reported where it is written.
-pub(crate) fn check_parsed_type_argument<A>(context: &mut Context<'_, '_, A>, parser: &str, parsed: &TUnion, span: Span)
-where
-    A: Arena,
-{
+pub(crate) fn check_parsed_type_argument(context: &mut Context<'_, '_>, parser: &str, parsed: &TUnion, span: Span) {
     let codebase = context.codebase;
     if parsed.has_template_types() || is_refused_type(parsed) {
         return;
@@ -667,15 +623,12 @@ pub(crate) fn data_cases<'codebase>(
 /// key without `==` is `map_key_error`'s to report, and one whose two values two interfaces' `operator ==` tie on, spec
 /// section 19, is reported here, as `==` on two of them is. Precedent: Rust's `HashMap` needs `Hash` on every field, and Swift's
 /// `Dictionary` needs `Hashable`. `in_set` names a `Set` element. Returns whether it reported one.
-pub(crate) fn report_class_held_by_key<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn report_class_held_by_key(
+    context: &mut Context<'_, '_>,
     key_type: &TUnion,
     in_set: bool,
     span: Span,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     let codebase = context.codebase;
     let mut reported = false;
     for atomic in key_type.types.iter().filter(|atomic| matches!(atomic, TAtomic::Object(TObject::Named(_)))) {

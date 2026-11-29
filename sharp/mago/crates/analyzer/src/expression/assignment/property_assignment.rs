@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use std::rc::Rc;
 
 use mago_codex::ttype::add_optional_union_type;
@@ -53,18 +52,15 @@ use crate::utils::with_set_conversion_help;
 
 /// Writes the member `access` reaches through `?.`, as [`analyze`] writes `object.name`: PHP# writes it only where the
 /// object is not null, spec section 14.4.
-pub(crate) fn analyze_null_safe<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub(crate) fn analyze_null_safe<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     access: &NullSafePropertyAccess<'arena>,
     assigned_value_type: &TUnion,
     assigned_value: Option<&Expression<'arena>>,
     write_kind: PropertyWriteKind,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     let written =
         PropertyAccess { object: access.object, arrow: access.question_mark_arrow, property: access.property.clone() };
 
@@ -72,8 +68,8 @@ where
 }
 
 #[inline]
-pub fn analyze<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub fn analyze<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     property_access: &PropertyAccess<'arena>,
@@ -81,10 +77,7 @@ pub fn analyze<'ctx, 'arena, A>(
     assigned_value_type: &TUnion,
     assigned_value: Option<&Expression<'arena>>,
     write_kind: PropertyWriteKind,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     let assigned_value_span = assigned_value.map(HasSpan::span);
     let property_access_id = get_property_access_expression_id(
         property_access.object,

@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use std::mem::replace;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -31,15 +30,12 @@ use crate::utils::docblock::check_docblock_type_incompatibility;
 use crate::utils::docblock::get_type_from_var_docblock;
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for Static<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         if block_context.scope.is_pure() {
             context.collector.report_with_code(
                 IssueCode::ImpureStaticVariable,
@@ -138,15 +134,12 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Static<'arena> {
     }
 }
 
-pub(super) fn infer_static_local_types<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub(super) fn infer_static_local_types<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &BlockContext<'ctx>,
     artifacts: &AnalysisArtifacts,
     statements: &[Statement<'arena>],
-) -> Result<Option<WordMap<TUnion>>, AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<Option<WordMap<TUnion>>, AnalysisError> {
     let mut finder = StaticLocalFinder::default();
     for statement in statements {
         finder.walk_statement(statement, &mut ());

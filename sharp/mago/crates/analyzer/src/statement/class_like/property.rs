@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use std::rc::Rc;
 
 use mago_bytes::BytesDisplay;
@@ -86,13 +85,7 @@ use crate::visibility::reaches_internal;
 /// Refuses `property`, a property of `class` written `extern`, where the class inherits no `__get`, or no `__set` for a
 /// `set`, spec section 14.3: an `extern` property is the one a plain PHP ancestor's `__get` gives and `__set` stores, as
 /// Eloquent's `Model` gives and stores a column.
-pub(crate) fn check_extern_property<A>(
-    context: &mut Context<'_, '_, A>,
-    class: &ClassLikeMetadata,
-    property: &Property<'_>,
-) where
-    A: Arena,
-{
+pub(crate) fn check_extern_property(context: &mut Context<'_, '_>, class: &ClassLikeMetadata, property: &Property<'_>) {
     let class_name = display_class_like_name(context, class.original_name);
     let variable = property.first_variable();
     let member = display_sharp_member(class_name, BytesDisplay(variable.name));
@@ -131,10 +124,7 @@ pub(crate) fn check_extern_property<A>(
 /// saves a column, so this one would stay in memory and never be saved. A private one is the class's own, one the
 /// parent declares, as Eloquent's `table`, is the parent's, and one a plain PHP trait gives the class, as Eloquent's
 /// `SoftDeletes` gives `forceDeleting`, is the trait's.
-pub(crate) fn check_property_a_magic_parent_stores<A>(context: &mut Context<'_, '_, A>, class: &ClassLikeMetadata)
-where
-    A: Arena,
-{
+pub(crate) fn check_property_a_magic_parent_stores(context: &mut Context<'_, '_>, class: &ClassLikeMetadata) {
     let declaring = |method: &str| {
         let method = context.codebase.get_declaring_method_identifier(&MethodIdentifier::new(class.name, word(method)));
 
@@ -185,15 +175,12 @@ where
 }
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for Property<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         // An initial value that reads `Class.name` runs as code, though PHP would read it as a constant expression, as
         // `Property::initial_value_runs_as_code` decides for the checker and the engine too.
         let runs_as_code = self.initial_value_runs_as_code();
@@ -216,17 +203,14 @@ pub(crate) fn is_extern(property: &Property<'_>) -> bool {
     property.modifiers().iter().any(|modifier| matches!(modifier, Modifier::Extern(_)))
 }
 
-fn analyze_plain_property<'ctx, 'arena, A>(
+fn analyze_plain_property<'ctx, 'arena>(
     property: &PlainProperty<'arena>,
     runs_as_code: bool,
     target: AttributeTarget,
-    context: &mut Context<'ctx, 'arena, A>,
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     analyze_attributes(context, block_context, artifacts, property.attribute_lists.as_slice(), target)?;
 
     for item in &property.items {
@@ -242,17 +226,14 @@ where
 /// initial value that is not constant runs in the constructor, and the same check covers it, as it does a static
 /// member's initial value that `runs_as_code`. In PHP# a `null` or `false` that the type does not hold is an error
 /// too, as the engine refuses it. Such an initial value is recorded as a body of its own for the effect rules.
-fn analyze_default_value<'ctx, 'arena, A>(
+fn analyze_default_value<'ctx, 'arena>(
     variable_name: &[u8],
     value: &Expression<'arena>,
     runs_as_code: bool,
-    context: &mut Context<'ctx, 'arena, A>,
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     let declared = block_context.scope.get_class_like().and_then(|class_metadata| {
         let declared_type_metadata =
             class_metadata.properties.get(&php_variable_name(variable_name))?.type_metadata.as_ref()?;
@@ -364,17 +345,14 @@ where
     Ok(())
 }
 
-fn analyze_hooked_property<'ctx, 'arena, A>(
+fn analyze_hooked_property<'ctx, 'arena>(
     property: &HookedProperty<'arena>,
     runs_as_code: bool,
     target: AttributeTarget,
-    context: &mut Context<'ctx, 'arena, A>,
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     analyze_attributes(context, block_context, artifacts, property.attribute_lists.as_slice(), target)?;
     let name = property.item.variable().name;
     if let PropertyItem::Concrete(item) = &property.item {
@@ -397,15 +375,13 @@ where
 
 /// Checks each of `behaviors`, which run the property `property_name`, a property in the class body or one a
 /// constructor parameter declares, and records the accessors they run, spec sections 6.4 and 9.
-pub(crate) fn analyze_behaviors<A>(
+pub(crate) fn analyze_behaviors(
     behaviors: &PropertyBehaviorList<'_>,
     property_name: Word,
-    context: &mut Context<'_, '_, A>,
+    context: &mut Context<'_, '_>,
     block_context: &BlockContext<'_>,
     artifacts: &mut AnalysisArtifacts,
-) where
-    A: Arena,
-{
+) {
     let mut classes = Vec::new();
     for behavior in behaviors.behaviors.iter() {
         classes.extend(check_behavior(behavior, property_name, context, block_context, artifacts));
@@ -418,16 +394,13 @@ pub(crate) fn analyze_behaviors<A>(
 /// type `T`, which PHP# creates with `new` and no arguments. A generic one takes
 /// its type arguments as any written type does, which the analysis records for the bridge's `new`, as it records a
 /// generic `new`'s. The behavior's class and where it is named, unless it names no class.
-fn check_behavior<A>(
+fn check_behavior(
     behavior: &Hint<'_>,
     property_name: Word,
-    context: &mut Context<'_, '_, A>,
+    context: &mut Context<'_, '_>,
     block_context: &BlockContext<'_>,
     artifacts: &mut AnalysisArtifacts,
-) -> Option<(Word, Span)>
-where
-    A: Arena,
-{
+) -> Option<(Word, Span)> {
     let name = match behavior {
         Hint::Identifier(identifier) => word(context.resolved_names.get(identifier)),
         Hint::Generic(generic) if built_in_generic_arity(generic.name.value).is_none() => {
@@ -577,14 +550,11 @@ where
 /// The access level of the constructor of the behavior `class` when the class being analyzed, which creates each of
 /// its behaviors with `new`, can't call it: `private` or `protected` outside the class that declares it, or `internal`
 /// outside its namespace, spec section 5.
-fn closed_constructor<A>(
-    context: &Context<'_, '_, A>,
+fn closed_constructor(
+    context: &Context<'_, '_>,
     block_context: &BlockContext<'_>,
     class: &ClassLikeMetadata,
-) -> Option<String>
-where
-    A: Arena,
-{
+) -> Option<String> {
     let declaring = class.declaring_method_ids.get(&word(b"__construct"))?.get_class_name();
     let constructor = context.codebase.get_method(declaring, word("__construct"))?;
     let visibility = constructor.method_metadata.as_ref()?.visibility;
@@ -599,29 +569,23 @@ where
 }
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for PropertyHook<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         analyze_property_hook(self, word(""), context, block_context, artifacts)
     }
 }
 
-pub(crate) fn analyze_property_hook<'ctx, 'arena, A>(
+pub(crate) fn analyze_property_hook<'ctx, 'arena>(
     hook: &PropertyHook<'arena>,
     property_name: mago_word::Word,
-    context: &mut Context<'ctx, 'arena, A>,
+    context: &mut Context<'ctx, 'arena>,
     parent_block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     analyze_attributes(
         context,
         parent_block_context,
@@ -695,17 +659,15 @@ where
 }
 
 /// Records what a PHP# accessor's body does, for the effect rules.
-fn record_accessor_summary<'arena, A>(
+fn record_accessor_summary<'arena>(
     accessor: &[u8],
     property_name: Word,
     parameters: Vec<Span>,
     code: FunctionLikeBody<'_, 'arena>,
-    context: &Context<'_, 'arena, A>,
+    context: &Context<'_, 'arena>,
     parent_block_context: &BlockContext<'_>,
     artifacts: &mut AnalysisArtifacts,
-) where
-    A: Arena,
-{
+) {
     let Some(class_like) = parent_block_context.scope.get_class_like() else {
         return;
     };
@@ -727,15 +689,12 @@ fn record_accessor_summary<'arena, A>(
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for ComputedProperty<'arena> {
     /// A PHP# computed property runs as PHP's `get => expr;` hook, and its expression is analyzed as that hook's.
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         analyze_attributes(
             context,
             block_context,
@@ -756,16 +715,13 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for ComputedProperty<'arena> {
 }
 
 /// The block context a property hook's body runs in: `$this`, the class's properties, and a `set` hook's value.
-fn hook_block_context<'ctx, A>(
+fn hook_block_context<'ctx>(
     hook_name: &[u8],
     parameter_name: Option<Word>,
     property_name: Word,
-    context: &mut Context<'ctx, '_, A>,
+    context: &mut Context<'ctx, '_>,
     parent_block_context: &BlockContext<'ctx>,
-) -> Result<BlockContext<'ctx>, AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<BlockContext<'ctx>, AnalysisError> {
     let mut scope = ScopeContext::new(parent_block_context.scope.get_reference_origin());
     scope.set_class_like(parent_block_context.scope.get_class_like());
     // A static property's accessors run as its class's static methods, with no `this`.
@@ -819,16 +775,13 @@ where
 }
 
 /// Analyzes a hook's `=> expr;` body, which a `get` hook returns.
-fn analyze_hook_expression<'ctx, 'arena, A>(
+fn analyze_hook_expression<'ctx, 'arena>(
     hook_name: &[u8],
     expr_body: &PropertyHookConcreteExpressionBody<'arena>,
-    context: &mut Context<'ctx, 'arena, A>,
+    context: &mut Context<'ctx, 'arena>,
     hook_block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     // A `get` accessor returns its property's value, so its expression goes into the property's type, as a method's
     // goes into its result type.
     if hook_name != b"get" {

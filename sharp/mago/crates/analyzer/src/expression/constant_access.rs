@@ -45,15 +45,12 @@ use crate::utils::names::namespace_member;
 use mago_bytes::BytesDisplay;
 
 impl<'arena> Analyzable<'_, 'arena> for ConstantAccess<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         if let Some(variable_id) = get_bare_name_variable_id(&self.name, context.resolved_names) {
             let mut resulting_type =
                 read_variable(context, block_context, artifacts, variable_id.as_bytes(), self.span());
@@ -171,16 +168,13 @@ impl<'arena> Analyzable<'_, 'arena> for ConstantAccess<'arena> {
 /// to `narrowed` but it reads at `declared` because the lambda that starts at `lambda` assigns it. As Kotlin's "smart
 /// cast is impossible" error, the note names the lambda's line, and the help binds the value to a name, as spec section
 /// 21 keeps a property's tested value.
-fn explain_unnarrowed_read<A>(
-    context: &Context<'_, '_, A>,
+fn explain_unnarrowed_read(
+    context: &Context<'_, '_>,
     variable_id: Word,
     lambda: u32,
     narrowed: &TUnion,
     declared: &TUnion,
-) -> (String, String)
-where
-    A: Arena,
-{
+) -> (String, String) {
     let name = display_variable_name(context, variable_id.as_bytes());
     let line = context.source_file.line_number(lambda) + 1;
     let narrowed = display_value_type(context, narrowed, declared);
@@ -200,17 +194,15 @@ where
 /// `names.map(Pdf.render)` passes it. A read of neither is refused.
 ///
 /// [`member_namespace`]: crate::utils::names::member_namespace
-pub(crate) fn analyze_namespace_constant<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn analyze_namespace_constant(
+    context: &mut Context<'_, '_>,
     block_context: &BlockContext<'_>,
     artifacts: &mut AnalysisArtifacts,
     read: &PropertyAccess<'_>,
     namespace_name: &Identifier<'_>,
     member: &LocalIdentifier<'_>,
     namespace: Word,
-) where
-    A: Arena,
-{
+) {
     // A refused read is refused once, so nothing that uses it reports again.
     let refused = || TUnion::from_atomic(TAtomic::Error);
     // The name as the import and the read write it, which PHP finds as the codebase did: its namespace in any case.
@@ -259,17 +251,14 @@ pub(crate) fn analyze_namespace_constant<A>(
 /// every read of a constant is: for a deprecated or experimental constant, and for one the configured PHP version
 /// lacks. The read references the constant, as a call references its function, so an edit to the file that declares
 /// it reaches the reading file.
-fn read_constant<A>(
-    context: &mut Context<'_, '_, A>,
+fn read_constant(
+    context: &mut Context<'_, '_>,
     block_context: &BlockContext<'_>,
     artifacts: &mut AnalysisArtifacts,
     metadata: &ConstantMetadata,
     name: &[u8],
     span: Span,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     artifacts.symbol_references.add_reference_to_symbol(&block_context.scope, metadata.name, false);
 
     let display = BytesDisplay(name);
@@ -291,10 +280,7 @@ where
 
 /// The type of the constant `metadata`, whose full name is `name`: the platform's type for a constant whose value
 /// depends on the machine, else its declared type, else the type of its value.
-fn constant_type<A>(context: &Context<'_, '_, A>, metadata: &ConstantMetadata, name: &[u8]) -> TUnion
-where
-    A: Arena,
-{
+fn constant_type(context: &Context<'_, '_>, metadata: &ConstantMetadata, name: &[u8]) -> TUnion {
     let mut constant_type = get_platform_constant_type(name).unwrap_or_else(|| match &metadata.type_metadata {
         Some(declared) => declared.type_union.clone(),
         None => metadata.inferred_type.clone().unwrap_or_else(get_mixed),
@@ -307,14 +293,11 @@ where
 /// The property access that `field` runs as in its accessor: `$this->name`, which PHP reads and writes as the storage
 /// inside the property's own hook. It has the span of `field`, so its type is the type of `field`. Returns `None`
 /// outside an accessor, where the semantic checks report `field`.
-pub(crate) fn field_storage<'arena, A>(
+pub(crate) fn field_storage<'arena>(
     field: &ConstantAccess<'arena>,
-    context: &Context<'_, 'arena, A>,
+    context: &Context<'_, 'arena>,
     block_context: &BlockContext<'_>,
-) -> Option<&'arena Expression<'arena>>
-where
-    A: Arena,
-{
+) -> Option<&'arena Expression<'arena>> {
     let (property, _) = block_context.scope.get_property_hook()?;
     let span = field.span();
     // A static property's storage is the class's own static, `self::$name`.

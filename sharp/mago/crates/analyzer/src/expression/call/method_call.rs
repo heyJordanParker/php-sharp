@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -103,15 +102,12 @@ use crate::utils::names::display_sharp_type;
 use crate::visibility::check_method_visibility;
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for MethodCall<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         if context.plugin_registry.has_method_call_hooks() {
             let mut hook_context = HookContext::new(context, block_context, artifacts);
             let result = context.plugin_registry.before_method_call(self, &mut hook_context)?;
@@ -156,15 +152,12 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for MethodCall<'arena> {
 }
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for NullSafeMethodCall<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         if context.plugin_registry.has_nullsafe_method_call_hooks() {
             let mut hook_context = HookContext::new(context, block_context, artifacts);
             let result = context.plugin_registry.before_nullsafe_method_call(self, &mut hook_context)?;
@@ -248,8 +241,8 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for NullSafeMethodCall<'arena> {
 ///
 /// A `Result` containing the `TUnion` type of the method's return value. If the method
 /// is not visible, it returns the `never` type.
-pub fn analyze_implicit_method_call<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub fn analyze_implicit_method_call<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     object_type: &TObject,
@@ -259,10 +252,7 @@ pub fn analyze_implicit_method_call<'ctx, 'arena, A>(
     method_metadata: &'ctx FunctionLikeMetadata,
     arguments_source: Option<InvocationArgumentsSource<'_, 'arena>>,
     span: Span,
-) -> Result<TUnion, AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<TUnion, AnalysisError> {
     if !check_method_visibility(
         context,
         &block_context.scope,
@@ -326,8 +316,8 @@ where
 }
 
 #[allow(clippy::expect_used)]
-fn analyze_method_call<'ctx, 'ast, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn analyze_method_call<'ctx, 'ast, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     object: &'ast Expression<'arena>,
@@ -336,10 +326,7 @@ fn analyze_method_call<'ctx, 'ast, 'arena, A>(
     argument_list: &'ast ArgumentList<'arena>,
     is_null_safe: bool,
     span: Span,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     if block_context.flags.collect_initializations()
         && let ClassLikeMemberSelector::Identifier(method_ident) = selector
         && is_this_or_self_returning_chain(object, context, block_context)
@@ -704,8 +691,8 @@ where
 /// What every member compares is reported together once it is all known, so an argument each kind's member searches
 /// or orders by is reported once for the call.
 #[allow(clippy::too_many_arguments)]
-fn analyze_part_members<'ctx, 'ast, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn analyze_part_members<'ctx, 'ast, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     members: Vec<(MethodIdentifier, TUnion)>,
@@ -715,10 +702,7 @@ fn analyze_part_members<'ctx, 'ast, 'arena, A>(
     argument_list: &'ast ArgumentList<'arena>,
     is_null_safe: bool,
     span: Span,
-) -> Result<Option<TUnion>, AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<Option<TUnion>, AnalysisError> {
     let mut joined: Option<TUnion> = None;
     let mut comparisons = Vec::new();
     for (member, kind) in members {
@@ -782,16 +766,13 @@ pub(crate) fn with_receiver_type<T>(
 /// Refuses the call of `name` on `object`, a class value of a type with `?`, when a class value of the type without it
 /// has the member, spec section 25: `typeof(Box<Label>?).properties()` names the `?` and `nonNullable()`, which gives
 /// the type without it, under the code of a static called through a class value. Whether it refused the call.
-fn refuse_member_of_nullable_class_value<A>(
-    context: &mut Context<'_, '_, A>,
+fn refuse_member_of_nullable_class_value(
+    context: &mut Context<'_, '_>,
     artifacts: &mut AnalysisArtifacts,
     object: &Expression<'_>,
     name: &LocalIdentifier<'_>,
     span: Span,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     let Some([TAtomic::Scalar(TScalar::ClassLikeString(TClassLikeString::OfType { kind, constraint }))]) =
         artifacts.get_expression_type(object).map(|object_type| object_type.types.as_ref())
     else {
@@ -825,13 +806,11 @@ where
 
 /// Reports the issues the receiver's analysis found, but the read of the `Map` index at `copy`, which the change through
 /// it was refused at once, as a change to a copy, spec section 12.
-fn report_receiver_issues<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_receiver_issues(
+    context: &mut Context<'_, '_>,
     receiver_issues: IssueCollection,
     copy: &Result<Option<Span>, AnalysisError>,
-) where
-    A: Arena,
-{
+) {
     let copy_span = copy.as_ref().ok().copied().flatten();
     context.collector.extend(receiver_issues.into_iter().filter(|issue| {
         issue.code.as_deref() != Some(IssueCode::PossiblyUndefinedArrayIndex.as_str())
@@ -840,10 +819,7 @@ fn report_receiver_issues<A>(
 }
 
 /// Whether the extension member `member` takes its receiver by `ref`, spec section 26, and so changes it.
-pub(super) fn changes_receiver<A>(context: &Context<'_, '_, A>, member: &MethodIdentifier) -> bool
-where
-    A: Arena,
-{
+pub(super) fn changes_receiver(context: &Context<'_, '_>, member: &MethodIdentifier) -> bool {
     context
         .codebase
         .get_method_by_id(member)
@@ -853,14 +829,12 @@ where
 
 /// A method that changes a static collection, as `Cache.all.add(this.store)`, stores its arguments in the static, which
 /// holds no effect object, spec section 29.
-pub(super) fn check_stored_in_static<A>(
-    context: &mut Context<'_, '_, A>,
+pub(super) fn check_stored_in_static(
+    context: &mut Context<'_, '_>,
     artifacts: &AnalysisArtifacts,
     collection: &Expression<'_>,
     argument_list: &ArgumentList<'_>,
-) where
-    A: Arena,
-{
+) {
     let Expression::Access(Access::Property(access)) = collection.unparenthesized() else {
         return;
     };
@@ -889,15 +863,12 @@ pub(super) fn check_stored_in_static<A>(
 /// whatever else, such as `null`, it held. A collection reached through `?.` changes only where every `?.` receiver on
 /// its left is not null, spec section 14.4, so it never holds the `null` those links give. Gives the span of the `Map`
 /// index the change is refused through as a copy.
-fn check_changed_collection<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn check_changed_collection<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     collection: &Expression<'arena>,
-) -> Result<Option<Span>, AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<Option<Span>, AnalysisError> {
     let mut changed_type = artifacts
         .get_expression_type(collection)
         .map_or_else(get_mixed, |read| if read.has_nullsafe_null() { read.to_non_nullable() } else { read.clone() });
@@ -988,14 +959,12 @@ where
 /// index write, of the `collection` either holds is refused. An extension's `ref` receiver is written back to its
 /// caller, so it changes. A `let` local changes, and its name there is no read of it, so the change is recorded for
 /// the never-read check.
-pub(crate) fn check_local_collection_change<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn check_local_collection_change(
+    context: &mut Context<'_, '_>,
     block_context: &BlockContext<'_>,
     name: &ConstantAccess<'_>,
     collection: &TUnion,
-) where
-    A: Arena,
-{
+) {
     let Some(Binding::Local(local)) = context.resolved_names.binding(&name.name) else {
         return;
     };
@@ -1051,8 +1020,8 @@ fn is_ref_receiver(block_context: &BlockContext<'_>, local: &Local) -> bool {
 
 /// Adds the functions the `called_properties` hold to `invocation_targets`, spec section 14: the call at `span` reads
 /// each property, written at `callee` as `this.scale`, and runs what it holds. Answers whether one holds no function.
-pub(super) fn add_called_property_targets<'ctx, A>(
-    context: &mut Context<'ctx, '_, A>,
+pub(super) fn add_called_property_targets<'ctx>(
+    context: &mut Context<'ctx, '_>,
     block_context: &BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     called_properties: Vec<CalledProperty>,
@@ -1060,10 +1029,7 @@ pub(super) fn add_called_property_targets<'ctx, A>(
     span: Span,
     callee: Span,
     invocation_targets: &mut Vec<InvocationTarget<'ctx>>,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     let mut has_invalid_targets = false;
     for property in called_properties {
         artifacts.symbol_references.add_reference_for_property_read(
@@ -1088,18 +1054,15 @@ where
 
 /// Gives external callable-signature providers an opportunity to establish
 /// otherwise unresolved methods before Mago reports them as non-existent.
-pub(super) fn prepare_unresolved_method_targets<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub(super) fn prepare_unresolved_method_targets<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     artifacts: &AnalysisArtifacts,
     unresolved_methods: Vec<UnresolvedMethod>,
     arguments: InvocationArgumentsSource<'_, 'arena>,
     span: Span,
     invocation_kind: MethodInvocationKind,
     targets: &mut Vec<InvocationTarget<'ctx>>,
-) -> Result<bool, AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<bool, AnalysisError> {
     targets.reserve(unresolved_methods.len());
     let mut has_invalid_target = false;
     for unresolved in unresolved_methods {
@@ -1153,8 +1116,8 @@ where
 /// undocumented magic call, then falls back to the magic method's declaration.
 /// Returns the call's type, which the caller gives the `null` of `?->` as a declared call's.
 #[allow(clippy::expect_used)]
-pub(super) fn analyze_undocumented_method_return_type<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub(super) fn analyze_undocumented_method_return_type<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     undocumented_methods: Vec<UndocumentedMethod>,
@@ -1163,10 +1126,7 @@ pub(super) fn analyze_undocumented_method_return_type<'ctx, 'arena, A>(
     span: Span,
     invocation_kind: MethodInvocationKind,
     analyze_arguments: bool,
-) -> Result<TUnion, AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<TUnion, AnalysisError> {
     let mut arguments_analyzed = !analyze_arguments;
     let mut resulting_type: Option<TUnion> = None;
     for undocumented_method in undocumented_methods {
@@ -1293,16 +1253,14 @@ where
 
 /// Gives the call at `span` the type `magic_type` of its magic targets, with the `null` of `?->` as
 /// [`with_null_safe_null`] gives a declared call's, beside the type its declared targets gave it.
-pub(super) fn record_magic_call_type<A>(
-    context: &Context<'_, '_, A>,
+pub(super) fn record_magic_call_type(
+    context: &Context<'_, '_>,
     artifacts: &mut AnalysisArtifacts,
     span: Span,
     magic_type: TUnion,
     should_add_null: bool,
     object_has_nullsafe_null: bool,
-) where
-    A: Arena,
-{
+) {
     let magic_type = with_null_safe_null(artifacts, span, magic_type, should_add_null, object_has_nullsafe_null);
     let resulting_type = add_optional_union_type(magic_type, artifacts.get_expression_type(&span), context.codebase);
 
@@ -1314,14 +1272,11 @@ pub(super) fn record_magic_call_type<A>(
 ///
 /// This enables tracking method calls in chains like `$this->foo()->bar()->baz()`
 /// where `foo()` and `bar()` return `self` or `static`.
-fn is_this_or_self_returning_chain<'ctx, 'arena, A>(
+fn is_this_or_self_returning_chain<'ctx, 'arena>(
     expr: &Expression<'arena>,
-    context: &Context<'ctx, 'arena, A>,
+    context: &Context<'ctx, 'arena>,
     block_context: &BlockContext<'ctx>,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     ensure_sufficient_stack(|| match expr {
         _ if is_this(expr, context.resolved_names) => true,
         Expression::Call(Call::Method(method_call)) => {
@@ -1360,10 +1315,7 @@ where
 }
 
 /// Checks if a method returns `self`, `static`, or the same class type.
-fn method_returns_self_or_static<A>(context: &Context<'_, '_, A>, class_name: Word, method_name: Word) -> bool
-where
-    A: Arena,
-{
+fn method_returns_self_or_static(context: &Context<'_, '_>, class_name: Word, method_name: Word) -> bool {
     let method_id = MethodIdentifier::new(class_name, method_name);
     let Some(method_meta) = context.codebase.get_method_by_id(&method_id) else {
         return false;

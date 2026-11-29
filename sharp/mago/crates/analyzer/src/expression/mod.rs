@@ -1,3 +1,4 @@
+use mago_allocator::LocalArena;
 use std::rc::Rc;
 
 use foldhash::HashMap;
@@ -156,15 +157,12 @@ pub mod with;
 pub mod r#yield;
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for Expression<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         ensure_sufficient_stack(|| {
             artifacts.record_variable_definedness(Node::Expression(self), block_context);
 
@@ -450,16 +448,13 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Expression<'arena> {
 /// Analyzes a PHP# `is`, `as` or `match` as the PHP it runs as, which the engine's bridge lowers too, so the analyzer
 /// narrows on the code that runs. `hints` are the types it tests, whose type arguments it checks. An expression's type
 /// is its PHP's. A form the slice refuses has no PHP, and its error is the semantic check's.
-pub(crate) fn analyze_php_shape<'ctx, 'arena, A>(
+pub(crate) fn analyze_php_shape<'ctx, 'arena>(
     node: Node<'_, 'arena>,
     hints: Vec<&Hint<'_>>,
-    context: &mut Context<'ctx, 'arena, A>,
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     // Its PHP would read such a name as a class, so the form is refused as a whole.
     if report_pattern_reads(node, context, block_context, artifacts) {
         if let Node::Expression(expression) = node {
@@ -965,17 +960,14 @@ where
 /// lists. The value left is the value once every `handled` test is false, which Mago's reconciler narrows as it
 /// narrows the arms of PHP's `match`. `first_hidden` is the hidden variable the `match`'s PHP assigns first. Returns
 /// whether the arms handle every value, when nothing is reported.
-fn report_unhandled<'ctx, 'arena, A>(
+fn report_unhandled<'ctx, 'arena>(
     pattern_match: &PatternMatch<'arena>,
     first_hidden: Option<Word>,
     handled: &[&Expression<'arena>],
-    context: &mut Context<'ctx, 'arena, A>,
+    context: &mut Context<'ctx, 'arena>,
     block_context: &BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     let value_type = matched_type(pattern_match, context, block_context, artifacts);
     // After a `match` statement whose every arm returns, a local is the value no arm handles: `never` when the arms
     // handle every value. A union of classes holds a value of one of its members.
@@ -1021,17 +1013,15 @@ where
 /// nullable or not, spec section 21: such a `match` lists its cases, so a case added later is a compile error at each
 /// `match` that misses it. The error names the cases `default` stands for, the cases no `handled` test matches. A plain
 /// PHP enum keeps `default`, since its library can add cases in an upgrade, and so does an enum of a vendored package.
-fn report_listed_default<'ctx, 'arena, A>(
+fn report_listed_default<'ctx, 'arena>(
     pattern_match: &PatternMatch<'arena>,
     default: &PatternMatchDefaultArm<'arena>,
     first_hidden: Option<Word>,
     handled: &[&Expression<'arena>],
-    context: &mut Context<'ctx, 'arena, A>,
+    context: &mut Context<'ctx, 'arena>,
     block_context: &BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
-) where
-    A: Arena,
-{
+) {
     let value_type = matched_type(pattern_match, context, block_context, artifacts);
     let codebase = context.codebase;
     let mut cases =
@@ -1074,15 +1064,12 @@ fn report_listed_default<'ctx, 'arena, A>(
 
 /// The type of the value `pattern_match` tests. Each arm reads a local in its own test, never where `match` writes it,
 /// so a local's type is the variable's, and any other value's is its own, as `MatchAnalyzer` reads a subject.
-fn matched_type<'ctx, A>(
+fn matched_type<'ctx>(
     pattern_match: &PatternMatch<'_>,
-    context: &Context<'ctx, '_, A>,
+    context: &Context<'ctx, '_>,
     block_context: &BlockContext<'ctx>,
     artifacts: &AnalysisArtifacts,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     context
         .get_assertion_context_from_block(block_context)
         .get_expression_id(pattern_match.expression)
@@ -1093,14 +1080,11 @@ where
 
 /// The PHP variable the PHP of `pattern_match` tests, as `php_shape` writes it: the local the `match` names, or
 /// `first_hidden`, the hidden variable its PHP assigns first, which holds its value.
-fn tested_variable<A>(
+fn tested_variable(
     pattern_match: &PatternMatch<'_>,
     first_hidden: Option<Word>,
-    context: &Context<'_, '_, A>,
-) -> Option<Word>
-where
-    A: Arena,
-{
+    context: &Context<'_, '_>,
+) -> Option<Word> {
     match pattern_match.expression {
         Expression::ConstantAccess(access)
             if matches!(context.resolved_names.binding(&access.name), Some(Binding::Local(_))) =>
@@ -1114,18 +1098,15 @@ where
 /// The cases of the enum `value_type` that no `handled` test of `pattern_match` matches, as PHP# writes them in
 /// backticks, in the order the enum declares them, then the lists of a `List` that no arm without `when` holds, as
 /// "lists of 2 or more items", and null last, with the enums those cases name.
-fn missing_cases<'ctx, 'arena, A>(
+fn missing_cases<'ctx, 'arena>(
     pattern_match: &PatternMatch<'arena>,
     first_hidden: Option<Word>,
     value_type: &TUnion,
     handled: &[&Expression<'arena>],
-    context: &mut Context<'ctx, 'arena, A>,
+    context: &mut Context<'ctx, 'arena>,
     block_context: &BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
-) -> (Vec<String>, Vec<Word>)
-where
-    A: Arena,
-{
+) -> (Vec<String>, Vec<Word>) {
     // A new implementer of a sealed interface joins its set without changing the interface, so the file is analyzed
     // again when the classes that implement it change, spec section 20.1. The `match` reads the set whether or not its
     // arms leave a class of it.
@@ -1263,14 +1244,11 @@ where
 /// `($p = s) instanceof C`, which narrows `$p`, and a case pattern adds the tests of its fields and properties, so a
 /// test whose first part is `instanceof` and whose other parts are always true, as a field unpacked with the type the
 /// case declares, handles the class: it is `s instanceof C`. Any other test handles what it tests.
-fn handled_test<'arena, A>(
+fn handled_test<'arena>(
     test: &'arena Expression<'arena>,
-    arena: &'arena A,
+    arena: &'arena LocalArena,
     artifacts: &AnalysisArtifacts,
-) -> &'arena Expression<'arena>
-where
-    A: Arena,
-{
+) -> &'arena Expression<'arena> {
     let mut parts = Vec::new();
     let mut rest = test.unparenthesized();
     while let Expression::Binary(Binary { lhs, operator: BinaryOperator::And(_), rhs }) = rest {
@@ -1295,15 +1273,12 @@ where
 /// arms that unpack one case, whose patterns hold every value of each field's declared type but one field's, and
 /// together hold every value of that field's type, as `Delivery.Noted(string note)` and `Delivery.Noted(null)` hold
 /// every `string?`.
-fn cases_handled_together<'ctx, A>(
+fn cases_handled_together<'ctx>(
     pattern_match: &PatternMatch<'_>,
-    context: &Context<'ctx, '_, A>,
+    context: &Context<'ctx, '_>,
     block_context: &BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
-) -> Vec<Word>
-where
-    A: Arena,
-{
+) -> Vec<Word> {
     // Each arm's case, the types its fields declare, and the type each field's pattern holds every value of. A case
     // pattern's PHP exists only for a case of an enum with data, so its hint names one, and the case's class has a
     // constructor, which takes no field for a plain case.
@@ -1365,16 +1340,13 @@ where
 /// which is the value itself, and both sides' of `or`. A case of a generic enum has the type arguments `tested` gives
 /// it, so `Option.Some(int value)` holds every `Option<int>.Some` of an `Option<int>`. `None` for any other pattern,
 /// which holds only some values of a type.
-fn held_type<'ctx, A>(
+fn held_type<'ctx>(
     pattern: &Pattern<'_>,
     tested: &TUnion,
-    context: &Context<'ctx, '_, A>,
+    context: &Context<'ctx, '_>,
     block_context: &BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
-) -> Option<TUnion>
-where
-    A: Arena,
-{
+) -> Option<TUnion> {
     match pattern {
         Pattern::Type(TypePattern { hint, fields, properties: None, .. }) => {
             if let Some(fields) = fields {
@@ -1525,11 +1497,8 @@ impl std::ops::Not for Holds {
 }
 
 /// Finds the values of a `List` that no arm of a `match` holds.
-struct ListCoverage<'coverage, 'ctx, 'arena, A>
-where
-    A: Arena,
-{
-    context: &'coverage Context<'ctx, 'arena, A>,
+struct ListCoverage<'coverage, 'ctx, 'arena> {
+    context: &'coverage Context<'ctx, 'arena>,
     block_context: &'coverage BlockContext<'ctx>,
     artifacts: &'coverage mut AnalysisArtifacts,
     /// Each list pattern that met every value of a `List` at a place: the place, its items before the rest, or all of
@@ -1537,10 +1506,7 @@ where
     shapes: Vec<(Vec<usize>, usize, Option<usize>)>,
 }
 
-impl<A> ListCoverage<'_, '_, '_, A>
-where
-    A: Arena,
-{
+impl ListCoverage<'_, '_, '_> {
     /// The parts of `values` that none of `patterns` holds.
     fn uncovered(&mut self, values: Values, patterns: &[&Pattern<'_>]) -> Vec<Values> {
         self.shapes.clear();
@@ -1854,10 +1820,7 @@ fn joined(mut lists: Vec<Values>) -> Vec<Values> {
 
 /// `values`, lists of a `List`, in plain words: "every list", "lists of 2 or more items" or "lists whose first item
 /// is a `Square`", or one such list when `plural` is false.
-fn described_lists<A>(values: &Values, plural: bool, context: &Context<'_, '_, A>) -> String
-where
-    A: Arena,
-{
+fn described_lists(values: &Values, plural: bool, context: &Context<'_, '_>) -> String {
     let Values::Lists { element, length, first, last } = values else {
         return if plural { "every list".to_owned() } else { "a list".to_owned() };
     };
@@ -1891,10 +1854,7 @@ where
 
 /// An item of a `List` in plain words: a value as itself, "`null`", "`Status.Open`" or "`PaymentResult.Paid`", and
 /// any other type with its article, "a `Square`", "an `int`" or "an empty list".
-fn described_item<A>(item: &Values, context: &Context<'_, '_, A>) -> String
-where
-    A: Arena,
-{
+fn described_item(item: &Values, context: &Context<'_, '_>) -> String {
     let Values::Every(r#type) = item else {
         return described_lists(item, false, context);
     };
@@ -2040,10 +2000,7 @@ fn never_matches(pattern: Span, map: Option<String>) -> Issue {
 
 /// The error at `r#as`, an `as` that always gives null: its value, of type `value_type`, is never of the type it
 /// converts to where it runs.
-fn gives_null_always<A>(r#as: &As<'_>, value_type: &TUnion, context: &Context<'_, '_, A>) -> Issue
-where
-    A: Arena,
-{
+fn gives_null_always(r#as: &As<'_>, value_type: &TUnion, context: &Context<'_, '_>) -> Issue {
     let value = quoted_source(context, r#as.value.span());
     let value_type = display_sharp_type(context, value_type);
     let target = quoted_source(context, r#as.hint.span());
@@ -2061,17 +2018,14 @@ where
 
 /// Whether `known_clauses`, the clauses that hold where `test` runs, make it always false, as `x is not Paid` makes the
 /// test of `x as Paid`: one of them is a clause of its negation, on a name or the value it copies, of `copied`.
-fn is_contradicted<'ctx, 'arena, A>(
+fn is_contradicted<'ctx, 'arena>(
     test: &Expression<'arena>,
     copied: &[(Word, Word)],
     known_clauses: &[Rc<Clause>],
-    context: &Context<'ctx, 'arena, A>,
+    context: &Context<'ctx, 'arena>,
     block_context: &BlockContext<'ctx>,
     artifacts: &AnalysisArtifacts,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     let thresholds = context.settings.algebra_thresholds();
     let size = context.settings.formula_size_threshold;
     let Some(formula) = get_formula(
@@ -2115,16 +2069,13 @@ fn narrows_list_or_map(value: &TUnion, tested: &TUnion) -> bool {
 /// The type of `tested`, the value a pattern at `pattern` tests, when it holds only `Map`s, maybe null, and the pattern
 /// tests a `List`, as one of `hints`, the spans of the types the patterns test, says. A `Map` is never a `List`, spec
 /// section 12, as a plain PHP `array` that PHP# reads as a `Map<int|string, Any?>` isn't.
-fn map_tested_as_list<A>(
-    context: &Context<'_, '_, A>,
+fn map_tested_as_list(
+    context: &Context<'_, '_>,
     artifacts: &AnalysisArtifacts,
     tested: &Expression<'_>,
     hints: &[Span],
     pattern: Span,
-) -> Option<String>
-where
-    A: Arena,
-{
+) -> Option<String> {
     let tested_type = artifacts.get_expression_type(tested)?;
     let is_map =
         |atomic: &TAtomic| matches!(atomic, TAtomic::Array(TArray::Keyed(keyed)) if keyed.parameters.is_some());
@@ -2160,16 +2111,13 @@ fn arm_of(node: Node<'_, '_>, pattern: Span) -> Option<Span> {
 /// The pattern of an arm of `node`, a `match`, before the arm at `pattern`, that has no `when` condition and tests the
 /// one value `pattern` tests, so it handles every value `pattern` matches. `0x1` and a constant that holds `1` test the
 /// value `1` tests.
-fn handled_earlier<'ctx, A>(
+fn handled_earlier<'ctx>(
     node: Node<'_, '_>,
     pattern: Span,
-    context: &Context<'ctx, '_, A>,
+    context: &Context<'ctx, '_>,
     block_context: &BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
-) -> Option<Span>
-where
-    A: Arena,
-{
+) -> Option<Span> {
     let tested = artifacts.get_expression_type(tested_value(node)).cloned().unwrap_or_else(get_mixed);
     let arms: Vec<&Pattern<'_>> = match_arms(node)
         .iter()
@@ -2189,16 +2137,13 @@ where
 
 /// The one value `pattern`, a pattern of a `match` over a value of `tested`, matches: a literal, a constant that holds
 /// one, `null`, `true`, `false` or a case of an enum. `None` for a pattern that matches more than one value.
-fn tested_value_of<'ctx, A>(
+fn tested_value_of<'ctx>(
     pattern: &Pattern<'_>,
     tested: &TUnion,
-    context: &Context<'ctx, '_, A>,
+    context: &Context<'ctx, '_>,
     block_context: &BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
-) -> Option<TUnion>
-where
-    A: Arena,
-{
+) -> Option<TUnion> {
     let value = match pattern {
         Pattern::Parenthesized(parenthesized) => {
             return tested_value_of(parenthesized.pattern, tested, context, block_context, artifacts);
@@ -2212,10 +2157,7 @@ where
 }
 
 /// The error at a `match` arm's pattern that never runs, because the earlier arm at `earlier` handles its case.
-fn already_handled<A>(pattern: Span, earlier: Span, context: &Context<'_, '_, A>) -> Issue
-where
-    A: Arena,
-{
+fn already_handled(pattern: Span, earlier: Span, context: &Context<'_, '_>) -> Issue {
     let line = context.source_file.line_number(earlier.start.offset) + 1;
 
     Issue::error(format!(
@@ -2231,16 +2173,13 @@ where
 /// `issue`, in PHP#'s words when it is the PHP's report that a list pattern's element, one of `elements`, can never be
 /// of its type: "`tail` is an `int` in a `List<int>`, so it is never a `string`." `list_reads` gives the value each
 /// list pattern tests. The element of a tuple is the tuple's element at its index.
-fn reword_list_element_test<A>(
+fn reword_list_element_test(
     issue: Issue,
     elements: &[(Span, Span, Option<Span>, Option<usize>)],
     list_reads: &[(Span, &Expression<'_>)],
-    context: &Context<'_, '_, A>,
+    context: &Context<'_, '_>,
     artifacts: &AnalysisArtifacts,
-) -> Issue
-where
-    A: Arena,
-{
+) -> Issue {
     let Some((hint, variable, list_type, element_type)) = issue
         .primary_span()
         .filter(|_| issue.code.as_deref() == Some(IssueCode::ImpossibleTypeComparison.as_str()))
@@ -2362,15 +2301,12 @@ impl<'ast, 'arena> Walker<'ast, 'arena, ListReads<'ast, 'arena>> for ListReadWal
 /// reported one. Spec section 21 takes types and constants only in a pattern and compares a value read from code in
 /// `when`, so the report writes that `when` with the type of the value the pattern compares and the pattern's
 /// operator, as `int n when n == top`. A bare member is the semantic check's error.
-fn report_pattern_reads<'ctx, 'arena, A>(
+fn report_pattern_reads<'ctx, 'arena>(
     node: Node<'_, 'arena>,
-    context: &mut Context<'ctx, 'arena, A>,
+    context: &mut Context<'ctx, 'arena>,
     block_context: &BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     // Each value a pattern compares with: a bare name, which the binder binds to a local of that name, or a value.
     let compared = node.filter_map(|node| match node {
         Node::Pattern(Pattern::Type(TypePattern {
@@ -2442,14 +2378,11 @@ where
 
 /// Reports each case pattern of a PHP# `is` or `match` that `php_shape` builds no PHP for, spec section 21: one whose
 /// type is no case of an enum with data, or whose fields are not the case's in number. Returns whether it reported one.
-fn report_case_patterns_without_php<A>(
+fn report_case_patterns_without_php(
     node: Node<'_, '_>,
-    context: &mut Context<'_, '_, A>,
+    context: &mut Context<'_, '_>,
     artifacts: &AnalysisArtifacts,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     let names = CodebasePatternNames { names: context.resolved_names, codebase: context.codebase, artifacts };
     let case_patterns = node.filter_map(|node| match node {
         Node::TypePattern(TypePattern { hint, fields: Some(fields), .. }) => Some((hint.span(), *fields)),
@@ -2563,15 +2496,12 @@ impl<'ast, 'arena> Walker<'ast, 'arena, PatternCalls> for PatternCallWalker {
 }
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for Parenthesized<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         self.expression.analyze(context, block_context, artifacts)?;
         if let Some(u) = artifacts.get_expression_type(&self.expression) {
             artifacts.set_expression_type(&self, u.clone());
@@ -2587,16 +2517,13 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Parenthesized<'arena> {
 /// `Option.Some` in `Result.Ok(Option.Some(int value))` tests an `Option<int>.Some` of a `Result<Option<int>, …>`. The
 /// value is typed in a copy of the block, as the analysis of the PHP types it again, when `hints` name a case of a
 /// generic enum.
-fn generic_case_types<'ctx, 'arena, A>(
+fn generic_case_types<'ctx, 'arena>(
     node: Node<'_, 'arena>,
     hints: &[&Hint<'_>],
-    context: &mut Context<'ctx, 'arena, A>,
+    context: &mut Context<'ctx, 'arena>,
     block_context: &BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
-) -> Result<HashMap<Span, TUnion>, AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<HashMap<Span, TUnion>, AnalysisError> {
     let mut case_types = HashMap::default();
     let names_generic_case = hints.iter().any(|hint| {
         matches!(hint, Hint::Identifier(name) if context
@@ -2635,14 +2562,12 @@ where
 
 /// Records in `types` the type each case pattern of a generic enum in `pattern`, which tests a value of `tested`,
 /// tests, and goes on into the fields of each case pattern with the field's type.
-fn case_pattern_types<A>(
-    context: &Context<'_, '_, A>,
+fn case_pattern_types(
+    context: &Context<'_, '_>,
     pattern: &Pattern<'_>,
     tested: &TUnion,
     types: &mut HashMap<Span, TUnion>,
-) where
-    A: Arena,
-{
+) {
     match pattern {
         Pattern::Type(TypePattern { hint, fields, .. }) => {
             if let Some(fields) = fields
@@ -2669,19 +2594,13 @@ fn case_pattern_types<A>(
 /// The type a case `hint` of a generic enum tests in a value of `tested`, with the type arguments `tested` gives the
 /// enum, as `Result.Err` tests a `Result<Order, PaymentError>.Err` of a `Result<Order, PaymentError>`. None for any
 /// other hint, and when `tested` gives the enum no type arguments.
-fn case_hint_type<A>(context: &Context<'_, '_, A>, hint: &Hint<'_>, tested: &TUnion) -> Option<(TUnion, Vec<TUnion>)>
-where
-    A: Arena,
-{
+fn case_hint_type(context: &Context<'_, '_>, hint: &Hint<'_>, tested: &TUnion) -> Option<(TUnion, Vec<TUnion>)> {
     case_type(context, word(context.resolved_names.resolve(hint)?), tested)
 }
 
 /// The type the case `name` of a generic enum is in a value of `tested`, with the type arguments `tested` gives the
 /// enum, and those type arguments. None for any other class, and when `tested` gives the enum no type arguments.
-fn case_type<A>(context: &Context<'_, '_, A>, name: Word, tested: &TUnion) -> Option<(TUnion, Vec<TUnion>)>
-where
-    A: Arena,
-{
+fn case_type(context: &Context<'_, '_>, name: Word, tested: &TUnion) -> Option<(TUnion, Vec<TUnion>)> {
     let codebase = context.codebase;
     let case = codebase.get_class_like(name)?;
     let r#enum = codebase.get_class_like(case.direct_parent_class.filter(|_| case.flags.is_enum_case_class())?)?;
@@ -2694,10 +2613,7 @@ where
 /// The declared type of each field of the case `hint` names, in the order the case declares them, with the type
 /// arguments a value of `tested` gives its enum, as `Result.Ok` in a `Result<Option<int>, PaymentError>` has the field
 /// `Option<int> value`. None when `hint` names no case.
-fn case_field_types<A>(context: &Context<'_, '_, A>, hint: &Hint<'_>, tested: &TUnion) -> Option<Vec<TUnion>>
-where
-    A: Arena,
-{
+fn case_field_types(context: &Context<'_, '_>, hint: &Hint<'_>, tested: &TUnion) -> Option<Vec<TUnion>> {
     let case = context.codebase.get_class_like(word(context.resolved_names.resolve(hint)?))?;
     let constructor = context.codebase.get_method(case.name, word("__construct"))?;
     let arguments = case_hint_type(context, hint, tested).map(|(_, arguments)| arguments);
@@ -2719,16 +2635,13 @@ where
 /// the function it is in returns an `Err` holding the same error, so that function returns a `Result` whose error type
 /// holds `result`'s. The type arguments of the function's `Result`, which the returned `Err` takes, are recorded at the
 /// expression, as those of a generic `new` are, and the `Err` joins the types the function returns.
-fn analyze_propagate<'ctx, 'arena, A>(
+fn analyze_propagate<'ctx, 'arena>(
     expression: &Expression<'arena>,
     propagate: &Propagate<'arena>,
-    context: &mut Context<'ctx, 'arena, A>,
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     propagate.value.analyze(context, block_context, artifacts)?;
     let refused = TUnion::from_atomic(TAtomic::Error);
     let operand = artifacts.get_expression_type(propagate.value).cloned().unwrap_or_else(get_mixed);
@@ -3028,14 +2941,12 @@ pub(crate) fn match_arm_hints<'ast>(pattern_match: &'ast PatternMatch<'ast>) -> 
         .collect()
 }
 
-pub fn find_expression_logic_issues<'ctx, 'arena, A>(
+pub fn find_expression_logic_issues<'ctx, 'arena>(
     expression: &Expression<'arena>,
-    context: &mut Context<'ctx, 'arena, A>,
+    context: &mut Context<'ctx, 'arena>,
     block_context: &BlockContext<'ctx>,
     artifacts: &AnalysisArtifacts,
-) where
-    A: Arena,
-{
+) {
     let mut if_block_context = block_context.clone();
     let mut cond_referenced_var_ids = if_block_context.conditionally_referenced_variable_ids.clone();
 

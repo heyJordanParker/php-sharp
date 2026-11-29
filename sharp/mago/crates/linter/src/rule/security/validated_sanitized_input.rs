@@ -1,5 +1,4 @@
 use indoc::indoc;
-use mago_allocator::Arena;
 use schemars::JsonSchema;
 
 use mago_reporting::Annotation;
@@ -197,10 +196,7 @@ impl LintRule for ValidatedSanitizedInputRule {
         Self { meta: Self::meta(), cfg: settings.config.clone() }
     }
 
-    fn check<'arena, A>(&self, ctx: &mut LintContext<'_, 'arena, A>, node: Node<'_, 'arena>)
-    where
-        A: Arena,
-    {
+    fn check<'arena>(&self, ctx: &mut LintContext<'_, 'arena>, node: Node<'_, 'arena>) {
         let Some(contents) = ctx.source_file.contents.get(node.span().to_range_usize()) else {
             return;
         };
@@ -244,10 +240,7 @@ fn is_superglobal_expr(expr: &Expression) -> bool {
     matches!(expr, Expression::Variable(Variable::Direct(var)) if is_input_superglobal(var.name))
 }
 
-fn is_wp_unslash_call<'arena, A>(ctx: &LintContext<'_, 'arena, A>, expr: &Expression<'arena>) -> bool
-where
-    A: Arena,
-{
+fn is_wp_unslash_call<'arena>(ctx: &LintContext<'_, 'arena>, expr: &Expression<'arena>) -> bool {
     if let Expression::Call(Call::Function(fc)) = expr {
         function_call_matches_any(ctx, fc, UNSLASHING_FUNCTIONS).is_some()
     } else {
@@ -256,14 +249,12 @@ where
 }
 
 impl ValidatedSanitizedInputRule {
-    fn collect_unsanitized_accesses<'arena, A>(
+    fn collect_unsanitized_accesses<'arena>(
         &self,
-        ctx: &mut LintContext<'_, 'arena, A>,
+        ctx: &mut LintContext<'_, 'arena>,
         node: Node<'_, 'arena>,
         sanitized: bool,
-    ) where
-        A: Arena,
-    {
+    ) {
         match node.kind() {
             NodeKind::Function | NodeKind::Method | NodeKind::Closure | NodeKind::ArrowFunction => return,
             _ => {}

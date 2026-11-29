@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_reporting::Annotation;
 use mago_reporting::Issue;
 use mago_span::HasSpan;
@@ -19,10 +18,7 @@ use crate::utils::quoted_source;
 /// one before a type that holds no PHP# object changes nothing, so it warns: an enum, its cases that carry data
 /// included, a struct, a function type, and a collection of those, which is copied as a struct is. The semantics checks
 /// warn on `readonly` before a keyword type before any class is known.
-pub(crate) fn check_readonly_types<A>(context: &mut Context<'_, '_, A>, program: &Program<'_>)
-where
-    A: Arena,
-{
+pub(crate) fn check_readonly_types(context: &mut Context<'_, '_>, program: &Program<'_>) {
     let mut found = Vec::new();
     ReadonlyTypes.walk_program(program, &mut found);
 
@@ -69,10 +65,7 @@ where
 /// Whether a value of `hint` holds a PHP# object, which a write could change. Each plain PHP class `hint` names, at
 /// its top or in a type argument, is pushed to `plain`. A name that is no class, such as a type parameter's, can hold
 /// an object.
-fn can_change<A>(context: &Context<'_, '_, A>, hint: &Hint<'_>, plain: &mut Vec<Span>) -> bool
-where
-    A: Arena,
-{
+fn can_change(context: &Context<'_, '_>, hint: &Hint<'_>, plain: &mut Vec<Span>) -> bool {
     let class = |name: Span, plain: &mut Vec<Span>| {
         let class =
             context.resolved_names.resolve(&name).and_then(|resolved| context.codebase.get_class_like(word(resolved)));
@@ -113,10 +106,7 @@ where
     }
 }
 
-fn report<A>(context: &mut Context<'_, '_, A>, readonly: &ReadonlyHint<'_>, span: Span, issue: Issue)
-where
-    A: Arena,
-{
+fn report(context: &mut Context<'_, '_>, readonly: &ReadonlyHint<'_>, span: Span, issue: Issue) {
     context.collector.report_with_code(
         IssueCode::IncompatibleReadonlyModifier,
         issue

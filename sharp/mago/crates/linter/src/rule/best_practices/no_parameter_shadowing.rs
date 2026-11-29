@@ -1,6 +1,5 @@
 use foldhash::HashMap;
 use indoc::indoc;
-use mago_allocator::Arena;
 use schemars::JsonSchema;
 
 use mago_reporting::Annotation;
@@ -100,10 +99,7 @@ impl LintRule for NoParameterShadowingRule {
         Self { meta: Self::meta(), cfg: settings.config }
     }
 
-    fn check<'arena, A>(&self, ctx: &mut LintContext<'_, 'arena, A>, node: Node<'_, 'arena>)
-    where
-        A: Arena,
-    {
+    fn check<'arena>(&self, ctx: &mut LintContext<'_, 'arena>, node: Node<'_, 'arena>) {
         let (parameter_list, body) = match node {
             Node::Function(Function { parameter_list, body, .. }) => (parameter_list, body),
             Node::Method(Method { parameter_list, body: MethodBody::Concrete(body), .. }) => (parameter_list, body),

@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use std::rc::Rc;
 
 use mago_codex::ttype::get_mixed;
@@ -21,15 +20,12 @@ use crate::utils::docblock::get_type_from_var_docblock;
 use crate::utils::expression::get_variable_id;
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for Global<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         if block_context.is_global_scope() {
             context.collector.report_with_code(
                 IssueCode::InvalidGlobal,

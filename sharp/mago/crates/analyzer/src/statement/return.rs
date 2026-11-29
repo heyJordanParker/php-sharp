@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use std::rc::Rc;
 
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
@@ -67,15 +66,12 @@ use crate::utils::with_function_fit_message;
 use crate::utils::with_set_conversion_help;
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for Return<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         // Spec section 28: a law's `return;` closes the case it ends, and returns no value. The law's walk refuses a
         // `return` with one.
         if block_context.flags.inside_law_body() {
@@ -183,16 +179,14 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Return<'arena> {
     }
 }
 
-pub fn handle_return_value<'ctx, A>(
-    context: &mut Context<'ctx, '_, A>,
+pub fn handle_return_value<'ctx>(
+    context: &mut Context<'ctx, '_>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     return_value: Option<&Expression>,
     mut inferred_return_type: Rc<TUnion>,
     return_span: Span,
-) where
-    A: Arena,
-{
+) {
     if inferred_return_type.is_void() {
         inferred_return_type = Rc::new(get_null());
     }
@@ -744,8 +738,8 @@ fn takes_any_value(expected_return_type: &TUnion, inferred_return_type: &TUnion,
         && !(sharp_rules && !expected_return_type.accepts_null() && inferred_return_type.can_be_null())
 }
 
-fn handle_property_hook_return<'ctx, A>(
-    context: &mut Context<'ctx, '_, A>,
+fn handle_property_hook_return<'ctx>(
+    context: &mut Context<'ctx, '_>,
     block_context: &BlockContext<'ctx>,
     artifacts: &AnalysisArtifacts,
     return_value: Option<&Expression>,
@@ -753,9 +747,7 @@ fn handle_property_hook_return<'ctx, A>(
     property_name: Word,
     hook_metadata: &PropertyHookMetadata,
     expansion_options: &TypeExpansionOptions,
-) where
-    A: Arena,
-{
+) {
     if !hook_metadata.is_get() {
         return;
     }
@@ -894,14 +886,12 @@ fn handle_property_hook_return<'ctx, A>(
 }
 
 /// Check for uninitialized properties when returning early from a constructor.
-fn check_constructor_early_return<'ctx, A>(
-    context: &mut Context<'ctx, '_, A>,
+fn check_constructor_early_return<'ctx>(
+    context: &mut Context<'ctx, '_>,
     block_context: &BlockContext<'ctx>,
     return_span: Span,
     class_name: Word,
-) where
-    A: Arena,
-{
+) {
     let Some(class_like_metadata) = context.codebase.get_class_like(class_name) else {
         return;
     };
@@ -1008,10 +998,7 @@ fn property_requires_constructor_initialization(
     true
 }
 
-fn get_generator_return_type<A>(context: &Context<'_, '_, A>, return_type: &TUnion) -> Option<(TUnion, bool)>
-where
-    A: Arena,
-{
+fn get_generator_return_type(context: &Context<'_, '_>, return_type: &TUnion) -> Option<(TUnion, bool)> {
     let mut generator_return = None;
     let mut could_be_array_or_traversable = false;
     for atomic in return_type.types.iter() {

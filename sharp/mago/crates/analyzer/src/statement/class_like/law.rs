@@ -2,7 +2,6 @@
 //! and body it reads in the same scope. In a body, a call of a law is a statement of its own, and a law calls itself only
 //! on a smaller value.
 
-use mago_allocator::Arena;
 use mago_codex::context::ScopeContext;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
@@ -61,15 +60,12 @@ const BODY: &str =
 /// and where the condition holds, and so is its body. Its effects are those of all three, so the law rule refuses it
 /// when any is impure. A law is never one of the class's methods, so no method rule reaches it.
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for Law<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         let Some(class_like_metadata) = block_context.scope.get_class_like() else {
             unreachable!("a class-like or a module analyzes its laws in its own scope");
         };
@@ -133,10 +129,7 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Law<'arena> {
 }
 
 /// Refuses a law's `when` condition, which the analysis has typed, when it is no `bool`, as its claim is.
-fn check_condition<A>(context: &mut Context<'_, '_, A>, artifacts: &AnalysisArtifacts, condition: &Expression<'_>)
-where
-    A: Arena,
-{
+fn check_condition(context: &mut Context<'_, '_>, artifacts: &AnalysisArtifacts, condition: &Expression<'_>) {
     if let Some(condition_type) = artifacts.get_expression_type(condition)
         && !condition_type.is_bool()
         && !condition_type.is_never()
@@ -153,13 +146,10 @@ where
 
 /// The law `call` names, and the class that states it: `Class.name(…)` names a law of `Class`, as a static method is
 /// reached through its class's name, the law's own class included. `None` when the call names no law.
-pub(crate) fn called_law<'ctx, A>(
-    context: &Context<'ctx, '_, A>,
+pub(crate) fn called_law<'ctx>(
+    context: &Context<'ctx, '_>,
     call: &Call<'_>,
-) -> Option<(&'ctx ClassLikeMetadata, &'ctx FunctionLikeMetadata)>
-where
-    A: Arena,
-{
+) -> Option<(&'ctx ClassLikeMetadata, &'ctx FunctionLikeMetadata)> {
     let Call::Method(call @ MethodCall { method: ClassLikeMemberSelector::Identifier(name), .. }) = call else {
         return None;
     };
@@ -171,10 +161,7 @@ where
 
 /// Whether `call` is a bare call of a law of `class`, which a law's body writes through the class name, as it writes a
 /// static method. The bare call's own analysis names the call to write.
-fn is_bare_law_call<A>(context: &Context<'_, '_, A>, class: &ClassLikeMetadata, call: &Call<'_>) -> bool
-where
-    A: Arena,
-{
+fn is_bare_law_call(context: &Context<'_, '_>, class: &ClassLikeMetadata, call: &Call<'_>) -> bool {
     let Call::Function(FunctionCall { function: Expression::Identifier(name), .. }) = call else {
         return false;
     };
@@ -197,16 +184,13 @@ pub(crate) fn law_call<'ast, 'arena>(statement: &'ast Statement<'arena>) -> Opti
 /// Analyzes `call`, a call statement of the law `law` of `class` in a law's body: its arguments are passed to the law's
 /// parameters as any call passes them, and the law it calls is a reference of the body, so a change to it proves the
 /// calling law again.
-pub(crate) fn analyze_law_call<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub(crate) fn analyze_law_call<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     call: &Call<'arena>,
     (class, law): (&'ctx ClassLikeMetadata, &'ctx FunctionLikeMetadata),
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     let argument_list = call.get_argument_list();
     artifacts.symbol_references.add_reference_to_class_member(&block_context.scope, (class.name, law.name), false);
     let target = InvocationTarget::FunctionLike {
@@ -232,15 +216,12 @@ where
 }
 
 /// The refusal of a call of the law `law` of `class` that is no call statement of a law's body.
-pub(crate) fn uncallable_law<A>(
-    context: &Context<'_, '_, A>,
+pub(crate) fn uncallable_law(
+    context: &Context<'_, '_>,
     class: &ClassLikeMetadata,
     law: &FunctionLikeMetadata,
     span: Span,
-) -> Issue
-where
-    A: Arena,
-{
+) -> Issue {
     let name = display_code_member(context, class.original_name, law.original_name);
 
     Issue::error(format!("`{name}` is a law, and only a law's body calls a law, as a statement of its own."))
@@ -250,11 +231,8 @@ where
 
 /// The walk of a law's body that refuses what a body may not hold, and each call of the law on itself that passes no
 /// smaller value.
-struct BodyWalk<'walk, 'ctx, 'ast, 'arena, A>
-where
-    A: Arena,
-{
-    context: &'walk mut Context<'ctx, 'arena, A>,
+struct BodyWalk<'walk, 'ctx, 'ast, 'arena> {
+    context: &'walk mut Context<'ctx, 'arena>,
     law: &'ast Law<'arena>,
     class: &'ctx ClassLikeMetadata,
     /// What the conditions and patterns on the way to the statement being walked show.
@@ -263,10 +241,7 @@ where
     step: Option<(usize, Step)>,
 }
 
-impl<'ctx, 'ast, 'arena, A> BodyWalk<'_, 'ctx, 'ast, 'arena, A>
-where
-    A: Arena,
-{
+impl<'ctx, 'ast, 'arena> BodyWalk<'_, 'ctx, 'ast, 'arena> {
     /// Walks `statements` in order. After an `if` whose branch ends the block, the statements that follow know its
     /// condition is false.
     fn statements(&mut self, statements: &'ast [Statement<'arena>]) {

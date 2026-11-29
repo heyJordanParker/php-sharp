@@ -4,7 +4,6 @@ use foldhash::HashMap;
 use foldhash::fast::RandomState;
 use indexmap::IndexMap;
 
-use mago_allocator::Arena;
 use mago_codex::reference::ReferenceOrigin;
 use mago_codex::scanner::names_built_in_generic;
 use mago_codex::ttype::atomic::TAtomic;
@@ -40,15 +39,12 @@ use crate::utils::names::display_class_like_name;
 /// A class's value that is no member receiver, or that receives `name()`, leaves the code that writes it, as a value a
 /// framework builds by its name, so it is also a use of the class from outside its namespace, spec section 5.
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for TypeOf<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         let leaves = !block_context.flags.receives_member();
         block_context.flags.set_receives_member(false);
         let class = match &self.r#type {
@@ -101,17 +97,14 @@ fn class_of(held: &TUnion) -> TUnion {
 /// carries its type arguments while the code runs, so its type is recorded as a tested type's is. A class that does
 /// not exist is reported, and its value has no type, so nothing that reads it reports again. A value that `leaves`
 /// the code is a use of the class from the file too, which no namespace holds.
-fn class_value<'ctx, A>(
-    context: &mut Context<'ctx, '_, A>,
+fn class_value<'ctx>(
+    context: &mut Context<'ctx, '_>,
     block_context: &BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     name: &impl HasSpan,
     generic: Option<&Hint<'_>>,
     leaves: bool,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let mut class = word(context.resolved_names.get(name));
     let class_key = context.codebase.class_key(class);
     artifacts.symbol_references.add_reference_to_symbol(&block_context.scope, class_key, false);

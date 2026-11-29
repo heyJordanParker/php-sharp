@@ -174,7 +174,7 @@ mago-fingerprint = { path = "crates/fingerprint" }
 mago-word = { path = "crates/word" }
 mago-bytes = { path = "crates/bytes" }
 mago-linter = { path = "crates/linter" }
-mago-names = { path = "crates/names" }
+mago-names = { path = "crates/names", features = ["serde"] }
 mago-reporting = { path = "crates/reporting", default-features = false }
 mago-span = { path = "crates/span" }
 mago-php-version = { path = "crates/php-version" }

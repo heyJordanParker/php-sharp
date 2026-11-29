@@ -117,15 +117,12 @@ pub mod unset;
 pub mod use_statement;
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for Statement<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         ensure_sufficient_stack(|| {
             let last_statement_span = context.statement_span;
             context.statement_span = self.span();
@@ -398,15 +395,12 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Statement<'arena> {
 }
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for LocalDeclaration<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         let names = self.target.names();
         let variable_ids: Vec<Word> = names.iter().map(|name| php_variable_name(name.value)).collect();
         // A written type binds every value the local takes, and is its type after the declaration, as a `@var` tag
@@ -519,15 +513,13 @@ fn is_unpackable(value_type: &TUnion) -> bool {
 
 /// Reports `const [a, b] = value` where `value`, of the type `value_type`, is no tuple, naming the collection its place
 /// is declared as. A `List` is read by index instead, since it may hold fewer elements than the unpack names.
-fn report_unpacked_non_tuple<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_unpacked_non_tuple(
+    context: &mut Context<'_, '_>,
     block_context: &BlockContext<'_>,
     artifacts: &AnalysisArtifacts,
     value: &Expression<'_>,
     value_type: &TUnion,
-) where
-    A: Arena,
-{
+) {
     let shown = match get_declared_collection(context, block_context, artifacts, value) {
         Some(declared) if value_type.has_null() => declared.as_nullable(),
         Some(declared) => declared,
@@ -550,10 +542,7 @@ fn report_unpacked_non_tuple<A>(
 
 /// Reports a `using` local, spec section 2, whose `value` may be no `Disposable`: its block calls `dispose()` on the
 /// value when it ends. A value whose refusal was already reported says nothing again.
-fn report_undisposable_using<A>(context: &mut Context<'_, '_, A>, artifacts: &AnalysisArtifacts, value: &Expression<'_>)
-where
-    A: Arena,
-{
+fn report_undisposable_using(context: &mut Context<'_, '_>, artifacts: &AnalysisArtifacts, value: &Expression<'_>) {
     let Some(value_type) = artifacts.get_expression_type(value) else {
         return;
     };
@@ -578,16 +567,13 @@ where
 
 /// Binds the local `variable_id` to its written type, or unbinds it when none is written, and returns the written type
 /// with its span.
-fn declare_local_type<A>(
-    context: &mut Context<'_, '_, A>,
+fn declare_local_type(
+    context: &mut Context<'_, '_>,
     block_context: &mut BlockContext<'_>,
     artifacts: &mut AnalysisArtifacts,
     variable_id: Word,
     hint: Option<&Hint<'_>>,
-) -> Option<(Rc<TUnion>, Span)>
-where
-    A: Arena,
-{
+) -> Option<(Rc<TUnion>, Span)> {
     let Some(hint) = hint else {
         block_context.local_types.remove(&variable_id);
 
@@ -618,16 +604,13 @@ where
 /// Reports the type arguments a PHP# `hint` in a body leaves out or gets wrong, as a local's type, a call's type
 /// argument, a type test or a `catch` writes it, at `place`, spec section 11: a type names the type arguments of a
 /// generic class. Returns whether it refused a class's type arguments, as [`report_invalid_template_arguments`] does.
-pub(crate) fn report_hint_type_arguments<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn report_hint_type_arguments(
+    context: &mut Context<'_, '_>,
     block_context: &BlockContext<'_>,
     artifacts: &mut AnalysisArtifacts,
     hint: &Hint<'_>,
     place: HintPlace,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     let written_type = get_written_type_from_hint(context, block_context, artifacts, hint);
 
     report_invalid_template_arguments(context, &TypeMetadata::new(written_type, hint.span()), place)
@@ -636,10 +619,7 @@ where
 /// Refuses each type a PHP# type test of `hint` gives a plain PHP class type arguments for, at any depth, as `value is
 /// Collection<Order>` or `value as List<Collection<Order>>` writes it, spec section 11: a plain PHP class's objects
 /// carry no type arguments while the code runs, so no test reads them. Returns whether it refused one.
-pub(crate) fn report_erased_type_test<A>(context: &mut Context<'_, '_, A>, hint: &Hint<'_>) -> bool
-where
-    A: Arena,
-{
+pub(crate) fn report_erased_type_test(context: &mut Context<'_, '_>, hint: &Hint<'_>) -> bool {
     let generics = Node::Hint(hint).filter_map(|node| match node {
         Node::GenericHint(generic) => Some(*generic),
         _ => None,
@@ -673,15 +653,12 @@ where
 
 /// The type a PHP# `hint` writes inside the scope of `block_context`, where it may name the type parameters of the
 /// enclosing method and class.
-pub(crate) fn get_type_from_hint<A>(
-    context: &Context<'_, '_, A>,
+pub(crate) fn get_type_from_hint(
+    context: &Context<'_, '_>,
     block_context: &BlockContext<'_>,
     artifacts: &mut AnalysisArtifacts,
     hint: &Hint<'_>,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let mut hint_type = get_written_type_from_hint(context, block_context, artifacts, hint);
     expander::expand_union(context.codebase, &mut hint_type, &TypeExpansionOptions::default());
 
@@ -690,15 +667,12 @@ where
 
 /// The type a PHP# `hint` writes, before expansion fills the type arguments it leaves out, as the scanner keeps the
 /// type of a parameter or a property.
-pub(crate) fn get_written_type_from_hint<A>(
-    context: &Context<'_, '_, A>,
+pub(crate) fn get_written_type_from_hint(
+    context: &Context<'_, '_>,
     block_context: &BlockContext<'_>,
     artifacts: &mut AnalysisArtifacts,
     hint: &Hint<'_>,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let mut hint_type = get_union_from_hint(
         hint,
         block_context.scope.get_class_like_name(),
@@ -732,15 +706,12 @@ fn miscased_local_keyword(hint: &Hint<'_>, local_type: &TUnion) -> Option<&'stat
 
 /// Analyzes a PHP# `for … of` as the PHP `foreach` over its collection, into the variables it declares. A written type
 /// binds its loop variable as a typed local's does.
-fn analyze_for_of<'ctx, 'arena, A>(
+fn analyze_for_of<'ctx, 'arena>(
     for_of: &ForOf<'arena>,
-    context: &mut Context<'ctx, 'arena, A>,
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     for variable in for_of.target.variables() {
         declare_local_type(context, block_context, artifacts, php_variable_name(variable.name.value), variable.hint);
     }
@@ -773,15 +744,12 @@ where
 /// Analyzes a PHP# `emit`, spec section 15: it raises an event, so its value's type is an event. A refused value is
 /// `never`, and a value of a type that names no type is the error type: the error where each was written already
 /// reports it.
-fn analyze_emit<'ctx, 'arena, A>(
+fn analyze_emit<'ctx, 'arena>(
     emit: &Emit<'arena>,
-    context: &mut Context<'ctx, 'arena, A>,
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     emit.value.analyze(context, block_context, artifacts)?;
 
     let codebase = context.codebase;
@@ -876,15 +844,12 @@ fn get_general_type(value: &TUnion, codebase: &CodebaseMetadata) -> TUnion {
 }
 
 #[inline]
-pub fn analyze_statements<'ctx, 'arena, A>(
+pub fn analyze_statements<'ctx, 'arena>(
     statements: &[Statement<'arena>],
-    context: &mut Context<'ctx, 'arena, A>,
+    context: &mut Context<'ctx, 'arena>,
     block: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     for (index, statement) in statements.iter().enumerate() {
         let is_declaration = statement.is_declaration();
 
@@ -939,13 +904,11 @@ where
 /// block, as Java and Zig refuse an unreachable statement (spec section 7). The analysis reads no statement after it, so
 /// PHP# compiles none, and the rest of the block gets no refusal of its own, as in Java. `before` holds the statements
 /// before it in its block, and the last of them is the one that ends it.
-fn report_statement_that_never_runs<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_statement_that_never_runs(
+    context: &mut Context<'_, '_>,
     statement: &Statement<'_>,
     before: &[Statement<'_>],
-) where
-    A: Arena,
-{
+) {
     let Some(end) = before.last() else {
         unreachable!("a block whose code before it never finishes is refused at that code's condition");
     };
@@ -964,15 +927,12 @@ fn report_statement_that_never_runs<A>(
 /// analyzed. The help replaces the whole statement, which never gets past its condition, with the condition. Returns
 /// whether it refused, and the caller then reads no statement of the block, as `analyze_statements` reads none after a
 /// statement that ends its block.
-pub(crate) fn refuse_condition_that_never_finishes<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn refuse_condition_that_never_finishes(
+    context: &mut Context<'_, '_>,
     block_context: &BlockContext<'_>,
     condition: &Expression<'_>,
     keyword: &str,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     if !context.dialect.is_sharp() || !block_context.flags.has_returned() {
         return false;
     }
@@ -992,10 +952,7 @@ where
 
 /// Whether the analyzed file is a PHP# file outside the standard library and `namespace`, a PHP name, is `Sharp` or a
 /// namespace under it, which [`report_standard_library_namespace`] refuses.
-pub(crate) fn refuses_standard_library_namespace<A>(context: &Context<'_, '_, A>, namespace: &[u8]) -> bool
-where
-    A: Arena,
-{
+pub(crate) fn refuses_standard_library_namespace(context: &Context<'_, '_>, namespace: &[u8]) -> bool {
     context.dialect.is_sharp()
         && !context.source_file.is_standard_library
         && namespace.get(..b"Sharp".len()).is_some_and(|root| root.eq_ignore_ascii_case(b"Sharp"))
@@ -1006,10 +963,7 @@ where
 /// Refuses a PHP# file outside the standard library that declares `namespace Sharp` or a namespace under it. The name
 /// would reach the standard library's own classes and `Sharp.Internal` with no import, and only the analyzer knows the
 /// file's package: the engine compiles the library from `vendor/` knowing only the file.
-fn report_standard_library_namespace<A>(context: &mut Context<'_, '_, A>, name: &Identifier<'_>)
-where
-    A: Arena,
-{
+fn report_standard_library_namespace(context: &mut Context<'_, '_>, name: &Identifier<'_>) {
     let namespace = php_name(name);
     if !refuses_standard_library_namespace(context, &namespace) {
         return;
@@ -1028,13 +982,11 @@ where
 
 /// Spec section 31, as Rust's `#[must_use]` on `Result`: a `Result` holds a failure the caller must handle, so a
 /// statement whose value is one and that drops it is refused. An assignment keeps its value, so it never is.
-fn report_discarded_result<'arena, A>(
+fn report_discarded_result<'arena>(
     expression: &Expression<'arena>,
-    context: &mut Context<'_, 'arena, A>,
+    context: &mut Context<'_, 'arena>,
     artifacts: &AnalysisArtifacts,
-) where
-    A: Arena,
-{
+) {
     if matches!(expression, Expression::Assignment(_)) {
         return;
     }
@@ -1061,14 +1013,12 @@ fn report_discarded_result<'arena, A>(
     );
 }
 
-fn detect_unused_statement_expressions<'ast, 'arena, A>(
+fn detect_unused_statement_expressions<'ast, 'arena>(
     expression: &'ast Expression<'arena>,
     statement: &'ast Statement<'arena>,
-    context: &mut Context<'_, 'arena, A>,
+    context: &mut Context<'_, 'arena>,
     artifacts: &AnalysisArtifacts,
-) where
-    A: Arena,
-{
+) {
     if let Some((issue_kind, identifier, no_discard)) = has_unused_must_use(expression, context, artifacts) {
         let issue = if context.dialect.is_sharp() {
             let name = display_function_like_identifier(context, &identifier);
@@ -1172,14 +1122,11 @@ fn detect_unused_statement_expressions<'ast, 'arena, A>(
     );
 }
 
-fn call_may_have_observable_side_effect<'arena, A>(
+fn call_may_have_observable_side_effect<'arena>(
     expression: &Expression<'arena>,
-    context: &Context<'_, 'arena, A>,
+    context: &Context<'_, 'arena>,
     artifacts: &AnalysisArtifacts,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     if let Expression::Parenthesized(parenthesized) = expression {
         return call_may_have_observable_side_effect(parenthesized.expression, context, artifacts);
     }
@@ -1206,14 +1153,11 @@ where
 
 /// Checks if an expression is a call to a `@must-use` function/method and returns the appropriate issue kind, the
 /// function it calls, and whether `[NoDiscard]` marks it, if the result is unused.
-fn has_unused_must_use<'arena, A>(
+fn has_unused_must_use<'arena>(
     expression: &Expression<'arena>,
-    context: &Context<'_, 'arena, A>,
+    context: &Context<'_, 'arena>,
     artifacts: &AnalysisArtifacts,
-) -> Option<(IssueCode, FunctionLikeIdentifier, bool)>
-where
-    A: Arena,
-{
+) -> Option<(IssueCode, FunctionLikeIdentifier, bool)> {
     let Expression::Call(call_expression) = unwrap_expression(expression) else {
         return None;
     };

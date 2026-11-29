@@ -1,6 +1,5 @@
 use foldhash::HashSet;
 
-use mago_allocator::Arena;
 use mago_bytes::BytesDisplay;
 use mago_span::HasSpan;
 use mago_syntax::cst::ArrowFunction;
@@ -25,15 +24,12 @@ use crate::utils::expression::variable::get_variables_referenced_in_expression;
 use crate::utils::missing_type_hints;
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for ArrowFunction<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         let s = self.span();
 
         let Some(function_metadata) = context.codebase.get_closure_at(context.source_file, s) else {

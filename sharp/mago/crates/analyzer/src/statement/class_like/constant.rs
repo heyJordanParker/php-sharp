@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::ttype::comparator::ComparisonResult;
 use mago_codex::ttype::comparator::union_comparator;
@@ -35,15 +34,12 @@ use crate::utils::names::display_value_type;
 use crate::utils::report_int_for_float;
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for ClassLikeConstant<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         analyze_attributes(
             context,
             block_context,
@@ -61,15 +57,12 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for ClassLikeConstant<'arena> {
 }
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for ClassLikeConstantItem<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         block_context.in_constant_expression(|block_context| self.value.analyze(context, block_context, artifacts))?;
 
         // A PHP# type holds null only when it is written with `?`, so its `Any` and its null values are checked too.
@@ -228,10 +221,7 @@ fn leads_back(
 
 /// Reports the constant or backed case `constant`, whose value at `value` reads its way back to it through the reads of
 /// `path`. A constant's value is known before the code runs, and a cycle never gives one.
-pub(super) fn report_cycle<A>(context: &mut Context<'_, '_, A>, constant: &str, path: &[(Word, Word)], value: Span)
-where
-    A: Arena,
-{
+pub(super) fn report_cycle(context: &mut Context<'_, '_>, constant: &str, path: &[(Word, Word)], value: Span) {
     let names: Vec<String> = path
         .iter()
         .map(|(class, name)| {

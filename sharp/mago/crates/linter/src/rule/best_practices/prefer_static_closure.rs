@@ -1,5 +1,4 @@
 use indoc::indoc;
-use mago_allocator::Arena;
 use schemars::JsonSchema;
 
 use mago_reporting::Annotation;
@@ -107,10 +106,7 @@ impl LintRule for PreferStaticClosureRule {
         Self { meta: Self::meta(), cfg: settings.config }
     }
 
-    fn check<'arena, A>(&self, ctx: &mut LintContext<'_, 'arena, A>, node: Node<'_, 'arena>)
-    where
-        A: Arena,
-    {
+    fn check<'arena>(&self, ctx: &mut LintContext<'_, 'arena>, node: Node<'_, 'arena>) {
         // Must be inside a class to have $this available
         if ctx.scope.get_class_like_scope().is_none() {
             return;
@@ -154,10 +150,7 @@ impl LintRule for PreferStaticClosureRule {
 }
 
 impl PreferStaticClosureRule {
-    fn report_issue<A>(&self, ctx: &mut LintContext<'_, '_, A>, keyword_span: Span, kind: &str)
-    where
-        A: Arena,
-    {
+    fn report_issue(&self, ctx: &mut LintContext<'_, '_>, keyword_span: Span, kind: &str) {
         let issue =
             Issue::new(self.cfg.level(), format!("This {kind} does not use `$this` and should be declared static."))
                 .with_code(self.meta.code)

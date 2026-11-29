@@ -1,7 +1,5 @@
 use std::fmt::Display;
 
-use mago_allocator::Arena;
-
 use foldhash::fast::RandomState;
 use indexmap::IndexMap;
 
@@ -60,13 +58,11 @@ use mago_names::display_sharp_member;
 ///
 /// This function assumes that the `TemplateResult` is initially empty and will be populated with
 /// template types and bounds derived from the invocation's target metadata.
-pub fn populate_template_result_from_invocation<'ctx, 'arena, A>(
-    context: &Context<'ctx, 'arena, A>,
+pub fn populate_template_result_from_invocation<'ctx, 'arena>(
+    context: &Context<'ctx, 'arena>,
     invocation: &Invocation<'ctx, '_, 'arena>,
     template_result: &mut TemplateResult,
-) where
-    A: Arena,
-{
+) {
     let InvocationTarget::FunctionLike { metadata, method_context, .. } = &invocation.target else {
         return;
     };
@@ -245,14 +241,11 @@ pub fn populate_template_result_from_invocation<'ctx, 'arena, A>(
 /// The type arguments `template_result` bounds every template of `class` to, as `new` bounds them from the type
 /// arguments it writes, or `None` while one of them is unbound, as in PHP, where `new` writes none and the arguments
 /// infer them.
-fn get_bound_type_arguments<A>(
-    context: &Context<'_, '_, A>,
+fn get_bound_type_arguments(
+    context: &Context<'_, '_>,
     template_result: &TemplateResult,
     class: &ClassLikeMetadata,
-) -> Option<Vec<TUnion>>
-where
-    A: Arena,
-{
+) -> Option<Vec<TUnion>> {
     class
         .template_types
         .keys()
@@ -268,15 +261,13 @@ where
 /// it extends and implements, read with the called class's own `type_arguments`, as `OrderPage : PaginatedList<Order>`
 /// fixes `PaginatedList`'s `TItem` to `Order` and `new OrderList<Order>(…)` fixes it through
 /// `OrderList<TItem> : PaginatedList<TItem>`.
-fn seed_inherited_type_arguments<A>(
-    context: &Context<'_, '_, A>,
+fn seed_inherited_type_arguments(
+    context: &Context<'_, '_>,
     declaring_class: &ClassLikeMetadata,
     called_class: &ClassLikeMetadata,
     type_arguments: Option<&[TUnion]>,
     template_result: &mut TemplateResult,
-) where
-    A: Arena,
-{
+) {
     if declaring_class.name == called_class.name {
         return;
     }
@@ -299,16 +290,14 @@ fn seed_inherited_type_arguments<A>(
 /// Seeds the type arguments PHP# writes on a method call, `x.m<A>(…)`, as the bounds of each target method's own
 /// templates, through [`seed_type_arguments`]. A function value a property holds declares no type parameter, so any
 /// type argument written on its call is one too many.
-pub fn seed_method_type_arguments<'ctx, A>(
-    context: &mut Context<'ctx, '_, A>,
+pub fn seed_method_type_arguments<'ctx>(
+    context: &mut Context<'ctx, '_>,
     block_context: &BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     type_arguments: &TypeArgumentList<'_>,
     targets: &[InvocationTarget<'ctx>],
     template_result: &mut TemplateResult,
-) where
-    A: Arena,
-{
+) {
     let no_templates = TemplateTypes::default();
     for target in targets {
         let (owner, owner_span, templates) = match target {
@@ -339,16 +328,14 @@ pub fn seed_method_type_arguments<'ctx, A>(
 /// Seeds the type arguments written on a call of the extension member `metadata`, spec section 26, as
 /// `orders.converted<string>(…)`. They are the member's own: the static method it runs as takes the extension block's
 /// type parameters first, which the call infers from its receiver, the one parameter that names them.
-pub fn seed_extension_type_arguments<A>(
-    context: &mut Context<'_, '_, A>,
+pub fn seed_extension_type_arguments(
+    context: &mut Context<'_, '_>,
     block_context: &BlockContext<'_>,
     artifacts: &mut AnalysisArtifacts,
     type_arguments: &TypeArgumentList<'_>,
     metadata: &FunctionLikeMetadata,
     template_result: &mut TemplateResult,
-) where
-    A: Arena,
-{
+) {
     let receiver_templates: Vec<Word> = metadata
         .parameters
         .first()
@@ -395,8 +382,8 @@ pub fn seed_extension_type_arguments<A>(
 /// `owner_span`, and seeds each into
 /// `template_result` as the shallowest bound of its template, so it wins over inference from the arguments as a
 /// receiver's type arguments do. Returns the type arguments when their number fits.
-pub fn seed_type_arguments<A>(
-    context: &mut Context<'_, '_, A>,
+pub fn seed_type_arguments(
+    context: &mut Context<'_, '_>,
     block_context: &BlockContext<'_>,
     artifacts: &mut AnalysisArtifacts,
     type_arguments: &TypeArgumentList<'_>,
@@ -404,10 +391,7 @@ pub fn seed_type_arguments<A>(
     owner_span: Span,
     templates: &TemplateTypes,
     template_result: &mut TemplateResult,
-) -> Option<Vec<TUnion>>
-where
-    A: Arena,
-{
+) -> Option<Vec<TUnion>> {
     let arguments: Vec<TUnion> = type_arguments
         .arguments
         .iter()
@@ -472,13 +456,10 @@ fn get_named_static_class_type(class_type: &StaticClassType) -> Option<&TNamedOb
 /// # Returns
 ///
 /// An `IndexMap` mapping class template parameter names to a vector of (Defining Entity, Resolved Type).
-pub(super) fn get_class_template_parameters_from_result<A>(
+pub(super) fn get_class_template_parameters_from_result(
     template_result: &TemplateResult,
-    context: &Context<'_, '_, A>,
-) -> IndexMap<Word, Vec<GenericTemplate>, RandomState>
-where
-    A: Arena,
-{
+    context: &Context<'_, '_>,
+) -> IndexMap<Word, Vec<GenericTemplate>, RandomState> {
     let mut class_generic_parameters: IndexMap<Word, Vec<GenericTemplate>, RandomState> =
         IndexMap::with_hasher(RandomState::default());
 
@@ -510,17 +491,15 @@ where
 /// **Note:** If `template_result.template_types` already contains entries (perhaps from
 /// analyzing generic class types), this function currently does *not* merge or overwrite them.
 /// It only initializes the map if it's empty.
-pub(super) fn refine_template_result_for_function_like<'ctx, A>(
+pub(super) fn refine_template_result_for_function_like<'ctx>(
     template_result: &mut TemplateResult,
-    context: &Context<'ctx, '_, A>,
+    context: &Context<'ctx, '_>,
     method_target_context: Option<&MethodTargetContext<'ctx>>,
     base_class_metadata: Option<&'ctx ClassLikeMetadata>,
     calling_class_like_metadata: Option<&'ctx ClassLikeMetadata>,
     function_like_metadata: &'ctx FunctionLikeMetadata,
     class_template_parameters: &IndexMap<Word, Vec<GenericTemplate>, RandomState>,
-) where
-    A: Arena,
-{
+) {
     if !template_result.template_types.is_empty() {
         return;
     }

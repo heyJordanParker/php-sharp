@@ -9,7 +9,6 @@ use indexmap::IndexMap;
 use regex::Regex;
 
 use mago_algebra::assertion_set::AssertionSet;
-use mago_allocator::Arena;
 use mago_codex::assertion::Assertion;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::ttype::add_optional_union_type;
@@ -65,8 +64,8 @@ pub mod simple_negated_assertion_reconciler;
 mod macros;
 
 #[allow(clippy::similar_names)]
-pub fn reconcile_keyed_types<'ctx, A>(
-    context: &mut Context<'ctx, '_, A>,
+pub fn reconcile_keyed_types<'ctx>(
+    context: &mut Context<'ctx, '_>,
     new_types: &IndexMap<Word, AssertionSet>,
     mut active_new_types: IndexMap<Word, HashSet<usize>>,
     block_context: &mut BlockContext<'ctx>,
@@ -75,9 +74,7 @@ pub fn reconcile_keyed_types<'ctx, A>(
     span: &Span,
     can_report_issues: bool,
     negated: bool,
-) where
-    A: Arena,
-{
+) {
     if new_types.is_empty() {
         return;
     }
@@ -447,18 +444,15 @@ pub fn reconcile_keyed_types<'ctx, A>(
     }
 }
 
-fn reconcile_optional_entry_type<A>(
-    context: &mut Context<'_, '_, A>,
+fn reconcile_optional_entry_type(
+    context: &mut Context<'_, '_>,
     new_type_parts: &AssertionSet,
     base_type: Option<&TUnion>,
     key_str: &[u8],
     inside_loop: bool,
     span: &Span,
     negated: bool,
-) -> Option<TUnion>
-where
-    A: Arena,
-{
+) -> Option<TUnion> {
     let mut result = base_type.cloned();
     let mut saw_mixed_disjunction = false;
 
@@ -763,15 +757,13 @@ fn adjust_array_type_remove_key(
 /// When `$input->myProp` is narrowed (e.g., via `is_string()`), this function
 /// checks each object variant to see if its declared property type is compatible
 /// with the narrowed type, and removes incompatible variants.
-fn adjust_object_property_type<A>(
+fn adjust_object_property_type(
     mut key_parts: Vec<Vec<u8>>,
     block_context: &mut BlockContext<'_>,
     changed_var_ids: &mut WordSet,
     result_type: &TUnion,
-    context: &Context<'_, '_, A>,
-) where
-    A: Arena,
-{
+    context: &Context<'_, '_>,
+) {
     let Some(property_name) = key_parts.pop() else {
         return;
     };
@@ -1175,8 +1167,8 @@ pub fn break_up_path_into_parts(path: &[u8]) -> Vec<Vec<u8>> {
 
 #[allow(clippy::multiple_unsafe_ops_per_block)]
 #[allow(clippy::semicolon_inside_block)]
-fn get_value_for_key<A>(
-    context: &Context<'_, '_, A>,
+fn get_value_for_key(
+    context: &Context<'_, '_>,
     key: Word,
     block_context: &mut BlockContext<'_>,
     new_assertions: &IndexMap<Word, AssertionSet>,
@@ -1186,10 +1178,7 @@ fn get_value_for_key<A>(
     has_empty: bool,
     inside_loop: bool,
     has_object_array_access: &mut bool,
-) -> Option<TUnion>
-where
-    A: Arena,
-{
+) -> Option<TUnion> {
     let key_str = key.as_bytes();
     let mut key_parts = break_up_path_into_parts(key_str);
     if key_parts.is_empty() {
@@ -1475,16 +1464,13 @@ where
     block_context.locals.get(&base_key_atom).map(|t| (**t).clone())
 }
 
-fn get_property_type<A>(
-    context: &Context<'_, '_, A>,
+fn get_property_type(
+    context: &Context<'_, '_>,
     classlike_name: Word,
     property_name_str: &[u8],
     instance_access: bool,
     scope: Option<Word>,
-) -> Option<TUnion>
-where
-    A: Arena,
-{
+) -> Option<TUnion> {
     // Add `$` prefix
     let property_name = concat_word!(b"$", property_name_str);
 
@@ -1507,17 +1493,15 @@ where
     Some(property_type)
 }
 
-pub(crate) fn trigger_issue_for_impossible<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn trigger_issue_for_impossible(
+    context: &mut Context<'_, '_>,
     old_var_type_string: Word,
     key: &[u8],
     assertion: &Assertion,
     redundant: bool,
     negated: bool,
     span: &Span,
-) where
-    A: Arena,
-{
+) {
     let mut assertion_atom = assertion.to_atom();
     let mut not_operator = assertion_atom.as_bytes().starts_with(b"!");
 
@@ -1560,16 +1544,14 @@ pub(crate) fn trigger_issue_for_impossible<A>(
     }
 }
 
-fn report_impossible_issue<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_impossible_issue(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     assertion_atom: Word,
     key: &[u8],
     span: &Span,
     old_var_type_string: Word,
-) where
-    A: Arena,
-{
+) {
     let key = display_variable_name(context, key);
     let subject_desc = if old_var_type_string.is_empty() || old_var_type_string.len() > 50 {
         format!("`{key}`")
@@ -1651,16 +1633,14 @@ fn report_impossible_issue<A>(
     );
 }
 
-fn report_redundant_issue<A>(
-    context: &mut Context<'_, '_, A>,
+fn report_redundant_issue(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     assertion_atom: Word,
     key: &[u8],
     span: &Span,
     old_var_type_string: Word,
-) where
-    A: Arena,
-{
+) {
     let key = display_variable_name(context, key);
     let subject_desc = if old_var_type_string.is_empty() || old_var_type_string.len() > 50 {
         format!("`{key}`")

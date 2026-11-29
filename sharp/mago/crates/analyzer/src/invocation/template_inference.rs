@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -89,10 +88,7 @@ fn resolve_self_class(defining_entity: &GenericParent) -> Option<Word> {
 /// arguments meet their parameters with, [`verify_argument_type`](crate::invocation::arguments::verify_argument_type)'s.
 /// So in PHP# a `Map` or a `Set` satisfies an object bound as the object it runs as, as `T of \Countable`, spec section
 /// 12, and an `int` satisfies no `float` bound, as it fills no `float` parameter, spec section 24.
-fn satisfies_bound<A>(context: &Context<'_, '_, A>, inferred: &TUnion, bound: &TUnion) -> bool
-where
-    A: Arena,
-{
+fn satisfies_bound(context: &Context<'_, '_>, inferred: &TUnion, bound: &TUnion) -> bool {
     union_comparator::is_contained_by(
         context.codebase,
         inferred,
@@ -120,15 +116,12 @@ fn expand_template_constraint<'ty>(
 
 /// Whether inference may bind the template `parameter_name` of `defining_entity`. PHP# infers only the templates of
 /// the call's target, which `template_result` registers, and never a type parameter of the caller, which is opaque.
-fn is_inferable<A>(
-    context: &Context<'_, '_, A>,
+fn is_inferable(
+    context: &Context<'_, '_>,
     template_result: &TemplateResult,
     parameter_name: Word,
     defining_entity: &GenericParent,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     !context.dialect.is_sharp()
         || template_result
             .template_types
@@ -150,10 +143,7 @@ fn names_the_same_unspecialized_class(container_constraint: &TUnion, input_objec
 
 /// Turns the class-string-ish members of `input_type` into the types they name. A PHP# class value of several types,
 /// as `Class<int|string>`, names each of them.
-fn collect_class_string_object_types<A>(context: &Context<'_, '_, A>, input_type: &TUnion) -> Vec<TAtomic>
-where
-    A: Arena,
-{
+fn collect_class_string_object_types(context: &Context<'_, '_>, input_type: &TUnion) -> Vec<TAtomic> {
     let mut input_objects = vec![];
     for input_atomic in input_type.types.iter() {
         match input_atomic {
@@ -184,16 +174,14 @@ where
 /// Infers the templates `container_type` holds from `input_type`, the type of the value that meets it, adding each
 /// bound to `template_result` and each template the value falls outside the bound of to `violations`. With
 /// [`InferenceOptions::default`], every part of a union input adds its bound, as a call's argument does.
-pub fn infer_templates_from_input_and_container_types<A>(
-    context: &Context<'_, '_, A>,
+pub fn infer_templates_from_input_and_container_types(
+    context: &Context<'_, '_>,
     container_type: &TUnion,
     input_type: &TUnion,
     template_result: &mut TemplateResult,
     options: InferenceOptions,
     violations: &mut Vec<TemplateInferenceViolation>,
-) where
-    A: Arena,
-{
+) {
     // Capture the top-level flag for this frame's insertion decisions, then
     // shadow `options` so every recursive call descends as "nested". A
     // top-level object specialization (e.g. `Column<T>` matched against
@@ -1133,16 +1121,14 @@ pub fn infer_templates_from_input_and_container_types<A>(
     }
 }
 
-pub fn infer_templates_for_method_call<'ctx, A>(
-    context: &Context<'ctx, '_, A>,
+pub fn infer_templates_for_method_call<'ctx>(
+    context: &Context<'ctx, '_>,
     object_type: &TNamedObject,
     method_target_context: &MethodTargetContext<'ctx>,
     method_metadata: &'ctx MethodMetadata,
     declaring_class_like_metadata: &'ctx ClassLikeMetadata,
     template_result: &mut TemplateResult,
-) where
-    A: Arena,
-{
+) {
     for (template_name, where_constraint) in &method_metadata.where_constraints {
         let Some(actual_type) = get_specialized_template_type(
             context.codebase,
@@ -1199,18 +1185,15 @@ pub fn infer_templates_for_method_call<'ctx, A>(
 ///
 /// Returns the templates the argument falls outside the constraint of. The argument fixes them, though it may add no
 /// bound for them.
-pub fn infer_parameter_templates_from_argument<A>(
-    context: &mut Context<'_, '_, A>,
+pub fn infer_parameter_templates_from_argument(
+    context: &mut Context<'_, '_>,
     parameter_type: &TUnion,
     argument_type: &TUnion,
     template_result: &mut TemplateResult,
     argument_offset: usize,
     argument_span: Span,
     is_callable_argument: bool,
-) -> WordSet
-where
-    A: Arena,
-{
+) -> WordSet {
     let violations = infer_parameter_templates_unreported(
         context,
         parameter_type,
@@ -1226,17 +1209,14 @@ where
 /// Infers template types for a parameter from a passed argument as [`infer_parameter_templates_from_argument`] does,
 /// and returns the violations it found unreported, for a caller that reports several arguments' violations once, as a
 /// spread's elements are.
-pub fn infer_parameter_templates_unreported<A>(
-    context: &Context<'_, '_, A>,
+pub fn infer_parameter_templates_unreported(
+    context: &Context<'_, '_>,
     parameter_type: &TUnion,
     argument_type: &TUnion,
     template_result: &mut TemplateResult,
     argument_offset: usize,
     is_callable_argument: bool,
-) -> Vec<TemplateInferenceViolation>
-where
-    A: Arena,
-{
+) -> Vec<TemplateInferenceViolation> {
     // Spec section 11: a PHP# argument fixes a type argument as its general type, so `5` fixes `int`, as C# and
     // TypeScript infer, and `Holder.of(5)` is a `Holder<int>`.
     let mut general = argument_type.clone();
@@ -1262,14 +1242,11 @@ where
 
 /// Reports each of `violations`, an argument at `argument_span` outside a template's constraint, and returns the
 /// templates they name. The argument fixes them, though it may add no bound for them.
-pub fn report_template_violations<A>(
-    context: &mut Context<'_, '_, A>,
+pub fn report_template_violations(
+    context: &mut Context<'_, '_>,
     violations: Vec<TemplateInferenceViolation>,
     argument_span: Span,
-) -> WordSet
-where
-    A: Arena,
-{
+) -> WordSet {
     let (kind, sentence_kind, constrained, constraint_kind) = if context.dialect.is_sharp() {
         ("type parameter", "Type parameter", "is bounded by", "bound")
     } else {
@@ -1318,15 +1295,12 @@ where
 /// * `container_type`: The parameter's declared type, or the call's return type, which hold the templates.
 /// * `input_type`: The type of the parameter's default value, or the declared type the result goes into.
 /// * `template_result`: The map where inferred template types are stored.
-pub fn infer_unfixed_templates<A>(
-    context: &Context<'_, '_, A>,
+pub fn infer_unfixed_templates(
+    context: &Context<'_, '_>,
     container_type: &TUnion,
     input_type: &TUnion,
     template_result: &mut TemplateResult,
-) -> Vec<TemplateInferenceViolation>
-where
-    A: Arena,
-{
+) -> Vec<TemplateInferenceViolation> {
     let mut violations = Vec::new();
     infer_templates_from_input_and_container_types(
         context,
@@ -1345,15 +1319,13 @@ where
 /// `Result<Order, PaymentError>` fixes `PaymentError`, not its case, spec section 31, as C# and TypeScript take the
 /// type a contextual type gives. `container_type` is the call's result type with no type argument replaced, and a type
 /// argument `written` binds, as `Holder<int>` binds `T`, keeps it.
-pub fn widen_to_declared_templates<A>(
-    context: &Context<'_, '_, A>,
+pub fn widen_to_declared_templates(
+    context: &Context<'_, '_>,
     container_type: &TUnion,
     expected: &TUnion,
     template_result: &mut TemplateResult,
     written: Option<&TemplateResult>,
-) where
-    A: Arena,
-{
+) {
     let mut declared = TemplateResult::new(template_result.template_types.clone(), HashMap::default());
     infer_templates_from_input_and_container_types(
         context,

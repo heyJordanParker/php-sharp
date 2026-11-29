@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_codex::identifier::method::MethodIdentifier;
 use mago_codex::ttype::get_empty_string;
 use mago_codex::ttype::get_false;
@@ -19,15 +18,12 @@ use crate::context::block::BlockContext;
 use crate::error::AnalysisError;
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for Literal<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         if let Literal::String(literal_string) = self
             && let Some(value) = literal_string.value
             && let Some(separator_idx) = memchr::memmem::find(value, b"::")

@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_codex::ttype::template::TemplateResult;
 use mago_span::HasSpan;
 use mago_syntax::cst::Pipe;
@@ -13,15 +12,12 @@ use crate::expression::call::function_call::resolve_targets;
 use crate::invocation::InvocationArgumentsSource;
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for Pipe<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         let mut template_result = TemplateResult::default();
 
         let was_inside_pipe_callable = block_context.flags.inside_pipe_callable();

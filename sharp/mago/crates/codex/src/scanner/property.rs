@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_names::binding::php_variable_name;
 use mago_names::scope::NamespaceScope;
 use mago_phpdoc_syntax::cst::Document;
@@ -37,18 +36,15 @@ use crate::ttype::resolution::TypeResolutionContext;
 use crate::visibility::Visibility;
 
 #[inline]
-pub fn scan_promoted_property<'arena, A>(
+pub fn scan_promoted_property<'arena>(
     parameter: &'arena FunctionLikeParameter<'arena>,
     parameter_metadata: &mut FunctionLikeParameterMetadata,
     class_like_metadata: &mut ClassLikeMetadata,
     classname: Word,
     type_context: &TypeResolutionContext,
-    context: &Context<'_, 'arena, A>,
+    context: &Context<'_, 'arena>,
     scope: &NamespaceScope,
-) -> PropertyMetadata
-where
-    A: Arena,
-{
+) -> PropertyMetadata {
     debug_assert!(parameter.is_promoted_property(), "Parameter is not a promoted property");
 
     let name = parameter_metadata.get_name();
@@ -157,17 +153,14 @@ where
 }
 
 #[inline]
-pub fn scan_properties<'arena, A>(
+pub fn scan_properties<'arena>(
     property: &'arena Property<'arena>,
     class_like_metadata: &mut ClassLikeMetadata,
     classname: Word,
     type_context: &TypeResolutionContext,
-    context: &Context<'_, 'arena, A>,
+    context: &Context<'_, 'arena>,
     scope: &NamespaceScope,
-) -> Vec<PropertyMetadata>
-where
-    A: Arena,
-{
+) -> Vec<PropertyMetadata> {
     let document = parse_docblock(context, property);
 
     if let Some(document) = document.as_ref() {
@@ -462,16 +455,13 @@ where
 /// `set` reaches its namespace at most, spec section 6.1, so a `set` with no access modifier of a `public` or
 /// `protected` property is `internal` too, unless it overrides a plain PHP parent's, which the populator reads, and an
 /// `init` keeps the property's level. The property runs as PHP's `public`, so its visibility is `public`.
-fn sharp_flags<A>(
+fn sharp_flags(
     modifiers: &Sequence<'_, Modifier<'_>>,
     accessors: Option<&PropertyHookList<'_>>,
     is_field: bool,
     class_like_metadata: &ClassLikeMetadata,
-    context: &Context<'_, '_, A>,
-) -> MetadataFlags
-where
-    A: Arena,
-{
+    context: &Context<'_, '_>,
+) -> MetadataFlags {
     let is_open = is_field
         || class_like_metadata.kind.is_interface()
         || context.member_visibility(modifiers, class_like_metadata) == Visibility::Private
@@ -518,17 +508,15 @@ fn sharp_write_visibility(accessors: &PropertyHookList, read_visibility: Visibil
 /// that `has_behaviors`, whose behaviors run around its storage, spec section 6.4. A PHP# property is virtual when no
 /// accessor is auto and no body uses `field`, as the engine lowers it, and a PHP one when no hook reaches
 /// `$this->name`. A PHP# interface property and an abstract one run as PHP's, so their accessors are abstract hooks.
-fn scan_hooks<'arena, A>(
+fn scan_hooks<'arena>(
     hook_list: &'arena PropertyHookList<'arena>,
     has_behaviors: bool,
     property: &mut PropertyMetadata,
     class_like_metadata: &mut ClassLikeMetadata,
     type_context: &TypeResolutionContext,
-    context: &Context<'_, 'arena, A>,
+    context: &Context<'_, 'arena>,
     scope: &NamespaceScope,
-) where
-    A: Arena,
-{
+) {
     let is_sharp =
         context.program.dialect.is_sharp() && !class_like_metadata.kind.is_interface() && !property.flags.is_abstract();
     for hook in &hook_list.hooks {
@@ -564,17 +552,14 @@ fn is_required(modifiers: &Sequence<Modifier>) -> bool {
     modifiers.iter().any(|modifier| matches!(modifier, Modifier::Required(_)))
 }
 
-fn scan_property_hook<'arena, A>(
+fn scan_property_hook<'arena>(
     hook: &'arena PropertyHook<'arena>,
     property_metadata: &PropertyMetadata,
     type_context: &TypeResolutionContext,
-    context: &Context<'_, 'arena, A>,
+    context: &Context<'_, 'arena>,
     scope: &NamespaceScope,
     classname: Option<Word>,
-) -> PropertyHookMetadata
-where
-    A: Arena,
-{
+) -> PropertyHookMetadata {
     let is_get = hook.name.value == b"get";
     // A PHP# `init` accessor's body runs as the `set` hook it lowers to, and the property's `INIT` flag keeps that it
     // writes only while the object is created. An observer runs inside that `set` hook too, spec section 6.2.
@@ -698,15 +683,12 @@ where
     }
 }
 
-fn scan_hook_parameter<'arena, A>(
+fn scan_hook_parameter<'arena>(
     param: &'arena FunctionLikeParameter<'arena>,
     property_metadata: &PropertyMetadata,
     type_context: &TypeResolutionContext,
-    context: &Context<'_, 'arena, A>,
-) -> FunctionLikeParameterMetadata
-where
-    A: Arena,
-{
+    context: &Context<'_, 'arena>,
+) -> FunctionLikeParameterMetadata {
     let name = VariableIdentifier(word(param.variable.name));
     let name_span = param.variable.span;
 
@@ -739,15 +721,12 @@ fn create_implicit_value_parameter(property_metadata: &PropertyMetadata, span: S
 }
 
 #[inline]
-pub fn scan_property_item<'arena, A>(
+pub fn scan_property_item<'arena>(
     property_item: &'arena PropertyItem<'arena>,
     classname: Word,
-    context: &Context<'_, 'arena, A>,
+    context: &Context<'_, 'arena>,
     scope: &NamespaceScope,
-) -> (VariableIdentifier, Span, bool, Option<TypeMetadata>)
-where
-    A: Arena,
-{
+) -> (VariableIdentifier, Span, bool, Option<TypeMetadata>) {
     // A PHP# property is named without `$` and runs as the PHP property of the same name.
     match property_item {
         PropertyItem::Abstract(property_abstract_item) => {

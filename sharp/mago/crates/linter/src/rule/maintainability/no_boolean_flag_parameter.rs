@@ -1,5 +1,4 @@
 use indoc::indoc;
-use mago_allocator::Arena;
 use schemars::JsonSchema;
 
 use mago_reporting::Annotation;
@@ -126,10 +125,7 @@ impl LintRule for NoBooleanFlagParameterRule {
         Self { meta: Self::meta(), cfg: settings.config }
     }
 
-    fn check<'arena, A>(&self, ctx: &mut LintContext<'_, 'arena, A>, node: Node<'_, 'arena>)
-    where
-        A: Arena,
-    {
+    fn check<'arena>(&self, ctx: &mut LintContext<'_, 'arena>, node: Node<'_, 'arena>) {
         let Node::FunctionLikeParameter(parameter) = node else {
             return;
         };
@@ -187,10 +183,7 @@ impl LintRule for NoBooleanFlagParameterRule {
 /// closure) for the node currently being linted, when it has a concrete block
 /// body. Arrow functions and bodiless declarations (abstract methods,
 /// interfaces) yield `None`.
-fn enclosing_function_like_body<'ctx, 'arena, A>(ctx: &LintContext<'ctx, 'arena, A>) -> Option<&'ctx Block<'arena>>
-where
-    A: Arena,
-{
+fn enclosing_function_like_body<'ctx, 'arena>(ctx: &LintContext<'ctx, 'arena>) -> Option<&'ctx Block<'arena>> {
     let mut depth = 0;
     while let Some(node) = ctx.get_nth_parent(depth) {
         if matches!(node, Node::Function(_) | Node::Method(_) | Node::Closure(_) | Node::ArrowFunction(_)) {

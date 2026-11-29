@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use mago_allocator::Arena;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::ttype::add_union_type;
 use mago_codex::ttype::atomic::TAtomic;
@@ -38,17 +37,14 @@ use crate::statement::function_like::known_type_or_error;
 use crate::utils::names::display_sharp_type;
 use crate::utils::names::is_prelude_stub;
 
-pub fn fetch_invocation_return_type<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub fn fetch_invocation_return_type<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     invocation: &Invocation<'ctx, '_, 'arena>,
     template_result: &TemplateResult,
     parameters: &WordMap<TUnion>,
-) -> Result<TUnion, AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<TUnion, AnalysisError> {
     record_resolved_return_type(context, artifacts, invocation, template_result, parameters);
     if context.dialect.is_sharp()
         && let Some(return_type) = fetch_list_wrap_return_type(context, artifacts, invocation)
@@ -136,15 +132,13 @@ where
 /// Records the type the PHP# call `invocation` of plain PHP resolves a conditional declared result to, as plain PHP
 /// gives it, so the bridge reads the value with the keys of that branch, spec section 12: `array_slice`'s
 /// `array<int, V>` for `$preserve_keys` `true` holds a list whose keys may have gaps, and its `list<V>` holds none.
-fn record_resolved_return_type<A>(
-    context: &Context<'_, '_, A>,
+fn record_resolved_return_type(
+    context: &Context<'_, '_>,
     artifacts: &mut AnalysisArtifacts,
     invocation: &Invocation<'_, '_, '_>,
     template_result: &TemplateResult,
     parameters: &WordMap<TUnion>,
-) where
-    A: Arena,
-{
+) {
     let Some(declared) = invocation.target.get_return_type() else {
         return;
     };
@@ -160,10 +154,7 @@ fn record_resolved_return_type<A>(
 
 /// Whether the PHP# call `invocation` runs plain PHP, whose result PHP# reads as `get_sharp_received_type` says. A
 /// method of the prelude's stubs of PHP#'s own classes gives what PHP# declares.
-fn gives_plain_result<A>(context: &Context<'_, '_, A>, invocation: &Invocation<'_, '_, '_>) -> bool
-where
-    A: Arena,
-{
+fn gives_plain_result(context: &Context<'_, '_>, invocation: &Invocation<'_, '_, '_>) -> bool {
     context.dialect.is_sharp()
         && invocation.target.get_function_like_metadata().is_some_and(|metadata| !metadata.flags.is_sharp())
         && !matches!(
@@ -177,14 +168,11 @@ where
 /// or a `Set` is one object, which `wrap` holds in a one-element `List` as any other value. `T` is the value's parts that
 /// are not lists plus the elements of its lists, or the value's whole type when every part of it is a list. A refused
 /// call keeps `List<T>`, so the code around it adds no second issue.
-fn fetch_list_wrap_return_type<A>(
-    context: &mut Context<'_, '_, A>,
+fn fetch_list_wrap_return_type(
+    context: &mut Context<'_, '_>,
     artifacts: &AnalysisArtifacts,
     invocation: &Invocation<'_, '_, '_>,
-) -> Option<TUnion>
-where
-    A: Arena,
-{
+) -> Option<TUnion> {
     if !is_method(&invocation.target, b"Sharp\\List", b"wrap") {
         return None;
     }
@@ -248,15 +236,12 @@ where
 /// Gives an engine function that makes a `Set`, as [`made_collection`] says, as the `Sharp\Internal\toSet` a `List<T>`'s
 /// `toSet` calls and the `Sharp\Internal\filterElements` a `Set<T>`'s `filter` calls, the type `Set<T>`. A docblock
 /// writes no `Set`, so they declare a list of the elements, and the call holds them as a `Set`.
-fn fetch_set_return_type<A>(
-    context: &Context<'_, '_, A>,
+fn fetch_set_return_type(
+    context: &Context<'_, '_>,
     invocation: &Invocation<'_, '_, '_>,
     template_result: &TemplateResult,
     parameters: &WordMap<TUnion>,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let declared = fetch_declared_invocation_return_type(context, invocation, template_result, parameters);
     let element_type =
         declared.get_single_array().map_or_else(get_mixed, |array| get_array_parameters(array, context.codebase).1);
@@ -267,15 +252,12 @@ where
 /// Gives an engine function that makes a `Map`, as [`made_collection`] says, the `Map` of the keys and values its
 /// declared array has, as `Map<int, T>` for the `Sharp\Internal\entries` a `List<T>`'s `entries` calls. A plain PHP
 /// function's `array<int, T>` reads as a `List`, so the call holds the values under their keys as a `Map`.
-fn fetch_map_return_type<A>(
-    context: &Context<'_, '_, A>,
+fn fetch_map_return_type(
+    context: &Context<'_, '_>,
     invocation: &Invocation<'_, '_, '_>,
     template_result: &TemplateResult,
     parameters: &WordMap<TUnion>,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let declared = fetch_declared_invocation_return_type(context, invocation, template_result, parameters);
     let (key_type, value_type) = declared
         .get_single_array()
@@ -343,15 +325,12 @@ fn is_method(target: &InvocationTarget<'_>, class: &[u8], method: &[u8]) -> bool
 
 /// Requests a custom return type from registered providers and reports provider issues.
 ///
-pub(crate) fn fetch_invocation_provider_return_type<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub(crate) fn fetch_invocation_provider_return_type<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &BlockContext<'ctx>,
     artifacts: &AnalysisArtifacts,
     invocation: &Invocation<'ctx, '_, 'arena>,
-) -> Option<TUnion>
-where
-    A: Arena,
-{
+) -> Option<TUnion> {
     let identifier = invocation.target.get_function_like_identifier()?;
 
     fetch_function_like_provider_return_type(context, block_context, artifacts, identifier, invocation)
@@ -362,16 +341,13 @@ where
 /// This permits dynamic method calls to match the method requested by the user
 /// while retaining `__call` or `__callStatic` as the invocation's native target.
 ///
-pub(crate) fn fetch_function_like_provider_return_type<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub(crate) fn fetch_function_like_provider_return_type<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &BlockContext<'ctx>,
     artifacts: &AnalysisArtifacts,
     identifier: &FunctionLikeIdentifier,
     invocation: &Invocation<'ctx, '_, 'arena>,
-) -> Option<TUnion>
-where
-    A: Arena,
-{
+) -> Option<TUnion> {
     if let Some(result) = context.plugin_registry.get_function_like_return_type(
         context.codebase,
         context.source_file,
@@ -394,15 +370,12 @@ where
 }
 
 /// Resolves the declared return type of an invocation without consulting providers.
-pub(crate) fn fetch_declared_invocation_return_type<A>(
-    context: &Context<'_, '_, A>,
+pub(crate) fn fetch_declared_invocation_return_type(
+    context: &Context<'_, '_>,
     invocation: &Invocation<'_, '_, '_>,
     template_result: &TemplateResult,
     parameters: &WordMap<TUnion>,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let mut resulting_type = if let Some(return_type) = invocation.target.get_return_type().cloned() {
         resolve_invocation_type(context, invocation, template_result, parameters, return_type)
     } else {

@@ -20,6 +20,7 @@ on:
     branches:
       - master
     paths:
+      - .github/actions/engine-packages/packages.txt
       - .github/workflows/base-images.yml
       - sharp/docker/Dockerfile
       - sharp/docker/tools/Dockerfile
@@ -27,6 +28,7 @@ on:
     branches:
       - master
     paths:
+      - .github/actions/engine-packages/packages.txt
       - .github/workflows/base-images.yml
       - sharp/docker/Dockerfile
       - sharp/docker/tools/Dockerfile
@@ -73,6 +75,53 @@ jobs:
           done
           echo "::error::No source gave $IMAGE, so $copy keeps the previous copy."
           exit 1
+  # The .deb files of the packages .github/actions/engine-packages installs, downloaded on each runner the engine builds
+  # on, so a job that builds the engine installs them from this registry and reads no Ubuntu mirror: three pull request
+  # runs failed on 11-29 when security.ubuntu.com didn't answer their apt-get (#1275). As MIRROR's copies, they are
+  # downloaded each day, so they take Ubuntu's security updates, and a failed download leaves the previous day's image.
+  # The image holds them FROM scratch under /debs, tagged by the list's blob hash and the architecture, and a pull
+  # request's run builds it and pushes nothing.
+  PACKAGES:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: git checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Log in to ghcr.io
+        if: ${{ github.event_name != 'pull_request' }}
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Download the engine's packages and push them under the list's blob hash
+        env:
+          ARCH: ${{ matrix.arch }}
+          PUSH: ${{ github.event_name != 'pull_request' }}
+        run: |
+          list=.github/actions/engine-packages/packages.txt
+          image="ghcr.io/heyjordanparker/php-sharp-engine-packages:$(git hash-object "$list")-$ARCH"
+          mapfile -t packages < "$list"
+          context="$RUNNER_TEMP/engine-packages"
+          mkdir -p "$context/debs/partial"
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --download-only \
+            -o "Dir::Cache::archives=$context/debs" "${packages[@]}"
+          sudo rm -r "$context/debs/partial" "$context/debs/lock"
+          ls "$context/debs"
+          printf 'FROM scratch\nCOPY debs/ /debs/\n' | docker build --tag "$image" --file - "$context"
+          if [[ $PUSH == true ]]; then
+            docker push "$image"
+          fi
   # The development image, sharp/docker's Dockerfile built from the copies, as CI builds it through BASE_IMAGE and
   # GOLANG_IMAGE. It is pushed under a blob hash, which sharp/docker/run pulls before it builds the image
   # itself: every hosted job that ran sharp/docker/run built it, 26 to 55 seconds of each on pull requests #337 and #338,

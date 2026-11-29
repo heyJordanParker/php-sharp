@@ -4,7 +4,6 @@ use std::sync::Arc;
 use itoa::Buffer as IntegerBuffer;
 use ryu::Buffer as FloatBuffer;
 
-use mago_allocator::Arena;
 use mago_codex::assertion::Assertion;
 use mago_codex::ttype::TType;
 use mago_codex::ttype::atomic::TAtomic;
@@ -54,8 +53,8 @@ use crate::reconciler::trigger_issue_for_impossible;
 use crate::utils::names::display_type;
 use crate::utils::php_emulation::numeric_string_equals_int;
 
-pub fn reconcile<A>(
-    context: &mut Context<'_, '_, A>,
+pub fn reconcile(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: Option<&TUnion>,
     key: Option<&[u8]>,
@@ -63,10 +62,7 @@ pub fn reconcile<A>(
     span: Option<&Span>,
     can_report_issues: bool,
     negated: bool,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let narrowed = narrow(context, assertion, existing_var_type, key, inside_loop, span, can_report_issues, negated);
 
     // Spec section 13: a value narrowed from a readonly value, as `shape is Circle c`, is readonly too.
@@ -78,8 +74,8 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
-fn narrow<A>(
-    context: &mut Context<'_, '_, A>,
+fn narrow(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: Option<&TUnion>,
     key: Option<&[u8]>,
@@ -87,10 +83,7 @@ fn narrow<A>(
     span: Option<&Span>,
     can_report_issues: bool,
     negated: bool,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let codebase = context.codebase;
     let is_negation = assertion.is_negation();
 
@@ -164,14 +157,11 @@ where
     get_mixed()
 }
 
-pub(crate) fn refine_atomic_with_union<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn refine_atomic_with_union(
+    context: &mut Context<'_, '_>,
     new_type: &TAtomic,
     existing_var_type: &TUnion,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     if new_type.is_mixed() {
         return existing_var_type.clone();
     }
@@ -309,14 +299,11 @@ where
     get_never()
 }
 
-fn intersect_union_with_atomic<A>(
-    context: &mut Context<'_, '_, A>,
+fn intersect_union_with_atomic(
+    context: &mut Context<'_, '_>,
     existing_var_type: &TUnion,
     new_type: &TAtomic,
-) -> Option<TUnion>
-where
-    A: Arena,
-{
+) -> Option<TUnion> {
     let mut acceptable_types = Vec::new();
 
     for existing_atomic in existing_var_type.types.as_ref() {
@@ -337,14 +324,11 @@ where
     None
 }
 
-pub(crate) fn intersect_atomic_with_atomic<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn intersect_atomic_with_atomic(
+    context: &mut Context<'_, '_>,
     first_type: &TAtomic,
     second_type: &TAtomic,
-) -> Option<TAtomic>
-where
-    A: Arena,
-{
+) -> Option<TAtomic> {
     // Under PHP#'s rules a `List` is never a `Map`, spec section 12, so a value plain PHP's `array<V>` gives, a `List<V>`
     // or a `Map<int|string, V>`, tested `is Map<int|string, V>` is the `Map` alone, and tested `is List<V>` the `List`.
     let is_map =
@@ -554,10 +538,7 @@ where
     None
 }
 
-fn intersect_atomic_with_callable<A>(context: &Context<'_, '_, A>, atomic: &TAtomic) -> Option<TAtomic>
-where
-    A: Arena,
-{
+fn intersect_atomic_with_callable(context: &Context<'_, '_>, atomic: &TAtomic) -> Option<TAtomic> {
     if let TAtomic::Scalar(TScalar::String(string)) = atomic {
         return Some(TAtomic::Scalar(TScalar::String(string.as_callable())));
     }
@@ -584,14 +565,7 @@ where
     Some(TAtomic::Derived(TDerived::Intersection(intersection)))
 }
 
-fn intersect_list_arrays<A>(
-    context: &mut Context<'_, '_, A>,
-    first_list: &TList,
-    second_list: &TList,
-) -> Option<TAtomic>
-where
-    A: Arena,
-{
+fn intersect_list_arrays(context: &mut Context<'_, '_>, first_list: &TList, second_list: &TList) -> Option<TAtomic> {
     let element_type = intersect_union_with_union(context, &first_list.element_type, &second_list.element_type);
 
     match (first_list.known_elements.as_ref(), second_list.known_elements.as_ref()) {
@@ -678,14 +652,11 @@ where
     }
 }
 
-fn intersect_keyed_arrays<A>(
-    context: &mut Context<'_, '_, A>,
+fn intersect_keyed_arrays(
+    context: &mut Context<'_, '_>,
     first_keyed_array: &TKeyedArray,
     second_keyed_array: &TKeyedArray,
-) -> Option<TAtomic>
-where
-    A: Arena,
-{
+) -> Option<TAtomic> {
     let known_non_list = first_keyed_array.known_non_list || second_keyed_array.known_non_list;
     let parameters = match (&first_keyed_array.parameters, &second_keyed_array.parameters) {
         (Some(first_parameters), Some(second_parameters)) => {
@@ -776,14 +747,11 @@ where
     }
 }
 
-pub(crate) fn intersect_union_with_union<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn intersect_union_with_union(
+    context: &mut Context<'_, '_>,
     type_1_param: &TUnion,
     type_2_param: &TUnion,
-) -> Option<TUnion>
-where
-    A: Arena,
-{
+) -> Option<TUnion> {
     match (type_1_param.is_single(), type_2_param.is_single()) {
         (true, true) => {
             intersect_atomic_with_atomic(context, type_1_param.get_single(), type_2_param.get_single()).map(wrap_atomic)
@@ -811,15 +779,12 @@ where
     }
 }
 
-fn intersect_contained_atomic_with_another<A>(
-    context: &mut Context<'_, '_, A>,
+fn intersect_contained_atomic_with_another(
+    context: &mut Context<'_, '_>,
     super_atomic: &TAtomic,
     sub_atomic: &TAtomic,
     generic_coercion: bool,
-) -> Option<TAtomic>
-where
-    A: Arena,
-{
+) -> Option<TAtomic> {
     if let TAtomic::Object(TObject::Enum(TEnum { case: Some(_), .. })) = sub_atomic {
         return Some(sub_atomic.clone());
     }
@@ -921,8 +886,8 @@ fn get_missing_type(assertion: &Assertion, key: Option<&[u8]>, inside_loop: bool
     get_mixed()
 }
 
-fn handle_literal_equality<A>(
-    context: &mut Context<'_, '_, A>,
+fn handle_literal_equality(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     assertion_type: &TAtomic,
     existing_var_type: &TUnion,
@@ -930,10 +895,7 @@ fn handle_literal_equality<A>(
     old_var_type_atom: Word,
     span: Option<&Span>,
     negated: bool,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     match assertion_type {
         TAtomic::Scalar(TScalar::Integer(TInteger::Literal(i))) => handle_literal_equality_with_int(
             context,
@@ -998,8 +960,8 @@ where
     }
 }
 
-fn handle_literal_equality_with_int<A>(
-    context: &mut Context<'_, '_, A>,
+fn handle_literal_equality_with_int(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     assertion_integer: i64,
     existing_var_type: &TUnion,
@@ -1007,10 +969,7 @@ fn handle_literal_equality_with_int<A>(
     old_var_type_atom: Word,
     span: Option<&Span>,
     negated: bool,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let literal_asserted_type = TAtomic::Scalar(TScalar::Integer(TInteger::Literal(assertion_integer)));
     let is_loose_equality = matches!(assertion, Assertion::IsEqual(_));
 
@@ -1115,8 +1074,8 @@ where
     get_never()
 }
 
-fn handle_literal_equality_with_str<A>(
-    context: &mut Context<'_, '_, A>,
+fn handle_literal_equality_with_str(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     assertion_str_val: &[u8],
     existing_var_type: &TUnion,
@@ -1124,10 +1083,7 @@ fn handle_literal_equality_with_str<A>(
     old_var_type_atom: Word,
     span: Option<&Span>,
     negated: bool,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let literal_asserted_type = TAtomic::Scalar(TScalar::literal_string(word(assertion_str_val)));
     let is_loose_equality = matches!(assertion, Assertion::IsEqual(_));
 
@@ -1224,8 +1180,8 @@ where
     get_never()
 }
 
-fn handle_literal_equality_with_class_string<A>(
-    context: &mut Context<'_, '_, A>,
+fn handle_literal_equality_with_class_string(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     assertion_class_string_val: Word,
     existing_var_type: &TUnion,
@@ -1233,10 +1189,7 @@ fn handle_literal_equality_with_class_string<A>(
     old_var_type_atom: Word,
     span: Option<&Span>,
     negated: bool,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let asserted_atomic =
         TAtomic::Scalar(TScalar::ClassLikeString(TClassLikeString::literal(assertion_class_string_val)));
 
@@ -1323,8 +1276,8 @@ where
     get_never()
 }
 
-fn handle_literal_equality_with_float<A>(
-    context: &mut Context<'_, '_, A>,
+fn handle_literal_equality_with_float(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     assertion_float_val: f64,
     existing_var_type: &TUnion,
@@ -1332,10 +1285,7 @@ fn handle_literal_equality_with_float<A>(
     old_var_type_atom: Word,
     span: Option<&Span>,
     negated: bool,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let literal_asserted_type = TAtomic::Scalar(TScalar::literal_float(assertion_float_val));
     let is_loose_equality = matches!(assertion, Assertion::IsEqual(_));
 
@@ -1437,8 +1387,8 @@ where
     get_never()
 }
 
-fn handle_literal_equality_with_bool<A>(
-    context: &mut Context<'_, '_, A>,
+fn handle_literal_equality_with_bool(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     assertion_bool_val: bool,
     existing_var_type: &TUnion,
@@ -1446,10 +1396,7 @@ fn handle_literal_equality_with_bool<A>(
     old_var_type_atom: Word,
     span: Option<&Span>,
     negated: bool,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let literal_asserted_type = TAtomic::Scalar(TScalar::Bool(TBool { value: Some(assertion_bool_val) }));
     let is_loose_equality = matches!(assertion, Assertion::IsEqual(_));
 

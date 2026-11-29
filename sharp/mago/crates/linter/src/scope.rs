@@ -51,11 +51,8 @@ pub enum Scope<'arena> {
 /// it pushes a new `Scope` onto this stack. When it exits that node, it pops the
 /// scope off. This allows rules to query the current context at any point.
 #[derive(Debug, Clone, Eq, PartialEq)]
-pub struct ScopeStack<'arena, A>
-where
-    A: Arena,
-{
-    stack: Vec<'arena, Scope<'arena>, A>,
+pub struct ScopeStack<'arena> {
+    stack: Vec<'arena, Scope<'arena>, LocalArena>,
 }
 
 impl FunctionLikeScope<'_> {
@@ -74,10 +71,7 @@ impl<'arena> Scope<'arena> {
     /// Creates a `Scope` from a CST `Node` if that node defines a new scope.
     ///
     /// Returns `None` if the node does not define a scope.
-    pub fn for_node<'ast, A>(ctx: &LintContext<'_, 'arena, A>, node: Node<'ast, 'arena>) -> Option<Self>
-    where
-        A: Arena,
-    {
+    pub fn for_node<'ast>(ctx: &LintContext<'_, 'arena>, node: Node<'ast, 'arena>) -> Option<Self> {
         Some(match node {
             Node::Namespace(namespace) => {
                 let namespace_name = namespace
@@ -134,13 +128,10 @@ impl<'arena> Scope<'arena> {
     }
 }
 
-impl<'arena, A> ScopeStack<'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> ScopeStack<'arena> {
     /// Creates a new, empty scope stack.
     #[must_use]
-    pub fn new_in(arena: &'arena A) -> Self {
+    pub fn new_in(arena: &'arena LocalArena) -> Self {
         Self { stack: Vec::with_capacity_in(4, arena) }
     }
 

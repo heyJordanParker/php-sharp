@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_codex::metadata::function_like::FunctionLikeMetadata;
 use mago_reporting::Annotation;
 use mago_reporting::Issue;
@@ -18,14 +17,12 @@ use mago_bytes::BytesDisplay;
 
 const FUNC_GET_ARGS: &[u8] = b"func_get_args";
 
-pub fn check_unused_params<'ctx, 'ast, 'arena, A>(
+pub fn check_unused_params<'ctx, 'ast, 'arena>(
     metadata: &'ctx FunctionLikeMetadata,
     params: &'ast [FunctionLikeParameter<'arena>],
     body: FunctionLikeBody<'ast, 'arena>,
-    ctx: &mut Context<'ctx, 'arena, A>,
-) where
-    A: Arena,
-{
+    ctx: &mut Context<'ctx, 'arena>,
+) {
     match body {
         FunctionLikeBody::Statements(statements, _) => {
             if utils::potentially_contains_function_call(statements, FUNC_GET_ARGS, ctx) {
@@ -79,14 +76,12 @@ pub fn check_unused_params<'ctx, 'ast, 'arena, A>(
     }
 }
 
-fn report_parameter<'arena, A>(
+fn report_parameter<'arena>(
     parameter: &FunctionLikeParameter<'arena>,
     function_like: Span,
-    context: &mut Context<'_, 'arena, A>,
+    context: &mut Context<'_, 'arena>,
     kind: &'static str,
-) where
-    A: Arena,
-{
+) {
     if parameter.ampersand.is_some() {
         return;
     }
@@ -118,7 +113,6 @@ fn report_parameter<'arena, A>(
 
 pub mod utils {
     use foldhash::HashSet;
-    use mago_allocator::Arena;
     use mago_syntax::cst::Expression;
     use mago_syntax::cst::Statement;
     use mago_syntax::walker::Walker;
@@ -151,14 +145,11 @@ pub mod utils {
         is_super_global_variable(name) || b"$this" == name
     }
 
-    pub fn potentially_contains_function_call<'arena, A>(
+    pub fn potentially_contains_function_call<'arena>(
         block: &[Statement<'arena>],
         function_name: &'static [u8],
-        context: &Context<'_, 'arena, A>,
-    ) -> bool
-    where
-        A: Arena,
-    {
+        context: &Context<'_, 'arena>,
+    ) -> bool {
         let mut context = (false, context);
 
         let walker = FunctionCallWalker(function_name);
@@ -173,14 +164,11 @@ pub mod utils {
         context.0
     }
 
-    pub fn expression_potentially_contains_function_call<'arena, A>(
+    pub fn expression_potentially_contains_function_call<'arena>(
         expression: &Expression<'arena>,
         function_name: &'static [u8],
-        context: &Context<'_, 'arena, A>,
-    ) -> bool
-    where
-        A: Arena,
-    {
+        context: &Context<'_, 'arena>,
+    ) -> bool {
         let mut context = (false, context);
 
         FunctionCallWalker(function_name).walk_expression(expression, &mut context);
@@ -188,14 +176,11 @@ pub mod utils {
         context.0
     }
 
-    pub fn is_variable_used_in_expression<'arena, A>(
+    pub fn is_variable_used_in_expression<'arena>(
         expression: &Expression<'arena>,
-        context: &Context<'_, 'arena, A>,
+        context: &Context<'_, 'arena>,
         variable: &'arena [u8],
-    ) -> bool
-    where
-        A: Arena,
-    {
+    ) -> bool {
         use crate::statement::function_like::unused_parameter::utils::internal::VariableReference;
         use crate::statement::function_like::unused_parameter::utils::internal::VariableWalker;
 
@@ -232,13 +217,10 @@ pub mod utils {
         false
     }
 
-    pub fn get_foreign_variable_names<'arena, A>(
+    pub fn get_foreign_variable_names<'arena>(
         stmts: &[Statement<'arena>],
-        context: &Context<'_, 'arena, A>,
-    ) -> Vec<ForeignVariable<'arena>>
-    where
-        A: Arena,
-    {
+        context: &Context<'_, 'arena>,
+    ) -> Vec<ForeignVariable<'arena>> {
         use internal::VariableReference;
         use internal::VariableWalker;
 
@@ -283,7 +265,6 @@ pub mod utils {
 
     pub(super) mod internal {
         use super::is_predefined_variable;
-        use mago_allocator::Arena;
         use mago_names::ResolvedNames;
         use mago_names::binding::Binding;
 
@@ -332,8 +313,8 @@ pub mod utils {
             Unset(&'arena [u8]),
         }
 
-        pub(super) type VariableWalkerState<'local, 'ctx, 'arena, A> =
-            (Vec<VariableReference<'arena>>, &'local Context<'ctx, 'arena, A>, usize);
+        pub(super) type VariableWalkerState<'local, 'ctx, 'arena> =
+            (Vec<VariableReference<'arena>>, &'local Context<'ctx, 'arena>, usize);
 
         #[derive(Debug)]
         pub(super) struct VariableWalker;
@@ -341,11 +322,8 @@ pub mod utils {
         #[derive(Debug)]
         pub(super) struct FunctionCallWalker(pub &'static [u8]);
 
-        impl<'ast, 'arena, A> Walker<'ast, 'arena, VariableWalkerState<'_, '_, 'arena, A>> for VariableWalker
-        where
-            A: Arena,
-        {
-            fn walk_if(&self, r#if: &'ast If<'arena>, context: &mut VariableWalkerState<'_, '_, 'arena, A>) {
+        impl<'ast, 'arena> Walker<'ast, 'arena, VariableWalkerState<'_, '_, 'arena>> for VariableWalker {
+            fn walk_if(&self, r#if: &'ast If<'arena>, context: &mut VariableWalkerState<'_, '_, 'arena>) {
                 self.walk_expression(r#if.condition, context);
 
                 context.2 += 1;
@@ -353,7 +331,7 @@ pub mod utils {
                 context.2 -= 1;
             }
 
-            fn walk_for(&self, r#for: &'ast For<'arena>, context: &mut VariableWalkerState<'_, '_, 'arena, A>) {
+            fn walk_for(&self, r#for: &'ast For<'arena>, context: &mut VariableWalkerState<'_, '_, 'arena>) {
                 if let Some(declaration) = &r#for.declaration {
                     self.walk_local_declaration(declaration, context);
                 }
@@ -375,7 +353,7 @@ pub mod utils {
                 context.2 -= 1;
             }
 
-            fn walk_while(&self, r#while: &'ast While<'arena>, context: &mut VariableWalkerState<'_, '_, 'arena, A>) {
+            fn walk_while(&self, r#while: &'ast While<'arena>, context: &mut VariableWalkerState<'_, '_, 'arena>) {
                 self.walk_expression(r#while.condition, context);
                 context.2 += 1;
                 self.walk_while_body(&r#while.body, context);
@@ -385,7 +363,7 @@ pub mod utils {
             fn walk_do_while(
                 &self,
                 do_while: &'ast DoWhile<'arena>,
-                context: &mut VariableWalkerState<'_, '_, 'arena, A>,
+                context: &mut VariableWalkerState<'_, '_, 'arena>,
             ) {
                 context.2 += 1;
                 self.walk_statement(do_while.statement, context);
@@ -396,7 +374,7 @@ pub mod utils {
             fn walk_match_expression_arm(
                 &self,
                 match_expression_arm: &'ast MatchExpressionArm<'arena>,
-                context: &mut VariableWalkerState<'_, '_, 'arena, A>,
+                context: &mut VariableWalkerState<'_, '_, 'arena>,
             ) {
                 for c in &match_expression_arm.conditions {
                     self.walk_expression(c, context);
@@ -410,7 +388,7 @@ pub mod utils {
             fn walk_match_default_arm(
                 &self,
                 match_default_arm: &'ast MatchDefaultArm<'arena>,
-                context: &mut VariableWalkerState<'_, '_, 'arena, A>,
+                context: &mut VariableWalkerState<'_, '_, 'arena>,
             ) {
                 context.2 += 1;
                 self.walk_expression(match_default_arm.expression, context);
@@ -420,7 +398,7 @@ pub mod utils {
             fn walk_switch_expression_case(
                 &self,
                 switch_expression_case: &'ast SwitchExpressionCase<'arena>,
-                context: &mut VariableWalkerState<'_, '_, 'arena, A>,
+                context: &mut VariableWalkerState<'_, '_, 'arena>,
             ) {
                 self.walk_expression(switch_expression_case.expression, context);
                 context.2 += 1;
@@ -433,7 +411,7 @@ pub mod utils {
             fn walk_switch_default_case(
                 &self,
                 switch_default_case: &'ast SwitchDefaultCase<'arena>,
-                context: &mut VariableWalkerState<'_, '_, 'arena, A>,
+                context: &mut VariableWalkerState<'_, '_, 'arena>,
             ) {
                 context.2 += 1;
                 for statement in &switch_default_case.statements {
@@ -445,7 +423,7 @@ pub mod utils {
             fn walk_in_try_catch_clause(
                 &self,
                 try_catch_clause: &'ast TryCatchClause<'arena>,
-                context: &mut VariableWalkerState<'_, '_, 'arena, A>,
+                context: &mut VariableWalkerState<'_, '_, 'arena>,
             ) {
                 if let Some(variable) = &try_catch_clause.variable {
                     context.0.push(VariableReference::Assign(variable.name, true));
@@ -457,7 +435,7 @@ pub mod utils {
             fn walk_out_try_catch_clause(
                 &self,
                 _try_catch_clause: &'ast TryCatchClause<'arena>,
-                context: &mut VariableWalkerState<'_, '_, 'arena, A>,
+                context: &mut VariableWalkerState<'_, '_, 'arena>,
             ) {
                 context.2 -= 1;
             }
@@ -465,7 +443,7 @@ pub mod utils {
             fn walk_in_foreach_value_target(
                 &self,
                 foreach_value_target: &'ast ForeachValueTarget<'arena>,
-                context: &mut VariableWalkerState<'_, '_, 'arena, A>,
+                context: &mut VariableWalkerState<'_, '_, 'arena>,
             ) {
                 scan_expression_for_assignment(
                     foreach_value_target.value,
@@ -478,7 +456,7 @@ pub mod utils {
             fn walk_in_foreach_key_value_target(
                 &self,
                 foreach_key_value_target: &'ast ForeachKeyValueTarget<'arena>,
-                context: &mut VariableWalkerState<'_, '_, 'arena, A>,
+                context: &mut VariableWalkerState<'_, '_, 'arena>,
             ) {
                 let resolved_names = context.1.resolved_names;
                 scan_expression_for_assignment(foreach_key_value_target.key, &mut context.0, true, resolved_names);
@@ -488,7 +466,7 @@ pub mod utils {
             fn walk_in_static_concrete_item(
                 &self,
                 static_concrete_item: &'ast StaticConcreteItem<'arena>,
-                context: &mut VariableWalkerState<'_, '_, 'arena, A>,
+                context: &mut VariableWalkerState<'_, '_, 'arena>,
             ) {
                 context.0.push(VariableReference::Assign(static_concrete_item.variable.name, context.2 > 0));
             }
@@ -496,16 +474,12 @@ pub mod utils {
             fn walk_in_static_abstract_item(
                 &self,
                 static_abstract_item: &'ast StaticAbstractItem<'arena>,
-                context: &mut VariableWalkerState<'_, '_, 'arena, A>,
+                context: &mut VariableWalkerState<'_, '_, 'arena>,
             ) {
                 context.0.push(VariableReference::Assign(static_abstract_item.variable.name, context.2 > 0));
             }
 
-            fn walk_in_global(
-                &self,
-                global: &'ast Global<'arena>,
-                context: &mut VariableWalkerState<'_, '_, 'arena, A>,
-            ) {
+            fn walk_in_global(&self, global: &'ast Global<'arena>, context: &mut VariableWalkerState<'_, '_, 'arena>) {
                 for variable in &global.variables {
                     let Variable::Direct(variable) = variable else {
                         continue;
@@ -517,7 +491,7 @@ pub mod utils {
             fn walk_conditional(
                 &self,
                 conditional: &'ast Conditional<'arena>,
-                context: &mut VariableWalkerState<'_, '_, 'arena, A>,
+                context: &mut VariableWalkerState<'_, '_, 'arena>,
             ) {
                 self.walk_expression(conditional.condition, context);
 
@@ -529,7 +503,7 @@ pub mod utils {
                 context.2 -= 1;
             }
 
-            fn walk_binary(&self, binary: &'ast Binary<'arena>, context: &mut VariableWalkerState<'_, '_, 'arena, A>) {
+            fn walk_binary(&self, binary: &'ast Binary<'arena>, context: &mut VariableWalkerState<'_, '_, 'arena>) {
                 self.walk_expression(binary.lhs, context);
 
                 if !binary.operator.is_null_coalesce() && !binary.operator.is_logical() {
@@ -545,7 +519,7 @@ pub mod utils {
             fn walk_assignment(
                 &self,
                 assignment: &'ast Assignment<'arena>,
-                context: &mut VariableWalkerState<'_, '_, 'arena, A>,
+                context: &mut VariableWalkerState<'_, '_, 'arena>,
             ) {
                 self.walk_expression(assignment.rhs, context);
 
@@ -580,7 +554,7 @@ pub mod utils {
             fn walk_in_direct_variable(
                 &self,
                 direct_variable: &'ast DirectVariable<'arena>,
-                context: &mut VariableWalkerState<'_, '_, 'arena, A>,
+                context: &mut VariableWalkerState<'_, '_, 'arena>,
             ) {
                 if !is_predefined_variable(direct_variable.name) {
                     context.0.push(VariableReference::Use(direct_variable.name));
@@ -590,18 +564,14 @@ pub mod utils {
             fn walk_in_constant_access(
                 &self,
                 constant_access: &'ast ConstantAccess<'arena>,
-                context: &mut VariableWalkerState<'_, '_, 'arena, A>,
+                context: &mut VariableWalkerState<'_, '_, 'arena>,
             ) {
                 if let Some(Binding::Local(_)) = context.1.resolved_names.binding(&constant_access.name) {
                     context.0.push(VariableReference::Use(constant_access.name.value()));
                 }
             }
 
-            fn walk_closure(
-                &self,
-                closure: &'ast Closure<'arena>,
-                context: &mut VariableWalkerState<'_, '_, 'arena, A>,
-            ) {
+            fn walk_closure(&self, closure: &'ast Closure<'arena>, context: &mut VariableWalkerState<'_, '_, 'arena>) {
                 if let Some(use_clause) = &closure.use_clause {
                     for use_clause_variable in &use_clause.variables {
                         context.0.push(VariableReference::Use(use_clause_variable.variable.name));
@@ -612,7 +582,7 @@ pub mod utils {
             fn walk_in_arrow_function(
                 &self,
                 arrow_function: &'ast ArrowFunction<'arena>,
-                context: &mut VariableWalkerState<'_, '_, 'arena, A>,
+                context: &mut VariableWalkerState<'_, '_, 'arena>,
             ) {
                 for parameter in &arrow_function.parameter_list.parameters {
                     context.0.push(VariableReference::Assign(parameter.variable.name, false));
@@ -622,7 +592,7 @@ pub mod utils {
             fn walk_out_arrow_function(
                 &self,
                 arrow_function: &'ast ArrowFunction<'arena>,
-                context: &mut VariableWalkerState<'_, '_, 'arena, A>,
+                context: &mut VariableWalkerState<'_, '_, 'arena>,
             ) {
                 for parameter in &arrow_function.parameter_list.parameters {
                     context.0.push(VariableReference::Unset(parameter.variable.name));
@@ -633,7 +603,7 @@ pub mod utils {
             fn walk_anonymous_class(
                 &self,
                 anonymous_class: &'ast AnonymousClass<'arena>,
-                context: &mut VariableWalkerState<'_, '_, 'arena, A>,
+                context: &mut VariableWalkerState<'_, '_, 'arena>,
             ) {
                 if let Some(argument_list) = anonymous_class.argument_list.as_ref() {
                     self.walk_partial_argument_list(argument_list, context);
@@ -641,84 +611,57 @@ pub mod utils {
             }
 
             #[inline]
-            fn walk_namespace(&self, _: &'ast Namespace<'arena>, _: &mut VariableWalkerState<'_, '_, 'arena, A>)
-            where
-                A: Arena,
-            {
-            }
+            fn walk_namespace(&self, _: &'ast Namespace<'arena>, _: &mut VariableWalkerState<'_, '_, 'arena>) {}
 
             #[inline]
-            fn walk_class(&self, _: &'ast Class<'arena>, _: &mut VariableWalkerState<'_, '_, 'arena, A>)
-            where
-                A: Arena,
-            {
-            }
+            fn walk_class(&self, _: &'ast Class<'arena>, _: &mut VariableWalkerState<'_, '_, 'arena>) {}
 
             #[inline]
-            fn walk_interface(&self, _: &'ast Interface<'arena>, _: &mut VariableWalkerState<'_, '_, 'arena, A>)
-            where
-                A: Arena,
-            {
-            }
+            fn walk_interface(&self, _: &'ast Interface<'arena>, _: &mut VariableWalkerState<'_, '_, 'arena>) {}
 
             #[inline]
-            fn walk_trait(&self, _: &'ast Trait<'arena>, _: &mut VariableWalkerState<'_, '_, 'arena, A>)
-            where
-                A: Arena,
-            {
-            }
+            fn walk_trait(&self, _: &'ast Trait<'arena>, _: &mut VariableWalkerState<'_, '_, 'arena>) {}
 
             #[inline]
-            fn walk_enum(&self, _: &'ast Enum<'arena>, _: &mut VariableWalkerState<'_, '_, 'arena, A>)
-            where
-                A: Arena,
-            {
-            }
+            fn walk_enum(&self, _: &'ast Enum<'arena>, _: &mut VariableWalkerState<'_, '_, 'arena>) {}
 
             #[inline]
-            fn walk_function(&self, _: &'ast Function<'arena>, _: &mut VariableWalkerState<'_, '_, 'arena, A>)
-            where
-                A: Arena,
-            {
-            }
+            fn walk_function(&self, _: &'ast Function<'arena>, _: &mut VariableWalkerState<'_, '_, 'arena>) {}
         }
 
-        impl<'ast, 'arena, A> Walker<'ast, 'arena, (bool, &Context<'_, 'arena, A>)> for FunctionCallWalker
-        where
-            A: Arena,
-        {
-            fn walk_in_call(&self, call: &'ast Call<'arena>, context: &mut (bool, &Context<'_, 'arena, A>)) {
+        impl<'ast, 'arena> Walker<'ast, 'arena, (bool, &Context<'_, 'arena>)> for FunctionCallWalker {
+            fn walk_in_call(&self, call: &'ast Call<'arena>, context: &mut (bool, &Context<'_, 'arena>)) {
                 context.0 = context.0
                     || NamedCall::from_call(context.1.resolved_names, context.1.codebase, call)
                         .is_some_and(|call| call.calls(&[self.0]));
             }
 
             #[inline]
-            fn walk_closure(&self, _: &'ast Closure<'arena>, _: &mut (bool, &Context<'_, 'arena, A>)) {}
+            fn walk_closure(&self, _: &'ast Closure<'arena>, _: &mut (bool, &Context<'_, 'arena>)) {}
 
             #[inline]
-            fn walk_arrow_function(&self, _: &'ast ArrowFunction<'arena>, _: &mut (bool, &Context<'_, 'arena, A>)) {}
+            fn walk_arrow_function(&self, _: &'ast ArrowFunction<'arena>, _: &mut (bool, &Context<'_, 'arena>)) {}
 
             #[inline]
-            fn walk_namespace(&self, _: &'ast Namespace<'arena>, _: &mut (bool, &Context<'_, 'arena, A>)) {}
+            fn walk_namespace(&self, _: &'ast Namespace<'arena>, _: &mut (bool, &Context<'_, 'arena>)) {}
 
             #[inline]
-            fn walk_class(&self, _: &'ast Class<'arena>, _: &mut (bool, &Context<'_, 'arena, A>)) {}
+            fn walk_class(&self, _: &'ast Class<'arena>, _: &mut (bool, &Context<'_, 'arena>)) {}
 
             #[inline]
-            fn walk_interface(&self, _: &'ast Interface<'arena>, _: &mut (bool, &Context<'_, 'arena, A>)) {}
+            fn walk_interface(&self, _: &'ast Interface<'arena>, _: &mut (bool, &Context<'_, 'arena>)) {}
 
             #[inline]
-            fn walk_trait(&self, _: &'ast Trait<'arena>, _: &mut (bool, &Context<'_, 'arena, A>)) {}
+            fn walk_trait(&self, _: &'ast Trait<'arena>, _: &mut (bool, &Context<'_, 'arena>)) {}
 
             #[inline]
-            fn walk_enum(&self, _: &'ast Enum<'arena>, _: &mut (bool, &Context<'_, 'arena, A>)) {}
+            fn walk_enum(&self, _: &'ast Enum<'arena>, _: &mut (bool, &Context<'_, 'arena>)) {}
 
             #[inline]
-            fn walk_function(&self, _: &'ast Function<'arena>, _: &mut (bool, &Context<'_, 'arena, A>)) {}
+            fn walk_function(&self, _: &'ast Function<'arena>, _: &mut (bool, &Context<'_, 'arena>)) {}
 
             #[inline]
-            fn walk_anonymous_class(&self, _: &'ast AnonymousClass<'arena>, _: &mut (bool, &Context<'_, 'arena, A>)) {}
+            fn walk_anonymous_class(&self, _: &'ast AnonymousClass<'arena>, _: &mut (bool, &Context<'_, 'arena>)) {}
         }
 
         fn scan_expression_for_assignment<'arena>(

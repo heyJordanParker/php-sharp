@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::is_sealed_class;
 use mago_codex::metadata::CodebaseMetadata;
@@ -64,15 +63,12 @@ use crate::utils::names::display_member;
 use crate::utils::quoted_source;
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for StaticMethodCall<'arena> {
-    fn analyze<'ctx, A>(
+    fn analyze<'ctx>(
         &'ast self,
-        context: &mut Context<'ctx, 'arena, A>,
+        context: &mut Context<'ctx, 'arena>,
         block_context: &mut BlockContext<'ctx>,
         artifacts: &mut AnalysisArtifacts,
-    ) -> Result<(), AnalysisError>
-    where
-        A: Arena,
-    {
+    ) -> Result<(), AnalysisError> {
         let call = StaticCall {
             class: self.class,
             method: &self.method,
@@ -87,16 +83,13 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for StaticMethodCall<'arena> {
 /// Analyzes a static method call from its parts, whether PHP wrote it as `Class::m()` or PHP# as `Class.m()`, with
 /// the type arguments PHP# writes as `Class.m<A>()`.
 #[allow(clippy::expect_used)]
-pub(crate) fn analyze_static_method_call<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub(crate) fn analyze_static_method_call<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     call: StaticCall<'_, 'arena>,
     type_arguments: Option<&TypeArgumentList<'arena>>,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     if context.plugin_registry.has_static_method_call_hooks() {
         let mut hook_context = HookContext::new(context, block_context, artifacts);
         let result = context.plugin_registry.before_static_method_call(&call, &mut hook_context)?;
@@ -494,10 +487,7 @@ enum UnwritableJson {
 /// an `int`, a `string`, a backed enum case, or a struct backed by an `int` or a `string`. A struct or class writes the fields its
 /// `parse` reads from its properties, so a main constructor parameter that holds no property can't be written. An
 /// `Any` is decided where it runs.
-fn unwritable_json<A>(context: &Context<'_, '_, A>, value: &TUnion, visiting: &mut Vec<Word>) -> Option<UnwritableJson>
-where
-    A: Arena,
-{
+fn unwritable_json(context: &Context<'_, '_>, value: &TUnion, visiting: &mut Vec<Word>) -> Option<UnwritableJson> {
     let codebase = context.codebase;
     value.types.iter().find_map(|atomic| match get_sharp_type(atomic)? {
         SharpType::List(element) | SharpType::Set(element) | SharpType::Iterable(element) => {

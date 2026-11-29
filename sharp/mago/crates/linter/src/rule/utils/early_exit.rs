@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_reporting::Annotation;
 use mago_reporting::Issue;
 use mago_reporting::Level;
@@ -27,16 +26,14 @@ pub struct EarlyExitPattern {
     pub is_early_exit_statement: fn(&Statement) -> bool,
 }
 
-pub fn check_early_exit<A>(
-    ctx: &mut LintContext<'_, '_, A>,
+pub fn check_early_exit(
+    ctx: &mut LintContext<'_, '_>,
     level: Level,
     if_stmt: &If,
     subject_span: Span,
     max_allowed_statements: usize,
     pattern: &EarlyExitPattern,
-) where
-    A: Arena,
-{
+) {
     let has_else = match &if_stmt.body {
         IfBody::Statement(body) => !body.else_if_clauses.is_empty() || body.else_clause.is_some(),
         IfBody::ColonDelimited(body) => !body.else_if_clauses.is_empty() || body.else_clause.is_some(),

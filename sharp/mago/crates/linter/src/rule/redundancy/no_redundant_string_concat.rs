@@ -1,5 +1,4 @@
 use indoc::indoc;
-use mago_allocator::Arena;
 use mago_syntax::cst::LiteralString;
 use schemars::JsonSchema;
 
@@ -87,10 +86,7 @@ impl LintRule for NoRedundantStringConcatRule {
         Self { meta: Self::meta(), cfg: settings.config }
     }
 
-    fn check<'arena, A>(&self, ctx: &mut LintContext<'_, 'arena, A>, node: Node<'_, 'arena>)
-    where
-        A: Arena,
-    {
+    fn check<'arena>(&self, ctx: &mut LintContext<'_, 'arena>, node: Node<'_, 'arena>) {
         let Node::Binary(binary) = node else {
             return;
         };
@@ -172,10 +168,7 @@ fn collect_concatenation_operands<'arena>(binary: &Binary<'arena>, operands: &mu
     operands.push(binary.rhs);
 }
 
-fn pair_can_be_merged<A>(ctx: &LintContext<'_, '_, A>, left: &LiteralString<'_>, right: &LiteralString<'_>) -> bool
-where
-    A: Arena,
-{
+fn pair_can_be_merged(ctx: &LintContext<'_, '_>, left: &LiteralString<'_>, right: &LiteralString<'_>) -> bool {
     if left.kind != right.kind {
         return false;
     }

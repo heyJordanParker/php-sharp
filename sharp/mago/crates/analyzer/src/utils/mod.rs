@@ -1,5 +1,4 @@
 use diffy::PatchFormatter;
-use mago_allocator::Arena;
 
 use mago_codex::ttype::TType;
 use mago_codex::ttype::atomic::TAtomic;
@@ -56,10 +55,7 @@ pub mod template;
 /// # Returns
 ///
 /// An `Option<String>` containing the formatted diff if both types are complex, or `None` otherwise.
-pub fn get_type_diff<A>(context: &Context<'_, '_, A>, container: &TUnion, input: &TUnion) -> Option<String>
-where
-    A: Arena,
-{
+pub fn get_type_diff(context: &Context<'_, '_>, container: &TUnion, input: &TUnion) -> Option<String> {
     if !container.is_complex() || !input.is_complex() {
         return None;
     }
@@ -105,14 +101,7 @@ pub fn int_refused_for_float<'expression, 'arena>(
 /// Reports `value`, a PHP# `int` that lands where `declared` expects a `float`, with the `code` of the place it lands.
 /// The message quotes the one fix for the code written: an int literal's float form, as "write 2.0", or a cast around
 /// the expression, as "convert with (float) count".
-pub fn report_int_for_float<A>(
-    context: &mut Context<'_, '_, A>,
-    code: IssueCode,
-    value: &Expression<'_>,
-    declared: &TUnion,
-) where
-    A: Arena,
-{
+pub fn report_int_for_float(context: &mut Context<'_, '_>, code: IssueCode, value: &Expression<'_>, declared: &TUnion) {
     let fix = match float_literal(value) {
         Some(float) => format!("write {float}"),
         None => format!("convert with {}", float_cast(context, value)),
@@ -129,15 +118,12 @@ pub fn report_int_for_float<A>(
 /// Spec section 12: "A `List` variable passed there is a compile error, and where a `Set` is expected the error names
 /// `toSet()`." Gives `issue`, the refusal of `value` of the type `given` where `declared` goes, with the help that
 /// writes the conversion, as "write `picked.toSet()`", and as it is for any other value.
-pub fn with_set_conversion_help<A>(
-    context: &Context<'_, '_, A>,
+pub fn with_set_conversion_help(
+    context: &Context<'_, '_>,
     value: Option<&Expression<'_>>,
     (declared, given): (&TUnion, &TUnion),
     issue: Issue,
-) -> Issue
-where
-    A: Arena,
-{
+) -> Issue {
     let is_list = !given.types.is_empty()
         && given.types.iter().all(|atomic| matches!(atomic, TAtomic::Array(TArray::List(_)) | TAtomic::Null));
     let expects_set = declared.types.iter().any(|atomic| matches!(atomic, TAtomic::Array(TArray::Set(_))));
@@ -156,16 +142,13 @@ where
 /// - a function plain PHP returns with no types declared, as an untyped `\Closure`, which arrives as `Any?` arrives,
 ///   and fits only once an `extern` line states its type, which the message names, spec section 21,
 /// - a plain PHP `callable`, which may be a function's name or an array.
-pub fn with_function_fit_message<A>(
-    context: &Context<'_, '_, A>,
+pub fn with_function_fit_message(
+    context: &Context<'_, '_>,
     artifacts: &AnalysisArtifacts,
     value: Option<&Expression<'_>>,
     (declared, given): (&TUnion, &TUnion),
     mut issue: Issue,
-) -> Issue
-where
-    A: Arena,
-{
+) -> Issue {
     let (Some(value), [TAtomic::Callable(TCallable::Signature(declared_signature))]) = (value, declared.types.as_ref())
     else {
         return issue;
@@ -240,17 +223,15 @@ where
 /// section 13, with the `code` of the place it lands. `action` says what the code does with it, as "pass order to
 /// this.save", and `fix` follows "is readonly" with the `readonly` to declare, as ". Declare it `readonly Order o`.", or
 /// why there is none. A function value names the parameter or the return that would lose it instead.
-pub fn report_dropped_readonly<A>(
-    context: &mut Context<'_, '_, A>,
+pub fn report_dropped_readonly(
+    context: &mut Context<'_, '_>,
     block_context: &BlockContext<'_>,
     code: IssueCode,
     value: &Expression<'_>,
     (declared, given): (&TUnion, &TUnion),
     action: &str,
     fix: &str,
-) where
-    A: Arena,
-{
+) {
     let writer = names::readonly_writer(block_context.scope.get_function_like());
     let quoted = quoted_source(context, value.span());
     let dropped = given.types.iter().find_map(|given| {
@@ -290,10 +271,7 @@ pub fn report_dropped_readonly<A>(
 /// The cast that makes `value` a `float`, around its source text, as `(float) count`. A cast binds tighter than any
 /// binary, ternary or assignment operator, so only an operand that binds at least as tightly as the cast is quoted
 /// bare, and `a + b` gives `(float) (a + b)`.
-pub(crate) fn float_cast<A>(context: &Context<'_, '_, A>, value: &Expression<'_>) -> String
-where
-    A: Arena,
-{
+pub(crate) fn float_cast(context: &Context<'_, '_>, value: &Expression<'_>) -> String {
     let text = quoted_source(context, value.span());
 
     if matches!(
@@ -318,14 +296,11 @@ where
 /// constant, a member of a value fixed at compile time, as a backed case's `.value`, or a join of them. The check reads
 /// declared types, so a member read through a value from data, as `limit.value`, is its member's declared `string`,
 /// whatever strings its type lists.
-pub(crate) fn is_compile_time_string<A>(
-    context: &Context<'_, '_, A>,
+pub(crate) fn is_compile_time_string(
+    context: &Context<'_, '_>,
     artifacts: &AnalysisArtifacts,
     expression: &Expression<'_>,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     artifacts.get_expression_type(expression).is_some_and(|value| {
         !value.types.is_empty()
             && value
@@ -337,10 +312,7 @@ where
 
 /// Whether each member `expression` reads, itself or as a part of a join, a `??` or a conditional, is read from a value
 /// fixed at compile time.
-fn reads_no_member_of_data<A>(context: &Context<'_, '_, A>, expression: &Expression<'_>) -> bool
-where
-    A: Arena,
-{
+fn reads_no_member_of_data(context: &Context<'_, '_>, expression: &Expression<'_>) -> bool {
     match expression.unparenthesized() {
         Expression::Access(
             Access::Property(PropertyAccess { object, .. })
@@ -359,10 +331,7 @@ where
 
 /// Whether `object` is a value fixed at compile time: a class or a constant named in the code, or a member of one, as
 /// the case `Feature.Reports`.
-fn is_fixed_at_compile_time<A>(context: &Context<'_, '_, A>, object: &Expression<'_>) -> bool
-where
-    A: Arena,
-{
+fn is_fixed_at_compile_time(context: &Context<'_, '_>, object: &Expression<'_>) -> bool {
     match object.unparenthesized() {
         Expression::ConstantAccess(access) => {
             matches!(context.resolved_names.binding(&access.name), Some(Binding::Class | Binding::Constant))
@@ -376,10 +345,7 @@ where
 
 /// The source text at `span`, as one line: every run of whitespace that holds a newline becomes one space, so a value
 /// written over several lines keeps a message's title on one line.
-pub(crate) fn quoted_source<A>(context: &Context<'_, '_, A>, span: Span) -> String
-where
-    A: Arena,
-{
+pub(crate) fn quoted_source(context: &Context<'_, '_>, span: Span) -> String {
     let text = String::from_utf8_lossy(&context.source_file.contents[span.to_range_usize()]);
     let mut quoted = String::with_capacity(text.len());
     let mut whitespace = String::new();

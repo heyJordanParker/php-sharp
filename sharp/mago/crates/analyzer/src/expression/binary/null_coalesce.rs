@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use std::borrow::Cow;
 use std::rc::Rc;
 
@@ -50,15 +49,12 @@ use crate::utils::names::display_type;
 ///   non-null parts of the LHS and the type of the RHS.
 /// - If the LHS type is unknown (`mixed`), the result type is `mixed`.
 #[allow(clippy::unwrap_used)]
-pub fn analyze_null_coalesce_operation<'ctx, 'arena, A>(
+pub fn analyze_null_coalesce_operation<'ctx, 'arena>(
     binary: &Binary<'arena>,
-    context: &mut Context<'ctx, 'arena, A>,
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     // Spec section 11: either side's value is the value of `??`, so either side goes into its declared type, the left
     // one nullable, as Swift's `??` takes a `T?` and a `T`.
     let expected = artifacts.get_expected_type(binary).cloned();

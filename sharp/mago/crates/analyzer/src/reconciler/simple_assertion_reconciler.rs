@@ -2,7 +2,6 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use mago_allocator::Arena;
 use mago_codex::assertion::Assertion;
 use mago_codex::identifier::method::MethodIdentifier;
 use mago_codex::ttype::TType;
@@ -65,18 +64,15 @@ use crate::reconciler::trigger_issue_for_impossible;
 use crate::utils::names::display_type;
 
 // This performs type intersections and more general reconciliations
-pub(crate) fn reconcile<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn reconcile(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
     span: Option<&Span>,
     negated: bool,
     inside_loop: bool,
-) -> Option<TUnion>
-where
-    A: Arena,
-{
+) -> Option<TUnion> {
     if let Some(assertion_type) = assertion.get_type() {
         // `mixed is T` -> `T`, always
         if existing_var_type.is_mixed() {
@@ -414,17 +410,14 @@ fn reconcile_string_length_greater_than_or_equal(existing_var_type: &TUnion, len
     new_var_type
 }
 
-pub(crate) fn intersect_null<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn intersect_null(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
     negated: bool,
     span: Option<&Span>,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     if existing_var_type.is_mixed() {
         return get_null();
     }
@@ -481,18 +474,15 @@ where
     get_never()
 }
 
-pub(crate) fn intersect_resource<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn intersect_resource(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
     negated: bool,
     span: Option<&Span>,
     resource_to_intersection: TResource,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     if existing_var_type.is_mixed() {
         return match resource_to_intersection.closed {
             None => get_resource(),
@@ -549,18 +539,15 @@ where
     get_never()
 }
 
-fn intersect_object<A>(
-    context: &mut Context<'_, '_, A>,
+fn intersect_object(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
     negated: bool,
     span: Option<&Span>,
     is_equality: bool,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     if existing_var_type.is_mixed() {
         return get_object();
     }
@@ -600,8 +587,8 @@ where
     get_never()
 }
 
-fn finalize<A>(
-    context: &mut Context<'_, '_, A>,
+fn finalize(
+    context: &mut Context<'_, '_>,
     acceptable_types: Vec<TAtomic>,
     did_remove_type: bool,
     key: Option<&[u8]>,
@@ -610,10 +597,7 @@ fn finalize<A>(
     assertion: &Assertion,
     negated: bool,
     is_equality: bool,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     if (acceptable_types.is_empty() || (!did_remove_type && !is_equality))
         && let Some(key) = key
         && let Some(span) = span
@@ -629,18 +613,15 @@ where
     get_never()
 }
 
-fn intersect_iterable<A>(
-    context: &mut Context<'_, '_, A>,
+fn intersect_iterable(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
     negated: bool,
     span: Option<&Span>,
     is_equality: bool,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     if existing_var_type.is_mixed() {
         return get_mixed_iterable();
     }
@@ -680,8 +661,8 @@ where
     finalize(context, acceptable_types, did_remove_type, key, span, existing_var_type, assertion, negated, is_equality)
 }
 
-fn intersect_array_list<A>(
-    context: &mut Context<'_, '_, A>,
+fn intersect_array_list(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
@@ -689,10 +670,7 @@ fn intersect_array_list<A>(
     span: Option<&Span>,
     is_equality: bool,
     is_non_empty: bool,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     if existing_var_type.is_mixed() {
         return wrap_atomic(if is_non_empty {
             TAtomic::Array(TArray::List(TList::new_non_empty(Arc::new(get_mixed()))))
@@ -789,18 +767,15 @@ where
     finalize(context, acceptable_types, did_remove_type, key, span, existing_var_type, assertion, negated, is_equality)
 }
 
-fn intersect_keyed_array<A>(
-    context: &mut Context<'_, '_, A>,
+fn intersect_keyed_array(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
     negated: bool,
     span: Option<&Span>,
     is_equality: bool,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let assertion_type = assertion.get_type();
 
     if existing_var_type.is_mixed() {
@@ -874,18 +849,15 @@ where
     finalize(context, acceptable_types, did_remove_type, key, span, existing_var_type, assertion, negated, is_equality)
 }
 
-fn intersect_arraykey<A>(
-    context: &mut Context<'_, '_, A>,
+fn intersect_arraykey(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
     negated: bool,
     span: Option<&Span>,
     is_equality: bool,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     if existing_var_type.is_mixed() {
         return get_arraykey();
     }
@@ -938,18 +910,15 @@ where
     finalize(context, acceptable_types, did_remove_type, key, span, existing_var_type, assertion, negated, is_equality)
 }
 
-fn intersect_numeric<A>(
-    context: &mut Context<'_, '_, A>,
+fn intersect_numeric(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
     negated: bool,
     span: Option<&Span>,
     is_equality: bool,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let mut acceptable_types = Vec::new();
     let mut did_remove_type = false;
 
@@ -1002,8 +971,8 @@ where
     finalize(context, acceptable_types, did_remove_type, key, span, existing_var_type, assertion, negated, is_equality)
 }
 
-fn intersect_string<A>(
-    context: &mut Context<'_, '_, A>,
+fn intersect_string(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
@@ -1015,10 +984,7 @@ fn intersect_string<A>(
     is_numeric: bool,
     is_callable: bool,
     casing: TStringCasing,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let mut acceptable_types = Vec::new();
     let mut did_remove_type = false;
     let asserted_type = get_string_with_props(is_numeric, is_truthy, is_non_empty, is_callable, casing);
@@ -1125,8 +1091,8 @@ where
     finalize(context, acceptable_types, did_remove_type, key, span, existing_var_type, assertion, negated, is_equality)
 }
 
-fn intersect_bool<A>(
-    context: &mut Context<'_, '_, A>,
+fn intersect_bool(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
@@ -1134,10 +1100,7 @@ fn intersect_bool<A>(
     span: Option<&Span>,
     is_equality: bool,
     boolean: TBool,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     // Treat specific boolean values (true/false literals) as equality checks
     // even if the assertion is IsType rather than IsIdentical
     let is_equality = is_equality || !boolean.is_general();
@@ -1195,8 +1158,8 @@ where
     finalize(context, acceptable_types, did_remove_type, key, span, existing_var_type, assertion, negated, is_equality)
 }
 
-fn intersect_float<A>(
-    context: &mut Context<'_, '_, A>,
+fn intersect_float(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
@@ -1204,10 +1167,7 @@ fn intersect_float<A>(
     span: Option<&Span>,
     is_equality: bool,
     float: &TFloat,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let mut acceptable_types = Vec::new();
     let mut did_remove_type = false;
 
@@ -1251,8 +1211,8 @@ where
     finalize(context, acceptable_types, did_remove_type, key, span, existing_var_type, assertion, negated, is_equality)
 }
 
-fn intersect_int<A>(
-    context: &mut Context<'_, '_, A>,
+fn intersect_int(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
@@ -1260,10 +1220,7 @@ fn intersect_int<A>(
     span: Option<&Span>,
     is_equality: bool,
     integer: &TInteger,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let mut acceptable_types = Vec::new();
     let mut did_remove_type = false;
 
@@ -1354,17 +1311,14 @@ fn intersect_integer_types(existing: TInteger, asserted: TInteger) -> Option<TIn
     Some(TInteger::from_bounds(minimum, maximum))
 }
 
-fn reconcile_truthy_or_non_empty<A>(
-    context: &mut Context<'_, '_, A>,
+fn reconcile_truthy_or_non_empty(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
     negated: bool,
     span: Option<&Span>,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let mut did_remove_type = existing_var_type.possibly_undefined() || existing_var_type.possibly_undefined_from_try();
     let mut new_var_type = existing_var_type.clone();
     let mut acceptable_types = vec![];
@@ -1438,18 +1392,15 @@ where
     )
 }
 
-fn reconcile_isset<A>(
-    context: &mut Context<'_, '_, A>,
+fn reconcile_isset(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
     negated: bool,
     span: Option<&Span>,
     inside_loop: bool,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let mut did_remove_type = existing_var_type.possibly_undefined() || existing_var_type.possibly_undefined_from_try();
 
     let mut new_var_type = existing_var_type.clone();
@@ -1510,17 +1461,14 @@ fn get_callable_array_shape() -> TAtomic {
     TAtomic::Array(TArray::Keyed(TKeyedArray::new().with_known_items(known_items).with_non_empty(true)))
 }
 
-fn reconcile_non_empty_countable<A>(
-    context: &mut Context<'_, '_, A>,
+fn reconcile_non_empty_countable(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
     negated: bool,
     span: Option<&Span>,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let mut did_remove_type = false;
     let mut new_var_type = existing_var_type.clone();
     let mut acceptable_types = vec![];
@@ -1589,8 +1537,8 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
-fn reconcile_countable_with_bound<A>(
-    context: &mut Context<'_, '_, A>,
+fn reconcile_countable_with_bound(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
@@ -1598,10 +1546,7 @@ fn reconcile_countable_with_bound<A>(
     span: Option<&Span>,
     count: usize,
     exact: bool,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let old_var_type_atom = word(display_type(context, existing_var_type));
 
     let mut did_remove_type = false;
@@ -1691,17 +1636,14 @@ where
     existing_var_type
 }
 
-fn reconcile_countable<A>(
-    context: &mut Context<'_, '_, A>,
+fn reconcile_countable(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
     negated: bool,
     span: Option<&Span>,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     if existing_var_type.has_mixed() || existing_var_type.has_template() {
         return TUnion::from_vec(vec![
             TAtomic::Object(TObject::Named(TNamedObject::new(word("Countable")))),
@@ -1762,8 +1704,8 @@ where
     existing_var_type.clone_with_types(countable_types)
 }
 
-fn reconcile_integer_comparison<A>(
-    context: &mut Context<'_, '_, A>,
+fn reconcile_integer_comparison(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
@@ -1772,10 +1714,7 @@ fn reconcile_integer_comparison<A>(
     value: i64,
     is_less_than: bool,
     or_equal: bool,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let old_var_type_atom = word(display_type(context, existing_var_type));
 
     let existing_var_types = existing_var_type.types.as_ref();
@@ -1849,18 +1788,15 @@ where
     existing_var_type
 }
 
-fn reconcile_array_access<A>(
-    context: &mut Context<'_, '_, A>,
+fn reconcile_array_access(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
     negated: bool,
     span: Option<&Span>,
     allow_int_key: bool,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let mut new_var_type = existing_var_type.clone();
 
     if new_var_type.is_mixed() {
@@ -1897,18 +1833,15 @@ where
     new_var_type
 }
 
-fn reconcile_in_array<A>(
-    context: &mut Context<'_, '_, A>,
+fn reconcile_in_array(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
     negated: bool,
     span: Option<&Span>,
     typed_value: &TUnion,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let intersection = intersect_union_types(typed_value, existing_var_type, context.codebase, context.dialect);
 
     if let Some(intersection) = intersection {
@@ -1925,18 +1858,15 @@ where
     get_mixed()
 }
 
-fn reconcile_has_array_key<A>(
-    context: &mut Context<'_, '_, A>,
+fn reconcile_has_array_key(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
     key_name: &ArrayKey,
     negated: bool,
     span: Option<&Span>,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let mut did_remove_type = existing_var_type.possibly_undefined();
     let mut new_var_type = existing_var_type.clone();
     let mut acceptable_types = vec![];
@@ -2058,18 +1988,15 @@ where
     new_var_type
 }
 
-fn reconcile_has_nonnull_entry_for_key<A>(
-    context: &mut Context<'_, '_, A>,
+fn reconcile_has_nonnull_entry_for_key(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
     key_name: &ArrayKey,
     negated: bool,
     span: Option<&Span>,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let mut new_var_type = existing_var_type.clone();
 
     let existing_var_types = std::mem::take(new_var_type.types.to_mut());
@@ -2200,18 +2127,15 @@ where
 ///
 /// When `method_exists($obj, 'methodName')` returns true, we know the object has that method.
 /// This creates a `HasMethod` type that tracks the known method.
-fn reconcile_has_method<A>(
-    context: &mut Context<'_, '_, A>,
+fn reconcile_has_method(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
     method_name: Word,
     negated: bool,
     span: Option<&Span>,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     if existing_var_type.is_mixed() {
         return wrap_atomic(TAtomic::Object(TObject::new_has_method(method_name)));
     }
@@ -2299,18 +2223,15 @@ where
 ///
 /// When `property_exists($obj, 'propertyName')` returns true, we know the object has that property.
 /// This creates a `HasProperty` type that tracks the known property.
-fn reconcile_has_property<A>(
-    context: &mut Context<'_, '_, A>,
+fn reconcile_has_property(
+    context: &mut Context<'_, '_>,
     assertion: &Assertion,
     existing_var_type: &TUnion,
     key: Option<&[u8]>,
     property_name: Word,
     negated: bool,
     span: Option<&Span>,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     if existing_var_type.is_mixed() {
         return wrap_atomic(TAtomic::Object(TObject::new_has_property(property_name)));
     }
@@ -2385,8 +2306,8 @@ where
     )
 }
 
-pub(crate) fn get_acceptable_type<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn get_acceptable_type(
+    context: &mut Context<'_, '_>,
     acceptable_types: Vec<TAtomic>,
     did_remove_type: bool,
     key: Option<&[u8]>,
@@ -2396,10 +2317,7 @@ pub(crate) fn get_acceptable_type<A>(
     negated: bool,
     trigger_issue: bool,
     mut new_var_type: TUnion,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     if trigger_issue
         && (acceptable_types.is_empty() || !did_remove_type)
         && let Some(key) = key

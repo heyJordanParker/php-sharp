@@ -1,5 +1,4 @@
 use indoc::indoc;
-use mago_allocator::Arena;
 use mago_text_edit::TextEdit;
 use schemars::JsonSchema;
 
@@ -82,10 +81,7 @@ impl LintRule for ExplicitOctalRule {
         Self { meta: Self::meta(), cfg: settings.config }
     }
 
-    fn check<'arena, A>(&self, ctx: &mut LintContext<'_, 'arena, A>, node: Node<'_, 'arena>)
-    where
-        A: Arena,
-    {
+    fn check<'arena>(&self, ctx: &mut LintContext<'_, 'arena>, node: Node<'_, 'arena>) {
         let Node::LiteralInteger(literal_integer) = node else {
             return;
         };

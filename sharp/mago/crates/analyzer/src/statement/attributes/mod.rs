@@ -1,7 +1,6 @@
 use foldhash::HashMap;
 use foldhash::fast::RandomState;
 use indexmap::IndexMap;
-use mago_allocator::Arena;
 
 use mago_bytes::BytesDisplay;
 use mago_codex::context::ScopeContext;
@@ -76,15 +75,12 @@ impl AttributeTarget {
 /// Attribute arguments on a class-like are evaluated in the scope of that
 /// class-like, so `self::` and `parent::` must resolve against it rather than
 /// against the enclosing scope.
-pub fn analyze_class_like_attributes<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub fn analyze_class_like_attributes<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     artifacts: &mut AnalysisArtifacts,
     attribute_lists: &[AttributeList<'arena>],
     class_like_metadata: &'ctx ClassLikeMetadata,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     if attribute_lists.iter().all(|list| list.attributes.is_empty()) {
         return Ok(());
     }
@@ -102,14 +98,11 @@ where
 /// Analyzes the attributes written before an `extern` line, spec section 29, which the class, method or function the
 /// line declares carries as its own, so they are checked as its own are. A declaration `check_extern` found missing,
 /// or a method the class only inherits, is reported there.
-pub fn analyze_extern_attributes<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub fn analyze_extern_attributes<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     artifacts: &mut AnalysisArtifacts,
     r#extern: &Extern<'arena>,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     let Some(first) = r#extern.attribute_lists.first() else {
         return Ok(());
     };
@@ -153,31 +146,25 @@ where
 }
 
 /// Analyzes attributes, whose arguments are constant expressions.
-pub fn analyze_attributes<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub fn analyze_attributes<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     attribute_lists: &[AttributeList<'arena>],
     target: AttributeTarget,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     block_context.in_constant_expression(|block_context| {
         analyze_attribute_lists(context, block_context, artifacts, attribute_lists, target)
     })
 }
 
-fn analyze_attribute_lists<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn analyze_attribute_lists<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     attribute_lists: &[AttributeList<'arena>],
     target: AttributeTarget,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     let attributes = attribute_lists
         .iter()
         .flat_map(|list| list.attributes.iter().map(move |attribute| (attribute, list_target(list, target))))
@@ -416,15 +403,12 @@ fn is_keyed_place(codebase: &CodebaseMetadata, block_context: &BlockContext<'_>,
     }
 }
 
-fn analyze_attribute_argument_expressions<'ctx, 'arena, A>(
+fn analyze_attribute_argument_expressions<'ctx, 'arena>(
     attribute: &Attribute<'arena>,
-    context: &mut Context<'ctx, 'arena, A>,
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     if let Some(argument_list) = &attribute.argument_list {
         argument_list.analyze(context, block_context, artifacts)?;
     }
@@ -434,14 +418,12 @@ where
 
 /// Records that the attribute the scope's declaration carries references `constructor`, by its class's key, as a
 /// reference of the attribute, which a walk of what the declaration runs skips.
-fn record_constructor<A>(
-    context: &Context<'_, '_, A>,
+fn record_constructor(
+    context: &Context<'_, '_>,
     block_context: &BlockContext<'_>,
     artifacts: &mut AnalysisArtifacts,
     constructor: &MethodIdentifier,
-) where
-    A: Arena,
-{
+) {
     artifacts.symbol_references.add_attribute_reference(
         block_context.scope.get_reference_origin(),
         (context.codebase.class_key(constructor.get_class_name()), constructor.get_method_name()),
@@ -449,16 +431,13 @@ fn record_constructor<A>(
     );
 }
 
-fn analyze_attribute_constructor<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn analyze_attribute_constructor<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     attribute: &Attribute<'arena>,
     metadata: &'ctx ClassLikeMetadata,
-) -> Result<(), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(), AnalysisError> {
     let constructor_id = MethodIdentifier::new(metadata.original_name, word("__construct"));
     let declaring_constructor_id = context.codebase.get_declaring_method_identifier(&constructor_id);
 
@@ -548,15 +527,13 @@ where
     Ok(())
 }
 
-fn report_invalid_target<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+fn report_invalid_target<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     metadata: &'ctx ClassLikeMetadata,
     attribute: &Attribute<'arena>,
     target: AttributeTarget,
     flags: AttributeFlags,
-) where
-    A: Arena,
-{
+) {
     let attribute_name = display_class_like_name(context, metadata.original_name);
     let short_attribute_name = short_name(metadata.original_name);
     let allowed_targets = flags.get_target_names().join(", ");

@@ -63,20 +63,17 @@ use crate::utils::misc::unwrap_expression;
 /// formula's complexity exceeds the provided `formula_size_threshold` at
 /// any point during the recursive process.
 #[allow(clippy::too_many_arguments)]
-fn get_boolean_literal_comparison_formula<A>(
+fn get_boolean_literal_comparison_formula(
     conditional_object_id: Span,
     creating_object_id: Span,
     other_side: &Expression,
     literal_is_true: bool,
     is_identical: bool,
-    assertion_context: AssertionContext<'_, '_, A>,
+    assertion_context: AssertionContext<'_, '_>,
     artifacts: &AnalysisArtifacts,
     algebra_thresholds: &AlgebraThresholds,
     formula_size_threshold: u16,
-) -> Option<Vec<Clause>>
-where
-    A: Arena,
-{
+) -> Option<Vec<Clause>> {
     if let Some(var_name) = assertion_context.get_expression_id(other_side) {
         let matches_literal = is_identical == literal_is_true;
         let assertion = if artifacts.get_expression_type(other_side).is_some_and(|ty| ty.is_bool()) {
@@ -117,18 +114,15 @@ where
     if should_negate { negate_formula(formula, algebra_thresholds) } else { Some(formula) }
 }
 
-pub fn get_formula<A>(
+pub fn get_formula(
     conditional_object_id: Span,
     creating_object_id: Span,
     conditional: &Expression,
-    assertion_context: AssertionContext<'_, '_, A>,
+    assertion_context: AssertionContext<'_, '_>,
     artifacts: &AnalysisArtifacts,
     algebra_thresholds: &AlgebraThresholds,
     formula_size_threshold: u16,
-) -> Option<Vec<Clause>>
-where
-    A: Arena,
-{
+) -> Option<Vec<Clause>> {
     let mut formula = get_base_formula(
         conditional_object_id,
         creating_object_id,
@@ -156,14 +150,11 @@ where
 /// Each local a PHP# `is` in `conditional` tests with a pattern that names its value, with the name: the pattern's PHP
 /// assigns the local to the name, as `($level = $audience) instanceof Level`, so once the test runs both hold one
 /// value. Only the `is` tests the condition joins with `&&`, `||` and `!` run as it does.
-fn named_locals<A>(
+fn named_locals(
     conditional: &Expression,
-    assertion_context: AssertionContext<'_, '_, A>,
+    assertion_context: AssertionContext<'_, '_>,
     artifacts: &AnalysisArtifacts,
-) -> Vec<(Word, Word)>
-where
-    A: Arena,
-{
+) -> Vec<(Word, Word)> {
     match unwrap_expression(conditional) {
         Expression::Binary(binary)
             if matches!(
@@ -251,18 +242,15 @@ pub(crate) fn with_named_locals(mut clauses: Vec<Clause>, named: &[(Word, Word)]
     clauses
 }
 
-fn get_base_formula<A>(
+fn get_base_formula(
     conditional_object_id: Span,
     creating_object_id: Span,
     conditional: &Expression,
-    assertion_context: AssertionContext<'_, '_, A>,
+    assertion_context: AssertionContext<'_, '_>,
     artifacts: &AnalysisArtifacts,
     algebra_thresholds: &AlgebraThresholds,
     formula_size_threshold: u16,
-) -> Option<Vec<Clause>>
-where
-    A: Arena,
-{
+) -> Option<Vec<Clause>> {
     ensure_sufficient_stack(|| {
         let expression = unwrap_expression(conditional);
 
@@ -505,16 +493,14 @@ where
     })
 }
 
-fn add_nullsafe_condition_clauses<A>(
+fn add_nullsafe_condition_clauses(
     expression: &Expression,
     formula: &mut Vec<Clause>,
     conditional_object_id: Span,
     creating_object_id: Span,
-    assertion_context: AssertionContext<'_, '_, A>,
+    assertion_context: AssertionContext<'_, '_>,
     artifacts: &AnalysisArtifacts,
-) where
-    A: Arena,
-{
+) {
     match unwrap_expression(expression) {
         Expression::Binary(binary) if matches!(binary.operator, BinaryOperator::Instanceof(_)) => {
             add_nullsafe_base_clauses(
@@ -789,15 +775,13 @@ fn disjoin_conditional_assertions(
     });
 }
 
-pub(crate) fn add_nullsafe_base_clauses<A>(
+pub(crate) fn add_nullsafe_base_clauses(
     expression: &Expression,
     formula: &mut Vec<Clause>,
     conditional_object_id: Span,
     creating_object_id: Span,
-    assertion_context: AssertionContext<'_, '_, A>,
-) where
-    A: Arena,
-{
+    assertion_context: AssertionContext<'_, '_>,
+) {
     for base in get_nullsafe_base_expressions(expression).into_iter().rev() {
         push_not_null_clause(base, formula, conditional_object_id, creating_object_id, assertion_context);
     }
@@ -811,13 +795,11 @@ pub(crate) fn add_nullsafe_base_clauses<A>(
     );
 }
 
-fn add_nullsafe_null_equality_clauses<A>(
+fn add_nullsafe_null_equality_clauses(
     expression: &Expression,
     formula: &mut Vec<Clause>,
-    assertion_context: AssertionContext<'_, '_, A>,
-) where
-    A: Arena,
-{
+    assertion_context: AssertionContext<'_, '_>,
+) {
     let base_ids = get_nullsafe_base_expressions(expression)
         .into_iter()
         .filter_map(|base| assertion_context.get_expression_id(base))
@@ -880,15 +862,13 @@ fn add_nullsafe_null_equality_clauses<A>(
     formula.push(Clause::new(possibilities, condition_span, span, Some(false), Some(true), Some(true)));
 }
 
-fn push_not_null_clause<A>(
+fn push_not_null_clause(
     base: &Expression,
     formula: &mut Vec<Clause>,
     conditional_object_id: Span,
     creating_object_id: Span,
-    assertion_context: AssertionContext<'_, '_, A>,
-) where
-    A: Arena,
-{
+    assertion_context: AssertionContext<'_, '_>,
+) {
     let Some(base_id) = assertion_context.get_expression_id(base) else {
         return;
     };
@@ -900,15 +880,13 @@ fn push_not_null_clause<A>(
     }
 }
 
-fn push_non_nullsafe_not_null_clause<A>(
+fn push_non_nullsafe_not_null_clause(
     expression: &Expression,
     formula: &mut Vec<Clause>,
     conditional_object_id: Span,
     creating_object_id: Span,
-    assertion_context: AssertionContext<'_, '_, A>,
-) where
-    A: Arena,
-{
+    assertion_context: AssertionContext<'_, '_>,
+) {
     let Some(expression_id) = assertion_context.get_expression_id(expression) else {
         return;
     };
@@ -1011,17 +989,14 @@ fn get_formula_from_assertions(
     )])
 }
 
-pub fn negate_or_synthesize<A>(
+pub fn negate_or_synthesize(
     clauses: Vec<Clause>,
     conditional: &Expression,
-    assertion_context: AssertionContext<'_, '_, A>,
+    assertion_context: AssertionContext<'_, '_>,
     artifacts: &AnalysisArtifacts,
     algebra_thresholds: &AlgebraThresholds,
     formula_size_threshold: u16,
-) -> Vec<Clause>
-where
-    A: Arena,
-{
+) -> Vec<Clause> {
     let negated_clauses =
         if collect_conditional_assertions(conditional, true, artifacts, formula_size_threshold).is_empty() {
             negate_formula(clauses, algebra_thresholds)
@@ -1075,18 +1050,15 @@ where
 }
 
 #[inline]
-fn handle_binary_or_operation<A>(
+fn handle_binary_or_operation(
     conditional_object_id: Span,
     left: &Expression,
     right: &Expression,
-    assertion_context: AssertionContext<'_, '_, A>,
+    assertion_context: AssertionContext<'_, '_>,
     artifacts: &AnalysisArtifacts,
     algebra_thresholds: &AlgebraThresholds,
     formula_size_threshold: u16,
-) -> Option<Vec<Clause>>
-where
-    A: Arena,
-{
+) -> Option<Vec<Clause>> {
     let left_clauses = get_base_formula(
         conditional_object_id,
         left.span(),
@@ -1111,18 +1083,15 @@ where
 }
 
 #[inline]
-fn handle_binary_and_operation<A>(
+fn handle_binary_and_operation(
     conditional_object_id: Span,
     left: &Expression,
     right: &Expression,
-    assertion_context: AssertionContext<'_, '_, A>,
+    assertion_context: AssertionContext<'_, '_>,
     artifacts: &AnalysisArtifacts,
     algebra_thresholds: &AlgebraThresholds,
     formula_size_threshold: u16,
-) -> Option<Vec<Clause>>
-where
-    A: Arena,
-{
+) -> Option<Vec<Clause>> {
     let mut clauses = get_base_formula(
         conditional_object_id,
         left.span(),

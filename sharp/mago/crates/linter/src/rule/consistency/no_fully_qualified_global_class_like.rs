@@ -1,5 +1,4 @@
 use indoc::indoc;
-use mago_allocator::Arena;
 use schemars::JsonSchema;
 
 use mago_reporting::Annotation;
@@ -53,10 +52,7 @@ impl Config for NoFullyQualifiedGlobalClassLikeConfig {
 }
 
 impl NoFullyQualifiedGlobalClassLikeRule {
-    fn report_if_fq<'arena, A>(&self, ctx: &mut LintContext<'_, 'arena, A>, identifier: Identifier<'arena>)
-    where
-        A: Arena,
-    {
+    fn report_if_fq<'arena>(&self, ctx: &mut LintContext<'_, 'arena>, identifier: Identifier<'arena>) {
         if !identifier.is_fully_qualified() {
             return;
         }
@@ -179,10 +175,7 @@ impl LintRule for NoFullyQualifiedGlobalClassLikeRule {
         Self { meta: Self::meta(), cfg: settings.config }
     }
 
-    fn check<'arena, A>(&self, ctx: &mut LintContext<'_, 'arena, A>, node: Node<'_, 'arena>)
-    where
-        A: Arena,
-    {
+    fn check<'arena>(&self, ctx: &mut LintContext<'_, 'arena>, node: Node<'_, 'arena>) {
         match node {
             Node::Attribute(attribute) => {
                 self.report_if_fq(ctx, attribute.name);

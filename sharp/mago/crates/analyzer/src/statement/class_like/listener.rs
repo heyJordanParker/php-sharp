@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_bytes::BytesDisplay;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
@@ -37,13 +36,11 @@ use crate::utils::names::display_variable_name;
 /// interfaces an event implements. It runs on a new object PHP# creates for every event, so in a class that is not
 /// abstract, whose public constructor takes services the modules of its namespace bind. It returns nothing, and takes
 /// no parameter or one that every event it lists is.
-pub fn check_listener<'ctx, 'arena, A>(
+pub fn check_listener<'ctx, 'arena>(
     metadata: &'ctx ClassLikeMetadata,
     members: &[ClassLikeMember<'arena>],
-    context: &mut Context<'ctx, 'arena, A>,
-) where
-    A: Arena,
-{
+    context: &mut Context<'ctx, 'arena>,
+) {
     let mut listeners = members.iter().filter_map(|member| match member {
         ClassLikeMember::Method(method) => method.on.map(|on| (method, on)),
         _ => None,
@@ -95,13 +92,11 @@ pub fn check_listener<'ctx, 'arena, A>(
 /// Reports each type the `on` clause lists that names no event: an unknown type, a type that is not an event, a
 /// built-in type included, or an interface no event implements. A generic event names its type arguments, which fit
 /// its type parameters, as every type does, spec section 11, so `on Saved<Order>` hears only `Saved<Order>`.
-fn check_listed_events<'arena, A>(
+fn check_listed_events<'arena>(
     method: &Method<'arena>,
     method_metadata: &FunctionLikeMetadata,
-    context: &mut Context<'_, 'arena, A>,
-) where
-    A: Arena,
-{
+    context: &mut Context<'_, 'arena>,
+) {
     let codebase = context.codebase;
     let listener = format!("`{}`", BytesDisplay(method.name.value));
     let events = method.on.iter().flat_map(|on| on.events.iter());
@@ -151,10 +146,7 @@ fn check_listed_events<'arena, A>(
 
 /// Why a listener of `class_like` never runs, in the words the `on` clause and `Events.on` share, or None when it is
 /// an event or an interface an event implements. `listener` names the listener in the message.
-fn unheard_class<A>(context: &Context<'_, '_, A>, class_like: &ClassLikeMetadata, listener: &str) -> Option<String>
-where
-    A: Arena,
-{
+fn unheard_class(context: &Context<'_, '_>, class_like: &ClassLikeMetadata, listener: &str) -> Option<String> {
     if is_heard(context.codebase, class_like) {
         return None;
     }
@@ -172,10 +164,7 @@ where
 /// or an interface an event implements, ruling 1, and refuses any other type the call runs with, written at `at`, with
 /// the messages the `on` clause gives. A type parameter is the caller's to bound, and a class that doesn't exist was
 /// reported where it is written.
-pub fn check_events_on<A>(context: &mut Context<'_, '_, A>, starter: &str, listened: &TUnion, at: Span)
-where
-    A: Arena,
-{
+pub fn check_events_on(context: &mut Context<'_, '_>, starter: &str, listened: &TUnion, at: Span) {
     let listened_class =
         listened.get_single_named_object().and_then(|named| context.codebase.get_class_like(named.name));
     let message = match listened_class {
@@ -197,16 +186,14 @@ where
 
 /// Reports a listener that cannot run on an object the container creates, that returns a value, or whose parameters
 /// are not one that every listed event is.
-fn check_listener_shape<'arena, A>(
+fn check_listener_shape<'arena>(
     metadata: &ClassLikeMetadata,
     class_name: Word,
     method: &Method<'arena>,
     method_metadata: &FunctionLikeMetadata,
     on: Span,
-    context: &mut Context<'_, 'arena, A>,
-) where
-    A: Arena,
-{
+    context: &mut Context<'_, 'arena>,
+) {
     let name = BytesDisplay(method.name.value);
     let mut refusals = Vec::new();
     if let Some(r#static) = method.modifiers.iter().find(|modifier| matches!(modifier, Modifier::Static(_))) {
@@ -269,16 +256,13 @@ fn check_listener_shape<'arena, A>(
 
 /// The refusal of each listed event that is not the type the listener takes, with the help naming the most specific
 /// interface every listed event implements.
-fn unshared_events<'arena, A>(
+fn unshared_events<'arena>(
     method: &Method<'arena>,
     method_metadata: &FunctionLikeMetadata,
     taken: &TUnion,
     parameter: Span,
-    context: &Context<'_, 'arena, A>,
-) -> Vec<Issue>
-where
-    A: Arena,
-{
+    context: &Context<'_, 'arena>,
+) -> Vec<Issue> {
     let codebase = context.codebase;
     let events = method.on.iter().flat_map(|on| on.events.iter());
     let unshared: Vec<_> = events

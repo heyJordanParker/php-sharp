@@ -1,5 +1,4 @@
 use foldhash::HashSet;
-use mago_allocator::Arena;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::object::TObject;
@@ -42,13 +41,11 @@ use crate::utils::quoted_source;
 /// a `Disposable` class, and a module binding's value, which the container owns. A parenthesis, either branch of a
 /// `?:`, either side of `??` and a `match` arm pass the owner on. Anywhere else the value has no owner and is
 /// refused. A read of a local, field or parameter borrows, and is never refused.
-pub(crate) fn check_unowned_disposables<'arena, A>(
-    context: &mut Context<'_, 'arena, A>,
+pub(crate) fn check_unowned_disposables<'arena>(
+    context: &mut Context<'_, 'arena>,
     artifacts: &AnalysisArtifacts,
     program: &Program<'arena>,
-) where
-    A: Arena,
-{
+) {
     let mut walk = Ownership {
         codebase: context.codebase,
         names: context.resolved_names,

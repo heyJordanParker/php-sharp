@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_codex::ttype::TType;
 use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::union::TUnion;
@@ -74,16 +73,13 @@ impl SelectorKind {
 /// Resolves the selector part of a class member access (property or method).
 ///
 /// This handles selectors in expressions like `$object->member` or `$object->{$var}`.
-pub fn resolve_member_selector<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub fn resolve_member_selector<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     selector: &ClassLikeMemberSelector<'arena>,
     coerce_to_string: bool,
-) -> Result<Vec<ResolvedSelector>, AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<Vec<ResolvedSelector>, AnalysisError> {
     let (selector_type, selector_id) = match selector {
         ClassLikeMemberSelector::Identifier(ident) => return Ok(vec![ResolvedSelector::Identifier(word(ident.value))]),
         ClassLikeMemberSelector::Expression(expr) => {
@@ -137,15 +133,12 @@ where
 /// Resolves the selector part of a class constant access.
 ///
 /// This handles selectors in expressions like `ClassName::CONSTANT` or `ClassName::{$var}`.
-pub fn resolve_constant_selector<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub fn resolve_constant_selector<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     selector: &ClassLikeConstantSelector<'arena>,
-) -> Result<Vec<ResolvedSelector>, AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<Vec<ResolvedSelector>, AnalysisError> {
     match selector {
         ClassLikeConstantSelector::Identifier(ident) => Ok(vec![ResolvedSelector::Identifier(word(ident.value))]),
         ClassLikeConstantSelector::Expression(expr) => {
@@ -163,15 +156,12 @@ where
 }
 
 /// Analyzes the type of a selector expression to determine the resolved selector name(s).
-fn resolve_selector_from_type<A>(
-    context: &mut Context<'_, '_, A>,
+fn resolve_selector_from_type(
+    context: &mut Context<'_, '_>,
     selector_type: Option<&TUnion>,
     selector_span: Span,
     kind: SelectorKind,
-) -> Vec<ResolvedSelector>
-where
-    A: Arena,
-{
+) -> Vec<ResolvedSelector> {
     let kind_str = kind.as_str();
 
     let Some(selector_type) = selector_type else {

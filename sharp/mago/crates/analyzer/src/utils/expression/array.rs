@@ -1,6 +1,5 @@
 //! TODO(azjezz): this whole file needs a re-write. it is a mess (ref #1569)
 
-use mago_allocator::Arena;
 use std::borrow::Cow;
 
 use mago_word::Word;
@@ -67,13 +66,11 @@ pub enum ArrayTarget<'ast, 'arena> {
 /// Reports an index on `array_like_type`, the type of the collection at `access_array_span`, which is `null` or may be.
 /// A PHP# index on null throws, so one that may be null is an error, as a member access on a value that may be null is,
 /// and it names the collection as the file writes it.
-pub(crate) fn report_null_array_access<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn report_null_array_access(
+    context: &mut Context<'_, '_>,
     array_like_type: &TUnion,
     access_array_span: Span,
-) where
-    A: Arena,
-{
+) {
     let may_be_null = array_like_type.is_nullable();
     if context.dialect.is_sharp() {
         let collection = quoted_source(context, access_array_span);
@@ -176,8 +173,8 @@ impl<'ast, 'arena> From<&'ast ArrayAppend<'arena>> for ArrayTarget<'ast, 'arena>
     }
 }
 
-pub(crate) fn get_array_target_type_given_index<'ctx, A>(
-    context: &mut Context<'ctx, '_, A>,
+pub(crate) fn get_array_target_type_given_index<'ctx>(
+    context: &mut Context<'ctx, '_>,
     block_context: &BlockContext<'ctx>,
     access_span: Span,
     access_array_span: Span,
@@ -188,10 +185,7 @@ pub(crate) fn get_array_target_type_given_index<'ctx, A>(
     extended_var_id: Option<Word>,
     assign_value_type: Option<&TUnion>,
     is_array_like_nullsafe: bool,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let mut has_valid_expected_index = false;
 
     let access_index_span = match access_index_span {
@@ -702,8 +696,8 @@ where
     }
 }
 
-pub(crate) fn handle_array_access_on_list<'ctx, A>(
-    context: &mut Context<'ctx, '_, A>,
+pub(crate) fn handle_array_access_on_list<'ctx>(
+    context: &mut Context<'ctx, '_>,
     block_context: &BlockContext<'ctx>,
     span: Option<Span>,
     list: &TAtomic,
@@ -711,10 +705,7 @@ pub(crate) fn handle_array_access_on_list<'ctx, A>(
     in_assignment: bool,
     has_valid_expected_index: &mut bool,
     expected_index_types: &mut Vec<TUnion>,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let is_sharp_read = context.dialect.is_sharp() && !in_assignment;
     let expected_key_type = if in_assignment {
         get_arraykey()
@@ -962,8 +953,8 @@ where
     get_mixed()
 }
 
-pub(crate) fn handle_array_access_on_keyed_array<'ctx, A>(
-    context: &mut Context<'ctx, '_, A>,
+pub(crate) fn handle_array_access_on_keyed_array<'ctx>(
+    context: &mut Context<'ctx, '_>,
     block_context: &BlockContext<'ctx>,
     span: Span,
     keyed_array: &TAtomic,
@@ -977,10 +968,7 @@ pub(crate) fn handle_array_access_on_keyed_array<'ctx, A>(
     key_in_other_variant: &mut bool,
     reported_undefined_key: &mut bool,
     preserve_array_shapes: bool,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let TAtomic::Array(TArray::Keyed(keyed_array)) = keyed_array else {
         return get_never();
     };
@@ -1476,25 +1464,19 @@ where
     }
 }
 
-pub(crate) fn handle_array_access_on_named_object<A>(
-    context: &mut Context<'_, '_, A>,
+pub(crate) fn handle_array_access_on_named_object(
+    context: &mut Context<'_, '_>,
     span: Span,
     named_object: &TAtomic,
     index_type: &TUnion,
     has_valid_expected_index: &mut bool,
     expected_index_types: &mut Vec<TUnion>,
     assign_value_type: Option<&TUnion>,
-) -> TUnion
-where
-    A: Arena,
-{
-    fn get_array_access_classes<'ctx, A>(
-        context: &mut Context<'ctx, '_, A>,
+) -> TUnion {
+    fn get_array_access_classes<'ctx>(
+        context: &mut Context<'ctx, '_>,
         atomic: &TAtomic,
-    ) -> Option<(Vec<&'ctx ClassLikeMetadata>, TUnion, TUnion)>
-    where
-        A: Arena,
-    {
+    ) -> Option<(Vec<&'ctx ClassLikeMetadata>, TUnion, TUnion)> {
         let mut parameters = vec![];
         let metadata = 'metadata: {
             let TAtomic::Object(TObject::Named(named_object)) = atomic else {
@@ -1675,16 +1657,13 @@ where
     resulting_value_type
 }
 
-pub(crate) fn handle_array_access_on_string<A>(
-    context: &Context<'_, '_, A>,
+pub(crate) fn handle_array_access_on_string(
+    context: &Context<'_, '_>,
     string: TAtomic,
     index_type: &TUnion,
     has_valid_expected_index: &mut bool,
     expected_index_types: &mut Vec<TUnion>,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     let mut non_empty = false;
 
     let valid_index_type = if let TAtomic::Scalar(TScalar::String(scalar_string)) = string {
@@ -1725,15 +1704,12 @@ where
     result
 }
 
-pub(crate) fn handle_array_access_on_mixed<'ctx, A>(
-    context: &mut Context<'ctx, '_, A>,
+pub(crate) fn handle_array_access_on_mixed<'ctx>(
+    context: &mut Context<'ctx, '_>,
     block_context: &BlockContext<'ctx>,
     span: Span,
     mixed: &TAtomic,
-) -> TUnion
-where
-    A: Arena,
-{
+) -> TUnion {
     if !block_context.flags.inside_isset() {
         if block_context.flags.inside_assignment() {
             if matches!(mixed, TAtomic::Never) {

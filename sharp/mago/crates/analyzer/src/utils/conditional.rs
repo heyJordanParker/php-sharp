@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -30,17 +29,14 @@ use crate::utils::names::display_bool;
 use crate::utils::names::display_truth;
 use crate::utils::names::display_type;
 
-pub(crate) fn analyze<'ctx, 'arena, A>(
-    context: &mut Context<'ctx, 'arena, A>,
+pub(crate) fn analyze<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
     mut outer_context: BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,
     if_scope: &mut IfScope,
     condition: &Expression<'arena>,
     check_for_paradoxes: bool,
-) -> Result<(IfConditionalScope<'ctx>, BlockContext<'ctx>), AnalysisError>
-where
-    A: Arena,
-{
+) -> Result<(IfConditionalScope<'ctx>, BlockContext<'ctx>), AnalysisError> {
     let mut entry_clauses = vec![];
 
     let old_outer_context = outer_context.clone();
@@ -282,10 +278,9 @@ fn get_definitely_evaluated_expression_inside_if<'ast, 'arena>(
 }
 
 /// Reports a condition whose type makes it always false or always true. A PHP# file names the type as PHP# writes it.
-pub fn handle_paradoxical_condition<T, A>(context: &mut Context<'_, '_, A>, expression: &T, expression_type: &TUnion)
+pub fn handle_paradoxical_condition<T>(context: &mut Context<'_, '_>, expression: &T, expression_type: &TUnion)
 where
     T: HasSpan,
-    A: Arena,
 {
     if expression_type.is_always_falsy() {
         let type_id = display_type(context, expression_type);
