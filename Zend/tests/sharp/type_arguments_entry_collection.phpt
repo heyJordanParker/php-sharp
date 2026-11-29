@@ -5,7 +5,6 @@ A List, Map or Set from plain PHP, an array, a Sharp\Map or a Sharp\Set, an argu
 require __DIR__ . '/type_arguments_entry.inc';
 
 use Checks\Tally;
-use Lib\Pager;
 
 attempt(fn () => Tally::sizes([1, 2], ['vip' => 1.5, 5 => 2.0], ['a']));
 attempt(fn () => Tally::sizes([1, 'a'], [], []));
@@ -26,10 +25,8 @@ attempt(fn () => Tally::ordered(['5' => $order, 'a' => $order], []));
 attempt(fn () => Tally::counted(['5' => 1]));
 $amounts = [1, 2.5];
 var_dump(Tally::first($amounts), $amounts[0]);
-Pager::$sizes = [3, 7];
-attempt(fn () => Tally::largest());
-Pager::$sizes = [3, 'seven'];
-attempt(fn () => Tally::largest());
+attempt(fn () => Tally::largest(new Illuminate\Support\Collection([[3, 7]])));
+attempt(fn () => Tally::largest(new Illuminate\Support\Collection([[3, 'seven']])));
 ?>
 --EXPECTF--
 sized
@@ -48,4 +45,4 @@ Checks\Tally::ordered(): Argument #2 ($ids) must be of type Set<int>, Sharp.Set 
 float(1)
 int(1)
 7
-Lib\Pager::sizes(): Return value must be of type List<int>, array returned: [1] expected int, got string 'seven'
+Illuminate\Support\Collection::first(): Return value must be of type List<int>?, array returned: [1] expected int, got string 'seven'
