@@ -1,0 +1,1 @@
+- 11-24 lane builds: background priority (`taskpolicy -b`) against utility (`taskpolicy -c utility`), one fixed loop at a load of 18: 99.6 s and 111.3 s wall, 21 to 23 CPU-s -> 6.3 s and 6.3 CPU-s; utility kept: background held every lane on the 4 efficiency cores
