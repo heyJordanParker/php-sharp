@@ -4950,7 +4950,9 @@ fn a_signal_that_ends_a_compile_ends_the_lean_it_waits_on() {
     use std::process::Stdio;
     use std::time::Duration;
 
-    for signal in [libc::SIGINT, libc::SIGQUIT, libc::SIGHUP, libc::SIGTERM] {
+    let signals =
+        [(libc::SIGINT, "SIGINT"), (libc::SIGQUIT, "SIGQUIT"), (libc::SIGHUP, "SIGHUP"), (libc::SIGTERM, "SIGTERM")];
+    for (signal, name) in signals {
         let lake = tempfile::tempdir().unwrap();
         let cache = stalling_cache(lake.path(), "while :; do sleep 1; done");
         let script = lake.path().join("cache/mago/lean").display().to_string();
@@ -4959,9 +4961,14 @@ fn a_signal_that_ends_a_compile_ends_the_lean_it_waits_on() {
         let directory = lawful_project(&[("app/Shared/Money.sharp", LAWFUL_MONEY)]);
         let mut compiling = command(directory.path(), "never");
         compiling.env("XDG_CACHE_HOME", &cache).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
-        // SAFETY: `setrlimit` is async-signal-safe, and the closure allocates nothing.
+        // SAFETY: `signal` and `setrlimit` are async-signal-safe, and the closure allocates nothing.
         unsafe {
-            compiling.pre_exec(|| {
+            compiling.pre_exec(move || {
+                for (signal, _) in signals {
+                    if libc::signal(signal, libc::SIG_DFL) == libc::SIG_ERR {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                }
                 // SIGQUIT dumps no core.
                 let none = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
                 if libc::setrlimit(libc::RLIMIT_CORE, &raw const none) != 0 {
@@ -4973,19 +4980,31 @@ fn a_signal_that_ends_a_compile_ends_the_lean_it_waits_on() {
         let mut compile = process::spawn(&mut compiling).unwrap();
         assert!(
             poll_until(Duration::from_secs(300), || lake.path().join("stalled").exists()),
-            "{signal}: the stalled Lean never started"
+            "{name}: the stalled Lean never started"
         );
 
+        let group = -i32::try_from(compile.id()).unwrap();
         // SAFETY: `kill` only sends a signal, to the group the compile leads, as a terminal does.
-        assert_eq!(unsafe { libc::kill(-i32::try_from(compile.id()).unwrap(), signal) }, 0);
+        assert_eq!(unsafe { libc::kill(group, signal) }, 0);
 
-        assert_eq!(compile.wait().unwrap().signal(), Some(signal));
+        let mut ended = None;
+        let in_time = poll_until(Duration::from_secs(60), || {
+            ended = compile.try_wait().unwrap();
+            ended.is_some()
+        });
+        if !in_time {
+            // SAFETY: `kill` only sends a signal, to the group the compile leads.
+            unsafe { libc::kill(group, libc::SIGKILL) };
+            compile.wait().unwrap();
+        }
+        assert!(in_time, "{name}: the compile outlived the signal");
+        assert_eq!(ended.and_then(|status| status.signal()), Some(signal), "{name}: the compile ended another way");
         poll_until(Duration::from_secs(10), || leans().is_empty());
         let left = leans();
         if !left.is_empty() {
             process::status(Command::new("pkill").args(["-f", &script])).unwrap();
         }
-        assert_eq!(left, "", "{signal}: Lean outlived the compile");
+        assert_eq!(left, "", "{name}: Lean outlived the compile");
     }
 }
 
