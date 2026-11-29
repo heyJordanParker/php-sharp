@@ -1,8 +1,7 @@
 --TEST--
-An extern property of a PHP# class is the one its plain PHP parent's __get gives: PHP declares none, a read reaches __get beside the method of its name, and a value of another class throws TypeError where it enters PHP#
+An extern property of a PHP# class is the one its plain PHP parent's __get gives, Eloquent's Model's: PHP declares none, a read reaches __get beside the method of its name, and a value of another class throws TypeError where it enters PHP#
 --FILE--
 <?php
-require __DIR__ . '/harness/Catalog.inc';
 require __DIR__ . '/vendor/autoload.php';
 
 $shop = new ExternProperties\Shop();
@@ -18,4 +17,4 @@ bool(false)
 string(8) "featured"
 string(21) "the featured relation"
 string(8) "featured"
-TypeError: ExternProperties.Shop.wrong: Return value must be of type Lib.Item, stdClass returned
+TypeError: ExternProperties.Shop.wrong: Return value must be of type ExternProperties.Item, ExternProperties.Answers returned
