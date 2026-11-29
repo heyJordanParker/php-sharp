@@ -3484,6 +3484,36 @@ fn a_type_that_inherits_from_itself_is_an_error_that_names_the_chain() {
     );
 }
 
+#[test]
+fn a_class_header_names_its_base_class_before_any_interface() {
+    let named = ("src/Demo/Named.sharp", "namespace Demo;\n\npublic interface Named\n{\n    string name();\n}\n");
+    let shape = (
+        "src/Demo/Shape.sharp",
+        "namespace Demo;\n\npublic class Shape\n{\n    public virtual string name() => \"shape\";\n}\n",
+    );
+    let after = (
+        "src/Demo/Circle.sharp",
+        "namespace Demo;\n\npublic class Circle : Named, Shape\n{\n    public override string name() => super.name() + \" circle\";\n}\n",
+    );
+    let first = (
+        "src/Demo/Circle.sharp",
+        "namespace Demo;\n\npublic class Circle : Shape, Named\n{\n    public override string name() => super.name() + \" circle\";\n}\n",
+    );
+    let label = (
+        "src/Demo/Label.sharp",
+        "namespace Demo;\n\npublic class Label : Named\n{\n    public string name() => \"label\";\n}\n",
+    );
+
+    assert_eq!(
+        refusals(after, &[named, shape]),
+        [
+            "3:30 invalid-extend `Shape` is the base class, so it comes first: `Circle : Shape, Named`. | Write `Circle : Shape, Named`."
+        ]
+    );
+    assert_eq!(refusals(first, &[named, shape]), Vec::<String>::new());
+    assert_eq!(refusals(label, &[named]), Vec::<String>::new());
+}
+
 /// Spec section 22 gives a class one method per name: when two places give the class a body for one method, two
 /// header traits, two interfaces' default bodies, or a default body beside the base class's method, the class writes
 /// the method itself. Until it does, the class is an error that names both places. A computed property two interfaces
