@@ -62,6 +62,10 @@ const PHP_DECLARATION = '~^(?:(?:abstract|final|readonly)\s+)*(?:class|interface
 // outside the pull request's checkout.
 [$top, $status] = git_status(__DIR__, 'rev-parse', '--show-toplevel');
 $root = rtrim($status === 0 ? $top : git((string) getcwd(), 'rev-parse', '--show-toplevel'), "\n");
+if ($status === 0 && getenv('SHARP_RECORDED') !== 'sharp/bin/spec') {
+    pcntl_exec(__DIR__ . '/record', ['sharp/bin/spec', '--', PHP_BINARY, __FILE__, ...array_slice($argv, 1)]);
+    fail(__DIR__ . '/record could not run.');
+}
 
 exit(match (true) {
     count($argv) === 3 && $argv[1] === '--base' => compare_with_base($root, $argv[2]),
@@ -831,9 +835,9 @@ function harness_files(string $root): array
 
 /**
  * Writes a project folder: the harness without the files whose names $files declare, the standard library, and $files.
- * The library is installed as a release installs it, with the compiled files and codex of its package's .sharp folder,
- * and mago.toml includes vendor/, so the project's compile reads the library compiled, as a consumer project's does
- * (#373). Its composer.json says it
+ * The library's package is a symbolic link to sharp/composer, as Composer's path repository links a local package, with
+ * the compiled files and codex of its .sharp folder, and mago.toml includes vendor/, so the project's compile reads the
+ * library compiled, as a consumer project's does (#373). Its composer.json says it
  * is a library, so section 5's strict rules, which an application's code meets, leave an example whose classes nothing
  * else uses alone.
  */
@@ -845,14 +849,10 @@ function write_project(string $root, string $folder, array $harness, array $file
             put("$folder/$path", file_get_contents("$root/" . HARNESS . "/$path"));
         }
     }
-    put("$folder/" . PACKAGE_FOLDER . '/composer.json', file_get_contents("$root/" . PACKAGE . '/composer.json'));
-    put("$folder/" . PACKAGE_FOLDER . '/.sharp/library.codex', file_get_contents("$root/" . PACKAGE . '/.sharp/library.codex'));
-    foreach (['library', '.sharp/current/library'] as $part) {
-        $library = new RecursiveIteratorIterator(new RecursiveDirectoryIterator("$root/" . PACKAGE . "/$part", FilesystemIterator::SKIP_DOTS));
-        foreach ($library as $file) {
-            put("$folder/" . PACKAGE_FOLDER . '/' . substr($file->getPathname(), strlen("$root/" . PACKAGE . '/')), file_get_contents($file->getPathname()));
-        }
+    if (!is_dir(dirname("$folder/" . PACKAGE_FOLDER))) {
+        mkdir(dirname("$folder/" . PACKAGE_FOLDER), 0777, true);
     }
+    symlink("$root/" . PACKAGE, "$folder/" . PACKAGE_FOLDER);
     put("$folder/mago.toml", "[source]\npaths = [\".\"]\nincludes = [\"vendor\"]\nextensions = [\"sharp\", \"php\"]\n");
     put("$folder/composer.json", "{\"type\": \"library\", \"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}, \"autoload-dev\": {\"psr-4\": {\"Tests\\\\\": \"tests/\"}}}\n");
     foreach ($files as $file) {
