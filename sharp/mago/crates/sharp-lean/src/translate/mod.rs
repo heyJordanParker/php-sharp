@@ -302,96 +302,115 @@ const DERIVED: &str = "  deriving DecidableEq, Inhabited";
 /// How an enum's inductive gets its `==`, which Lean derives for one that holds no value of itself.
 enum Equality {
     Derived,
-    /// The lines after its constructors when it holds itself only in a `List`, a `Map`'s values or an `Option`: Lean
-    /// derives no `DecidableEq` for a nested inductive, so it is written out, as Lean core's
+    /// The lines after its constructors when it holds itself only inside `List`s, `Map`s' values and nullables, in any
+    /// composition: Lean derives no `DecidableEq` for a nested inductive, so it is written out, as Lean core's
     /// `tests/elab/structuralOverNested.lean` writes a nested inductive's functions, one `mutual` block of a function
-    /// over the type and one over each container that nests it, which Lean sees end by structural recursion.
+    /// over the type and one over each container type that nests it, which Lean sees end by structural recursion.
     Written(Vec<String>),
     /// It holds a value of itself in any other way, which a law reasons about no more than a class that holds itself.
     HoldsItself,
 }
 
-/// Where a field's type holds the inductive it is a field of.
+/// A container a field's type nests the enum it is a field of in.
 #[derive(Clone, PartialEq, Eq)]
-enum Nesting {
-    Absent,
+enum Container {
     List,
     Option,
-    /// The values of a `Map` whose key is of this Lean type, held as its entries.
+    /// A `Map` whose key is of this Lean type, held as its entries.
     Map(String),
 }
 
-impl Nesting {
-    /// Where the field type `type` holds the inductive `lean`, or none when it holds it other than in one container.
-    fn of(r#type: &str, lean: &str) -> Option<Self> {
-        if !r#type.contains(lean) {
-            return Some(Self::Absent);
-        }
-        if r#type == format!("(List {lean})") {
-            return Some(Self::List);
-        }
-        if r#type == format!("(Option {lean})") {
-            return Some(Self::Option);
-        }
+/// How a field's type holds the enum it is a field of.
+#[derive(Clone, PartialEq, Eq)]
+enum Held {
+    Absent,
+    /// The containers around the enum, outermost first; none when the field is the enum.
+    In(Vec<Container>),
+    /// Any other way, as a generic class of the enum.
+    Otherwise,
+}
 
-        r#type
-            .strip_prefix("(Sharp.Map ")
-            .and_then(|rest| rest.strip_suffix(&format!(" {lean})")))
-            .filter(|key| !key.contains(lean))
-            .map(|key| Self::Map(key.to_owned()))
+impl Held {
+    /// Held inside `container`, as a field of `List<T>` holds what `T` holds.
+    fn within(self, container: Container) -> Self {
+        match self {
+            Self::In(mut path) => {
+                path.insert(0, container);
+                Self::In(path)
+            }
+            other => other,
+        }
     }
 }
 
-/// The `==` of the inductive `lean`, whose cases are `cases`, each its constructor and its fields' Lean types.
-fn equality(lean: &str, cases: &[(String, Vec<String>)]) -> Equality {
-    let Some(nestings) = cases
-        .iter()
-        .map(|(_, types)| types.iter().map(|r#type| Nesting::of(r#type, lean)).collect::<Option<Vec<_>>>())
-        .collect::<Option<Vec<_>>>()
-    else {
-        return Equality::HoldsItself;
-    };
-    let mut containers: Vec<Nesting> = Vec::new();
-    for nesting in nestings.iter().flatten() {
-        if *nesting != Nesting::Absent && !containers.contains(nesting) {
-            containers.push(nesting.clone());
+/// The `==` of the inductive `lean`, whose cases are `cases`, each its constructor and how each of its fields holds
+/// the enum.
+fn equality(lean: &str, cases: &[(String, Vec<Held>)]) -> Equality {
+    let mut paths: Vec<&[Container]> = Vec::new();
+    for held in cases.iter().flat_map(|(_, fields)| fields) {
+        match held {
+            Held::Absent => {}
+            Held::In(path) if !path.is_empty() => {
+                for depth in 0..path.len() {
+                    if !paths.contains(&&path[depth..]) {
+                        paths.push(&path[depth..]);
+                    }
+                }
+            }
+            _ => return Equality::HoldsItself,
         }
     }
-    if containers.is_empty() {
+    if paths.is_empty() {
         return Equality::Derived;
     }
 
     let deciding = names::member(lean, b"$decEq");
-    let maps: Vec<&Nesting> = containers.iter().filter(|nesting| matches!(nesting, Nesting::Map(_))).collect();
-    let function = |nesting: &Nesting| match nesting {
-        Nesting::Absent => "decEq".to_owned(),
-        Nesting::List => names::member(lean, b"$decList"),
-        Nesting::Option => names::member(lean, b"$decOption"),
-        Nesting::Map(_) => {
-            let index = maps.iter().position(|map| *map == nesting).unwrap_or_default();
-            names::member(lean, format!("$decMap{index}").as_bytes())
-        }
+    let function = |path: &[Container]| match paths.iter().position(|known| *known == path) {
+        Some(index) => names::member(lean, format!("$decIn{index}").as_bytes()),
+        None => deciding.clone(),
+    };
+    let r#type = |path: &[Container]| {
+        path.iter().rev().fold(lean.to_owned(), |inner, container| match container {
+            Container::List => format!("(List {inner})"),
+            Container::Option => format!("(Option {inner})"),
+            Container::Map(key) => format!("(Sharp.Map {key} {inner})"),
+        })
+    };
+    let binder = |name: &str, path: &[Container]| match path.first() {
+        Some(Container::Map(_)) => format!("⟨{name}⟩"),
+        _ => name.to_owned(),
     };
 
     let mut lines = vec!["  deriving Inhabited".to_owned(), String::new(), "mutual".to_owned()];
     lines.push(format!("protected def {deciding} : (a b : {lean}) → Decidable (a = b)"));
-    for ((case, _), nestings) in cases.iter().zip(&nestings) {
-        if nestings.is_empty() {
+    for (case, fields) in cases {
+        if fields.is_empty() {
             lines.push(format!("  | .{case}, .{case} => isTrue rfl"));
             continue;
         }
-        let binder = |side: char, (place, nesting): (usize, &Nesting)| match nesting {
-            Nesting::Map(_) => format!("⟨{side}{place}⟩"),
-            _ => format!("{side}{place}"),
+        let paths: Vec<Option<&[Container]>> = fields
+            .iter()
+            .map(|held| match held {
+                Held::In(path) => Some(path.as_slice()),
+                _ => None,
+            })
+            .collect();
+        let side = |side: char| -> Vec<String> {
+            paths
+                .iter()
+                .enumerate()
+                .map(|(place, path)| binder(&format!("{side}{place}"), path.unwrap_or_default()))
+                .collect()
         };
-        let left: Vec<String> = nestings.iter().enumerate().map(|field| binder('a', field)).collect();
-        let right: Vec<String> = nestings.iter().enumerate().map(|field| binder('b', field)).collect();
-        let decisions: Vec<String> = nestings
+        let decisions: Vec<String> = paths
             .iter()
             .enumerate()
-            .map(|(place, nesting)| format!("{} a{place} b{place}", function(nesting)))
+            .map(|(place, path)| {
+                let decides = path.map_or_else(|| "decEq".to_owned(), &function);
+                format!("{decides} a{place} b{place}")
+            })
             .collect();
-        lines.push(format!("  | .{case} {}, .{case} {} =>", left.join(" "), right.join(" ")));
+        lines.push(format!("  | .{case} {}, .{case} {} =>", side('a').join(" "), side('b').join(" ")));
         lines.extend(decided(&decisions, 4));
     }
     for (left, _) in cases {
@@ -400,25 +419,25 @@ fn equality(lean: &str, cases: &[(String, Vec<String>)]) -> Equality {
         }
     }
 
-    for container in &containers {
-        let r#type = match container {
-            Nesting::Map(key) => format!("List ({key} × {lean})"),
-            Nesting::Option => format!("Option {lean}"),
-            _ => format!("List {lean}"),
+    for path in &paths {
+        let (container, inner) = (&path[0], &path[1..]);
+        let domain = match container {
+            Container::List => format!("List {}", r#type(inner)),
+            Container::Option => format!("Option {}", r#type(inner)),
+            Container::Map(key) => format!("List ({key} × {})", r#type(inner)),
+        };
+        let (x, y) = (binder("x", inner), binder("y", inner));
+        let element = format!("{} x y", function(inner));
+        let rest = format!("{} xs ys", function(path));
+        let (none, some, held, decisions) = match container {
+            Container::Option => ("none", "some _", format!("some {x}, some {y}"), vec![element]),
+            Container::Map(_) => {
+                ("[]", "_ :: _", format!("(k, {x}) :: xs, (l, {y}) :: ys"), vec!["decEq k l".to_owned(), element, rest])
+            }
+            Container::List => ("[]", "_ :: _", format!("{x} :: xs, {y} :: ys"), vec![element, rest]),
         };
         lines.push(String::new());
-        lines.push(format!("protected def {} : (a b : {type}) → Decidable (a = b)", function(container)));
-        let rest = format!("{} xs ys", function(container));
-        let (empty, held, decisions) = match container {
-            Nesting::Option => (["none", "some _"], "some x, some y", vec![format!("{deciding} x y")]),
-            Nesting::Map(_) => (
-                ["[]", "_ :: _"],
-                "(k, x) :: xs, (l, y) :: ys",
-                vec!["decEq k l".to_owned(), format!("{deciding} x y"), rest],
-            ),
-            _ => (["[]", "_ :: _"], "x :: xs, y :: ys", vec![format!("{deciding} x y"), rest]),
-        };
-        let [none, some] = empty;
+        lines.push(format!("protected def {} : (a b : {domain}) → Decidable (a = b)", function(path)));
         lines.push(format!("  | {none}, {none} => isTrue rfl"));
         lines.push(format!("  | {held} =>"));
         lines.extend(decided(&decisions, 4));
@@ -833,8 +852,9 @@ impl Translator<'_, '_> {
                     for (place, field) in item.parameter_list.parameters.iter().enumerate() {
                         let r#type = field.hint.as_ref().map_or_else(|| "Unit".to_owned(), |hint| body.r#type(hint));
                         constructor.push(format!("({} : {type})", names::identifier(field.variable.name)));
-                        if let Some((_, types)) = held.last_mut() {
-                            types.push(r#type.clone());
+                        let holds = field.hint.as_ref().map_or(Held::Absent, |hint| self.held(&mut body, hint, full));
+                        if let Some((_, fields)) = held.last_mut() {
+                            fields.push(holds);
                         }
                         fields.push((name.value, field.variable.name, place, count, r#type));
                     }
@@ -1005,6 +1025,47 @@ impl Translator<'_, '_> {
         }
         if let Some(machine) = self.checked.types().machine(word(full)) {
             self.invariants(r#enum, machine, full, &lean, &short);
+        }
+    }
+
+    /// How the declared type `hint` of a field of the enum `full` holds the enum: inside the `List`s, `Map`s' values and
+    /// nullables around it, as [`Body::valid`] steps into the same containers, or any other way.
+    fn held(&self, body: &mut Body<'_, '_>, hint: &Hint, full: &[u8]) -> Held {
+        let is_enum = |class: &[u8]| {
+            class.eq_ignore_ascii_case(full)
+                || class.iter().rposition(|byte| *byte == b'\\').is_some_and(|separator| {
+                    let (r#enum, case) = (&class[..separator], &class[separator + 1..]);
+                    r#enum.eq_ignore_ascii_case(full)
+                        && self.checked.types().enum_case_class(word(r#enum), word(case)).is_some()
+                })
+        };
+        match hint {
+            Hint::Parenthesized(parenthesized) => self.held(body, parenthesized.hint, full),
+            Hint::Nullable(nullable) => self.held(body, nullable.hint, full).within(Container::Option),
+            Hint::Self_(_) => Held::In(Vec::new()),
+            Hint::Identifier(identifier) if !self.checked.names().is_type_parameter(identifier) => {
+                if is_enum(self.checked.names().get(identifier)) { Held::In(Vec::new()) } else { Held::Absent }
+            }
+            Hint::Union(union) => match (self.held(body, union.left, full), self.held(body, union.right, full)) {
+                (Held::Absent, Held::Absent) => Held::Absent,
+                (Held::In(left), Held::In(right)) if left.is_empty() && right.is_empty() => Held::In(Vec::new()),
+                _ => Held::Otherwise,
+            },
+            Hint::Generic(generic) => {
+                let name = self.checked.names().resolve(&generic.name).unwrap_or(generic.name.value);
+                match (names::short_name(name).as_str(), generic.type_arguments.arguments.as_slice()) {
+                    ("List", [element]) => self.held(body, element, full).within(Container::List),
+                    ("Map", [key, value]) if self.held(body, key, full) == Held::Absent => {
+                        let key = body.r#type(key);
+                        self.held(body, value, full).within(Container::Map(key))
+                    }
+                    (_, arguments) => {
+                        let absent = arguments.iter().all(|argument| self.held(body, argument, full) == Held::Absent);
+                        if absent { Held::Absent } else { Held::Otherwise }
+                    }
+                }
+            }
+            _ => Held::Absent,
         }
     }
 

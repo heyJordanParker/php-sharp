@@ -4646,6 +4646,24 @@ fn a_law_proves_over_an_enum_that_holds_itself_through_a_list_and_a_map() {
     assert!(!printed(&output).contains("holds itself"), "{}", printed(&output));
 }
 
+/// Spec sections 20 and 28: an enum that holds itself inside any composition of `List`s, `Map`s' values and nullables is
+/// a value a law reasons about, as one that holds itself in one `List` is.
+#[test]
+fn a_law_proves_over_an_enum_that_holds_itself_through_nested_containers() {
+    let directory = library_project(&[(
+        "app/Shared/Tree.sharp",
+        "namespace App.Shared;\n\npublic enum Tree\n{\n    case Leaf(int value);\n    case Rows(List<List<Tree>> rows);\n    case Groups(Map<string, List<Tree>> groups);\n    case Maybe(Tree? inner);\n\n    law aTreeEqualsItself(Tree tree) => tree == tree;\n\n    law aFalseOne(Tree a, Tree b) => a == b;\n}\n",
+    )]);
+    let root = directory.path();
+
+    let output = compile(root);
+
+    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert!(printed(&output).contains("error[law-unproven]: law aFalseOne is not proven\n"), "{}", printed(&output));
+    assert!(!printed(&output).contains("aTreeEqualsItself"), "{}", printed(&output));
+    assert!(!printed(&output).contains("holds itself"), "{}", printed(&output));
+}
+
 /// Spec section 28: an enum whose case holds the enum itself, in no `List`, `Map` or nullable, holds itself as a class
 /// whose property holds the class does, and a law over it is refused.
 #[test]

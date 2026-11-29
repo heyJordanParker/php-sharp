@@ -24,6 +24,38 @@ def setIn (key : κ) (value : ν) : List (κ × ν) → List (κ × ν)
   | [] => [(key, value)]
   | (k, v) :: rest => if k = key then (key, value) :: rest else (k, v) :: setIn key value rest
 
+theorem keys_setIn (key : κ) (value : ν) (entries : List (κ × ν)) :
+    (setIn key value entries).map Prod.fst =
+      if key ∈ entries.map Prod.fst then entries.map Prod.fst else entries.map Prod.fst ++ [key] := by
+  induction entries with
+  | nil => simp [setIn]
+  | cons entry rest ih =>
+    obtain ⟨k, v⟩ := entry
+    by_cases h : k = key
+    · subst h
+      simp [setIn]
+    · have other : ¬key = k := fun e => h e.symm
+      by_cases m : key ∈ rest.map Prod.fst <;> simp_all [setIn]
+
+/-- Setting a key keeps a map's keys distinct, so a map a law builds with `set` keeps the premise its map keeps. -/
+@[simp] theorem distinct_setIn (key : κ) (value : ν) {entries : List (κ × ν)} (distinct : (entries.map Prod.fst).Nodup) :
+    ((setIn key value entries).map Prod.fst).Nodup := by
+  rw [keys_setIn]
+  split
+  · exact distinct
+  · rename_i missing
+    refine List.nodup_append.mpr ⟨distinct, by simp, fun k present other added => ?_⟩
+    rw [List.mem_singleton] at added
+    subst added
+    intro same
+    subst same
+    exact missing present
+
+/-- Keeping some entries keeps a map's keys distinct, so a map a law builds with `filter` keeps the premise. -/
+@[simp] theorem distinct_filter (predicate : κ × ν → Bool) {entries : List (κ × ν)}
+    (distinct : (entries.map Prod.fst).Nodup) : ((entries.filter predicate).map Prod.fst).Nodup :=
+  distinct.sublist (List.filter_sublist.map Prod.fst)
+
 /-- The empty `Map`, `[:]`. -/
 def empty : Map κ ν := ⟨[]⟩
 
@@ -37,6 +69,16 @@ def set (map : Map κ ν) (key : κ) (value : ν) : Map κ ν :=
 one's value. -/
 def ofList (entries : List (κ × ν)) : Map κ ν :=
   entries.foldl (fun map (key, value) => map.set key value) empty
+
+theorem distinct_foldl_set : ∀ (entries : List (κ × ν)) (map : Map κ ν), (map.entries.map Prod.fst).Nodup →
+    ((entries.foldl (fun map (key, value) => map.set key value) map).entries.map Prod.fst).Nodup
+  | [], _, distinct => distinct
+  | (key, value) :: rest, map, distinct =>
+    distinct_foldl_set rest (map.set key value) (distinct_setIn key value distinct)
+
+/-- A map a literal writes keeps its keys distinct, so a map a law builds with a literal keeps the premise. -/
+@[simp] theorem distinct_ofList (entries : List (κ × ν)) : ((ofList entries).entries.map Prod.fst).Nodup :=
+  distinct_foldl_set entries empty List.nodup_nil
 
 /-- `get(key)` and `map[key]`: the value of the equal key, or none. -/
 def get (map : Map κ ν) (key : κ) : Option ν := map.entries.lookup key
