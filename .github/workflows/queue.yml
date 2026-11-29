@@ -8,8 +8,8 @@ name: Queue
 # Mac ran each landing's tests and its 33-minute release build in series, so batches landed 47 to 50 minutes apart
 # where their checks take about 26, and the queue's wait grew with each batch (#1023). With the nightly profile reused
 # (#1134), v0.8.60's Mac build took 17 minutes, so every second landing ships. A pull request is ready once its
-# auto-merge is on and its head passed every check master merge gate requires, which are the Linux checks of its own
-# run. The gate also requires QUEUE, a check no run reports, so GitHub never merges a pull request itself, and LAND,
+# auto-merge is on, its head passed every check master merge gate requires, which are the Linux checks of its own run,
+# and its head carries the commit status REVIEW at success (#1328). The gate also requires QUEUE, a check no run reports, so GitHub never merges a pull request itself, and LAND,
 # pushing with the deploy key the gate lets past, is the only way onto master.
 on:
   # pull_request_target runs this file as master has it, with the deploy key, and runs no file of the pull request: the
@@ -194,14 +194,22 @@ jobs:
           fi
           mapfile -t required < <(gh api "repos/$GITHUB_REPOSITORY/rules/branches/master" \
             --jq '.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context | select(. != "QUEUE")')
+          # A pull request whose required checks passed lands once its head also carries the commit status REVIEW at
+          # success, which its reviewer posts after reading the diff, as bors-ng lands a pull request on its reviewer's
+          # r+. A push makes a new head with no REVIEW, so each head is reviewed. The ruleset doesn't require REVIEW,
+          # since the merge commit that lands is never reviewed again: only the queue reads it (#1328).
           gh pr list --base master --state open --limit 200 \
             --json number,headRefOid,headRefName,headRepositoryOwner,title,isDraft,autoMergeRequest,statusCheckRollup \
-            | jq -r --args '.[] | select(.autoMergeRequest != null and (.isDraft | not))
+            | jq -r --args 'def passed($checks; $name):
+                  [$checks[] | select((.name // .context) == $name) | (.conclusion // .state)] | length > 0 and all(. == "SUCCESS");
+                .[] | select(.autoMergeRequest != null and (.isDraft | not))
                 | .statusCheckRollup as $checks
-                | select(all($ARGS.positional[]; . as $name
-                    | [$checks[] | select((.name // .context) == $name) | (.conclusion // .state)] | length > 0 and all(. == "SUCCESS")))
-                | [.number, .headRefOid, .headRepositoryOwner.login, .headRefName, .title] | @tsv' "${required[@]}" \
-            | sort -n > ready.tsv
+                | select(all($ARGS.positional[]; passed($checks; .)))
+                | [.number, .headRefOid, .headRepositoryOwner.login, .headRefName,
+                    (if passed($checks; "REVIEW") then "reviewed" else "unreviewed" end), .title] | @tsv' "${required[@]}" \
+            | sort -n > checked.tsv
+          awk -F '\t' '$5 != "reviewed" { print "#" $1 " waits for its review at " $2 "." }' checked.tsv
+          awk -F '\t' -v OFS='\t' '$5 == "reviewed" { print $1, $2, $3, $4, $6 }' checked.tsv > ready.tsv
           if $retry; then
             only=$(awk -F '\t' 'NR == FNR { held[$1] = $2; next } held[$1] == $2 { print $1 }' failed-batch.tsv ready.tsv \
               | paste -sd ' ' -)
