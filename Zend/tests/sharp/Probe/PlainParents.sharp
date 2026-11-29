@@ -1,0 +1,24 @@
+namespace App.Probe;
+
+import InvalidArgumentException;
+
+// Builds each through `createInstance`, and the first through `parse`, as a storage layer builds what it reads.
+public static class PlainParents
+{
+    public static string createChild() => typeof(Child).createInstance([]).toHtml();
+
+    public static string parseChild() => match (typeof(Child).parse([:])) {
+        Result.Ok(Child child) => `Ok ${child.toHtml()}`,
+        Result.Err(ParseError error) => `Err ${error.message}`,
+    };
+
+    public static string createWithheld()
+    {
+        try {
+            typeof(Withheld).createInstance([]);
+            return "built";
+        } catch (InvalidArgumentException error) {
+            return error.getMessage();
+        }
+    }
+}
