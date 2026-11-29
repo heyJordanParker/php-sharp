@@ -15,10 +15,14 @@ public static class PlainParents
     public static string createWithheld()
     {
         try {
-            typeof(Withheld).createInstance([]);
+            PlainParents.withheld().createInstance([]);
             return "built";
         } catch (InvalidArgumentException error) {
             return error.getMessage();
         }
     }
+
+    // A class value the checker can't see through, so the engine's own check refuses the build, as it refuses a plain
+    // PHP class's.
+    private static Class<Object> withheld() => typeof(Withheld);
 }
