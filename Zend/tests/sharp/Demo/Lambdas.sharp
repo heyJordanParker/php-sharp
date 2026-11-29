@@ -1,6 +1,6 @@
 namespace Demo;
 
-import Lib.Callbacks;
+import Illuminate.Container.Container;
 import Lib.Probe;
 import OutOfRangeException;
 
@@ -17,7 +17,7 @@ public class Lambdas
             count += step + this.base;
         };
         const bump = () => count += 1;
-        Callbacks.call(add, twice(half(4)));
+        new Container().call(add, ["step": twice(half(4))]);
         bump();
         return count;
     }

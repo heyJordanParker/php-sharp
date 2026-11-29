@@ -3,7 +3,6 @@ PHP# lambdas capture the variables themselves, give each loop pass its own let, 
 --FILE--
 <?php
 
-require __DIR__ . '/harness/Callbacks.inc';
 require __DIR__ . '/harness/Probe.inc';
 require __DIR__ . '/vendor/autoload.php';
 
