@@ -2,7 +2,14 @@
 PHP# constructors: `: super(…)`, named constructors and `init` properties, as plain PHP calls and sees them
 --FILE--
 <?php
-require __DIR__ . '/attempt.inc';
+function attempt(callable $call): void
+{
+    try {
+        var_dump($call());
+    } catch (Throwable $e) {
+        echo get_class($e), ': ', $e->getMessage(), ' in ', basename($e->getFile()), ' on line ', $e->getLine(), "\n";
+    }
+}
 require __DIR__ . '/constructors.inc';
 
 // Each round runs every form, so the JIT runs compiled code before the last round, whose output is printed.
@@ -99,7 +106,7 @@ array(3) {
 Demo\InactiveTenant: The tenant is inactive. in Gate.sharp on line 8
 bool(true)
 string(2) "HI"
-Error: Cannot modify protected(set) property Demo\Label::$text from global scope in constructors.php on line 39
+Error: Cannot modify protected(set) property Demo\Label::$text from global scope in constructors.php on line 46
 string(1) "b"
 string(11) "__construct"
 string(8) "manifest"

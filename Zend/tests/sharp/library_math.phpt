@@ -2,7 +2,9 @@
 A PHP# class calls every method of Math, which call the PHP functions of their own names, Math.max and Math.min take one int or more, spread or not, and Math.pow throws DivisionByZeroError for a base of 0 and a negative exponent
 --FILE--
 <?php
-require __DIR__ . '/library_math.inc';
+// Sharp.Math and the PHP# class that calls it, which library_math.phpt requires and library_math_preload.phpt preloads.
+require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/Math.sharp';
+require __DIR__ . '/Demo/MathCalls.sharp';
 
 use Demo\MathCalls;
 

@@ -2,7 +2,15 @@
 A PHP# class calls every member of string in Sharp.Text and a List<int>'s toBytes, toBytes throws ValueError for a value that is not a byte, parseCsv reads one CSV line, where a quoted field keeps its comma and a blank line is one empty field, case changes and split work on characters, replace replaces every match and puts empty text to replace before each character and after the last, as Kotlin's does, split keeps the empty text after a trailing delimiter, gives at most a positive limit's parts, the last holding the rest, and every part for a limit of 0, splits an empty delimiter before each character and after the last, as Kotlin's does, and throws ValueError for a negative limit, and join puts the separator between a List<string>'s parts, length, substring, indexOf, lastIndexOf, padding, trimming whitespace at either end, removing a prefix or a suffix, capitalizing, repeat, lines and characters work on characters, compareTo gives -1, 0 or 1 in byte order, as < orders strings, a range or a start outside the text throws OutOfRangeException, and empty padding or a negative count throws ValueError
 --FILE--
 <?php
-require __DIR__ . '/library_text.inc';
+// The members of string in Sharp.Text, the List's members they call, Bytes and the Hex encoding a List<int>'s toBytes
+// is read through, and the PHP# class that calls them, which library_text.phpt requires and library_text_preload.phpt
+// preloads.
+require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text/StringMembers.sharp';
+require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/ListMembers.sharp';
+require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/Int.sharp';
+require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/Bytes.sharp';
+require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/Encoding/Hex.sharp';
+require __DIR__ . '/Demo/TextCalls.sharp';
 
 var_dump(Demo\TextCalls::slug('Hello, World'));
 var_dump(Demo\TextCalls::fromByte(65));

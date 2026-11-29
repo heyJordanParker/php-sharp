@@ -168,6 +168,14 @@ pub(crate) struct Call {
     pub(crate) type_arguments: Vec<TypeArgument>,
 }
 
+/// What a class value's `parse` or `createInstance` builds, spec section 25: a class it names, or the type argument at
+/// an index of the body's own method, which each call gives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum Built {
+    Class(Word),
+    TypeParameter(u32),
+}
+
 /// What a call's type argument is to a read of the attributes of the class it names, `attributes<TAttribute>()`, spec
 /// sections 1 and 25.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -195,6 +203,30 @@ pub(crate) fn built_by_sharp(codebase: &CodebaseMetadata, class: Word) -> bool {
 
     written_in_sharp(class)
         && codebase.get_all_descendants(class).iter().all(|descendant| written_in_sharp(word(descendant.as_bytes())))
+}
+
+/// The effect building an object of `class` has, spec sections 25 and 29, or `None` when its construction is pure: a
+/// class [`built_by_sharp`], or one whose constructor's `extern` line, its own or its class's, says `uses none`. A
+/// plain PHP class without a constructor runs no code to build. A constructor no line declares may have any effect.
+pub(crate) fn construction_effect(codebase: &CodebaseMetadata, class: Word) -> Option<Effect> {
+    if built_by_sharp(codebase, class) {
+        return None;
+    }
+    let constructor = word("__construct");
+    let declaring = codebase.get_declaring_method_class(class, constructor)?;
+    if codebase.get_class_like(declaring).is_some_and(|declaring| declaring.flags.is_sharp()) {
+        return None;
+    }
+    let Some(line) = codebase.extern_of_method(declaring, constructor) else {
+        return Some(Effect::Any);
+    };
+
+    summary::plain_php_effects(line).into_iter().next()
+}
+
+/// Whether building an object of `class` has no effect, as [`construction_effect`] gives it.
+pub(crate) fn construction_is_pure(codebase: &CodebaseMetadata, class: Word) -> bool {
+    construction_effect(codebase, class).is_none()
 }
 
 /// Whether `body` builds an object of a class that PHP# declares, as each class it extends is: its constructor, a named
@@ -229,6 +261,10 @@ pub struct EffectSummary {
     /// `type.attributes<TAttribute>()` in `has<TAttribute>`, with the call and its callee: each call of the body gives
     /// it the effects of the class it names.
     pub(crate) attribute_reads: Vec<(u32, Span, (Word, Word))>,
+    /// Each class value's build `parse` or `createInstance` makes, with the call and the member, `parse` or
+    /// `createInstance`: of a class the class value names, or of the type argument at an index of the body's own
+    /// method, which each call gives.
+    pub(crate) builds: Vec<(Built, Span, Word)>,
     pub(crate) calls: Vec<Call>,
     /// Each change, with the write and the place written as the source writes it.
     pub(crate) changes: Vec<(Changed, Span, Word)>,
@@ -352,6 +388,12 @@ enum Item {
     Effect(Effect),
     Changed(Changed),
     AttributesOf(u32),
+    /// A `parse` or `createInstance`, the member, of the type argument at an index of the body's own method, which
+    /// each call gives, spec section 25.
+    Builds(u32, Word),
+    /// A `parse` or `createInstance`, the member, of a class whose construction has an effect, which the build is
+    /// refused for where the class is known: the class value names it, or a call gives it as the type argument.
+    Unbuildable(Word, Word),
 }
 
 impl Item {
@@ -361,7 +403,7 @@ impl Item {
         match self {
             Item::Effect(effect) => Some(effect),
             Item::AttributesOf(_) => Some(Effect::Any),
-            Item::Changed(_) => None,
+            Item::Changed(_) | Item::Builds(..) | Item::Unbuildable(..) => None,
         }
     }
 }
@@ -400,8 +442,6 @@ pub struct Effects {
     uses_none: Vec<(Span, usize)>,
     /// The file of each call, with the position of each body it reaches.
     calls: Vec<(FileId, Vec<usize>)>,
-    /// Each `set` body a construction of a PHP# class runs, by its position, with the class that construction builds.
-    constructed_setters: HashMap<usize, Word>,
 }
 
 impl Effects {
@@ -462,27 +502,9 @@ impl Effects {
         let built_in_sharp: Vec<bool> =
             summaries.iter().map(|summary| builds_in_sharp(codebase, summary.body)).collect();
 
-        // A `set` body such a construction runs, as a constructor's or a `parse`'s write, is reached by it, so the check
-        // refuses its effect once, at the effect's call in the `set` body, and the construction brings in its changes
-        // but not its effects. Each one keeps the class of the first construction that runs it.
-        let mut constructed_setters: HashMap<usize, Word> = HashMap::default();
-        for (body, calls) in targets.iter().enumerate() {
-            let (Body::Method(built, _) | Body::Default(built, _, _) | Body::InitialValue(built, _)) =
-                summaries[body].body
-            else {
-                continue;
-            };
-            if !built_in_sharp[body] {
-                continue;
-            }
-            for (call, call_targets) in summaries[body].calls.iter().zip(calls) {
-                if matches!(call.callee, Body::Accessor(_, _, kind) if kind.as_bytes() == b"set") {
-                    for &target in call_targets {
-                        constructed_setters.entry(target).or_insert(built);
-                    }
-                }
-            }
-        }
+        // A property's read and write have no effect, spec section 6.1: a call of any accessor body brings in the
+        // changes it makes but no effect, which the check refuses in the accessor's body.
+        let accessors: Vec<bool> = summaries.iter().map(|summary| matches!(summary.body, Body::Accessor(..))).collect();
 
         // A body's items through every call, iterated over each strongly connected part, callees first, until
         // nothing grows. `quiet` is the solve for a body that builds `this`, spec section 6.2: no observer runs while
@@ -511,9 +533,8 @@ impl Effects {
                                 let reached: Vec<(usize, Item, Item)> = source
                                     .iter()
                                     .filter(|(item, _)| {
-                                        let constructed = built_in_sharp[target]
-                                            || (built_in_sharp[body] && constructed_setters.contains_key(&target));
-                                        !(constructed && matches!(item, Item::Effect(_)))
+                                        let effectless = built_in_sharp[target] || accessors[target];
+                                        !(effectless && matches!(item, Item::Effect(_)))
                                     })
                                     .flat_map(|(item, _)| {
                                         through(codebase, *item, call).map(move |mapped| (target, *item, mapped))
@@ -551,7 +572,6 @@ impl Effects {
         }
 
         Effects {
-            constructed_setters,
             bodies: summaries.iter().map(|summary| summary.body).collect(),
             names: summaries
                 .iter()
@@ -743,7 +763,8 @@ impl Effects {
         issues.extend(check::implementations_must_fit_their_declarations(self, codebase));
         issues.extend(check::bodies_write_no_uses_none(self, codebase));
         issues.extend(check::constructors_have_no_effects(self, codebase));
-        issues.extend(check::constructed_setters_have_no_effects(self, codebase));
+        issues.extend(check::accessors_have_no_effects(self, codebase));
+        issues.extend(check::builds_have_pure_constructions(self, codebase));
         issues.extend(check::readonly_values_call_readonly_methods(self, codebase));
         issues.extend(check::values_have_no_effects(self, codebase));
         issues.extend(check::attributes_have_no_effects(self, codebase));
@@ -953,14 +974,22 @@ impl Effects {
         self.bodies_with(Self::body_impurity)
     }
 
-    /// Each body that has an effect, a plain PHP call whose `extern` line says `uses any` included, and the first call
-    /// that leads to one, as [`Self::bodies_with`] gives them. A change of state is no effect.
-    /// The class a construction builds when it runs the `set` body `body`, spec section 29, or `None` when no
-    /// construction runs it.
-    pub(crate) fn built_by_running(&self, body: Body) -> Option<Word> {
-        self.constructed_setters.get(self.index.get(&body)?).copied()
+    /// Each `parse` or `createInstance` of a class whose construction has an effect, spec section 25, where the class is
+    /// known: the call in the body whose class value names it, or the call that gives it as the type argument of a
+    /// method that builds it. Each comes with the class, the member and the imports of the body's file.
+    pub(crate) fn unbuildable(&self) -> impl Iterator<Item = (Span, Word, Word, &WordMap<Word>)> + '_ {
+        self.bodies.iter().enumerate().filter(|(position, body)| self.index.get(body) == Some(position)).flat_map(
+            move |(position, _)| {
+                self.solved[position].iter().filter_map(move |(item, origin)| match *item {
+                    Item::Unbuildable(class, member) => Some((origin.span, class, member, &*self.imports[position])),
+                    _ => None,
+                })
+            },
+        )
     }
 
+    /// Each body that has an effect, a plain PHP call whose `extern` line says `uses any` included, and the first call
+    /// that leads to one, as [`Self::bodies_with`] gives them. A change of state is no effect.
     fn bodies_with_effects(
         &self,
     ) -> impl Iterator<Item = (Body, Word, &WordMap<Word>, &NamespaceScope, Impurity)> + '_ {
@@ -1053,9 +1082,16 @@ fn own_items(summary: &EffectSummary) -> Vec<(Item, Origin)> {
     let effects = summary.effects.iter().map(|(effect, span, cause)| (Item::Effect(*effect), *span, *cause));
     let attribute_reads =
         summary.attribute_reads.iter().map(|(index, span, cause)| (Item::AttributesOf(*index), *span, *cause));
+    let builds = summary.builds.iter().map(|(built, span, member)| {
+        let item = match *built {
+            Built::Class(class) => Item::Unbuildable(class, *member),
+            Built::TypeParameter(index) => Item::Builds(index, *member),
+        };
+        (item, *span, (empty_word(), *member))
+    });
     let changes =
         summary.changes.iter().map(|(changed, span, place)| (Item::Changed(*changed), *span, (empty_word(), *place)));
-    for (item, span, cause) in effects.chain(attribute_reads).chain(changes) {
+    for (item, span, cause) in effects.chain(attribute_reads).chain(builds).chain(changes) {
         if !items.iter().any(|(known, _)| *known == item) {
             items.push((item, Origin { span, cause, via: None }));
         }
@@ -1071,7 +1107,7 @@ fn own_items(summary: &EffectSummary) -> Vec<(Item, Origin)> {
 /// for one it passes on, and every effect for any other type.
 fn through<'call>(codebase: &CodebaseMetadata, item: Item, call: &'call Call) -> impl Iterator<Item = Item> + 'call {
     let roots: Vec<Changed> = match item {
-        Item::Effect(_) | Item::AttributesOf(_) => Vec::new(),
+        Item::Effect(_) | Item::AttributesOf(_) | Item::Builds(..) | Item::Unbuildable(..) => Vec::new(),
         Item::Changed(Changed::This) => call.receiver.iter().copied().collect(),
         Item::Changed(Changed::HeldByThis) => call.receiver.iter().map(|root| root.held()).collect(),
         Item::Changed(Changed::Parameter(index)) => {
@@ -1089,7 +1125,18 @@ fn through<'call>(codebase: &CodebaseMetadata, item: Item, call: &'call Call) ->
             Some(TypeArgument::Parameter(own)) => Some(Item::AttributesOf(*own)),
             Some(TypeArgument::Type { class: None }) | None => Some(Item::Effect(Effect::Any)),
         },
-        Item::Changed(_) => None,
+        // A build of the type argument the call gives is refused at the call when that class's construction has an
+        // effect, and passes on as the caller's own type parameter. A class no call names is built at run time only
+        // when its construction is pure, so it reaches nothing.
+        Item::Builds(index, member) => match call.type_arguments.get(index as usize) {
+            Some(TypeArgument::Type { class: Some(class) }) => {
+                (!construction_is_pure(codebase, *class)).then_some(Item::Unbuildable(*class, member))
+            }
+            Some(TypeArgument::Parameter(own)) => Some(Item::Builds(*own, member)),
+            Some(TypeArgument::Type { class: None }) | None => None,
+        },
+        // A refused build is the body's that names the class, and no caller's.
+        Item::Changed(_) | Item::Unbuildable(..) => None,
     };
 
     effect.into_iter().chain(roots.into_iter().map(Item::Changed))

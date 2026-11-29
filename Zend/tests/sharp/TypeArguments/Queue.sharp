@@ -34,6 +34,14 @@ public class Queue
 
     public static OrderPage page() => new OrderPage([]);
 
+    public static ConstructedList<Order> constructedOrders() => new ConstructedList<Order>();
+
+    public static ConstructedList<DatabaseEntity> copiedEntities() => new ConstructedList<DatabaseEntity>().copy();
+
+    public static ConstructedOrders constructedSubclass() => new ConstructedOrders();
+
+    public static ConstructedPair<Order, int> flippedConstructed() => new ConstructedPair<Order, int>.flipped();
+
     public static Ledger<Order> ledger() => new Ledger<Order>([]);
 
     public static Journal<Order> journal() => new Journal<Order>([], 4);

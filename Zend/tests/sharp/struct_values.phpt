@@ -2,8 +2,79 @@
 A PHP# struct is a value: a changed copy leaves the original, == compares by value, a generic one carries its type arguments, and plain PHP can't change or inherit it
 --FILE--
 <?php
-require __DIR__ . '/structs.inc';
-?>
+
+namespace {
+    use Demo\Stamp;
+    use Demo\Structs;
+
+    function attempt(callable $call): void
+    {
+        try {
+            var_dump($call());
+        } catch (Throwable $e) {
+            echo get_class($e), ': ', $e->getMessage(), ' in ', basename($e->getFile()), ' on line ', $e->getLine(), "\n";
+        }
+    }
+    require __DIR__ . '/harness/Probe.inc';
+    require __DIR__ . '/vendor/autoload.php';
+
+    // Each round runs every method, so the JIT variants compile them before the last round, whose output is printed.
+    for ($round = 0; $round < 100; $round++) {
+        ob_start();
+        // A changed copy leaves the original, and with runs the init body of the property it sets.
+        $stamp = Structs::stamp('post', 1);
+        $heavier = $stamp->heavier();
+        $renamed = Structs::renamed($stamp, '  first  ');
+        attempt(fn () => [$stamp->weight, $heavier->weight, $stamp->shown, $renamed->shown, $renamed->weight]);
+        // An object initializer from another class runs the init body too.
+        attempt(fn () => Structs::shown('post', '  card  ')->shown);
+        // == compares by value, and a struct equals no null and no value of another type.
+        attempt(fn () => [
+            Structs::same($stamp, Structs::stamp('post', 1)),
+            Structs::same($stamp, $heavier),
+            Structs::sameOrNull($stamp, null),
+            Structs::sameAsAny($stamp, 'post'),
+            Structs::sameAsAny($stamp, Structs::stamp('post', 1)),
+        ]);
+        // contains finds an equal struct, and two Lists and two Maps of equal structs are equal, a Map in any order.
+        attempt(fn () => [
+            Structs::holds([$heavier, Structs::stamp('post', 1)], $stamp),
+            Structs::holds([$heavier], $stamp),
+            Structs::sameLists([$stamp, $heavier], [Structs::stamp('post', 1), $stamp->heavier()]),
+            Structs::sameLists([$stamp, $heavier], [$heavier, $stamp]),
+            Structs::sameMaps(['a' => $stamp, 'b' => $heavier], ['b' => $stamp->heavier(), 'a' => Structs::stamp('post', 1)]),
+            Structs::sameMaps(['a' => $stamp], ['a' => $heavier]),
+        ]);
+        // A generic struct carries its type arguments through a swap, a changed copy, ==, parse and its ok(), a type
+        // test, a Map key, and each type argument's own statics.
+        $pair = Structs::pair(1, 'a');
+        attempt(fn () => [Structs::swapped($pair)->first, Structs::renumbered($pair, 2)->first, $pair->first]);
+        attempt(fn () => [Structs::samePairs($pair, Structs::pair(1, 'a')), Structs::samePairs($pair, Structs::pair(2, 'a'))]);
+        attempt(fn () => [
+            Structs::isPair($pair),
+            Structs::isPair(Structs::swapped($pair)),
+            Structs::isPair(Structs::renumbered($pair, 2)),
+            Structs::isPair(Structs::parsed(['first' => 3, 'second' => 'c'])),
+        ]);
+        attempt(fn () => Structs::parsed(['first' => 'x', 'second' => 4])->first);
+        attempt(fn () => Structs::tried(['first' => 'x', 'second' => 'c']));
+        attempt(fn () => Structs::keys($pair, Structs::pair(1, 'a')));
+        attempt(fn () => Structs::made());
+        // A field of a generic struct is read with the field's type arguments.
+        attempt(fn () => Structs::isPair(Structs::wrapped(['inner' => ['first' => 5, 'second' => 'e']])->inner));
+        attempt(fn () => Structs::wrapped(['inner' => ['first' => 'x', 'second' => 'e']]));
+        $output = ob_get_clean();
+    }
+
+    echo $output;
+
+    // Plain PHP can't change a struct: a write and clone with values throw.
+    attempt(function () use ($stamp) { $stamp->name = 'x'; });
+    attempt(function () use ($stamp) { $stamp->shown = 'x'; });
+    attempt(fn () => clone($stamp, ['name' => 'x']));
+    // Nor inherit one: a struct is a final class.
+    eval('class Sticker extends Demo\Stamp {}');
+}
 --EXPECTF--
 array(5) {
   [0]=>
@@ -74,8 +145,8 @@ int(1)
 string(23) "int string | string int"
 bool(true)
 LogicException: inner.first: expected int, got string 'x' in Result.sharp on line 17
-Error: Cannot modify readonly property Demo\Stamp::$name in structs.inc on line 62
-Error: Cannot modify protected(set) property Demo\Stamp::$shown from global scope in structs.inc on line 63
-Error: Cannot modify protected(set) readonly property Demo\Stamp::$name from global scope in structs.inc on line 64
+Error: Cannot modify readonly property Demo\Stamp::$name in struct_values.php on line 69
+Error: Cannot modify protected(set) property Demo\Stamp::$shown from global scope in struct_values.php on line 70
+Error: Cannot modify protected(set) readonly property Demo\Stamp::$name from global scope in struct_values.php on line 71
 
-Fatal error: Class Sticker cannot extend final class Demo\Stamp in %sstructs.inc(%d) : eval()'d code on line %d
+Fatal error: Class Sticker cannot extend final class Demo\Stamp in %sstruct_values.php(%d) : eval()'d code on line %d

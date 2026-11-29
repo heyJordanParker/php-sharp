@@ -59,7 +59,9 @@ jobs:
       # while the batch was on staging, as sharp.yml's LAND explains, so it failed nothing, and the next batch takes
       # every ready pull request at its head, as GitHub's merge queue rebuilds a group without a pushed pull request
       # (#1116). Any other batch master doesn't hold failed: one that held one pull request leaves that pull request
-      # out, with a comment, until its head moves, and one that held more takes its oldest pull request alone, so one
+      # out, with a comment, until its head or master moves, as GitHub's merge queue tests a pull request again on a new
+      # base: #1194 and #1207 sat out for hours after solo batches failed on a crash of master's own, which master's
+      # next landing fixed (#1218). One that held more takes its oldest pull request alone, so one
       # broken change never holds the others, unless that pull request is no longer ready, as a draft or with auto-merge
       # off, which stopped every batch while staging held the failed one (#875). A batch whose run failed only because
       # a runner stopped answering, as sharp/bin/queue-lost-runner decides, tested no change that failed, so it goes to
@@ -145,7 +147,7 @@ jobs:
                 exit 0
               fi
               jq -r '.commits[] | select((.parents | length) == 2 and (.commit.message | startswith("Merge pull request #")))
-                | [(.commit.message | capture("^Merge pull request #(?<n>[0-9]+)").n), .parents[1].sha] | @tsv' \
+                | [(.commit.message | capture("^Merge pull request #(?<n>[0-9]+)").n), .parents[1].sha, .parents[0].sha] | @tsv' \
                 <<< "$compare" | sort -n > failed-batch.tsv
               gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/${run##*/}/jobs?per_page=100" > jobs.json
               mkdir -p annotations
@@ -153,7 +155,7 @@ jobs:
                 gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/$job/annotations" > "annotations/$job.json"
               done
               retried=false
-              while read -r number head; do
+              while read -r number head _; do
                 if gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" --paginate --jq '.[].body' \
                   | grep -qF "<!-- queue: retried at $head -->"; then
                   retried=true
@@ -162,7 +164,7 @@ jobs:
               if (($(jq '[.[].jobs[] | select(.name == "LAND" and .conclusion == "success")] | length' jobs.json) > 0)); then
                 echo "$run passed, and its LAND left master where it was, since a pull request of its batch got a push, so this batch takes every ready pull request."
               elif [[ $(sharp/bin/queue-lost-runner jobs.json annotations) == lost ]] && ! $retried; then
-                while read -r number head; do
+                while read -r number head _; do
                   gh pr comment "$number" --body "$run failed only because a runner stopped answering, so the queue sends this pull request's batch to staging once more, at $head.
           <!-- queue: retried at $head -->"
                 done < failed-batch.tsv
@@ -170,10 +172,10 @@ jobs:
                 only=$(cut -f 1 failed-batch.tsv | paste -sd ' ' -)
                 echo "$run failed only because a runner stopped answering, so this batch takes pull requests $only again, at the same heads."
               elif (($(wc -l < failed-batch.tsv) == 1)); then
-                read -r number head < failed-batch.tsv
-                marker="<!-- queue: failed alone at $head -->"
+                read -r number head base < failed-batch.tsv
+                marker="<!-- queue: failed alone at $head on $base -->"
                 if ! gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" --paginate --jq '.[].body' | grep -qF "$marker"; then
-                  gh pr comment "$number" --body "$run failed with only this pull request in its batch, at $head, so master stays where it was. The queue leaves this pull request out until its head moves: push the fix to its branch.
+                  gh pr comment "$number" --body "$run failed with only this pull request in its batch, at $head on master's $base, so master stays where it was. The queue leaves this pull request out until its head or master moves: push the fix to its branch, or it is batched again on the next master.
           $marker"
                 fi
               else
@@ -210,8 +212,8 @@ jobs:
               continue
             fi
             if gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" --paginate --jq '.[].body' \
-              | grep -qF "<!-- queue: failed alone at $head -->"; then
-              echo "#$number failed alone at $head, so it waits for a new head."
+              | grep -qF "<!-- queue: failed alone at $head on $master -->"; then
+              echo "#$number failed alone at $head on $master, so it waits for a new head or a new master."
               continue
             fi
             # The merge runs against the merge base GitHub computes on its servers, with git merge-tree, the merge

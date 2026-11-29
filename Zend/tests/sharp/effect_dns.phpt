@@ -2,7 +2,7 @@
 PHP# Dns gives the addresses the system resolver finds for a host, each an IpAddress, the hosts file's included, and throws for a host it cannot find or a name that is no host name
 --FILE--
 <?php
-require __DIR__ . '/effect_classes.inc';
+require __DIR__ . '/vendor/autoload.php';
 
 $dns = new Sharp\Net\SystemDns();
 $addresses = $dns->addresses('localhost');

@@ -2,7 +2,6 @@
 A PHP# class calls the time and path members of Kotlin, Rust and .NET that PHP# lacked: the struct TimeOfDay, written, read, ordered and compared, a DateTime's timeOfDay, Path.join, Path.absolute, Files.temporaryDirectory and Files.walk, with each edge case
 --FILE--
 <?php
-require __DIR__ . '/effect_classes.inc';
 require __DIR__ . '/vendor/autoload.php';
 
 use Demo\TimeAndPaths;

@@ -1,11 +1,12 @@
 namespace Observed;
 
-import Lib.Witness;
 import RuntimeException;
 
 public class Tally
 {
-    public int count { get; set; didSet => Witness.say(`count ${field}\n`); } = 0;
+    // The observer records each write, since a write has no effects, and the test prints the record.
+    public string record { get; private set; } = "";
+    public int count { get; set; didSet => this.record = this.record + `count ${field}\n`; } = 0;
     private static Tally? kept = null;
 
     public Tally() { }
@@ -23,6 +24,14 @@ public class Tally
     {
         Tally.kept = new Tally { count: 2 };
         this.count = 4;
+    }
+
+    // The record so far, which it empties.
+    public string taken()
+    {
+        const taken = this.record;
+        this.record = "";
+        return taken;
     }
 
     public static Tally started() => new Tally { count: 3 };

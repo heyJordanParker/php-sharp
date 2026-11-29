@@ -171,7 +171,6 @@ RUN --mount=type=bind,from=tools,source=/runtime/install-pear-nozlib.phar,target
 		$options \
 	; \
 	make -j "$(nproc)"; \
-	find -type f -name '*.a' -delete; \
 # PHP#: the PEAR installer is the tools image's, which make install reads from pear/ in place of downloading it from
 # pear.php.net, so no outage can stop a release.
 	cp /tmp/install-pear-nozlib.phar pear/; \

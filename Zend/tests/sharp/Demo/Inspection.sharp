@@ -1,18 +1,25 @@
 namespace Demo;
 
-import Lib.Inspector;
+import RuntimeException;
 
 public class Inspection
 {
     public static List<int> look(List<int> numbers)
     {
         let kept = numbers;
-        return kept.filter(n => Inspector.look(n));
+        return kept.filter(n => throw new RuntimeException("the lambda ran"));
     }
 
-    public static List<int> pause(List<int> numbers)
+    // `suspend` suspends the Fiber the call runs in, as a plain PHP event loop hands its code a way to.
+    public static List<int> pause(List<int> numbers, Function<void()> suspend)
     {
         let kept = numbers;
-        return kept.filter(n => Inspector.pause(n));
+        return kept.filter(n => Inspection.paused(n, suspend));
+    }
+
+    private static bool paused(int n, Function<void()> suspend)
+    {
+        suspend();
+        return n > 0;
     }
 }

@@ -8,7 +8,14 @@ namespace {
     use Lib\Size;
     use Lib\Standing;
 
-    require __DIR__ . '/attempt.inc';
+    function attempt(callable $call): void
+    {
+        try {
+            var_dump($call());
+        } catch (Throwable $e) {
+            echo get_class($e), ': ', $e->getMessage(), ' in ', basename($e->getFile()), ' on line ', $e->getLine(), "\n";
+        }
+    }
     require __DIR__ . '/harness/Standing.inc';
     require __DIR__ . '/vendor/autoload.php';
 
@@ -133,7 +140,7 @@ array(2) {
   [1]=>
   string(6) "Closed"
 }
-TypeError: Cannot access offset of type Lib\Standing on array in enum_keys.php on line 44
-TypeError: Cannot access offset of type Lib\Standing on array in enum_keys.php on line 47
-TypeError: Cannot access offset of type Lib\Size on array in enum_keys.php on line 48
-TypeError: Cannot access offset of type Lib\Standing on array in enum_keys.php on line 49
+TypeError: Cannot access offset of type Lib\Standing on array in enum_keys.php on line 51
+TypeError: Cannot access offset of type Lib\Standing on array in enum_keys.php on line 54
+TypeError: Cannot access offset of type Lib\Size on array in enum_keys.php on line 55
+TypeError: Cannot access offset of type Lib\Standing on array in enum_keys.php on line 56

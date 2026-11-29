@@ -2,7 +2,6 @@
 PHP# ZipArchive creates an archive with an entry from text and one from a file, writes it when disposed, by a `using` local at its block's end, an empty one too, reopens it, lists, reads and extracts every entry, one added since it opened too, gives null for a missing entry, writes and reads an entry as Bytes with every byte kept and reads it as text with U+FFFD for a byte that is not UTF-8, and throws with the path and libzip's reason for a file that isn't a ZIP, a missing file to add, or a dispose that cannot write, with no PHP warning
 --FILE--
 <?php
-require __DIR__ . '/effect_classes.inc';
 require __DIR__ . '/vendor/autoload.php';
 
 use Demo\ZipQueries;

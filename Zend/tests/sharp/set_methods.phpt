@@ -4,7 +4,14 @@ A PHP# Set holds each element once in its first order, under its key, wherever i
 <?php
 
 namespace {
-    require __DIR__ . '/attempt.inc';
+    function attempt(callable $call): void
+    {
+        try {
+            var_dump($call());
+        } catch (Throwable $e) {
+            echo get_class($e), ': ', $e->getMessage(), ' in ', basename($e->getFile()), ' on line ', $e->getLine(), "\n";
+        }
+    }
     require __DIR__ . '/harness/Probe.inc';
     require __DIR__ . '/harness/Standing.inc';
     require __DIR__ . '/vendor/autoload.php';

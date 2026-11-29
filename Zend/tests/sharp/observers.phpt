@@ -4,7 +4,6 @@ PHP# willSet and didSet run only once the object is built: after its constructor
 <?php
 
 require __DIR__ . '/harness/Probe.inc';
-require __DIR__ . '/harness/Witness.inc';
 require __DIR__ . '/vendor/autoload.php';
 
 // The initial values fill the storage without `set` or an observer, a computed one included, and the static's too.
@@ -16,8 +15,10 @@ echo $account->name, ' ', $account->balance, "\n";
 // A write once the object is built runs both observers, and `field` in `willSet` reads the value it replaces.
 echo "deposit\n";
 $account->deposit(3);
+echo $account->taken();
 echo "unchanged\n";
 $account->balance = 6;
+echo $account->taken();
 echo "plain PHP\n";
 $account->name = '  Bo  ';
 echo $account->taken();
@@ -41,6 +42,7 @@ echo "initializer\n";
 $started = Observed\Tally::started();
 echo $started->count, "\n";
 $started->count = 6;
+echo $started->taken();
 
 // A named constructor whose body throws puts back the mark it found, so a later write runs the observer.
 echo "throws\n";
@@ -50,6 +52,7 @@ try {
     echo $e->getMessage(), "\n";
 }
 Observed\Tally::last()->count = 7;
+echo Observed\Tally::last()->taken();
 
 // An initializer inside a named constructor builds its own object, and both are built once the named constructor
 // returns, so later writes of each run the observer.
@@ -57,18 +60,24 @@ echo "paired\n";
 $paired = Observed\Tally::paired();
 echo $paired->count, ' ', Observed\Tally::last()->count, "\n";
 $paired->count = 8;
+echo $paired->taken();
 Observed\Tally::last()->count = 9;
+echo Observed\Tally::last()->taken();
 
 // A static's initial value ran no observer, and a later write runs it.
 echo "static\n";
 echo Observed\Account::reopen(), "\n";
+echo Observed\Account::logged();
 
 // A `return` in `willSet` ends `willSet`, from inside a loop or after `??`, and the write still runs, as in Swift.
 echo "return\n";
 $account->limit = 2;
+echo $account->taken();
 $account->limit = 5;
+echo $account->taken();
 echo $account->limit, "\n";
 var_dump(Observed\Account::relabel(null), Observed\Account::relabel('x'));
+echo Observed\Account::logged();
 ?>
 --EXPECT--
 constructor [  start  ] [  ]
@@ -81,8 +90,8 @@ unchanged
 will 6 from 6
 did 6
 plain PHP
-named Bo
 set [  Bo  ]
+named Bo
 Bo 6
 named
 constructor [  start  ] [  ]
@@ -102,14 +111,14 @@ paired
 count 8
 count 9
 static
-opened 3
 3
+opened 3
 return
 step 2
 limit is 2
 limit 5
 limit is 5
 5
-label x
 NULL
 string(1) "x"
+label x

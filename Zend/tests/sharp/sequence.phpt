@@ -4,7 +4,14 @@ Sharp\Internal\Sequence reads its source only as far as toList or a loop asks, n
 <?php
 
 namespace {
-    require __DIR__ . '/attempt.inc';
+    function attempt(callable $call): void
+    {
+        try {
+            var_dump($call());
+        } catch (Throwable $e) {
+            echo get_class($e), ': ', $e->getMessage(), ' in ', basename($e->getFile()), ' on line ', $e->getLine(), "\n";
+        }
+    }
 
     final class Row
     {
@@ -197,13 +204,13 @@ built, 0 rows read
 built, 0 rows read
 100 numbers from 200 of 10000 rows, n2 to n200
 built a chain over a failing source
-RuntimeException: The source failed after 5 rows in sequence.php on line 39
+RuntimeException: The source failed after 5 rows in sequence.php on line 46
 1
 2
 3
 4
 5
-RuntimeException: The source failed after 5 rows in sequence.php on line 39
+RuntimeException: The source failed after 5 rows in sequence.php on line 46
 string(26) "[0,1,2,3,4] => [1,2,3,4,5]"
 built
 yield 1
@@ -248,20 +255,20 @@ string(16) "InternalIterator"
 bool(true)
 string(16) "[0,1] => [20,40]"
 string(8) "[] => []"
-ValueError: Sharp\Internal\Sequence::take(): Argument #1 ($count) must be greater than or equal to 0 in sequence.php on line 142
-LogicException: filter 1 in sequence.php on line 145
-LogicException: map 1 in sequence.php on line 148
+ValueError: Sharp\Internal\Sequence::take(): Argument #1 ($count) must be greater than or equal to 0 in sequence.php on line 149
+LogicException: filter 1 in sequence.php on line 152
+LogicException: map 1 in sequence.php on line 155
 yield 1
 yield 2
 string(14) "[0,1] => [1,2]"
-Exception: Cannot traverse an already closed generator in sequence.php on line 153
-Error: Call to private Sharp\Internal\Sequence::__construct() from global scope in sequence.php on line 155
-ReflectionException: Class Sharp\Internal\Sequence is an internal class marked as final that cannot be instantiated without invoking its constructor in sequence.php on line 156
-Error: Trying to clone an uncloneable object of class Sharp\Internal\Sequence in sequence.php on line 157
-Exception: Serialization of 'Sharp\Internal\Sequence' is not allowed in sequence.php on line 158
-Exception: Unserialization of 'Sharp\Internal\Sequence' is not allowed in sequence.php on line 159
-Error: Cannot create dynamic property Sharp\Internal\Sequence::$extra in sequence.php on line 161
-TypeError: Sharp\Internal\Sequence::filter(): Argument #1 ($predicate) must be of type Closure, string given in sequence.php on line 163
+Exception: Cannot traverse an already closed generator in sequence.php on line 160
+Error: Call to private Sharp\Internal\Sequence::__construct() from global scope in sequence.php on line 162
+ReflectionException: Class Sharp\Internal\Sequence is an internal class marked as final that cannot be instantiated without invoking its constructor in sequence.php on line 163
+Error: Trying to clone an uncloneable object of class Sharp\Internal\Sequence in sequence.php on line 164
+Exception: Serialization of 'Sharp\Internal\Sequence' is not allowed in sequence.php on line 165
+Exception: Unserialization of 'Sharp\Internal\Sequence' is not allowed in sequence.php on line 166
+Error: Cannot create dynamic property Sharp\Internal\Sequence::$extra in sequence.php on line 168
+TypeError: Sharp\Internal\Sequence::filter(): Argument #1 ($predicate) must be of type Closure, string given in sequence.php on line 170
 bool(true)
 NULL
 bool(true)

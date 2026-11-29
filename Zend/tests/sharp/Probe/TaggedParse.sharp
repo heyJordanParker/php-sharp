@@ -1,0 +1,11 @@
+namespace App.Probe;
+
+// Parses a family's variant through `withTag` on a `Class<Object>`, whose `parse` gives a `Result<Object, ParseError>`.
+public static class TaggedParse
+{
+    public static bool run()
+    {
+        Class<Object> family = typeof(Writer);
+        return family.withTag("staff")?.parse([:]).ok() is ByStaff;
+    }
+}

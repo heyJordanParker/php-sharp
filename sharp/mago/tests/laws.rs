@@ -3786,29 +3786,34 @@ fn joined_retry(ramp: &str) -> String {
 /// Compiles `source` as `app/Shared/<class>.sharp`, in a project that installs the standard library and so the members
 /// of a `List`, and checks that the compile proves every law it states with the proof
 /// it creates, and that the class with `twin` added, a false law over the same code, is refused as `law-unproven`.
+/// The class with its twin is the same code in `App.Shared.Twin`, at `app/Shared/Twin/<class>.sharp` of the same
+/// project, so one compile checks both, each by its file (#1241).
 fn assert_proven(class: &str, source: &str, twin: &str) {
     let name = format!("app/Shared/{class}.sharp");
-    let with_twin = with_twin(source, twin);
+    let twin_name = format!("app/Shared/Twin/{class}.sharp");
+    let Some(with_twin) = with_twin(source, twin)
+        .strip_prefix("namespace App.Shared;")
+        .map(|rest| format!("namespace App.Shared.Twin;{rest}"))
+    else {
+        panic!("{source} is not in App.Shared");
+    };
     let Some(law) = twin.strip_prefix("law ").and_then(|twin| twin.split('(').next()) else {
         panic!("{twin} is no law");
     };
+    let directory = library_project(&[(&name, source), (&twin_name, &with_twin)]);
+    let root = directory.path();
 
-    for (source, proven) in [(source, true), (with_twin.as_str(), false)] {
-        let directory = library_project(&[(&name, source)]);
-        let root = directory.path();
+    let output = compile(root);
 
-        let output = compile(root);
-
-        assert_eq!(output.status.success(), proven, "{source}: {}", printed(&output));
-        assert_eq!(compiled(root, &name).exists(), proven);
-        if !proven {
-            assert!(
-                printed(&output).contains(&format!("error[law-unproven]: law {law} is not proven")),
-                "{}",
-                printed(&output)
-            );
-        }
-    }
+    assert!(!output.status.success(), "{with_twin}: {}", printed(&output));
+    assert!(compiled(root, &name).exists(), "{source}: {}", printed(&output));
+    assert!(!compiled(root, &twin_name).exists(), "{with_twin}: {}", printed(&output));
+    assert!(
+        printed(&output).contains(&format!("{twin_name}:"))
+            && printed(&output).contains(&format!("error[law-unproven]: law {law} is not proven")),
+        "{}",
+        printed(&output)
+    );
 }
 
 /// `source` with `twin`, a law, stated last in its class.

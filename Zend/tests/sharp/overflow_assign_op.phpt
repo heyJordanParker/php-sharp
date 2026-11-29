@@ -3,7 +3,14 @@ PHP# throws ArithmeticError when +=, -=, *= or **= overflows, even when its resu
 --FILE--
 <?php
 
-require __DIR__ . '/attempt.inc';
+function attempt(callable $call): void
+{
+    try {
+        var_dump($call());
+    } catch (Throwable $e) {
+        echo get_class($e), ': ', $e->getMessage(), ' in ', basename($e->getFile()), ' on line ', $e->getLine(), "\n";
+    }
+}
 require __DIR__ . '/vendor/autoload.php';
 
 attempt(fn () => Demo\Overflow::addAssign(PHP_INT_MAX - 1, 1));
