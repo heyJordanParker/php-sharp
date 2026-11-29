@@ -9,7 +9,6 @@ from pathlib import Path
 
 INTAKE = Path.home() / ".claude/orchestrate/php-sharp/intake.md"
 STATE = INTAKE.parent / "state.md"
-SOP_DUE = INTAKE.parent / "sop-due"
 # Reruns the `## Facts` a design rests on: two landing designs failed on facts nobody ran on 11-23 (GitHub's merge
 # queue on a user-owned repository, and next and master holding one tree).
 FACTS = INTAKE.parent / "facts.py"
@@ -87,11 +86,6 @@ def proposed_red_checks(text: str) -> int:
 
 def main() -> None:
     event = json.load(sys.stdin)
-    # maintain_tick.py `compact` marks a session whose compaction dropped the SOP; only the maintainer, never a builder
-    # (a subagent's event names its agent_id), is held until the maintain Skill loads it again.
-    if not event.get("agent_id") and (SOP_DUE / event.get("session_id", "")).is_file():
-        deny("A compaction dropped the maintain SOP from this session. Run the Skill tool with skill `maintain`, which "
-             "loads every SOP file, then retry.")
     # SKILL.md's dispatch rule: a builder gets `/implement #<issue>@<HH:MM>` and nothing else, so it reloads its skill and
     # reads the ruling from the issue. The language owner, 11-28: "just submit your requests with implement".
     if event.get("tool_name") == "SendMessage":

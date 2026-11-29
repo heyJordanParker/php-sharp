@@ -3,7 +3,6 @@ import calendar
 import concurrent.futures
 import glob
 import json
-from pathlib import Path
 import os
 import re
 import subprocess
@@ -332,33 +331,77 @@ def main():
     except ValueError:
         return 0
     hook = event.get("hook_event_name", "UserPromptSubmit")
-    tick = event.get("prompt", "").strip() == f"/maintain {TICK}"
+    tick = event.get("prompt", "").strip() == TICK
     # A compaction drops the SOP from the context, so it goes in again whole right after one.
-    session = event.get("session_id", "")
-    # A compaction keeps only 5,000 tokens of a used Skill, and Claude Code 2.1.327 dropped hook parts that carried the
-    # SOP, so a compaction marks the session and the intake gate refuses every action until the maintain Skill, whose
-    # text inlines every SOP file, loads again: loading it runs the `rm` in SKILL.md that deletes the mark.
-    if sys.argv[1:] == ["compact"]:
-        SOP_DUE.mkdir(parents=True, exist_ok=True)
-        (SOP_DUE / session).touch()
-        context = ("The compaction dropped the maintain SOP. The intake gate refuses every action until the Skill tool "
-                   "runs `maintain`, which loads every SOP file.")
-    elif sys.argv[1:] == ["status"] and tick:
+    if not tick and hook != "SessionStart":
+        return 0
+    if sys.argv[1:] == ["status"]:
+        if not tick:
+            return 0
         try:
             with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/bench.md"), encoding="utf-8") as fh:
                 bench = fh.read().strip()
         except OSError as error:
             bench = f"SPEED NUMBERS: ~/.claude/orchestrate/php-sharp/bench.md could not be read: {error}."
         measured = targets()
-        context = f"{mods_off(session)}{lanes()}\n\n{measured}\n\n{speed_entries(measured)}\n{upstream_engine()}\n\n{bench}"
+        context = f"{mods_off(event.get('session_id', ''))}{lanes()}\n\n{measured}\n\n{speed_entries(measured)}\n{upstream_engine()}\n\n{bench}"
     else:
-        return 0
+        # `sop <n>` injects part n of the whole maintain SOP, so a tick never runs from memory of it.
+        project = os.environ.get("CLAUDE_PROJECT_DIR") or event.get("cwd", "")
+        if len(sys.argv) < 3 or not sys.argv[2].isdigit():
+            return 0
+        parts = sop_parts(project)
+        number = int(sys.argv[2])
+        if number > len(parts):
+            return 0
+        # Claude Code runs an event's hooks in parallel, so the parts arrive in any order and each one names its place.
+        label = f"=== The maintain SOP, part {number} of {len(parts)}, read in part order ===\n\n"
+        context = parts[number - 1]
+        if number == 1:
+            missing = (f"TICK INPUT MISSING: the SOP is {len(parts)} parts and settings.json runs {SOP_PARTS}. Add hook "
+                       f"commands before any other step.\n\n" if len(parts) > SOP_PARTS else "")
+            # The language owner, 11-25: every tick is told to triage everything, since work another agent sent went
+            # into a brief without its own design.
+            context = (f"{missing}TRIAGE EVERYTHING: every arrival, a builder's report, a review, another agent's request "
+                       f"or proposed change and the language owner's feedback, enters intake and gets the maintainer's own "
+                       f"design, its precedent and its consistency check before it reaches a brief, an update or a reply. A precedent is "
+                       f"one whole system from precedents.md, copied, never a language that happens to have one feature, and every "
+                       f"design leaves the language one consistent whole with its principles and rules.\n\n"
+                       f"{context}")
+        context = f"{label}{context}"
     json.dump({"hookSpecificOutput": {"hookEventName": hook, "additionalContext": context}}, sys.stdout)
     return 0
 
 
-# Each file names a session whose last compaction came after its last load of the maintain Skill.
-SOP_DUE = Path.home() / ".claude/orchestrate/php-sharp/sop-due"
+# Every file of the maintain Skill, in the order a tick follows them.
+SOP_FILES = ("SKILL.md", "TRIAGE.md", "PROPOSE.md", "AGENT-BRIEF.md", "SHIP.md")
+# Claude Code swaps a hook string over 10,000 characters for a file path and a 2,000-character preview, so the SOP goes
+# in as parts under that size, one hook command each, and settings.json runs SOP_PARTS of them on each event.
+PART_LIMIT = 9_000
+SOP_PARTS = 7
+
+
+def sop_parts(project: str) -> list:
+    """The maintain SOP's files, whole and in order, cut at paragraph breaks into parts of at most PART_LIMIT."""
+    paragraphs = []
+    for name in SOP_FILES:
+        path = os.path.join(project, ".claude", "skills", "maintain", name)
+        try:
+            with open(path, encoding="utf-8") as fh:
+                text = fh.read()
+        except OSError as error:
+            text = f"TICK INPUT MISSING: {path} could not be read: {error}."
+        if text.startswith("---\n"):
+            text = text.split("\n---\n", 1)[-1]
+        paragraphs += [f"=== .claude/skills/maintain/{name} ==="] + text.strip().split("\n\n")
+    parts, current = [], ""
+    for paragraph in paragraphs:
+        if current and len(current) + len(paragraph) + 2 > PART_LIMIT:
+            parts.append(current)
+            current = paragraph
+        else:
+            current = f"{current}\n\n{paragraph}" if current else paragraph
+    return parts + [current]
 
 
 if __name__ == "__main__":
