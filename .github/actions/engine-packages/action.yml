@@ -73,8 +73,10 @@ runs:
         docker cp "$container:/debs" "$debs"
         docker rm "$container"
         # The folder is apt's one source, as an offline apt mirror is served, and the install names only the list, so apt
-        # takes a dependency's file only where the installed version doesn't satisfy it, as an install from a mirror does:
-        # naming every file upgraded 8 libraries the build had and removed the 6 packages pinned to them (#1275).
+        # takes a dependency's file only where the installed version doesn't satisfy it: naming every file upgraded 8
+        # libraries the build had and removed the 6 packages pinned to them (#1275). --no-upgrade keeps a listed package
+        # the runner image has at the runner's version, so the image supplies only what's missing and replaces none of
+        # the runner's libraries: upgrading libsqlite3-dev removed sqlite3, which the image has no newer copy of.
         echo "deb [trusted=yes] file:$debs ./" > "$RUNNER_TEMP/engine-packages.list"
         source=(-o "Dir::Etc::SourceList=$RUNNER_TEMP/engine-packages.list" -o Dir::Etc::SourceParts=- -o APT::Get::List-Cleanup=0)
         sudo apt-get update "${source[@]}"
@@ -82,5 +84,5 @@ runs:
         # apt fetches a file: source's .deb through its file method, which --no-download refuses, and takes one its
         # archive cache holds as fetched, so the files are that cache, as make downloaded them into it.
         mkdir "$debs/partial"
-        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-download "${source[@]}" \
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-upgrade --no-download "${source[@]}" \
           -o "Dir::Cache::archives=$debs" "${packages[@]}"
