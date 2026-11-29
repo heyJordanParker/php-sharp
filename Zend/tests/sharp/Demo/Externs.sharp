@@ -17,7 +17,6 @@ import Illuminate.Support.Collection as SupportCollection;
 import Illuminate.Support.Fluent;
 import Illuminate.Support.LazyCollection;
 import Illuminate.Support.Str;
-import Lib.Archived;
 import Lib.AuditedWallet;
 import Lib.Book;
 import Lib.Callbacks;
@@ -54,8 +53,6 @@ import Symfony.Component.EventDispatcher.EventDispatcher;
 extern namespace Lib for markup_attributes;
 extern namespace Lib.Shipping for shipping_label;
 
-extern Archived uses any;
-extern Archived.__construct uses none;
 extern Arr uses any;
 extern Arrayable uses any;
 extern AuditedWallet uses any;
