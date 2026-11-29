@@ -69,7 +69,7 @@ Never: a message that carries instructions, rulings or context. A change to how 
 ## 5. Verify what a builder returns
 
 A return that says a report or research was posted on an issue is read that turn, and its intake boxes and next brief follow from it. The maintainer verifies every builder's work against the brief:
-1. Read the diff and the tests against each acceptance criterion, and check each reported result came from a run started after the batch's last edit and last `Brief update:`. A result from an older tree proves nothing and goes back.
+1. Read the diff and tests against each criterion. A run older than the last edit or `Brief update:` proves nothing. A call the brief didn't make (a behavior, name, deleted test or cost) ships only on the maintainer's own ruling.
 2. Check that the correct way is the only way: no second way, no fallback attempt, no name list in the compiler, no special case.
 3. Check that a bug fix's test failed before the fix, and that a speed change makes the work itself cheaper, with before-and-after counts of the reported scenario, as `benchmark/speed.php` counts, and log its counts as a file of its own in `benchmark/experiments/`, kept or dropped, since two pull requests appending to one file always conflict (#1236). A change that makes any target worse goes back, whatever else it fixes.
 4. Check that each new test guards a behavior a user hit or the change adds, and delete any other.
