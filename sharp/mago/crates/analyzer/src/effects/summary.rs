@@ -18,6 +18,8 @@ use mago_codex::ttype::atomic::array::TArray;
 use mago_codex::ttype::atomic::callable::TCallable;
 use mago_codex::ttype::atomic::callable::TCallableSignature;
 use mago_codex::ttype::atomic::object::TObject;
+use mago_codex::ttype::atomic::scalar::TScalar;
+use mago_codex::ttype::atomic::scalar::class_like_string::TClassLikeString;
 use mago_codex::ttype::get_array_parameters;
 use mago_codex::ttype::union::TUnion;
 use mago_names::CREATES_ATTRIBUTES;
@@ -67,6 +69,7 @@ use crate::code::IssueCode;
 use crate::context::Context;
 use crate::context::block::BlockContext;
 use crate::effects::Body;
+use crate::effects::Built;
 use crate::effects::Call;
 use crate::effects::Changed;
 use crate::effects::Effect;
@@ -77,6 +80,7 @@ use crate::effects::Runs;
 use crate::effects::TypeArgument;
 use crate::effects::built_by_sharp;
 use crate::effects::check::builds;
+use crate::effects::construction_is_pure;
 use crate::effects::member_of_effect_class;
 use crate::external::Listing;
 use crate::resolver::class_name::class_value_classes;
@@ -176,6 +180,7 @@ pub(crate) fn record_behaviors<A>(
             member,
             effects: Vec::new(),
             attribute_reads: Vec::new(),
+            builds: Vec::new(),
             calls,
             changes: Vec::new(),
             function_values: Vec::new(),
@@ -208,6 +213,7 @@ pub(crate) fn record_parse<A>(
         member: word(member),
         effects: Vec::new(),
         attribute_reads: Vec::new(),
+        builds: Vec::new(),
         calls: Vec::new(),
         changes: Vec::new(),
         function_values: Vec::new(),
@@ -453,6 +459,7 @@ where
         member,
         effects: Vec::new(),
         attribute_reads: Vec::new(),
+        builds: Vec::new(),
         calls: Vec::new(),
         changes: Vec::new(),
         function_values: Vec::new(),
@@ -1120,7 +1127,7 @@ where
                     if self.runs_initial_values(declaring_class, method_name, span) {
                         continue;
                     }
-                    if self.decode_read(declaring_class, method_name, span)
+                    if self.decode_read(declaring_class, method_name, receiver, span)
                         || self.creates_instance(declaring_class, method_name, receiver, span)
                     {
                         continue;
@@ -1167,11 +1174,20 @@ where
 
     /// Records the call at `span` of the standard library's `Class<T>.parse`, or of a method it marks
     /// `ParsesTypeArgument`, as `Json.parse<T>`, spec sections 10, 23, 24, 25 and 29: a parse builds what it reads with
-    /// PHP# readers, which have no effect, so it runs nothing with an effect but a marked method's text read, its
-    /// class's `read`, which the call runs first. True when it records the call, and false for any other call.
-    fn decode_read(&mut self, class: Word, method: Word, span: Span) -> bool {
+    /// PHP# readers, which have no effect, and only a class whose construction is pure, so it runs nothing with an
+    /// effect but a marked method's text read, its class's `read`, which the call runs first. A class value's `parse`
+    /// of the class `receiver` names is a build, as [`Self::class_value_builds`] records it. True when it records the
+    /// call, and false for any other call.
+    fn decode_read(
+        &mut self,
+        class: Word,
+        method: Word,
+        receiver: Option<&'ast Expression<'arena>>,
+        span: Span,
+    ) -> bool {
         let codebase = self.codebase();
         if codebase.class_key(class) == codebase.class_key(word(CLASS_MEMBERS)) && method.as_bytes() == b"parse" {
+            self.class_value_builds(receiver, method, span);
             return true;
         }
         if !codebase
@@ -1711,9 +1727,9 @@ where
         built
     }
 
-    /// Records the call at `span` of the standard library's `Class<T>.createInstance`, spec sections 25 and 29: it runs
-    /// the constructor of a class the class value `receiver` may build, as `new (type)(…)` does, so it takes the line
-    /// of each such constructor plain PHP declares, and a PHP# constructor has no effect. False for any other call.
+    /// Records the call at `span` of the standard library's `Class<T>.createInstance`, spec sections 25 and 29: it
+    /// builds only a class whose construction is pure, so it has no effect, and it is a build of the class the class
+    /// value `receiver` names, as [`Self::class_value_builds`] records it. False for any other call.
     fn creates_instance(
         &mut self,
         class: Word,
@@ -1727,22 +1743,41 @@ where
         {
             return false;
         }
-        let Some(class_value) = receiver.and_then(|receiver| self.artifacts.get_expression_type(receiver)) else {
-            return true;
-        };
-
-        let constructor = word(b"__construct");
-        for built in self.class_value_built(class_value) {
-            let codebase = self.codebase();
-            let Some(declaring) = codebase.get_declaring_method_class(built, constructor) else {
-                continue;
-            };
-            if codebase.get_class_like(declaring).is_some_and(|declaring| !declaring.flags.is_sharp()) {
-                self.constructor_line(built, declaring, constructor, span);
-            }
-        }
+        self.class_value_builds(receiver, method, span);
 
         true
+    }
+
+    /// Records the build `member`, `parse` or `createInstance`, makes at `span` through the class value `receiver`,
+    /// spec section 25: of each class it names whose construction has an effect, which is refused there, and of the
+    /// body's own type parameter it names, which each call gives. A class value of `Object` or another class with a
+    /// pure construction builds at run time only such a class, so it records nothing.
+    fn class_value_builds(&mut self, receiver: Option<&'ast Expression<'arena>>, member: Word, span: Span) {
+        let Some(class_value) = receiver.and_then(|receiver| self.artifacts.get_expression_type(receiver)) else {
+            return;
+        };
+        let codebase = self.codebase();
+        let mut builds = Vec::new();
+        for atomic in class_value.types.iter() {
+            let TAtomic::Scalar(TScalar::ClassLikeString(class)) = atomic else {
+                continue;
+            };
+            if let TClassLikeString::Generic { parameter_name, defining_entity, .. } = class {
+                if let Some(index) = self.own_type_parameter(*parameter_name, defining_entity) {
+                    builds.push(Built::TypeParameter(index));
+                }
+                continue;
+            }
+            let named = class.literal_value().or_else(|| class.constraint()?.get_object_or_enum_name());
+            if let Some(named) = named
+                && !construction_is_pure(codebase, named)
+            {
+                builds.push(Built::Class(named));
+            }
+        }
+        for built in builds {
+            self.summary.builds.push((built, span, member));
+        }
     }
 
     /// Records the `dispose()` a `using` local's block runs on its value when it ends, spec section 2, as a call of
@@ -2086,7 +2121,7 @@ fn function_extern(codebase: &CodebaseMetadata, function: Word) -> ((Word, Word)
 
 /// The effects a call into plain PHP has under its `extern` line `declaration`: each effect its `uses` lists, or
 /// [`Effect::Any`] for `uses any`.
-fn plain_php_effects(declaration: &ExternMetadata) -> Vec<Effect> {
+pub(crate) fn plain_php_effects(declaration: &ExternMetadata) -> Vec<Effect> {
     let any = declaration.uses_any.then_some(Effect::Any);
 
     declaration.effects.iter().map(|effect| Effect::Class(*effect)).chain(any).collect()

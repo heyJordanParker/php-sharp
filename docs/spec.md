@@ -794,7 +794,7 @@ public class Page
 }
 ```
 
-**A `get` body may have any effect but never writes `this`.** A read may query the database or read the clock, and it carries the body's effects (section 29). Writing a field of `this`, or calling a method on `this` that writes one, is a compile error that names the write. A `lazy` property still keeps its computed value (section 6.5), because that write is the language's, not the body's.
+**A `get` body reaches no effect and never writes `this`.** Reading data never has an effect, so a read never queries the database or reads the clock (below). Writing a field of `this`, or calling a method on `this` that writes one, is a compile error that names the write. A `lazy` property still keeps its computed value (section 6.5), because that write is the language's, not the body's.
 
 A getter promises less than a method marked `readonly` (section 13): it may call a plain PHP method, and a PHP# method not marked `readonly` that writes nothing of `this`.
 
@@ -808,7 +808,7 @@ public int bumped { get { this.reads = this.reads + 1; return this.reads; } }  /
 public int counted => this.count();                                             // compile error: count writes reads, and a getter never writes this
 ```
 
-**A property's reads may have effects, its writes never do.** A `set` body, an `init` body, a behavior's `set` (section 6.4) and an observer (section 6.2) reach no effect, whether or not anything builds the object, so a reader knows a write does no I/O. A write body that reaches one is a compile error at the call that leads to it: "`Ledger.total`'s `set` calls `Audit.record`, which has the effect `Database`, and a property's write has no effects.", with "Write it as a method." as the help. A method that writes the property and then calls the effect has the effect, as any method may. A `get` or `lazy` body may have any effect, which each read carries (section 29).
+**A property's accessors reach no effect.** Building and reading data never has an effect, as Haskell's data is built, read and updated purely. A `get` body, a `lazy` body (section 6.5), a `set` body, an `init` body, a behavior's `get` and `set` (section 6.4) and an observer (section 6.2) reach no effect, whether or not anything builds the object, so a reader knows a read or a write does no I/O. An accessor that reaches one is a compile error at the call that leads to it: "`Ledger.loaded`'s `get` calls `Audit.count`, which has the effect `Database`, and a property's read has no effects.", or "`Ledger.total`'s `set` calls `Audit.record`, which has the effect `Database`, and a property's write has no effects.", with "Write it as a method." as the help. A read or a write with an effect is a method, which has the effect, as any method may.
 
 <!-- example write-effects -->
 ```csharp
@@ -823,26 +823,9 @@ internal final class Ledger
     internal int seen { get; set; didSet => Audit.record("seen"); } = 0;              // compile error: Ledger.seen's didSet calls Audit.record, which has the effect Database, and a property's write has no effects. Write it as a method.
     internal int counted { get; set; } = 0;
     internal void count(int n) { this.counted = n; Audit.record("counted"); }       // compiles: effect Database, as any method has it
-    internal int loaded => Audit.count();                                            // compiles: a read may have an effect, here Database
-}
-```
-
-<!-- example write-effects -->
-```csharp
-// app/Shop/Counting.sharp
-namespace App.Shop;
-
-internal interface Counting { int count(Ledger ledger); }                            // pure
-```
-
-<!-- example write-effects -->
-```csharp
-// app/Shop/Counter.sharp
-namespace App.Shop;
-
-internal final class Counter : Counting
-{
-    public int count(Ledger ledger) => ledger.loaded;                                // compile error: Counter.count reaches Ledger.loaded, which calls Audit.count with the effect Database, so the pure Counting.count cannot accept it
+    internal int loaded => Audit.count();                                            // compile error: Ledger.loaded's get calls Audit.count, which has the effect Database, and a property's read has no effects. Write it as a method.
+    internal lazy int cached => Audit.count();                                       // compile error: Ledger.cached's get calls Audit.count, which has the effect Database, and a property's read has no effects. Write it as a method.
+    internal int load() => Audit.count();                                            // compiles: effect Database, as any method has it
 }
 ```
 
@@ -994,7 +977,7 @@ public class Trimmed : Behavior<string>
 
 - A behavior is a class that implements `Behavior<T>` for the property's type, and its constructor takes no arguments. A behavior for another type, an interface, an abstract class, or a constructor that needs an argument is a compile error.
 - `via` names a type, so a generic behavior takes its type arguments as every type does (section 11): `via Logged<string>` creates each behavior as `new Logged<string>()`.
-- A behavior's `get` and `set` are the property's accessors. Its `get` may have any effect, and a read of the property carries it (section 29). Its `set` has none, as no write does (section 6.1). `set` may write the behavior's own fields, and `get` writes none, as no `get` body writes `this` (section 6.1).
+- A behavior's `get` and `set` are the property's accessors. Its `get` and its `set` reach no effect, as no read or write does (section 6.1). `set` may write the behavior's own fields, and `get` writes none, as no `get` body writes `this` (section 6.1).
 - `via` goes on an auto-property with `get; set;`, an instance or a static one. A property in an interface or an `abstract` one has no storage to run around, and one with an accessor body already says how it reads and writes, so each is a compile error.
 - Each object creates its own behaviors with `new` when it is constructed, before any initial value, and keeps each one in a hidden slot. A copy made with `with`, or with plain PHP's `clone`, creates its own too, so two objects never share a behavior's state. A static property's behaviors belong to its class, which creates them on the property's first read or write and keeps them for the host's app lifetime, as a `static lazy` value is kept (section 6.5). A generic class keeps them for each type argument, as it keeps each static. A static's initial value fills its storage without running `set`, as section 6.2 says, so its behaviors' `set` runs on each later write.
 - A write runs each behavior's `set` in the order they are written, then stores the result. A read runs each behavior's `get` the other way, so the first behavior wraps the rest. An instance property's initial value is a write, so it runs through each `set`, which never sees the object (section 6).
@@ -1011,7 +994,7 @@ private int id = 1;
 public lazy Plan plan => this.planner.plan(this.id);
 ```
 
-A `lazy` body may have any effect, such as a database query, and reading the property carries the body's effects (section 29). Like every `get` body, it never writes `this` (section 6.1). It may read properties that can change later. The value is computed once and kept, even if those inputs change. A value that must follow its inputs is a plain computed property (`=> expr`).
+A `lazy` body reaches no effect, as no read does (section 6.1), so one that runs a database query is a compile error, and a value that needs one is a method's. Like every `get` body, it never writes `this` (section 6.1). It may read properties that can change later. The value is computed once and kept, even if those inputs change. A value that must follow its inputs is a plain computed property (`=> expr`).
 
 - **A body that throws keeps nothing,** so the next read runs it again.
 - **A copy made with `with` keeps no `lazy` value,** because it is a new value whose inputs may differ. Its first read computes each `lazy` property again.
@@ -7008,7 +6991,7 @@ typeof(Card).tag();                                 // "card", from [Key("card")
 typeof(JourneyStatus).tag();                        // null: the machine is no variant
 ```
 
-**`parse(value)` builds a `T` from a stored value, as `T`'s `parse` reads it (section 10),** lists, maps and scalars already read, and gives a `Result<T, ParseError>` whose one `ParseError` lists every bad part. It builds an object, which has no effect (section 29), so it runs only pure readers and has only its own text read's effects: `T`'s own `parse`, each declared variant's for a family, and the readers of the classes a type that is no class holds, so `typeof(int).parse(5)` and `typeof(List<Saved>).parse(rows)` are pure, and so is `parse` through a `Class<Object>`. A class plain PHP can build takes the effects of the constructor lines it runs, as `new` does:
+**`parse(value)` builds a `T` from a stored value, as `T`'s `parse` reads it (section 10),** lists, maps and scalars already read, and gives a `Result<T, ParseError>` whose one `ParseError` lists every bad part. It builds an object, which has no effect (section 29), so it runs only pure readers and has only its own text read's effects: `T`'s own `parse`, each declared variant's for a family, and the readers of the classes a type that is no class holds, so `typeof(int).parse(5)` and `typeof(List<Saved>).parse(rows)` are pure, and so is `parse` through a `Class<Object>`. `parse` builds only a class whose construction is pure: a PHP# class, struct or family whose constructors and every class it extends are PHP#'s, or a plain PHP class whose constructor's `extern` line says `uses none`. Where the checker knows the class, through `typeof(X)` or the type argument a call gives, building any other is a compile error at that call: "`Connection`'s constructor has the effect `Database`, so `parse` can't build it.", with "Build it with `new`." as the help. Through a class value whose class it doesn't know, `parse` builds no such class and gives a `ParseError`:
 
 <!-- example class-decode: statements
 public machine LinkStatus : string
@@ -7033,6 +7016,7 @@ typeof(Page).parse(["title": 5]).unwrap();              // throws LogicException
 ```csharp
 namespace App.Shop;
 
+import Connection;                                                               // plain PHP: extern Connection uses Database;
 import Sharp.Time.Clock;
 import Sharp.Time.Instant;
 
@@ -7053,6 +7037,13 @@ public final class Rows : Reading
         Class<Object> kind = typeof(Label);
         return kind.parse(fields).unwrap();                                      // compiles: every reader is pure
     }
+}
+
+public final class Store
+{
+    public static T read<T : Object>(Map<string, Any?> held) => typeof(T).parse(held).unwrap();   // compiles: pure
+    public static Label label(Map<string, Any?> held) => Store.read<Label>(held);                 // compiles
+    public static Connection link(Map<string, Any?> held) => Store.read<Connection>(held);        // compile error: Connection's constructor has the effect Database, so parse can't build it. Build it with `new`.
 }
 ```
 
@@ -7278,7 +7269,7 @@ type.defaultTag();                               // compile error: a class value
 new (kind)(key);                                 // compile error: kind is a string, not a Class
 ```
 
-**`new (type)(…)` and `createInstance` are pure for a class PHP# constructors build,** as `new T(…)` is (section 29), whichever subclass `type` holds, since a constructor has no effects and is refused where it calls one. A class value that can name a class plain PHP declares, or a PHP# class plain PHP extends, takes the effects of those classes' constructor lines:
+**`new (type)(…)` is pure for a class PHP# constructors build,** as `new T(…)` is (section 29), whichever subclass `type` holds, since a constructor has no effects and is refused where it calls one. A class value that can name a class plain PHP declares, or a PHP# class plain PHP extends, takes the effects of those classes' constructor lines. `createInstance` builds only a class whose construction is pure, as `parse` does, so it is pure, and `typeof(Connection).createInstance([])` is the compile error "`Connection`'s constructor has the effect `Database`, so `createInstance` can't build it.":
 
 <!-- example class-value-effects -->
 ```csharp
@@ -8258,7 +8249,8 @@ extern now uses Clock;               // compile error: a bare name names a class
 - **One line for a class covers its members, and a method's own line overrides its class's line.** After `extern CarbonImmutable uses none;` and `extern CarbonImmutable.now uses Clock;`, `CarbonImmutable.now()` has the effect `Clock` and `date.addDays(1)` is pure.
 - **A call has the effects of the line of the class, trait or interface that declares the method it calls,** and nothing passes from the class a call goes through or from the call that returned the object. A facade's docblock `@method` declares the method on the facade, so `DB.table(…)` takes `DB`'s line. `new` takes the line of the constructor it runs: the constructor's own member line, else its class's, and a read of a property takes the line of the class that declares it. `StripeClient.charges().create(…)` has the effects of `StripeClient`'s line for `charges()`, and of the line of the class `charges()` returns for `create(…)`, which a project declares on its own, so `Order.all().sum("total")` has only `Database` from `all()` after `extern Collection uses none;`.
 - **A plain PHP trait's member is one body, so its `extern` line covers every class that takes the member from the trait.** After `extern Dispatchable.dispatch uses Database;`, `ReceiveEvent.dispatch(…)` has the effect `Database` where `ReceiveEvent` lists `Dispatchable` in its header. A class that writes `dispatch` itself runs its own body, which the line does not cover.
-- **Reflection has the effects of the code it runs** (section 25). `Property.get` and `Property.set` run an accessor no `uses` can name, so each may have every effect. Building an object has no effect, so `new (type)(…)`, `createInstance` and `Class<T>.parse` of a class PHP# constructors build are pure, as `new T(…)` is, whichever subclass the class value holds. A class value that can name a class plain PHP declares, or a PHP# class plain PHP extends, takes the effects of those classes' constructor lines. `Parameter.defaultValue()` reads only a default that runs no code and refuses any other, so it is pure. `Property.defaultValue()` and `Field.defaultValue()` run the initial value they read, so they have the effects of each one the program declares that is not constant. A constant initial value, as `null`, `0`, `[]` or an enum case, runs no code, so in a program whose initial values are all constant a method held to `uses Database` reads one. `Method.createDelegate` and `Method.createInvoker` are pure, and a call of the value each gives has the effects its function type lists, which the method's own must fit. `Field.get`, `Field.set` and every `isInitialized` run no code a project wrote, so each is pure. `attributes<T>()` creates attributes, so it is pure when `T` is a PHP# class that no plain PHP class extends, whose constructor and initial values have no effects (section 1), and may have every effect for a plain PHP `T` or for `Object`. `attributeData<T>()` builds no attribute, so it is pure.
+- **Building and reading data never has an effect.** A constructor, `parse`, `createInstance`, every property accessor and a `lazy` body reach no effect (sections 6.1, 6.5 and 25), and a read or a build with an effect is a method or a static factory.
+- **Reflection has the effects of the code it runs** (section 25). `Property.get` and `Property.set` run an accessor no `uses` can name, so each may have every effect. Building an object has no effect, so `new (type)(…)` of a class PHP# constructors build is pure, as `new T(…)` is, whichever subclass the class value holds, and a class value that can name a class plain PHP declares, or a PHP# class plain PHP extends, takes the effects of those classes' constructor lines. `createInstance` and `Class<T>.parse` build only a class whose construction is pure, so each is pure. `Parameter.defaultValue()` reads only a default that runs no code and refuses any other, so it is pure. `Property.defaultValue()` and `Field.defaultValue()` run the initial value they read, so they have the effects of each one the program declares that is not constant. A constant initial value, as `null`, `0`, `[]` or an enum case, runs no code, so in a program whose initial values are all constant a method held to `uses Database` reads one. `Method.createDelegate` and `Method.createInvoker` are pure, and a call of the value each gives has the effects its function type lists, which the method's own must fit. `Field.get`, `Field.set` and every `isInitialized` run no code a project wrote, so each is pure. `attributes<T>()` creates attributes, so it is pure when `T` is a PHP# class that no plain PHP class extends, whose constructor and initial values have no effects (section 1), and may have every effect for a plain PHP `T` or for `Object`. `attributeData<T>()` builds no attribute, so it is pure.
 - **A constructor has no effects,** so building an object never has one. A PHP# constructor body, a named constructor, the property initial values and `: super(…)` and `: this(…)` arguments a constructor runs, and a type's own declared `parse` may store an effect object they are given, but call none, call no plain PHP whose `extern` line gives the member an effect, and emit no event. The refusal is at the first call that reaches the effect: "`Order.Order` calls `Clock.now`, which has the effect `Clock`, and a constructor has no effects.", with "Take the value as a parameter, or build it in a static method." as the help. A static method keeps its effects, so `Order.place(clock)`, which calls `clock.now()` and passes the `Instant` to `new Order(…)`, has the effect `Clock`. A `: super(…)` to a plain PHP class runs that class's constructor line, so `extern Model.__construct uses none;` makes it pure, and with only `extern Model uses Database;` it is refused, with the constructor line to write as the help. `new` of a PHP# class is pure, since its constructor is refused where it has an effect. An effect class's constructor has none either, so `SystemDatabase` connects on its first query, as Doctrine DBAL's `Connection` does.
 - **A property's write has no effects,** and its read may (section 6.1). A `set`, an `init`, a behavior's `set`, a `willSet` and a `didSet` that reach an effect are refused at the call that leads to it, and a write gives its caller none.
 - **A project declares the effects of every library it uses,** conventionally in `app/Stubs`. PHP# ships declarations for no framework, so every library is declared the same way. `mago convert` writes `extern X uses any;` there for each plain PHP class a converted file reaches that has no line, so the converted file compiles, and the project narrows each `uses any` to the effects it knows.

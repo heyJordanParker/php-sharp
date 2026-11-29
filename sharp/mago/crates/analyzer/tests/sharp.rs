@@ -5159,7 +5159,7 @@ fn an_extern_namespace_names_a_namespace_less_library() {
     );
     let page = (
         "app/Stubs/Page.sharp",
-        "namespace App.Stubs;\n\nimport WordPress;\n\npublic class Page\n{\n    public bool found => WordPress.get_post(1) != null;\n\n    law located(Page page) => page.found;\n}\n",
+        "namespace App.Stubs;\n\nimport WordPress;\n\npublic class Page\n{\n    public bool found() => WordPress.get_post(1) != null;\n\n    law located(Page page) => page.found();\n}\n",
     );
     let others = |extra: (&'static str, &'static str)| ROOT_LIBRARIES.into_iter().chain([extra]).collect::<Vec<_>>();
 
@@ -29361,7 +29361,7 @@ fn a_call_is_checked_by_the_class_that_declares_the_member_not_the_class_it_goes
     let through_coin = "<?php\n\nnamespace App;\n\nfinal class Check\n{\n    public function run(Coin $coin): bool\n    {\n        return Coin::op_Equality($coin, null);\n    }\n}\n";
     let shelf = (
         "src/App/Shelf.sharp",
-        "namespace App;\n\nimport Demo.Rows;\nimport Lib.Store;\n\npublic class Shelf\n{\n    public Store store => new Store();\n\n    public Rows rows => new Rows();\n\n    public Money money => new Money(5);\n\n    public Coin coin => new Coin(5);\n\n    law stored(Shelf shelf) => shelf.store is Store;\n\n    law rowed(Shelf shelf) => shelf.rows is Rows;\n\n    law paid(Shelf shelf) => shelf.money is Money && shelf.coin is Coin;\n}\n",
+        "namespace App;\n\nimport Demo.Rows;\nimport Lib.Store;\n\npublic class Shelf\n{\n    public Store store() => new Store();\n\n    public Rows rows() => new Rows();\n\n    public Money money => new Money(5);\n\n    public Coin coin => new Coin(5);\n\n    law stored(Shelf shelf) => shelf.store() is Store;\n\n    law rowed(Shelf shelf) => shelf.rows() is Rows;\n\n    law paid(Shelf shelf) => shelf.money is Money && shelf.coin is Coin;\n}\n",
     );
 
     assert_eq!(
@@ -29824,7 +29824,7 @@ fn a_fake_of_an_abstract_effect_is_created_with_new() {
 fn a_method_takes_on_the_effects_of_each_function_it_is_given() {
     let pricing = (
         "app/Shop/Pricing.sharp",
-        "namespace App.Shop;\n\nimport Acme.Chrono;\nimport Acme.Remote;\n\npublic class Pricing\n{\n    public static int apply(Function<int()> f) => f();\n\n    public static List<int> each(List<int> prices, Function<int(int)> f) => prices.map(f);\n\n    public static int capped(Function<int() uses Http> f) => f();\n\n    public static int live() => Remote.fetch(1);\n\n    public int fetchOne() => Remote.fetch(1);\n\n    public int pure => Pricing.apply(() => 1) + Pricing.each([1], (int price) => price).count();\n\n    public int fetched => Pricing.apply(() => Remote.fetch(1));\n\n    public int fetchedEach => Pricing.each([1], (int price) => Remote.fetch(price)).count();\n\n    public int fetchedCapped => Pricing.capped(() => Remote.fetch(1));\n\n    public int clockCapped => Pricing.capped(() => Chrono.now());\n\n    public int viaStatic => Pricing.apply(Pricing.live);\n\n    public int viaInstance => Pricing.apply(this.fetchOne);\n\n    public static int maybe(Function<int()>? f) => f == null ? 0 : f();\n\n    public int fetchedMaybe => Pricing.maybe(() => Remote.fetch(1));\n\n    law pureHolds(Pricing pricing) => pricing.pure > 0;\n\n    law fetchedRefused(Pricing pricing) => pricing.fetched > 0;\n\n    law eachRefused(Pricing pricing) => pricing.fetchedEach > 0;\n\n    law staticRefused(Pricing pricing) => pricing.viaStatic > 0;\n\n    law instanceRefused(Pricing pricing) => pricing.viaInstance > 0;\n\n    law maybeRefused(Pricing pricing) => pricing.fetchedMaybe > 0;\n}\n",
+        "namespace App.Shop;\n\nimport Acme.Chrono;\nimport Acme.Remote;\n\npublic class Pricing\n{\n    public static int apply(Function<int()> f) => f();\n\n    public static List<int> each(List<int> prices, Function<int(int)> f) => prices.map(f);\n\n    public static int capped(Function<int() uses Http> f) => f();\n\n    public static int live() => Remote.fetch(1);\n\n    public int fetchOne() => Remote.fetch(1);\n\n    public int pure => Pricing.apply(() => 1) + Pricing.each([1], (int price) => price).count();\n\n    public int fetched() => Pricing.apply(() => Remote.fetch(1));\n\n    public int fetchedEach() => Pricing.each([1], (int price) => Remote.fetch(price)).count();\n\n    public int fetchedCapped() => Pricing.capped(() => Remote.fetch(1));\n\n    public int clockCapped() => Pricing.capped(() => Chrono.now());\n\n    public int viaStatic() => Pricing.apply(Pricing.live);\n\n    public int viaInstance() => Pricing.apply(this.fetchOne);\n\n    public static int maybe(Function<int()>? f) => f == null ? 0 : f();\n\n    public int fetchedMaybe() => Pricing.maybe(() => Remote.fetch(1));\n\n    law pureHolds(Pricing pricing) => pricing.pure > 0;\n\n    law fetchedRefused(Pricing pricing) => pricing.fetched() > 0;\n\n    law eachRefused(Pricing pricing) => pricing.fetchedEach() > 0;\n\n    law staticRefused(Pricing pricing) => pricing.viaStatic() > 0;\n\n    law instanceRefused(Pricing pricing) => pricing.viaInstance() > 0;\n\n    law maybeRefused(Pricing pricing) => pricing.fetchedMaybe() > 0;\n}\n",
     );
 
     assert_eq!(issues(pricing, &[FETCH, FETCH_STUB, CLOCK_STUB, NOW]), Vec::<String>::new());
@@ -29836,7 +29836,7 @@ fn a_method_takes_on_the_effects_of_each_function_it_is_given() {
             "app/Shop/Pricing.sharp:42:43 impure-law: Law `staticRefused` reaches `Pricing.live`, which calls `Remote.fetch` with the effect `Http`. Laws hold only over pure code.",
             "app/Shop/Pricing.sharp:44:45 impure-law: Law `instanceRefused` reaches `Pricing.fetchOne`, which calls `Remote.fetch` with the effect `Http`. Laws hold only over pure code.",
             "app/Shop/Pricing.sharp:46:42 impure-law: Law `maybeRefused` reaches `Pricing.fetchedMaybe`, which calls `Remote.fetch` with the effect `Http`. Laws hold only over pure code.",
-            "app/Shop/Pricing.sharp:26:46 invalid-argument: This lambda calls `Chrono.now`, which has the effect `Clock`, so a `Function<int() uses Http>` cannot hold it.",
+            "app/Shop/Pricing.sharp:26:48 invalid-argument: This lambda calls `Chrono.now`, which has the effect `Clock`, so a `Function<int() uses Http>` cannot hold it.",
         ]
     );
 }
@@ -30278,7 +30278,7 @@ fn a_call_of_a_method_has_the_effects_of_each_function_passed_to_it() {
     let runner = ("app/Shop/Runner.sharp", "namespace App.Shop;\n\npublic interface Runner\n{\n    int go();\n}\n");
     let pricing = (
         "app/Shop/Pricing.sharp",
-        "namespace App.Shop;\n\nimport Acme.Chrono;\n\npublic class Pricing : Runner\n{\n    public Pricing(private Function<int() uses Clock> tick, private Mapper mapper) { }\n\n    public static int carried(Function<int()> body) => body();\n\n    public static int forwarded(Function<int()> body) => Pricing.carried(body);\n\n    public int stamp() => Chrono.now();\n\n    public int go() => Pricing.carried(() => Chrono.now());\n\n    public int pure => Pricing.carried(() => 1) + Pricing.forwarded(() => 2) + this.mapper.apply(() => 3);\n\n    public int viaLambda => Pricing.carried(() => Chrono.now());\n\n    public int viaMethodValue => Pricing.carried(this.stamp);\n\n    public int viaFunctionValue => Pricing.carried(this.tick);\n\n    public int viaForwarded => Pricing.forwarded(() => Chrono.now());\n\n    public int viaDeclaration => this.mapper.apply(() => Chrono.now());\n\n    law pure(Pricing pricing) => pricing.pure > 0;\n\n    law lambda(Pricing pricing) => pricing.viaLambda > 0;\n\n    law methodValue(Pricing pricing) => pricing.viaMethodValue > 0;\n\n    law functionValue(Pricing pricing) => pricing.viaFunctionValue > 0;\n\n    law relayed(Pricing pricing) => pricing.viaForwarded > 0;\n\n    law declaration(Pricing pricing) => pricing.viaDeclaration > 0;\n}\n",
+        "namespace App.Shop;\n\nimport Acme.Chrono;\n\npublic class Pricing : Runner\n{\n    public Pricing(private Function<int() uses Clock> tick, private Mapper mapper) { }\n\n    public static int carried(Function<int()> body) => body();\n\n    public static int forwarded(Function<int()> body) => Pricing.carried(body);\n\n    public int stamp() => Chrono.now();\n\n    public int go() => Pricing.carried(() => Chrono.now());\n\n    public int pure => Pricing.carried(() => 1) + Pricing.forwarded(() => 2) + this.mapper.apply(() => 3);\n\n    public int viaLambda() => Pricing.carried(() => Chrono.now());\n\n    public int viaMethodValue() => Pricing.carried(this.stamp);\n\n    public int viaFunctionValue() => Pricing.carried(this.tick);\n\n    public int viaForwarded() => Pricing.forwarded(() => Chrono.now());\n\n    public int viaDeclaration() => this.mapper.apply(() => Chrono.now());\n\n    law pure(Pricing pricing) => pricing.pure > 0;\n\n    law lambda(Pricing pricing) => pricing.viaLambda() > 0;\n\n    law methodValue(Pricing pricing) => pricing.viaMethodValue() > 0;\n\n    law functionValue(Pricing pricing) => pricing.viaFunctionValue() > 0;\n\n    law relayed(Pricing pricing) => pricing.viaForwarded() > 0;\n\n    law declaration(Pricing pricing) => pricing.viaDeclaration() > 0;\n}\n",
     );
 
     assert_eq!(issues(pricing, &[mapper, runner, CLOCK_STUB, NOW]), Vec::<String>::new());
@@ -30302,7 +30302,7 @@ fn a_call_of_a_method_has_the_effects_of_each_function_passed_to_it() {
 fn a_collection_method_takes_on_the_effects_of_each_function_it_is_given() {
     let pricing = (
         "app/Shop/Pricing.sharp",
-        "namespace App.Shop;\n\nimport Acme.Chrono;\n\npublic class Pricing\n{\n    public Pricing(private Function<int(int) uses Clock> tick, private List<int> prices, private Map<string, int> named, private Set<int> kept, private Iterable<int> feed) { }\n\n    public int stamp(int price) => Chrono.now() + price;\n\n    public int pure => this.prices.map(price => price * 2).count() + this.named.filter(price => price > 0).count() + this.kept.filter(price => price > 1).count() + this.feed.map(price => price + 1).toList().count();\n\n    public int viaLambda => this.prices.map(price => Chrono.now() + price).count();\n\n    public int viaMethodValue => this.prices.map(this.stamp).count();\n\n    public int viaFunctionValue => this.prices.map(this.tick).count();\n\n    public int viaMap => this.named.filter(price => Chrono.now() > price).count();\n\n    public bool viaSet => this.kept.any(price => Chrono.now() > price);\n\n    public int viaIterable => this.feed.map(price => Chrono.now() + price).toList().count();\n\n    law pure(Pricing pricing) => pricing.pure >= 0;\n\n    law lambda(Pricing pricing) => pricing.viaLambda >= 0;\n\n    law methodValue(Pricing pricing) => pricing.viaMethodValue >= 0;\n\n    law functionValue(Pricing pricing) => pricing.viaFunctionValue >= 0;\n\n    law onMap(Pricing pricing) => pricing.viaMap >= 0;\n\n    law onSet(Pricing pricing) => pricing.viaSet;\n\n    law onIterable(Pricing pricing) => pricing.viaIterable >= 0;\n}\n",
+        "namespace App.Shop;\n\nimport Acme.Chrono;\n\npublic class Pricing\n{\n    public Pricing(private Function<int(int) uses Clock> tick, private List<int> prices, private Map<string, int> named, private Set<int> kept, private Iterable<int> feed) { }\n\n    public int stamp(int price) => Chrono.now() + price;\n\n    public int pure => this.prices.map(price => price * 2).count() + this.named.filter(price => price > 0).count() + this.kept.filter(price => price > 1).count() + this.feed.map(price => price + 1).toList().count();\n\n    public int viaLambda() => this.prices.map(price => Chrono.now() + price).count();\n\n    public int viaMethodValue() => this.prices.map(this.stamp).count();\n\n    public int viaFunctionValue() => this.prices.map(this.tick).count();\n\n    public int viaMap() => this.named.filter(price => Chrono.now() > price).count();\n\n    public bool viaSet() => this.kept.any(price => Chrono.now() > price);\n\n    public int viaIterable() => this.feed.map(price => Chrono.now() + price).toList().count();\n\n    law pure(Pricing pricing) => pricing.pure >= 0;\n\n    law lambda(Pricing pricing) => pricing.viaLambda() >= 0;\n\n    law methodValue(Pricing pricing) => pricing.viaMethodValue() >= 0;\n\n    law functionValue(Pricing pricing) => pricing.viaFunctionValue() >= 0;\n\n    law onMap(Pricing pricing) => pricing.viaMap() >= 0;\n\n    law onSet(Pricing pricing) => pricing.viaSet();\n\n    law onIterable(Pricing pricing) => pricing.viaIterable() >= 0;\n}\n",
     );
 
     assert_eq!(issues(pricing, &[CLOCK_STUB, NOW]), Vec::<String>::new());
@@ -30327,7 +30327,7 @@ fn a_method_value_of_a_method_without_a_body_has_its_uses_where_it_runs() {
         ("app/Shop/Rates.sharp", "namespace App.Shop;\n\npublic interface Rates\n{\n    int rate() uses Clock;\n}\n");
     let pricing = (
         "app/Shop/Pricing.sharp",
-        "namespace App.Shop;\n\nimport Acme.Relay;\n\npublic class Pricing\n{\n    public Pricing(private Rates rates) { }\n\n    public static int carried(Function<int()> body) => body();\n\n    public int carriedRate => Pricing.carried(this.rates.rate);\n\n    public int calledRate => Relay.run(this.rates.rate);\n\n    law viaUses(Pricing pricing) => pricing.carriedRate > 0;\n\n    law viaPlain(Pricing pricing) => pricing.calledRate > 0;\n}\n",
+        "namespace App.Shop;\n\nimport Acme.Relay;\n\npublic class Pricing\n{\n    public Pricing(private Rates rates) { }\n\n    public static int carried(Function<int()> body) => body();\n\n    public int carriedRate() => Pricing.carried(this.rates.rate);\n\n    public int calledRate() => Relay.run(this.rates.rate);\n\n    law viaUses(Pricing pricing) => pricing.carriedRate() > 0;\n\n    law viaPlain(Pricing pricing) => pricing.calledRate() > 0;\n}\n",
     );
 
     assert_eq!(issues(pricing, &[rates, RELAY_STUB, RELAY]), Vec::<String>::new());
@@ -30348,7 +30348,7 @@ fn a_plain_php_method_value_has_its_extern_s_effects_where_it_runs() {
         ("app/Stubs/Meter.sharp", "namespace App.Stubs;\n\nimport Lib.Meter;\n\nextern Meter.read uses Clock;\n");
     let pricing = (
         "app/Shop/Pricing.sharp",
-        "namespace App.Shop;\n\nimport Acme.Relay;\nimport Lib.Meter;\n\npublic class Pricing\n{\n    public Pricing(private Meter meter) { }\n\n    public static int carried(Function<int()> body) => body();\n\n    public int carriedRead => Pricing.carried(this.meter.read);\n\n    public int calledRead => Relay.run(this.meter.read);\n\n    law viaUses(Pricing pricing) => pricing.carriedRead > 0;\n\n    law viaPlain(Pricing pricing) => pricing.calledRead > 0;\n}\n",
+        "namespace App.Shop;\n\nimport Acme.Relay;\nimport Lib.Meter;\n\npublic class Pricing\n{\n    public Pricing(private Meter meter) { }\n\n    public static int carried(Function<int()> body) => body();\n\n    public int carriedRead() => Pricing.carried(this.meter.read);\n\n    public int calledRead() => Relay.run(this.meter.read);\n\n    law viaUses(Pricing pricing) => pricing.carriedRead() > 0;\n\n    law viaPlain(Pricing pricing) => pricing.calledRead() > 0;\n}\n",
     );
 
     assert_eq!(issues(pricing, &[METER, stub, RELAY_STUB, RELAY]), Vec::<String>::new());
@@ -30376,7 +30376,7 @@ fn a_function_or_extension_method_value_has_its_effects_where_it_runs() {
     );
     let pricing = (
         "app/Shop/Pricing.sharp",
-        "namespace App.Shop;\n\nimport Acme.Letters;\nimport Acme.Relay;\n\npublic class Pricing\n{\n    public static string carried(Function<string(string)> body) => body(\"a\");\n\n    public static string mailed(Function<string(string) uses Mail> body) => body(\"a\");\n\n    public string viaParameter => Pricing.carried(Letters.shout);\n\n    public string viaPlain => Relay.run(Letters.shout, \"a\");\n\n    public int viaCollection => [\"a\"].map(\"b\".stamped).count();\n\n    public string held => Pricing.mailed(Letters.whisper);\n\n    law parameter(Pricing pricing) => pricing.viaParameter != \"\";\n\n    law plain(Pricing pricing) => pricing.viaPlain != \"\";\n\n    law collection(Pricing pricing) => pricing.viaCollection > 0;\n}\n",
+        "namespace App.Shop;\n\nimport Acme.Letters;\nimport Acme.Relay;\n\npublic class Pricing\n{\n    public static string carried(Function<string(string)> body) => body(\"a\");\n\n    public static string mailed(Function<string(string) uses Mail> body) => body(\"a\");\n\n    public string viaParameter() => Pricing.carried(Letters.shout);\n\n    public string viaPlain() => Relay.run(Letters.shout, \"a\");\n\n    public int viaCollection() => [\"a\"].map(\"b\".stamped).count();\n\n    public string held() => Pricing.mailed(Letters.whisper);\n\n    law parameter(Pricing pricing) => pricing.viaParameter() != \"\";\n\n    law plain(Pricing pricing) => pricing.viaPlain() != \"\";\n\n    law collection(Pricing pricing) => pricing.viaCollection() > 0;\n}\n",
     );
     let others = [stamps, stub, LETTERS, RELAY_STUB, RELAY, CLOCK_STUB, NOW];
 
@@ -30384,7 +30384,7 @@ fn a_function_or_extension_method_value_has_its_effects_where_it_runs() {
     assert_eq!(
         effect_issues(&[&[pricing][..], &others].concat()),
         [
-            "app/Shop/Pricing.sharp:18:42 missing-extern: `Letters.whisper` has no `extern` line. Help: Declare it in a .sharp file, such as `extern Letters.whisper uses any;`, and name its effects in place of `any` when you know them.",
+            "app/Shop/Pricing.sharp:18:44 missing-extern: `Letters.whisper` has no `extern` line. Help: Declare it in a .sharp file, such as `extern Letters.whisper uses any;`, and name its effects in place of `any` when you know them.",
             "app/Shop/Pricing.sharp:20:39 impure-law: Law `parameter` reaches `Pricing.viaParameter`, which calls `Letters.shout` with the effect `Clock`. Laws hold only over pure code.",
             "app/Shop/Pricing.sharp:22:35 impure-law: Law `plain` reaches `Pricing.viaPlain`, which calls `Letters.shout` with the effect `Clock`. Laws hold only over pure code.",
             "app/Shop/Pricing.sharp:24:40 impure-law: Law `collection` reaches `Stamps.stamped`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code.",
@@ -30450,7 +30450,7 @@ fn an_extern_event_gives_its_class_the_effects_it_lists() {
     );
     let failure = (
         "app/Shop/Failure.sharp",
-        "namespace App.Shop;\n\nimport Illuminate.Queue.Events.JobFailed;\n\npublic class Failure\n{\n    public JobFailed last => new JobFailed(1);\n\n    law failed(Failure failure) => failure.last is JobFailed;\n}\n",
+        "namespace App.Shop;\n\nimport Illuminate.Queue.Events.JobFailed;\n\npublic class Failure\n{\n    public JobFailed last() => new JobFailed(1);\n\n    law failed(Failure failure) => failure.last() is JobFailed;\n}\n",
     );
     let pure = (
         "app/Stubs/Queue.sharp",
@@ -30741,7 +30741,7 @@ fn a_listener_class_takes_services_its_namespace_modules_bind() {
 
 const LABEL: (&str, &str) = (
     "app/Shop/Label.sharp",
-    "namespace App.Shop;\n\nimport Acme.Letters;\n\npublic class Label\n{\n    public Label(private string name) { }\n\n    public string text => Letters.whisper(this.name);\n\n    law named(Label label) => label.text != \"\";\n}\n",
+    "namespace App.Shop;\n\nimport Acme.Letters;\n\npublic class Label\n{\n    public Label(private string name) { }\n\n    public string text() => Letters.whisper(this.name);\n\n    law named(Label label) => label.text() != \"\";\n}\n",
 );
 
 #[test]
@@ -30754,10 +30754,10 @@ fn a_getter_calling_a_function_an_extern_declares_pure_passes() {
     assert_eq!(effect_issues(&[LABEL, LETTERS, stub]), Vec::<String>::new());
 }
 
-/// A getter may call anything, spec section 6, and a read of it carries what it calls, so a law reading it is held to
-/// the getter's call: refused when the call's `extern` line says `uses any`.
+/// A method may call anything, spec section 29, and a call of it carries what it calls, so a law calling it is held to
+/// the method's call: refused when the call's `extern` line says `uses any`.
 #[test]
-fn a_law_reading_a_getter_that_calls_a_function_of_any_effect_is_refused_and_names_the_line() {
+fn a_law_calling_a_method_that_calls_a_function_of_any_effect_is_refused_and_names_the_line() {
     let stub = (
         "app/Stubs/Letters.sharp",
         "namespace App.Stubs;\n\nimport Acme.Letters;\n\nextern Letters.whisper uses any;\n",
@@ -30784,7 +30784,7 @@ fn an_extern_declares_a_library_s_root_function_through_its_library_s_namespace(
     );
     let page = (
         "app/Shop/Page.sharp",
-        "namespace App.Shop;\n\nimport Vendor.Foundation;\n\npublic class Page\n{\n    public int stamped => Foundation.now();\n\n    law dated(Page page) => page.stamped > 0;\n}\n",
+        "namespace App.Shop;\n\nimport Vendor.Foundation;\n\npublic class Page\n{\n    public int stamped() => Foundation.now();\n\n    law dated(Page page) => page.stamped() > 0;\n}\n",
     );
     let stub = (
         "app/Stubs/Foundation.sharp",
@@ -30817,7 +30817,7 @@ fn an_extern_declares_a_plain_php_function_through_its_namespace() {
     );
     let page = (
         "app/Shop/Page.sharp",
-        "namespace App.Shop;\n\nimport Vendor.Pdf;\n\npublic class Page\n{\n    public Page(private string html) { }\n\n    public string printed => Pdf.render(this.html);\n\n    law printable(Page page) => page.printed != \"\";\n}\n",
+        "namespace App.Shop;\n\nimport Vendor.Pdf;\n\npublic class Page\n{\n    public Page(private string html) { }\n\n    public string printed() => Pdf.render(this.html);\n\n    law printable(Page page) => page.printed() != \"\";\n}\n",
     );
     let stub = ("app/Stubs/Pdf.sharp", "namespace App.Stubs;\n\nimport Vendor.Pdf;\n\nextern Pdf.render uses Files;\n");
     let bare = ("app/Stubs/Text.sharp", "namespace App.Stubs;\n\nextern trim uses none;\n");
@@ -30831,7 +30831,7 @@ fn an_extern_declares_a_plain_php_function_through_its_namespace() {
     assert_eq!(
         effect_issues(&[page, pdf]),
         [
-            "app/Shop/Page.sharp:9:30 missing-extern: `Pdf.render` has no `extern` line. Help: Declare it in a .sharp file, such as `extern Pdf.render uses any;`, and name its effects in place of `any` when you know them."
+            "app/Shop/Page.sharp:9:32 missing-extern: `Pdf.render` has no `extern` line. Help: Declare it in a .sharp file, such as `extern Pdf.render uses any;`, and name its effects in place of `any` when you know them."
         ]
     );
     assert_eq!(
@@ -30847,7 +30847,7 @@ const MAGIC: (&str, &str) = (
 
 const SHELF: (&str, &str) = (
     "app/Shop/Shelf.sharp",
-    "namespace App.Shop;\n\nimport Lib.Bag;\nimport Lib.Codes;\n\npublic class Shelf\n{\n    public Shelf(private Bag bag) { }\n\n    public int count => this.bag.size();\n\n    public int code => Codes.next();\n\n    law counted(Shelf shelf) => shelf.count > 0;\n\n    law coded(Shelf shelf) => shelf.code > 0;\n}\n",
+    "namespace App.Shop;\n\nimport Lib.Bag;\nimport Lib.Codes;\n\npublic class Shelf\n{\n    public Shelf(private Bag bag) { }\n\n    public int count() => this.bag.size();\n\n    public int code() => Codes.next();\n\n    law counted(Shelf shelf) => shelf.count() > 0;\n\n    law coded(Shelf shelf) => shelf.code() > 0;\n}\n",
 );
 
 /// A method no class declares runs the class's `__call` or `__callStatic`, so its call has the effects the `extern` on
@@ -30867,8 +30867,8 @@ fn a_call_of_a_method_a_magic_method_serves_has_the_effects_of_the_magic_method(
     assert_eq!(
         effect_issues(&[SHELF, MAGIC]),
         [
-            "app/Shop/Shelf.sharp:10:25 missing-extern: `Bag` has no `extern` line. Help: Declare it in a .sharp file, such as `extern Bag uses any;`, and name its effects in place of `any` when you know them.",
-            "app/Shop/Shelf.sharp:12:24 missing-extern: `Codes` has no `extern` line. Help: Declare it in a .sharp file, such as `extern Codes uses any;`, and name its effects in place of `any` when you know them.",
+            "app/Shop/Shelf.sharp:10:27 missing-extern: `Bag` has no `extern` line. Help: Declare it in a .sharp file, such as `extern Bag uses any;`, and name its effects in place of `any` when you know them.",
+            "app/Shop/Shelf.sharp:12:26 missing-extern: `Codes` has no `extern` line. Help: Declare it in a .sharp file, such as `extern Codes uses any;`, and name its effects in place of `any` when you know them.",
         ]
     );
     assert_eq!(issues(pure, &[MAGIC]), Vec::<String>::new());
@@ -31213,7 +31213,7 @@ fn code_reaching_a_uses_any_call_fits_no_uses_and_no_law() {
         ("app/Shop/Builds.sharp", "namespace App.Shop;\n\npublic interface Builds\n{\n    int build() uses Http;\n}\n");
     let builder = (
         "app/Shop/Builder.sharp",
-        "namespace App.Shop;\n\nimport Lib.Container;\n\npublic class Builder : Builds\n{\n    public Builder(private Container container) { }\n\n    public int build() => this.container.make(\"a\");\n\n    public int made => this.container.make(\"b\");\n\n    law built(Builder builder) => builder.made > 0;\n}\n",
+        "namespace App.Shop;\n\nimport Lib.Container;\n\npublic class Builder : Builds\n{\n    public Builder(private Container container) { }\n\n    public int build() => this.container.make(\"a\");\n\n    public int made() => this.container.make(\"b\");\n\n    law built(Builder builder) => builder.made() > 0;\n}\n",
     );
 
     assert_eq!(
@@ -31255,7 +31255,7 @@ fn a_call_has_the_effects_of_its_class_s_line_and_of_the_functions_it_is_given()
     );
     let report = (
         "app/Shop/Report.sharp",
-        "namespace App.Shop;\n\nimport Lib.Order;\n\npublic class Report\n{\n    public int total => Order.all().sum(\"total\");\n\n    law totals(Report report) => report.total >= 0;\n}\n",
+        "namespace App.Shop;\n\nimport Lib.Order;\n\npublic class Report\n{\n    public int total() => Order.all().sum(\"total\");\n\n    law totals(Report report) => report.total() >= 0;\n}\n",
     );
     let archives = (
         "app/Shop/Archives.sharp",
@@ -31719,7 +31719,7 @@ fn a_call_of_a_method_without_a_body_has_the_effects_its_uses_lists() {
     };
     let quote = (
         "app/Shop/Quote.sharp",
-        "namespace App.Shop;\n\npublic class Quote\n{\n    public Quote(private Rates rates) { }\n\n    public int price => this.rates.rate(1);\n\n    law priced(Quote quote) => quote.price > 0;\n}\n",
+        "namespace App.Shop;\n\npublic class Quote\n{\n    public Quote(private Rates rates) { }\n\n    public int price() => this.rates.rate(1);\n\n    law priced(Quote quote) => quote.price() > 0;\n}\n",
     );
 
     assert_eq!(effect_issues(&[quote, rates("")]), Vec::<String>::new());
@@ -31732,22 +31732,22 @@ fn a_call_of_a_method_without_a_body_has_the_effects_its_uses_lists() {
 }
 
 /// Spec section 29: a call through a function value has the effects its function type lists, whether the value is a
-/// field, a parameter or a local. A getter may call one that uses `Database`, spec section 6, and a law reading the
-/// getter is refused naming `Database`.
+/// field, a parameter or a local. A method may call one that uses `Database`, and a law calling the method is refused
+/// naming `Database`.
 #[test]
-fn a_law_reading_a_getter_that_calls_a_function_value_with_an_effect_is_refused_naming_the_effect() {
+fn a_law_calling_a_method_that_calls_a_function_value_with_an_effect_is_refused_naming_the_effect() {
     let pricing = (
         "app/Shop/Pricing.sharp",
-        "namespace App.Shop;\n\npublic class Pricing\n{\n    public Pricing(private Function<int(int) uses Database> rate) { }\n\n    public int price => this.rate(2);\n\n    public int total => this.apply(this.rate);\n\n    public int stored\n    {\n        get\n        {\n            Function<int(int) uses Database> lookup = this.rate;\n            return lookup(3);\n        }\n    }\n\n    public int apply(Function<int(int) uses Database> step) => step(1);\n\n    law priced(Pricing pricing) => pricing.price > 0;\n\n    law totaled(Pricing pricing) => pricing.total > 0;\n\n    law kept(Pricing pricing) => pricing.stored > 0;\n}\n",
+        "namespace App.Shop;\n\npublic class Pricing\n{\n    public Pricing(private Function<int(int) uses Database> rate) { }\n\n    public int price() => this.rate(2);\n\n    public int total() => this.apply(this.rate);\n\n    public int stored()\n    {\n        Function<int(int) uses Database> lookup = this.rate;\n        return lookup(3);\n    }\n\n    public int apply(Function<int(int) uses Database> step) => step(1);\n\n    law priced(Pricing pricing) => pricing.price() > 0;\n\n    law totaled(Pricing pricing) => pricing.total() > 0;\n\n    law kept(Pricing pricing) => pricing.stored() > 0;\n}\n",
     );
 
     assert_eq!(issues(pricing, &[]), Vec::<String>::new());
     assert_eq!(
         effect_issues(&[pricing]),
         [
-            "app/Shop/Pricing.sharp:22:36 impure-law: Law `priced` reaches `Pricing.price`, which calls `Pricing.rate` with the effect `Database`. Laws hold only over pure code.",
-            "app/Shop/Pricing.sharp:24:37 impure-law: Law `totaled` reaches `Pricing.apply`, which calls `step` with the effect `Database`. Laws hold only over pure code.",
-            "app/Shop/Pricing.sharp:26:34 impure-law: Law `kept` reaches `Pricing.stored`, which calls `lookup` with the effect `Database`. Laws hold only over pure code.",
+            "app/Shop/Pricing.sharp:19:36 impure-law: Law `priced` reaches `Pricing.price`, which calls `Pricing.rate` with the effect `Database`. Laws hold only over pure code.",
+            "app/Shop/Pricing.sharp:21:37 impure-law: Law `totaled` reaches `Pricing.apply`, which calls `step` with the effect `Database`. Laws hold only over pure code.",
+            "app/Shop/Pricing.sharp:23:34 impure-law: Law `kept` reaches `Pricing.stored`, which calls `lookup` with the effect `Database`. Laws hold only over pure code.",
         ]
     );
 }
@@ -31759,7 +31759,7 @@ fn a_law_reading_a_getter_that_calls_a_function_value_with_an_effect_is_refused_
 fn running_a_function_value_through_plain_php_or_a_local_has_the_value_s_effects() {
     let effects = (
         "app/Shop/Effects.sharp",
-        "namespace App.Shop;\n\nimport Acme.Chrono;\nimport Acme.Lists;\nimport Acme.Relay;\nimport Lib.Runner;\n\npublic class Effects\n{\n    public Effects(private Function<int() uses Clock> tick) { }\n\n    public int viaLocalLambda\n    {\n        get\n        {\n            const f = () => Chrono.now();\n            return f();\n        }\n    }\n\n    public int viaMap => Lists.size(Lists.map(x => Chrono.now() + x, [1, 2]));\n\n    public int viaRelay => Relay.run(() => Chrono.now());\n\n    public int viaSorted\n    {\n        get\n        {\n            List<int> xs = Lists.sorted([2, 1], (int a, int b) => Chrono.now() + a - b);\n            return xs[0];\n        }\n    }\n\n    public int viaPlainMethod => Runner.run(() => Chrono.now());\n\n    public int viaMethodValue => Lists.size(Lists.map(this.stamp, [1]));\n\n    public int viaFunctionValue => Relay.run(this.tick);\n\n    public int stamp(int x) => Chrono.now() + x;\n\n    law local(Effects effects) => effects.viaLocalLambda > 0;\n\n    law mapped(Effects effects) => effects.viaMap > 0;\n\n    law called(Effects effects) => effects.viaRelay > 0;\n\n    law sorted(Effects effects) => effects.viaSorted > 0;\n\n    law run(Effects effects) => effects.viaPlainMethod > 0;\n\n    law valued(Effects effects) => effects.viaMethodValue > 0;\n\n    law ticked(Effects effects) => effects.viaFunctionValue > 0;\n}\n",
+        "namespace App.Shop;\n\nimport Acme.Chrono;\nimport Acme.Lists;\nimport Acme.Relay;\nimport Lib.Runner;\n\npublic class Effects\n{\n    public Effects(private Function<int() uses Clock> tick) { }\n\n    public int viaLocalLambda()\n    {\n        const f = () => Chrono.now();\n        return f();\n    }\n\n    public int viaMap() => Lists.size(Lists.map(x => Chrono.now() + x, [1, 2]));\n\n    public int viaRelay() => Relay.run(() => Chrono.now());\n\n    public int viaSorted()\n    {\n        List<int> xs = Lists.sorted([2, 1], (int a, int b) => Chrono.now() + a - b);\n        return xs[0];\n    }\n\n    public int viaPlainMethod() => Runner.run(() => Chrono.now());\n\n    public int viaMethodValue() => Lists.size(Lists.map(this.stamp, [1]));\n\n    public int viaFunctionValue() => Relay.run(this.tick);\n\n    public int stamp(int x) => Chrono.now() + x;\n\n    law local(Effects effects) => effects.viaLocalLambda() > 0;\n\n    law mapped(Effects effects) => effects.viaMap() > 0;\n\n    law called(Effects effects) => effects.viaRelay() > 0;\n\n    law sorted(Effects effects) => effects.viaSorted() > 0;\n\n    law run(Effects effects) => effects.viaPlainMethod() > 0;\n\n    law valued(Effects effects) => effects.viaMethodValue() > 0;\n\n    law ticked(Effects effects) => effects.viaFunctionValue() > 0;\n}\n",
     );
     let runner = (
         "app/Lib/Runner.php",
@@ -31777,13 +31777,13 @@ fn running_a_function_value_through_plain_php_or_a_local_has_the_value_s_effects
     assert_eq!(
         effect_issues(&[effects, runner, lists, stub, RELAY, RELAY_STUB, NOW, CLOCK_STUB]),
         [
-            "app/Shop/Effects.sharp:42:35 impure-law: Law `local` reaches `Effects.viaLocalLambda`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code.",
-            "app/Shop/Effects.sharp:44:36 impure-law: Law `mapped` reaches `Effects.viaMap`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code.",
-            "app/Shop/Effects.sharp:46:36 impure-law: Law `called` reaches `Effects.viaRelay`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code.",
-            "app/Shop/Effects.sharp:48:36 impure-law: Law `sorted` reaches `Effects.viaSorted`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code.",
-            "app/Shop/Effects.sharp:50:33 impure-law: Law `run` reaches `Effects.viaPlainMethod`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code.",
-            "app/Shop/Effects.sharp:52:36 impure-law: Law `valued` reaches `Effects.stamp`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code.",
-            "app/Shop/Effects.sharp:54:36 impure-law: Law `ticked` reaches `Effects.viaFunctionValue`, which calls `this.tick` with the effect `Clock`. Laws hold only over pure code.",
+            "app/Shop/Effects.sharp:36:35 impure-law: Law `local` reaches `Effects.viaLocalLambda`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code.",
+            "app/Shop/Effects.sharp:38:36 impure-law: Law `mapped` reaches `Effects.viaMap`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code.",
+            "app/Shop/Effects.sharp:40:36 impure-law: Law `called` reaches `Effects.viaRelay`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code.",
+            "app/Shop/Effects.sharp:42:36 impure-law: Law `sorted` reaches `Effects.viaSorted`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code.",
+            "app/Shop/Effects.sharp:44:33 impure-law: Law `run` reaches `Effects.viaPlainMethod`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code.",
+            "app/Shop/Effects.sharp:46:36 impure-law: Law `valued` reaches `Effects.stamp`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code.",
+            "app/Shop/Effects.sharp:48:36 impure-law: Law `ticked` reaches `Effects.viaFunctionValue`, which calls `this.tick` with the effect `Clock`. Laws hold only over pure code.",
         ]
     );
     assert_eq!(issues(effects, &[runner, lists, stub, RELAY, RELAY_STUB, NOW, CLOCK_STUB]), Vec::<String>::new());
@@ -31941,7 +31941,7 @@ fn a_static_method_value_has_its_method_s_effects_where_it_runs() {
 fn a_method_value_of_an_effect_class_has_its_effect_where_it_runs() {
     let shelf = (
         "app/Shop/Shelf.sharp",
-        "namespace App.Shop;\n\nimport Sharp.System.Environment;\n\npublic class Shelf\n{\n    public Shelf(private Environment environment) { }\n\n    public static string carried(Function<string(string)> body) => body(\"HOME\");\n\n    public string home => Shelf.carried(this.environment.require);\n\n    law reads(Shelf shelf) => shelf.home != \"\";\n}\n",
+        "namespace App.Shop;\n\nimport Sharp.System.Environment;\n\npublic class Shelf\n{\n    public Shelf(private Environment environment) { }\n\n    public static string carried(Function<string(string)> body) => body(\"HOME\");\n\n    public string home() => Shelf.carried(this.environment.require);\n\n    law reads(Shelf shelf) => shelf.home() != \"\";\n}\n",
     );
 
     assert_eq!(issues(shelf, &[]), Vec::<String>::new());
@@ -31986,7 +31986,7 @@ fn a_uses_in_a_file_that_imports_a_class_named_like_the_effect_lists_the_effect_
         let checkout = (
             "app/Shop/Checkout.sharp",
             leak(format!(
-                "namespace App.Shop;\n\nimport Lib.Client;\nimport Lib.{name};\nimport Lib.Store;\nimport {effect} as Effect;\n\npublic class Checkout\n{{\n    private Function<int(int) uses Effect> step;\n\n    public Checkout(private Client client)\n    {{\n        this.step = n => this.client.get(n);\n        this.step = n => {name}.post(n);\n        this.step = n => Store.get(n);\n    }}\n\n    public int size => this.client.get(1);\n\n    public static int apply(Function<int(int)> step) => step(1);\n\n    public int run() => this.step(1) + Checkout.apply(this.client.get);\n\n    law positive(Client client) => client.get(1) > 0;\n}}\n"
+                "namespace App.Shop;\n\nimport Lib.Client;\nimport Lib.{name};\nimport Lib.Store;\nimport {effect} as Effect;\n\npublic class Checkout\n{{\n    private Function<int(int) uses Effect> step;\n\n    public Checkout(private Client client)\n    {{\n        this.step = n => this.client.get(n);\n        this.step = n => {name}.post(n);\n        this.step = n => Store.get(n);\n    }}\n\n    public int size() => this.client.get(1);\n\n    public static int apply(Function<int(int)> step) => step(1);\n\n    public int run() => this.step(1) + Checkout.apply(this.client.get);\n\n    law positive(Client client) => client.get(1) > 0;\n}}\n"
             )),
         );
         let services = (
@@ -32072,7 +32072,7 @@ fn a_plain_php_method_value_read_through_a_subclass_takes_the_line_of_the_class_
     );
     let pricing = (
         "app/Shop/Pricing.sharp",
-        "namespace App.Shop;\n\nimport Lib.QuietChild;\nimport Lib.RemoteFeed;\n\npublic class Pricing\n{\n    public Pricing(private RemoteFeed feed, private QuietChild quiet) { }\n\n    public static int apply(Function<int(int) uses Mail> step) => step(1);\n\n    public int run() => Pricing.apply(this.feed.get) + Pricing.apply((this.feed.get));\n\n    public int viaLocal()\n    {\n        let step = this.feed.get;\n        return Pricing.apply(step);\n    }\n\n    public int price => this.feed.get(1);\n\n    public int stepped\n    {\n        get\n        {\n            let step = this.feed.get;\n            return step(1);\n        }\n    }\n\n    public int calm() => Pricing.apply(this.quiet.get) + Pricing.apply((this.quiet.get));\n\n    public int calmViaLocal()\n    {\n        let step = this.quiet.get;\n        return Pricing.apply(step);\n    }\n\n    public int quietly\n    {\n        get\n        {\n            let step = this.quiet.get;\n            return step(1);\n        }\n    }\n\n    law priced(Pricing pricing) => pricing.price > 0;\n\n    law stepping(Pricing pricing) => pricing.stepped > 0;\n\n    law quiets(Pricing pricing) => pricing.quietly > 0;\n}\n",
+        "namespace App.Shop;\n\nimport Lib.QuietChild;\nimport Lib.RemoteFeed;\n\npublic class Pricing\n{\n    public Pricing(private RemoteFeed feed, private QuietChild quiet) { }\n\n    public static int apply(Function<int(int) uses Mail> step) => step(1);\n\n    public int run() => Pricing.apply(this.feed.get) + Pricing.apply((this.feed.get));\n\n    public int viaLocal()\n    {\n        let step = this.feed.get;\n        return Pricing.apply(step);\n    }\n\n    public int price() => this.feed.get(1);\n\n    public int stepped()\n    {\n        let step = this.feed.get;\n        return step(1);\n    }\n\n    public int calm() => Pricing.apply(this.quiet.get) + Pricing.apply((this.quiet.get));\n\n    public int calmViaLocal()\n    {\n        let step = this.quiet.get;\n        return Pricing.apply(step);\n    }\n\n    public int quietly\n    {\n        get\n        {\n            let step = this.quiet.get;\n            return step(1);\n        }\n    }\n\n    law priced(Pricing pricing) => pricing.price() > 0;\n\n    law stepping(Pricing pricing) => pricing.stepped() > 0;\n\n    law quiets(Pricing pricing) => pricing.quietly > 0;\n}\n",
     );
 
     assert_eq!(issues(pricing, &[feeds, stub]), Vec::<String>::new());
@@ -32081,8 +32081,8 @@ fn a_plain_php_method_value_read_through_a_subclass_takes_the_line_of_the_class_
     assert_eq!(
         effect_issues(&[pricing, feeds, stub]),
         [
-            "app/Shop/Pricing.sharp:48:36 impure-law: Law `priced` reaches `Pricing.price`, which calls `RemoteFeed.get` with the effect `Http`. Laws hold only over pure code.".to_owned(),
-            "app/Shop/Pricing.sharp:50:38 impure-law: Law `stepping` reaches `Pricing.stepped`, which calls `RemoteFeed.get` with the effect `Http`. Laws hold only over pure code.".to_owned(),
+            "app/Shop/Pricing.sharp:45:36 impure-law: Law `priced` reaches `Pricing.price`, which calls `RemoteFeed.get` with the effect `Http`. Laws hold only over pure code.".to_owned(),
+            "app/Shop/Pricing.sharp:47:38 impure-law: Law `stepping` reaches `Pricing.stepped`, which calls `RemoteFeed.get` with the effect `Http`. Laws hold only over pure code.".to_owned(),
             format!("app/Shop/Pricing.sharp:12:39 {message}"),
             format!("app/Shop/Pricing.sharp:12:70 {message}"),
             format!("app/Shop/Pricing.sharp:17:30 {message}"),
@@ -32228,7 +32228,7 @@ const HOLDER: (&str, &str) = (
 fn a_call_of_a_plain_php_property_holding_a_function_has_its_class_line_effects() {
     let till = (
         "app/Shop/Till.sharp",
-        "namespace App.Shop;\n\nimport Lib.Holder;\n\npublic class Till\n{\n    public Till(private Holder holder) { }\n\n    public int closed => this.holder.closure(2);\n\n    public int called => this.holder.callback(2);\n\n    public int formatted => this.holder.format(2);\n\n    law closes(Till till) => till.closed > 0;\n\n    law calls(Till till) => till.called > 0;\n\n    law formats(Till till) => till.formatted > 0;\n}\n",
+        "namespace App.Shop;\n\nimport Lib.Holder;\n\npublic class Till\n{\n    public Till(private Holder holder) { }\n\n    public int closed() => this.holder.closure(2);\n\n    public int called() => this.holder.callback(2);\n\n    public int formatted() => this.holder.format(2);\n\n    law closes(Till till) => till.closed() > 0;\n\n    law calls(Till till) => till.called() > 0;\n\n    law formats(Till till) => till.formatted() > 0;\n}\n",
     );
     let class_extern =
         ("app/Stubs/Holder.sharp", "namespace App.Stubs;\n\nimport Lib.Holder;\n\nextern Holder uses none;\n");
@@ -32239,15 +32239,15 @@ fn a_call_of_a_plain_php_property_holding_a_function_has_its_class_line_effects(
             "app/Shop/Till.sharp:{at} missing-extern: `{class}` has no `extern` line. Help: Declare it in a .sharp file, such as `extern {class} uses any;`, and name its effects in place of `any` when you know them.{import}"
         )
     };
-    let formatter = missing("Formatter", "13:29", " Add `import Lib.Formatter;` to the file.");
+    let formatter = missing("Formatter", "13:31", " Add `import Lib.Formatter;` to the file.");
 
     assert_eq!(issues(till, &[HOLDER, class_extern]), Vec::<String>::new());
     assert_eq!(
         effect_issues(&[till, HOLDER]),
         [
-            missing("Holder", "9:26", ""),
-            missing("Holder", "11:26", ""),
-            missing("Holder", "13:29", ""),
+            missing("Holder", "9:28", ""),
+            missing("Holder", "11:28", ""),
+            missing("Holder", "13:31", ""),
             formatter.clone()
         ]
     );
@@ -32268,11 +32268,10 @@ fn a_call_of_a_plain_php_property_holding_a_function_has_its_class_line_effects(
     );
 }
 
-/// Spec section 6: a getter may run anything, as a method does, so one reaching a method in another file that calls an
-/// `extern` with the effect `Clock` compiles. A read of it carries `Clock`, so a law reading it, which must be pure, is
-/// refused naming the call.
+/// Spec section 6.1: a getter reaches no effect, so one reaching a method in another file that calls an `extern` with
+/// the effect `Clock` is refused at its call. A read of it carries no effect, so a law reading it is not refused again.
 #[test]
-fn a_getter_with_an_effect_compiles_and_a_law_reading_it_is_refused() {
+fn a_getter_with_an_effect_is_refused_and_a_law_reading_it_is_not() {
     let order = (
         "app/Shop/Order.sharp",
         "namespace App.Shop;\n\nimport Acme.Chrono;\n\npublic class Order\n{\n    public int price() => Chrono.now();\n}\n",
@@ -32286,13 +32285,10 @@ fn a_getter_with_an_effect_compiles_and_a_law_reading_it_is_refused() {
         "namespace App.Shop;\n\npublic class Cart\n{\n    public Cart(private Order order) { }\n\n    public int total => this.order.price();\n\n    law totaled(Cart cart) => cart.total > 0;\n}\n",
     );
 
-    assert_eq!(effect_issues(&[cart, order, CLOCK_STUB, NOW]), Vec::<String>::new());
-    assert_eq!(
-        effect_issues(&[checked, order, CLOCK_STUB, NOW]),
-        [
-            "app/Shop/Cart.sharp:9:31 impure-law: Law `totaled` reaches `Order.price`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code."
-        ]
-    );
+    let refused = "app/Shop/Cart.sharp:7:25 incompatible-effects: `Cart.total`'s `get` reaches `Order.price`, which calls `Chrono.now` with the effect `Clock`, and a property's read has no effects. Help: Write it as a method.";
+
+    assert_eq!(effect_issues(&[cart, order, CLOCK_STUB, NOW]), [refused]);
+    assert_eq!(effect_issues(&[checked, order, CLOCK_STUB, NOW]), [refused]);
 }
 
 /// Spec sections 6.1 and 6.2: an observer runs inside the `set` hook on each write once the object is built, and a
@@ -32327,10 +32323,10 @@ fn an_observer_that_reaches_an_effect_is_refused_and_its_writes_are_pure() {
 }
 
 /// Decision 3 and spec section 6.1: a static property's accessors run on its reads and writes as an instance
-/// property's do, so a law reading a static computed property reaches its body's effect. A write of a static changes
-/// shared state, and its `set` that calls `Chrono.now` is refused, as a write has no effects.
+/// property's do, so each reaches no effect: its `get` and its `set` that call `Chrono.now` are refused at the call, and
+/// a law reading it takes none. A write of a static changes shared state, so a law that writes one is refused.
 #[test]
-fn a_static_property_s_reads_and_writes_carry_its_accessors_effects() {
+fn a_static_property_s_accessors_reach_no_effect() {
     let stamp = (
         "app/Shop/Stamp.sharp",
         "namespace App.Shop;\n\nimport Acme.Chrono;\n\npublic class Stamp\n{\n    public static int now => Chrono.now();\n    public static int last { get; set { field = value + Chrono.now(); } } = 0;\n\n    law read(int size) => Stamp.now > size;\n\n    law written(int size) => Stamp.mark(size) > 0;\n\n    public static int mark(int size)\n    {\n        Stamp.last = size;\n        return size;\n    }\n}\n",
@@ -32339,8 +32335,8 @@ fn a_static_property_s_reads_and_writes_carry_its_accessors_effects() {
     assert_eq!(
         effect_issues(&[stamp, CLOCK_STUB, NOW]),
         [
-            "app/Shop/Stamp.sharp:10:27 impure-law: Law `read` reaches `Stamp.now`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code.",
             "app/Shop/Stamp.sharp:12:30 impure-law: Law `written` reaches `Stamp.mark`, which changes `Stamp.last`. Laws hold only over code that changes nothing.",
+            "app/Shop/Stamp.sharp:7:30 incompatible-effects: `Stamp.now`'s `get` calls `Chrono.now`, which has the effect `Clock`, and a property's read has no effects. Help: Write it as a method.",
             "app/Shop/Stamp.sharp:8:57 incompatible-effects: `Stamp.last`'s `set` calls `Chrono.now`, which has the effect `Clock`, and a property's write has no effects. Help: Write it as a method.",
         ]
     );
@@ -32382,11 +32378,12 @@ fn pure_lambda_refused(file: &str, at: &str, callee: &str) -> String {
     )
 }
 
-/// Spec sections 6, 11 and 25: a use of a static runs its class's initial values that are not constant, and its `get`,
-/// whichever way it names the class: `Stamped.at`, `Self.at`, which names the class the code is called on, and
-/// `TItem.at`, which names the class the type argument is. So a pure lambda that reads one is refused each way.
+/// Spec sections 6, 11 and 25: a use of a static runs its class's initial values that are not constant, whichever way
+/// it names the class: `Stamped.at`, `Self.at`, which names the class the code is called on, and `TItem.at`, which
+/// names the class the type argument is. So a pure lambda that reads one is refused each way. A `get` reaches no effect,
+/// so `Stamped.hits`'s is refused at its call (section 6.1).
 #[test]
-fn a_static_read_through_self_or_a_type_parameter_has_its_class_s_initial_values_and_its_get() {
+fn a_static_read_through_self_or_a_type_parameter_has_its_class_s_initial_values() {
     let stamped = (
         "app/Shop/Stamped.sharp",
         "namespace App.Shop;\n\nimport Lib.Disk;\n\npublic class Stamped\n{\n    public static int at { get; } = Stamped.saved();\n\n    public static int hits { get { Disk.save(); return 1; } }\n\n    private static int saved() { Disk.save(); return 1; }\n\n    private static Any? pure(Function<Any?() uses none> work) => work();\n\n    public static Any? initialViaName() => Stamped.pure(() => Stamped.at);\n\n    public static Any? initialViaSelf() => Stamped.pure(() => Self.at);\n\n    public static Any? getViaName() => Stamped.pure(() => Stamped.hits);\n\n    public static Any? getViaSelf() => Stamped.pure(() => Self.hits);\n}\n",
@@ -32404,8 +32401,9 @@ fn a_static_read_through_self_or_a_type_parameter_has_its_class_s_initial_values
             pure_lambda_refused("Reads.sharp", "9:70", "Stamped.saved"),
             pure_lambda_refused("Stamped.sharp", "15:57", "Stamped.saved"),
             pure_lambda_refused("Stamped.sharp", "17:57", "Stamped.saved"),
-            pure_lambda_refused("Stamped.sharp", "19:53", "Stamped.hits"),
-            pure_lambda_refused("Stamped.sharp", "21:53", "Stamped.hits"),
+            pure_lambda_refused("Stamped.sharp", "19:53", "Stamped.saved"),
+            pure_lambda_refused("Stamped.sharp", "21:53", "Stamped.saved"),
+            "app/Shop/Stamped.sharp:9:36 incompatible-effects: `Stamped.hits`'s `get` calls `Disk.save`, which has the effect `Database`, and a property's read has no effects. Help: Write it as a method.".to_owned(),
         ]
     );
 }
@@ -32565,12 +32563,12 @@ const BEHAVIOR_LIBRARY: (&str, &str) = (
     include_str!("../../../../composer/library/Sharp/Behavior.sharp"),
 );
 
-/// Spec section 6.4: a behavior's `get` and `set` are the property's accessors. Each may have any effect, and `set`
-/// writes the behavior's own fields, so `Stamped` compiles. A read of the property carries what `get` does, so a method
-/// that must be pure and reads it is refused naming the effect, and a `get` that writes the behavior's own fields is
-/// refused as any getter writing `this` is.
+/// Spec sections 6.1 and 6.4: a behavior's `get` and `set` are the property's accessors, so each reaches no effect, and
+/// `set` writes the behavior's own fields. A `get` that calls `Chrono.now` is refused at the property that runs it, and
+/// a pure method reading the property takes no effect from it. A `get` that writes the behavior's own fields is refused
+/// as any getter writing `this` is.
 #[test]
-fn a_behavior_s_accessors_may_have_any_effect_and_the_property_s_reads_carry_it() {
+fn a_behavior_s_accessors_reach_no_effect() {
     let stamped = (
         "app/Shop/Stamped.sharp",
         "namespace App.Shop;\n\nimport Acme.Chrono;\nimport Sharp.Behavior;\n\npublic class Stamped : Behavior<int>\n{\n    private int writes = 0;\n\n    public int get(int value) => value + Chrono.now();\n\n    public int set(int value)\n    {\n        this.writes = this.writes + 1;\n        return value;\n    }\n}\n",
@@ -32595,11 +32593,10 @@ fn a_behavior_s_accessors_may_have_any_effect_and_the_property_s_reads_carry_it(
     );
 
     assert_eq!(issues(badge, &[BEHAVIOR_LIBRARY, stamped, CLOCK_STUB, NOW]), Vec::<String>::new());
-    assert_eq!(effect_issues(&[badge, BEHAVIOR_LIBRARY, stamped, CLOCK_STUB, NOW]), Vec::<String>::new());
     assert_eq!(
         effect_issues(&[sizes, badge_sizes, badge, BEHAVIOR_LIBRARY, stamped, CLOCK_STUB, NOW]),
         [
-            "app/Shop/BadgeSizes.sharp:5:37 incompatible-effects: `BadgeSizes.size` reaches `Stamped.get`, which calls `Chrono.now` with the effect `Clock`, so the pure `Sizes.size` cannot accept it."
+            "app/Shop/Badge.sharp:5:40 incompatible-effects: `Badge.stamp`'s `get` reaches `Stamped.get`, which calls `Chrono.now` with the effect `Clock`, and a property's read has no effects. Help: Write it as a method."
         ]
     );
     assert_eq!(
@@ -32727,11 +32724,11 @@ fn an_observer_sees_value_and_field_of_the_property_type() {
     );
 }
 
-/// Spec section 6.5: a `lazy` body may have any effect, so one calling a method with the effect `Database` compiles. A
-/// read of it carries `Database`, so a law reading it is refused. The value the property keeps is the language's write,
-/// so it is no write of `this`, but a `lazy` body that writes `this` itself is refused as any getter is.
+/// Spec section 6.5: a `lazy` body reaches no effect, as no read does, so one calling a method with the effect
+/// `Database` is refused at the call, and a law reading it is not refused again. The value the property keeps is the
+/// language's write, so it is no write of `this`, but a `lazy` body that writes `this` itself is refused as any getter is.
 #[test]
-fn a_lazy_body_with_an_effect_compiles_and_a_read_of_it_has_the_effect() {
+fn a_lazy_body_that_reaches_an_effect_is_refused() {
     let rows = (
         "src/Lib/Rows.php",
         "<?php\n\nnamespace Lib;\n\nfinal class Rows\n{\n    public function find(int $id): int\n    {\n        return $id;\n    }\n}\n",
@@ -32751,13 +32748,10 @@ fn a_lazy_body_with_an_effect_compiles_and_a_read_of_it_has_the_effect() {
     );
 
     assert_eq!(issues(plan, &[rows, stub]), Vec::<String>::new());
-    assert_eq!(effect_issues(&[plan, rows, stub]), Vec::<String>::new());
-    assert_eq!(
-        effect_issues(&[checked, rows, stub]),
-        [
-            "app/Shop/Plan.sharp:11:30 impure-law: Law `tiered` reaches `Plan.tier`, which calls `Rows.find` with the effect `Database`. Laws hold only over pure code."
-        ]
-    );
+    let refused = "app/Shop/Plan.sharp:9:29 incompatible-effects: `Plan.tier`'s `get` calls `Rows.find`, which has the effect `Database`, and a property's read has no effects. Help: Write it as a method.";
+
+    assert_eq!(effect_issues(&[plan, rows, stub]), [refused]);
+    assert_eq!(effect_issues(&[checked, rows, stub]), [refused]);
     assert_eq!(
         effect_issues(&[counting]),
         [
@@ -32940,7 +32934,7 @@ fn a_call_of_a_virtual_method_has_the_effects_of_its_overrides() {
     );
     let quote = (
         "app/Shop/Quote.sharp",
-        "namespace App.Shop;\n\npublic class Quote\n{\n    public Quote(private Rate rate) { }\n\n    public int amount => this.rate.value();\n\n    law priced(Quote quote) => quote.amount > 0;\n}\n",
+        "namespace App.Shop;\n\npublic class Quote\n{\n    public Quote(private Rate rate) { }\n\n    public int amount() => this.rate.value();\n\n    law priced(Quote quote) => quote.amount() > 0;\n}\n",
     );
 
     assert_eq!(
@@ -32976,7 +32970,7 @@ fn a_law_whose_list_map_lambda_calls_a_function_of_any_effect_is_refused() {
 fn reading_the_environment_has_the_effect_environment() {
     let deploy = (
         "app/Ops/Deploy.sharp",
-        "namespace App.Ops;\n\nimport Sharp.System.Environment;\n\npublic class Deploy\n{\n    public Deploy(private Environment environment) { }\n\n    public string region => this.environment.variable(\"AWS_REGION\") ?? \"us-east-1\";\n\n    law regional(Deploy deploy) => deploy.region != \"\";\n}\n",
+        "namespace App.Ops;\n\nimport Sharp.System.Environment;\n\npublic class Deploy\n{\n    public Deploy(private Environment environment) { }\n\n    public string region() => this.environment.variable(\"AWS_REGION\") ?? \"us-east-1\";\n\n    law regional(Deploy deploy) => deploy.region() != \"\";\n}\n",
     );
 
     assert_eq!(
@@ -32999,26 +32993,26 @@ fn environment_require_is_called_on_an_environment_object() {
     assert_eq!(issues(deploy, &[]), ["11:46 invalid-static-method-access"]);
 }
 
-/// Spec section 29: code has an effect by the type it holds, so a getter that calls or reads through a field or a
-/// constructor parameter of a project's abstract effect class has that effect, and a law reading the getter is refused,
+/// Spec section 29: code has an effect by the type it holds, so a method that calls or reads through a field or a
+/// constructor parameter of a project's abstract effect class has that effect, and a law calling the method is refused,
 /// naming the class.
 #[test]
-fn a_getter_reaching_through_an_effect_object_has_the_effect_of_its_class() {
+fn a_method_reaching_through_an_effect_object_has_the_effect_of_its_class() {
     let payments = (
         "app/Billing/Payments.sharp",
         "namespace App.Billing;\n\npublic effect abstract class Payments\n{\n    public abstract int fee { get; }\n\n    public abstract int charge(int cents);\n}\n",
     );
     let field = (
         "app/Shop/Checkout.sharp",
-        "namespace App.Shop;\n\nimport App.Billing.Payments;\n\npublic class Checkout\n{\n    private Payments payments;\n\n    public Checkout(Payments payments)\n    {\n        this.payments = payments;\n    }\n\n    public int total => this.payments.charge(100);\n\n    law totaled(Checkout checkout) => checkout.total > 0;\n}\n",
+        "namespace App.Shop;\n\nimport App.Billing.Payments;\n\npublic class Checkout\n{\n    private Payments payments;\n\n    public Checkout(Payments payments)\n    {\n        this.payments = payments;\n    }\n\n    public int total() => this.payments.charge(100);\n\n    law totaled(Checkout checkout) => checkout.total() > 0;\n}\n",
     );
     let parameter = (
         "app/Shop/Checkout.sharp",
-        "namespace App.Shop;\n\nimport App.Billing.Payments;\n\npublic class Checkout\n{\n    public Checkout(private Payments payments) { }\n\n    public int total => this.payments.charge(100);\n\n    law totaled(Checkout checkout) => checkout.total > 0;\n}\n",
+        "namespace App.Shop;\n\nimport App.Billing.Payments;\n\npublic class Checkout\n{\n    public Checkout(private Payments payments) { }\n\n    public int total() => this.payments.charge(100);\n\n    law totaled(Checkout checkout) => checkout.total() > 0;\n}\n",
     );
     let read = (
         "app/Shop/Checkout.sharp",
-        "namespace App.Shop;\n\nimport App.Billing.Payments;\n\npublic class Checkout\n{\n    public Checkout(private Payments payments) { }\n\n    public int total => this.payments.fee;\n\n    law totaled(Checkout checkout) => checkout.total > 0;\n}\n",
+        "namespace App.Shop;\n\nimport App.Billing.Payments;\n\npublic class Checkout\n{\n    public Checkout(private Payments payments) { }\n\n    public int total() => this.payments.fee;\n\n    law totaled(Checkout checkout) => checkout.total() > 0;\n}\n",
     );
 
     for (form, refused) in [
@@ -33058,7 +33052,7 @@ fn a_getter_reaching_through_an_effect_object_has_the_effect_of_its_class() {
     );
     let subclass = (
         "app/Shop/Checkout.sharp",
-        "namespace App.Shop;\n\nimport App.Billing.Stripe;\n\npublic class Checkout\n{\n    public Checkout(private Stripe stripe) { }\n\n    public int total => this.stripe.fee();\n\n    law totaled(Checkout checkout) => checkout.total > 0;\n}\n",
+        "namespace App.Shop;\n\nimport App.Billing.Stripe;\n\npublic class Checkout\n{\n    public Checkout(private Stripe stripe) { }\n\n    public int total() => this.stripe.fee();\n\n    law totaled(Checkout checkout) => checkout.total() > 0;\n}\n",
     );
     assert_eq!(
         effect_issues(&[subclass, gateway, stripe]),
@@ -33092,7 +33086,7 @@ fn an_effect_class_s_members_have_its_effect_behind_an_interface_or_a_base_class
     );
     let quiet_reader = (
         "app/Cache/QuietReader.sharp",
-        "namespace App.Cache;\n\npublic class QuietReader\n{\n    public QuietReader(private Store store) { }\n\n    public int count => this.store.size();\n\n    public Function<int()> counter() => () => this.store.size();\n\n    law counted(QuietReader reader) => reader.count > 0;\n}\n",
+        "namespace App.Cache;\n\npublic class QuietReader\n{\n    public QuietReader(private Store store) { }\n\n    public int count() => this.store.size();\n\n    public Function<int()> counter() => () => this.store.size();\n\n    law counted(QuietReader reader) => reader.count() > 0;\n}\n",
     );
     let plain = (
         "app/Cache/Plain.sharp",
@@ -33105,7 +33099,7 @@ fn an_effect_class_s_members_have_its_effect_behind_an_interface_or_a_base_class
     );
     let plain_reader = (
         "app/Cache/PlainReader.sharp",
-        "namespace App.Cache;\n\npublic class PlainReader\n{\n    public PlainReader(private Plain plain) { }\n\n    public int count => this.plain.size();\n\n    public Function<int()> counter() => () => this.plain.size();\n\n    law counted(PlainReader reader) => reader.count > 0;\n}\n",
+        "namespace App.Cache;\n\npublic class PlainReader\n{\n    public PlainReader(private Plain plain) { }\n\n    public int count() => this.plain.size();\n\n    public Function<int()> counter() => () => this.plain.size();\n\n    law counted(PlainReader reader) => reader.count() > 0;\n}\n",
     );
 
     assert_eq!(
@@ -34164,29 +34158,94 @@ fn a_write_accessor_that_reaches_an_effect_is_refused() {
     );
 }
 
-/// Spec section 6.1, the program on #1211: a read may have an effect, which a `get` gives the property's readers, so
-/// `Ledger.loaded` compiles with `Database`, and the pure `Counting.count` can't accept `Counter.count`, which reads it.
+/// Spec section 6.1, the program on #1214: reading data never has an effect, so each read body that reaches one is
+/// refused at its call: a `get`, a `lazy` body and a behavior's `get`. A method that calls `Audit.count` has the
+/// effect, as any method may.
 #[test]
-fn a_property_read_keeps_its_effect() {
+fn a_property_read_that_reaches_an_effect_is_refused() {
     let ledger = (
         "app/Shop/Ledger.sharp",
-        "namespace App.Shop;\n\nimport Audit;\n\ninternal final class Ledger\n{\n    internal int loaded => Audit.count();\n}\n",
+        "namespace App.Shop;\n\nimport Audit;\n\ninternal final class Ledger\n{\n    internal int loaded => Audit.count();\n    internal lazy int cached => Audit.count();\n    internal int tallied { get; set; } via Counted = 0;\n    internal int load() => Audit.count();\n}\n",
     );
-    let counting = (
-        "app/Shop/Counting.sharp",
-        "namespace App.Shop;\n\ninternal interface Counting\n{\n    int count(Ledger ledger);\n}\n",
-    );
-    let counter = (
-        "app/Shop/Counter.sharp",
-        "namespace App.Shop;\n\ninternal final class Counter : Counting\n{\n    public int count(Ledger ledger) => ledger.loaded;\n}\n",
+    let counted = (
+        "app/Shop/Counted.sharp",
+        "namespace App.Shop;\n\nimport Audit;\nimport Sharp.Behavior;\n\ninternal final class Counted : Behavior<int>\n{\n    public int get(int value) => value + Audit.count();\n\n    public int set(int value) => value;\n}\n",
     );
     let [audit, stub] = AUDIT;
+    let refused = |at: &str, property: &str, reach: &str| {
+        format!(
+            "app/Shop/Ledger.sharp:{at} incompatible-effects: `Ledger.{property}`'s `get` {reach}, and a property's read has no effects. Help: Write it as a method."
+        )
+    };
+    let calls = "calls `Audit.count`, which has the effect `Database`";
 
     assert_eq!(
-        effect_issues(&[ledger, counting, counter, audit, stub]),
+        effect_issues(&[ledger, counted, BEHAVIOR_LIBRARY, audit, stub]),
         [
-            "app/Shop/Counter.sharp:5:40 incompatible-effects: `Counter.count` reaches `Ledger.loaded`, which calls `Audit.count` with the effect `Database`, so the pure `Counting.count` cannot accept it."
+            refused("7:28", "loaded", calls),
+            refused("8:33", "cached", calls),
+            refused("9:44", "tallied", "reaches `Counted.get`, which calls `Audit.count` with the effect `Database`"),
         ]
+    );
+}
+
+/// The plain PHP `Connection`, whose constructor's `extern` line gives it the effect `Database`, and the plain PHP
+/// `Quiet`, whose constructor's line says `uses none`, as the program on #1214 uses them.
+const CONNECTIONS: [(&str, &str); 3] = [
+    ("src/Connection.php", "<?php\n\nfinal class Connection\n{\n    public function __construct()\n    {\n    }\n}\n"),
+    ("src/Quiet.php", "<?php\n\nfinal class Quiet\n{\n    public function __construct()\n    {\n    }\n}\n"),
+    (
+        "app/Stubs/Connections.sharp",
+        "namespace App.Stubs;\n\nimport Connection;\nimport Quiet;\n\nextern Connection uses Database;\nextern Quiet.__construct uses none;\n",
+    ),
+];
+
+/// Spec section 25, the program on #1214: `parse` and `createInstance` build only a class whose construction is pure.
+/// So where the checker knows the class, through `typeof(Connection)` or the type argument `Store.read<Connection>`
+/// gives, building `Connection` is refused at that call. `Store.read<Order>`, a build of `Quiet`, and a build through a
+/// `Class<Object>`, which builds `Connection` at run time only as a `ParseError`, compile.
+#[test]
+fn parse_refuses_a_class_whose_construction_has_an_effect() {
+    let order = (
+        "app/Shop/Order.sharp",
+        "namespace App.Shop;\n\ninternal struct Order\n{\n    internal string id { get; }\n    internal Order(string id) { this.id = id; }\n}\n",
+    );
+    let store = (
+        "app/Shop/Store.sharp",
+        "namespace App.Shop;\n\nimport Connection;\nimport Quiet;\n\ninternal final class Store\n{\n    internal static T read<T : Object>(Map<string, Any?> held) => typeof(T).parse(held).unwrap();\n    internal static Order order(Map<string, Any?> held) => Store.read<Order>(held);\n    internal static Connection link(Map<string, Any?> held) => Store.read<Connection>(held);\n    internal static Connection parsed(Map<string, Any?> held) => typeof(Connection).parse(held).unwrap();\n    internal static Connection created() => typeof(Connection).createInstance([]);\n    internal static Quiet quiet(Map<string, Any?> held) => typeof(Quiet).parse(held).unwrap();\n}\n",
+    );
+    let rows = (
+        "app/Shop/Rows.sharp",
+        "namespace App.Shop;\n\nimport Connection;\n\ninternal final class Rows\n{\n    public Object load(Map<string, Any?> fields)\n    {\n        Class<Object> kind = typeof(Connection);\n        return kind.parse(fields).unwrap();\n    }\n}\n",
+    );
+    let [connection, quiet, stub] = CONNECTIONS;
+    let [a, b, c, d, e, f, g] = REFLECTION;
+    let refused = |at: &str, member: &str| {
+        format!(
+            "app/Shop/Store.sharp:{at} incompatible-effects: `Connection`'s constructor has the effect `Database`, so `{member}` can't build it. Help: Build it with `new`."
+        )
+    };
+
+    assert_eq!(
+        effect_issues(&[
+            order,
+            store,
+            rows,
+            connection,
+            quiet,
+            stub,
+            a,
+            b,
+            c,
+            d,
+            e,
+            f,
+            g,
+            PARSE_LIBRARY[0],
+            PARSE_LIBRARY[1],
+            PARSE_LIBRARY[2]
+        ]),
+        [refused("10:64", "parse"), refused("11:66", "parse"), refused("12:45", "createInstance")]
     );
 }
 
@@ -35065,7 +35124,7 @@ fn an_effect_object_behind_a_type_parameter_or_a_type_argument_is_refused_in_a_s
 fn a_recursive_pair_of_methods_solves_without_looping() {
     let tree = (
         "app/Shop/Tree.sharp",
-        "namespace App.Shop;\n\nimport Acme.Chrono;\n\npublic class Tree\n{\n    public int even(int n) => n == 0 ? 0 : this.odd(n - 1);\n\n    public int odd(int n) => n == 0 ? Chrono.now() : this.even(n - 1);\n\n    public int depth => this.even(4);\n\n    law deep(Tree tree) => tree.depth >= 0;\n}\n",
+        "namespace App.Shop;\n\nimport Acme.Chrono;\n\npublic class Tree\n{\n    public int even(int n) => n == 0 ? 0 : this.odd(n - 1);\n\n    public int odd(int n) => n == 0 ? Chrono.now() : this.even(n - 1);\n\n    public int depth() => this.even(4);\n\n    law deep(Tree tree) => tree.depth() >= 0;\n}\n",
     );
     let files = [tree, CLOCK_STUB, NOW];
 
@@ -35143,17 +35202,17 @@ fn applying_an_operator_has_the_effects_of_its_body() {
     );
     let cart = (
         "app/Shop/Cart.sharp",
-        "namespace App.Shop;\n\npublic class Cart\n{\n    public Cart(private Money price, private Money tax) { }\n\n    public Money total => this.price + this.tax;\n\n    public Money refund => -this.price;\n\n    public bool even => this.price == this.tax;\n\n    public bool cheaper => this.price < this.tax;\n\n    public Money doubled\n    {\n        get\n        {\n            let sum = this.price;\n            sum += this.price;\n            return sum;\n        }\n    }\n\n    law totals(Cart cart) => cart.total.cents > 0;\n\n    law refunds(Cart cart) => cart.refund.cents > 0;\n\n    law evens(Cart cart) => cart.even;\n\n    law cheapens(Cart cart) => cart.cheaper;\n\n    law doubles(Cart cart) => cart.doubled.cents > 0;\n}\n",
+        "namespace App.Shop;\n\npublic class Cart\n{\n    public Cart(private Money price, private Money tax) { }\n\n    public Money total() => this.price + this.tax;\n\n    public Money refund() => -this.price;\n\n    public bool even() => this.price == this.tax;\n\n    public bool cheaper() => this.price < this.tax;\n\n    public Money doubled()\n    {\n        let sum = this.price;\n        sum += this.price;\n        return sum;\n    }\n\n    law totals(Cart cart) => cart.total().cents > 0;\n\n    law refunds(Cart cart) => cart.refund().cents > 0;\n\n    law evens(Cart cart) => cart.even();\n\n    law cheapens(Cart cart) => cart.cheaper();\n\n    law doubles(Cart cart) => cart.doubled().cents > 0;\n}\n",
     );
 
     assert_eq!(
         effect_issues(&[cart, money, CLOCK_STUB, NOW]),
         [
-            "app/Shop/Cart.sharp:25:30 impure-law: Law `totals` reaches `Money.operator +`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code.",
-            "app/Shop/Cart.sharp:27:31 impure-law: Law `refunds` reaches `Money.operator -`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code.",
-            "app/Shop/Cart.sharp:29:29 impure-law: Law `evens` reaches `Money.operator ==`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code.",
-            "app/Shop/Cart.sharp:31:32 impure-law: Law `cheapens` reaches `Money.operator <=>`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code.",
-            "app/Shop/Cart.sharp:33:31 impure-law: Law `doubles` reaches `Money.operator +`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code.",
+            "app/Shop/Cart.sharp:22:30 impure-law: Law `totals` reaches `Money.operator +`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code.",
+            "app/Shop/Cart.sharp:24:31 impure-law: Law `refunds` reaches `Money.operator -`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code.",
+            "app/Shop/Cart.sharp:26:29 impure-law: Law `evens` reaches `Money.operator ==`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code.",
+            "app/Shop/Cart.sharp:28:32 impure-law: Law `cheapens` reaches `Money.operator <=>`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code.",
+            "app/Shop/Cart.sharp:30:31 impure-law: Law `doubles` reaches `Money.operator +`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code.",
         ]
     );
 }
@@ -35375,7 +35434,7 @@ fn reaching_a_method_of_a_php_sharp_class_that_shares_its_short_name_names_the_c
     );
     let cart = (
         "app/Billing/Cart.sharp",
-        "namespace App.Billing;\n\npublic class Cart\n{\n    public Cart(private Order order) { }\n\n    public int total => this.order.price();\n\n    law totals(Cart cart) => cart.total > 0;\n}\n",
+        "namespace App.Billing;\n\npublic class Cart\n{\n    public Cart(private Order order) { }\n\n    public int total() => this.order.price();\n\n    law totals(Cart cart) => cart.total() > 0;\n}\n",
     );
 
     assert_eq!(
@@ -36753,7 +36812,7 @@ fn emit_has_the_effect_events() {
     let [order_event, order_paid] = ORDER_EVENTS;
     let checkout = (
         "app/Shop/Checkout.sharp",
-        "namespace App.Shop;\n\npublic class Checkout\n{\n    private Function<void() uses Events> announce = () => { emit new OrderPaid(1); };\n\n    private Function<void()> silent = () => { emit new OrderPaid(2); };\n\n    public int paid\n    {\n        get\n        {\n            emit new OrderPaid(3);\n            return 3;\n        }\n    }\n\n    public int total => this.complete();\n\n    law completes(Checkout checkout) => checkout.complete() > 0;\n\n    law announces(Checkout checkout) => checkout.paid > 0;\n\n    public int complete()\n    {\n        emit new OrderPaid(4);\n        return 4;\n    }\n\n    public void run()\n    {\n        this.announce();\n        this.silent();\n    }\n\n    public void broadcast()\n    {\n        emit new OrderPaid(5);\n        this.announce();\n    }\n}\n",
+        "namespace App.Shop;\n\npublic class Checkout\n{\n    private Function<void() uses Events> announce = () => { emit new OrderPaid(1); };\n\n    private Function<void()> silent = () => { emit new OrderPaid(2); };\n\n    public int paid()\n    {\n        emit new OrderPaid(3);\n        return 3;\n    }\n\n    public int total() => this.complete();\n\n    law completes(Checkout checkout) => checkout.complete() > 0;\n\n    law announces(Checkout checkout) => checkout.paid() > 0;\n\n    public int complete()\n    {\n        emit new OrderPaid(4);\n        return 4;\n    }\n\n    public void run()\n    {\n        this.announce();\n        this.silent();\n    }\n\n    public void broadcast()\n    {\n        emit new OrderPaid(5);\n        this.announce();\n    }\n}\n",
     );
 
     assert_eq!(issues(checkout, &[order_event, order_paid, DISPATCHER]), Vec::<String>::new());
@@ -36767,8 +36826,8 @@ fn emit_has_the_effect_events() {
     assert_eq!(
         effect_issues(&[checkout, order_event, order_paid]),
         [
-            "app/Shop/Checkout.sharp:20:41 impure-law: Law `completes` reaches `Checkout.complete`, which emits `OrderPaid` with the effect `Events`. Laws hold only over pure code.",
-            "app/Shop/Checkout.sharp:22:41 impure-law: Law `announces` reaches `Checkout.paid`, which emits `OrderPaid` with the effect `Events`. Laws hold only over pure code.",
+            "app/Shop/Checkout.sharp:17:41 impure-law: Law `completes` reaches `Checkout.complete`, which emits `OrderPaid` with the effect `Events`. Laws hold only over pure code.",
+            "app/Shop/Checkout.sharp:19:41 impure-law: Law `announces` reaches `Checkout.paid`, which emits `OrderPaid` with the effect `Events`. Laws hold only over pure code.",
             "app/Shop/Checkout.sharp:7:39 invalid-property-default-value: This lambda emits `OrderPaid`, which has the effect `Events`, so a pure `Function<void()>` cannot hold it.",
         ]
     );
@@ -36939,7 +36998,7 @@ fn a_dispatcher_may_reach_any_effect_and_a_call_of_dispatch_has_the_effect_event
     );
     let monitor = (
         "app/Shop/Monitor.sharp",
-        "namespace App.Shop;\n\nimport Sharp.Dispatcher;\n\npublic class Monitor\n{\n    public Monitor(private Dispatcher dispatcher) { }\n\n    public int checked\n    {\n        get\n        {\n            this.dispatcher.dispatch(1, []);\n            return 1;\n        }\n    }\n\n    law watched(Monitor monitor) => monitor.checked > 0;\n}\n",
+        "namespace App.Shop;\n\nimport Sharp.Dispatcher;\n\npublic class Monitor\n{\n    public Monitor(private Dispatcher dispatcher) { }\n\n    public int checked()\n    {\n        this.dispatcher.dispatch(1, []);\n        return 1;\n    }\n\n    law watched(Monitor monitor) => monitor.checked() > 0;\n}\n",
     );
 
     assert_eq!(issues(retrying, &[DISPATCHER, FETCH, FETCH_STUB]), Vec::<String>::new());
@@ -36953,7 +37012,7 @@ fn a_dispatcher_may_reach_any_effect_and_a_call_of_dispatch_has_the_effect_event
     assert_eq!(
         effect_issues(&[monitor, DISPATCHER]),
         [
-            "app/Shop/Monitor.sharp:18:37 impure-law: Law `watched` reaches `Monitor.checked`, which calls `Dispatcher.dispatch` with the effect `Events`. Laws hold only over pure code."
+            "app/Shop/Monitor.sharp:15:37 impure-law: Law `watched` reaches `Monitor.checked`, which calls `Dispatcher.dispatch` with the effect `Events`. Laws hold only over pure code."
         ]
     );
 }
@@ -37188,7 +37247,7 @@ const SCOPE: (&str, &str) = (
 fn scope_run_returns_what_its_body_returns_and_has_its_effects() {
     let worker = (
         "app/Jobs/Worker.sharp",
-        "namespace App.Jobs;\n\nimport Sharp.Scope;\nimport Sharp.System.Environment;\n\npublic class Worker\n{\n    public Worker(private Environment environment) { }\n\n    public int counted => Scope.run(() => 1);\n\n    public string home => Scope.run(() => this.environment.require(\"HOME\"));\n\n    law pure(Worker worker) => worker.counted > 0;\n\n    law reads(Worker worker) => worker.home != \"\";\n}\n",
+        "namespace App.Jobs;\n\nimport Sharp.Scope;\nimport Sharp.System.Environment;\n\npublic class Worker\n{\n    public Worker(private Environment environment) { }\n\n    public int counted => Scope.run(() => 1);\n\n    public string home() => Scope.run(() => this.environment.require(\"HOME\"));\n\n    law pure(Worker worker) => worker.counted > 0;\n\n    law reads(Worker worker) => worker.home() != \"\";\n}\n",
     );
 
     assert_eq!(worded(SCOPE, &[]), Vec::<String>::new());
@@ -37306,13 +37365,13 @@ fn events_on_has_the_effect_events() {
     let [order_event, order_paid] = ORDER_EVENTS;
     let getter = (
         "app/Shop/Gauge.sharp",
-        "namespace App.Shop;\n\nimport Sharp.Listening;\n\npublic class Gauge\n{\n    public Listening watching\n    {\n        get => Events.on<OrderPaid>(e => { });\n    }\n\n    law watched(Gauge gauge) => gauge.watching != null;\n}\n",
+        "namespace App.Shop;\n\nimport Sharp.Listening;\n\npublic class Gauge\n{\n    public Listening watching() => Events.on<OrderPaid>(e => { });\n\n    law watched(Gauge gauge) => gauge.watching() != null;\n}\n",
     );
 
     assert_eq!(
         effect_issues(&[getter, EVENTS, order_event, order_paid]),
         [
-            "app/Shop/Gauge.sharp:12:33 impure-law: Law `watched` reaches `Events.on`, which calls `Internal.listen` with the effect `Events`. Laws hold only over pure code."
+            "app/Shop/Gauge.sharp:9:33 impure-law: Law `watched` reaches `Events.on`, which calls `Internal.listen` with the effect `Events`. Laws hold only over pure code."
         ]
     );
 }
