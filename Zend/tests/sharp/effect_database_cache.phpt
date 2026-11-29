@@ -8,7 +8,7 @@ require __DIR__ . '/vendor/autoload.php';
 
 use Sharp\Time\Duration;
 
-$database = new Sharp\Data\SystemDatabase('sqlite::memory:');
+$database = new Sharp\Data\SystemSqliteDatabase(':memory:');
 var_dump($database->execute('CREATE TABLE orders (id INTEGER PRIMARY KEY, sku TEXT, cents INTEGER)'));
 var_dump($database->execute('INSERT INTO orders (sku, cents) VALUES (?, ?), (?, ?)', ['tea', 450, 'cake', 300]));
 $rows = $database->query('SELECT sku, cents FROM orders ORDER BY id');
@@ -34,12 +34,6 @@ try {
     $database->query('SELECT * FROM missing');
 } catch (RuntimeException $e) {
     echo $e::class, "\n";
-}
-// The database connects on its first query, since building it has no effect, so the bad connection throws there.
-try {
-    (new Sharp\Data\SystemDatabase('nosuchdriver:x'))->scalar('SELECT 1');
-} catch (RuntimeException $e) {
-    echo $e::class, ': ', strtok($e->getMessage(), ':'), "\n";
 }
 
 $path = sys_get_temp_dir() . '/sharp-effect-cache-' . getmypid() . '.sqlite';
@@ -88,7 +82,6 @@ int(2)
 int(1)
 int(1)
 PDOException
-RuntimeException: Database
 NULL
 string(4) "1.25"
 string(4) "1.30"

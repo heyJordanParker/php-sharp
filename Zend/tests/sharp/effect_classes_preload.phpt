@@ -24,12 +24,14 @@ if (!class_exists(Sharp\Time\Clock::class, false)) {
         'Error', 'Result', 'ParseError', 'Int', 'ByteOrder', 'Bytes', 'Time/Duration', 'Time/Instant', 'Interop/PhpDates', 'Net/Url', 'Net/HttpMethod', 'Net/HttpRequest', 'Net/HttpResponse',
         'Net/MailAddress', 'Net/MailMessage', 'System/ProcessResult', 'System/Environment', 'Time/Clock', 'Random',
         'IO/Console', 'System/Process', 'System/ExitCode', 'System/ChildProcess', 'IO/Files', 'Text/StringMembers', 'Net/Http', 'Data/Cache', 'Net/Mail',
-        'Net/IpFamily', 'Net/IpAddress', 'Net/Dns', 'Interop/Superglobal', 'Interop/PhpGlobals', 'Data/Database', 'ListMembers', 'MapMembers', 'SetMembers',
+        'Net/IpFamily', 'Net/IpAddress', 'Net/Dns', 'Interop/Superglobal', 'Interop/PhpGlobals', 'Data/Database', 'Data/Notification', 'Data/PostgresDatabase',
+        'Data/DatabaseConnection', 'ListMembers', 'MapMembers', 'SetMembers',
         'System/SystemEnvironment', 'Time/SystemClock', 'SystemRandom', 'IO/SystemConsole', 'System/SystemProcess', 'IO/SystemFiles',
-        'Net/SystemHttp', 'Net/SystemMail', 'Net/SystemDns', 'Interop/SystemPhpGlobals', 'Data/SystemDatabase', 'Data/SystemCache',
+        'Net/SystemHttp', 'Net/SystemMail', 'Net/SystemDns', 'Interop/SystemPhpGlobals', 'Data/SystemPostgresDatabase',
+        'Data/SystemMySqlDatabase', 'Data/SystemSqliteDatabase', 'Data/SystemCache',
         'Testing/FakeEnvironment', 'Testing/FakeClock', 'Testing/FakeRandom', 'Testing/FakeConsole', 'Testing/FakeProcess',
         'Testing/FakeFiles', 'Testing/FakeHttp', 'Testing/FakeMail', 'Testing/FakeDns', 'Testing/FakePhpGlobals',
-        'Testing/FakeDatabase', 'Testing/FakeCache',
+        'Testing/FakeAnswers', 'Testing/FakeDatabase', 'Testing/FakePostgresDatabase', 'Testing/FakeCache',
     ] as $class) {
         require TESTS . "/vendor/heyjordanparker/php-sharp-composer/library/Sharp/$class.sharp";
     }
@@ -51,7 +53,7 @@ $temporary = $files->temporaryFile();
 $files->write($temporary, 'kept');
 var_dump($files->read($temporary));
 $files->delete($temporary);
-$database = new Sharp\Data\SystemDatabase('sqlite::memory:');
+$database = new Sharp\Data\SystemSqliteDatabase(':memory:');
 var_dump($database->scalar('SELECT 6 * 7'));
 $path = sys_get_temp_dir() . '/sharp-effect-preload-' . getmypid() . '.sqlite';
 $cache = new Sharp\Data\SystemCache($path);

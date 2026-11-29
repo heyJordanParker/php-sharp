@@ -639,11 +639,12 @@ foreach (['BackedEnum', 'UnitEnum'] as $class) {
 // standard library's Sharp.IO.ZipArchive, which runs on it.
 $imports[] = 'import ZipArchive;';
 $externs[] = 'extern ZipArchive uses Files;';
-// The standard library's effect classes run on PHP's own: Sharp.Data.Database and Sharp.Data.Cache on PDO, which has
-// `Database`, Sharp.Random on a Randomizer, which has `Random`, and Sharp.IO.Console on an SplFileObject over a
-// handle, which has `Console` and `Files`, as the functions on a handle have. A WeakMap holds entries in memory, so
-// Sharp.WeakMap, which runs on it, is pure, and `WeakMap` names Sharp.WeakMap, so PHP's takes an alias.
-foreach (['PDO' => 'Database', 'PDOStatement' => 'Database', 'Random\\Engine\\Mt19937' => 'Random', 'Random\\Randomizer' => 'Random', 'SplFileObject' => 'Console, Files'] as $class => $effects) {
+// The standard library's effect classes run on PHP's own: Sharp.Data.Database and Sharp.Data.Cache on PDO, and each
+// provider of Database on its driver's PDO class, which have `Database`, Sharp.Random on a Randomizer, which has
+// `Random`, and Sharp.IO.Console on an SplFileObject over a handle, which has `Console` and `Files`, as the functions
+// on a handle have. A WeakMap holds entries in memory, so Sharp.WeakMap, which runs on it, is pure, and `WeakMap` names
+// Sharp.WeakMap, so PHP's takes an alias.
+foreach (['PDO' => 'Database', 'PDOStatement' => 'Database', 'Pdo\\Pgsql' => 'Database', 'Pdo\\Mysql' => 'Database', 'Pdo\\Sqlite' => 'Database', 'Random\\Engine\\Mt19937' => 'Random', 'Random\\Randomizer' => 'Random', 'SplFileObject' => 'Console, Files'] as $class => $effects) {
     $imports[] = 'import ' . str_replace('\\', '.', $class) . ';';
     $externs[] = 'extern ' . basename(str_replace('\\', '/', $class)) . " uses $effects;";
     // Building a Randomizer stores its engine and draws nothing, so its constructor has no effect, spec section 29,
