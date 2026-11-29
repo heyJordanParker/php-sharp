@@ -10,10 +10,10 @@ Each is a function of the entries, which the automatic steps rewrite to Lean's o
 
 namespace Sharp
 
-/-- A PHP# `Map`: its entries in the order their keys were first set, whose keys are distinct, as the type carries. -/
+/-- A PHP# `Map`: its entries in the order their keys were first set. Its keys are distinct, which a law takes as the
+premise each `Map` it is given keeps, so the type holds the entries alone and an inductive can nest through it. -/
 structure Map (κ ν : Type) where
   entries : List (κ × ν)
-  distinct : (entries.map Prod.fst).Nodup
 
 namespace Map
 
@@ -24,40 +24,14 @@ def setIn (key : κ) (value : ν) : List (κ × ν) → List (κ × ν)
   | [] => [(key, value)]
   | (k, v) :: rest => if k = key then (key, value) :: rest else (k, v) :: setIn key value rest
 
-theorem keys_setIn (key : κ) (value : ν) (entries : List (κ × ν)) :
-    (setIn key value entries).map Prod.fst =
-      if key ∈ entries.map Prod.fst then entries.map Prod.fst else entries.map Prod.fst ++ [key] := by
-  induction entries with
-  | nil => simp [setIn]
-  | cons entry rest ih =>
-    obtain ⟨k, v⟩ := entry
-    by_cases h : k = key
-    · subst h
-      simp [setIn]
-    · have other : ¬key = k := fun e => h e.symm
-      by_cases m : key ∈ rest.map Prod.fst <;> simp_all [setIn]
-
-theorem distinct_setIn (key : κ) (value : ν) {entries : List (κ × ν)} (distinct : (entries.map Prod.fst).Nodup) :
-    ((setIn key value entries).map Prod.fst).Nodup := by
-  rw [keys_setIn]
-  split
-  · exact distinct
-  · rename_i missing
-    refine List.nodup_append.mpr ⟨distinct, by simp, fun k present other added => ?_⟩
-    rw [List.mem_singleton] at added
-    subst added
-    intro same
-    subst same
-    exact missing present
-
 /-- The empty `Map`, `[:]`. -/
-def empty : Map κ ν := ⟨[], List.nodup_nil⟩
+def empty : Map κ ν := ⟨[]⟩
 
 instance : Inhabited (Map κ ν) := ⟨empty⟩
 
 /-- `map[key] = value`: the value of an equal key replaced in its place, or the entry added last. -/
 def set (map : Map κ ν) (key : κ) (value : ν) : Map κ ν :=
-  ⟨setIn key value map.entries, distinct_setIn key value map.distinct⟩
+  ⟨setIn key value map.entries⟩
 
 /-- The `Map` a literal writes, `[key: value, ...spread]`: each entry set in order, so a later key replaces an earlier
 one's value. -/
@@ -87,7 +61,7 @@ def isNotEmpty (map : Map κ ν) : Bool := !map.entries.isEmpty
 
 /-- `filter(predicate)`: the entries whose values `predicate` keeps, in the map's order. -/
 def filter (predicate : ν → Bool) (map : Map κ ν) : Map κ ν :=
-  ⟨map.entries.filter (predicate ·.2), map.distinct.sublist (List.filter_sublist.map Prod.fst)⟩
+  ⟨map.entries.filter (predicate ·.2)⟩
 
 /-- `any(predicate)`: whether `predicate` holds of the value of an entry. -/
 def any (predicate : ν → Bool) (map : Map κ ν) : Bool := map.entries.any (predicate ·.2)
@@ -134,20 +108,22 @@ theorem lookup_of_mem : ∀ {entries : List (κ × ν)} {key : κ} {value : ν},
       simp only [List.lookup, other]
       exact lookup_of_mem distinct.2 held
 
-/-- A map equals itself entry by entry when each value equals itself, as `x == x` holds of every value of a type
-whose `==` is its values' own. -/
-theorem equalBy.entries_self {equal : ν → ν → M Bool} (h : ∀ x, equal x x = pure true) (map : Map κ ν) :
+/-- A map whose keys are distinct equals itself entry by entry when each value equals itself, as `x == x` holds of
+every value of a type whose `==` is its values' own. -/
+theorem equalBy.entries_self {equal : ν → ν → M Bool} (h : ∀ x, equal x x = pure true) (map : Map κ ν)
+    (distinct : (map.entries.map Prod.fst).Nodup) :
     ∀ (l : List (κ × ν)), l ⊆ map.entries → equalBy.entries equal map l = pure true
   | [], _ => rfl
   | (key, value) :: rest, within => by
     have found : map.get key = some value :=
-      lookup_of_mem map.distinct (within (List.mem_cons_self ..))
+      lookup_of_mem distinct (within (List.mem_cons_self ..))
     simp only [equalBy.entries, found, h, ite_true, pure_bind]
-    exact equalBy.entries_self h map rest (fun _ held => within (List.mem_cons_of_mem _ held))
+    exact equalBy.entries_self h map distinct rest (fun _ held => within (List.mem_cons_of_mem _ held))
 
-@[simp] theorem equalBy.entries_all {equal : ν → ν → M Bool} (h : ∀ x, equal x x = pure true) (map : Map κ ν) :
+@[simp] theorem equalBy.entries_all {equal : ν → ν → M Bool} (h : ∀ x, equal x x = pure true) (map : Map κ ν)
+    (distinct : (map.entries.map Prod.fst).Nodup) :
     equalBy.entries equal map map.entries = pure true :=
-  equalBy.entries_self h map map.entries (fun _ held => held)
+  equalBy.entries_self h map distinct map.entries (fun _ held => held)
 
 instance [DecidableEq ν] : DecidableEq (Map κ ν) := fun a b =>
   if h : a.entries = b.entries then

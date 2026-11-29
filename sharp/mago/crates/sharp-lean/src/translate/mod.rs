@@ -175,12 +175,22 @@ pub(crate) struct Declaration {
 /// What a declaration is in Lean.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Role {
-    /// A structure or an inductive: a cycle of them is a type that holds itself.
-    Type,
+    /// A structure, which Lean never nests: a cycle through one is a type that holds itself.
+    Structure,
+    /// An inductive, which Lean nests through a `List`, a `Map` or an `Option`: one that holds itself only through
+    /// those writes its own `==`, and a cycle of it with any other type is a type that holds itself.
+    Inductive,
     /// A class's `__construct`, which builds its structure: a cycle of them builds a type that holds itself.
     Constructor,
     /// A method, a law's statement or a parameter's default, which computes: a cycle of them is a recursion.
     Definition,
+}
+
+impl Role {
+    /// Whether it declares a type, a structure or an inductive.
+    pub(crate) fn is_type(self) -> bool {
+        matches!(self, Role::Structure | Role::Inductive)
+    }
 }
 
 /// A declaration another one uses.
@@ -288,6 +298,155 @@ pub fn translate(checked: &CheckedProgram<'_>, reach: &Reach) -> Translation {
 /// The instances each translated class, enum and sealed interface derives for the translated code and the library's
 /// lemmas. No `Repr`, which only prints a value, and no proof prints one.
 const DERIVED: &str = "  deriving DecidableEq, Inhabited";
+
+/// How an enum's inductive gets its `==`, which Lean derives for one that holds no value of itself.
+enum Equality {
+    Derived,
+    /// The lines after its constructors when it holds itself only in a `List`, a `Map`'s values or an `Option`: Lean
+    /// derives no `DecidableEq` for a nested inductive, so it is written out, as Lean core's
+    /// `tests/elab/structuralOverNested.lean` writes a nested inductive's functions, one `mutual` block of a function
+    /// over the type and one over each container that nests it, which Lean sees end by structural recursion.
+    Written(Vec<String>),
+    /// It holds a value of itself in any other way, which a law reasons about no more than a class that holds itself.
+    HoldsItself,
+}
+
+/// Where a field's type holds the inductive it is a field of.
+#[derive(Clone, PartialEq, Eq)]
+enum Nesting {
+    Absent,
+    List,
+    Option,
+    /// The values of a `Map` whose key is of this Lean type, held as its entries.
+    Map(String),
+}
+
+impl Nesting {
+    /// Where the field type `type` holds the inductive `lean`, or none when it holds it other than in one container.
+    fn of(r#type: &str, lean: &str) -> Option<Self> {
+        if !r#type.contains(lean) {
+            return Some(Self::Absent);
+        }
+        if r#type == format!("(List {lean})") {
+            return Some(Self::List);
+        }
+        if r#type == format!("(Option {lean})") {
+            return Some(Self::Option);
+        }
+
+        r#type
+            .strip_prefix("(Sharp.Map ")
+            .and_then(|rest| rest.strip_suffix(&format!(" {lean})")))
+            .filter(|key| !key.contains(lean))
+            .map(|key| Self::Map(key.to_owned()))
+    }
+}
+
+/// The `==` of the inductive `lean`, whose cases are `cases`, each its constructor and its fields' Lean types.
+fn equality(lean: &str, cases: &[(String, Vec<String>)]) -> Equality {
+    let Some(nestings) = cases
+        .iter()
+        .map(|(_, types)| types.iter().map(|r#type| Nesting::of(r#type, lean)).collect::<Option<Vec<_>>>())
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Equality::HoldsItself;
+    };
+    let mut containers: Vec<Nesting> = Vec::new();
+    for nesting in nestings.iter().flatten() {
+        if *nesting != Nesting::Absent && !containers.contains(nesting) {
+            containers.push(nesting.clone());
+        }
+    }
+    if containers.is_empty() {
+        return Equality::Derived;
+    }
+
+    let deciding = names::member(lean, b"$decEq");
+    let maps: Vec<&Nesting> = containers.iter().filter(|nesting| matches!(nesting, Nesting::Map(_))).collect();
+    let function = |nesting: &Nesting| match nesting {
+        Nesting::Absent => "decEq".to_owned(),
+        Nesting::List => names::member(lean, b"$decList"),
+        Nesting::Option => names::member(lean, b"$decOption"),
+        Nesting::Map(_) => {
+            let index = maps.iter().position(|map| *map == nesting).unwrap_or_default();
+            names::member(lean, format!("$decMap{index}").as_bytes())
+        }
+    };
+
+    let mut lines = vec!["  deriving Inhabited".to_owned(), String::new(), "mutual".to_owned()];
+    lines.push(format!("protected def {deciding} : (a b : {lean}) → Decidable (a = b)"));
+    for ((case, _), nestings) in cases.iter().zip(&nestings) {
+        if nestings.is_empty() {
+            lines.push(format!("  | .{case}, .{case} => isTrue rfl"));
+            continue;
+        }
+        let binder = |side: char, (place, nesting): (usize, &Nesting)| match nesting {
+            Nesting::Map(_) => format!("⟨{side}{place}⟩"),
+            _ => format!("{side}{place}"),
+        };
+        let left: Vec<String> = nestings.iter().enumerate().map(|field| binder('a', field)).collect();
+        let right: Vec<String> = nestings.iter().enumerate().map(|field| binder('b', field)).collect();
+        let decisions: Vec<String> = nestings
+            .iter()
+            .enumerate()
+            .map(|(place, nesting)| format!("{} a{place} b{place}", function(nesting)))
+            .collect();
+        lines.push(format!("  | .{case} {}, .{case} {} =>", left.join(" "), right.join(" ")));
+        lines.extend(decided(&decisions, 4));
+    }
+    for (left, _) in cases {
+        for (right, _) in cases.iter().filter(|(right, _)| right != left) {
+            lines.push(format!("  | .{left} .., .{right} .. => isFalse (by intro e; cases e)"));
+        }
+    }
+
+    for container in &containers {
+        let r#type = match container {
+            Nesting::Map(key) => format!("List ({key} × {lean})"),
+            Nesting::Option => format!("Option {lean}"),
+            _ => format!("List {lean}"),
+        };
+        lines.push(String::new());
+        lines.push(format!("protected def {} : (a b : {type}) → Decidable (a = b)", function(container)));
+        let rest = format!("{} xs ys", function(container));
+        let (empty, held, decisions) = match container {
+            Nesting::Option => (["none", "some _"], "some x, some y", vec![format!("{deciding} x y")]),
+            Nesting::Map(_) => (
+                ["[]", "_ :: _"],
+                "(k, x) :: xs, (l, y) :: ys",
+                vec!["decEq k l".to_owned(), format!("{deciding} x y"), rest],
+            ),
+            _ => (["[]", "_ :: _"], "x :: xs, y :: ys", vec![format!("{deciding} x y"), rest]),
+        };
+        let [none, some] = empty;
+        lines.push(format!("  | {none}, {none} => isTrue rfl"));
+        lines.push(format!("  | {held} =>"));
+        lines.extend(decided(&decisions, 4));
+        lines.push(format!("  | {none}, {some} => isFalse (by intro e; cases e)"));
+        lines.push(format!("  | {some}, {none} => isFalse (by intro e; cases e)"));
+    }
+    lines.extend(["end".to_owned(), String::new(), format!("instance : DecidableEq {lean} := {deciding}")]);
+
+    Equality::Written(lines)
+}
+
+/// A `match` on `decisions`, each a `Decidable` of two values' equality, indented by `by`: the values that hold the two
+/// sides are equal when every decision holds, and not equal when one does not.
+fn decided(decisions: &[String], by: usize) -> Vec<String> {
+    let indent = " ".repeat(by);
+    let names: Vec<String> = (0..decisions.len()).map(|place| format!("h{place}")).collect();
+    let mut lines = vec![format!("{indent}match {} with", decisions.join(", "))];
+    let proven: Vec<String> = names.iter().map(|name| format!("isTrue {name}")).collect();
+    let substituted: Vec<String> = names.iter().map(|name| format!("subst {name}")).collect();
+    lines.push(format!("{indent}| {} => isTrue (by {}; rfl)", proven.join(", "), substituted.join("; ")));
+    for place in 0..decisions.len() {
+        let arms: Vec<&str> =
+            (0..decisions.len()).map(|other| if other == place { "isFalse h" } else { "_" }).collect();
+        lines.push(format!("{indent}| {} => isFalse (fun e => h (by cases e; rfl))", arms.join(", ")));
+    }
+
+    lines
+}
 
 struct Translator<'translator, 'program> {
     checked: &'translator CheckedProgram<'program>,
@@ -424,7 +583,7 @@ impl Translator<'_, '_> {
         }
         lines.push(DERIVED.to_owned());
         let coercions = self.coercions(&mut body, &lean, self.own_parents(full, inheritance));
-        self.declare_type(body, lean.clone(), name.span, lines, coercions);
+        self.declare_type(body, (lean.clone(), Role::Structure), name.span, lines, coercions);
 
         // Spec section 20.1: an implementer of a sealed interface is a value of the interface, which reads each of its
         // properties through the interface's accessor, and each property a PHP# parent declares through the accessor of
@@ -651,12 +810,14 @@ impl Translator<'_, '_> {
         let mut values = Vec::new();
         let mut cases = Vec::new();
         let mut fields = Vec::new();
+        let mut held = Vec::new();
         for member in &r#enum.members {
             let ClassLikeMember::EnumCase(case) = member else {
                 continue;
             };
             let name = case.item.name();
             cases.push(names::member(&lean, name.value));
+            held.push((names::identifier(name.value), Vec::new()));
             if names::RESERVED.contains(&String::from_utf8_lossy(name.value).as_ref()) {
                 body.unmodeled(
                     name.span,
@@ -672,6 +833,9 @@ impl Translator<'_, '_> {
                     for (place, field) in item.parameter_list.parameters.iter().enumerate() {
                         let r#type = field.hint.as_ref().map_or_else(|| "Unit".to_owned(), |hint| body.r#type(hint));
                         constructor.push(format!("({} : {type})", names::identifier(field.variable.name)));
+                        if let Some((_, types)) = held.last_mut() {
+                            types.push(r#type.clone());
+                        }
                         fields.push((name.value, field.variable.name, place, count, r#type));
                     }
                     lines.push(constructor.join(" "));
@@ -683,9 +847,16 @@ impl Translator<'_, '_> {
                 EnumCaseItem::Unit(_) => lines.push(format!("  | protected {}", names::identifier(name.value))),
             }
         }
-        lines.push(DERIVED.to_owned());
+        match equality(&lean, &held) {
+            Equality::Derived => lines.push(DERIVED.to_owned()),
+            Equality::Written(written) => lines.extend(written),
+            Equality::HoldsItself => {
+                body.unmodeled(r#enum.name.span, "a type that holds itself".to_owned(), issues::SELF_HOLDING);
+                lines.push(DERIVED.to_owned());
+            }
+        }
         let coercions = self.coercions(&mut body, &lean, self.own_parents(full, r#enum.inheritance.as_ref()));
-        self.declare_type(body, lean.clone(), r#enum.name.span, lines, coercions);
+        self.declare_type(body, (lean.clone(), Role::Inductive), r#enum.name.span, lines, coercions);
         self.class_values(full, &lean, &short, r#enum.name.span);
 
         // Spec section 20: a field of a case that carries data reads as the constructor's field, where a test named the
@@ -877,7 +1048,7 @@ impl Translator<'_, '_> {
             );
         }
         let coercions = self.coercions(&mut body, &lean, parents);
-        self.declare_type(body, lean.clone(), interface.name.span, lines, coercions);
+        self.declare_type(body, (lean.clone(), Role::Inductive), interface.name.span, lines, coercions);
         self.class_values(full, &lean, &short, interface.name.span);
         self.members(full, &lean, &short, interface.members.as_slice());
     }
@@ -894,7 +1065,7 @@ impl Translator<'_, '_> {
         let mut lines = vec![format!("protected inductive {type} where")];
         lines.extend(classes.iter().map(|(constructor, _)| format!("  | protected {constructor}")));
         lines.push(DERIVED.to_owned());
-        self.declare_type(body, r#type, span, lines, Vec::new());
+        self.declare_type(body, (r#type, Role::Inductive), span, lines, Vec::new());
 
         let mut body = Body::new(self.checked, self.reach, full, format!("{short}.class"));
         let domain = body.class_type(span, full);
@@ -1502,12 +1673,13 @@ impl Translator<'_, '_> {
         });
     }
 
-    /// The class-like type `key`, of its Lean `lines` and then the `coercions` to the interfaces it implements, and its
-    /// opaque text, which a law that only names the type proves with when its own text has a problem.
+    /// The class-like type `key`, a structure or an inductive as `role` says, of its Lean `lines` and then the
+    /// `coercions` to the interfaces it implements, and its opaque text, which a law that only names the type proves
+    /// with when its own text has a problem.
     fn declare_type(
         &mut self,
         body: Body<'_, '_>,
-        key: String,
+        (key, role): (String, Role),
         span: Span,
         lines: Vec<String>,
         coercions: Vec<String>,
@@ -1523,7 +1695,7 @@ impl Translator<'_, '_> {
             text: lines.into_iter().chain(coercions).collect::<Vec<_>>().join("\n"),
             uses,
             unmodeled,
-            role: Role::Type,
+            role,
             measure: None,
             opaque: Some(opaque),
         });
