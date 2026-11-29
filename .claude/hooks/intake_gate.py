@@ -1,5 +1,6 @@
 """Refuses a brief or a ready-for-agent label for an issue whose intake entry has a box left unchecked."""
 
+import datetime
 import json
 import re
 import shlex
@@ -76,6 +77,16 @@ def require_one_in_progress(event: dict) -> None:
     if in_progress(after) > 1 and in_progress(after) >= in_progress(before):
         deny(f"This edit leaves {in_progress(after)} intake entries marked (in progress). One entry is worked at a time: "
              "mark the others (waiting on …) or (paused at …) with where each stopped (TRIAGE.md).")
+    # A time typed by hand drifted 4 to 5 hours ahead of `date -u` for a whole evening (retro, 11-29 22:3xZ), so each
+    # `MM-DD HH:MMZ` or `MM-DD HH:MxZ` stamp an edit adds is within 20 minutes of now, in UTC.
+    now = datetime.datetime.now(datetime.timezone.utc)
+    stamp_pattern = r"\b(\d\d-\d\d) (\d\d):(\d)[\dx]Z"
+    kept = set(re.findall(stamp_pattern, given.get("old_string", "") if tool == "Edit" else before))
+    for day, hour, tens in set(re.findall(stamp_pattern, given.get("new_string", "") if tool == "Edit" else after)) - kept:
+        stamp = now.replace(month=int(day[:2]), day=int(day[3:]), hour=int(hour), minute=int(tens) * 10, second=0)
+        if abs((stamp - now).total_seconds()) > 20 * 60 + 600:
+            deny(f"The stamp {day} {hour}:{tens}xZ is not now: `date -u` is {now:%m-%d %H:%M}Z. Read the time from "
+                 "`date -u` before you write it.")
     if proposed_red_checks(after) > proposed_red_checks(before):
         deny("A red check is PHP#'s own build, CI or process, which the maintainer decides: it takes no proposal box. "
              "Only a change to what a PHP# program says or means goes to the language owner (TRIAGE.md).")

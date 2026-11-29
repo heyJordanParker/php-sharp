@@ -13,6 +13,7 @@ TICK = "Maintainer tick"
 STATE = os.path.expanduser("~/.claude/orchestrate/php-sharp/state.md")
 SUBAGENTS = os.path.expanduser("~/.claude/projects/-Users-jordan-Developer-php-sharp")
 IDLE = 10
+RUN_LIMIT = 30
 
 
 def waits_on_its_run(log):
@@ -123,6 +124,11 @@ def lanes():
         rows.append(f"  {lane:<9} {agent} {kind:<17} idle {idle} min" + (", done" if done else ", its run is going" if running else ""))
         if idle >= IDLE and not done and not running:
             stalled.append(f"{lane} idle {idle} min")
+        # Every loop ends within 5 minutes and a full build within 15, so a lane whose run is "going" past RUN_LIMIT
+        # waits on a hung process: a trace that ignored SIGINT held the CI lane 128 minutes and the speed lane 49,
+        # both shown as working (retro, 11-29 22:3xZ).
+        elif idle >= RUN_LIMIT and not done:
+            stalled.append(f"{lane} idle {idle} min, its run going past {RUN_LIMIT} min")
         # Builders run as the php-sharp-builder agent, whose definition declares ssh: enabled (SKILL.md section 4).
         if kind != "php-sharp-builder":
             stalled.append(f"{lane} runs {kind}, not php-sharp-builder")
