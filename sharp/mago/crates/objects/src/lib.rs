@@ -548,23 +548,24 @@ impl Objects {
     }
 
     /// Writes every object of `reached` into one new pack, then deletes the store's loose objects and its other packs.
-    /// Gives how many files it deleted.
+    /// The pack is written as each object is read, as Git's `pack-objects` streams its pack, so the store never holds
+    /// more than one object in memory. Gives how many files it deleted.
     fn repack(&self, reached: &HashSet<ObjectId>) -> io::Result<usize> {
         let mut ids: Vec<ObjectId> = reached.iter().copied().collect();
         ids.sort_unstable();
-        let mut pack = Vec::new();
-        pack.extend_from_slice(PACK_SIGNATURE);
-        pack.extend_from_slice(&PACK_VERSION.to_le_bytes());
-        pack.extend_from_slice(&u32::try_from(ids.len()).unwrap_or(u32::MAX).to_le_bytes());
+        let written = self.temporary();
+        let mut pack = PackWriter::new(fs::File::create(&written)?);
+        pack.write_all(PACK_SIGNATURE)?;
+        pack.write_all(&PACK_VERSION.to_le_bytes())?;
+        pack.write_all(&u32::try_from(ids.len()).unwrap_or(u32::MAX).to_le_bytes())?;
         let mut offsets = Vec::with_capacity(ids.len());
         for id in &ids {
             let (kind, content) = self.read_any(*id)?;
-            offsets.push(to_u64(pack.len()));
-            pack.extend(entry_header(kind, content.len()));
-            pack.extend_from_slice(&content);
+            offsets.push(pack.length);
+            pack.write_all(&entry_header(kind, content.len()))?;
+            pack.write_all(&content)?;
         }
-        let trailer = *blake3::hash(&pack).as_bytes();
-        pack.extend_from_slice(&trailer);
+        let trailer = pack.finish()?;
         let mut index = Vec::with_capacity(8 + 256 * 4 + ids.len() * 40 + 64);
         index.extend_from_slice(INDEX_SIGNATURE);
         index.extend_from_slice(&PACK_VERSION.to_le_bytes());
@@ -586,11 +587,10 @@ impl Objects {
         fs::create_dir_all(&folder)?;
         let name = format!("pack-{}", ObjectId(trailer));
         let (pack_path, index_path) = (folder.join(format!("{name}.pack")), folder.join(format!("{name}.idx")));
-        for (path, bytes) in [(&pack_path, &pack), (&index_path, &index)] {
-            let temporary = self.temporary();
-            fs::write(&temporary, bytes)?;
-            fs::rename(&temporary, path)?;
-        }
+        fs::rename(&written, &pack_path)?;
+        let temporary = self.temporary();
+        fs::write(&temporary, &index)?;
+        fs::rename(&temporary, &index_path)?;
         let old = self.packs()?;
         *self.packs.lock().unwrap_or_else(PoisonError::into_inner) = None;
         let mut deleted = self.sweep(&HashSet::default())?.0;
@@ -604,6 +604,38 @@ impl Objects {
         }
 
         Ok(deleted)
+    }
+}
+
+/// A pack's file as [`Objects::repack`] writes it: each byte goes to the file and into the hash of the pack's trailer,
+/// and the length so far is the offset of the next entry.
+struct PackWriter {
+    file: io::BufWriter<fs::File>,
+    hasher: blake3::Hasher,
+    length: u64,
+}
+
+impl PackWriter {
+    fn new(file: fs::File) -> Self {
+        Self { file: io::BufWriter::new(file), hasher: blake3::Hasher::new(), length: 0 }
+    }
+
+    /// Writes `bytes`.
+    fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.file.write_all(bytes)?;
+        self.hasher.update(bytes);
+        self.length += to_u64(bytes.len());
+
+        Ok(())
+    }
+
+    /// Ends the pack with its trailer, the hash of every byte before it, and gives the trailer.
+    fn finish(mut self) -> io::Result<[u8; 32]> {
+        let trailer = *self.hasher.finalize().as_bytes();
+        self.file.write_all(&trailer)?;
+        self.file.flush()?;
+
+        Ok(trailer)
     }
 }
 

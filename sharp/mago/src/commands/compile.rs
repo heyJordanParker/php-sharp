@@ -1925,12 +1925,12 @@ fn compile(configuration: &Configuration, color_choice: ColorChoice) -> Result<C
 
     let marker = last_marker(configuration);
     let hosts = HostsCompile::new(configuration)?;
-    let (outcome, _, _, started) =
-        compiled(&without_hosts(configuration), color_choice, Some(&hosts), Keeping::Nothing)?;
+    let (outcome, _, loaded, started) =
+        compiled(&without_hosts(configuration), color_choice, Some(&hosts), Keeping::Files)?;
     if let Some(refused) = outcome.report_library_refusal() {
         return Ok(refused);
     }
-    let (server, issues) = hosted(configuration, color_choice, started, marker, true)?;
+    let (server, issues) = hosted(configuration, color_choice, started, loaded, marker, true)?;
     let database = server.database().read_only();
     let errors = issues
         .into_iter()
@@ -1948,7 +1948,22 @@ fn compile(configuration: &Configuration, color_choice: ColorChoice) -> Result<C
 ///
 /// Returns the error of loading the project or of reading the library's codex.
 fn project_server(configuration: &Configuration, orchestrator: &Orchestrator<'_>) -> Result<Server, Error> {
-    let (database, included) = project_database(orchestrator, &configuration.source.workspace)?;
+    let database = orchestrator.load_database(&configuration.source.workspace, true, None, None)?;
+
+    server_over(configuration, orchestrator, database)
+}
+
+/// The [`project_server`] over `database`, the project's files as the loader reads them.
+///
+/// # Errors
+///
+/// Returns the error of reading the library's codex.
+fn server_over(
+    configuration: &Configuration,
+    orchestrator: &Orchestrator<'_>,
+    database: Database<'_>,
+) -> Result<Server, Error> {
+    let (database, included) = with_packages(database.into_static());
     let package_files = package_files(&database, &included);
     let codex = library_codex(&configuration.source.workspace, &database).map_err(OrchestratorError::General)?;
 
@@ -1985,9 +2000,11 @@ pub(crate) fn restored_scan_server(
 
 /// The analysis of the project with the extension hosts `started`, which runs after the compile into both folders and
 /// reads its files, and its issues: of the PHP# files a compile lowers when `lowered` is set, as a `mago compile` reports
-/// them, or else of the whole project, as a whole `mago analyze` does. It rechecks from the one the last such run left,
-/// under [`hosted_key`] with `marker`, the marker of the record before this run's compile, as each file's analysis and
-/// its hosts' reads decide, and keeps its own for the next run under the marker of the record the compile kept.
+/// them, or else of the whole project, as a whole `mago analyze` does. It reads the files the compile `loaded`, and takes
+/// the compile's scan of each when it analyzes from scratch, or loads the project when the compile had nothing to do.
+/// It rechecks from the one the last such run left, under [`hosted_key`] with `marker`, the marker of the record before
+/// this run's compile, as each file's analysis and its hosts' reads decide, and keeps its own for the next run under the
+/// marker of the record the compile kept.
 ///
 /// # Errors
 ///
@@ -1996,6 +2013,7 @@ fn hosted(
     configuration: &Configuration,
     color_choice: ColorChoice,
     started: Started,
+    loaded: Loaded,
     marker: Option<i64>,
     lowered: bool,
 ) -> Result<(Server, IssueCollection), Error> {
@@ -2003,7 +2021,15 @@ fn hosted(
     if let Some(started) = started {
         orchestrator.set_external_analyzer_handle(started);
     }
-    let server = project_server(configuration, &orchestrator)?;
+    let (files, scans) = match loaded {
+        Loaded::Files(files, scans) => (Some(*files), scans),
+        _ => (None, Scans::default()),
+    };
+    let server = match files {
+        Some(files) => server_over(configuration, &orchestrator, files)?,
+        None => project_server(configuration, &orchestrator)?,
+    }
+    .with_scans(scans);
     let mut server = if lowered { server.scoped_to(is_lowered) } else { server };
     orchestrator.add_external_initialization_files(server.database_mut())?;
     let workspace = configuration.source.workspace.as_path();
@@ -2090,7 +2116,8 @@ pub(crate) enum Loaded {
 enum Keeping {
     /// Nothing, as `mago compile` keeps.
     Nothing,
-    /// Every file it loads.
+    /// Every file it loads, and the first scan of each file when it analyzes from scratch, for the analysis after it to
+    /// read and scan as it did. It restores and stores its own analysis as [`Keeping::Nothing`] does.
     Files,
     /// Its own analysis, with the hosts the project enables.
     Analysis,
@@ -2118,17 +2145,13 @@ pub(crate) fn compile_with_hosts(
 ) -> Result<(Started, Outcome, Loaded), Error> {
     let marker = last_marker(configuration);
     let hosts = HostsCompile::new(configuration)?;
-    let keeping = match (analysis, hosts.enabled) {
-        (true, false) => Keeping::Analysis,
-        (true, true) => Keeping::Nothing,
-        (false, _) => Keeping::Files,
-    };
+    let keeping = if analysis && !hosts.enabled { Keeping::Analysis } else { Keeping::Files };
     let (outcome, _, loaded, started) =
         compiled(&without_hosts(configuration), color_choice, hosts.enabled.then_some(&hosts), keeping)?;
     if !(analysis && hosts.enabled) || outcome.refused_library {
         return Ok((started, outcome, loaded));
     }
-    let (server, issues) = hosted(configuration, color_choice, started.clone(), marker, false)?;
+    let (server, issues) = hosted(configuration, color_choice, started.clone(), loaded, marker, false)?;
 
     Ok((started, outcome, Loaded::Analysis(Box::new(server), issues)))
 }
@@ -2237,7 +2260,7 @@ fn compiled(
     // scratch.
     let analysis = last
         .as_ref()
-        .filter(|_| all_but_the_sources && keeping == Keeping::Nothing)
+        .filter(|_| all_but_the_sources && keeping != Keeping::Analysis)
         .and_then(|record| Some((stored_analysis(&compiled_folder)?, analysis_key(configuration, record.marker))));
     let (hosts, held) = match hosts {
         Some((hosts, (lock, held, exclusive, stale))) => (stale.then_some(hosts), Some((hosts, lock, held, exclusive))),
@@ -2346,7 +2369,8 @@ fn compiled(
         .with_library(codex)
         .keeping_lowering_inputs()
         .with_package_files(package_files);
-    // The analysis with the hosts that reads the files this compile loaded takes this analysis's scan of each.
+    // The analysis after this one, which reads the files this compile loaded, takes this analysis's scan of each when
+    // it analyzes from scratch.
     let server = if loaded_files.is_some() { server.keeping_scans() } else { server };
     // A run that reports this analysis reports in every file but the packages' `.sharp` files, as its own analysis of
     // the files it loads would. A compile alone needs the node-analysis hooks only in the files it lowers.
@@ -2550,7 +2574,7 @@ fn compiled(
         // only source files changed since, written while the compile keeps that record, as it keeps it below. A run
         // that passes its analysis on writes none.
         let stored = match record.as_ref() {
-            Some(record) if keeping == Keeping::Nothing && logger::warnings() == warnings && outcomes_kept => {
+            Some(record) if keeping != Keeping::Analysis && logger::warnings() == warnings && outcomes_kept => {
                 let key = analysis_key(configuration, record.marker);
                 let store = hosts_folder_of(configuration, &root)?;
                 store_analysis(&server, &store, &compiled_folder, &compiled_folder.join(ANALYSIS), &key)?
