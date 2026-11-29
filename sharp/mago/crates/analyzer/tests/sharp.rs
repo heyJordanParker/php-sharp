@@ -6796,23 +6796,13 @@ fn an_environment_variable_is_a_nullable_string_and_a_required_one_a_string() {
     );
 }
 
-/// `arguments` is a `{ get; }` property, because a process's arguments never change, so it is read, never written.
-/// The current directory changes, so `currentDirectory()` and `changeDirectory(path)` are methods.
+/// `Environment` is an effect class, and a property's read has no effects, so `arguments()` is a method, as
+/// `currentDirectory()` is: its result is the process's arguments, a `List<string>`.
 #[test]
-fn the_environment_arguments_are_read_only_and_the_current_directory_is_a_method() {
-    let sharp = "namespace Demo;\n\nimport Sharp.System.Environment;\n\nclass Deploy\n{\n    public Deploy(private Environment environment) { }\n\n    public List<string> arguments() => this.environment.arguments;\n\n    public string folder() => this.environment.currentDirectory();\n\n    public List<int> numbers() => this.environment.arguments;\n\n    public void change()\n    {\n        this.environment.changeDirectory(\"/tmp\");\n        this.environment.arguments = [\"deploy\"];\n    }\n}\n";
+fn the_environment_arguments_and_the_current_directory_are_methods() {
+    let sharp = "namespace Demo;\n\nimport Sharp.System.Environment;\n\nclass Deploy\n{\n    public Deploy(private Environment environment) { }\n\n    public List<string> arguments() => this.environment.arguments();\n\n    public string folder() => this.environment.currentDirectory();\n\n    public List<int> numbers() => this.environment.arguments();\n}\n";
 
-    assert_eq!(
-        issues(("src/Demo/Deploy.sharp", sharp), &[]),
-        ["13:35 invalid-return-statement", "18:26 invalid-property-write"]
-    );
-    assert_eq!(messages(("src/Demo/Deploy.sharp", sharp), &[])[1..], ["`arguments` of `Environment` is get-only."]);
-
-    let php = "<?php\n\nnamespace Demo;\n\nuse Sharp\\System\\Environment;\n\nclass Deploy\n{\n    public function __construct(private Environment $environment) { }\n\n    public function change(): void\n    {\n        $this->environment->arguments = ['deploy'];\n    }\n}\n";
-    assert_eq!(
-        messages(("src/Demo/Deploy.php", php), &[]),
-        ["Cannot write to read-only property `Sharp\\System\\Environment::$arguments` - property only has a get hook."]
-    );
+    assert_eq!(issues(("src/Demo/Deploy.sharp", sharp), &[]), ["13:35 invalid-return-statement"]);
 }
 
 /// `List.wrap` replaces `(array)value`, spec section 24: a value that is never itself a list wraps as one call.

@@ -7720,7 +7720,7 @@ public class Import
 
     public ExitCode main()
     {
-        if (this.environment.arguments.count() < 2) {
+        if (this.environment.arguments().count() < 2) {
             return new ExitCode(64);          // sysexits' EX_USAGE: bad arguments
         }
 
@@ -7800,7 +7800,7 @@ public class Load
 
     public Result<ExitCode, ImportError> main()
     {
-        const rows = try this.reader.read(this.environment.arguments[1]);   // an Err writes "Error: file missing" and exits 1
+        const rows = try this.reader.read(this.environment.arguments()[1]);   // an Err writes "Error: file missing" and exits 1
         this.store.save(rows);
         return Result.Ok(ExitCode.success);
     }
@@ -7814,7 +7814,7 @@ public int main() { return 0; }          // compile error: main returns void, Ex
 
 - A file that `include` or the autoloader loads only declares its class.
 - A `#!` line is allowed as a `.sharp` file's first line only, and is skipped. A `#!` anywhere else is a compile error.
-- The program reads its arguments from `Environment.arguments`, and exits from elsewhere with `Process.exit`.
+- The program reads its arguments from `Environment.arguments()`, and exits from elsewhere with `Process.exit`.
 
 **`Position` says where code sits in its source.** PHP's magic constants `__DIR__`, `__FILE__`, `__LINE__`, `__FUNCTION__`, `__METHOD__`, `__NAMESPACE__` and `__CLASS__` are removed, along with every other `__Something__` form. `Position` is a standard-library type, imported by default (section 23). It has `file`, `directory`, `line`, `column` and `function`. `function` is the fully qualified dotted name, as in `App.Reports.logSlow`, because a short name is ambiguous across namespaces.
 
@@ -8533,7 +8533,7 @@ The standard library's twelve effects, listed above, are `effect abstract` class
 
 - `string? variable(string name)` reads an environment variable, or gives null when it is not set.
 - `Map<string, string> variables()` reads every environment variable, by name, on every call.
-- `List<string> arguments { get; }` holds the command-line arguments, starting with the script's name.
+- `List<string> arguments()` gives the command-line arguments, starting with the script's name.
 - `string currentDirectory()` reads the directory the process runs in on every call.
 - `void changeDirectory(string path)` changes the directory the process runs in.
 - `string require(string name)` reads an environment variable, and throws `ValueError` when it is not set, with the message `Environment.require: the environment variable "NAME" is not set`. A module binding calls it on the `Environment` it takes as a parameter (section 32).
@@ -8551,7 +8551,7 @@ public class Deploy
     public Deploy(private Environment environment) { }
 
     public string region() => this.environment.variable("AWS_REGION") ?? "us-east-1";
-    public string target() => this.environment.arguments[1];   // throws OutOfRangeException when no argument was passed
+    public string target() => this.environment.arguments()[1];   // throws OutOfRangeException when no argument was passed
 }
 ```
 

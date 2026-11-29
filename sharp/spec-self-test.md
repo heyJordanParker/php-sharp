@@ -106,7 +106,7 @@ public class Gauge
 {
     public Gauge(private Environment environment) { }
 
-    public string tenth() => this.environment.arguments[10];   // throws OutOfRangeException when the run has fewer arguments
+    public string tenth() => this.environment.arguments()[10];   // throws OutOfRangeException when the run has fewer arguments
 }
 ```
 
