@@ -584,6 +584,22 @@ fn each_call_in_a_chain_names_the_call_it_is_made_on() {
 }
 
 #[test]
+fn a_call_on_super_of_an_interface_targets_that_interfaces_method() {
+    let (output, outline) = outline_of_source(
+        "app/Shop/Thumbnail.sharp",
+        "namespace Shop;\n\npublic class Thumbnail : HasLabel\n{\n    public string caption() => super<HasLabel>.label();\n}\n",
+    );
+
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(
+        outline["references"],
+        json!([
+            {"name": "label", "kind": "call", "range": range(4, 47, 4, 52), "receiverType": "Shop.HasLabel", "target": "Shop.HasLabel.label", "receiverCall": null}
+        ])
+    );
+}
+
+#[test]
 fn a_file_with_a_missing_brace_prints_the_symbols_before_it_and_its_error() {
     let (output, outline) = outline_of_source(
         "app/Shop/Cart.sharp",
