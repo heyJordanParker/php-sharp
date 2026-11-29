@@ -580,7 +580,8 @@ fn shared(hosts: &[HostFile], kind: Shared) -> Result<Vec<(CString, CString)>, W
 /// it, and renamed into place, so a run that starts meanwhile never reads half of one, and two that start together
 /// never write into one. Once the SDK is in place, every other folder of `cache` but one whose name starts with the
 /// SDK's hash, as another run's half-written one does, is deleted, so the cache holds the SDK of this mago alone, as
-/// the law checker's builds keep only the current one.
+/// the law checker's builds keep only the current one. A folder it can't delete stays for the next start, since the
+/// clean is housekeeping and the hosts start from the current SDK whatever is left beside it.
 fn write_sdk(cache: &Path, hosts: u64) -> std::io::Result<PathBuf> {
     let name = format!("{SDK_HASH:016x}");
     let folder = cache.join(&name);
@@ -602,14 +603,13 @@ fn write_sdk(cache: &Path, hosts: u64) -> std::io::Result<PathBuf> {
             }
         }
     }
-    for entry in std::fs::read_dir(cache)? {
-        let old = entry?.path();
+    for old in std::fs::read_dir(cache)?.flatten().map(|entry| entry.path()) {
         let current = old.file_name().is_some_and(|file| file.as_encoded_bytes().starts_with(name.as_bytes()));
-        if old.is_dir() && !current {
-            match std::fs::remove_dir_all(&old) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
-                _ => {}
-            }
+        if old.is_dir()
+            && !current
+            && let Err(error) = std::fs::remove_dir_all(&old)
+        {
+            tracing::debug!("The SDK folder {} of another mago stays: {error}.", old.display());
         }
     }
 
@@ -822,5 +822,29 @@ mod tests {
         assert_eq!(preload, cache.join(format!("{SDK_HASH:016x}")).join("preload.php"));
         assert!(preload.is_file());
         std::fs::remove_dir_all(&cache).unwrap();
+    }
+
+    /// Deleting another version's SDK is housekeeping, so a folder that can't be deleted, here one holding a file in a
+    /// folder with no write permission, stays, and the hosts still get the current SDK.
+    #[cfg(unix)]
+    #[test]
+    fn writing_the_sdk_keeps_working_when_an_old_version_cant_be_deleted() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let cache = std::env::temp_dir().join(format!("mago-sdk-undeletable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&cache);
+        let other = cache.join(format!("{:016x}", SDK_HASH ^ 1));
+        let held = other.join("held");
+        std::fs::create_dir_all(&held).unwrap();
+        std::fs::write(held.join("preload.php"), "<?php\n").unwrap();
+        std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o500)).unwrap();
+
+        let preload = write_sdk(&cache, 4);
+
+        let still_there = held.join("preload.php").is_file();
+        std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::remove_dir_all(&cache).unwrap();
+        assert_eq!(preload.unwrap(), cache.join(format!("{SDK_HASH:016x}")).join("preload.php"));
+        assert!(still_there, "the old version's folder stays");
     }
 }
