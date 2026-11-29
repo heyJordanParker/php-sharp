@@ -5556,6 +5556,33 @@ fn scan_only(root: &Path, cache: &Path) -> Output {
     .unwrap()
 }
 
+/// How many project folders the hosts' folder of mago's cache in `cache` holds.
+fn hosts_stores(cache: &Path) -> usize {
+    std::fs::read_dir(cache.join("mago/hosts"))
+        .map(|entries| entries.flatten().filter(|entry| entry.path().is_dir()).count())
+        .unwrap_or(0)
+}
+
+/// A scan only reads the project's hosts store, so a project whose store is gone, as the cache's clean leaves it after
+/// a month unused, gets no store back from `mago analyze --scan-only`.
+#[test]
+fn a_scan_creates_no_hosts_store() {
+    let directory = library_project(&[(
+        "app/Shapes/Shape.sharp",
+        "namespace App.Shapes;\n\npublic class Shape\n{\n    public int sides() => 0;\n}\n",
+    )]);
+    let root = directory.path();
+    let cache = tempfile::tempdir().unwrap();
+    let compiled = process::output(command(root, "never").env("XDG_CACHE_HOME", cache.path())).unwrap();
+    assert!(root.join(".sharp/analysis").is_file(), "the compile kept no analysis: {}", printed(&compiled));
+    std::fs::remove_dir_all(cache.path().join("mago/hosts")).unwrap();
+
+    let scanned = scan_only(root, cache.path());
+
+    assert!(scanned.status.success(), "{}", printed(&scanned));
+    assert_eq!(hosts_stores(cache.path()), 0, "{}", printed(&scanned));
+}
+
 /// A scan-only run after a compile and a body edit restores the analysis the compile kept and rescans the edited file
 /// alone, and its before-analysis hook reads the codebase a scan from scratch gives, every class's parents included,
 /// and it reports what that scan reports, none of the compile's analysis errors.
