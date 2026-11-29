@@ -57,7 +57,7 @@ What it does after the change, with its edge cases and error messages.
 - [ ] `<test name>` fails before the fix and passes after it
 - [ ] <command> prints <output>
 - [ ] `CARGO_BUILD_WARNINGS=deny cargo clippy --keep-going` and `cargo fmt --check` pass on the crates it touches, and CI runs every suite
-- [ ] the pull request's `## Changelog` section says what works now and quotes what the last release did instead
+- [ ] (a change users run) the pull request's `## Changelog` section says what works now and quotes what the last release did instead; a change no user runs, as CI, tests, benchmark counts or docs, has no such section, so it cuts no release, as release-please releases only a feat or a fix (v0.8.100 and v0.8.101 each released only "No change for users" entries, 11-29)
 
 **Out of scope:**
 - what this issue does not change
