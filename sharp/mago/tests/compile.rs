@@ -10,6 +10,7 @@ use mago_database::clock::poll_until;
 use mago_database::process;
 use mago_sharp_bridge::unit::GENERATION_LOCK;
 use mago_sharp_bridge::unit::Library;
+use mago_sharp_bridge::unit::Stamps;
 use mago_sharp_bridge::unit::header;
 use mago_sharp_bridge::unit::inputs_changed;
 use mago_sharp_bridge::unit::release_checker;
@@ -3109,7 +3110,7 @@ fn every_compiled_file_is_current_after_a_compile() {
 
     for name in ["app/Environment.sharp", "app/Order.sharp", "app/Report.sharp", MONEY_PATH] {
         let bytes = std::fs::read(compiled(root, name)).unwrap();
-        assert!(!inputs_changed(&std::fs::canonicalize(root).unwrap(), &bytes).unwrap(), "{name}");
+        assert!(!inputs_changed(&Stamps::new(&std::fs::canonicalize(root).unwrap()), &bytes).unwrap(), "{name}");
     }
 }
 
@@ -3138,7 +3139,8 @@ fn a_compiled_file_goes_stale_only_when_a_file_it_reads_changes() {
         "namespace App;\n\nimport Lib.Pace;\nimport Lib.Rate;\n\nextern Rate uses none;\n\npublic class Paced\n{\n    public int percent()\n    {\n        return Pace.percent();\n    }\n}\n",
     );
     let root = std::fs::canonicalize(root).unwrap();
-    let stale = |name: &str| inputs_changed(&root, &std::fs::read(compiled(&root, name)).unwrap()).unwrap();
+    let stale =
+        |name: &str| inputs_changed(&Stamps::new(&root), &std::fs::read(compiled(&root, name)).unwrap()).unwrap();
 
     for alias_file in ["public/wp/aliases.php", "public/wp/rapid.php"] {
         compile_succeeds(&root);

@@ -1246,7 +1246,7 @@ fn declares_extern(file: &File) -> bool {
 
 /// Whether the hosts' `folder` of the project at `root`, whose source files are `sources`, holds for each PHP# file of
 /// `database` among `files` a compiled file the engine runs: one this checker build wrote from the file as it is now,
-/// none of whose inputs changed since.
+/// none of whose inputs changed since, each input stamped once for every compiled file that names it.
 fn holds_compiled(
     root: &Path,
     folder: &Path,
@@ -1256,6 +1256,7 @@ fn holds_compiled(
 ) -> bool {
     let lowered: Vec<Arc<File>> =
         database.files().filter(|file| files.contains(&file.id) && is_lowered(file)).collect();
+    let stamps = unit::Stamps::new(root);
 
     lowered.par_iter().all(|file| {
         let Ok(Some(compiled)) = host_compiled_path(root, folder, sources, file) else {
@@ -1267,7 +1268,7 @@ fn holds_compiled(
 
         unit::header(&bytes)
             .is_ok_and(|header| header.checker == BUILD_ID && header.source_hash == unit::source_hash(&file.contents))
-            && unit::inputs_changed(root, &bytes).is_ok_and(|changed| !changed)
+            && unit::inputs_changed(&stamps, &bytes).is_ok_and(|changed| !changed)
     })
 }
 
