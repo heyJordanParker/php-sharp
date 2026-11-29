@@ -319,7 +319,9 @@ pub fn inline_forms(checked: &CheckedProgram<'_>) -> Vec<(Vec<u8>, InlineForm)> 
                             }
                             ClassLikeMember::Property(Property::Computed(property)) => {
                                 let Some(receiver) = receiver else {
-                                    unreachable!("semantics refuses a computed property of an extension without one receiver");
+                                    unreachable!(
+                                        "semantics refuses a computed property of an extension without one receiver"
+                                    );
                                 };
                                 let form = lowering().form(
                                     word(name),

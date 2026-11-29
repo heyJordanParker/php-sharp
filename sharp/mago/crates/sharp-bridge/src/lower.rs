@@ -9294,6 +9294,10 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
         let line = self.line(call);
         let mut classes = vec![];
         let (kind, object) = match (self.names.static_call_class(call), call.object) {
+            // Spec section 26: `Map<string, int>.parse(x)` runs the static method of the extension's static class.
+            (Some(_), _) if let Some(extension) = self.types.static_extension(expression) => {
+                (SHARP_AST_STATIC_CALL, self.string(ZEND_NAME_FQ, line, extension.class.as_bytes()))
+            }
             (Some(class), _) => {
                 let (object, found) = self.static_class(class);
                 classes = found;

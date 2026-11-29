@@ -108,6 +108,35 @@ pub const PARSE_LIBRARY: [(&str, &str); 3] = [
     ),
 ];
 
+/// The members of `Class<T>`, spec section 25, and the reflection classes they give, which a collection's static
+/// `parse` reads through `typeof(List<T>).parse`.
+pub const CLASS_MEMBERS: [(&str, &str); 6] = [
+    (
+        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/ClassMembers.sharp",
+        include_str!("../../../../../composer/library/Sharp/ClassMembers.sharp"),
+    ),
+    (
+        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Field.sharp",
+        include_str!("../../../../../composer/library/Sharp/Field.sharp"),
+    ),
+    (
+        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Method.sharp",
+        include_str!("../../../../../composer/library/Sharp/Method.sharp"),
+    ),
+    (
+        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Parameter.sharp",
+        include_str!("../../../../../composer/library/Sharp/Parameter.sharp"),
+    ),
+    (
+        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Property.sharp",
+        include_str!("../../../../../composer/library/Sharp/Property.sharp"),
+    ),
+    (
+        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Visibility.sharp",
+        include_str!("../../../../../composer/library/Sharp/Visibility.sharp"),
+    ),
+];
+
 /// The standard library's `Sharp\Int`, with a `parse` that gives a `Result` as the library's does.
 pub const INT: (&str, &str) = (
     "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Int.sharp",
@@ -169,12 +198,19 @@ pub fn library_forms(library: &[(&str, &str)]) -> InlineForms {
     forms_of(&with_collection_members)
 }
 
-/// The inline forms of the standard library files in `library`, each checked alone first.
+/// The standard library files a library file at `path` is checked beside: `Class<T>`'s members and the `Result` a
+/// `parse` gives, which a collection's static `parse` reads, all but the file itself.
+pub fn parsed_by(path: &str) -> Vec<(&'static str, &'static str)> {
+    CLASS_MEMBERS.into_iter().chain(PARSE_LIBRARY).filter(|(other, _)| *other != path).collect()
+}
+
+/// The inline forms of the standard library files in `library`, each checked first beside `Class<T>`'s members and
+/// the `Result` a `parse` gives, which a collection's static `parse` reads.
 fn forms_of(library: &[(&str, &str)]) -> InlineForms {
     library
         .iter()
         .flat_map(|(path, code)| {
-            checked_inlining(path, code, &[], &InlineForms::default(), inline_forms)
+            checked_inlining(path, code, &parsed_by(path), &InlineForms::default(), inline_forms)
                 .unwrap_or_else(|refusal| panic!("{path} is checked: {refusal:?}"))
         })
         .collect()

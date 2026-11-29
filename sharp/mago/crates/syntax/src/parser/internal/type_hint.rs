@@ -651,25 +651,10 @@ where
         let (left_parenthesis, right_parenthesis) =
             if self.stream.lookahead(0)?.is_some_and(|token| token.kind.is_cast()) {
                 // The lexer reads `(int)` as a cast, which here is the parentheses around the one parameter type.
-                let cast = self.stream.consume()?;
-                let span = cast.span_for(self.stream.file_id());
-                let start =
-                    cast.value.iter().skip(1).position(|byte| !byte.is_ascii_whitespace()).map_or(1, |index| index + 1);
-                let end = start + cast.value[start..].iter().take_while(|byte| byte.is_ascii_alphabetic()).count();
-                let name =
-                    LocalIdentifier { span: span.subspan(start as u32, end as u32), value: &cast.value[start..end] };
-                parameters.push(match name.value {
-                    b"int" => Hint::Integer(name),
-                    b"float" => Hint::Float(name),
-                    b"bool" => Hint::Bool(name),
-                    b"string" => Hint::String(name),
-                    b"void" => Hint::Void(name),
-                    b"object" => Hint::Object(name),
-                    b"array" => Hint::Array(Keyword { span: name.span, value: name.value }),
-                    _ => Hint::Identifier(Identifier::Local(name)),
-                });
+                let (left_parenthesis, hint, right_parenthesis) = self.parse_cast_as_parenthesized_hint()?;
+                parameters.push(hint);
 
-                (span.subspan(0, 1), span.subspan(span.length() - 1, span.length()))
+                (left_parenthesis, right_parenthesis)
             } else {
                 let left_parenthesis = self.stream.eat_span(T!["("])?;
                 while !self.stream.is_at(T![")"])? {
@@ -694,6 +679,30 @@ where
             uses: self.parse_optional_uses()?,
             greater_than: self.parse_closing_angle()?,
         })
+    }
+
+    /// Parses a cast token, as the lexer reads `(int)` or `(string)`, as the parentheses around the one type it names:
+    /// the `(`, the type, and the `)`.
+    pub(crate) fn parse_cast_as_parenthesized_hint(
+        &mut self,
+    ) -> Result<(Span, Hint<'arena>, Span), ParseError<'arena>> {
+        let cast = self.stream.consume()?;
+        let span = cast.span_for(self.stream.file_id());
+        let start = cast.value.iter().skip(1).position(|byte| !byte.is_ascii_whitespace()).map_or(1, |index| index + 1);
+        let end = start + cast.value[start..].iter().take_while(|byte| byte.is_ascii_alphabetic()).count();
+        let name = LocalIdentifier { span: span.subspan(start as u32, end as u32), value: &cast.value[start..end] };
+        let hint = match name.value {
+            b"int" => Hint::Integer(name),
+            b"float" => Hint::Float(name),
+            b"bool" => Hint::Bool(name),
+            b"string" => Hint::String(name),
+            b"void" => Hint::Void(name),
+            b"object" => Hint::Object(name),
+            b"array" => Hint::Array(Keyword { span: name.span, value: name.value }),
+            _ => Hint::Identifier(Identifier::Local(name)),
+        };
+
+        Ok((span.subspan(0, 1), hint, span.subspan(span.length() - 1, span.length())))
     }
 
     /// Consumes the `>` that closes a type argument list. A `>>` closes this list and the enclosing one.

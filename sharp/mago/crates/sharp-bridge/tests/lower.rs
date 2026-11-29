@@ -42,9 +42,10 @@ impl Lowered {
         Self::with(code, &[])
     }
 
-    /// Lowers `code` as the file at `path`, which decides whether it is the standard library's.
+    /// Lowers `code` as the file at `path`, which decides whether it is the standard library's, beside the library
+    /// files a library file reads, as [`common::parsed_by`] gives them.
     fn named(path: &str, code: &str) -> Self {
-        Self(common::checked(path, code, &[], lower))
+        Self(common::checked(path, code, &common::parsed_by(path), lower))
     }
 
     /// Lowers `code`, as the file its type names, beside the `library` files, each a path and its code, which declare
@@ -10902,7 +10903,7 @@ fn a_list_index_write_calls_a_set_whose_form_calls_before_it_reads_every_slot() 
     let (path, members) = common::effect_classes::LIST_MEMBERS;
     let calls_first =
         members.replace("Internal.set(list, index, value)", "Internal.set(list, global.intval(index), value)");
-    let forms: InlineForms = common::checked(path, &calls_first, &[], inline_forms)
+    let forms: InlineForms = common::checked(path, &calls_first, &common::parsed_by(path), inline_forms)
         .expect("the library file is checked")
         .into_iter()
         .collect();

@@ -833,7 +833,7 @@ where
     A: Arena,
 {
     let codebase = context.codebase;
-    let fitting: Vec<(MethodIdentifier, &FunctionLikeMetadata)> = codebase
+    let (own, others): (Vec<(MethodIdentifier, &FunctionLikeMetadata)>, Vec<_>) = codebase
         .extensions
         .get(&word(name.value))?
         .iter()
@@ -841,9 +841,7 @@ where
         .filter(|(method, metadata)| {
             metadata.extension_receiver.is_some() && fits(context, receiver, method.get_class_name(), metadata)
         })
-        .collect();
-    let (own, others): (Vec<_>, Vec<_>) =
-        fitting.into_iter().partition(|(method, _)| is_imported_or_in_namespace(context, method.get_class_name()));
+        .partition(|(method, _)| is_imported_or_in_namespace(context, method.get_class_name()));
     let in_scope = if own.is_empty() {
         others
             .into_iter()

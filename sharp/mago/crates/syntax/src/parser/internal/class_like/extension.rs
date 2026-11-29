@@ -15,14 +15,16 @@ impl<'arena, A> Parser<'_, 'arena, A>
 where
     A: Arena,
 {
-    /// Whether a PHP# class member starts an extension block: `extension` and `(`, or `<` for its type parameters.
+    /// Whether a PHP# class member starts an extension block: `extension` and `(`, a cast the lexer reads from a type
+    /// alone in parentheses, as `(string)`, or `<` for its type parameters.
     /// Everywhere else `extension` is a name, such as a return type after a modifier, a member's type before its name,
     /// or a call `extension(x)`. A lowercase name is a value, spec section 24, so `extension<` is never a generic type.
     pub(crate) fn is_at_extension(&mut self) -> Result<bool, ParseError<'arena>> {
         let starts_with_extension =
             self.stream.lookahead(0)?.is_some_and(|token| token.kind == T![Identifier] && token.value == b"extension");
 
-        Ok(starts_with_extension && matches!(self.stream.peek_kind(1)?, Some(T!["(" | "<"])))
+        Ok(starts_with_extension
+            && self.stream.peek_kind(1)?.is_some_and(|kind| matches!(kind, T!["(" | "<"]) || kind.is_cast()))
     }
 
     /// Parses a PHP# extension block, spec section 26: `extension`, its type parameters, its receiver as a parameter
@@ -61,6 +63,11 @@ where
 
     /// Parses an extension block's receiver: `(Type)` alone, or a parameter list, where a type alone is refused.
     fn parse_extension_receiver(&mut self) -> Result<ExtensionReceiver<'arena>, ParseError<'arena>> {
+        if self.stream.lookahead(0)?.is_some_and(|token| token.kind.is_cast()) {
+            let (left_parenthesis, hint, right_parenthesis) = self.parse_cast_as_parenthesized_hint()?;
+
+            return Ok(ExtensionReceiver::Type(ExtensionReceiverType { left_parenthesis, hint, right_parenthesis }));
+        }
         let result = self.parse_comma_separated_sequence(T!["("], T![")"], Self::parse_extension_receiver_part)?;
         if let [ExtensionReceiverPart::Type(hint)] = result.sequence.nodes {
             return Ok(ExtensionReceiver::Type(ExtensionReceiverType {
@@ -73,7 +80,7 @@ where
         let mut parameters = self.new_vec();
         for part in result.sequence.nodes {
             match part {
-                ExtensionReceiverPart::Parameter(parameter) => parameters.push(parameter.clone()),
+                ExtensionReceiverPart::Parameter(parameter) => parameters.push((**parameter).clone()),
                 ExtensionReceiverPart::Type(_) => {
                     self.errors.push(ParseError::UnexpectedToken(&[], b")", result.close));
                 }

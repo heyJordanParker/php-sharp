@@ -8,6 +8,7 @@ use mago_names::kind::NameKind;
 use mago_names::scope::NamespaceScope;
 use mago_phpdoc_syntax::cst::r#type::Type;
 use mago_span::HasSpan;
+use mago_span::Span;
 use mago_syntax::cst::Hint;
 use mago_syntax::cst::Identifier;
 use mago_syntax::cst::TypeParameterList;
@@ -310,9 +311,12 @@ fn union_from_hint(
         Hint::Iterable(_) => get_mixed_iterable(),
         // A generic class type is the docblock's `C<A, B>`, and `Class<T>` is its `class-string<T>`, spec section 25.
         Hint::Generic(generic) => {
-            let mut arguments: Vec<TUnion> = generic.type_arguments.arguments.iter().map(convert).collect();
+            let arguments: Vec<TUnion> = generic.type_arguments.arguments.iter().map(convert).collect();
+            let resolved = resolved_names.resolve(&generic.name);
 
-            if let Some(name) = resolved_names.resolve(&generic.name) {
+            if !names_built_in_generic(generic.name.value, resolved, arguments.len())
+                && let Some(name) = resolved
+            {
                 wrap_atomic(TAtomic::Reference(TReference::Symbol {
                     name: word(name),
                     parameters: Some(arguments),
@@ -491,41 +495,51 @@ pub fn merge_type_preserving_nullability(
     }
 }
 
-/// The type a PHP# built-in generic type names with `arguments`, spec sections 12 and 25: `List<T>`, `Map<K, V>`,
-/// `Set<T>`, `Iterable<T>` or `Class<T>`, written at `span`. A name with another count of type arguments, or no
-/// built-in generic's, is a PHP array of anything.
+/// The type the PHP# built-in generic type `name` names with `arguments`, written at `span`.
+///
+/// It is `List<T>`, `Map<K, V>`, `Set<T>`, `Iterable<T>` or `Class<T>`, spec sections 12 and 25. A name with another
+/// count of type arguments, or no built-in generic's, is a PHP array of anything.
+#[must_use]
 pub fn get_union_of_built_in_generic(name: &[u8], mut arguments: Vec<TUnion>, span: Span) -> TUnion {
-match name {
-    name if built_in_generic_arity(name) != Some(arguments.len()) => get_mixed_keyed_array(),
-    b"List" => get_list(arguments.swap_remove(0)),
-    b"Map" => {
-        let value = arguments.swap_remove(1);
+    match name {
+        name if built_in_generic_arity(name) != Some(arguments.len()) => get_mixed_keyed_array(),
+        b"List" => get_list(arguments.swap_remove(0)),
+        b"Map" => {
+            let value = arguments.swap_remove(1);
 
-        get_keyed_array(arguments.swap_remove(0), value)
-    }
-    b"Set" => wrap_atomic(TAtomic::Array(TArray::Set(Arc::new(arguments.swap_remove(0))))),
-    // Spec section 12: anything a loop can read, PHP's `iterable` of its elements.
-    b"Iterable" => {
-        wrap_atomic(TAtomic::Iterable(TIterable::sharp_of(Arc::new(arguments.swap_remove(0)))))
-    }
-    // A class value of one class, or of a type parameter, names it. Of any other type it holds that
-    // whole type, as `Class<int|string>` holds `int|string`, spec section 25.
-    b"Class" => {
-        let held = arguments.swap_remove(0);
-        let class = if held.is_single() {
-            builder::get_class_strings_of(TClassLikeStringKind::Class, held.clone(), span)
-                .ok()
-        } else {
-            None
-        };
+            get_keyed_array(arguments.swap_remove(0), value)
+        }
+        b"Set" => wrap_atomic(TAtomic::Array(TArray::Set(Arc::new(arguments.swap_remove(0))))),
+        // Spec section 12: anything a loop can read, PHP's `iterable` of its elements.
+        b"Iterable" => wrap_atomic(TAtomic::Iterable(TIterable::sharp_of(Arc::new(arguments.swap_remove(0))))),
+        // A class value of one class, or of a type parameter, names it. Of any other type it holds that
+        // whole type, as `Class<int|string>` holds `int|string`, spec section 25.
+        b"Class" => {
+            let held = arguments.swap_remove(0);
+            let class = if held.is_single() {
+                builder::get_class_strings_of(TClassLikeStringKind::Class, held.clone(), span).ok()
+            } else {
+                None
+            };
 
-        class.unwrap_or_else(|| {
-            wrap_atomic(TAtomic::Scalar(TScalar::ClassLikeString(TClassLikeString::OfType {
-                kind: TClassLikeStringKind::Class,
-                constraint: Arc::new(held),
-            })))
-        })
+            class.unwrap_or_else(|| {
+                wrap_atomic(TAtomic::Scalar(TScalar::ClassLikeString(TClassLikeString::OfType {
+                    kind: TClassLikeStringKind::Class,
+                    constraint: Arc::new(held),
+                })))
+            })
+        }
+        _ => get_mixed_keyed_array(),
     }
-    _ => get_mixed_keyed_array(),
 }
+
+/// Whether `written`, which resolves to `resolved`, with `arity` type arguments, names a built-in generic type.
+///
+/// The built-in generic types are `List<T>`, `Map<K, V>`, `Set<T>`, `Iterable<T>` and `Class<T>`, spec sections 12 and
+/// 25, in the standard library's own namespace too, whose engine classes `Sharp\List`, `Sharp\Map` and `Sharp\Set`
+/// run the collections. A class of another namespace that the file names so is that class.
+#[must_use]
+pub fn names_built_in_generic(written: &[u8], resolved: Option<&[u8]>, arity: usize) -> bool {
+    built_in_generic_arity(written) == Some(arity)
+        && resolved.is_none_or(|name| name == written || name.strip_prefix(b"Sharp\\") == Some(written))
 }

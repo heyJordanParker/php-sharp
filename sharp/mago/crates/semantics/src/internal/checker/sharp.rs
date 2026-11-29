@@ -3411,7 +3411,7 @@ fn check_extension(extension: &Extension, context: &mut Context<'_, '_, '_>) {
         };
         let method = matches!(member, ClassLikeMember::Method(_));
         if let Some(receiver_type) = &nameless
-            && !(method && modifiers.contains_static())
+            && (!method || !modifiers.contains_static())
         {
             context.report(
                 Issue::error(format!(
@@ -3425,7 +3425,7 @@ fn check_extension(extension: &Extension, context: &mut Context<'_, '_, '_>) {
         for modifier in modifiers.iter().filter(|modifier| {
             !modifier.is_read_visibility()
                 && !matches!(modifier, Modifier::Internal(_))
-                && !(method && matches!(modifier, Modifier::Static(_)))
+                && (!method || !matches!(modifier, Modifier::Static(_)))
         }) {
             context.report(
                 Issue::error(format!(

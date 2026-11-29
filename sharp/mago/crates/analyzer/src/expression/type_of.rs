@@ -6,6 +6,7 @@ use indexmap::IndexMap;
 
 use mago_allocator::Arena;
 use mago_codex::reference::ReferenceOrigin;
+use mago_codex::scanner::names_built_in_generic;
 use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::object::TObject;
 use mago_codex::ttype::atomic::object::named::TNamedObject;
@@ -61,7 +62,14 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for TypeOf<'arena> {
                 class
             }
             Hint::Identifier(name) => class_value(context, block_context, artifacts, name, None, leaves),
-            Hint::Generic(generic) if context.resolved_names.resolve(&generic.name).is_some() => {
+            Hint::Generic(generic)
+                if let Some(resolved) = context.resolved_names.resolve(&generic.name)
+                    && !names_built_in_generic(
+                        generic.name.value,
+                        Some(resolved),
+                        generic.type_arguments.arguments.len(),
+                    ) =>
+            {
                 class_value(context, block_context, artifacts, &generic.name, Some(&self.r#type), leaves)
             }
             // `Self` is the class a static method is called on, which PHP's `static::class` names.
