@@ -628,6 +628,25 @@ fn install_library(root: &Path) {
     );
 }
 
+/// `Class<T>`'s members and the reflection classes they read, which each collection's static `parse` calls through
+/// `typeof(List<T>).parse`, spec sections 12 and 25.
+const CLASS_MEMBERS: [&str; 14] = [
+    "ClassMembers",
+    "Field",
+    "Method",
+    "Parameter",
+    "Property",
+    "Visibility",
+    "AttributeData",
+    "Constant",
+    "Constructor",
+    "EnumCase",
+    "Key",
+    "Tag",
+    "TupleElement",
+    "TypeKind",
+];
+
 fn write_library(root: &Path) {
     write(root, "composer.json", LIBRARY_PACKAGE);
     write(root, "library/Sharp/Text/StringMembers.sharp", STRING_MEMBERS);
@@ -635,6 +654,11 @@ fn write_library(root: &Path) {
     write(root, "library/Sharp/Internal/Builtins.sharp", BUILTINS);
     for (class, source) in TYPE_CLASSES {
         write(root, &format!("library/Sharp/{class}.sharp"), source);
+    }
+    let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("../composer/library/Sharp");
+    for class in CLASS_MEMBERS {
+        let source = std::fs::read_to_string(library.join(format!("{class}.sharp"))).unwrap();
+        write(root, &format!("library/Sharp/{class}.sharp"), &source);
     }
     for (path, source) in EFFECT_CLASSES {
         write(root, path.strip_prefix("vendor/heyjordanparker/php-sharp-composer/").unwrap(), source);
@@ -764,7 +788,7 @@ fn compile_treats_the_repository_of_the_standard_library_as_the_library() {
     let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
 
     assert_eq!(output.status.code(), Some(1), "{printed}");
-    assert!(printed.contains("Compiled 74 PHP# files into .sharp/. 1 PHP# file was refused"), "{printed}");
+    assert!(printed.contains("Compiled 88 PHP# files into .sharp/. 1 PHP# file was refused"), "{printed}");
     assert!(root.join(".sharp/current/library/Sharp/Text/StringMembers.sharpc").is_file(), "{printed}");
     assert!(root.join(".sharp/current/library/Sharp/System/Environment.sharpc").is_file(), "{printed}");
     let title = std::fs::read(root.join(".sharp/current/example/App/Title.sharpc")).unwrap();

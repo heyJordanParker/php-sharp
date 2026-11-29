@@ -59,8 +59,12 @@ pub fn populate_function_like_metadata(
         );
     }
 
-    for return_type in
-        metadata.return_type_declaration_metadata.as_mut().into_iter().chain(metadata.return_type_metadata.as_mut())
+    for return_type in metadata
+        .return_type_declaration_metadata
+        .as_mut()
+        .into_iter()
+        .chain(metadata.return_type_metadata.as_mut())
+        .chain(metadata.extension_receiver.as_mut())
     {
         populate_union_type(
             &mut return_type.type_union,

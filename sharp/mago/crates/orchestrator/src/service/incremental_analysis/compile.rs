@@ -1552,14 +1552,14 @@ impl IncrementalAnalysisService {
         // Each PHP# file read what every file's hooks, issue filters and providers read, as `extension_reads` says, but
         // a declaration of its own, which `ProjectReads::of` leaves out of the one list every file shares.
         let extension_reads = super::extension_reads(&self.file_states, &self.before_analysis_reads);
-        let shared_signatures: Vec<(Read, FileId)> = extension_reads
+        let mut shared_signatures: Vec<(Read, FileId)> = extension_reads
             .symbols
             .iter()
             .flat_map(|&(name, _)| self.with_ancestors(name))
             .filter_map(|symbol| declared((symbol, empty_word())))
             .map(|(target, target_file, hash)| (Read { name: target.0, fingerprint: hash }, target_file))
             .collect();
-        let shared_listed: Vec<Read> = extension_reads.listings.iter().map(answered).collect();
+        let mut shared_listed: Vec<Read> = extension_reads.listings.iter().map(answered).collect();
         for (file_id, callee_files) in effects.callee_files(&self.codebase) {
             reads.entry(file_id).or_default().1.extend(callee_files);
         }
@@ -1568,6 +1568,10 @@ impl IncrementalAnalysisService {
             file_reads.bodies.sort();
             file_reads.listed.sort();
         }
+        shared_signatures.sort();
+        shared_signatures.dedup();
+        shared_listed.sort();
+        shared_listed.dedup();
 
         ProjectReads { files: reads, shared_signatures, shared_listed }
     }

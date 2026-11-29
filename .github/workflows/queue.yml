@@ -88,7 +88,7 @@ jobs:
           # v0.8.55's, whose PUBLISH failed (#1111), master held 2 landings where 3 were unreleased, and no release
           # started. The release group keeps the run in progress, and the newest run waiting replaces an older one.
           release() {
-            local tags newest commit landings
+            local tags newest commit landings needed
             tags=$(git ls-remote --tags origin 'refs/tags/v*')
             if grep -q "^$master" <<< "$tags"; then
               echo "A tag names master's tip $master, so it is released."
@@ -107,8 +107,16 @@ jobs:
               <(gh api --paginate "repos/$GITHUB_REPOSITORY/compare/$commit...$master" --jq '.commits[].sha' | sort -u) \
               <(gh run list --workflow sharp.yml --branch staging --event push --limit 100 --json headSha \
                 --jq '.[].headSha' | sort -u) | wc -l)
-            if ((landings < $1)); then
-              echo "master holds $landings landings since v$newest, fewer than $1, so its release waits."
+            # A landing that merged a blocking/ pull request releases at once, whatever waits, as a fix that blocks a
+            # consumer ships the moment it lands. The queue's merge commit names the branch it merged (#1264).
+            needed=$1
+            if gh api --paginate "repos/$GITHUB_REPOSITORY/compare/$commit...$master" --jq '.commits[].commit.message' \
+              | grep -qE '^Merge pull request #[0-9]+ from [^/[:space:]]+/blocking/'; then
+              needed=1
+              echo "master holds a blocking/ pull request since v$newest, so its first landing releases."
+            fi
+            if ((landings < needed)); then
+              echo "master holds $landings landings since v$newest, fewer than $needed, so its release waits."
               return
             fi
             # As release-please releases only when a change since the last release is a feat or a fix, a release
@@ -203,6 +211,20 @@ jobs:
           elif [[ -n $only ]] && ! cut -f 1 ready.tsv | grep -qx "$only"; then
             echo "#$only, the failed batch's oldest pull request, is no longer ready, so this batch takes every ready pull request."
             only=
+          fi
+          # A ready pull request whose head branch starts with blocking/ is a batch alone, the oldest first, ahead of every
+          # other ready one, as bors-ng's rollup=never with priority, or GitHub's merge queue jumping a pull request to
+          # the front in a group of one. A retry of a batch that lost its runner keeps its heads, and one that failed
+          # alone at its head on this master waits for a new head or master, as any pull request does (#1264).
+          if ! $retry; then
+            while IFS=$'\t' read -r number head _ branch _; do
+              if [[ $branch == blocking/* ]] && ! gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" --paginate \
+                --jq '.[].body' | grep -qF "<!-- queue: failed alone at $head on $master -->"; then
+                only=$number
+                echo "#$number is a blocking/ pull request, so this batch takes it alone."
+                break
+              fi
+            done < ready.tsv
           fi
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'

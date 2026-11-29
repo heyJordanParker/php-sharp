@@ -81,6 +81,7 @@ use crate::cst::cst::Expression;
 use crate::cst::cst::ExpressionStatement;
 use crate::cst::cst::Extends;
 use crate::cst::cst::Extension;
+use crate::cst::cst::ExtensionReceiver;
 use crate::cst::cst::Extern;
 use crate::cst::cst::FieldsPattern;
 use crate::cst::cst::For;
@@ -1100,7 +1101,10 @@ generate_ast_walker! {
         if let Some(type_parameters) = &extension.type_parameters {
             walker.walk_type_parameter_list(type_parameters, context);
         }
-        walker.walk_function_like_parameter_list(&extension.parameter_list, context);
+        match &extension.receiver {
+            ExtensionReceiver::Parameters(list) => walker.walk_function_like_parameter_list(list, context),
+            ExtensionReceiver::Type(receiver) => walker.walk_hint(&receiver.hint, context),
+        }
 
         for member in &extension.members {
             walker.walk_class_like_member(member, context);

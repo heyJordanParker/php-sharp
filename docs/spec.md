@@ -2495,6 +2495,8 @@ plans.count();                // 0
 
 A `List`'s `removeAt(i)` removes the element at index `i` and returns it, `removeFirst()` and `removeLast()` remove the first and the last element and return it, and `set(i, v)`, which `list[i] = v` runs, replaces the element at `i` and returns the one it replaced. Each throws `OutOfRangeException` on an empty list or an index outside the list. A `Map`'s `set(key, value)`, which `map[key] = value` runs, inserts the key with the value, or replaces the value of an equal key. `isEmpty()` and `isNotEmpty()` tell whether a `List`, a `Map` or a `Set` holds no element.
 
+**`List`, `Map` and `Set` each have the static `parse`,** called on the type, which reads a value as the collection it names and gives a `Result` with a `ParseError` when the value doesn't fit, as `List<Order>.parse(rows)` does (section 26).
+
 **Each collection does the natural thing with a method:**
 
 - `remove` removes a value from a `List` and a key from a `Map`.
@@ -7670,6 +7672,53 @@ public static class Pairs
 ```
 
 - **An extension that changes the collection it is called on takes its receiver by `ref`,** as in `extension(ref List<int> counts) { public void bump() => counts.add(1); }`.
+- **An extension block whose receiver is a type alone, with no name, declares static members,** called on the type. A member of either kind of block is static when declared `static`, and runs as a static method of its class that takes no receiver. A block with no receiver name holds only static members. A call on the type writes the type arguments that fix the block's type parameters, and static members resolve as instance members do.
+
+The standard library declares each collection's static `parse` this way, in a nameless block of `ListMembers`, `MapMembers` and `SetMembers`:
+
+<!-- example static-extension-calls: statements
+namespace App.Checkout;
+import App.Order;
+import Connection;
+Any? held = ["a": [], "b": ["x"]];
+Any? rows = [];
+-->
+```csharp
+Map<string, List<string>> targets = Map<string, List<string>>.parse(held).unwrap();    // compiles: reads each [] as the empty Map or List it's declared as
+List<Order> orders = List<Order>.parse(rows).unwrap();                                  // compiles: List and Set parse the same way
+Map<string, Connection> links = Map<string, Connection>.parse(held).unwrap();           // compile error: Connection's constructor has the effect Database, so parse can't build it. Build it with `new`.
+```
+
+<!-- example static-extension-members
+namespace App.Shared.Text;
+-->
+```csharp
+// app/Shared/Text/Blanks.sharp
+public static class Blanks
+{
+    extension(string) { public static string blank() => ""; }
+}
+```
+
+<!-- example static-extension-members
+namespace App.Shared.Text;
+-->
+```csharp
+// app/Shared/Text/Echoes.sharp
+public static class Echoes
+{
+    extension(string text) { public static string blank() => text; }                       // compile error: a static member can't read the receiver `text`; drop the name for static members
+}
+```
+
+<!-- example static-extension-members: statements
+namespace App.Checkout;
+-->
+```csharp
+import App.Shared.Text.Blanks;
+
+string.blank();         // compiles: any extension block can hold static members
+```
 
 ## 27. PHP# files
 

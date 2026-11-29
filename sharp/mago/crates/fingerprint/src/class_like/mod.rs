@@ -20,6 +20,7 @@ use mago_syntax::cst::EnumCaseItem;
 use mago_syntax::cst::Event;
 use mago_syntax::cst::Extends;
 use mago_syntax::cst::Extension;
+use mago_syntax::cst::ExtensionReceiver;
 use mago_syntax::cst::HookedProperty;
 use mago_syntax::cst::Implements;
 use mago_syntax::cst::Indexer;
@@ -184,7 +185,10 @@ impl Fingerprintable for Extension<'_> {
     {
         "extension".hash(hasher);
         self.type_parameters.fingerprint_with_hasher(hasher, resolved_names, options);
-        self.parameter_list.fingerprint_with_hasher(hasher, resolved_names, options);
+        match &self.receiver {
+            ExtensionReceiver::Parameters(list) => list.fingerprint_with_hasher(hasher, resolved_names, options),
+            ExtensionReceiver::Type(receiver) => receiver.hint.fingerprint_with_hasher(hasher, resolved_names, options),
+        }
         for member in &self.members {
             member.fingerprint_with_hasher(hasher, resolved_names, options);
         }

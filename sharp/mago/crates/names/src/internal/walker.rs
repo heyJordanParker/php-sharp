@@ -59,6 +59,7 @@ use mago_syntax::cst::LocalIdentifier;
 use mago_syntax::cst::Method;
 use mago_syntax::cst::MethodCall;
 use mago_syntax::cst::MethodPartialApplication;
+use mago_syntax::cst::ModifierSequenceExt;
 use mago_syntax::cst::Module;
 use mago_syntax::cst::ModuleParent;
 use mago_syntax::cst::NameOf;
@@ -163,8 +164,10 @@ pub struct NameWalker<'arena, 'classes> {
     changing_members: &'classes ChangingMembers,
     /// The namespaces the project gives libraries whose classes have none.
     extern_namespaces: &'classes ExternNamespaces,
-    /// The extension block being walked in PHP#, whose receiver each of its members declares as a parameter.
+    /// The extension block being walked in PHP#, whose receiver each of its instance members declares as a parameter.
     extension: Option<ExtensionReceiver<'arena>>,
+    /// Whether the method being walked is a static member of that block, which reads no receiver.
+    in_static_extension_member: bool,
 }
 
 /// An extension block's receiver, spec section 26: its name, its declaration, and the members that declare it.
@@ -205,6 +208,7 @@ impl<'arena, 'classes> NameWalker<'arena, 'classes> {
             changing_members,
             extern_namespaces,
             extension: None,
+            in_static_extension_member: false,
         }
     }
 
@@ -837,7 +841,11 @@ where
     fn walk_in_method(&mut self, method: &'ast Method<'arena>, _context: &mut NameResolutionContext<'arena, A>) {
         if self.sharp {
             self.locals.enter_method();
-            self.declare_receiver(method.span());
+            if method.modifiers.contains_static() {
+                self.in_static_extension_member = self.is_extension_member(method.span());
+            } else {
+                self.declare_receiver(method.span());
+            }
         }
         self.enter_type_parameters(method.type_parameters);
     }
@@ -845,6 +853,7 @@ where
     fn walk_out_method(&mut self, _method: &'ast Method<'arena>, _context: &mut NameResolutionContext<'arena, A>) {
         if self.sharp {
             self.locals.exit_method();
+            self.in_static_extension_member = false;
         }
         self.exit_type_parameters();
     }
@@ -993,7 +1002,7 @@ where
     ) {
         self.enter_type_parameters(extension.type_parameters);
         self.locals.enter_method();
-        self.extension = extension.parameter_list.parameters.first().map(|receiver| ExtensionReceiver {
+        self.extension = extension.receiver_parameter().map(|receiver| ExtensionReceiver {
             name: receiver.variable.name,
             declaration: receiver.variable.span,
             members: extension.members.iter().map(HasSpan::span).collect(),
@@ -1822,6 +1831,17 @@ where
             if let Some(local) = self.locals.lookup_closed(name) {
                 self.resolved_names.report_binding_error(BindingError::OutOfScope { name: span, local });
                 self.resolved_names.bind(span, Binding::Local(local));
+
+                return;
+            }
+
+            if self.in_static_extension_member
+                && let Some(receiver) = &self.extension
+                && receiver.name == name
+            {
+                let receiver = Local { declaration: receiver.declaration, kind: LocalKind::Parameter };
+                self.resolved_names.report_binding_error(BindingError::ReceiverInStaticMember { name: span, receiver });
+                self.resolved_names.bind(span, Binding::Local(receiver));
 
                 return;
             }

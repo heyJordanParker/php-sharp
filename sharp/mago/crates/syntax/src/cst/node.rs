@@ -86,6 +86,7 @@ use crate::cst::cst::Expression;
 use crate::cst::cst::ExpressionStatement;
 use crate::cst::cst::Extends;
 use crate::cst::cst::Extension;
+use crate::cst::cst::ExtensionReceiver;
 use crate::cst::cst::Extern;
 use crate::cst::cst::FieldsPattern;
 use crate::cst::cst::For;
@@ -1743,7 +1744,10 @@ impl<'ast, 'arena> Node<'ast, 'arena> {
                 for item in node.type_parameters.iter() {
                     f(Node::TypeParameterList(item));
                 }
-                f(Node::FunctionLikeParameterList(&node.parameter_list));
+                match &node.receiver {
+                    ExtensionReceiver::Parameters(list) => f(Node::FunctionLikeParameterList(list)),
+                    ExtensionReceiver::Type(receiver) => f(Node::Hint(&receiver.hint)),
+                }
                 for item in node.members.iter() {
                     f(Node::ClassLikeMember(item));
                 }

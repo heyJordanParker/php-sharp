@@ -63,6 +63,7 @@
                 "ClassValues/",
                 "SelfReturn/"
             ],
+            "CollectionParse\\": "CollectionParse/",
             "ConstantDefaults\\": "ConstantDefaults/",
             "ConstantValues\\": "ConstantValues/",
             "Crossed\\": "Unverified/",

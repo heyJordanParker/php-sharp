@@ -57,6 +57,8 @@ pub use crate::cst::cst::class_like::enum_case::EnumCaseItem;
 pub use crate::cst::cst::class_like::enum_case::EnumCaseMembers;
 pub use crate::cst::cst::class_like::enum_case::EnumCaseUnitItem;
 pub use crate::cst::cst::class_like::extension::Extension;
+pub use crate::cst::cst::class_like::extension::ExtensionReceiver;
+pub use crate::cst::cst::class_like::extension::ExtensionReceiverType;
 pub use crate::cst::cst::class_like::indexer::Indexer;
 pub use crate::cst::cst::class_like::indexer::IndexerAccessor;
 pub use crate::cst::cst::class_like::inheritance::Extends;
