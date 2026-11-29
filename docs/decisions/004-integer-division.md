@@ -8,7 +8,10 @@
 
 ### Chosen: truncate toward zero
 
-<!-- example decision-004-chosen: statements -->
+<!-- example decision-004-chosen: statements
+int total = 7;
+int seats = 2;
+-->
 ```csharp
 7 / 2                          // 3
 -7 / 2                         // -3

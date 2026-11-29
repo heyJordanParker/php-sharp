@@ -8,7 +8,11 @@ Every condition must be a `bool`, so PHP's truthiness never applies.
 
 ### Chosen: a condition must be a `bool`
 
-<!-- example decision-003-chosen: statements alone -->
+<!-- example decision-003-chosen: statements alone
+public class Form { public string input(string key) => "1"; }
+List<int> items = [1, 2];
+Form request = new Form();
+-->
 ```csharp
 if (items.count()) { … }              // compile error: int is not bool
 if (items.count() > 0) { … }          // compiles

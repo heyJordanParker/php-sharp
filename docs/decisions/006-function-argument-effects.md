@@ -10,7 +10,7 @@ A method that takes a function can have that function's effects. It writes `uses
 
 ### Chosen: `uses f`
 
-<!-- example decision-006-chosen: statements -->
+<!-- example decision-006-chosen: ignore superseded by spec section 29 -->
 ```csharp
 // in the standard library's List<T>
 public List<TResult> map<TResult>(Function<TResult(T)> f) uses f;

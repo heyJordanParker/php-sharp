@@ -8,7 +8,13 @@ Generic classes and methods keep their written type arguments at runtime. A coll
 
 ### Chosen: written type arguments at runtime, elements checked at the border
 
-<!-- example decision-007-chosen: statements -->
+<!-- example decision-007-chosen: statements
+public class PaginatedList<TItem> { public PaginatedList(List<TItem> rows) { } }
+List<Order> rows = [];
+LegacyCart legacy = new LegacyCart();
+Line shipping = new Line();
+Any? payload = ["paid"];
+-->
 ```csharp
 const page = new PaginatedList<Order>(rows);
 if (page is PaginatedList<Order>) { … }       // compiles; runs: true, read from the type argument new wrote

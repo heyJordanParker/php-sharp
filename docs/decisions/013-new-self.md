@@ -1,5 +1,7 @@
 # 13. `new Self(…)`
 
+Superseded in part: [section 25, Referring to classes](../spec.md#25-referring-to-classes) holds the current rule for `Row.parse(value)`, which gives a `Result`, so the example below no longer compiles as written.
+
 ## Decision
 
 `new Self(…)` compiles only when the class's constructor is marked `required`. Every subclass then keeps a constructor `new Self(…)` can call, adding only parameters with defaults. `required` is optional for a class that never writes `new Self(…)`.
@@ -8,6 +10,7 @@
 
 ### Chosen: a `required` constructor
 
+<!-- example decision-013-chosen: ignore superseded by spec section 25 -->
 ```csharp
 public abstract class DatabaseEntity
 {
@@ -34,6 +37,7 @@ const order = Order.fromSchema(value, caller);   // compiles; typed as Order
 
 ### Rejected: fail at runtime
 
+<!-- example decision-013-rejected-1: ignore a rejected option -->
 ```csharp
 public class Invoice : DatabaseEntity
 {
@@ -47,6 +51,7 @@ The subclass that breaks the call compiles, and the error appears only when that
 
 ### Rejected: a static factory per class
 
+<!-- example decision-013-rejected-2: ignore a rejected option -->
 ```csharp
 public interface Creatable
 {

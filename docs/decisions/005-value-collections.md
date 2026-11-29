@@ -1,5 +1,7 @@
 # 5. Collections are values
 
+Superseded: [section 2, Variables](../spec.md#2-variables) holds the current rule: a parameter never changes, so a method that changes a collection returns the changed one, or changes the caller's through a `ref` extension.
+
 ## Decision
 
 `List`, `Map` and `Set` are copy-on-write values, as PHP's arrays are. Assigning or passing one copies it only when one side later writes to it.
@@ -8,7 +10,7 @@
 
 ### Chosen: copy-on-write values
 
-<!-- example decision-005-chosen: statements -->
+<!-- example decision-005-chosen: ignore superseded by spec section 2 -->
 ```csharp
 let b = a;
 b.add(line);                                  // compiles; runs: b is copied here, and a is unchanged

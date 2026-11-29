@@ -8,6 +8,15 @@
 
 ### Chosen: `==` only where the type declares it
 
+<!-- example decision-012-chosen: statements alone
+public struct Point { public int x { get; } = 0; }
+Order order = new Order();
+Order sameOrderLoadedAgain = new Order();
+Cart cart = new Cart();
+Cart otherCart = new Cart();
+Point point = new Point();
+Point otherPoint = new Point();
+-->
 ```csharp
 public abstract class DatabaseEntity
 {
@@ -24,6 +33,7 @@ point == otherPoint;             // compiles; runs: structs compare by value
 
 ### Rejected: PHP's property-by-property `==`
 
+<!-- example decision-012-rejected-1: ignore a rejected option -->
 ```csharp
 cart == otherCart;               // compiles; runs: compares every property, recursing into the objects they hold
 order == otherOrder;             // compiles; runs: throws Error "Nesting level too deep - recursive dependency?"
@@ -34,6 +44,7 @@ Two objects are equal when their properties happen to match, which is rarely wha
 
 ### Rejected: identity unless overridden
 
+<!-- example decision-012-rejected-2: ignore a rejected option -->
 ```csharp
 cart == otherCart;               // compiles; runs: false unless both are the same object, even when their contents match
 lines.contains(line);            // compiles; runs: compares identity when Line forgot to override ==
