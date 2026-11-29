@@ -9,14 +9,22 @@ use mago_codex::defaults_trait_name;
 use mago_codex::identifier::method::MethodIdentifier;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
 use mago_codex::metadata::ttype::TypeMetadata;
+use mago_codex::scanner::get_union_of_built_in_generic;
+use mago_codex::scanner::names_built_in_generic;
 use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::generic::TGenericParameter;
 use mago_codex::ttype::atomic::object::TObject;
 use mago_codex::ttype::atomic::object::r#enum::TEnum;
 use mago_codex::ttype::atomic::object::named::TNamedObject;
 use mago_codex::ttype::expander::StaticClassType;
+use mago_codex::ttype::get_bool;
+use mago_codex::ttype::get_float;
+use mago_codex::ttype::get_int;
 use mago_codex::ttype::get_specialized_template_type;
+use mago_codex::ttype::get_string;
+use mago_codex::ttype::union::TUnion;
 use mago_codex::ttype::wrap_atomic;
+use mago_names::binding::Binding;
 use mago_names::binding::php_variable_name;
 use mago_php_version::feature::Feature;
 use mago_reporting::Annotation;
@@ -25,6 +33,7 @@ use mago_span::HasSpan;
 use mago_span::Span;
 use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
+use mago_syntax::cst::Identifier;
 
 use crate::artifacts::AnalysisArtifacts;
 use crate::code::IssueCode;
@@ -34,6 +43,7 @@ use crate::error::AnalysisError;
 use crate::resolver::class_name::ResolutionOrigin;
 use crate::resolver::class_name::ResolvedClassname;
 use crate::resolver::class_name::resolve_classnames_from_expression;
+use crate::resolver::extension::resolve_static_extension;
 use crate::resolver::method::MethodResolutionResult;
 use crate::resolver::method::ResolvedMethod;
 use crate::resolver::method::UndocumentedMethod;
@@ -44,6 +54,7 @@ use crate::resolver::method::report_possibly_missing_magic_call;
 use crate::resolver::method::resolve_forwarded_call;
 use crate::resolver::selector::resolve_member_selector;
 use crate::resolver::static_property::resolve_called_static_property;
+use crate::statement::get_written_type_from_hint;
 use crate::utils::names::display_class_like_name;
 use crate::utils::names::display_member;
 use crate::utils::names::display_method_name;
@@ -1033,4 +1044,90 @@ where
         is_static: function_like.method_metadata.as_ref().is_some_and(|m| m.is_static),
         mixin_without_magic_method: None,
     })
+}
+
+/// The static extension member a call on a type runs, spec section 26, as `Map<string, int>.parse(x)` runs `parse` of
+/// `extension<TKey, TValue>(Map<TKey, TValue>)`, with the type arguments the call writes for the block's type
+/// parameters. None when the type declares a method of the call's name, or no static extension member of it fits.
+pub fn resolve_static_extension_call<A>(
+    context: &mut Context<'_, '_, A>,
+    block_context: &BlockContext<'_>,
+    artifacts: &mut AnalysisArtifacts,
+    class_expr: &Expression<'_>,
+    method_selector: &ClassLikeMemberSelector<'_>,
+) -> Option<MethodResolutionResult>
+where
+    A: Arena,
+{
+    let ClassLikeMemberSelector::Identifier(name) = method_selector else {
+        return None;
+    };
+    let receiver = written_receiver_type(context, block_context, artifacts, class_expr, word(name.value))?;
+    let (method, template_result) = resolve_static_extension(context, &receiver, name)?;
+    let class = method.get_class_name();
+
+    Some(MethodResolutionResult {
+        template_result,
+        resolved_methods: vec![ResolvedMethod {
+            classname: class,
+            method_identifier: method,
+            static_class_type: StaticClassType::Name(class),
+            declaring_object: None,
+            is_static: true,
+            mixin_without_magic_method: None,
+        }],
+        ..MethodResolutionResult::default()
+    })
+}
+
+/// The type the class expression of a static call writes, when a static extension member can run on it, spec section
+/// 26: `string`, `int`, `float` or `bool`, a built-in generic type with its type arguments, as `Map<string, int>`, or a
+/// class, with its type arguments, that declares no method `method` of its own. None for any other expression.
+fn written_receiver_type<A>(
+    context: &Context<'_, '_, A>,
+    block_context: &BlockContext<'_>,
+    artifacts: &mut AnalysisArtifacts,
+    class_expr: &Expression<'_>,
+    method: Word,
+) -> Option<TUnion>
+where
+    A: Arena,
+{
+    let is_class = |name: &Identifier<'_>| context.resolved_names.binding(name) == Some(Binding::Class);
+    let (name, arguments) = match class_expr {
+        Expression::ConstantAccess(class) if is_class(&class.name) => (&class.name, None),
+        Expression::GenericClass(generic) => match generic.class {
+            Expression::ConstantAccess(class) if is_class(&class.name) => (&class.name, Some(&generic.type_arguments)),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let arguments: Vec<TUnion> = arguments.map_or_else(Vec::new, |list| {
+        list.arguments.iter().map(|hint| get_written_type_from_hint(context, block_context, artifacts, hint)).collect()
+    });
+    let written = name.value();
+    let resolved = context.resolved_names.get(name);
+
+    match written {
+        b"string" | b"int" | b"float" | b"bool" if arguments.is_empty() => Some(match written {
+            b"string" => get_string(),
+            b"int" => get_int(),
+            b"float" => get_float(),
+            _ => get_bool(),
+        }),
+        _ if names_built_in_generic(written, Some(resolved), arguments.len()) => {
+            Some(get_union_of_built_in_generic(written, arguments, class_expr.span()))
+        }
+        _ => {
+            let class = context.codebase.get_class_like(word(resolved))?;
+            if context.codebase.method_exists(class.name, method) {
+                return None;
+            }
+
+            Some(wrap_atomic(TAtomic::Object(TObject::Named(TNamedObject::new_with_type_parameters(
+                class.original_name,
+                (!arguments.is_empty()).then_some(arguments),
+            )))))
+        }
+    }
 }

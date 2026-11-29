@@ -1,0 +1,19 @@
+namespace CollectionParse;
+
+import Sharp.Encoding.Json;
+
+public class Targets
+{
+    public static string run()
+    {
+        Map<string, List<string>> targets = Map<string, List<string>>.parse(["a": [], "b": ["x"]]).unwrap();
+        Result<List<int>, ParseError> numbers = List<int>.parse([1, 2]);
+
+        return `${Json.encode(targets)} ${Targets.state(numbers)}`;
+    }
+
+    private static string state<T>(Result<T, ParseError> result) => match (result) {
+        Result.Ok(T value) => "Ok",
+        Result.Err(ParseError error) => "Err",
+    };
+}

@@ -63,6 +63,7 @@
                 "ClassValues/",
                 "SelfReturn/"
             ],
+            "CollectionParse\\": "CollectionParse/",
             "ConstantDefaults\\": "ConstantDefaults/",
             "ConstantValues\\": "ConstantValues/",
             "Crossed\\": "Unverified/",
@@ -149,7 +150,6 @@
             "LoopNames\\": "LoopNames/",
             "LoweredAround\\": "LoweredAround/",
             "Machines\\": "Machines/",
-            "MagicProperties\\": "MagicProperties/",
             "Mailing\\": "Mailing/",
             "MapReads\\": "MapReads/",
             "Matched\\": "Matched/",
