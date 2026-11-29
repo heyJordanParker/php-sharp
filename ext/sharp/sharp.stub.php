@@ -140,6 +140,12 @@ function includeGlobal(string $path): void {}
 
 function accessors(string $type, string $name): array {}
 
+function propertyType(string $type, string $name): string {}
+
+function methodType(string $type, string $name): string {}
+
+function parameters(string $type, string $name): array {}
+
 function arrayOf(mixed $value, mixed $receiver = null): mixed {}
 
 function returned(mixed $result, object|string|null $implementer, string $method, string $types, string $target): mixed {}

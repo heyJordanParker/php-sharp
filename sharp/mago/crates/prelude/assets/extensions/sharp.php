@@ -884,6 +884,28 @@ function createInstance(string $type, array $arguments): object {}
 function accessors(string $type, string $name): array {}
 
 /**
+ * The class value of the type the property `$name` of the class the class value `$type` names declares, read on that
+ * class value. The standard library's `Property.type` returns it.
+ */
+function propertyType(string $type, string $name): string {}
+
+/**
+ * The class value of the result type of the method `$name` of the class the class value `$type` names, read on that
+ * class value: `void` for an accessor's `$name::set`, and its property's type for its `$name::get`. The standard
+ * library's `Method.type` returns it.
+ */
+function methodType(string $type, string $name): string {}
+
+/**
+ * The `Parameter` of each parameter of the method `$name` of the class the class value `$type` names, in order, read on
+ * that class value: none for an accessor's `$name::get`, and `value` for its `$name::set`. The standard library's
+ * `Method.parameters()` returns them.
+ *
+ * @return list<\Sharp\Parameter>
+ */
+function parameters(string $type, string $name): array {}
+
+/**
  * A value of the function type the class value `$type` names that calls the method `$method` that `$class` declares, or
  * the accessor `$name::get` or `$name::set`, as a direct call from the caller's code would: an instance one on the
  * receiver of the class `$readOn` names it takes first, the one its `Method` was read from, and a static one on that
