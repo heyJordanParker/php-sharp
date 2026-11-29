@@ -2,16 +2,6 @@
 
 namespace Lib;
 
-/** A plain PHP base class with a `callable` parameter, as an ORM's model takes its callbacks. */
-abstract class Model
-{
-    public function tap(callable $callback): static
-    {
-        $callback($this);
-        return $this;
-    }
-}
-
 interface Named
 {
 }
