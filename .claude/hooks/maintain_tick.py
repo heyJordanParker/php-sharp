@@ -173,7 +173,10 @@ def speed_entries(measured):
         if re.search(rf"^  {re.escape(name)}: .* x\d", measured, re.M)
         and not any(heading.startswith(f"## Speed: {name}") for heading in headings)
     ]
-    lines = []
+    # A target with no number is off its goal until measured: edit to feedback printed NOT MEASURED from 11-28 to 11-29
+    # 21:5xZ, and this check, which looked only for an `x<n>` off-goal mark, never named it (it was 28.5 s, x94.9).
+    unmeasured = [name for name in SPEED_TARGETS if re.search(rf"^  {re.escape(name)}: NOT MEASURED", measured, re.M)]
+    lines = [f"SPEED, ACT FIRST: {name} is not measured: measure it this tick." for name in unmeasured]
     if missing:
         lines.append("SPEED, ACT FIRST: " + "; ".join(missing) + " off its goal with no intake entry. Enter each as "
                      "`## Speed: <target>` at a consumer defect's rank (TRIAGE.md).")
