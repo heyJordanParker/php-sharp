@@ -95,6 +95,8 @@ extern LibItem uses any;
 extern LibLedger uses any;
 extern LibLinked uses any;
 extern LibProbe uses any;
+// Probe.named gives back the name it is handed, so a static's initial value or an observer may call it.
+extern LibProbe.named uses none;
 extern LibRoster uses any;
 extern LibRow uses any;
 extern LibTally uses any;
@@ -123,4 +125,6 @@ extern UniqueConstraintViolationException uses any;
 extern Users uses any;
 extern Wallet uses any;
 extern Witness uses any;
+// Witness.say prints where PHP# code ran, so a test's observers and accessors may call it, as a property's write has no effects.
+extern Witness.say uses none;
 extern Wrapper uses any;
