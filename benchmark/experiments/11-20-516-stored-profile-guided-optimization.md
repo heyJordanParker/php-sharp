@@ -1,0 +1,1 @@
+- 11-20 Mac release build: profile-guided optimization from a stored profile (#516): dropped: a stored profile is a cache

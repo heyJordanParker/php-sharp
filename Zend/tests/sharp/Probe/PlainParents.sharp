@@ -1,0 +1,28 @@
+namespace App.Probe;
+
+import InvalidArgumentException;
+
+// Builds each through `createInstance`, and the first through `parse`, as a storage layer builds what it reads.
+public static class PlainParents
+{
+    public static string createChild() => typeof(Child).createInstance([]).toHtml();
+
+    public static string parseChild() => match (typeof(Child).parse([:])) {
+        Result.Ok(Child child) => `Ok ${child.toHtml()}`,
+        Result.Err(ParseError error) => `Err ${error.message}`,
+    };
+
+    public static string createWithheld()
+    {
+        try {
+            PlainParents.withheld().createInstance([]);
+            return "built";
+        } catch (InvalidArgumentException error) {
+            return error.getMessage();
+        }
+    }
+
+    // A class value the checker can't see through, so the engine's own check refuses the build, as it refuses a plain
+    // PHP class's.
+    private static Class<Object> withheld() => typeof(Withheld);
+}

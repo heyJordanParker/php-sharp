@@ -1,0 +1,1 @@
+- 11-26 `Json.decode<Point>`: a struct's fields and their types read once a request, and a class name's type read once a request (#818): 22,248.0 -> 17,793.1 instructions per pass on the macOS release CLI, ratio to its plain twin 2.60 -> 2.04 (2.48 on the speed lane's run); the struct `with`/`==` program, which reads no struct, 8,413.8 -> 8,592.3, ratio 1.58 -> 1.65 (1.70); kept

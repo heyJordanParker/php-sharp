@@ -1,0 +1,1 @@
+- 11-26 BUILD_LINUX CPU: `strip = "debuginfo"` in the job's `[profile.dev]`, so each Rust link passes `--strip-debug` (#911, 6170e26149b): on two runs of an AMD EPYC 7763, "Build mago and its test binaries" 297 -> 301 s; dropped: no gain

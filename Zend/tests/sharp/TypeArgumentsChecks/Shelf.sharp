@@ -2,7 +2,8 @@ namespace Checks;
 
 import App.Order;
 import App.PaginatedList;
-import Lib.Pager;
+import Illuminate.Support.Collection;
+import RuntimeException;
 
 public class Shelf
 {
@@ -20,27 +21,27 @@ public class Shelf
         return "kept both";
     }
 
-    public static string read()
+    public static string read(Collection<int, PaginatedList<Order>> pages)
     {
-        PaginatedList<Order> page = Pager.orders();
+        PaginatedList<Order> page = pages.first() ?? throw new RuntimeException("no page");
 
         return "read";
     }
 
-    public static string untyped()
+    public static string untyped(Collection<int, PaginatedList<Order>> pages)
     {
-        let page = Pager.orders();
+        let page = pages.first();
 
         return "untyped";
     }
 
-    public static string passed() => Pages.take(Pager.orders());
+    public static string passed(Collection<int, PaginatedList<Order>> pages) => Pages.take(pages.first() ?? throw new RuntimeException("no page"));
 
-    public static PaginatedList<Order> given() => Pager.orders();
+    public static PaginatedList<Order> given(Collection<int, PaginatedList<Order>> pages) => pages.first() ?? throw new RuntimeException("no page");
 
-    public string stored()
+    public string stored(Collection<int, PaginatedList<Order>> pages)
     {
-        this.page = Pager.orders();
+        this.page = pages.first();
 
         return "stored";
     }
