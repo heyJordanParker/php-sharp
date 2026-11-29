@@ -1108,7 +1108,7 @@ add_examples() {
     count=$shard_count
   fi
   self_test="$(count_examples "$root/sharp/spec-self-test.md")"
-  held=$(count_examples "$root/README.md" "$root/docs/spec.md")
+  held=$(count_examples "$root/README.md" "$root/docs/spec.md" "$root"/docs/decisions/*.md)
   slices=$(((held + spec_batch - 1) / spec_batch))
   read_seconds
   items=("$((self_test)) 0")
@@ -1142,8 +1142,8 @@ add_examples() {
     for ((slice = 1; slice <= slices; slice++)); do
       if ((owner[slice] == part)); then
         add_unit "${items[slice]% *}" \
-          "slice $slice of $slices of the code examples in docs/spec.md and README.md, compared with sharp/baseline/spec" \
-          "slice $slice of $slices of the code examples of docs/spec.md and README.md" "$root" \
+          "slice $slice of $slices of the code examples in docs/spec.md, README.md and docs/decisions/, compared with sharp/baseline/spec" \
+          "slice $slice of $slices of the code examples of docs/spec.md, README.md and docs/decisions/" "$root" \
           env CARGO_BUILD_JOBS=1 "$php" sharp/bin/spec --shard "$slice/$slices"
         ready_unit "$unit"
       fi

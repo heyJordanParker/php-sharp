@@ -658,7 +658,8 @@ jobs:
         uses: ./.github/actions/usage
         with:
           end: true
-  # Every code example in docs/spec.md and README.md, compared with sharp/baseline/spec, in two slices of the examples.
+  # Every code example in docs/spec.md, README.md and docs/decisions/, compared with sharp/baseline/spec, in two slices
+  # of the examples.
   # Each slice runs sharp/bin/spec on BUILD_LINUX's engine and mago, as sharp/bin/test --spec does. Four slices checked
   # their examples in 159 s each on average over pull request runs 46054131856 to 46056690187, and two slices, as
   # LINUX's explain (#957).
@@ -691,7 +692,7 @@ jobs:
       - *download-build-linux-again
       - name: Unpack BUILD_LINUX's engine and mago
         run: tar --zstd -xf "$RUNNER_TEMP/build.tar.zst"
-      - name: Check the examples of docs/spec.md and README.md
+      - name: Check the examples of docs/spec.md, README.md and docs/decisions/
         run: |
           build="sharp/build/linux-$(uname -m)"
           sharp/docker/run env TEST_MAGO_EXECUTABLE="/src/$build/mago/debug/mago" "$build/sapi/cli/php" sharp/bin/spec --shard ${{ matrix.shard }}/2
