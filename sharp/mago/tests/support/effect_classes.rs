@@ -27,7 +27,7 @@ pub const SET_MEMBERS: (&str, &str) = library_file!("Sharp/SetMembers.sharp");
 /// The lazy operations of an `Iterable`, as `LIST_MEMBERS` are a `List`'s members.
 pub const ITERABLE_MEMBERS: (&str, &str) = library_file!("Sharp/IterableMembers.sharp");
 
-pub const EFFECT_CLASSES: [(&str, &str); 68] = [
+pub const EFFECT_CLASSES: [(&str, &str); 82] = [
     LIST_MEMBERS,
     library_file!("Sharp/Error.sharp"),
     library_file!("Sharp/Result.sharp"),
@@ -35,6 +35,21 @@ pub const EFFECT_CLASSES: [(&str, &str); 68] = [
     MAP_MEMBERS,
     SET_MEMBERS,
     ITERABLE_MEMBERS,
+    // `Class<T>`'s members and what they read, which each collection's static `parse` calls, spec section 25.
+    library_file!("Sharp/ClassMembers.sharp"),
+    library_file!("Sharp/Field.sharp"),
+    library_file!("Sharp/Method.sharp"),
+    library_file!("Sharp/Parameter.sharp"),
+    library_file!("Sharp/Property.sharp"),
+    library_file!("Sharp/Visibility.sharp"),
+    library_file!("Sharp/AttributeData.sharp"),
+    library_file!("Sharp/Constant.sharp"),
+    library_file!("Sharp/Constructor.sharp"),
+    library_file!("Sharp/EnumCase.sharp"),
+    library_file!("Sharp/Key.sharp"),
+    library_file!("Sharp/Tag.sharp"),
+    library_file!("Sharp/TupleElement.sharp"),
+    library_file!("Sharp/TypeKind.sharp"),
     library_file!("Sharp/System/Environment.sharp"),
     library_file!("Sharp/Time/Clock.sharp"),
     library_file!("Sharp/Random.sharp"),
