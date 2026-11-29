@@ -54,15 +54,21 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$work"
 echo "Downloading mago $version for $triple..." >&2
 token=${GITHUB_TOKEN:-${GH_TOKEN:-}}
+# A download that fails exits 75, EX_TEMPFAIL in sysexits.h, so a tool that runs mago tells a network that doesn't
+# answer now from a refusal, which exits 1.
+download_failed() {
+  echo "Downloading mago's binary from $url failed ($1 exited $2). Run it again once the network answers." >&2
+  exit 75
+}
 if command -v curl > /dev/null 2>&1; then
   # curl sends the Authorization header only to the release's host, not to the host its download redirects to.
   if [ -n "$token" ]; then
-    curl -fsSL -H "Authorization: Bearer $token" -o "$work/$name.tar.gz" "$url"
+    curl -fsSL -H "Authorization: Bearer $token" -o "$work/$name.tar.gz" "$url" || download_failed curl $?
   else
-    curl -fsSL -o "$work/$name.tar.gz" "$url"
+    curl -fsSL -o "$work/$name.tar.gz" "$url" || download_failed curl $?
   fi
 elif command -v wget > /dev/null 2>&1; then
-  wget -q -O "$work/$name.tar.gz" "$url"
+  wget -q -O "$work/$name.tar.gz" "$url" || download_failed wget $?
 else
   echo "Downloading mago's binary for $triple needs curl or wget." >&2
   exit 1
