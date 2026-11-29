@@ -11,7 +11,6 @@ function attempt(callable $call): void
         echo get_class($e), ': ', $e->getMessage(), ' in ', basename($e->getFile()), ' on line ', $e->getLine(), "\n";
     }
 }
-require __DIR__ . '/harness/RowSet.inc';
 require __DIR__ . '/vendor/autoload.php';
 
 for ($round = 0; $round < 100; $round++) {
@@ -75,7 +74,7 @@ for ($round = 0; $round < 100; $round++) {
     // An index that runs something runs once.
     attempt(fn () => (new Demo\Grid())->stepOnce([[1, 2], [3, 4]]));
     // An element a plain PHP ArrayAccess object gives is a collection of its own.
-    attempt(fn () => Demo\Grid::doubled(new Lib\RowSet([[1, 2]])));
+    attempt(fn () => Demo\Grid::doubled(new Illuminate\Support\Collection([[1, 2]])));
     // An index that runs something runs once.
     attempt(fn () => (new Demo\Grid())->once([[1, 2], [3]]));
     // A missing index throws as a bare read does, and leaves no gap in the list.
