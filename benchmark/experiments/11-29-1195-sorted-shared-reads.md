@@ -1,0 +1,1 @@
+- 11-29 edit compile: the extension reads every PHP# file shares are sorted and deduplicated once per compile, so each file's key merges two sorted runs (#1195): 809.1 G -> 665.3 G instructions, 7,230.2 -> 3,317.2 MiB peak, 51.99 -> 43.66 s edit to feedback; kept
