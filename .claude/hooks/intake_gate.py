@@ -110,6 +110,13 @@ def main() -> None:
         require_one_in_progress(event)
         return
     command = event.get("tool_input", {}).get("command", "")
+    # An answer to another session's message is triage's outcome, so its message enters intake first (TRIAGE.md): on
+    # 11-29 tracer's request to resolve `global.f()` in any namespace was answered with no entry, and the language owner
+    # asked that all work go through triage. A release notice, sent with no --reply-to, says only what shipped.
+    for mail in re.findall(r"\bcmod sessions send \S+ .*?--reply-to (\d+)", command):
+        if not re.search(rf"\bmail {mail}\b", INTAKE.read_text()):
+            deny(f"Mail {mail} has no intake entry. Enter it in ~/.claude/orchestrate/php-sharp/intake.md with "
+                 f"`source: <session>, mail {mail}` and its triage boxes (TRIAGE.md), then send the answer.")
     for match in re.finditer(r"\bgh issue (create|comment|edit)\b(?:\s+(\d+))?", command):
         invocation = re.split(r"\s(?:&&|\|\||;)\s|\n(?!\s)", command[match.start():], maxsplit=1)[0]
         check(event, match, body_of(invocation))
