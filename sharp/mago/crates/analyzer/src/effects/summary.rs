@@ -16,7 +16,9 @@ use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::array::TArray;
 use mago_codex::ttype::atomic::callable::TCallable;
 use mago_codex::ttype::atomic::callable::TCallableSignature;
+use mago_codex::ttype::atomic::generic::TGenericParameter;
 use mago_codex::ttype::atomic::object::TObject;
+use mago_codex::ttype::atomic::object::named::TNamedObject;
 use mago_codex::ttype::atomic::scalar::TScalar;
 use mago_codex::ttype::atomic::scalar::class_like_string::TClassLikeString;
 use mago_codex::ttype::get_array_parameters;
@@ -79,8 +81,8 @@ use crate::effects::Runs;
 use crate::effects::TypeArgument;
 use crate::effects::built_by_sharp;
 use crate::effects::check::builds;
-use crate::effects::construction_is_pure;
 use crate::effects::member_of_effect_class;
+use crate::effects::parse_builds;
 use crate::external::Listing;
 use crate::resolver::class_name::class_value_classes;
 use crate::resolver::class_name::get_class_name_from_atomic;
@@ -1092,7 +1094,9 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                     // A read of attributes has the effects of the class its type argument names, spec section 1: none
                     // for a PHP# attribute class, and those each call gives for the body's own type parameter.
                     match self.attributes_read(declaring_class, method_name, span) {
-                        Some(TypeArgument::Type { class: Some(class) }) if built_by_sharp(self.codebase(), class) => {
+                        Some(TypeArgument::Type { class: Some(class), .. })
+                            if built_by_sharp(self.codebase(), class) =>
+                        {
                             continue;
                         }
                         Some(TypeArgument::Parameter(index)) => {
@@ -1142,8 +1146,8 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
             return None;
         }
 
-        let argument = self.type_arguments(span).pop().unwrap_or(TypeArgument::Type { class: None });
-        if let TypeArgument::Type { class: Some(attribute_class) } = argument {
+        let argument = self.type_arguments(span).pop().unwrap_or(TypeArgument::Type { class: None, unbuildable: None });
+        if let TypeArgument::Type { class: Some(attribute_class), .. } = argument {
             self.listings.insert(Listing::Descendants(attribute_class));
         }
 
@@ -1209,7 +1213,10 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
             return TypeArgument::Parameter(index);
         }
 
-        TypeArgument::Type { class: argument.get_single_named_object().map(|named| named.name) }
+        TypeArgument::Type {
+            class: argument.get_single_named_object().map(|named| named.name),
+            unbuildable: parse_builds(self.codebase(), argument, &mut |_| {}, &mut Vec::new()),
+        }
     }
 
     /// The index of the type parameter `name` that `defining_entity` declares, when that is the body's own method.
@@ -1736,23 +1743,44 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
         };
         let codebase = self.codebase();
         let mut builds = Vec::new();
+        let mut parameters = Vec::new();
+        let mut own_parameter = |parameter: &TGenericParameter| parameters.push(parameter.clone());
         for atomic in class_value.types.iter() {
             let TAtomic::Scalar(TScalar::ClassLikeString(class)) = atomic else {
                 continue;
             };
-            if let TClassLikeString::Generic { parameter_name, defining_entity, .. } = class {
-                if let Some(index) = self.own_type_parameter(*parameter_name, defining_entity) {
-                    builds.push(Built::TypeParameter(index));
+            let built = match class {
+                TClassLikeString::Generic { parameter_name, defining_entity, .. } => {
+                    if let Some(index) = self.own_type_parameter(*parameter_name, defining_entity) {
+                        builds.push(Built::TypeParameter(index));
+                    }
+                    continue;
                 }
-                continue;
-            }
-            let named = class.literal_value().or_else(|| class.constraint()?.get_object_or_enum_name());
-            if let Some(named) = named
-                && !construction_is_pure(codebase, named)
-            {
-                builds.push(Built::Class(named));
+                TClassLikeString::OfType { constraint, .. } => {
+                    parse_builds(codebase, constraint, &mut own_parameter, &mut Vec::new())
+                }
+                _ => {
+                    class.literal_value().or_else(|| class.constraint()?.get_object_or_enum_name()).and_then(|named| {
+                        let parsed = TUnion::from_atomic(TAtomic::Object(TObject::Named(TNamedObject::new(named))));
+
+                        parse_builds(codebase, &parsed, &mut own_parameter, &mut Vec::new())
+                    })
+                }
+            };
+            if let Some(built) = built {
+                builds.push(Built::Class(built));
             }
         }
+        for parameter in parameters {
+            if let Some(index) = self.own_type_parameter(parameter.parameter_name, &parameter.defining_entity) {
+                builds.push(Built::TypeParameter(index));
+            }
+        }
+        // A build `typeof(T)` names is refused at the type it writes.
+        let span = match receiver {
+            Some(Expression::TypeOf(type_of)) => type_of.r#type.span(),
+            _ => span,
+        };
         for built in builds {
             self.summary.builds.push((built, span, member));
         }

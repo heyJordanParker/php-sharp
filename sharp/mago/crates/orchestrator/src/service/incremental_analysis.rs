@@ -2139,17 +2139,9 @@ impl IncrementalAnalysisService {
 
             symbol_references.remove_body_references_for_symbols(&declared, &changed_file_names);
 
-            // Collect class_like names from changed files so we exclude them from safe_symbols.
-            // Changed classes had their old metadata removed and fresh (unpopulated) metadata added,
-            // so the populator must repopulate them to rebuild parent resolution, overridden_method_ids, etc.
-            let changed_class_like_names: WordSet =
-                new_file_scans.iter().flat_map(|(_, metadata)| metadata.class_likes.keys().copied()).collect();
-            let safe_symbols: WordSet = merged_codebase
-                .class_likes
-                .keys()
-                .copied()
-                .filter(|name| !changed_class_like_names.contains(name))
-                .collect();
+            let scanned_classes = scanned_class_likes(&new_file_scans);
+            let safe_symbols: WordSet =
+                merged_codebase.class_likes.keys().copied().filter(|name| !scanned_classes.contains(name)).collect();
             populate_codebase_targeted(
                 &mut merged_codebase,
                 &mut symbol_references,
@@ -2308,11 +2300,10 @@ impl IncrementalAnalysisService {
                 .collect::<Vec<_>>()
         };
         // A class-like that is gone counts too, so its namespace and its name are checked as an added one's are.
-        let scanned_class_likes: WordSet =
-            new_file_scans.iter().flat_map(|(_, metadata)| metadata.class_likes.keys().copied()).collect();
+        let scanned_classes = scanned_class_likes(&new_file_scans);
         let scanned_namespaces: WordSet =
-            scanned_class_likes.iter().chain(&removed_class_likes).flat_map(namespaces_of).collect();
-        let scanned_lowercase_class_likes: WordSet = scanned_class_likes
+            scanned_classes.iter().chain(&removed_class_likes).flat_map(namespaces_of).collect();
+        let scanned_lowercase_class_likes: WordSet = scanned_classes
             .iter()
             .map(|name| mago_word::ascii_lowercase_word(name.as_bytes()))
             .chain(removed_class_likes.iter().copied())
@@ -2343,8 +2334,10 @@ impl IncrementalAnalysisService {
         let (mut invalid_files, extension_symbol_changed) =
             merged_codebase.mark_safe_symbols(&diff, &self.native_symbol_references, &extension_reads.symbols);
 
-        let safe_symbols = std::mem::take(&mut merged_codebase.safe_symbols);
-        let safe_symbol_members = std::mem::take(&mut merged_codebase.safe_symbol_members);
+        let mut safe_symbols = std::mem::take(&mut merged_codebase.safe_symbols);
+        safe_symbols.retain(|name| !scanned_classes.contains(name));
+        let mut safe_symbol_members = std::mem::take(&mut merged_codebase.safe_symbol_members);
+        safe_symbol_members.retain(|(class, _)| !scanned_classes.contains(class));
 
         let mut dirty_symbols: HashSet<(mago_word::Word, mago_word::Word)> = diff.get_changed().clone();
         dirty_symbols.extend(declared);
@@ -3491,6 +3484,10 @@ fn reaches_extension(codebase: &CodebaseMetadata, references: &SymbolReferences)
     reaches_extension
 }
 
+fn scanned_class_likes(new_file_scans: &[(FileId, CodebaseMetadata)]) -> WordSet {
+    new_file_scans.iter().flat_map(|(_, metadata)| metadata.class_likes.keys().copied()).collect()
+}
+
 /// The file of each populated PHP# declaration in `codebase` whose bound names a type that population left missing and
 /// that `declared`, the lowercase names of the class-likes a scan just declared, now holds: such a bound was refused,
 /// spec section 11, and only a scan of its file reads the bound again. The names compare in lowercase, since the type
@@ -4337,6 +4334,39 @@ mod tests {
             only_incr.is_empty() && only_full.is_empty(),
             "After file deletion, incremental != full.\n  Only in incremental: {only_incr:?}\n  Only in full: {only_full:?}"
         );
+    }
+
+    #[test]
+    fn a_php_sharp_override_of_a_plain_variadic_method_scanned_again_after_a_deletion_compiles_as_from_scratch() {
+        let mut db = make_database(vec![
+            (
+                "src/Base.php",
+                "<?php\n\nnamespace Plain;\n\nclass Base\n{\n    public function append(...$values): static\n    {\n        return $this;\n    }\n}\n",
+            ),
+            ("src/Other.php", "<?php\n\nnamespace Plain;\n\nclass Other {}\n"),
+            (
+                "src/Words.sharp",
+                "namespace App;\n\nimport Plain.Base;\n\npublic class Words : Base\n{\n    public override Self append(List<Any?> values) => this;\n}\n",
+            ),
+        ]);
+        let mut service = make_service(&db);
+        service.analyze().expect("the project analyzes");
+
+        db.delete(FileId::new(b"src/Other.php"));
+        service.update_database(db.read_only());
+        let incremental = service
+            .recheck(None, &HashSet::from_iter([FileId::new(b"src/Words.sharp")]))
+            .expect("the project analyzes over its saved analysis");
+        let full = make_service(&db).analyze().expect("the project analyzes from scratch");
+
+        let refused: Vec<_> = incremental
+            .issues
+            .iter()
+            .filter(|issue| issue.code.as_deref() == Some("incompatible-parameter-count"))
+            .map(|issue| issue.message.clone())
+            .collect();
+        assert_eq!(refused, Vec::<String>::new());
+        assert_eq!(diff_issues(&incremental.issues, &full.issues), (vec![], vec![]));
     }
 
     #[test]

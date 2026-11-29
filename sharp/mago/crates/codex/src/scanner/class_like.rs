@@ -2495,6 +2495,7 @@ fn create_static_method(
         return_type_declaration_metadata: Some(TypeMetadata::new(return_type.clone(), span)),
         return_type_metadata: Some(TypeMetadata::new(return_type, span)),
         refined_this_type: None,
+        extension_receiver: None,
         return_from_body: None,
         template_types: TemplateTypes::default(),
         attributes: vec![],

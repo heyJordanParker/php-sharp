@@ -174,6 +174,10 @@ pub fn scan_method<'arena>(
         )));
     }
 
+    metadata.extension_receiver = method
+        .extension_receiver
+        .map(|hint| get_type_metadata_from_hint(hint, Some(class_like_metadata.original_name), &type_context, context));
+
     metadata.type_resolution_context = Some(type_context).filter(|c| !c.is_empty());
 
     let mut method_metadata = MethodMetadata {

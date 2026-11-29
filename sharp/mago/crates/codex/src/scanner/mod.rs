@@ -152,7 +152,9 @@ mod ttype;
 mod version_claim;
 
 pub use ttype::get_union_from_hint;
+pub use ttype::get_union_of_built_in_generic;
 pub use ttype::merge_type_preserving_nullability;
+pub use ttype::names_built_in_generic;
 
 /// Scans a parsed PHP program into a [`CodebaseMetadata`] snapshot, gating
 /// each `Mago\AvailableSince` / `Mago\AvailableUntil` symbol against the
@@ -667,7 +669,11 @@ impl Scanner {
             && let Some(method) = self.codebase.function_likes.get_mut(&(class.name, name))
             && method.span == parts.span
         {
-            method.flags |= flag;
+            // A static member takes no receiver, so it is no member called on a value, and its `extension_receiver`
+            // marks it.
+            if method.extension_receiver.is_none() {
+                method.flags |= flag;
+            }
             self.codebase
                 .extensions
                 .entry(name)

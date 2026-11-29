@@ -14021,6 +14021,83 @@ fn a_ref_extension_receiver_changes_its_callers_collection() {
     assert_eq!(compile_errors(names, &[extensions]), Vec::<String>::new());
 }
 
+/// Spec section 26, the program on #1222: an extension block whose receiver is a type alone declares static members,
+/// called on the type, as `string.blank()`. A static member reads no receiver, so one that reads its block's receiver
+/// name is refused, and so is an instance member of a block with no receiver name. `Map<string, Connection>.parse`
+/// runs the standard library's static `parse`, which, as `typeof(Map<string, Connection>).parse` and the parse of a
+/// struct with a `Connection` field, would build `Connection`, whose constructor has an effect, so each is refused at
+/// the type it writes. `Map<string, Order>.parse` builds only PHP# objects, and compiles.
+#[test]
+fn a_nameless_extension_block_declares_static_members() {
+    let text = (
+        "src/Demo/Text.sharp",
+        "namespace Demo;\n\npublic static class Text\n{\n    extension(string)\n    {\n        public static string blank() => \"\";\n    }\n\n    extension(string text)\n    {\n        public static string echo() => text;\n    }\n\n    extension(int)\n    {\n        public int twice() => 2;\n    }\n}\n",
+    );
+    let names = (
+        "src/Demo/Names.sharp",
+        "namespace Demo;\n\npublic class Names\n{\n    public string run() => string.blank();\n}\n",
+    );
+
+    assert_eq!(compile_errors(names, &[text]), Vec::<String>::new());
+    assert_eq!(
+        compile_errors(text, &[names]),
+        [
+            "A static member can't read the receiver `text`.",
+            "An instance member reads its receiver by name: write `extension(int value)`.",
+        ]
+    );
+
+    let links = (
+        "app/Shop/Links.sharp",
+        "namespace App.Shop;\n\nimport Connection;\n\ninternal final class Links\n{\n    internal static Map<string, Connection> read(Any? held) => Map<string, Connection>.parse(held).unwrap();\n    internal static Map<string, Connection> direct(Any? held) => typeof(Map<string, Connection>).parse(held).unwrap();\n    internal static Link link(Any? held) => typeof(Link).parse(held).unwrap();\n    internal static Map<string, Order> orders(Any? held) => Map<string, Order>.parse(held).unwrap();\n}\n",
+    );
+    let link = (
+        "app/Shop/Link.sharp",
+        "namespace App.Shop;\n\nimport Connection;\n\ninternal struct Link\n{\n    internal Connection connection { get; }\n    internal Link(Connection connection) { this.connection = connection; }\n}\n",
+    );
+    let order = (
+        "app/Shop/Order.sharp",
+        "namespace App.Shop;\n\ninternal struct Order\n{\n    internal string id { get; }\n    internal Order(string id) { this.id = id; }\n}\n",
+    );
+    let [connection, quiet, stub] = CONNECTIONS;
+    let [a, b, c, d, e, f, g] = REFLECTION;
+    let map_members = (
+        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/MapMembers.sharp",
+        include_str!("../../../../composer/library/Sharp/MapMembers.sharp"),
+    );
+    let parsed_by = [a, b, c, d, e, f, g, PARSE_LIBRARY[0], PARSE_LIBRARY[1], PARSE_LIBRARY[2]];
+    for members in [LIST_MEMBERS, map_members, SET_MEMBERS] {
+        assert_eq!(compile_errors(members, &parsed_by), Vec::<String>::new(), "{}", members.0);
+    }
+
+    assert_eq!(
+        effect_issues(&[
+            links,
+            link,
+            order,
+            connection,
+            quiet,
+            stub,
+            a,
+            b,
+            c,
+            d,
+            e,
+            f,
+            g,
+            map_members,
+            PARSE_LIBRARY[0],
+            PARSE_LIBRARY[1],
+            PARSE_LIBRARY[2]
+        ]),
+        [
+            "app/Shop/Links.sharp:7:64 incompatible-effects: `Connection`'s constructor has the effect `Database`, so `parse` can't build it. Help: Build it with `new`.",
+            "app/Shop/Links.sharp:8:73 incompatible-effects: `Connection`'s constructor has the effect `Database`, so `parse` can't build it. Help: Build it with `new`.",
+            "app/Shop/Links.sharp:9:52 incompatible-effects: `Connection`'s constructor has the effect `Database`, so `parse` can't build it. Help: Build it with `new`.",
+        ]
+    );
+}
+
 /// Spec section 2: a `const` local never changes, so a change to the list, map or set it holds is refused, as its
 /// reassignment is. The help declares it with `let`.
 #[test]
@@ -34265,7 +34342,7 @@ fn parse_refuses_a_class_whose_construction_has_an_effect() {
             PARSE_LIBRARY[1],
             PARSE_LIBRARY[2]
         ]),
-        [refused("10:64", "parse"), refused("11:66", "parse"), refused("12:45", "createInstance")]
+        [refused("10:64", "parse"), refused("11:73", "parse"), refused("12:52", "createInstance")]
     );
 }
 

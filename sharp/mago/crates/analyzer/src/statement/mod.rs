@@ -667,7 +667,7 @@ pub(crate) fn get_type_from_hint(
 
 /// The type a PHP# `hint` writes, before expansion fills the type arguments it leaves out, as the scanner keeps the
 /// type of a parameter or a property.
-fn get_written_type_from_hint(
+pub(crate) fn get_written_type_from_hint(
     context: &Context<'_, '_>,
     block_context: &BlockContext<'_>,
     artifacts: &mut AnalysisArtifacts,

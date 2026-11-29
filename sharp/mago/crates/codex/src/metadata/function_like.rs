@@ -121,6 +121,10 @@ pub struct FunctionLikeMetadata {
     /// body is analyzed against that receiver rather than the class it is written in.
     pub refined_this_type: Option<TypeMetadata>,
 
+    /// The type a static extension member extends, spec section 26: it is called on that type, as `string.blank()`,
+    /// and takes no receiver. None for every other function-like.
+    pub extension_receiver: Option<TypeMetadata>,
+
     /// Set when a declaration refinement asks for this method's return to be taken from its
     /// body once the codebase is populated. It holds the issue reported at the declaration
     /// when the body's returned type cannot be resolved, which keeps the native return.
@@ -247,6 +251,7 @@ impl FunctionLikeMetadata {
             return_type_declaration_metadata: None,
             return_type_metadata: None,
             refined_this_type: None,
+            extension_receiver: None,
             return_from_body: None,
             template_types: TemplateTypes::default(),
             attributes: vec![],

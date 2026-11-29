@@ -5697,7 +5697,7 @@ fn an_extension_is_its_receiver_and_its_members_in_braces() {
         panic!("expected an extension, got {:#?}", class_members(program));
     };
     let receivers: Vec<&str> =
-        extension.parameter_list.parameters.iter().map(|parameter| source(CODE, parameter)).collect();
+        extension.receiver_parameter().iter().map(|parameter| source(CODE, *parameter)).collect();
     let [ClassLikeMember::Method(slug), ClassLikeMember::Property(Property::Computed(is_blank))] =
         extension.members.as_slice()
     else {
@@ -5752,7 +5752,7 @@ fn an_extension_declares_its_type_parameters_before_its_receiver() {
         let parameters: Vec<&str> =
             type_parameters.parameters.iter().map(|parameter| source(code, parameter)).collect();
         let receivers: Vec<&str> =
-            extension.parameter_list.parameters.iter().map(|parameter| source(code, parameter)).collect();
+            extension.receiver_parameter().iter().map(|parameter| source(code, *parameter)).collect();
         assert_eq!(parameters, expected_parameters, "{header}");
         assert_eq!(receivers, [expected_receiver], "{header}");
         assert_eq!(source(code, extension).lines().next(), Some(header));

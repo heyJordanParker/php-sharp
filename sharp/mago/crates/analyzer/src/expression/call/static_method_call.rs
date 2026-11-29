@@ -50,6 +50,7 @@ use crate::plugin::hook::StaticCall;
 use crate::resolver::class_name::generic_class_type;
 use crate::resolver::class_name::statics_type_arguments;
 use crate::resolver::property::static_member_type_arguments;
+use crate::resolver::static_method::resolve_static_extension_call;
 use crate::resolver::static_method::resolve_static_method_targets;
 use crate::statement::class_like::listener::check_events_on;
 use crate::statement::class_like::machine::check_case_built;
@@ -131,7 +132,9 @@ pub(crate) fn analyze_static_method_call<'ctx, 'arena>(
 
     // A PHP# call on a name that names no class and no namespace the file imports, as `Gadget.count()`, is that name's
     // one error, as a read of its member is, and the call is refused, so nothing that uses it reports again.
-    if let Expression::ConstantAccess(class) = call.class
+    let static_extension = resolve_static_extension_call(context, block_context, artifacts, call.class, call.method);
+    if static_extension.is_none()
+        && let Expression::ConstantAccess(class) = call.class
         && context.resolved_names.binding(&class.name) == Some(Binding::Class)
         && !context.resolved_names.is_imported(&class.name)
         && !context.codebase.class_like_exists(word(context.resolved_names.get(&class.name)))
@@ -143,8 +146,10 @@ pub(crate) fn analyze_static_method_call<'ctx, 'arena>(
         return Ok(());
     }
 
-    let mut method_resolution =
-        resolve_static_method_targets(context, block_context, artifacts, call.class, call.method, call.span)?;
+    let mut method_resolution = match static_extension {
+        Some(resolution) => resolution,
+        None => resolve_static_method_targets(context, block_context, artifacts, call.class, call.method, call.span)?,
+    };
     // A refused class, as `Missing<Order>`, reported itself, so the call reports nothing again.
     if artifacts.get_expression_type(call.class).is_some_and(is_refused_type) {
         call.argument_list.analyze(context, block_context, artifacts)?;

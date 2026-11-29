@@ -1,14 +1,37 @@
 use crate::T;
+use crate::cst::cst::AttributeList;
 use crate::cst::cst::DirectVariable;
 use crate::cst::cst::FunctionLikeParameter;
 use crate::cst::cst::FunctionLikeParameterDefaultValue;
 use crate::cst::cst::FunctionLikeParameterList;
 use crate::cst::cst::Hint;
 use crate::cst::cst::Identifier;
+use crate::cst::cst::Modifier;
+use crate::cst::sequence::Sequence;
 use crate::error::ParseError;
 use crate::parser::Parser;
 use mago_allocator::prelude::*;
 use mago_span::HasSpan;
+use mago_span::Span;
+
+/// A parameter's attributes, modifiers and type, as [`Parser::parse_parameter_head`] reads them.
+type ParameterHead<'arena> =
+    (Sequence<'arena, AttributeList<'arena>>, Sequence<'arena, Modifier<'arena>>, Option<Hint<'arena>>);
+
+/// One part of an extension block's receiver as parsed: a parameter, or a type alone.
+pub(crate) enum ExtensionReceiverPart<'arena> {
+    Parameter(std::boxed::Box<FunctionLikeParameter<'arena>>),
+    Type(Hint<'arena>),
+}
+
+impl HasSpan for ExtensionReceiverPart<'_> {
+    fn span(&self) -> Span {
+        match self {
+            Self::Parameter(parameter) => parameter.span(),
+            Self::Type(hint) => hint.span(),
+        }
+    }
+}
 
 impl<'arena, A> Parser<'_, 'arena, A>
 where
@@ -54,12 +77,53 @@ where
         self.parse_parameter(true)
     }
 
+    /// Parses an extension block's receiver, spec section 26: a type alone before `)`, as in `(Map<TKey, TValue>)`, or
+    /// a parameter, as in `(string value)`.
+    pub(crate) fn parse_extension_receiver_part(
+        &mut self,
+    ) -> Result<ExtensionReceiverPart<'arena>, ParseError<'arena>> {
+        let (attribute_lists, modifiers, hint) = self.parse_parameter_head()?;
+        // A lowercase name alone is a value, spec section 24, so it is a parameter that left out its type.
+        let is_value = |hint: &Hint<'_>| matches!(hint, Hint::Identifier(Identifier::Local(name)) if name.value.first().is_some_and(u8::is_ascii_lowercase));
+        if attribute_lists.is_empty()
+            && modifiers.is_empty()
+            && let Some(type_alone) = &hint
+            && !matches!(type_alone, Hint::Intersection(_))
+            && !is_value(type_alone)
+            && self.stream.is_at(T![")"])?
+            && let Some(hint) = hint
+        {
+            return Ok(ExtensionReceiverPart::Type(hint));
+        }
+
+        Ok(ExtensionReceiverPart::Parameter(std::boxed::Box::new(self.parse_parameter_rest(
+            attribute_lists,
+            modifiers,
+            hint,
+            true,
+        )?)))
+    }
+
     /// Parses a parameter. A PHP# method's parameter must have a type, and a lambda's may leave it out.
     fn parse_parameter(&mut self, typed: bool) -> Result<FunctionLikeParameter<'arena>, ParseError<'arena>> {
-        let attribute_lists = self.parse_attribute_list_sequence()?;
-        let modifiers = self.parse_modifier_sequence()?;
-        let mut hint = self.parse_optional_type_hint()?;
+        let (attribute_lists, modifiers, hint) = self.parse_parameter_head()?;
 
+        self.parse_parameter_rest(attribute_lists, modifiers, hint, typed)
+    }
+
+    /// Parses what starts a parameter: its attributes, its modifiers and its type.
+    fn parse_parameter_head(&mut self) -> Result<ParameterHead<'arena>, ParseError<'arena>> {
+        Ok((self.parse_attribute_list_sequence()?, self.parse_modifier_sequence()?, self.parse_optional_type_hint()?))
+    }
+
+    /// Parses the rest of a parameter after its attributes, modifiers and type.
+    fn parse_parameter_rest(
+        &mut self,
+        attribute_lists: Sequence<'arena, AttributeList<'arena>>,
+        modifiers: Sequence<'arena, Modifier<'arena>>,
+        mut hint: Option<Hint<'arena>>,
+        typed: bool,
+    ) -> Result<FunctionLikeParameter<'arena>, ParseError<'arena>> {
         // In PHP#, `int &value` reads as the intersection `int & value` until the parameter ends there: it is the type
         // `int` and the parameter `value` by reference, which the checker refuses in PHP#'s words.
         let mut reference = None;

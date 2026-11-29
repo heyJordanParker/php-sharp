@@ -4,7 +4,7 @@ Superseded in part by [decision 83](083-php-through-the-standard-library.md): `g
 
 ## Decision
 
-PHP# has no superglobals. `$_SERVER`, `$_GET`, `$_POST`, `$_COOKIE`, `$_FILES`, `$_REQUEST`, `$_SESSION`, `$_ENV` and `$GLOBALS`, with or without `$`, fail as a typo does. Request data arrives as an object, such as a framework's `Request`. The standard library adds `Environment`, a `foreign` class with a standard effect of the same name, which has `variable(name)`, `arguments` and `currentDirectory`. `getenv()` and PHP's other environment built-ins carry the `Environment` effect.
+PHP# has no superglobals. `$_SERVER`, `$_GET`, `$_POST`, `$_COOKIE`, `$_FILES`, `$_REQUEST`, `$_SESSION`, `$_ENV` and `$GLOBALS`, with or without `$`, fail as a typo does. Request data arrives as an object, such as a framework's `Request`. The standard library adds `Environment`, a `foreign` class with a standard effect of the same name, which has `variable(name)`, `arguments()` and `currentDirectory()`. `getenv()` and PHP's other environment built-ins carry the `Environment` effect.
 
 ## Options
 
@@ -17,7 +17,7 @@ public class Deploy
 {
     public Deploy(private Environment environment) { }                                   // compiles; Deploy has the Environment effect
     public string region() => this.environment.variable("AWS_REGION") ?? "us-east-1";   // compiles
-    public string target() => this.environment.arguments[1];                           // compiles
+    public string target() => this.environment.arguments()[1];                         // compiles
 }
 
 public string origin() => _SERVER["HTTP_HOST"];                                        // parse error
