@@ -1,18 +1,82 @@
 #![allow(clippy::expect_used)]
 
-use std::path::PathBuf;
+//! Builds the law checker Mago embeds, as a `-sys` crate's build script builds its native library: it writes the Lean
+//! package in `lean/` to `checker/` in `OUT_DIR`, runs `lake build` there with the `lake` of elan's toolchain of the
+//! version `lean-toolchain` pins, and writes the build's `.lake/build/bin` and `.lake/build/lib` as `checker.tar.zst` in
+//! `OUT_DIR`, which `library.rs` embeds and unpacks on the first compile that proves a law. Only a change to a file of
+//! `lean/` builds it again, and `lake` builds again only the modules that change touches.
 
-/// Embeds the law checker's build that `MAGO_CHECKER_ARCHIVE` names, the archive the `checker` example writes, as the
-/// release build does, or an empty archive, with which Mago builds the checker with `lake` on the first compile that
-/// proves a law.
+use std::fs;
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::Command;
+
 fn main() {
-    println!("cargo:rerun-if-env-changed=MAGO_CHECKER_ARCHIVE");
-    let embedded = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR")).join("checker.tar.zst");
-    match std::env::var_os("MAGO_CHECKER_ARCHIVE") {
-        Some(archive) => {
-            println!("cargo:rerun-if-changed={}", PathBuf::from(&archive).display());
-            std::fs::copy(&archive, &embedded).expect("MAGO_CHECKER_ARCHIVE names a readable archive");
-        }
-        None => std::fs::write(&embedded, []).expect("cargo's OUT_DIR is writable"),
+    let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
+    let source = manifest.join("lean");
+    let package = out.join("checker");
+
+    let mut files = Vec::new();
+    package_files(&source, Path::new(""), &mut files);
+    for file in &files {
+        println!("cargo::rerun-if-changed={}", source.join(file).display());
+        let target = package.join(file);
+        fs::create_dir_all(target.parent().unwrap_or(&package)).expect("cargo's OUT_DIR is writable");
+        fs::copy(source.join(file), &target).expect("cargo's OUT_DIR is writable");
     }
+
+    let lake = lake(&fs::read_to_string(source.join("lean-toolchain")).expect("lean/ holds lean-toolchain"));
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "cargo runs this build script as a process of its own with one thread, so no process starts beside it"
+    )]
+    let built = Command::new(&lake).arg("build").current_dir(&package).output().expect("elan's lake starts");
+    assert!(
+        built.status.success(),
+        "lake build of the law checker failed:\n{}{}",
+        String::from_utf8_lossy(&built.stdout),
+        String::from_utf8_lossy(&built.stderr)
+    );
+
+    let archive = out.join("checker.tar.zst");
+    let file = fs::File::create(&archive).expect("cargo's OUT_DIR is writable");
+    let mut tarball = tar::Builder::new(zstd::Encoder::new(file, 3).expect("zstd starts"));
+    for folder in [".lake/build/bin", ".lake/build/lib"] {
+        tarball.append_dir_all(folder, package.join(folder)).expect("lake build wrote the checker's build");
+    }
+    tarball.into_inner().and_then(zstd::Encoder::finish).expect("cargo's OUT_DIR is writable");
+}
+
+/// Each file under `folder`, as a path under it, the Lean package `library.rs`'s `PACKAGE` lists, without a `.lake`
+/// folder a `lake` run in the source tree left.
+fn package_files(folder: &Path, under: &Path, files: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(folder.join(under)).expect("lean/ is readable") {
+        let entry = entry.expect("lean/ is readable");
+        let path = under.join(entry.file_name());
+        if entry.file_type().expect("lean/ is readable").is_dir() {
+            if entry.file_name() != ".lake" {
+                package_files(folder, &path, files);
+            }
+        } else {
+            files.push(path);
+        }
+    }
+}
+
+/// The `lake` of elan's toolchain of `pinned`, the version `lean-toolchain` holds, in `$ELAN_HOME`, else `.elan` in
+/// `$HOME`, as elan names the toolchain and `library.rs`'s `installed` finds it. A build without it fails naming the
+/// command that installs it.
+fn lake(pinned: &str) -> PathBuf {
+    println!("cargo::rerun-if-env-changed=ELAN_HOME");
+    let pinned = pinned.trim();
+    let elan = std::env::var_os("ELAN_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".elan")));
+    let toolchain = pinned.replace('/', "--").replace(':', "---");
+    let program = format!("lake{}", std::env::consts::EXE_SUFFIX);
+    let lake = elan.map(|elan| elan.join("toolchains").join(toolchain).join("bin").join(program)).unwrap_or_default();
+    assert!(lake.is_file(), "the law checker builds with elan's {pinned}: run `elan toolchain install {pinned}`");
+
+    lake
 }

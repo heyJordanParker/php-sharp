@@ -293,20 +293,10 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: sharp/bin/build-mago --engine
 
-      # The Mac keeps the pinned Lean, which the law checker builds with, so the step below downloads none.
+      # The pinned Lean, whose lake sharp-lean's build script builds the law checker mago embeds with. The Mac keeps it,
+      # so the step downloads none there.
       - name: Install elan and Lean
-        if: runner.os == 'macOS'
         uses: ./.github/actions/setup-lean
-
-      # The law checker's build for the job's platform, which mago embeds and unpacks on the first compile that
-      # proves a law, so no machine builds the checker with lake and a binary runs only its own checker. Only the
-      # archive ships, and the example writes the same one in any profile, so it runs in the dev profile, where the
-      # release profile compiled 175 crates in 2m33s of release run 45544095366's 3m59s step.
-      - name: Build the law checker mago embeds
-        shell: bash
-        run: |
-          cargo run --locked -p mago-sharp-lean --example checker -- "$RUNNER_TEMP/checker.tar.zst"
-          echo "MAGO_CHECKER_ARCHIVE=$RUNNER_TEMP/checker.tar.zst" >> "$GITHUB_ENV"
 
       - name: build
         if: ${{ !matrix.job.pgo }}

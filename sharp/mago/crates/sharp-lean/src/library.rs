@@ -25,7 +25,6 @@ use mago_database::clock::SystemClock;
 use mago_database::error::DatabaseError;
 use mago_database::error::IOAction;
 use mago_database::lock;
-use mago_database::process;
 use mago_extension::ProcessGroup;
 use sha2::Digest;
 use sha2::Sha256;
@@ -52,8 +51,8 @@ const PACKAGE: [(&str, &str); 10] = [
 const AHEAD: usize = 32;
 const CHUNK: u64 = 1024 * 1024;
 
-/// The processor seconds each `lake` process Mago starts may use: far above any real build, so that ordinary load never
-/// reaches it, and a build that never ends stops instead of holding the compile. The runner has none: each theorem it
+/// The processor seconds Lean work may use when Mago runs under no lower limit, as [`processor_seconds`] reads it: far
+/// above any real check, so that ordinary load never reaches it. The runner has no limit of its own: each theorem it
 /// proves has a time budget of its own.
 const PROCESSOR_SECONDS: u64 = 120;
 
@@ -65,10 +64,10 @@ const SETTLE: Duration = Duration::from_millis(100);
 /// modules from.
 const SYSROOT: &str = "sysroot";
 
-/// The law checker's build for the platform Mago is built for, the zstd archive of its `.lake/build` that
-/// [`write_checker`] writes and the release build embeds, or none in a build that embeds none, which builds the checker
-/// with `lake`.
-const CHECKER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/checker.tar.zst"));
+/// The law checker's build for the platform Mago is built for, the zstd archive of its `.lake/build` that `build.rs`
+/// builds with `lake` from `lean/`, which every build of Mago embeds.
+#[allow(clippy::large_include_file)]
+pub(crate) const CHECKER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/checker.tar.zst"));
 
 /// Lean's release archive for one platform: its name, which is also the name of the one folder it holds, its SHA-256 and
 /// its size in bytes.
@@ -120,22 +119,6 @@ impl Lake {
     fn program(&self) -> PathBuf {
         self.lean.join("bin").join(format!("lake{}", std::env::consts::EXE_SUFFIX))
     }
-
-    /// A command that runs this `lake`. On Unix it may use `processor_seconds()`, as may each Lean process it starts,
-    /// which inherits the limit.
-    pub(crate) fn command(&self) -> Command {
-        let mut command = Command::new(self.program());
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-
-            let seconds = processor_seconds();
-            // SAFETY: `getrlimit` and `setrlimit` are async-signal-safe, and the closure allocates nothing.
-            unsafe { command.pre_exec(move || limit_processor_time(seconds)) };
-        }
-
-        command
-    }
 }
 
 /// The processor seconds each Lean process may use: `PROCESSOR_SECONDS`, or the lower limit Mago itself runs under, such
@@ -169,7 +152,7 @@ fn below_hard(limit: &libc::rlimit) -> u64 {
 
 /// Sets the soft processor-time limit of the process about to start to `seconds`, kept under its hard limit, and its
 /// core-file limit to none, so a Lean stopped that way leaves no core file of gigabytes in the project.
-#[cfg(unix)]
+#[cfg(all(unix, test))]
 pub(crate) fn limit_processor_time(seconds: u64) -> io::Result<()> {
     for (resource, soft) in [(libc::RLIMIT_CPU, seconds), (libc::RLIMIT_CORE, 0)] {
         let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
@@ -480,17 +463,9 @@ fn unbuilt(failure: impl std::fmt::Display) -> io::Error {
     io::Error::other(format!("the law checker could not be built in Mago's cache folder: {failure}"))
 }
 
-/// The lines of `printed` that state an error, as `lake build` starts each with `error`, or all of `printed` when none
-/// does.
-fn error_lines(printed: &str) -> String {
-    let errors: Vec<&str> = printed.lines().filter(|line| line.trim_start().starts_with("error")).collect();
-
-    if errors.is_empty() { printed.trim_end().to_owned() } else { errors.join("\n") }
-}
-
 /// The name of the library's build: a hash of each file of `package`, the whole of what the build reads, and of
-/// `checker`, the build Mago embeds, when it embeds one. Its `lean-toolchain` pins the Lean version, so a build of
-/// another Lean or of other sources has another name, and a Mago that embeds its checker runs no other.
+/// `checker`, the build Mago embeds. Its `lean-toolchain` pins the Lean version, so a build of another Lean or of other
+/// sources has another name, and a Mago runs no other Mago's checker.
 fn key(package: &[(&str, &str)], checker: &[u8]) -> String {
     let mut hasher = Sha256::new();
     for (path, source) in package {
@@ -508,11 +483,6 @@ pub(crate) fn sources() -> String {
     key(&PACKAGE, &[])
 }
 
-/// What `output`'s process wrote to its standard output and its standard error.
-fn printed(output: &Output) -> String {
-    format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
-}
-
 /// The library's build in `lean/` in Mago's cache folder of `environment`, as `built_in` finds it, so the compile runs
 /// it with no `lake`. `None` sends the compile to `build`, which reports what failed when Mago's cache folder can't be
 /// named.
@@ -520,23 +490,23 @@ pub(crate) fn built(environment: &BTreeMap<OsString, OsString>) -> Option<PathBu
     built_in(&cache_root(environment).ok()?.join("lean"), CHECKER)
 }
 
-/// The library's build in `builds` when it is built, from `checker` when it holds a build. A build moves into place
-/// whole, so a build found here is never half written.
+/// The library's build in `builds` when it is built, from `checker`. A build moves into place whole, so a build found
+/// here is never half written.
 fn built_in(builds: &Path, checker: &[u8]) -> Option<PathBuf> {
     let library = builds.join(key(&PACKAGE, checker));
 
     is_built(&library).then_some(library)
 }
 
-/// Builds the library in `lean/` in Mago's cache folder of `environment`, from the build Mago embeds when it embeds
-/// one, as `build_in` does.
+/// Builds the library in `lean/` in Mago's cache folder of `environment`, from the build Mago embeds, as `build_in`
+/// does.
 pub(crate) fn build(environment: &BTreeMap<OsString, OsString>, lake: &Lake) -> io::Result<PathBuf> {
     build_in(&cache_root(environment)?.join("lean"), lake, CHECKER)
 }
 
-/// Writes the library's package to `<key>.staging` in `builds`, builds it with `lake`, or unpacks `checker` there when
-/// it holds a build, and renames it to `<key>`, once per library source and the Lean version it pins, and per
-/// `checker`, which `key` names. Builds take turns under an exclusive lock on `build.lock` in `builds`, across
+/// Writes the library's package to `<key>.staging` in `builds`, unpacks `checker`, the build of that package, there,
+/// and renames it to `<key>`, once per library source and the Lean version it pins, and per `checker`, which `key`
+/// names, so no compile runs `lake`. Builds take turns under an exclusive lock on `build.lock` in `builds`, across
 /// threads and processes alike. A build that lost its runner or a package file, as a
 /// cache cleaner leaves it, or whose Lean is gone, as an uninstalled toolchain leaves it, is deleted and built again.
 /// A finished build deletes every other folder in `builds` but the Lean Mago installs there: older builds, any staging
@@ -560,15 +530,7 @@ pub(crate) fn build_in(builds: &Path, lake: &Lake, checker: &[u8]) -> io::Result
         fs::write(&target, source).map_err(|error| DatabaseError::io(IOAction::WriteFile, &target, error))?;
     }
 
-    if checker.is_empty() {
-        let output = process::output(lake.command().arg("build").current_dir(&staging))?;
-        if !output.status.success() {
-            return Err(unbuilt(format!("lake build printed:\n{}", error_lines(&printed(&output)))));
-        }
-    } else {
-        tar::Archive::new(zstd::Decoder::new(checker)?).unpack(&staging).map_err(unbuilt)?;
-    }
-
+    tar::Archive::new(zstd::Decoder::new(checker)?).unpack(&staging).map_err(unbuilt)?;
     record_sysroot(&staging, lake)?;
     fs::rename(&staging, &library).map_err(unbuilt)?;
 
@@ -581,33 +543,6 @@ pub(crate) fn build_in(builds: &Path, lake: &Lake, checker: &[u8]) -> io::Result
     }
 
     Ok(library)
-}
-
-/// Writes the zstd archive of the law checker's `.lake/build` to `archive`, which the release build embeds in Mago as
-/// its checker.
-///
-/// It archives the build in `lean/` in Mago's cache folder, as `build_in` gives it, so a job whose tests built the
-/// checker there archives that build and runs no `lake`, and any other job builds it there first.
-///
-/// `environment` names Mago's cache folder and elan's, where it finds Lean.
-///
-/// # Errors
-///
-/// Returns the error of naming Mago's cache folder, of finding Lean, of the build, or of writing the archive.
-pub fn write_checker(archive: &Path, environment: &BTreeMap<OsString, OsString>) -> io::Result<()> {
-    let lake = match toolchain(environment) {
-        Toolchain::Ready(lake) => lake,
-        Toolchain::Unsupported => return Err(io::Error::other("Mago pins no Lean for this platform")),
-        Toolchain::Failed(failure) => return Err(io::Error::other(failure)),
-    };
-    let library = build_in(&cache_root(environment)?.join("lean"), &lake, &[])?;
-    let file = fs::File::create(archive).map_err(|error| DatabaseError::io(IOAction::WriteFile, archive, error))?;
-    let mut tarball = tar::Builder::new(zstd::Encoder::new(file, 19)?);
-    tarball.append_dir_all(".lake/build/bin", library.join(".lake/build/bin"))?;
-    tarball.append_dir_all(".lake/build/lib", library.join(".lake/build/lib"))?;
-    tarball.into_inner()?.finish()?;
-
-    Ok(())
 }
 
 /// What finding the Lean a law runs on came to.
@@ -954,22 +889,9 @@ mod tests {
 
     use mago_database::clock::FakeClock;
     use mago_database::clock::poll_until;
+    use mago_database::process;
 
     use super::*;
-
-    /// Each process a `Lake` starts, `lake` itself or anything run in its place, runs under the processor-time limit,
-    /// which the Lean processes it starts inherit.
-    #[test]
-    fn each_process_a_lake_starts_runs_under_the_processor_time_limit() -> io::Result<()> {
-        let lean = tempfile::tempdir()?;
-        let lake = lake_in(lean.path(), "#!/bin/sh\nulimit -t; ulimit -c\n")?;
-
-        let output = process::output(&mut lake.command())?;
-
-        assert_eq!(String::from_utf8_lossy(&output.stdout), "120\n0\n");
-
-        Ok(())
-    }
 
     /// A law checker process that outlives Mago's end at the deadline, as one the kernel holds on a stalled disk, keeps
     /// the group's pipes open. The wait still returns what the group wrote before the deadline, as a check the deadline
@@ -1404,26 +1326,17 @@ mod tests {
         Ok(())
     }
 
-    /// A build that `lake build` fails names its cause: the error lines `lake build` printed, without its progress.
-    #[test]
-    fn a_build_that_lake_build_fails_names_the_error_lines_it_printed() -> io::Result<()> {
-        let builds = tempfile::tempdir()?;
-        let lean = tempfile::tempdir()?;
-        let lake = lake_in(
-            lean.path(),
-            "#!/bin/sh\necho '[2/5] Built Sharp.Lean.Prelude'\necho 'error: ./Sharp/Lean/Laws.lean:3:8: unknown identifier'\necho 'error: build failed' >&2\nexit 1\n",
-        )?;
+    /// A checker whose runner holds `runner`, as `build.rs` archives the checker's `.lake/build`.
+    fn checker(runner: &[u8]) -> io::Result<Vec<u8>> {
+        let mut checker = Vec::new();
+        let mut tarball = tar::Builder::new(zstd::Encoder::new(&mut checker, 3)?);
+        let mut header = tar::Header::new_gnu();
+        header.set_size(runner.len() as u64);
+        header.set_mode(0o755);
+        tarball.append_data(&mut header, ".lake/build/bin/sharp-lean", runner)?;
+        tarball.into_inner()?.finish()?;
 
-        let failed = build_in(builds.path(), &lake, &[]).err().map(|error| error.to_string());
-
-        assert_eq!(
-            failed.as_deref(),
-            Some(
-                "the law checker could not be built in Mago's cache folder: lake build printed:\nerror: ./Sharp/Lean/Laws.lean:3:8: unknown identifier\nerror: build failed"
-            )
-        );
-
-        Ok(())
+        Ok(checker)
     }
 
     /// A finished build deletes the older builds beside it, and keeps the Lean Mago installed there.
@@ -1434,11 +1347,11 @@ mod tests {
         };
         let builds = tempfile::tempdir()?;
         let lean = tempfile::tempdir()?;
-        let lake = lake_in(lean.path(), "#!/bin/sh\nmkdir -p .lake/build/bin && touch .lake/build/bin/sharp-lean\n")?;
+        let lake = lake_in(lean.path(), "#!/bin/sh\nexit 1\n")?;
         fs::create_dir_all(builds.path().join(archive.name).join("bin"))?;
         fs::create_dir_all(builds.path().join("0123456789abcdef0123456789abcdef"))?;
 
-        let library = build_in(builds.path(), &lake, &[])?;
+        let library = build_in(builds.path(), &lake, &checker(b"runner")?)?;
 
         assert!(runner(&library).is_file());
         assert!(builds.path().join(archive.name).join("bin").is_dir());
@@ -1448,15 +1361,15 @@ mod tests {
     }
 
     /// A build's `.olean` files load only beside the modules of the Lean that wrote them, so a build whose Lean is gone,
-    /// as an uninstalled toolchain leaves it, is built again by the Lean there is, which it then records.
+    /// as an uninstalled toolchain leaves it, is unpacked again and records the Lean there is.
     #[test]
     fn a_build_whose_lean_is_gone_is_built_again_by_the_lean_there_is() -> io::Result<()> {
         let builds = tempfile::tempdir()?;
         let lean = tempfile::tempdir()?;
         fs::create_dir_all(lean.path().join("lib/lean"))?;
-        let lake =
-            lake_in(lean.path(), "#!/bin/sh\nmkdir -p .lake/build/bin && echo rebuilt > .lake/build/bin/sharp-lean\n")?;
-        let library = builds.path().join(key(&PACKAGE, &[]));
+        let lake = lake_in(lean.path(), "#!/bin/sh\nexit 1\n")?;
+        let checker = checker(b"unpacked")?;
+        let library = builds.path().join(key(&PACKAGE, &checker));
         for (path, source) in PACKAGE {
             fs::create_dir_all(library.join(path).parent().unwrap_or(&library))?;
             fs::write(library.join(path), source)?;
@@ -1465,13 +1378,13 @@ mod tests {
         fs::write(runner(&library), "built by a Lean that is gone")?;
         fs::write(library.join(SYSROOT), builds.path().join("gone").display().to_string())?;
 
-        assert_eq!(built_in(builds.path(), &[]), None);
-        let built = build_in(builds.path(), &lake, &[])?;
+        assert_eq!(built_in(builds.path(), &checker), None);
+        let built = build_in(builds.path(), &lake, &checker)?;
 
         assert_eq!(built, library);
-        assert_eq!(fs::read_to_string(runner(&library))?, "rebuilt\n");
+        assert_eq!(fs::read_to_string(runner(&library))?, "unpacked");
         assert_eq!(fs::read_to_string(library.join(SYSROOT))?.trim(), lean.path().display().to_string());
-        assert_eq!(built_in(builds.path(), &[]), Some(library));
+        assert_eq!(built_in(builds.path(), &checker), Some(library));
 
         Ok(())
     }
@@ -1484,13 +1397,7 @@ mod tests {
         let lean = tempfile::tempdir()?;
         let lake = lake_in(lean.path(), "#!/bin/sh\nexit 1\n")?;
         fs::create_dir_all(lean.path().join("lib/lean"))?;
-        let mut checker = Vec::new();
-        let mut tarball = tar::Builder::new(zstd::Encoder::new(&mut checker, 3)?);
-        let mut header = tar::Header::new_gnu();
-        header.set_size(6);
-        header.set_mode(0o755);
-        tarball.append_data(&mut header, ".lake/build/bin/sharp-lean", &b"runner"[..])?;
-        tarball.into_inner()?.finish()?;
+        let checker = checker(b"runner")?;
         let builds = tempfile::tempdir()?;
 
         let library = build_in(builds.path(), &lake, &checker)?;

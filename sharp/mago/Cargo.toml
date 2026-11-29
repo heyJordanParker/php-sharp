@@ -456,8 +456,7 @@ opt-level = 3
 [profile.dev.package.serde_core]
 opt-level = 3
 
-# zstd's C encoder builds optimized in every profile, since the release's Mac job runs the dev build's law checker
-# example, whose archive compresses at level 19. At opt-level 0 that checker wrote 7.4 of the archive's 32.9 MB in
-# 180 CPU-seconds, and at 3 it wrote all of it in 155.6, with zstd-sys compiling in 27.0 CPU-seconds where it took 10.0.
+# zstd's C code builds optimized in the dev build, both for crates/sharp-lean/build.rs, which compresses the law
+# checker archive mago embeds, and for mago, which unpacks it on the first compile that proves a law.
 [profile.dev.package.zstd-sys]
 opt-level = 3
