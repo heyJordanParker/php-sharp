@@ -499,8 +499,10 @@ pub(crate) fn building(codebase: &CodebaseMetadata, body: Body) -> Option<(Word,
 }
 
 /// Whether `method` of `class` builds a value of it, spec section 29: its constructor, a named constructor, or the
-/// `parse` it declares as its reader: no extension member, and spanning less than the class, as the one the bridge
-/// writes does not.
+/// `parse` it declares as its reader: no extension member, spanning less than the class, as the one the bridge writes
+/// does not, and with the signature spec section 10 gives a type's `parse`. A member is that `parse` by its whole
+/// signature, never by its name alone, so an instance `parse`, or a static one of another signature, is an ordinary
+/// method with its effects.
 pub(crate) fn builds(codebase: &CodebaseMetadata, class: Word, method: Word) -> bool {
     let Some(metadata) = codebase.get_class_like(class) else {
         return false;
@@ -509,10 +511,30 @@ pub(crate) fn builds(codebase: &CodebaseMetadata, class: Word, method: Word) -> 
     method == metadata.method_key(word("__construct"))
         || (method == metadata.method_key(word("parse"))
             && codebase.get_declaring_method_class(class, word("parse")) == Some(metadata.name)
-            && codebase
-                .get_method(class, word("parse"))
-                .is_some_and(|parse| parse.span != metadata.span && !parse.flags.is_extension_method()))
+            && codebase.get_method(class, word("parse")).is_some_and(|parse| {
+                parse.span != metadata.span
+                    && !parse.flags.is_extension_method()
+                    && is_a_types_parse(codebase, metadata, parse)
+            }))
         || codebase.get_method(class, method).is_some_and(|method| method.flags.is_named_constructor())
+}
+
+/// Whether `parse`, a method of `class`, is `static Result<Self, ParseError> parse(Any? value)`, the `parse` spec
+/// section 10 gives a type, which the engine reads each of its values through.
+fn is_a_types_parse(codebase: &CodebaseMetadata, class: &ClassLikeMetadata, parse: &FunctionLikeMetadata) -> bool {
+    let named = |union: &TUnion, name: Word| {
+        union.is_single()
+            && matches!(union.get_single(), TAtomic::Object(TObject::Named(object))
+                if codebase.class_key(object.name) == codebase.class_key(name))
+    };
+
+    parse.method_metadata.as_ref().is_some_and(|method| method.is_static)
+        && matches!(parse.parameters.as_slice(), [parameter]
+            if parameter.type_metadata.as_ref().is_some_and(|hint| hint.type_union.is_mixed()))
+        && parse.return_type_metadata.as_ref().is_some_and(|returned| {
+            crate::expression::result_type_arguments(codebase, &returned.type_union)
+                .is_some_and(|[value, error]| named(&value, class.name) && named(&error, word("Sharp\\ParseError")))
+        })
 }
 
 /// What the declaration `declared` with the effects `uses` allows, as a message names it: "the pure `Pinger.ping`" or
