@@ -2984,6 +2984,21 @@ fn compile_writes_a_tree_for_each_changed_folder_and_keeps_the_old_one_while_a_p
     assert!(!old.exists(), "the compile after the lock is let go deletes the old generation");
 }
 
+/// A file a write that never finished left in `.sharp/trees`, as a compile killed while it writes leaves its temporary
+/// file, is no generation: the next compile deletes it and compiles.
+#[test]
+fn compile_deletes_a_file_an_unfinished_write_left_in_the_trees_folder() {
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    compile_succeeds(root);
+    let leftover = root.join(".sharp/trees/.tmpleftover");
+    std::fs::write(&leftover, "0123456789").unwrap();
+
+    compile_succeeds(root);
+
+    assert!(!leftover.exists(), "the compile deletes the file");
+}
+
 /// After two edits, the collect leaves only the trees `.sharp/current` reaches.
 #[cfg(unix)]
 #[test]

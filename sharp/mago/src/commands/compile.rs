@@ -1817,11 +1817,16 @@ fn collect_generations(compiled_folder: &Path) -> Result<(), DatabaseError> {
     let mut reaching = Vec::new();
     let mut held = Vec::new();
     for entry in listed {
-        let name = entry.map_err(|error| DatabaseError::io(IOAction::WalkFolder, &trees, error))?.file_name();
+        let entry = entry.map_err(|error| DatabaseError::io(IOAction::WalkFolder, &trees, error))?;
+        let name = entry.file_name();
         let lock_path = trees.join(&name).join(unit::GENERATION_LOCK);
+        // A file is no generation, but what a write that never finished left, as a compile killed while it writes
+        // leaves its temporary file, so nothing reaches it and it is deleted below.
+        let is_folder =
+            entry.file_type().map_err(|error| DatabaseError::io(IOAction::WalkFolder, &trees, error))?.is_dir();
         if current.as_ref() == Some(&name) {
             reaching.push(name.clone());
-        } else {
+        } else if is_folder {
             match std::fs::File::open(&lock_path) {
                 Ok(lock) if lock.try_lock().is_err() => reaching.push(name.clone()),
                 Ok(lock) => held.push(lock),
