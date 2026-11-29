@@ -570,9 +570,14 @@ function build_files(array $block, int $index, array $read, array $blank): array
     }
     $setup = array_map(static fn (string $text): array => [$text, null], $block['setup']);
 
+    // A template is the file around its block: a path comment on its first line names that file when the block's
+    // first line names none, and its namespace line is the file's.
+    $template = $language === 'sharp' && in_array('…', array_map('trim', $block['setup']), true);
     $path = null;
-    if ($language === 'sharp' && preg_match('~^// (\S+\.sharp)$~', $block['lines'][0] ?? '', $m)) {
-        $path = $m[1];
+    foreach ([$block['lines'][0] ?? '', $template ? $block['setup'][0] : ''] as $first) {
+        if ($language === 'sharp' && $path === null && preg_match('~^// (\S+\.sharp)$~', $first, $m)) {
+            $path = $m[1];
+        }
     }
 
     if ($language === 'php') {
@@ -587,13 +592,12 @@ function build_files(array $block, int $index, array $read, array $blank): array
             $head[] = ['namespace App;', null];
         }
         $file = [...$head, ...$setup, ...$body];
-    } elseif ($block['shape'] === null && !in_array('…', array_map('trim', $block['setup']), true)) {
+    } elseif ($block['shape'] === null && !$template) {
         $file = [...$setup, ...$lines];
         if (!preg_grep('~^namespace\b~', array_column($file, 0))) {
             array_unshift($file, ['namespace App;', null]);
         }
     } else {
-        $template = in_array('…', array_map('trim', $block['setup']), true);
         $groups = ['head' => [], 'types' => [], 'members' => [], 'run' => []];
         $sources = $template ? [[$lines, $read]] : [[$setup, read_block(['lines' => $block['setup']])], [$lines, $read]];
         foreach ($sources as [$source, $info]) {
@@ -615,13 +619,22 @@ function build_files(array $block, int $index, array $read, array $blank): array
             }
         }
         $head = $groups['head'];
-        if (!preg_grep('~^namespace\b~', array_column($head, 0))) {
+        if (!preg_grep('~^namespace\b~', array_column($template ? [...$head, ...$setup] : $head, 0))) {
             array_unshift($head, ['namespace App;', null]);
         }
+        $top = [...$head, ...$groups['types']];
         if ($template) {
+            // A template with its own namespace line takes the block's imports and types after its last namespace or
+            // import line.
+            $heads = preg_grep('~^(namespace|import)\b~', array_column($setup, 0));
+            $after = preg_grep('~^namespace\b~', $heads) === [] ? null : array_key_last($heads);
             $class = [];
-            foreach ($setup as $line) {
+            foreach ($setup as $k => $line) {
                 array_push($class, ...(trim($line[0]) === '…' ? $groups['run'] : [$line]));
+                if ($k === $after) {
+                    array_push($class, ...$top);
+                    $top = [];
+                }
             }
         } else {
             $class = [['public class ' . $block['class'], null], ['{', null], ...$groups['members']];
@@ -630,12 +643,13 @@ function build_files(array $block, int $index, array $read, array $blank): array
             }
             $class[] = ['}', null];
         }
-        $file = [...$head, ...$groups['types'], ...$class];
+        $file = [...$top, ...$class];
     }
 
     // The wrapper class of a statements block comes last, so its file is the last one. A block that names its file
-    // keeps what it writes there, as the first part, and only its setup's types move.
-    $parts = $language === 'sharp' ? split_types($file, $path !== null) : [$file];
+    // keeps what it writes there, as the first part, with the type the file's name names, and only its setup's other
+    // types move.
+    $parts = $language === 'sharp' ? split_types($file, $path === null ? null : basename($path, '.sharp')) : [$file];
     $last = $path === null ? array_key_last($parts) : 0;
     $files = [];
     foreach ($parts as $k => $part) {
@@ -660,14 +674,15 @@ function build_files(array $block, int $index, array $read, array $blank): array
 /**
  * Splits a PHP# file's lines into one file per type it declares, each led by the file's `namespace` and `import` lines.
  * What is no type, such as an `extern` line or a `module` block, stays with the first type. A line with no code goes
- * with the construct after it, as a type's doc comment does. With `$named`, the file is a block's named file, which
- * keeps every type the block writes a line of, as written, so `one-type-per-file` still shows its error, and only each
- * type the setup alone declares gets a file of its own.
+ * with the construct after it, as a type's doc comment does. With `$named`, the name of a block's named file, the file
+ * keeps every type the block writes a line of, as written, so `one-type-per-file` still shows its error, and the type
+ * its name names, as `CheckoutTest` in `CheckoutTest.sharp`, and only each other type the setup alone declares gets a
+ * file of its own.
  *
  * @param list<array{string, ?array{int, int}}> $file
  * @return list<list<array{string, ?array{int, int}}>>
  */
-function split_types(array $file, bool $named): array
+function split_types(array $file, ?string $named): array
 {
     $read = read_block(['lines' => array_column($file, 0)]);
     $constructs = [];
@@ -701,9 +716,9 @@ function split_types(array $file, bool $named): array
         }
         if (preg_match('~^(?:namespace|import)\b~', $declaration)) {
             array_push($head, ...$lines);
-        } elseif (preg_match('~^(?:\[.*\]\s*)*(?!extern\b)(?:[a-z]+\s+)*(?<!\bnew\s)(?:class|struct|enum|machine|interface|event|trait)\s+\w~', $declaration)) {
+        } elseif (preg_match('~^(?:\[.*\]\s*)*(?!extern\b)(?:[a-z]+\s+)*(?<!\bnew\s)(?:class|struct|enum|machine|interface|event|trait)\s+(\w+)~', $declaration, $type)) {
             $written = array_filter(array_column($lines, 1), static fn (?array $at): bool => $at !== null) !== [];
-            if ($named ? $written : $kept === 0) {
+            if ($named !== null ? $written || $type[1] === $named : $kept === 0) {
                 array_push($first, ...$lines);
                 $kept++;
             } else {

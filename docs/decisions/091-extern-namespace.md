@@ -10,6 +10,7 @@ The language owner's ruling of 11-11. It extends [decision 83](083-php-through-t
 
 ### Chosen: a declaration names a class of the folder and the namespace it takes
 
+<!-- example decision-091-chosen -->
 ```csharp
 // app/Stubs/WordPress.sharp
 namespace App.Stubs;
@@ -20,6 +21,16 @@ extern namespace WordPress for WP_Post;              // compiles: WP_Post's fold
 extern WordPress.get_post uses Database;             // compiles: get_post() has the effect Database
 ```
 
+<!-- example decision-091-chosen
+extern WordPress.add_action uses none;
+public class Example
+{
+    public void hook()
+    {
+        …
+    }
+}
+-->
 ```csharp
 import WordPress;
 import WordPress.WP_Post;
@@ -31,6 +42,7 @@ The library names no namespace, so the project names one, once, through a class 
 
 ### Rejected: `global.` for a namespace-less library
 
+<!-- example decision-091-rejected-1: ignore a rejected option -->
 ```csharp
 global.add_action("init", () => { });                // global names no class (decision 83)
 ```
@@ -39,6 +51,7 @@ Decision 83 removed `global.`, since PHP's names would leak into PHP# code and e
 
 ### Rejected: the folder's own name as the namespace
 
+<!-- example decision-091-rejected-2: ignore a rejected option -->
 ```csharp
 import WpIncludes;                                   // the folder wp-includes, a name no code of the library writes
 ```

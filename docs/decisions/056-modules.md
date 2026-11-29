@@ -80,7 +80,17 @@ module : App.Shop
 namespace App.Shop;
 
 import App.Mail.Mailer;
+import PHPUnit.Framework.Attributes.Test;
+import PHPUnit.Framework.TestCase;
 import Tests.Fakes.FakeMailer;
+
+…
+
+public class CheckoutTest : TestCase
+{
+    [Test]
+    public void sendsTheReceipt() { }
+}
 -->
 ```csharp
 // tests/Shop/CheckoutTest.sharp

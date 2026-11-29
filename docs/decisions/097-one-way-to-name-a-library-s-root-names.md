@@ -12,6 +12,7 @@ The line writes its namespace in full, as `Illuminate.Foundation`, or through th
 
 ### Chosen: a line names one of the folder's root names
 
+<!-- example decision-097-chosen -->
 ```csharp
 // app/Stubs/Laravel.sharp
 namespace App.Stubs;
@@ -20,6 +21,18 @@ extern namespace Illuminate.Foundation for abort;   // compiles: helpers.php sit
 extern namespace Stancl.Tenancy for tenant;
 ```
 
+<!-- example decision-097-chosen: alone
+import Sharp.Time.Clock;
+extern Foundation.abort uses none;
+extern Foundation.now uses Clock;
+public class Example
+{
+    public void fail()
+    {
+        …
+    }
+}
+-->
 ```csharp
 import Illuminate.Foundation;
 
@@ -31,6 +44,7 @@ The project names, once, every library whose root names its code reaches, in its
 
 ### Rejected: the namespace of the classes beside the function
 
+<!-- example decision-097-rejected-1: ignore a rejected option -->
 ```csharp
 import Illuminate.Foundation;
 
@@ -41,6 +55,7 @@ This was decision 83's rule. Two ways gave a root function a namespace, and one 
 
 ### Rejected: a line for each function
 
+<!-- example decision-097-rejected-2: ignore a rejected option -->
 ```csharp
 extern namespace Illuminate.Foundation for abort;
 extern namespace Illuminate.Foundation for now;
