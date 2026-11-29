@@ -323,6 +323,12 @@ def main():
     if sys.argv[1:] == ["lanes"]:
         print(lanes())
         return 0
+    # The tick's cron prompt is the whole SOP, since a prompt reaches the session whole on every tick and a hook's
+    # context needn't: this session ran an 11-28 snapshot of its hooks, which /hooks didn't reload (11-29).
+    if sys.argv[1:] == ["cron-prompt"]:
+        project = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+        print(f"{TICK}\n\nsop-version: {sop_version(project)}\n\n" + "\n\n".join(sop_parts(project)))
+        return 0
     if sys.argv[1:] == ["report"]:
         print(report())
         return 0
@@ -331,7 +337,8 @@ def main():
     except ValueError:
         return 0
     hook = event.get("hook_event_name", "UserPromptSubmit")
-    tick = event.get("prompt", "").strip() == TICK
+    prompt = event.get("prompt", "").strip()
+    tick = prompt == TICK or prompt.startswith(f"{TICK}\n")
     # A compaction drops the SOP from the context, so it goes in again whole right after one.
     if not tick and hook != "SessionStart":
         return 0
@@ -344,7 +351,12 @@ def main():
         except OSError as error:
             bench = f"SPEED NUMBERS: ~/.claude/orchestrate/php-sharp/bench.md could not be read: {error}."
         measured = targets()
-        context = f"{mods_off(event.get('session_id', ''))}{lanes()}\n\n{measured}\n\n{speed_entries(measured)}\n{upstream_engine()}\n\n{bench}"
+        project = os.environ.get("CLAUDE_PROJECT_DIR") or event.get("cwd", "")
+        stale = ("" if f"sop-version: {sop_version(project)}" in prompt else
+                 "TICK INPUT STALE: this tick's prompt doesn't hold the current SOP. Recreate the tick: `CronList`, "
+                 "`CronDelete` the job, then `CronCreate` at `7,37 * * * *` with exactly what "
+                 "`python3 .claude/hooks/maintain_tick.py cron-prompt` prints.\n\n")
+        context = f"{stale}{mods_off(event.get('session_id', ''))}{lanes()}\n\n{measured}\n\n{speed_entries(measured)}\n{upstream_engine()}\n\n{bench}"
         # The language owner, 11-29: the status and its bars reach him on every tick by themselves, so the report goes
         # to him as the hook's systemMessage, which Claude Code shows the person, besides the maintainer's context.
         json.dump({"systemMessage": report(), "hookSpecificOutput": {"hookEventName": hook, "additionalContext": context}},
@@ -384,6 +396,19 @@ SOP_FILES = ("SKILL.md", "TRIAGE.md", "PROPOSE.md", "AGENT-BRIEF.md", "SHIP.md")
 # in as parts under that size, one hook command each, and settings.json runs SOP_PARTS of them on each event.
 PART_LIMIT = 9_000
 SOP_PARTS = 7
+
+
+def sop_version(project: str) -> str:
+    """The SOP files' combined SHA-256, first 12 characters, which the tick's prompt names."""
+    import hashlib
+    digest = hashlib.sha256()
+    for name in SOP_FILES:
+        try:
+            with open(os.path.join(project, ".claude", "skills", "maintain", name), "rb") as fh:
+                digest.update(fh.read())
+        except OSError:
+            digest.update(name.encode())
+    return digest.hexdigest()[:12]
 
 
 def sop_parts(project: str) -> list:
