@@ -6,5 +6,5 @@ public class HexCalls
 {
     public static string encode(Bytes data) => Hex.encode(data);
 
-    public static string decode(string text) => Hex.decode(text).toText();
+    public static string decode(string text) => Hex.decode(text).unwrap().toText();
 }

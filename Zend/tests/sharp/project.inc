@@ -15,7 +15,7 @@ const LIBRARY_MODULE = [
     'System/Process', 'System/ExitCode', 'System/ProcessResult', 'System/ChildProcess', 'IO/Files', 'Net/Http', 'Net/Mail', 'Net/Dns', 'Net/IpAddress',
     'Net/IpFamily', 'Interop/PhpGlobals', 'Interop/Superglobal', 'Time/Duration', 'Time/Instant',
     'Time/DateTime', 'Time/Date', 'Time/TimeOfDay', 'Time/TimeZone', 'Interop/PhpDates', 'Time/Weekday', 'Time/Month', 'Error', 'Result', 'ParseError', 'Int', 'ByteOrder', 'Bytes', 'Math', 'Net/HttpMethod', 'Net/HttpRequest',
-    'Net/HttpResponse', 'Net/MailAddress', 'Net/MailMessage', 'Net/Url', 'Text/StringMembers', 'Text/NormalizationForm', 'ListMembers',
+    'Net/HttpResponse', 'Net/MailAddress', 'Net/MailMessage', 'Net/Url', 'Encoding/Query', 'Text/StringMembers', 'Text/NormalizationForm', 'ListMembers',
     'MapMembers', 'SetMembers', 'ClassMembers', 'Field', 'Method', 'Parameter', 'Property', 'Visibility',
     'AttributeData', 'Constant', 'Constructor', 'EnumCase', 'Key', 'Tag', 'TupleElement', 'TypeKind', 'IterableMembers', 'Internal/Builtins', 'Data/Database', 'Data/Cache',
     'Data/Notification', 'Data/PostgresDatabase', 'Data/DatabaseConnection',

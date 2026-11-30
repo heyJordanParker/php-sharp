@@ -7,7 +7,7 @@ public class EncodingQueries
 {
     public static string encode(Bytes data, bool urlSafe) => Base64.encode(data, urlSafe);
 
-    public static string decode(string text, bool urlSafe) => Hex.encode(Base64.decode(text, urlSafe));
+    public static string decode(string text, bool urlSafe) => Hex.encode(Base64.decode(text, urlSafe).unwrap());
 
     public static string toBytes(int value, ByteOrder order) => Hex.encode(value.toBytes(order));
 
@@ -19,5 +19,5 @@ public class EncodingQueries
 
     public static string toCsv(List<string> fields) => fields.toCsv();
 
-    public static List<string> parseCsv(string text) => text.parseCsv();
+    public static List<string> parseCsv(string text) => text.parseCsv().unwrap();
 }

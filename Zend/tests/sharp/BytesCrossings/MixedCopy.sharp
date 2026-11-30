@@ -5,7 +5,7 @@ import Sharp.Encoding.Hex;
 
 public class MixedCopy : MixedSource
 {
-    public override Bytes raw() => Hex.decode("0b0c");
+    public override Bytes raw() => Hex.decode("0b0c").unwrap();
 
     public static string shown(MixedCopy copy) => Hex.encode(copy.raw());
 }
