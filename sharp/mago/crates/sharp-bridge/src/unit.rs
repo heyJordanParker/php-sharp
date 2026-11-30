@@ -549,9 +549,10 @@ pub fn stamp(root: &Path, path: &[u8]) -> Result<Option<Input>, DatabaseError> {
 
 /// The stamps of one run, each input's and each folder's taken once and shared by every compiled file it checks.
 ///
-/// Each input's [`stamp`], and the names in each folder an input is in, are taken the first time the run asks for them,
-/// as salsa reads each input once per revision. A run makes a table of its own, so it sees each file as it is when the
-/// run first reads it, and no table is kept after its run.
+/// The loader's bytes stamp every file the run loaded, as [`loaded_stamp`] gives it, so the run reads no loaded file
+/// again. Each other input's [`stamp`], and the names in each folder such an input is in, are taken the first time the
+/// run asks for them, as salsa reads each input once per revision. A run makes a table of its own, so it sees each file
+/// as it is when the run first reads it, and no table is kept after its run.
 pub struct Stamps {
     /// The root the inputs' paths are under.
     root: PathBuf,
@@ -562,10 +563,16 @@ pub struct Stamps {
 }
 
 impl Stamps {
-    /// A run's table of the inputs under `root`, which holds no stamp yet.
+    /// A run's table of the inputs under `root`, which holds the [`loaded_stamp`] of each of the run's `loaded` files
+    /// that has one, under its name.
     #[must_use]
-    pub fn new(root: &Path) -> Self {
-        Self { root: root.to_path_buf(), inputs: Mutex::default(), folders: Mutex::default() }
+    pub fn new<'files>(root: &Path, loaded: impl IntoIterator<Item = &'files File>) -> Self {
+        let inputs = loaded
+            .into_iter()
+            .filter_map(|file| loaded_stamp(file).map(|input| (input.path.clone(), Some(input))))
+            .collect();
+
+        Self { root: root.to_path_buf(), inputs: Mutex::new(inputs), folders: Mutex::default() }
     }
 
     /// The root the inputs' paths are under.
