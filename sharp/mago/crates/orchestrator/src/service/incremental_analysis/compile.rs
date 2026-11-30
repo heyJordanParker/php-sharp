@@ -4517,7 +4517,7 @@ mod tests {
                         &service.file_states.get(file_id)?.reads.extension,
                     ))
                 })
-                .flat_map(|(name, reads)| [(name, &reads.issues.symbols), (name, &reads.code.symbols)])
+                .flat_map(|(name, reads)| [(name, &*reads.issues.symbols), (name, &*reads.code.symbols)])
                 .collect();
             let (mut invalid_files, extension_symbol_changed) = service.codebase.mark_safe_symbols(
                 &diff,
