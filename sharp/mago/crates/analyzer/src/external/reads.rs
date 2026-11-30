@@ -7,6 +7,7 @@ use std::hash::Hasher;
 
 use foldhash::HashMap;
 use foldhash::HashSet;
+use foldhash::fast::RandomState;
 
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::symbol::SymbolIdentifier;
@@ -14,6 +15,7 @@ use mago_database::file::FileId;
 use mago_extension::Value;
 use mago_extension::ValueReader;
 use mago_extension::ValueWriter;
+use mago_word::StableMap;
 use mago_word::Word;
 use mago_word::ascii_lowercase_word;
 use mago_word::empty_word;
@@ -92,6 +94,14 @@ impl ResponseReads {
             code: SentReads::decode(reader)?,
             loads: ClassLoads::decode(reader)?,
         })
+    }
+
+    /// Takes the answer of each listing the lists this response sends whole read, against `codebase`, the codebase the
+    /// callbacks read. A list named by its number was answered when its worker sent it, in the same session.
+    pub(super) fn answer(&mut self, codebase: &CodebaseMetadata, session: &ExternalAnalysisSession) {
+        for reads in [&mut self.issues.reads, &mut self.code.reads].into_iter().flatten() {
+            reads.answer(codebase, session);
+        }
     }
 }
 
@@ -184,7 +194,7 @@ impl RecordedReads {
             let mut reads = FileReads::default();
             for list in numbers.iter().filter_map(|key| self.lists.get(key)) {
                 reads.symbols.extend(list.symbols.iter().copied());
-                reads.listings.extend(list.listings.iter().copied());
+                reads.listings.extend(&list.listings);
             }
 
             reads
@@ -289,8 +299,10 @@ pub struct FileReads {
     /// top-level symbols. A class-like stands for its members too: the invalidation cascade marks a
     /// class-like invalid when any of its members or ancestors changes signature.
     pub symbols: HashSet<SymbolIdentifier>,
-    /// The sets of names they read whole.
-    pub listings: HashSet<Listing>,
+    /// The sets of names they read whole, each with the answer the read got, as [`Listing::answer`] hashes it against
+    /// the codebase the read was made on. A later analysis compares that answer, never one taken after an edit, since
+    /// a host can keep what it read in its own memory.
+    pub listings: StableMap<Listing, u64, RandomState>,
 }
 
 /// A set of names a hook or provider read whole, which changes when a name joins or leaves it.
@@ -328,11 +340,19 @@ impl FileReads {
     /// Whether these reads hold every read of `other`.
     #[must_use]
     pub fn includes(&self, other: &FileReads) -> bool {
-        other.symbols.is_subset(&self.symbols) && other.listings.is_subset(&self.listings)
+        other.symbols.is_subset(&self.symbols)
+            && other.listings.keys().all(|listing| self.listings.contains_key(listing))
+    }
+
+    /// Takes the answer of each listing these reads read against `codebase`, the codebase they were made on.
+    pub(super) fn answer(&mut self, codebase: &CodebaseMetadata, session: &ExternalAnalysisSession) {
+        for (listing, answer) in &mut self.listings {
+            *answer = listing.answer(codebase, session);
+        }
     }
 
     /// Reads a list of reads as the SDK writes it: a count, then each read's codebase query
-    /// operation, argument, and name.
+    /// operation, argument, and name. Each listing it reads has no answer until [`FileReads::answer`] takes it.
     pub(super) fn decode(reader: &mut ValueReader<'_>) -> Result<Self, ExternalAnalyzerError> {
         let mut reads = Self::default();
         for _ in 0..reader.read_count("codebase reads", MAXIMUM_READS)? {
@@ -358,25 +378,25 @@ impl FileReads {
                 self.symbols.insert((word(name), empty_word()));
             }
             (metadata::LIST_CLASS_LIKES, filter) if filter <= metadata::ENUM => {
-                self.listings.insert(Listing::ClassLikes(filter));
+                self.listings.insert(Listing::ClassLikes(filter), 0);
             }
             (metadata::LIST_FUNCTIONS, 0) => {
-                self.listings.insert(Listing::Functions);
+                self.listings.insert(Listing::Functions, 0);
             }
             (metadata::LIST_CONSTANTS, 0) => {
-                self.listings.insert(Listing::Constants);
+                self.listings.insert(Listing::Constants, 0);
             }
             (metadata::GET_CLASS_LIKE_RELATIONS, metadata::DIRECT_DESCENDANTS) if !name.is_empty() => {
-                self.listings.insert(Listing::DirectDescendants(word(name)));
+                self.listings.insert(Listing::DirectDescendants(word(name)), 0);
             }
             (metadata::GET_CLASS_LIKE_RELATIONS, metadata::ALL_DESCENDANTS) if !name.is_empty() => {
-                self.listings.insert(Listing::Descendants(word(name)));
+                self.listings.insert(Listing::Descendants(word(name)), 0);
             }
             (metadata::CHECK_EXISTENCE, metadata::EXISTS_NAMESPACE) if !name.is_empty() => {
-                self.listings.insert(Listing::Namespace(word(name)));
+                self.listings.insert(Listing::Namespace(word(name)), 0);
             }
             (metadata::FIND_METHODS, 0) => {
-                self.listings.insert(Listing::Methods(metadata::method_search(name)?));
+                self.listings.insert(Listing::Methods(metadata::method_search(name)?), 0);
             }
             _ => {
                 return Err(protocol(format!(
@@ -521,6 +541,11 @@ mod tests {
         Ok(recorded.into_session_reads())
     }
 
+    /// The listings `reads` read.
+    fn listed(reads: &FileReads) -> HashSet<Listing> {
+        reads.listings.keys().copied().collect()
+    }
+
     /// What the callbacks of one file read in one response.
     fn decoded(issues: &[(u8, &[u8])], code: &[(u8, &[u8])]) -> Result<ExtensionReads, ExternalAnalyzerError> {
         let reads = recorded(&[(b"a.php", written_with(issues, code, 0, &[]))])?;
@@ -565,7 +590,7 @@ mod tests {
         assert_eq!(reads.issues.symbols, HashSet::from_iter([(word(b"App\\Order"), empty_word())]));
         assert!(reads.issues.listings.is_empty());
         assert!(reads.code.symbols.is_empty());
-        assert_eq!(reads.code.listings, HashSet::from_iter([Listing::Functions]));
+        assert_eq!(listed(&reads.code), HashSet::from_iter([Listing::Functions]));
         assert!(decoded(&[], &[]).expect("two empty lists").is_empty());
     }
 
@@ -602,7 +627,7 @@ mod tests {
             reads.files[&FileId::new(b"c.php")].code.symbols,
             HashSet::from_iter([(word(b"LIMIT"), empty_word())])
         );
-        assert_eq!(reads.files[&FileId::new(b"a.php")].code.listings, HashSet::from_iter([Listing::Functions]));
+        assert_eq!(listed(&reads.files[&FileId::new(b"a.php")].code), HashSet::from_iter([Listing::Functions]));
     }
 
     /// A list named by a number its worker never sent in the session is refused, since Mago can't know what it read.
@@ -633,7 +658,7 @@ mod tests {
         reads.record(metadata::GET_CLASS_LIKE_RELATIONS, metadata::ALL_DESCENDANTS, b"App\\Line").expect("a read");
 
         assert_eq!(
-            reads.listings,
+            listed(&reads),
             HashSet::from_iter([
                 Listing::DirectDescendants(word(b"App\\Order")),
                 Listing::Descendants(word(b"App\\Line")),
@@ -647,7 +672,7 @@ mod tests {
         let mut reads = decoded(&[(metadata::LIST_CONSTANTS, b"")], &[]).expect("a constant listing");
         reads.extend(decoded(&[], &[(metadata::GET_CONSTANTS, b"LIMIT")]).expect("a constant"));
 
-        assert_eq!(reads.issues.listings, HashSet::from_iter([Listing::Constants]));
+        assert_eq!(listed(&reads.issues), HashSet::from_iter([Listing::Constants]));
         assert_eq!(reads.code.symbols, HashSet::from_iter([(word(b"LIMIT"), empty_word())]));
         assert!(!reads.is_empty());
     }

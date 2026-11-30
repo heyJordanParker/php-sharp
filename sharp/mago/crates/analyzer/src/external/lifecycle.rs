@@ -1414,7 +1414,7 @@ pub(super) fn decode_lifecycle_response(
     let rule_times = RuleTimes::decode(&mut reader)?;
     reader.finish()?;
     for (file_id, file_reads) in reads {
-        session.record_reads(file_id, file_reads)?;
+        session.record_reads(file_id, file_reads, codebase)?;
     }
     session.record_rule_times(rule_times, None);
 
@@ -1931,6 +1931,7 @@ mod tests {
     use mago_extension::ValueWriter;
     use mago_span::Span;
     use mago_syntax::cst::NodeKind;
+    use mago_word::StableMap;
     use mago_word::empty_word;
     use mago_word::word;
 
@@ -2299,7 +2300,7 @@ mod tests {
     fn a_lifecycle_response_records_each_read_for_the_file_it_names_or_the_before_analysis_hooks() {
         let class = |name: &[u8]| FileReads {
             symbols: HashSet::from_iter([(word(name), empty_word())]),
-            listings: HashSet::default(),
+            listings: StableMap::default(),
         };
         // A class-like read stays as written, for the codebase to key.
         let sorted = ExtensionReads { issues: class(b"Issue"), code: class(b"Code"), ..ExtensionReads::default() };
