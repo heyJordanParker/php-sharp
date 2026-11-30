@@ -127,9 +127,8 @@ type IncrementalScan<Snapshot> = ((FileId, CodebaseMetadata, Snapshot, Vec<mago_
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct FileState {
     content_hash: u64,
-    /// What each PHP# call of the file runs, by the call's range in order, as the file's last analysis resolved it,
-    /// once no `lowering_input` holds it: until then that input's map is the one copy. The file's part holds it apart
-    /// from the state, as [`WrittenCallTargets`] writes it.
+    /// What each PHP# call of the file runs, as the file's last analysis resolved it, held as the bytes the file's part
+    /// stores apart from the state once no `lowering_input` holds it: until then that input's map is the one copy.
     #[serde(skip)]
     call_targets: CallTargets,
     entry_keys: CodebaseEntryKeys,
@@ -163,11 +162,18 @@ struct FileState {
 }
 
 impl FileState {
-    /// Drops the file's lowering input, keeping the call targets it held as the state's compact copy.
-    fn release_lowering_input(&mut self) {
+    /// Drops the file's lowering input, keeping the call targets it held as the bytes the file's part stores, with
+    /// `codebase` naming each interface a `Defaults` trait's method belongs to.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OrchestratorError`] when the call targets do not encode.
+    fn release_lowering_input(&mut self, codebase: &CodebaseMetadata) -> Result<(), OrchestratorError> {
         if let Some(input) = self.lowering_input.take() {
-            self.call_targets = compact(input.into_call_targets());
+            self.call_targets = encoded_call_targets(input.call_targets(), codebase)?;
         }
+
+        Ok(())
     }
 }
 
@@ -236,26 +242,31 @@ pub fn content_hash(contents: &[u8]) -> u64 {
     xxhash_rust::xxh3::xxh3_64(contents)
 }
 
-/// What each PHP# call of a file runs, by the call's range, in order of the range, with no spare capacity.
-type CallTargets = Box<[((u32, u32), Box<[CallTarget]>)]>;
+/// What each PHP# call of a file runs, as the file's part stores it: the bytes of a [`SavedCallTargets`], which
+/// [`encoded_call_targets`] writes. They are empty for a file no analysis resolved a call of.
+type CallTargets = Box<[u8]>;
 
 /// What each PHP# call of a file runs, by the call's range, in order of the range, as [`saved_call_targets`] reads it.
 pub type SavedCallTargets = Vec<((u32, u32), Vec<CallTarget>)>;
 
-/// `call_targets` in order of the range, with no spare capacity, as a file's state keeps them once its analysis ends.
-fn compact(call_targets: HashMap<(u32, u32), Vec<CallTarget>>) -> CallTargets {
-    let mut compact: Vec<_> =
-        call_targets.into_iter().map(|(range, targets)| (range, targets.into_boxed_slice())).collect();
-    compact.sort_unstable_by_key(|(range, _)| *range);
-
-    compact.into_boxed_slice()
+/// The bytes of `call_targets` as a file's part stores them, which a file's state holds once its analysis ends, so the
+/// index costs what it stores.
+///
+/// # Errors
+///
+/// Returns [`OrchestratorError`] when the call targets do not encode.
+fn encoded_call_targets(
+    call_targets: &HashMap<(u32, u32), Vec<CallTarget>>,
+    codebase: &CodebaseMetadata,
+) -> Result<CallTargets, OrchestratorError> {
+    Ok(encode(&WrittenCallTargets { targets: call_targets, codebase })?.into_boxed_slice())
 }
 
-/// What each PHP# call of a file runs, as [`IncrementalAnalysisService::persist`] writes it into the file's part: by
-/// the call's range in order, and a method of an interface's `Defaults` trait, which holds the interface's default
-/// bodies, as the interface's own, since PHP# code never names the trait.
+/// What each PHP# call of a file runs, as [`encoded_call_targets`] writes it: by the call's range in order, and a
+/// method of an interface's `Defaults` trait, which holds the interface's default bodies, as the interface's own, since
+/// PHP# code never names the trait.
 struct WrittenCallTargets<'state> {
-    state: &'state FileState,
+    targets: &'state HashMap<(u32, u32), Vec<CallTarget>>,
     codebase: &'state CodebaseMetadata,
 }
 
@@ -288,16 +299,9 @@ impl serde::Serialize for WrittenCallTargets<'_> {
     {
         use serde::ser::SerializeSeq as _;
 
-        // A file a law reaches keeps its lowering input past the compile, so its map, sorted here, is still the one copy.
-        let entries: Vec<(&(u32, u32), &[CallTarget])> = match &self.state.lowering_input {
-            Some(input) => {
-                let mut entries: Vec<_> =
-                    input.call_targets().iter().map(|(range, targets)| (range, targets.as_slice())).collect();
-                entries.sort_unstable_by_key(|(range, _)| **range);
-                entries
-            }
-            None => self.state.call_targets.iter().map(|(range, targets)| (range, &**targets)).collect(),
-        };
+        let mut entries: Vec<(&(u32, u32), &[CallTarget])> =
+            self.targets.iter().map(|(range, targets)| (range, targets.as_slice())).collect();
+        entries.sort_unstable_by_key(|(range, _)| **range);
         let mut sequence = serializer.serialize_seq(Some(entries.len()))?;
         for (range, targets) in entries {
             sequence.serialize_element(&(range, WrittenTargets { targets, written: self }))?;
@@ -348,13 +352,22 @@ pub fn saved_call_targets(
         return Ok(None);
     };
     let bytes = objects.read_blob(id).map_err(not_read)?;
-    let (owner, _) = bincode::serde::decode_from_slice::<Option<(FileId, SavedCallTargets, u64)>, _>(
-        &bytes,
-        bincode::config::standard(),
-    )
-    .map_err(|error| OrchestratorError::General(format!("The analysis's part of {file} does not decode: {error}.")))?;
+    let not_decoded =
+        |error| OrchestratorError::General(format!("The analysis's part of {file} does not decode: {error}."));
+    let (owner, _) =
+        bincode::serde::decode_from_slice::<Option<(FileId, CallTargets, u64)>, _>(&bytes, bincode::config::standard())
+            .map_err(not_decoded)?;
+    let Some((_, call_targets, content_hash)) = owner else {
+        return Ok(None);
+    };
+    if call_targets.is_empty() {
+        return Ok(Some((content_hash, Vec::new())));
+    }
+    let (call_targets, _) =
+        bincode::serde::decode_from_slice::<SavedCallTargets, _>(&call_targets, bincode::config::standard())
+            .map_err(not_decoded)?;
 
-    Ok(owner.map(|(_, call_targets, content_hash)| (content_hash, call_targets)))
+    Ok(Some((content_hash, call_targets)))
 }
 
 /// The bytes of `value`, as an analysis's tree stores it.
@@ -1022,17 +1035,26 @@ impl IncrementalAnalysisService {
             Some(plain) => self.hosted_parts(plain, &owners),
             None => (owners.iter().map(|_| (None, None)).collect(), Vec::new()),
         };
-        type Head<'state> = Option<(FileId, WrittenCallTargets<'state>, Shared<FileState>, Option<Shared<HostedFile>>)>;
-        let named: Vec<(Vec<u8>, Head, CodebaseMetadata, Option<CodebaseMetadata>)> = owners
+        type Head<'state> = Option<(FileId, Cow<'state, [u8]>, Shared<FileState>, Option<Shared<HostedFile>>)>;
+        let mut named: Vec<(Vec<u8>, Head, CodebaseMetadata, Option<CodebaseMetadata>)> = owners
             .iter()
             .zip(hosted)
             .zip(parts)
             .map(|(((file_id, state), (file, hosted_part)), part)| {
-                let written = WrittenCallTargets { state, codebase };
-                (part_name(**file_id), Some((**file_id, written, Shared::clone(state), file)), part, hosted_part)
+                // A file a law reaches keeps its lowering input past the compile, so its map is still the one copy.
+                let call_targets = match &state.lowering_input {
+                    Some(input) => Cow::Owned(encoded_call_targets(input.call_targets(), codebase)?.into_vec()),
+                    None => Cow::Borrowed(&*state.call_targets),
+                };
+                Ok((
+                    part_name(**file_id),
+                    Some((**file_id, call_targets, Shared::clone(state), file)),
+                    part,
+                    hosted_part,
+                ))
             })
-            .chain(std::iter::once((SHARED.to_vec(), None, shared, None)))
-            .collect();
+            .collect::<Result<_, OrchestratorError>>()?;
+        named.push((SHARED.to_vec(), None, shared, None));
         let mut last = self.stored.lock().unwrap_or_else(PoisonError::into_inner);
         let previous = &*last;
         let stored: Vec<(Vec<u8>, StoredPart, bool)> = named
@@ -1825,10 +1847,14 @@ impl IncrementalAnalysisService {
     /// service holds only each field whose value changed, so a state equal to it stays the entry a store last held.
     /// The effect summaries, project issues, parse issues and call targets stay, since this run's project passes,
     /// [`Self::store_parse_issues`] and [`Self::store_call_targets`] give each analyzed file all four.
-    fn take_file_state(&mut self, file_id: FileId, state: FileState) {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OrchestratorError`] when the call targets of a lowering input it drops do not encode.
+    fn take_file_state(&mut self, file_id: FileId, state: FileState) -> Result<(), OrchestratorError> {
         let Some(held) = self.file_states.get_mut(&file_id) else {
             self.file_states.insert(file_id, Shared::new(state));
-            return;
+            return Ok(());
         };
         if held.content_hash != state.content_hash {
             held.content_hash = state.content_hash;
@@ -1859,7 +1885,7 @@ impl IncrementalAnalysisService {
                 held.lowering_input = Some(input);
                 held.call_targets = CallTargets::default();
             }
-            None if held.lowering_input.is_some() => held.release_lowering_input(),
+            None if held.lowering_input.is_some() => held.release_lowering_input(&self.codebase)?,
             None => {}
         }
         if held.reaches_extension != state.reaches_extension {
@@ -1868,6 +1894,8 @@ impl IncrementalAnalysisService {
         if held.named_namespace_classes != state.named_namespace_classes {
             held.named_namespace_classes = state.named_namespace_classes;
         }
+
+        Ok(())
     }
 
     /// Caches the errors of each package's PHP# file this run summarized.
@@ -2271,7 +2299,7 @@ impl IncrementalAnalysisService {
         // What the last analysis gave the lowering holds for the files it saw, and this one may change any of them.
         for state in self.file_states.values_mut() {
             if state.lowering_input.is_some() {
-                state.release_lowering_input();
+                state.release_lowering_input(&self.codebase)?;
             }
         }
 
@@ -2954,7 +2982,7 @@ impl IncrementalAnalysisService {
                         reaches_extension: false,
                         named_namespace_classes: named_by_file.remove(&file_id).unwrap_or_default(),
                     },
-                );
+                )?;
             }
             self.store_project_passes(per_file_effect_summaries, per_file_project_issues);
             self.store_package_errors(per_file_package_errors);
@@ -3286,7 +3314,7 @@ impl IncrementalAnalysisService {
                     reaches_extension: false,
                     named_namespace_classes: named_by_file.remove(&file_id).unwrap_or_default(),
                 },
-            );
+            )?;
         }
         self.store_project_passes(per_file_effect_summaries, per_file_project_issues);
         self.store_package_errors(per_file_package_errors);
@@ -3948,7 +3976,7 @@ impl IncrementalAnalysisService {
                     let reaches = reaches_extension(codebase, &analysis_result.symbol_references);
                     (None, Some((artifacts.into_lowering_input(), reaches)))
                 } else {
-                    (Some(compact(artifacts.into_call_targets())), None)
+                    (Some(encoded_call_targets(&artifacts.into_call_targets(), codebase)?), None)
                 };
 
                 Ok((
