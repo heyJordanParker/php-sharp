@@ -197,7 +197,7 @@ ValueError: `Date` takes a day of the calendar, and 2026-0-1 is not one.
 LogicException: `Date.parse` reads an ISO-8601 day, such as "2026-10-22", and "2026-1-1" is not.
 LogicException: `Instant.parse` reads ISO-8601 with an offset, such as "2026-10-22T18:30:00Z", and "yesterday" is not.
 ValueError: `Instant` takes a nanosecond from 0 to 999999999, and it is outside that range.
-ValueError: `TimeZone` takes a name from the time zone database, such as "Europe/Sofia", or an offset from -18:00 to +18:00, such as "+03:00", and "Nowhere/City" is neither. `TimeZone.tryOf` gives null for it instead.
+ValueError: `TimeZone` takes a name from the time zone database, such as "Europe/Sofia", or an offset from -18:00 to +18:00, such as "+03:00", and "Nowhere/City" is neither. `TimeZone.parse` gives an `Err` for it instead.
 LogicException: `DateTime.parse` reads ISO-8601 with an offset and a zone, such as "2026-10-22T21:30:00+03:00[Europe/Sofia]", and "2026-10-22T21:30:00+02:00[Europe/Sofia]" is not.
 LogicException: `Duration.parse` reads ISO-8601, such as "PT1H30M", and "one hour" is not.
 ValueError: `toDateTime` needs a zone such as "Europe/Sofia" or an offset such as "+03:00", and "EEST" is an abbreviation, not a zone of the time zone database. `toInstant()` keeps the instant without a zone.

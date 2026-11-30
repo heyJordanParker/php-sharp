@@ -16,7 +16,6 @@ use foldhash::HashMap;
 use foldhash::HashSet;
 use foldhash::fast::FixedState;
 use mago_word::StableMap;
-use mago_word::StableSet;
 use rayon::prelude::*;
 
 use mago_allocator::LocalArena;
@@ -174,8 +173,8 @@ impl FileState {
 /// What one file's analysis read from the codebase.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct AnalysisReads {
-    /// The sets the file's own analysis read whole.
-    listings: StableSet<Listing, FixedState>,
+    /// The sets the file's own analysis read whole, each with the answer it got from the codebase that analysis read.
+    listings: StableMap<Listing, u64, FixedState>,
     /// What the extension callbacks read while Mago analyzed it.
     extension: ExtensionReads,
 }
@@ -189,7 +188,7 @@ struct Persisted<'state> {
     /// The codebase without the parts the tree's other blobs hold: what no file owns and no copy of a codebase shares,
     /// as the derived maps and the prelude's constants.
     codebase: Cow<'state, CodebaseMetadata>,
-    before_analysis_reads: Cow<'state, ExtensionReads>,
+    pass_reads: Cow<'state, ExtensionReads>,
     codebase_issues: Cow<'state, IssueCollection>,
     lifecycle_issues: Cow<'state, IssueCollection>,
     namespace_classes: Cow<'state, NamespaceClasses>,
@@ -524,7 +523,7 @@ impl HostedFile {
 struct HostedProject<'state> {
     autoloaded: Vec<PathBuf>,
     references: Option<ReferenceGraphs<'state>>,
-    before_analysis_reads: Option<Cow<'state, ExtensionReads>>,
+    pass_reads: Option<Cow<'state, ExtensionReads>>,
     codebase_issues: Option<Cow<'state, IssueCollection>>,
     lifecycle_issues: Option<Cow<'state, IssueCollection>>,
     namespace_classes: Option<Cow<'state, NamespaceClasses>>,
@@ -576,7 +575,7 @@ struct PlainLayer {
     native_symbol_references: SymbolReferences,
     external_symbol_references: SymbolReferences,
     late_symbol_references: SymbolReferences,
-    before_analysis_reads: ExtensionReads,
+    pass_reads: ExtensionReads,
     codebase_issues: IssueCollection,
     lifecycle_issues: IssueCollection,
     namespace_classes: NamespaceClasses,
@@ -617,8 +616,8 @@ struct SelectiveAnalysisOutput {
     late_symbol_references: SymbolReferences,
     late_symbol_references_by_file: HashMap<FileId, SymbolReferences>,
     reads_by_file: HashMap<FileId, AnalysisReads>,
-    /// What the before-analysis hooks read, for every file.
-    before_analysis_reads: ExtensionReads,
+    /// What the before-analysis hooks and every callback of the hosts' pass read, for every file.
+    pass_reads: ExtensionReads,
     /// The entries of the workers' class logs the analysis's responses reported.
     class_logs: ClassLogs,
     per_file_issues: HashMap<FileId, IssueCollection>,
@@ -663,8 +662,9 @@ pub struct IncrementalAnalysisService {
     settings: Settings,
     parser_settings: ParserSettings,
     file_states: HashMap<FileId, Shared<FileState>>,
-    /// What the before-analysis hooks read in the last analysis, which counts for every file.
-    before_analysis_reads: ExtensionReads,
+    /// What the before-analysis hooks and every callback of the hosts' pass read in the last analysis, which counts for
+    /// every file, since a host can answer a later file from what it read for an earlier one.
+    pass_reads: ExtensionReads,
     plugin_registry: Arc<PluginRegistry>,
     initialized: bool,
     codebase_issues: IssueCollection,
@@ -755,7 +755,7 @@ impl std::fmt::Debug for IncrementalAnalysisService {
             .field("settings", &self.settings)
             .field("parser_settings", &self.parser_settings)
             .field("file_states", &format_args!("{} tracked files", self.file_states.len()))
-            .field("before_analysis_reads", &self.before_analysis_reads)
+            .field("pass_reads", &self.pass_reads)
             .field("plugin_registry", &"<Arc<PluginRegistry>>")
             .field("initialized", &self.initialized)
             .field("codebase_issues", &self.codebase_issues.len())
@@ -802,6 +802,17 @@ impl IncrementalAnalysisService {
         )
     }
 
+    /// Takes in what a pass read. A pass that ran the hosts on every file replaces the pass's reads with its own, which
+    /// brings them back to exact. Any other pass adds its reads to them, since a file it didn't run keeps the reads its
+    /// last pass made.
+    fn take_pass_reads(&mut self, pass_reads: ExtensionReads, every_file: bool) {
+        if every_file {
+            self.pass_reads = pass_reads;
+        } else {
+            self.pass_reads.extend(pass_reads);
+        }
+    }
+
     /// Ends a run that exits next: drops the plugin registry, which holds the extension hosts' processes, and the
     /// autoloader, and leaks the rest, which the process's exit frees at once.
     pub fn leak(mut self) {
@@ -842,7 +853,7 @@ impl IncrementalAnalysisService {
             settings,
             parser_settings,
             file_states: HashMap::default(),
-            before_analysis_reads: ExtensionReads::default(),
+            pass_reads: ExtensionReads::default(),
             plugin_registry,
             initialized: false,
             codebase_issues: IssueCollection::default(),
@@ -1069,7 +1080,7 @@ impl IncrementalAnalysisService {
             })
             .collect::<Result<_, OrchestratorError>>()?;
 
-        let before_analysis_reads = plain.map_or(&self.before_analysis_reads, |plain| &plain.before_analysis_reads);
+        let pass_reads = plain.map_or(&self.pass_reads, |plain| &plain.pass_reads);
         let codebase_issues = plain.map_or(&self.codebase_issues, |plain| &plain.codebase_issues);
         let lifecycle_issues = plain.map_or(&self.lifecycle_issues, |plain| &plain.lifecycle_issues);
         let namespace_classes = plain.map_or(&self.namespace_classes, |plain| &plain.namespace_classes);
@@ -1081,7 +1092,7 @@ impl IncrementalAnalysisService {
         let refinements = plain.map_or(&self.refinements, |plain| &plain.refinements);
         let state = Persisted {
             codebase: Cow::Owned(rest),
-            before_analysis_reads: Cow::Borrowed(before_analysis_reads),
+            pass_reads: Cow::Borrowed(pass_reads),
             codebase_issues: Cow::Borrowed(codebase_issues),
             lifecycle_issues: Cow::Borrowed(lifecycle_issues),
             namespace_classes: Cow::Borrowed(namespace_classes),
@@ -1129,7 +1140,7 @@ impl IncrementalAnalysisService {
                         || own.external != references.external
                         || own.late != references.late)
                         .then_some(own),
-                    before_analysis_reads: apart(&self.before_analysis_reads, before_analysis_reads),
+                    pass_reads: apart(&self.pass_reads, pass_reads),
                     codebase_issues: apart(&self.codebase_issues, codebase_issues),
                     lifecycle_issues: apart(&self.lifecycle_issues, lifecycle_issues),
                     namespace_classes: apart(&self.namespace_classes, namespace_classes),
@@ -1341,7 +1352,7 @@ impl IncrementalAnalysisService {
             self.external_symbol_references = references.external.into_owned();
             self.late_symbol_references = references.late.into_owned();
         }
-        self.before_analysis_reads = state.before_analysis_reads.into_owned();
+        self.pass_reads = state.pass_reads.into_owned();
         self.codebase_issues = state.codebase_issues.into_owned();
         self.lifecycle_issues = state.lifecycle_issues.into_owned();
         self.namespace_classes = state.namespace_classes.into_owned();
@@ -1421,7 +1432,7 @@ impl IncrementalAnalysisService {
             native_symbol_references: std::mem::take(&mut self.native_symbol_references),
             external_symbol_references: std::mem::take(&mut self.external_symbol_references),
             late_symbol_references: std::mem::take(&mut self.late_symbol_references),
-            before_analysis_reads: std::mem::take(&mut self.before_analysis_reads),
+            pass_reads: std::mem::take(&mut self.pass_reads),
             codebase_issues: std::mem::take(&mut self.codebase_issues),
             lifecycle_issues: std::mem::take(&mut self.lifecycle_issues),
             namespace_classes: self.namespace_classes.clone(),
@@ -1493,7 +1504,7 @@ impl IncrementalAnalysisService {
         let HostedProject {
             autoloaded: _,
             references,
-            before_analysis_reads,
+            pass_reads,
             codebase_issues,
             lifecycle_issues,
             namespace_classes,
@@ -1527,7 +1538,7 @@ impl IncrementalAnalysisService {
                 self.late_symbol_references = plain.late_symbol_references.clone();
             }
         }
-        self.before_analysis_reads = or_plain(before_analysis_reads, &plain.before_analysis_reads);
+        self.pass_reads = or_plain(pass_reads, &plain.pass_reads);
         self.codebase_issues = or_plain(codebase_issues, &plain.codebase_issues);
         self.lifecycle_issues = or_plain(lifecycle_issues, &plain.lifecycle_issues);
         self.namespace_classes = or_plain(namespace_classes, &plain.namespace_classes);
@@ -1546,8 +1557,8 @@ impl IncrementalAnalysisService {
 
     /// Takes in that the compiled files of `classes`, each a lowercase class name, changed: starts again each extension
     /// interpreter that loaded one or failed to, since PHP declares a class once, and gives up what the last analysis found
-    /// in each file whose extension callbacks read one, and in each file that declares one when the before-analysis
-    /// hooks read one, so the next [`analyze_incremental()`](Self::analyze_incremental) given the returned files
+    /// in each file whose extension callbacks read one, and in each file that declares one when the pass's reads read
+    /// one, so the next [`analyze_incremental()`](Self::analyze_incremental) given the returned files
     /// analyzes them again. A callback reads every class its worker loaded before it ran.
     ///
     /// # Errors
@@ -1562,7 +1573,7 @@ impl IncrementalAnalysisService {
         self.plugin_registry
             .reload_external_workers_holding(&names)
             .map_err(mago_analyzer::error::AnalysisError::from)?;
-        let declaring: HashSet<FileId> = if self.class_logs.read_any(&self.before_analysis_reads, classes) {
+        let declaring: HashSet<FileId> = if self.class_logs.read_any(&self.pass_reads, classes) {
             self.codebase
                 .class_likes
                 .values()
@@ -2168,7 +2179,7 @@ impl IncrementalAnalysisService {
             late_symbol_references,
             late_symbol_references_by_file,
             mut reads_by_file,
-            before_analysis_reads,
+            pass_reads,
             class_logs,
             per_file_issues,
             per_file_parse_issues,
@@ -2188,7 +2199,7 @@ impl IncrementalAnalysisService {
         )?;
         self.analyzed_files = per_file_issues.keys().copied().collect();
         self.last_change = None;
-        self.before_analysis_reads = before_analysis_reads;
+        self.take_pass_reads(pass_reads, true);
         self.class_logs.extend(class_logs);
         self.external_symbol_references = external_symbol_references;
         self.late_symbol_references = late_symbol_references;
@@ -2856,7 +2867,7 @@ impl IncrementalAnalysisService {
                 late_symbol_references,
                 mut late_symbol_references_by_file,
                 mut reads_by_file,
-                before_analysis_reads,
+                pass_reads,
                 class_logs,
                 mut per_file_issues,
                 per_file_parse_issues,
@@ -2874,7 +2885,7 @@ impl IncrementalAnalysisService {
                 &files_to_skip,
                 false,
             )?;
-            self.before_analysis_reads = before_analysis_reads;
+            self.take_pass_reads(pass_reads, files_to_skip.is_empty());
             self.class_logs.extend(class_logs);
             self.analyzed_files = per_file_issues.keys().copied().collect();
             self.last_change = Some(PassChange { deleted, diff: changed, modules: changed_modules });
@@ -2971,25 +2982,8 @@ impl IncrementalAnalysisService {
             return Ok(analysis_result);
         }
 
-        let before_analysis_reads = before_analysis_reads(&self.before_analysis_reads);
+        let pass_reads = pass_reads(&self.pass_reads);
         let session = self.external_session();
-        let listings_before: HashMap<Listing, u64> = unchanged_file_ids
-            .iter()
-            .filter_map(|file_id| self.file_states.get(file_id))
-            .flat_map(|state| {
-                state
-                    .reads
-                    .listings
-                    .iter()
-                    .chain(&state.reads.extension.issues.listings)
-                    .chain(&state.reads.extension.code.listings)
-            })
-            .chain(&before_analysis_reads.listings)
-            .copied()
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .map(|listing| (listing, listing.answer(&self.codebase, &session)))
-            .collect();
         // The analyzer refuses a class-like whose full name is also a namespace (spec section 23), on either side, so a
         // file is analyzed again when a class-like it declares names the namespace of a class-like scanned again, or
         // lies in the namespace a class-like scanned again names. A namespace matches in any case, whatever case each
@@ -3043,12 +3037,8 @@ impl IncrementalAnalysisService {
             .filter_map(|(file_id, name)| Some((*name, &self.file_states.get(file_id)?.reads.extension)))
             .flat_map(|(name, reads)| [(name, &*reads.issues.symbols), (name, &*reads.code.symbols)])
             .collect();
-        let (mut invalid_files, extension_symbol_changed) = merged_codebase.mark_safe_symbols(
-            &diff,
-            &self.native_symbol_references,
-            &before_analysis_reads.symbols,
-            &file_reads,
-        );
+        let (mut invalid_files, extension_symbol_changed) =
+            merged_codebase.mark_safe_symbols(&diff, &self.native_symbol_references, &pass_reads.symbols, &file_reads);
 
         let mut safe_symbols = std::mem::take(&mut merged_codebase.safe_symbols);
         safe_symbols.retain(|name| !scanned_classes.contains(name));
@@ -3069,14 +3059,28 @@ impl IncrementalAnalysisService {
             safe_symbol_members,
             dirty_symbols,
         );
-        let changed_listings: HashSet<Listing> = listings_before
+        // Each listing read records the answer it got, so a file runs again when the edited codebase answers one of its
+        // listings apart from that, whatever codebase this service held before the edit.
+        let answers: HashMap<Listing, u64> = unchanged_file_ids
+            .iter()
+            .filter_map(|file_id| self.file_states.get(file_id))
+            .flat_map(|state| {
+                state
+                    .reads
+                    .listings
+                    .keys()
+                    .chain(state.reads.extension.issues.listings.keys())
+                    .chain(state.reads.extension.code.listings.keys())
+            })
+            .chain(pass_reads.listings.keys())
+            .copied()
+            .collect::<HashSet<_>>()
             .into_iter()
-            .filter(|(listing, answer)| listing.answer(&merged_codebase, &session) != *answer)
-            .map(|(listing, _)| listing)
+            .map(|listing| (listing, listing.answer(&merged_codebase, &session)))
             .collect();
-        // Every file counts the before-analysis hooks' reads as its own, so a change to one runs every file again.
-        let extension_read_changed = extension_symbol_changed
-            || before_analysis_reads.listings.iter().any(|listing| changed_listings.contains(listing));
+        let answered_apart = |(listing, answer): (&Listing, &u64)| answers.get(listing) != Some(answer);
+        // Every file counts the pass's reads as its own, so a change to one runs every file again.
+        let extension_read_changed = extension_symbol_changed || pass_reads.listings.iter().any(answered_apart);
         let in_changed_module_namespace = |name: &mago_word::Word| {
             changed_module_namespaces.contains(&mago_word::empty_word())
                 || namespaces_of(name).iter().any(|namespace| changed_module_namespaces.contains(namespace))
@@ -3090,7 +3094,7 @@ impl IncrementalAnalysisService {
                         .iter()
                         .chain(&state.reads.extension.issues.listings)
                         .chain(&state.reads.extension.code.listings)
-                        .any(|listing| changed_listings.contains(listing))
+                        .any(answered_apart)
                     || !changed_module_namespaces.is_empty()
                         && (!state.entry_keys.modules.is_empty()
                             || state
@@ -3188,7 +3192,7 @@ impl IncrementalAnalysisService {
             late_symbol_references,
             mut late_symbol_references_by_file,
             mut reads_by_file,
-            before_analysis_reads,
+            pass_reads,
             class_logs,
             mut per_file_issues,
             per_file_parse_issues,
@@ -3208,7 +3212,7 @@ impl IncrementalAnalysisService {
         )?;
         self.analyzed_files = per_file_issues.keys().copied().collect();
         self.last_change = Some(PassChange { deleted, diff: changed, modules: changed_modules });
-        self.before_analysis_reads = before_analysis_reads;
+        self.take_pass_reads(pass_reads, files_to_skip.is_empty());
         self.class_logs.extend(class_logs);
         self.external_symbol_references = external_symbol_references;
         self.late_symbol_references = late_symbol_references;
@@ -3998,6 +4002,7 @@ impl IncrementalAnalysisService {
         let mut per_file_package_errors: HashMap<FileId, IssueCollection> = HashMap::default();
 
         let mut per_file_call_targets: HashMap<FileId, CallTargets> = HashMap::default();
+        let listing_session = std::cell::OnceCell::new();
         for (file_id, result, parse_issues, snapshot, effect_summaries, listings, lowering_input, call_targets) in
             results
         {
@@ -4016,10 +4021,12 @@ impl IncrementalAnalysisService {
                 per_file_call_targets.insert(file_id, call_targets);
             }
             if !listings.is_empty() {
-                reads_by_file.insert(
-                    file_id,
-                    AnalysisReads { listings: listings.into_iter().collect(), ..AnalysisReads::default() },
-                );
+                let session = external_session
+                    .as_deref()
+                    .unwrap_or_else(|| listing_session.get_or_init(|| self.external_session()));
+                let listings =
+                    listings.into_iter().map(|listing| (listing, listing.answer(codebase, session))).collect();
+                reads_by_file.insert(file_id, AnalysisReads { listings, ..AnalysisReads::default() });
             }
             snapshots.extend(snapshot);
         }
@@ -4196,7 +4203,12 @@ impl IncrementalAnalysisService {
 
         let SessionReads { files, before_analysis, class_logs } =
             external_session.map(|session| session.take_reads()).unwrap_or_default();
+        // A host can keep what it read for one file in its own memory and answer a later file from it, a read Mago
+        // never sees, so every read of the pass joins the before-analysis hooks' in the one set every file counts as
+        // its own.
+        let mut pass_reads = before_analysis;
         for (file_id, reads) in files {
+            pass_reads.extend(reads.clone());
             reads_by_file.entry(file_id).or_default().extension = reads;
         }
         analysis.end();
@@ -4208,7 +4220,7 @@ impl IncrementalAnalysisService {
             late_symbol_references,
             late_symbol_references_by_file,
             reads_by_file,
-            before_analysis_reads: before_analysis,
+            pass_reads,
             class_logs,
             per_file_issues,
             per_file_parse_issues,
@@ -4515,20 +4527,21 @@ fn extensions_in(codebase: &CodebaseMetadata, file_id: FileId) -> Vec<(Word, Met
     extensions
 }
 
-/// What the before-analysis hooks read from the codebase in the last analysis, which every file counts as its own:
-/// such a hook runs once, before any file, so what it read may decide any file's results.
-fn before_analysis_reads(before_analysis: &ExtensionReads) -> FileReads {
-    let mut reads = before_analysis.code.clone();
-    reads.extend(before_analysis.issues.clone());
+/// What the last analysis's pass read from the codebase, which every file counts as its own: the before-analysis
+/// hooks', which run once, before any file, and every callback's of the hosts' pass, since a host can answer a later
+/// file from what it read for an earlier one. So what the pass read may decide any file's results.
+fn pass_reads(pass: &ExtensionReads) -> FileReads {
+    let mut reads = pass.code.clone();
+    reads.extend(pass.issues.clone());
 
     reads
 }
 
-/// Every read the extension hooks, issue filters and providers made in the last analysis, the before-analysis hooks'
-/// and each file's together.
-fn extension_reads(file_states: &HashMap<FileId, Shared<FileState>>, before_analysis: &ExtensionReads) -> FileReads {
-    let mut reads = code_reads(file_states, before_analysis);
-    reads.extend(before_analysis.issues.clone());
+/// Every read the extension hooks, issue filters and providers made in the last analysis, the pass's and each file's
+/// together.
+fn extension_reads(file_states: &HashMap<FileId, Shared<FileState>>, pass: &ExtensionReads) -> FileReads {
+    let mut reads = code_reads(file_states, pass);
+    reads.extend(pass.issues.clone());
     for state in file_states.values() {
         reads.extend(state.reads.extension.issues.clone());
     }
@@ -4536,10 +4549,10 @@ fn extension_reads(file_states: &HashMap<FileId, Shared<FileState>>, before_anal
     reads
 }
 
-/// Every read the plugins that register a provider made in the last analysis, in any callback, the before-analysis
-/// ones' and each file's together, which can change the analyzed code.
-fn code_reads(file_states: &HashMap<FileId, Shared<FileState>>, before_analysis: &ExtensionReads) -> FileReads {
-    let mut reads = before_analysis.code.clone();
+/// Every read the plugins that register a provider made in the last analysis, in any callback, the pass's and each
+/// file's together, which can change the analyzed code.
+fn code_reads(file_states: &HashMap<FileId, Shared<FileState>>, pass: &ExtensionReads) -> FileReads {
+    let mut reads = pass.code.clone();
     for state in file_states.values() {
         reads.extend(state.reads.extension.code.clone());
     }

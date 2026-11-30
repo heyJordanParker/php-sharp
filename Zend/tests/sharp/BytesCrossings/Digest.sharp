@@ -4,7 +4,7 @@ import Sharp.Encoding.Hex;
 
 public class Digest
 {
-    public virtual Bytes raw() => Hex.decode("ff00b1");
+    public virtual Bytes raw() => Hex.decode("ff00b1").unwrap();
 
     public static string shown(Digest digest) => Hex.encode(digest.raw());
 }

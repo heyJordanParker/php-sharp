@@ -4776,7 +4776,7 @@ fn a_plain_php_subclass_of_a_sharp_override_meets_the_type_the_override_writes()
 /// the engine links it, and `int` doesn't.
 #[test]
 fn a_plain_php_subclass_of_a_method_that_returns_bytes_may_return_a_string() {
-    let digest = "namespace Demo;\n\nimport Sharp.Encoding.Hex;\n\npublic class Digest\n{\n    public virtual Bytes raw() => Hex.decode(\"ff00\");\n}\n";
+    let digest = "namespace Demo;\n\nimport Sharp.Encoding.Hex;\n\npublic class Digest\n{\n    public virtual Bytes raw() => Hex.decode(\"ff00\").unwrap();\n}\n";
     let short = |result: &str| -> &'static str {
         let value = if result == "string" { "\"\\x01\"" } else { "1" };
 
@@ -11825,8 +11825,8 @@ fn a_member_name_is_a_keyof_type_that_only_nameof_gives() {
             ),
         ]),
         [
-            "Invalid argument type for argument #1 of `Query.orderBy`: expected `keyof Order`, but found `string`.",
-            "Invalid argument type for argument #1 of `Query.sorts`: expected `keyof Order`, but found `string`.",
+            "Invalid argument type for argument #1 of `Shop.Query.orderBy`: expected `keyof Order`, but found `string`.",
+            "Invalid argument type for argument #1 of `Shop.Query.sorts`: expected `keyof Order`, but found `string`.",
         ]
     );
 }
@@ -24993,7 +24993,7 @@ fn an_override_keeps_a_bound_that_names_the_parents_type_parameter() {
     assert_eq!(
         each_file(explained, &sharp, &[]).concat(),
         [
-            "5:25 incompatible-parameter-type `LineRepository.count<TQuery>` must keep the bound `Query<Order>` of `Repository.count<TQuery>`. Bound `TQuery` by `Query<Order>`, as `Repository.count<TQuery>` does."
+            "5:25 incompatible-parameter-type `LineRepository.count<TQuery>` must keep the bound `Demo.Query<Order>` of `Repository.count<TQuery>`. Bound `TQuery` by `Demo.Query<Order>`, as `Repository.count<TQuery>` does."
         ]
     );
 }
@@ -25030,7 +25030,7 @@ fn a_default_body_keeps_a_bound_that_names_the_interfaces_type_parameter() {
 
     assert_eq!(
         each_file(messages, &sharp, &[]).concat(),
-        ["`OrderQuery` does not satisfy the bound `Query<Line>` of type parameter `TBox`."]
+        ["`OrderQuery` does not satisfy the bound `Demo.Query<Line>` of type parameter `TBox`."]
     );
 }
 
@@ -25133,7 +25133,7 @@ fn type_arguments_written_on_a_method_call_see_the_receivers_type_arguments() {
     assert_eq!(
         explained(("src/Demo/Report.sharp", sharp), &declared),
         [
-            "9:97 template-constraint-violation Type argument `Query<Line>` does not satisfy `Repository.count<TQuery>`'s `TQuery`. Supply a type contained by `Query<Order>`."
+            "9:97 template-constraint-violation Type argument `Demo.Query<Line>` does not satisfy `Repository.count<TQuery>`'s `TQuery`. Supply a type contained by `Demo.Query<Order>`."
         ]
     );
 }

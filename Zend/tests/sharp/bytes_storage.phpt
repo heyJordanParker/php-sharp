@@ -1,5 +1,5 @@
 --TEST--
-PHP# Bytes stores as standard base64 text, through toString() and Bytes.parse, every byte kept, and Bytes.parse throws ValueError on text that is not base64
+PHP# Bytes stores as standard base64 text, through toString() and Bytes.parse, every byte kept, and Base64.decode gives an Err on text that is not base64
 --FILE--
 <?php
 require __DIR__ . '/vendor/autoload.php';
@@ -9,7 +9,7 @@ use Demo\Library;
 var_dump(Library::stored("\xFB\xFF\x00a"), Library::restored('+/8AYQ=='), Library::encoded("\xFB\xFF\x00a"));
 try {
     Library::restored('@@');
-} catch (ValueError $error) {
+} catch (LogicException $error) {
     echo get_class($error), ': ', $error->getMessage(), "\n";
 }
 ?>
@@ -26,4 +26,4 @@ array(4) {
   int(97)
 }
 string(19) "{"data":"+/8AYQ=="}"
-ValueError: Base64.decode: the text is not valid base64
+LogicException: `Base64.decode` reads base64 text, such as "aGk=", and the text is not.

@@ -1,5 +1,5 @@
 --TEST--
-A PHP# class calls every method of Sharp.Encoding.Hex, and Hex.decode throws ValueError on text that is not hexadecimal, with no warning
+A PHP# class calls every method of Sharp.Encoding.Hex, and Hex.decode gives an Err on text that is not hexadecimal, with no warning
 --FILE--
 <?php
 require __DIR__ . '/vendor/autoload.php';
@@ -10,12 +10,12 @@ var_dump(HexCalls::encode('abc'), HexCalls::decode('616263'));
 
 try {
     HexCalls::decode('zz');
-} catch (ValueError $error) {
+} catch (LogicException $error) {
     echo get_class($error), ': ', $error->getMessage(), "\n";
 }
 
 // An error handler that turns the warnings PHP reports into exceptions, as Laravel's does, still gets the library's
-// ValueError.
+// Err.
 set_error_handler(function (int $level, string $message): bool {
     if (!(error_reporting() & $level)) {
         return false;
@@ -24,12 +24,12 @@ set_error_handler(function (int $level, string $message): bool {
 });
 try {
     HexCalls::decode('zz');
-} catch (ValueError|ErrorException $error) {
+} catch (LogicException|ErrorException $error) {
     echo get_class($error), ': ', $error->getMessage(), "\n";
 }
 ?>
 --EXPECT--
 string(6) "616263"
 string(3) "abc"
-ValueError: Hex.decode: the text is not hexadecimal with an even length
-ValueError: Hex.decode: the text is not hexadecimal with an even length
+LogicException: `Hex.decode` reads hexadecimal text of even length, such as "0aff", and the text is not.
+LogicException: `Hex.decode` reads hexadecimal text of even length, such as "0aff", and the text is not.

@@ -5,7 +5,7 @@ import Sharp.Encoding.Hex;
 
 public class ObjectCopy : ObjectSource
 {
-    public override Bytes raw() => Hex.decode("0d0e");
+    public override Bytes raw() => Hex.decode("0d0e").unwrap();
 
     public static string shown(ObjectCopy copy) => Hex.encode(copy.raw());
 }

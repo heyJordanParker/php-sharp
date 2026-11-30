@@ -9,7 +9,7 @@ public class TimeZoneCalls
 
     public static string utc() => TimeZone.utc.name;
 
-    public static string? named(string name) => TimeZone.tryOf(name)?.toString();
+    public static string? named(string name) => TimeZone.parse(name).ok()?.toString();
 
     public static int offsetMinutes(string name, string instant) => new TimeZone(name).offsetAt(Instant.parse(instant).unwrap()).minutes;
 }

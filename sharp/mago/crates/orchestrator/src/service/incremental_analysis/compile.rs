@@ -923,8 +923,8 @@ impl IncrementalAnalysisService {
         debug_assert!(
             session.as_ref().is_none_or(|session| {
                 let lowering = session.take_reads();
-                let held = super::code_reads(&self.file_states, &self.before_analysis_reads);
-                let held_issues = super::extension_reads(&self.file_states, &self.before_analysis_reads);
+                let held = super::code_reads(&self.file_states, &self.pass_reads);
+                let held_issues = super::extension_reads(&self.file_states, &self.pass_reads);
                 lowering
                     .files
                     .values()
@@ -1645,18 +1645,16 @@ impl IncrementalAnalysisService {
             file_reads.signatures.push(Read { name, fingerprint: hash });
         });
 
-        let session = self.external_session();
-        let answered = |listing: &Listing| Read {
-            name: word(listing_name(listing)),
-            fingerprint: listing.answer(&self.codebase, &session),
-        };
+        // A listing's fingerprint is the answer its read got, never one taken now, after an edit.
+        let answered =
+            |(listing, answer): (&Listing, &u64)| Read { name: word(listing_name(listing)), fingerprint: *answer };
         // A file's own analysis reads a set whole for itself alone.
         for (file_id, state) in self.file_states.iter().filter(|(_, state)| !state.reads.listings.is_empty()) {
             reads.entry(*file_id).or_default().0.listed.extend(state.reads.listings.iter().map(answered));
         }
         // Each PHP# file read what every file's hooks, issue filters and providers read, as `extension_reads` says, but
         // a declaration of its own, which `ProjectReads::of` leaves out of the one list every file shares.
-        let extension_reads = super::extension_reads(&self.file_states, &self.before_analysis_reads);
+        let extension_reads = super::extension_reads(&self.file_states, &self.pass_reads);
         let mut shared_signatures: Vec<(Read, FileId)> = extension_reads
             .symbols
             .iter()
@@ -2396,7 +2394,7 @@ impl<'service> Dependencies<'service> {
             }
         }
 
-        dependencies.walk(&super::code_reads(&service.file_states, &service.before_analysis_reads));
+        dependencies.walk(&super::code_reads(&service.file_states, &service.pass_reads));
 
         dependencies
     }
@@ -4508,7 +4506,7 @@ mod tests {
             service.codebase.safe_symbols.clear();
             service.codebase.safe_symbol_members.clear();
             let unchanged: Vec<FileId> = files.iter().copied().filter(|file_id| *file_id != edited.id).collect();
-            let before_analysis_reads = super::super::before_analysis_reads(&service.before_analysis_reads);
+            let pass_reads = super::super::pass_reads(&service.pass_reads);
             let file_reads: Vec<(Word, &std::collections::HashSet<SymbolIdentifier, foldhash::fast::FixedState>)> =
                 unchanged
                     .iter()
@@ -4523,7 +4521,7 @@ mod tests {
             let (mut invalid_files, extension_symbol_changed) = service.codebase.mark_safe_symbols(
                 &diff,
                 &service.native_symbol_references,
-                &before_analysis_reads.symbols,
+                &pass_reads.symbols,
                 &file_reads,
             );
             if extension_symbol_changed {
