@@ -1,0 +1,78 @@
+namespace MadeMethods;
+
+import App.Order;
+import Calls.Repository;
+import Demo.Import;
+import InvalidArgumentException;
+import RuntimeException;
+import Sharp.Method;
+import ValueError;
+
+// Each check runs a generic method that reflection made with its type arguments, or refuses to make or run one.
+public class Report
+{
+    private static Method named(Class<Object> type, string name) => type.methods().first(method => method.name == name);
+
+    // The approved program: `make`'s type parameter and its bound, and an invoker of `make` made with `InputElement`.
+    public static List<Any?> approved()
+    {
+        const make = typeof(Forms).methods().first(method => method.name == "make");
+        const bounded = make.typeParameters()[0].bound() == typeof(Element);
+        const made = make.makeGenericMethod([typeof(InputElement)]).createInvoker<Function<Element(Object, List<Any?>)>>();
+        const element = made(new Forms(), ["email"]);
+        return [make.typeParameters().map(parameter => parameter.name()), bounded, element is InputElement, element.key];
+    }
+
+    public static Any? forwarded(Order order)
+        => Report.named(typeof(Repository), "forward").makeGenericMethod([typeof(Order)])
+            .createInvoker<Function<Any?(List<Any?>)>>()([order]);
+
+    public static Any? delegated(Order order)
+        => Report.named(typeof(Repository), "forward").makeGenericMethod([typeof(Order)])
+            .createDelegate<Function<Any?(Order)>>()(order);
+
+    // Each refusal's message: an invoker and a delegate of a method never made, and a make with the wrong count and
+    // with an argument outside the bound.
+    public static List<string> refusals()
+    {
+        const forward = Report.named(typeof(Repository), "forward");
+        List<string> messages = [];
+        try {
+            forward.createInvoker<Function<Any?(List<Any?>)>>();
+        } catch (ValueError error) {
+            messages.add(error.getMessage());
+        }
+        try {
+            forward.createDelegate<Function<Any?(Order)>>();
+        } catch (ValueError error) {
+            messages.add(error.getMessage());
+        }
+        try {
+            forward.makeGenericMethod([typeof(Order), typeof(Order)]);
+        } catch (InvalidArgumentException error) {
+            messages.add(error.getMessage());
+        }
+        try {
+            forward.makeGenericMethod([typeof(int)]);
+        } catch (InvalidArgumentException error) {
+            messages.add(error.getMessage());
+        }
+        return messages;
+    }
+
+    // A made method's invoker passes through the exception the method throws, and the generator it returns.
+    public static string thrown()
+    {
+        try {
+            Report.named(typeof(Repository), "record").makeGenericMethod([typeof(Order)])
+                .createInvoker<Function<Any?(List<Any?>)>>()([1, "logged"]);
+        } catch (RuntimeException error) {
+            return error.getMessage();
+        }
+        return "no exception";
+    }
+
+    public static Any? repeated(Order order)
+        => Report.named(typeof(Import), "repeat").makeGenericMethod([typeof(Order)])
+            .createInvoker<Function<Any?(List<Any?>)>>()([order]);
+}

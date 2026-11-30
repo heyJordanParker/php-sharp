@@ -6205,8 +6205,9 @@ ZEND_VM_HANDLER(211, ZEND_SHARP_TYPE_ARGS, UNUSED|CV, CONST|UNUSED, CACHE_SLOT)
  * previous frame must be user code, because an internal frame has no opline of its own to read the call from. A
  * ZEND_DO_*CALL marks its frame ZEND_CALL_TOP too when an extension replaces zend_execute_ex, as a debugger or a
  * profiler does, but never ZEND_CALL_DYNAMIC unless a function value's INIT_DYNAMIC_CALL or INIT_USER_CALL pushed it.
- * Only a PHP# call gives type arguments, in the TMP op1 of its ZEND_DO_*CALL. Any other call gives none, and the bounds
- * stand in, as for an object plain PHP creates. The descriptor is interned and never freed.
+ * Only a PHP# call gives type arguments, in the TMP op1 of its ZEND_DO_*CALL, or a call of
+ * zend_call_known_function_with_type_arguments, in the hidden CV itself before the frame runs. Any other call gives none,
+ * and the bounds stand in, as for an object plain PHP creates. The descriptor is interned and never freed.
  * A call from a .sharp file is never checked, since the checker proved its arguments (ruling G.2). Four cache slots
  * follow each CONST text. */
 ZEND_VM_HANDLER(212, ZEND_SHARP_RECV_TYPE_ARGS, CONST|UNUSED, CONST|UNUSED, CACHE_SLOT)
@@ -6223,7 +6224,9 @@ ZEND_VM_HANDLER(212, ZEND_SHARP_RECV_TYPE_ARGS, CONST|UNUSED, CONST|UNUSED, CACH
 		call = caller->opline;
 	}
 	if (OP1_TYPE == IS_CONST) {
-		if (call && call->op1_type == IS_TMP_VAR) {
+		if (Z_TYPE_P(EX_VAR(opline->result.var)) == IS_PTR) {
+			arguments = Z_PTR_P(EX_VAR(opline->result.var));
+		} else if (call && call->op1_type == IS_TMP_VAR) {
 			arguments = Z_PTR_P(ZEND_CALL_VAR(caller, call->op1.var));
 		}
 		if (!arguments) {

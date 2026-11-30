@@ -184,6 +184,8 @@ function genericDefinition(string $type): ?string {}
 
 function typeParameters(string $type): array {}
 
+function methodTypeParameters(string $class, string $method): array {}
+
 function baseType(string $type): ?string {}
 
 function interfaces(string $type): array {}
@@ -193,6 +195,8 @@ function classFacts(string $type): array {}
 function enumBackingType(string $type): ?string {}
 
 function makeGenericType(string $type, array $arguments): string {}
+
+function makeGenericMethod(string $class, string $method, array $arguments): array {}
 
 function isAssignable(string $type, string $other): bool {}
 
@@ -208,9 +212,9 @@ function constant(string $class, string $name): mixed {}
 
 function createInstance(string $type, array $arguments): object {}
 
-function createDelegate(string $readOn, string $class, string $method, string $type): \Closure {}
+function createDelegate(string $readOn, string $class, string $method, string $type, array $typeArguments): \Closure {}
 
-function createInvoker(string $readOn, string $class, string $method, string $type): \Closure {}
+function createInvoker(string $readOn, string $class, string $method, string $type, array $typeArguments): \Closure {}
 
 function read(?object $receiver, string $class, string $property): mixed {}
 

@@ -1,5 +1,5 @@
 /* This is a generated file, edit the .stub.php file instead.
- * Stub hash: 1485dfe175b6e705c9a40be2b889be8327af62a9 */
+ * Stub hash: bb2a56f891b88303c449c1bfcfb6b5a311e894d1 */
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_statics, 1, 2, IS_ARRAY, 0)
 	ZEND_ARG_TYPE_INFO(0, class, IS_STRING, 0)
@@ -183,6 +183,11 @@ ZEND_END_ARG_INFO()
 
 #define arginfo_Sharp_Internal_typeParameters arginfo_Sharp_Internal_properties
 
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_methodTypeParameters, 0, 2, IS_ARRAY, 0)
+	ZEND_ARG_TYPE_INFO(0, class, IS_STRING, 0)
+	ZEND_ARG_TYPE_INFO(0, method, IS_STRING, 0)
+ZEND_END_ARG_INFO()
+
 #define arginfo_Sharp_Internal_baseType arginfo_Sharp_Internal_genericDefinition
 
 #define arginfo_Sharp_Internal_interfaces arginfo_Sharp_Internal_properties
@@ -193,6 +198,12 @@ ZEND_END_ARG_INFO()
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_makeGenericType, 0, 2, IS_STRING, 0)
 	ZEND_ARG_TYPE_INFO(0, type, IS_STRING, 0)
+	ZEND_ARG_TYPE_INFO(0, arguments, IS_ARRAY, 0)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_makeGenericMethod, 0, 3, IS_ARRAY, 0)
+	ZEND_ARG_TYPE_INFO(0, class, IS_STRING, 0)
+	ZEND_ARG_TYPE_INFO(0, method, IS_STRING, 0)
 	ZEND_ARG_TYPE_INFO(0, arguments, IS_ARRAY, 0)
 ZEND_END_ARG_INFO()
 
@@ -235,11 +246,12 @@ ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_createInstance, 0
 	ZEND_ARG_TYPE_INFO(0, arguments, IS_ARRAY, 0)
 ZEND_END_ARG_INFO()
 
-ZEND_BEGIN_ARG_WITH_RETURN_OBJ_INFO_EX(arginfo_Sharp_Internal_createDelegate, 0, 4, Closure, 0)
+ZEND_BEGIN_ARG_WITH_RETURN_OBJ_INFO_EX(arginfo_Sharp_Internal_createDelegate, 0, 5, Closure, 0)
 	ZEND_ARG_TYPE_INFO(0, readOn, IS_STRING, 0)
 	ZEND_ARG_TYPE_INFO(0, class, IS_STRING, 0)
 	ZEND_ARG_TYPE_INFO(0, method, IS_STRING, 0)
 	ZEND_ARG_TYPE_INFO(0, type, IS_STRING, 0)
+	ZEND_ARG_TYPE_INFO(0, typeArguments, IS_ARRAY, 0)
 ZEND_END_ARG_INFO()
 
 #define arginfo_Sharp_Internal_createInvoker arginfo_Sharp_Internal_createDelegate
@@ -614,11 +626,13 @@ ZEND_FUNCTION(Sharp_Internal_typeParts);
 ZEND_FUNCTION(Sharp_Internal_tupleNames);
 ZEND_FUNCTION(Sharp_Internal_genericDefinition);
 ZEND_FUNCTION(Sharp_Internal_typeParameters);
+ZEND_FUNCTION(Sharp_Internal_methodTypeParameters);
 ZEND_FUNCTION(Sharp_Internal_baseType);
 ZEND_FUNCTION(Sharp_Internal_interfaces);
 ZEND_FUNCTION(Sharp_Internal_classFacts);
 ZEND_FUNCTION(Sharp_Internal_enumBackingType);
 ZEND_FUNCTION(Sharp_Internal_makeGenericType);
+ZEND_FUNCTION(Sharp_Internal_makeGenericMethod);
 ZEND_FUNCTION(Sharp_Internal_isAssignable);
 ZEND_FUNCTION(Sharp_Internal_enumCases);
 ZEND_FUNCTION(Sharp_Internal_attributes);
@@ -750,11 +764,13 @@ static const zend_function_entry ext_functions[] = {
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "tupleNames"), zif_Sharp_Internal_tupleNames, arginfo_Sharp_Internal_tupleNames, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "genericDefinition"), zif_Sharp_Internal_genericDefinition, arginfo_Sharp_Internal_genericDefinition, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "typeParameters"), zif_Sharp_Internal_typeParameters, arginfo_Sharp_Internal_typeParameters, 0, NULL, NULL)
+	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "methodTypeParameters"), zif_Sharp_Internal_methodTypeParameters, arginfo_Sharp_Internal_methodTypeParameters, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "baseType"), zif_Sharp_Internal_baseType, arginfo_Sharp_Internal_baseType, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "interfaces"), zif_Sharp_Internal_interfaces, arginfo_Sharp_Internal_interfaces, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "classFacts"), zif_Sharp_Internal_classFacts, arginfo_Sharp_Internal_classFacts, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "enumBackingType"), zif_Sharp_Internal_enumBackingType, arginfo_Sharp_Internal_enumBackingType, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "makeGenericType"), zif_Sharp_Internal_makeGenericType, arginfo_Sharp_Internal_makeGenericType, 0, NULL, NULL)
+	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "makeGenericMethod"), zif_Sharp_Internal_makeGenericMethod, arginfo_Sharp_Internal_makeGenericMethod, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "isAssignable"), zif_Sharp_Internal_isAssignable, arginfo_Sharp_Internal_isAssignable, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "enumCases"), zif_Sharp_Internal_enumCases, arginfo_Sharp_Internal_enumCases, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "attributes"), zif_Sharp_Internal_attributes, arginfo_Sharp_Internal_attributes, 0, NULL, NULL)
