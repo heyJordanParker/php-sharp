@@ -199,11 +199,11 @@ def lanes():
     stalled += [f"{' and '.join(held)} both hold {path}" for path, held in owners.items() if len(held) > 1]
     # The disk check lives here as well as in SKILL.md step 3: that step was deleted on 11-23 00:48, and on 11-24 the
     # disk sat at 0.5 to 4 GiB from 06:56 to 10:14 with the lanes stopped (log.md 11-24 10:14). Since builds moved to the
-    # Studio, whose 60 GiB line the Monitor checks, this MacBook holds only the checkout and one worktree per open pull
-    # request, beside the owner's other projects: on 11-29 it sat at 54 GiB with 1.3 GiB of it the loop's, so only the
-    # 20 GiB line, under which git and the sessions here fail, is the loop's to act on.
+    # Studio, this MacBook holds the checkout, one worktree per open pull request and the consumer's OrbStack data. On
+    # 11-30 OrbStack filled it to 0 GiB and stopped every session for 48 minutes, so both machines share the language
+    # owner's 60 GiB line.
     free = free_gb()
-    if free < 20:
+    if free < 60:
         stalled.append(f"disk {free} GB free on this MacBook: SKILL.md step 3")
     stalled += unrunnable_steps()
     head = "LANES:"
