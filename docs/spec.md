@@ -2555,7 +2555,7 @@ ids.join(", ");                             // compile error: only a List<string
 <!-- example list-csv: statements -->
 ```csharp
 const record = ["A-1", "Mug, large", "12.50"].toCsv();
-record.parseCsv();                          // Result.Ok(["A-1", "Mug, large", "12.50"])
+record.parseCsv().unwrap();                 // ["A-1", "Mug, large", "12.50"]
 record.length();                            // 22: A-1,"Mug, large",12.50
 ```
 
@@ -2742,7 +2742,7 @@ public class OrderImport
         yield this.latest;                           // then the latest one
     }
 
-    public List<List<string>> preview() => this.rows("orders.csv").take(100).toList();   // reads only the first 100 lines
+    public List<Result<List<string>, ParseError>> preview() => this.rows("orders.csv").take(100).toList();   // reads only the first 100 lines
 }
 
 importer.rows("missing.csv");                                    // runs nothing yet: the missing file throws when a loop reads the rows

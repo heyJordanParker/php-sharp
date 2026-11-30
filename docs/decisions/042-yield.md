@@ -29,7 +29,7 @@ public class OrderImport
         yield this.latest;                           // compiles: then the latest one
     }
 
-    public List<List<string>> preview() => this.rows("orders.csv").take(100).toList();   // runs: reads only the first 100 lines
+    public List<Result<List<string>, ParseError>> preview() => this.rows("orders.csv").take(100).toList();   // runs: reads only the first 100 lines
 }
 ```
 
