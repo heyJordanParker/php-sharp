@@ -1,5 +1,5 @@
 use foldhash::HashMap;
-use foldhash::fast::RandomState;
+use foldhash::fast::FixedState;
 use indexmap::IndexMap;
 use itertools::Itertools;
 
@@ -403,7 +403,7 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for GenericClass<'arena> {
                     class_name,
                     metadata.name_span.unwrap_or(metadata.span),
                     &metadata.template_types,
-                    &mut TemplateResult::new(IndexMap::with_hasher(RandomState::default()), HashMap::default()),
+                    &mut TemplateResult::new(IndexMap::with_hasher(FixedState::default()), HashMap::default()),
                 );
 
                 wrap_atomic(TAtomic::Object(TObject::Named(TNamedObject::new_with_type_parameters(
@@ -725,7 +725,7 @@ fn analyze_class_instantiation<'ctx, 'arena>(
         !metadata.flags.is_final() && metadata.name_span.is_some() && !metadata.flags.has_consistent_constructor();
     let mut constructor_span = None;
 
-    let mut template_result = TemplateResult::new(IndexMap::with_hasher(RandomState::default()), HashMap::default());
+    let mut template_result = TemplateResult::new(IndexMap::with_hasher(FixedState::default()), HashMap::default());
     // Spec section 11: a `new` that writes no type arguments takes them from its arguments, or else from the declared
     // type its object goes into, as a generic method call does. The `new` takes that type, so its constructor's call,
     // which has the `new`'s span, never fixes the class's type arguments from it a second time.
@@ -1244,8 +1244,7 @@ pub fn analyze_anonymous_class_constructor<'ctx, 'arena>(
             span: instantiation_span,
         };
 
-        let mut template_result =
-            TemplateResult::new(IndexMap::with_hasher(RandomState::default()), HashMap::default());
+        let mut template_result = TemplateResult::new(IndexMap::with_hasher(FixedState::default()), HashMap::default());
         let mut argument_types = WordMap::default();
 
         analyze_invocation(

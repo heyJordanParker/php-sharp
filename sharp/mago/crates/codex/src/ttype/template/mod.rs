@@ -1,5 +1,5 @@
 use foldhash::HashMap;
-use foldhash::fast::RandomState;
+use foldhash::fast::FixedState;
 use indexmap::IndexMap;
 
 use mago_word::Word;
@@ -45,7 +45,7 @@ pub struct GenericTemplate {
 
 #[derive(Clone, Debug, Default)]
 pub struct TemplateResult {
-    pub template_types: IndexMap<Word, Vec<GenericTemplate>, RandomState>,
+    pub template_types: IndexMap<Word, Vec<GenericTemplate>, FixedState>,
     pub lower_bounds: HashMap<Word, HashMap<GenericParent, Vec<TemplateBound>>>,
     pub projections: HashMap<Word, crate::ttype::template::variance::Variance>,
 }
@@ -169,7 +169,7 @@ fn for_each_written_part(union: &TUnion, visit: &mut impl FnMut(&TAtomic)) {
 impl TemplateResult {
     #[must_use]
     pub fn new(
-        template_types: IndexMap<Word, Vec<GenericTemplate>, RandomState>,
+        template_types: IndexMap<Word, Vec<GenericTemplate>, FixedState>,
         lower_bounds: HashMap<Word, HashMap<GenericParent, TUnion>>,
     ) -> TemplateResult {
         let mut new_lower_bounds = HashMap::default();

@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use foldhash::HashMap;
 use foldhash::HashSet;
-use foldhash::fast::RandomState;
+use foldhash::fast::FixedState;
 use indexmap::IndexMap;
 use itertools::Itertools;
 
@@ -3097,7 +3097,7 @@ fn check_template_parameters<'ctx>(
         && let Some(extended_parameters) = class_like_metadata.template_extended_parameters.get(&parent_metadata.name)
     {
         let mut i = 0;
-        let mut previous_extended_types: IndexMap<Word, Vec<GenericTemplate>, RandomState> = IndexMap::default();
+        let mut previous_extended_types: IndexMap<Word, Vec<GenericTemplate>, FixedState> = IndexMap::default();
 
         for (template_name, _) in &parent_metadata.template_types {
             if let Some(extended_type) = extended_parameters.get(template_name) {
@@ -4271,7 +4271,7 @@ fn get_substituted_method(
     codebase: &CodebaseMetadata,
     dialect: Dialect,
 ) -> FunctionLikeMetadata {
-    let parameterizations: Vec<&IndexMap<Word, TUnion, RandomState>> =
+    let parameterizations: Vec<&IndexMap<Word, TUnion, FixedState>> =
         match class_like_metadata.template_extended_parameter_paths.get(&parent_class_name) {
             Some(paths) if !paths.is_empty() => paths.iter().collect(),
             _ => match class_like_metadata.template_extended_parameters.get(&parent_class_name) {

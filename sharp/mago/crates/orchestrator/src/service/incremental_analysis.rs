@@ -14,7 +14,7 @@ use std::time::Instant;
 
 use foldhash::HashMap;
 use foldhash::HashSet;
-use foldhash::fast::RandomState;
+use foldhash::fast::FixedState;
 use mago_word::StableMap;
 use mago_word::StableSet;
 use rayon::prelude::*;
@@ -175,7 +175,7 @@ impl FileState {
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct AnalysisReads {
     /// The sets the file's own analysis read whole.
-    listings: StableSet<Listing, RandomState>,
+    listings: StableSet<Listing, FixedState>,
     /// What the extension callbacks read while Mago analyzed it.
     extension: ExtensionReads,
 }
@@ -199,7 +199,7 @@ struct Persisted<'state> {
     class_logs: Cow<'state, ClassLogs>,
     /// Each selected file's codebase scan, by its file, which the decoded state takes from the database.
     codebase_scan_files: Vec<(FileId, StoredCodebaseScanFile)>,
-    refinements: Cow<'state, StableMap<FileId, Vec<DeclarationRefinement>, RandomState>>,
+    refinements: Cow<'state, StableMap<FileId, Vec<DeclarationRefinement>, FixedState>>,
     /// The path of each vendor file the autoloader served, which the decoded state reads again.
     autoloaded: Vec<PathBuf>,
 }
@@ -434,7 +434,7 @@ type PartBlob = (
 
 /// The return each method that takes its return from its body declares, by its class's name and its own, as its file's
 /// last scan gave it.
-type DeclaredReturns = StableMap<(Word, Word), Option<TypeMetadata>, RandomState>;
+type DeclaredReturns = StableMap<(Word, Word), Option<TypeMetadata>, FixedState>;
 
 /// What the analysis with the extension hosts gave a file apart from what the analysis without them gave it: each field
 /// of its state the hosts' run left otherwise, and none where the two runs agree, so a file the hosts change nothing in
@@ -533,7 +533,7 @@ struct HostedProject<'state> {
     declared_returns: Option<Cow<'state, DeclaredReturns>>,
     class_logs: Option<Cow<'state, ClassLogs>>,
     codebase_scan_files: Vec<(FileId, StoredCodebaseScanFile)>,
-    refinements: Cow<'state, StableMap<FileId, Vec<DeclarationRefinement>, RandomState>>,
+    refinements: Cow<'state, StableMap<FileId, Vec<DeclarationRefinement>, FixedState>>,
     files: Vec<(FileId, Shared<FileState>, CodebaseMetadata)>,
 }
 
@@ -585,7 +585,7 @@ struct PlainLayer {
     declared_returns: DeclaredReturns,
     class_logs: ClassLogs,
     codebase_scan_files: HashMap<FileId, CodebaseScanFile>,
-    refinements: StableMap<FileId, Vec<DeclarationRefinement>, RandomState>,
+    refinements: StableMap<FileId, Vec<DeclarationRefinement>, FixedState>,
     autoloaded: Vec<Arc<File>>,
     /// Each file the hosts' layer was laid over, by the state the laying left and what the hosts' layer held, so a file
     /// the hosts' analysis then left alone keeps what its blob holds.
@@ -674,7 +674,7 @@ pub struct IncrementalAnalysisService {
     codebase_scan_files: HashMap<FileId, CodebaseScanFile>,
     /// Each file's declaration refinements, as the last codebase scan that scanned the file gave them. A file whose
     /// refinements change changes every declaration it holds, though its code stays as it was.
-    refinements: StableMap<FileId, Vec<DeclarationRefinement>, RandomState>,
+    refinements: StableMap<FileId, Vec<DeclarationRefinement>, FixedState>,
     /// Whether this process's extension hosts were never given the codebase scan the service holds, as after
     /// [`Self::restore`], so the next analysis gives it to them.
     codebase_scan_unsent: bool,
@@ -3038,7 +3038,7 @@ impl IncrementalAnalysisService {
             .iter()
             .filter_map(|file_id| Some((*file_id, mago_word::word(self.database.get(file_id).ok()?.name.as_ref()))))
             .collect();
-        let file_reads: Vec<(mago_word::Word, &HashSet<SymbolIdentifier>)> = names
+        let file_reads: Vec<(mago_word::Word, &std::collections::HashSet<SymbolIdentifier, FixedState>)> = names
             .iter()
             .filter_map(|(file_id, name)| Some((*name, &self.file_states.get(file_id)?.reads.extension)))
             .flat_map(|(name, reads)| [(name, &*reads.issues.symbols), (name, &*reads.code.symbols)])
@@ -4016,7 +4016,10 @@ impl IncrementalAnalysisService {
                 per_file_call_targets.insert(file_id, call_targets);
             }
             if !listings.is_empty() {
-                reads_by_file.insert(file_id, AnalysisReads { listings: listings.into(), ..AnalysisReads::default() });
+                reads_by_file.insert(
+                    file_id,
+                    AnalysisReads { listings: listings.into_iter().collect(), ..AnalysisReads::default() },
+                );
             }
             snapshots.extend(snapshot);
         }
@@ -4441,8 +4444,8 @@ pub(crate) fn resolve_member_reads<'files>(
 }
 
 /// The refinements of each file among `refinements`, in the order the codebase scan gave them.
-fn by_file(refinements: &[DeclarationRefinement]) -> StableMap<FileId, Vec<DeclarationRefinement>, RandomState> {
-    let mut files: StableMap<FileId, Vec<DeclarationRefinement>, RandomState> = StableMap::default();
+fn by_file(refinements: &[DeclarationRefinement]) -> StableMap<FileId, Vec<DeclarationRefinement>, FixedState> {
+    let mut files: StableMap<FileId, Vec<DeclarationRefinement>, FixedState> = StableMap::default();
     for refinement in refinements {
         files.entry(refinement.file_id()).or_default().push(refinement.clone());
     }

@@ -143,7 +143,7 @@ pub struct CodebaseMetadata {
     /// Map from a function/method identifier tuple `(scope_id, function_id)` to its metadata (`FunctionLikeMetadata`).
     /// `scope_id` is the FQCN for methods or often `Word::empty()` for global functions. Each copy of the codebase
     /// shares an entry until it changes it.
-    pub function_likes: StableMap<(Word, Word), Shared<FunctionLikeMetadata>, foldhash::fast::RandomState>,
+    pub function_likes: StableMap<(Word, Word), Shared<FunctionLikeMetadata>, foldhash::fast::FixedState>,
     /// Stores the kind (Class, Interface, etc.) for every known symbol FQCN.
     pub symbols: Symbols,
     /// Map from global constant FQN (`Word`) to its metadata (`ConstantMetadata`).
@@ -152,12 +152,12 @@ pub struct CodebaseMetadata {
     /// of it in the order [`ExternMetadata`] sorts them. The first one declares the target, and each later one is a
     /// duplicate.
     #[cfg_attr(feature = "serde", serde(default))]
-    pub externs: StableMap<(Word, Word), Vec<ExternMetadata>, foldhash::fast::RandomState>,
+    pub externs: StableMap<(Word, Word), Vec<ExternMetadata>, foldhash::fast::FixedState>,
     /// The method or function a PHP# caller sees for each plain PHP method and function whose `extern` line states its
     /// signature, spec section 23: its own, with the line's parameters and return type. Keyed as `function_likes` keys
     /// it, and made again on each population.
     #[cfg_attr(feature = "serde", serde(default))]
-    pub extern_signatures: StableMap<(Word, Word), Shared<FunctionLikeMetadata>, foldhash::fast::RandomState>,
+    pub extern_signatures: StableMap<(Word, Word), Shared<FunctionLikeMetadata>, foldhash::fast::FixedState>,
     /// Every PHP# module, spec section 32, in the order [`ModuleMetadata`] sorts them.
     #[cfg_attr(feature = "serde", serde(default))]
     pub modules: Vec<ModuleMetadata>,
@@ -1985,8 +1985,8 @@ impl CodebaseMetadata {
         &mut self,
         diff: &CodebaseDiff,
         references: &SymbolReferences,
-        read: &HashSet<SymbolIdentifier>,
-        file_reads: &[(Word, &HashSet<SymbolIdentifier>)],
+        read: &std::collections::HashSet<SymbolIdentifier, foldhash::fast::FixedState>,
+        file_reads: &[(Word, &std::collections::HashSet<SymbolIdentifier, foldhash::fast::FixedState>)],
     ) -> (WordSet, bool) {
         let (invalid_symbols, partially_invalid, invalid_files, read_invalid) =
             references.get_invalid_symbols(self, diff, read, file_reads);

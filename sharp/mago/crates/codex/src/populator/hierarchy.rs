@@ -1,4 +1,4 @@
-use foldhash::fast::RandomState;
+use foldhash::fast::FixedState;
 use indexmap::IndexMap;
 use mago_reporting::Annotation;
 use mago_reporting::Issue;
@@ -67,7 +67,7 @@ fn defaults_type_arguments(
     sorted_atoms(metadata.direct_parent_interfaces.iter().copied()).into_iter().find_map(|header_interface| {
         let header_metadata = codebase.get_class_like_by_word(header_interface)?;
         let through = header_metadata.template_extended_parameters.get(&interface)?;
-        let mut given: IndexMap<Word, TUnion, RandomState> = IndexMap::default();
+        let mut given: IndexMap<Word, TUnion, FixedState> = IndexMap::default();
         for (parameter, argument) in header_metadata
             .get_template_type_names()
             .into_iter()
