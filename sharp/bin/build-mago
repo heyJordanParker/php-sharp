@@ -559,10 +559,10 @@ mv "$messages.part.$$" "$messages"
 # library's own package, into sharp/composer/.sharp, with the library's codex, which every project's compile reads in
 # place of the library's sources. The copies of the package sharp/bin/test and the mago tests install carry the folder.
 case $mode in
-  tests | bin | test-run | profiling)
+  tests | bin | test-run)
     built="$target/debug/mago"
-    if [[ $mode == test-run || $mode == profiling ]]; then
-      built="$target/$mode/mago"
+    if [[ $mode == test-run ]]; then
+      built="$target/test-run/mago"
     fi
     (cd "$root/sharp/composer" \
       && "$record" "mago compile of the standard library" -- "$built" --no-version-check --threads "$jobs" compile)
