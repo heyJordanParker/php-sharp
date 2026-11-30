@@ -77,7 +77,7 @@ const PROOF_STEPS: &str = "Sharp.Lean.Proof";
 /// The module of the runtime library that states a law, all a theorem in the [`Form::Steps`] form needs.
 const LAW_STATEMENT: &str = "Sharp.Lean.Law";
 
-/// The rewrites of the fixed steps' first two passes, beside the definitions the law uses: `sharp_step`, the simp set of
+/// The rewrites of the fixed steps' first pass, beside the definitions the law uses: `sharp_step`, the simp set of
 /// `Sharp/Lean/Steps.lean` whose lemmas `Sharp/Lean/Law.lean` tags, so the library builds its index once, and the
 /// simprocs that decide an `if`'s condition and a case no value reaches. The set holds the monad's steps, a law's claim
 /// and each choice it makes, a fact about the values a step binds, which a law's `when` and a body's `sharp_call%` state
@@ -89,7 +89,7 @@ const LAW_STATEMENT: &str = "Sharp.Lean.Law";
 /// a claim and in a method it calls.
 const MERGING_REWRITES: &[&str] = &["sharp_step", "↓reduceIte", "reduceCtorEq"];
 
-/// The rewrites of the fixed steps' third pass and of their last rewrite of a goal the passes leave open: `sharp_full`,
+/// The rewrites of the fixed steps' second pass and of their last rewrite of a goal the passes leave open: `sharp_full`,
 /// the lemmas of `sharp_step` and the ones that read an int step as the `Int` it gives, and the simprocs of
 /// [`MERGING_REWRITES`] and of an int literal's value.
 const FULL_REWRITES: &[&str] = &["sharp_full", "↓reduceIte", "reduceCtorEq", "Int64.reduceToInt"];
@@ -542,9 +542,9 @@ fn scripted(law: &Law, program: &Program<'_>) -> Option<String> {
 }
 
 /// The fixed steps that close a case: `sharp_simp_all` with the `statements` of the laws a case holds and the definitions
-/// `plain` as rewrites, first with [`MERGING_REWRITES`] and the program's own definitions alone, which rewrites the goal
-/// with the facts that the standard library's calls give, then with [`MERGING_REWRITES`] and every definition, then with
-/// [`FULL_REWRITES`], then `omega` or `decide` on each goal it leaves, or that rewrite again once each
+/// `plain` as rewrites, in three passes: first with [`MERGING_REWRITES`] and the program's own definitions alone, which
+/// rewrites the goal with the facts that the standard library's calls give, then with [`FULL_REWRITES`] and every
+/// definition, then `omega` or `decide` on each goal it leaves, or that rewrite again once each
 /// value a fact names is in its place, as a case's value is where a fact names the constructor that built it. With
 /// `recursive` definitions, the steps first unfold each of them once, as a recursion on a value the case does not know
 /// needs, and else rewrite with them too, until each recursion ends, as one on values the law writes out needs.
@@ -561,12 +561,7 @@ fn steps(statements: &[&str], plain: &[&str], recursive: &[&str]) -> String {
             pass(FULL_REWRITES, &reached)
         );
 
-        format!(
-            "({}; {}; {}; {close}; done)",
-            pass(MERGING_REWRITES, &own),
-            pass(MERGING_REWRITES, &reached),
-            pass(FULL_REWRITES, &reached)
-        )
+        format!("({}; {}; {close}; done)", pass(MERGING_REWRITES, &own), pass(FULL_REWRITES, &reached))
     };
     let rewritten = closed(&[plain, recursive]);
     if recursive.is_empty() {
