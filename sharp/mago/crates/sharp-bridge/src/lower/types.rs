@@ -2762,9 +2762,12 @@ impl<'analysis> Types<'analysis> {
     }
 
     /// How `==` compares a value of `lhs` with one of `rhs`, spec section 19, as the lowering writes it and the law
-    /// checker reads it.
+    /// checker reads it. No value but `null` equals `null`, so `== null` is `===` on a value of any type.
     #[must_use]
     pub fn equality(&self, lhs: &TUnion, rhs: &TUnion) -> Equality {
+        if lhs.is_null() || rhs.is_null() {
+            return Equality::Identical;
+        }
         if compares_unchecked(lhs, rhs)
             || compares_unchecked(rhs, lhs)
             || compares_mixed_collection(lhs, rhs)
