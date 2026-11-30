@@ -391,10 +391,7 @@ impl<'config> DatabaseWatcher<'config> {
             return Some(Report::Dropped(event.paths.into_iter().next()));
         }
 
-        // The poll watcher reports an edit as a new write time, the one change of metadata that counts as an edit.
-        if matches!(event.kind, EventKind::Other | EventKind::Any | EventKind::Access(_))
-            || matches!(event.kind, EventKind::Modify(ModifyKind::Metadata(kind)) if kind != MetadataKind::WriteTime)
-        {
+        if !reports_change(event.kind) {
             tracing::debug!("Ignoring non-modification event: {:?}", event.kind);
 
             return None;
@@ -986,7 +983,7 @@ fn write_cookie(folder: &Path, name: &str) -> std::io::Result<()> {
 }
 
 /// What a file was at a walk: its size and write time, the status a walk reads without the file's contents.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Seen {
     size: u64,
     modified: Option<std::time::SystemTime>,
@@ -996,6 +993,13 @@ impl Seen {
     fn of(metadata: &std::fs::Metadata) -> Self {
         Self { size: metadata.len(), modified: metadata.modified().ok() }
     }
+}
+
+/// Whether an event of `kind` reports a change to its paths. The poll watcher reports an edit as a new write time, the
+/// one change of metadata that counts as an edit.
+fn reports_change(kind: EventKind) -> bool {
+    !matches!(kind, EventKind::Other | EventKind::Any | EventKind::Access(_))
+        && !matches!(kind, EventKind::Modify(ModifyKind::Metadata(kind)) if kind != MetadataKind::WriteTime)
 }
 
 #[derive(Clone)]
@@ -1012,14 +1016,23 @@ where
         let Ok(mut event) = event else {
             return self.handler.handle_event(event);
         };
-        if event.need_rescan() || event.paths.is_empty() {
+        if event.need_rescan() || event.paths.is_empty() || !reports_change(event.kind) {
             return self.handler.handle_event(Ok(event));
         }
         let mut reported = self.reported.lock().unwrap_or_else(PoisonError::into_inner);
         event.paths.retain(|path| match std::fs::metadata(path) {
             Ok(metadata) => {
                 let seen = Seen::of(&metadata);
-                reported.insert(path.clone(), seen.clone()) != Some(seen)
+                let last = reported.insert(path.clone(), seen.clone());
+                if last.as_ref() == Some(&seen) {
+                    tracing::debug!(
+                        "The file watcher dropped a {:?} event of {}, reported as {last:?} and now {seen:?}.",
+                        event.kind,
+                        path.display()
+                    );
+                }
+
+                last.as_ref() != Some(&seen)
             }
             Err(_) => {
                 reported.remove(path);
@@ -1297,6 +1310,8 @@ mod tests {
     use std::sync::PoisonError;
 
     use notify::WatcherKind;
+    use notify::event::AccessKind;
+    use notify::event::AccessMode;
     use notify::event::CreateKind;
     use notify::event::DataChange;
     use notify::event::Flag;
@@ -2198,6 +2213,11 @@ mod tests {
     /// Has the [`ReportsOnRequest`] watcher of `folder` report that the file at `path` was edited, once it watches the
     /// folder.
     fn report(folder: &Path, path: PathBuf) {
+        report_as(folder, EventKind::Modify(ModifyKind::Data(DataChange::Content)), path);
+    }
+
+    /// Has the [`ReportsOnRequest`] watcher of `folder` report an event of `kind` at `path`, once it watches the folder.
+    fn report_as(folder: &Path, kind: EventKind, path: PathBuf) {
         let mut watching = None;
         let watched = poll_until(Duration::from_mins(1), || {
             watching = ON_REQUEST
@@ -2209,8 +2229,31 @@ mod tests {
             watching.is_some()
         });
         let handler = watching.filter(|_| watched).unwrap_or_else(|| panic!("no watcher watches {}", folder.display()));
-        let edit = EventKind::Modify(ModifyKind::Data(DataChange::Content));
-        handler.lock().unwrap_or_else(PoisonError::into_inner).handle_event(Ok(Event::new(edit).add_path(path)));
+        handler.lock().unwrap_or_else(PoisonError::into_inner).handle_event(Ok(Event::new(kind).add_path(path)));
+    }
+
+    /// An edit reaches a round when the watcher reports the edited file's open before its write, as inotify does.
+    #[test]
+    fn an_edit_whose_file_was_opened_first_reaches_a_round() {
+        let (_directory, root) = project();
+        write(&root, "app/a.php", "<?php echo 1;\n");
+        let configuration = DatabaseConfiguration::new(&root, vec![b"app"], vec![], vec![], vec![b"php"]).into_static();
+        let database = DatabaseLoader::new(configuration).load().expect("the database should read the files");
+        let mut watcher = DatabaseWatcher::new(database);
+        let log = Log::default();
+        tracing::dispatcher::with_default(&log.dispatch(), || {
+            watcher.watch_of::<ReportsOnRequest<true>>(WatchOptions::default(), TEST_COOKIE, |_| None, SystemClock)
+        })
+        .expect("the watcher should start");
+        assert!(logs(&log, "The file watcher reported its cookies after"), "{}", log.text());
+        let app = root.join("app");
+
+        write(&root, "app/a.php", "<?php echo 22;\n");
+        report_as(&app, EventKind::Access(AccessKind::Open(AccessMode::Any)), app.join("a.php"));
+        report(&app, app.join("a.php"));
+        let round = changes_within_the_deadline(&mut watcher);
+
+        assert_eq!(round, vec![FileId::new(b"app/a.php")]);
     }
 
     /// A stream of edits to another file never holds back the round of an earlier edit: `app/b.php` changes at each look
