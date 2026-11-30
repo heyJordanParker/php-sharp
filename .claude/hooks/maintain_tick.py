@@ -197,6 +197,11 @@ def lanes():
         if kind != "php-sharp-builder":
             stalled.append(f"{lane} runs {kind}, not php-sharp-builder")
     stalled += [f"{' and '.join(held)} both hold {path}" for path, held in owners.items() if len(held) > 1]
+    # Each tick updates state.md (SKILL.md 1.8), and a tick comes every 30 minutes: on 11-30 it went unwritten from
+    # 15:41Z to 18:4xZ through six ticks while four issues were filed and briefed (retro, 18:3xZ).
+    unchanged = int((time.time() - os.path.getmtime(STATE)) // 60)
+    if unchanged > 45:
+        stalled.append(f"state.md unchanged {unchanged} min: write each lane's batch and the backlog plan")
     # The disk check lives here as well as in SKILL.md step 3: that step was deleted on 11-23 00:48, and on 11-24 the
     # disk sat at 0.5 to 4 GB from 06:56 to 10:14 with the lanes stopped (log.md 11-24 10:14). Since builds moved to the
     # Studio, this MacBook holds the checkout, one worktree per open pull request and the consumer's OrbStack data. On
