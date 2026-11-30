@@ -758,6 +758,14 @@ function genericDefinition(string $type): ?string {}
 function typeParameters(string $type): array {}
 
 /**
+ * The class values of the type parameters the method `$method` that `$class` declares declares of its own, as
+ * `typeParameters` gives a class's. The standard library's `Method.typeParameters()` returns them.
+ *
+ * @return list<string>
+ */
+function methodTypeParameters(string $class, string $method): array {}
+
+/**
  * The class value of the class the class `$type` names extends, with the type arguments it gives it, or null. The
  * standard library's `Class<T>.baseType()` returns it.
  */
@@ -791,6 +799,19 @@ function enumBackingType(string $type): ?string {}
  * @throws \InvalidArgumentException
  */
 function makeGenericType(string $type, array $arguments): string {}
+
+/**
+ * `$arguments`, class values, as the `Method` of the method `$method` that `$class` declares keeps them for its own
+ * type arguments, once each fits its type parameter, as `makeGenericType` checks a type's. The standard library's
+ * `Method.makeGenericMethod()` makes the `Method` that holds them.
+ *
+ * @param list<string> $arguments
+ *
+ * @return list<string>
+ *
+ * @throws \InvalidArgumentException
+ */
+function makeGenericMethod(string $class, string $method, array $arguments): array {}
 
 /**
  * Whether a value of the type the class value `$type` holds fits the type the class value `$other` holds, as `is`
@@ -924,33 +945,37 @@ function methodVisibility(string $type, string $name): \Sharp\Visibility {}
  * A value of the function type the class value `$type` names that calls the method `$method` that `$class` declares, or
  * the accessor `$name::get` or `$name::set`, as a direct call from the caller's code would: an instance one on the
  * receiver of the class `$readOn` names it takes first, the one its `Method` was read from, and a static one on that
- * class. The standard library's `Method.createDelegate` returns it.
+ * class. A generic method runs with `$typeArguments`, the class values `makeGenericMethod` gave its `Method`. The
+ * standard library's `Method.createDelegate` returns it.
  *
  * @template T
  *
  * @param class-string<T> $type
+ * @param list<string> $typeArguments
  *
  * @return T
  *
  * @throws \ValueError
  */
-function createDelegate(string $readOn, string $class, string $method, string $type): \Closure {}
+function createDelegate(string $readOn, string $class, string $method, string $type, array $typeArguments): \Closure {}
 
 /**
  * A value of the function type the class value `$type` names that calls the method `$method` that `$class` declares, or
  * the accessor `$name::get` or `$name::set`, with a list of arguments, as a direct call from the caller's code would: an
  * instance one on the receiver of the class `$readOn` names it takes first, the one its `Method` was read from, and a
- * static one on that class. The standard library's `Method.createInvoker` returns it.
+ * static one on that class. A generic method runs with `$typeArguments`, the class values `makeGenericMethod` gave its
+ * `Method`. The standard library's `Method.createInvoker` returns it.
  *
  * @template T
  *
  * @param class-string<T> $type
+ * @param list<string> $typeArguments
  *
  * @return T
  *
  * @throws \ValueError
  */
-function createInvoker(string $readOn, string $class, string $method, string $type): \Closure {}
+function createInvoker(string $readOn, string $class, string $method, string $type, array $typeArguments): \Closure {}
 
 /**
  * The value of the property `$property` that `$class` declares, read on `$receiver`, or of the static `$property`, as a
