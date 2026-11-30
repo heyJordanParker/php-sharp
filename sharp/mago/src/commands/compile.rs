@@ -1370,8 +1370,9 @@ fn declares_extern(file: &File) -> bool {
 }
 
 /// Whether the hosts' `folder` of the project at `root`, whose source files are `sources`, holds for each PHP# file of
-/// `database` among `files` a compiled file the engine runs: one this checker build wrote from the file as it is now,
-/// none of whose inputs changed since, each input stamped once for every compiled file that names it.
+/// `database` among `files` a current compiled file: one this checker build wrote from the file as it is now, none of
+/// whose inputs changed since, each input stamped once for every compiled file that names it, as its header and inputs
+/// say. Whether its tree is intact is the engine's to check as it loads the file.
 fn holds_compiled(
     root: &Path,
     folder: &Path,
@@ -1387,13 +1388,13 @@ fn holds_compiled(
         let Ok(Some(compiled)) = host_compiled_path(root, folder, sources, file) else {
             return false;
         };
-        let Ok(Some(bytes)) = read_listed(&compiled) else {
+        let Ok(Some((header, inputs))) = unit::read_header(&compiled) else {
             return false;
         };
 
-        unit::header(&bytes)
-            .is_ok_and(|header| header.checker == BUILD_ID && header.source_hash == unit::source_hash(&file.contents))
-            && unit::inputs_changed(&stamps, &bytes).is_ok_and(|changed| !changed)
+        header.checker == BUILD_ID
+            && header.source_hash == unit::source_hash(&file.contents)
+            && unit::inputs_changed(&stamps, &inputs).is_ok_and(|changed| !changed)
     })
 }
 
@@ -1762,7 +1763,7 @@ impl Generation {
     /// Returns the error of reading the file.
     fn keep(&self, path: &Path, hash: Option<[u8; 16]>) -> Result<(), DatabaseError> {
         if is_unit(path) {
-            self.record_inputs(unit::read_inputs(path)?);
+            self.record_inputs(unit::read_header(path)?.map(|(_, inputs)| inputs));
         }
         let hash = match hash {
             Some(hash) => hash,

@@ -465,40 +465,7 @@ pub fn header(bytes: &[u8]) -> Result<Header, FormatError> {
     if fixed[..SHARP_UNIT_MAGIC.len()] != SHARP_UNIT_MAGIC {
         return Err(FormatError::Magic);
     }
-
-    let hash = |offset: usize| -> [u8; 16] {
-        let mut hash = [0; 16];
-        hash.copy_from_slice(&fixed[offset..offset + 16]);
-        hash
-    };
-    let word = |offset: usize| -> u32 {
-        let mut word = [0; 4];
-        word.copy_from_slice(&fixed[offset..offset + 4]);
-        u32::from_le_bytes(word)
-    };
-    let mut source_size = [0; 8];
-    source_size.copy_from_slice(&fixed[offset_of!(sharp_unit_header, source_size)..][..8]);
-
-    let header = sharp_unit_header {
-        magic: SHARP_UNIT_MAGIC,
-        abi: hash(offset_of!(sharp_unit_header, abi)),
-        checker: hash(offset_of!(sharp_unit_header, checker)),
-        key: hash(offset_of!(sharp_unit_header, key)),
-        source_hash: hash(offset_of!(sharp_unit_header, source_hash)),
-        source_size: u64::from_le_bytes(source_size),
-        input_count: word(offset_of!(sharp_unit_header, input_count)),
-        node_count: word(offset_of!(sharp_unit_header, node_count)),
-        children_count: word(offset_of!(sharp_unit_header, children_count)),
-        root: word(offset_of!(sharp_unit_header, root)),
-        texts_size: word(offset_of!(sharp_unit_header, texts_size)),
-        native_fingerprint: hash(offset_of!(sharp_unit_header, native_fingerprint)),
-        library_version: sharp_str {
-            offset: word(offset_of!(sharp_unit_header, library_version) + offset_of!(sharp_str, offset)),
-            len: word(offset_of!(sharp_unit_header, library_version) + offset_of!(sharp_str, len)),
-        },
-        sections_hash: hash(offset_of!(sharp_unit_header, sections_hash)),
-        declarations_hash: hash(offset_of!(sharp_unit_header, declarations_hash)),
-    };
+    let header = decode_header(fixed);
     if header.abi != SHARP_UNIT_ABI {
         return Err(FormatError::Abi);
     }
@@ -519,15 +486,103 @@ pub fn header(bytes: &[u8]) -> Result<Header, FormatError> {
         return Err(FormatError::Length);
     };
 
-    Ok(Header {
-        abi: header.abi,
-        checker: header.checker,
-        key: header.key,
-        source_hash: header.source_hash,
-        source_size: header.source_size,
-        library: Library { native_fingerprint: header.native_fingerprint, version: version.to_vec() },
-        declarations_hash: header.declarations_hash,
-    })
+    Ok(Header::of(&header, version))
+}
+
+/// The header of the compiled file at `path` and the inputs it records.
+///
+/// None when it is no compiled file this bridge reads: its magic or its ABI differs, its length isn't the one its
+/// header gives, or its library version or an input's path doesn't fit in its texts.
+///
+/// They are read from its header, its inputs and its texts from the library version on, where [`encode`] stores the
+/// version and the inputs' paths after the unit's own texts, so none of its tree is read and its sections aren't
+/// hashed: whether its tree is intact is the engine's to check as it loads the file.
+///
+/// # Errors
+///
+/// Returns the error of opening or reading the file.
+pub fn read_header(path: &Path) -> Result<Option<(Header, Vec<Input>)>, DatabaseError> {
+    use std::io::Read as _;
+    use std::io::Seek as _;
+
+    let failed = |error| DatabaseError::io(IOAction::ReadFile, path, error);
+    let mut file = std::fs::File::open(path).map_err(failed)?;
+    let mut fixed = [0; size_of::<sharp_unit_header>()];
+    if file.read_exact(&mut fixed).is_err() || fixed[..SHARP_UNIT_MAGIC.len()] != SHARP_UNIT_MAGIC {
+        return Ok(None);
+    }
+    let header = decode_header(&fixed);
+    if header.abi != SHARP_UNIT_ABI || file.metadata().map_err(failed)?.len() != length(&header) {
+        return Ok(None);
+    }
+    let paths_at = header.library_version.offset;
+    let Some(paths_size) = header.texts_size.checked_sub(paths_at) else {
+        return Ok(None);
+    };
+    let tree = size_of::<sharp_node>() as u64 * u64::from(header.node_count)
+        + size_of::<u32>() as u64 * u64::from(header.children_count);
+    let mut table = vec![0; size_of::<sharp_input>() * header.input_count as usize];
+    file.read_exact(&mut table).map_err(failed)?;
+    let mut paths = vec![0; paths_size as usize];
+    file.seek(std::io::SeekFrom::Current((tree + u64::from(paths_at)) as i64)).map_err(failed)?;
+    file.read_exact(&mut paths).map_err(failed)?;
+    let Some(version) = paths.get(..header.library_version.len as usize) else {
+        return Ok(None);
+    };
+
+    Ok(decode_inputs(&table, &paths, paths_at as usize).map(|inputs| (Header::of(&header, version), inputs)))
+}
+
+/// The fields of `fixed`, the first bytes of a compiled file, as many as its header holds, whose magic is the bridge's.
+fn decode_header(fixed: &[u8]) -> sharp_unit_header {
+    let hash = |offset: usize| -> [u8; 16] {
+        let mut hash = [0; 16];
+        hash.copy_from_slice(&fixed[offset..offset + 16]);
+        hash
+    };
+    let word = |offset: usize| -> u32 {
+        let mut word = [0; 4];
+        word.copy_from_slice(&fixed[offset..offset + 4]);
+        u32::from_le_bytes(word)
+    };
+    let mut source_size = [0; 8];
+    source_size.copy_from_slice(&fixed[offset_of!(sharp_unit_header, source_size)..][..8]);
+
+    sharp_unit_header {
+        magic: SHARP_UNIT_MAGIC,
+        abi: hash(offset_of!(sharp_unit_header, abi)),
+        checker: hash(offset_of!(sharp_unit_header, checker)),
+        key: hash(offset_of!(sharp_unit_header, key)),
+        source_hash: hash(offset_of!(sharp_unit_header, source_hash)),
+        source_size: u64::from_le_bytes(source_size),
+        input_count: word(offset_of!(sharp_unit_header, input_count)),
+        node_count: word(offset_of!(sharp_unit_header, node_count)),
+        children_count: word(offset_of!(sharp_unit_header, children_count)),
+        root: word(offset_of!(sharp_unit_header, root)),
+        texts_size: word(offset_of!(sharp_unit_header, texts_size)),
+        native_fingerprint: hash(offset_of!(sharp_unit_header, native_fingerprint)),
+        library_version: sharp_str {
+            offset: word(offset_of!(sharp_unit_header, library_version) + offset_of!(sharp_str, offset)),
+            len: word(offset_of!(sharp_unit_header, library_version) + offset_of!(sharp_str, len)),
+        },
+        sections_hash: hash(offset_of!(sharp_unit_header, sections_hash)),
+        declarations_hash: hash(offset_of!(sharp_unit_header, declarations_hash)),
+    }
+}
+
+impl Header {
+    /// The fields of `header` a reader uses, with `version`, the library version its texts hold.
+    fn of(header: &sharp_unit_header, version: &[u8]) -> Self {
+        Self {
+            abi: header.abi,
+            checker: header.checker,
+            key: header.key,
+            source_hash: header.source_hash,
+            source_size: header.source_size,
+            library: Library { native_fingerprint: header.native_fingerprint, version: version.to_vec() },
+            declarations_hash: header.declarations_hash,
+        }
+    }
 }
 
 /// The size, modification time and hash of the file at `path`, or none when no file of exactly that name is there.
@@ -762,7 +817,7 @@ pub fn is_stale(bytes: &[u8], checker: [u8; 16], key: [u8; 16]) -> bool {
     header(bytes).ok().is_none_or(|header| header.checker != checker || header.key != key)
 }
 
-/// Returns `true` when the compiled file `bytes` is no compiled file this bridge reads, or one of its inputs changed.
+/// Returns `true` when one of `inputs`, the inputs a compiled file records, changed.
 ///
 /// An input under the root of `stamps` changed when it differs from the stamp the run's `stamps` give it, as the engine
 /// checks a compiled file's inputs before it runs one, whichever checker build wrote it: when its size or hash changed,
@@ -773,10 +828,7 @@ pub fn is_stale(bytes: &[u8], checker: [u8; 16], key: [u8; 16]) -> bool {
 /// # Errors
 ///
 /// Returns the error of reading an input or the compiled file of one.
-pub fn inputs_changed(stamps: &Stamps, bytes: &[u8]) -> Result<bool, DatabaseError> {
-    let Some(inputs) = header(bytes).ok().and_then(|_| inputs(bytes)) else {
-        return Ok(true);
-    };
+pub fn inputs_changed(stamps: &Stamps, inputs: &[Input]) -> Result<bool, DatabaseError> {
     for input in inputs {
         let stamped = stamps.stamp(&input.path)?;
         let current = match &stamped {
@@ -809,43 +861,6 @@ pub fn inputs(bytes: &[u8]) -> Option<Vec<Input>> {
     let table = bytes.get(size_of::<sharp_unit_header>()..)?.get(..size_of::<sharp_input>() * count)?;
 
     decode_inputs(table, texts, 0)
-}
-
-/// The inputs the compiled file at `path` records, or none when it is no compiled file whose inputs fit in it.
-///
-/// They are read from its header, its inputs and the texts their paths are in, which [`encode`] stores after the unit's
-/// own texts, so none of its tree is read.
-///
-/// # Errors
-///
-/// Returns the error of opening or reading the file.
-pub fn read_inputs(path: &Path) -> Result<Option<Vec<Input>>, DatabaseError> {
-    use std::io::Read as _;
-    use std::io::Seek as _;
-
-    let failed = |error| DatabaseError::io(IOAction::ReadFile, path, error);
-    let mut file = std::fs::File::open(path).map_err(failed)?;
-    let mut fixed = [0; size_of::<sharp_unit_header>()];
-    if file.read_exact(&mut fixed).is_err() || fixed[..SHARP_UNIT_MAGIC.len()] != SHARP_UNIT_MAGIC {
-        return Ok(None);
-    }
-    let word =
-        |offset: usize| u32::from_le_bytes([fixed[offset], fixed[offset + 1], fixed[offset + 2], fixed[offset + 3]]);
-    let count = word(offset_of!(sharp_unit_header, input_count)) as usize;
-    let tree = size_of::<sharp_node>() as u64 * u64::from(word(offset_of!(sharp_unit_header, node_count)))
-        + size_of::<u32>() as u64 * u64::from(word(offset_of!(sharp_unit_header, children_count)));
-    let texts_size = word(offset_of!(sharp_unit_header, texts_size));
-    let paths_at = word(offset_of!(sharp_unit_header, library_version) + offset_of!(sharp_str, offset));
-    let Some(paths_size) = texts_size.checked_sub(paths_at) else {
-        return Ok(None);
-    };
-    let mut table = vec![0; size_of::<sharp_input>() * count];
-    file.read_exact(&mut table).map_err(failed)?;
-    let mut paths = vec![0; paths_size as usize];
-    file.seek(std::io::SeekFrom::Current((tree + u64::from(paths_at)) as i64)).map_err(failed)?;
-    file.read_exact(&mut paths).map_err(failed)?;
-
-    Ok(decode_inputs(&table, &paths, paths_at as usize))
 }
 
 /// The inputs of the inputs table `table`, whose paths are in `texts`, which starts at the offset `base` of the
