@@ -842,7 +842,7 @@ impl IncrementalAnalysisService {
         let (_, reached_by_laws) = self.law_reach(&reach);
         for (file_id, state) in &mut self.file_states {
             if !reached_by_laws.contains(file_id) && state.lowering_input.is_some() {
-                state.release_lowering_input(&self.codebase)?;
+                state.release_lowering_input();
             }
         }
         // A file the last analysis kept no lowering input for is analyzed again against the codebase that analysis saw,
