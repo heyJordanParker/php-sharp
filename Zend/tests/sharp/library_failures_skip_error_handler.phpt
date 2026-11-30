@@ -33,8 +33,8 @@ $files = new SystemFiles();
 outcome(fn () => Regex::parse('([')->ok());
 outcome(fn () => Regex::parse('([')->unwrap());
 outcome(fn () => Compression::uncompress('nope'));
-outcome(fn () => Hex::decode('abc'));
-outcome(fn () => Serialized::decode('not serialized'));
+outcome(fn () => Hex::decode('abc')->ok());
+outcome(fn () => Serialized::decode('not serialized')->ok());
 outcome(fn () => $files->copy("$folder/missing", "$folder/copy"));
 outcome(fn () => $files->move("$folder/missing", "$folder/moved"));
 outcome(fn () => $files->createDirectory("$file/below"));
@@ -50,7 +50,7 @@ rmdir($folder);
 NULL
 LogicException: Regex.parse: "([" does not compile: No ending matching delimiter ')' found
 ValueError: Compression.uncompress: the data is not zlib-compressed
-ValueError: Hex.decode: the text is not hexadecimal with an even length
+NULL
 NULL
 RuntimeException: Files.copy: "%s/missing" cannot be copied to "%s/copy"
 RuntimeException: Files.move: "%s/missing" cannot be moved to "%s/moved"

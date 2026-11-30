@@ -8,7 +8,7 @@ public class TextCalls
 
     public static string fromByte(int byte) => Hex.encode([byte].toBytes());
 
-    public static List<string> fields(string line) => line.parseCsv();
+    public static List<string>? fields(string line) => line.parseCsv().ok();
 
     public static bool contains(string text, string other) => text.contains(other);
 

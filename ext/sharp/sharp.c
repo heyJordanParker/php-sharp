@@ -15985,7 +15985,7 @@ static bool sharp_is_result_case(const zval *result, bool ok)
 /* Spec section 10: reads in place the Result the own `parse` of a class the read reached gave, `built`. An `Ok` gives
  * its value. An `Err`'s Sharp\ParseError gives its problems, each under the read's path: a whole value's, at "", takes
  * the walk's place there, and the others make the read at that path count as failed. `built` is then undefined. Any
- * other value, as JsonValue's `parse` gives, stays. */
+ * other value, as a plain PHP class's static `parse` of any value can give, stays. */
 static void sharp_read_parsed(sharp_read *read, zval *built)
 {
 	zval held, fields_held;
@@ -16642,8 +16642,8 @@ static void sharp_read_value(const sharp_type *type, zval *value, sharp_read *re
 			}
 		}
 	} else {
-		/* A class that declares its own `parse` of the value, as a backed struct's of its value and JsonValue's of any
-		 * value, builds through it. */
+		/* A class that declares its own `parse` of the value, as a backed struct's of its value, JsonValue's of any
+		 * value and a plain PHP class's static `parse` of any value, builds through it. */
 		zend_function *parse = zend_hash_str_find_ptr(&ce->function_table, "parse", sizeof("parse") - 1);
 		if (parse && (parse->common.fn_flags & ZEND_ACC_STATIC) && parse->common.num_args >= 1
 				&& (!ZEND_TYPE_IS_SET(parse->common.arg_info[0].type)

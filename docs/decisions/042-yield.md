@@ -16,10 +16,10 @@ public class OrderImport
 {
     public OrderImport(private List<Order> pending, private Order latest) { }
 
-    public Iterable<List<string>> rows(string path)
+    public Iterable<Result<List<string>, ParseError>> rows(string path)
     {
         for (const string line of File.lines(path)) {
-            yield line.parseCsv();                   // compiles: each row is a List<string>
+            yield line.parseCsv();                   // compiles: each row is a Result<List<string>, ParseError>
         }
     }
 

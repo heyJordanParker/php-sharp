@@ -4776,7 +4776,7 @@ fn a_plain_php_subclass_of_a_sharp_override_meets_the_type_the_override_writes()
 /// the engine links it, and `int` doesn't.
 #[test]
 fn a_plain_php_subclass_of_a_method_that_returns_bytes_may_return_a_string() {
-    let digest = "namespace Demo;\n\nimport Sharp.Encoding.Hex;\n\npublic class Digest\n{\n    public virtual Bytes raw() => Hex.decode(\"ff00\");\n}\n";
+    let digest = "namespace Demo;\n\nimport Sharp.Encoding.Hex;\n\npublic class Digest\n{\n    public virtual Bytes raw() => Hex.decode(\"ff00\").unwrap();\n}\n";
     let short = |result: &str| -> &'static str {
         let value = if result == "string" { "\"\\x01\"" } else { "1" };
 

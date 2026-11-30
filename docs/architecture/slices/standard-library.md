@@ -88,7 +88,7 @@ The standard library covers what modern standard libraries cover (decision 96). 
 | An instant, Unix time | `Instant.ofEpochMilliseconds`, `epochSeconds`, `epochMilliseconds`, `plus`, `minus`, `until` | |
 | A calendar date | `Date`, `plusDays`, `plusMonths`, `daysUntil`, `weekday`, `monthOfYear`, `lengthOfMonth`, `ofEpochDay` | |
 | A time of day | `TimeOfDay`, a `DateTime`'s `timeOfDay` | |
-| A date and time in a zone, time zones | `DateTime`, `instant.inZone(zone)`, `TimeZone.tryOf`, `TimeZone.names()`, `TimeZone.utc`, `zone.offsetAt(instant)` | `DateTimeZone`, `timezone_identifiers_list` |
+| A date and time in a zone, time zones | `DateTime`, `instant.inZone(zone)`, `TimeZone.parse`, `TimeZone.names()`, `TimeZone.utc`, `zone.offsetAt(instant)` | `DateTimeZone`, `timezone_identifiers_list` |
 | Parse and write ISO 8601, SQL and HTTP dates | `parse`, `tryParse`, `toString()`, `toOffsetString()`, `toSqlString()`, `DateTime.parseLocal`, `instant.toHttpDate()` | |
 | Write with a custom pattern | a template of the fields, by design (spec section 24): a named format or a typed template writes a date, and a pattern string would be a second, untyped way | |
 | Plain PHP dates | `toInstant()`, `toDateTime()` on a `DateTimeInterface` and `toPhpDateTime()` on an `Instant` from `Sharp.Interop.PhpDates`, `toPhpDateTime()` on a `DateTime` from `Sharp.Interop.PhpDateTimes` | `DateTimeImmutable` |
@@ -117,7 +117,7 @@ The standard library covers what modern standard libraries cover (decision 96). 
 | JSON: read any value, read a type, write | `Json.parse(text)`, `Json.decode<T>(text)`, `Json.encode(value)` | `json_decode`, `json_encode` |
 | Base64, URL-safe Base64 | `Base64.encode`, `Base64.decode`; URL-safe: `urlSafe: true` on each | `base64_encode`, `strtr` |
 | Hex | `Hex.encode`, `Hex.decode` | `bin2hex`, `hex2bin` |
-| URL encoding, a query string | `Url.encode`, `Url.encodeForm`, `Url.decode`, `Url.buildQuery`, `Url.parseQuery` | `rawurlencode`, `http_build_query` |
+| URL encoding, a query string | `Url.encode`, `Url.encodeForm`, `Url.decode`, `Url.buildQuery`, `Query.values(text)` | `rawurlencode`, `http_build_query` |
 | Compression | `Compression.compress`, `Compression.uncompress` | `gzcompress` |
 | Integers to and from bytes | `n.toBytes(order)`, `Int.fromBytes(bytes, order)`, with `ByteOrder` | `pack`, `unpack` |
 | XML | **missing** | |

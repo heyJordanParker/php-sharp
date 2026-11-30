@@ -1,0 +1,41 @@
+namespace Demo;
+
+import Sharp.Encoding.Base64;
+import Sharp.Encoding.Hex;
+import Sharp.Encoding.Json;
+import Sharp.Encoding.JsonValue;
+import Sharp.Encoding.Serialized;
+import Sharp.Time.TimeZone;
+
+public class ParseResults
+{
+    public static string jsonValue(Any? value) => match (JsonValue.parse(value)) {
+        Result.Ok(JsonValue read) => `Ok: ${Json.encode(read)}`,
+        Result.Err(ParseError error) => `Err: ${error.message}`,
+    };
+
+    public static string csv(string text) => match (text.parseCsv()) {
+        Result.Ok(List<string> fields) => `Ok: ${Json.encode(fields)}`,
+        Result.Err(ParseError error) => `Err: ${error.message}`,
+    };
+
+    public static string timeZone(string name) => match (TimeZone.parse(name)) {
+        Result.Ok(TimeZone zone) => `Ok: ${zone.name}`,
+        Result.Err(ParseError error) => `Err: ${error.message}`,
+    };
+
+    public static string base64(string text, bool urlSafe) => match (Base64.decode(text, urlSafe)) {
+        Result.Ok(Bytes data) => `Ok: ${Hex.encode(data)}`,
+        Result.Err(ParseError error) => `Err: ${error.message}`,
+    };
+
+    public static string hex(string text) => match (Hex.decode(text)) {
+        Result.Ok(Bytes data) => `Ok: ${Base64.encode(data)}`,
+        Result.Err(ParseError error) => `Err: ${error.message}`,
+    };
+
+    public static string serialized(string text) => match (Serialized.decode(text)) {
+        Result.Ok(Any? value) => `Ok: ${Json.encode(value)}`,
+        Result.Err(ParseError error) => `Err: ${error.message}`,
+    };
+}

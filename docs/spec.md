@@ -2555,7 +2555,7 @@ ids.join(", ");                             // compile error: only a List<string
 <!-- example list-csv: statements -->
 ```csharp
 const record = ["A-1", "Mug, large", "12.50"].toCsv();
-record.parseCsv();                          // ["A-1", "Mug, large", "12.50"]
+record.parseCsv();                          // Result.Ok(["A-1", "Mug, large", "12.50"])
 record.length();                            // 22: A-1,"Mug, large",12.50
 ```
 
@@ -2729,10 +2729,10 @@ public class OrderImport
 {
     public OrderImport(private List<Order> pending, private Order latest) { }
 
-    public Iterable<List<string>> rows(string path)
+    public Iterable<Result<List<string>, ParseError>> rows(string path)
     {
         for (const string line of File.lines(path)) {
-            yield line.parseCsv();                   // compiles: each row is a List<string>
+            yield line.parseCsv();                   // compiles: each row is a Result<List<string>, ParseError>
         }
     }
 
@@ -6334,7 +6334,7 @@ const flag = request.input("flag") == "1";           // replaces (bool)
 - `(bool)`, `(array)` and `(object)` do not exist. Conditions are `bool` (section 21), so a comparison such as `request.input("flag") == "1"` replaces `(bool)`. `(array)` and `(object)` are parse errors, as any form outside PHP# is (section 1), and the code below replaces them.
 - PHP's cast aliases `(integer)`, `(double)`, `(boolean)` and `(binary)` do not exist.
 - An `int` writes its 8 bytes with `toBytes(order)`, in the `ByteOrder` `Big` by default or `Little`, and `Int.fromBytes(bytes, order)` reads them back. The bytes are `Bytes`, as `Ip.toBinary` gives, and a negative `int` writes its two's complement. `Int.fromBytes` of any length but 8 throws `ValueError`.
-- `Base64.encode(data, urlSafe: true)` writes the URL-safe alphabet of RFC 4648, with `-` and `_` for `+` and `/`, and no padding. `Base64.decode(text, urlSafe: true)` reads it with or without padding, and throws `ValueError` on a `+` or a `/`.
+- `Base64.encode(data, urlSafe: true)` writes the URL-safe alphabet of RFC 4648, with `-` and `_` for `+` and `/`, and no padding. `Base64.decode(text, urlSafe: true)` reads it with or without padding, and gives an `Err` on a `+` or a `/`.
 
 <!-- example int-bytes: statements
 import Sharp.Encoding.Base64;
@@ -6344,8 +6344,8 @@ import Sharp.Encoding.Hex;
 Hex.encode(258.toBytes());                          // "0000000000000102"
 Hex.encode(258.toBytes(ByteOrder.Little));          // "0201000000000000"
 Int.fromBytes((-1).toBytes());                      // -1
-Base64.encode(Hex.decode("fbff"), urlSafe: true);   // "-_8"
-Base64.decode("-_8", urlSafe: true).toList();       // [251, 255]
+Base64.encode(Hex.decode("fbff").unwrap(), urlSafe: true);   // "-_8"
+Base64.decode("-_8", urlSafe: true).unwrap().toList();       // [251, 255]
 Int.fromBytes("short".toBytes());                   // throws ValueError
 ```
 
@@ -9061,7 +9061,7 @@ public void pay(Cart cart)
 }
 ```
 
-**Every `parse` returns `Result<T, ParseError>`,** as Rust's `str::parse` does, since bad input is an expected failure. It holds for the standard library's, as `Int.parse` and `DateTime.parseLocal`, for `Json.parse<T>`, `Query.parse<T>` and `typeof(T).parse`, and for the `parse` of every struct, class and family (section 10). `ParseError : Error` holds `fields`, a `Map<string, string>` from each bad part's path to its problem, `""` for a whole value, and its `message` joins them: `"customerId: expected int, got string 'abc'; plan_code: missing"`. No `parse` has a `tryParse` beside it, so `ok()` gives the value or null. `JsonValue.parse` and `Url.parseQuery` read any input, so each gives its value.
+**Every `parse` returns `Result<T, ParseError>`,** as Rust's `str::parse` does, since bad input is an expected failure. It holds for the standard library's, as `Int.parse` and `DateTime.parseLocal`, for `Json.parse<T>`, `Query.parse<T>` and `typeof(T).parse`, and for the `parse` of every struct, class and family (section 10). `ParseError : Error` holds `fields`, a `Map<string, string>` from each bad part's path to its problem, `""` for a whole value, and its `message` joins them: `"customerId: expected int, got string 'abc'; plan_code: missing"`. No `parse` has a `tryParse` beside it, so `ok()` gives the value or null. A member that builds a value from outside input that can be malformed returns `Result<T, ParseError>`: `parse` for a typed value, `decode` for an encoding. A member whose input can't be malformed returns its value and isn't named `parse`. A constructor checks its arguments as preconditions and throws.
 
 <!-- example parse-result: members
 private Renewals orders = new Renewals(new Order());

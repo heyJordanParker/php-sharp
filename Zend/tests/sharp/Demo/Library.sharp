@@ -66,7 +66,7 @@ public class Library
 
     public static string stored(Bytes data) => data.toString();
 
-    public static List<int> restored(string text) => Base64.decode(text).toList();
+    public static List<int> restored(string text) => Base64.decode(text).unwrap().toList();
 
     public static string encoded(Bytes data) => Json.encode(["data": data]);
 

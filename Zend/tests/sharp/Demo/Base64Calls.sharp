@@ -6,5 +6,5 @@ public class Base64Calls
 {
     public static string encode(Bytes data) => Base64.encode(data);
 
-    public static string decode(string text) => Base64.decode(text).toText();
+    public static string decode(string text) => Base64.decode(text).unwrap().toText();
 }

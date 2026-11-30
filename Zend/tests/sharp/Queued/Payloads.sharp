@@ -26,10 +26,10 @@ public class Payloads
 
     public static Box<int> box() => new Box<int>(["tea": 1]);
 
-    public static Any? throughSerialized(Any? value) => Serialized.decode(Serialized.encode(value));
+    public static Any? throughSerialized(Any? value) => Serialized.decode(Serialized.encode(value)).unwrap();
 
     public static Any? throughSerializedAllowing(Any? value, List<string> allowedClasses)
-        => Serialized.decode(Serialized.encode(value), allowedClasses);
+        => Serialized.decode(Serialized.encode(value), allowedClasses).unwrap();
 
     // The class PHP# holds `value` as, or each field's for a Shipment, a Ledger or a Crate. Plain PHP takes a Map or a
     // Set as its PHP array wherever it takes an array, spec section 12, so a row reads each field through PHP#, and
@@ -62,7 +62,7 @@ public class Payloads
     }
 
     public static string serializedKinds(Any? value, List<string> allowedClasses)
-        => Payloads.kinds(Serialized.decode(Serialized.encode(value), allowedClasses));
+        => Payloads.kinds(Serialized.decode(Serialized.encode(value), allowedClasses).unwrap());
 
     public static bool holdsCounts(Any value) => value is Map<string, int>;
 
