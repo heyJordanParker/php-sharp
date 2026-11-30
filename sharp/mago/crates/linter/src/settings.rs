@@ -208,7 +208,7 @@ pub struct Settings {
 }
 
 #[derive(Debug, Clone, JsonSchema)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[cfg_attr(
     feature = "serde",
     serde(default, deny_unknown_fields, bound = "C: serde::Serialize + serde::de::DeserializeOwned")
@@ -445,5 +445,50 @@ impl Default for Settings {
 impl<C: Config> Default for RuleSettings<C> {
     fn default() -> Self {
         Self { enabled: C::default_enabled(), exclude: Vec::new(), config: C::default() }
+    }
+}
+
+/// A rule's table reads `enabled` and `exclude` here, and its config `C` from the keys left, whose own
+/// `deny_unknown_fields` refuses any other key. A derive with `#[serde(flatten)] config: C` compiled a whole map
+/// visitor for each of the rules' config types, the largest code in mago's library (#1394).
+#[cfg(feature = "serde")]
+impl<'de, C: Config> serde::Deserialize<'de> for RuleSettings<C> {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        use serde::de::Error;
+
+        let mut table = <serde_json::Map<String, serde_json::Value> as serde::Deserialize>::deserialize(deserializer)?;
+        let (enabled, exclude) = take_enabled_and_exclude(&mut table).map_err(D::Error::custom)?;
+        let config = C::deserialize(serde_json::Value::Object(table)).map_err(D::Error::custom)?;
+
+        Ok(Self { enabled: enabled.unwrap_or_else(C::default_enabled), exclude, config })
+    }
+}
+
+#[cfg(feature = "serde")]
+fn take_enabled_and_exclude(
+    table: &mut serde_json::Map<String, serde_json::Value>,
+) -> Result<(Option<bool>, Vec<String>), serde_json::Error> {
+    let enabled = table.remove("enabled").map(serde_json::from_value).transpose()?;
+    let exclude = table.remove("exclude").map(serde_json::from_value).transpose()?.unwrap_or_default();
+
+    Ok((enabled, exclude))
+}
+
+#[cfg(all(test, feature = "serde"))]
+#[allow(clippy::expect_used)]
+mod tests {
+    use super::RulesSettings;
+
+    #[test]
+    fn an_unknown_key_in_a_rule_s_settings_is_refused_with_its_name() {
+        let error = serde_json::from_value::<RulesSettings>(serde_json::json!({
+            "no-eval": { "enabled": true, "severity": "error" },
+        }))
+        .expect_err("a rule's table with a key its config has no field for should fail to load");
+
+        assert!(error.to_string().contains("unknown field `severity`"), "{error}");
     }
 }
