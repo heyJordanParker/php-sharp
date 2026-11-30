@@ -13,7 +13,8 @@ FROM ${BASE_IMAGE}
 # Composer runs on Debian's php-cli, so php-bcmath and php-zip give it the ext-bcmath and ext-zip
 # heyjordanparker/php-sharp-composer requires. cmake builds the libzip mago's engine links from its archive, and mago's
 # engine runs readline on libedit and links libxml2's archive, which needs liblzma's. valgrind counts what SPEED
-# measures. actionlint checks each workflow's scripts with shellcheck when it finds one.
+# measures. actionlint checks each workflow's scripts with shellcheck when it finds one. time is GNU time, which gives
+# sharp/bin/record the peak memory the kernel counted of each command it records.
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       autoconf \
@@ -34,6 +35,7 @@ RUN apt-get update \
       re2c \
       rustup \
       shellcheck \
+      time \
       unzip \
       valgrind \
       libargon2-dev \
