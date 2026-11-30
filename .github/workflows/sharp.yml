@@ -523,9 +523,13 @@ jobs:
   # 1.9 times slower than another on the same slice: LINUX (2/2) on an AMD EPYC 7763 ran its 246 s of modes in 474 s on
   # run 45038360121. The test jobs after BUILD_LINUX run in 8 slots, where 14 asked for a slot at once and waited up to
   # 13 minutes for one on staging run 46050402034, and the MAGO_CHECKS chain or the Mac ends after them (#957).
+  # LINUX, SPEC and UPSTREAM_AND_HOSTS run only in a staging run, on the tree that lands, as MAC_TESTS does, so a change
+  # runs the full Linux suite once: from 11-29 08:00Z to 11-30 10:30Z, the jobs a pull request still runs caught 11 of
+  # its 12 failed runs, LINUX the twelfth, and SPEC and UPSTREAM_AND_HOSTS none (#1345).
   LINUX:
     name: LINUX (${{ matrix.shard }}/2)
     needs: [CHANGES, BUILD_LINUX]
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -654,11 +658,12 @@ jobs:
   # built with Go against BUILD_LINUX's installed engine, and BUILD_LINUX's mago. The upstream tests leave out
   # Zend/tests/sharp, which the LINUX slices run in every mode: with it, its fixtures' compile and the tests took 281 s
   # of UPSTREAM's 361 on run 45051337556, the slowest Linux job. UPSTREAM and HOSTS were two jobs of about 2.7 minutes
-  # each, and one job asks for one slot of the 8 the test jobs after BUILD_LINUX take, as LINUX's explain. In a pull
-  # request's run the fixture is served whether the upstream steps passed or failed, so one run reports the failures of
-  # both, and a staging run's failed upstream step cancels the run at once, as it did when HOSTS was its own job (#957).
+  # each, and one job asks for one slot of the 8 the test jobs after BUILD_LINUX take, as LINUX's explain. A failed
+  # upstream step cancels the run at once, as it did when HOSTS was its own job (#957). It runs only in a staging run,
+  # as LINUX's explain (#1345).
   UPSTREAM_AND_HOSTS:
     needs: [CHANGES, BUILD_LINUX]
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -692,7 +697,6 @@ jobs:
           build="sharp/build/linux-$(uname -m)"
           sharp/docker/run env TEST_MAGO_EXECUTABLE="/src/$build/mago/debug/mago" "$build/sapi/cli/php" sharp/bin/spec --self-test
       - name: Serve the fixture from FrankenPHP
-        if: ${{ !cancelled() && steps.unpack.outcome == 'success' && (success() || github.event_name == 'pull_request') }}
         run: sharp/bin/hosts --linux --no-build
       - *cancel-failed-run
       - name: Write the job's CPU-seconds and peak memory
@@ -704,10 +708,11 @@ jobs:
   # of the examples.
   # Each slice runs sharp/bin/spec on BUILD_LINUX's engine and mago, as sharp/bin/test --spec does. Four slices checked
   # their examples in 159 s each on average over pull request runs 46054131856 to 46056690187, and two slices, as
-  # LINUX's explain (#957).
+  # LINUX's explain (#957). It runs only in a staging run, as LINUX's explain (#1345).
   SPEC:
     name: SPEC (${{ matrix.shard }}/2)
     needs: [CHANGES, BUILD_LINUX]
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -938,8 +943,8 @@ jobs:
               echo "$pid had already ended."
             fi
           done < "$RUNNER_TEMP/left"
-  # This workflow's one required check. It needs every check job, and fails unless each of them passed, MAC_TESTS and
-  # IMAGE skipped on a pull request alone: Mago's among them, MAGO_CHECKS, PLAIN_PHP, which runs mago from Composer on
+  # This workflow's one required check. It needs every check job, and fails unless each of them passed, MAC_TESTS,
+  # IMAGE, LINUX, SPEC and UPSTREAM_AND_HOSTS skipped on a pull request alone: Mago's among them, MAGO_CHECKS, PLAIN_PHP, which runs mago from Composer on
   # plain PHP, and SPEED, which counts what proving and compiling cost (#853). It needs no release build, so LAND merges
   # once the checks pass (#952). LAND runs only in a staging run, after the checks, so it opens the issue of a red
   # staging run itself when it fails.
@@ -1031,7 +1036,7 @@ jobs:
         if: always()
         uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # v1.3.0
         with:
-          allowed-skips: ${{ github.event_name == 'pull_request' && 'MAC_TESTS, IMAGE' || '' }}
+          allowed-skips: ${{ github.event_name == 'pull_request' && 'MAC_TESTS, IMAGE, LINUX, SPEC, UPSTREAM_AND_HOSTS' || '' }}
           jobs: ${{ toJSON(needs) }}
       # As .github/actions/red-master-issue explains. LAND runs it by its anchor.
       - &red-master-issue
