@@ -431,7 +431,8 @@ pub(crate) fn compile_for_hosts(
     let mut hosts = HostsCompile::new(configuration)?;
     let compiled = if hosts.enabled {
         let phase = Phase::start("hosts");
-        let compiled = silenced(|| hosts.compile_whole(false))?;
+        let stamps = unit::Stamps::new(&hosts.root);
+        let compiled = silenced(|| hosts.compile_whole(&stamps, false))?;
         phase.end();
         compiled
     } else {
@@ -567,8 +568,9 @@ impl HostsCompile {
 
     /// Compiles the project for its hosts again after the files `changed` names changed, as `database` now holds them:
     /// from the last compile's analysis and record, when this process compiled last and no other run compiled into the
-    /// folder since, or else as [`compile_for_hosts`] does. Returns what changed in the folder's tree since this process
-    /// last held it.
+    /// folder since, or else as [`compile_for_hosts`] does. Each call is a run of its own, with stamps of its own, so a
+    /// watch's round sees each file as it is then. Returns what changed in the folder's tree since this process last
+    /// held it.
     ///
     /// # Errors
     ///
@@ -577,10 +579,11 @@ impl HostsCompile {
         if !self.enabled {
             return Ok(HostsChange::Unchanged);
         }
+        let stamps = unit::Stamps::new(&self.root);
 
         silenced(|| match self.last.take() {
-            Some(last) => self.compile_changes(last, database, changed),
-            None => self.compile_whole(true),
+            Some(last) => self.compile_changes(&stamps, last, database, changed),
+            None => self.compile_whole(&stamps, true),
         })
     }
 
@@ -590,8 +593,8 @@ impl HostsCompile {
     /// included, which a folder that was current needs the analysis of the project for. Returns what changed in the
     /// folder's tree since this process last held it: the files this compile changed, or any, when its record differs
     /// from the one the process last held, as after another run's compile between a watch's analyses. A folder that
-    /// keeps no record can't tell, so any file may have changed.
-    fn compile_whole(&mut self, keeping: bool) -> Result<HostsChange, Error> {
+    /// keeps no record can't tell, so any file may have changed. `stamps` are the run's.
+    fn compile_whole(&mut self, stamps: &unit::Stamps, keeping: bool) -> Result<HostsChange, Error> {
         self.last = None;
         let mut filesystems = Filesystems::new();
         let orchestrator = whole_workspace(&self.configuration, ColorChoice::Never, false)?;
@@ -601,10 +604,11 @@ impl HostsCompile {
             return Ok(HostsChange::Unchanged);
         }
 
-        let (lock, held, exclusive, stale) = self.lock(&mut listing, &mut sources, &mut filesystems, &orchestrator)?;
+        let (lock, held, exclusive, stale) =
+            self.lock(stamps, &mut listing, &mut sources, &mut filesystems, &orchestrator)?;
         let (configuration, root, folder) = (&self.configuration, &self.root, &self.folder);
         let compiled = if stale {
-            Some(compile_into(configuration, root, folder, &orchestrator, &listing, &sources, filesystems.clone())?)
+            Some(compile_into(configuration, stamps, folder, &orchestrator, &listing, &sources, filesystems.clone())?)
         } else {
             None
         };
@@ -641,14 +645,15 @@ impl HostsCompile {
     /// [`compile_for_hosts`] says: shared while the folder holds the compile of the project whose source files are
     /// `sources`, as [`source_files`] found them in `listing` with `filesystems`, and else exclusive. A run that waited
     /// for another's compile lists the project again with `orchestrator`, finds the sources again and checks the folder
-    /// again. Gives the lock, what this process held of the folder, whether the lock is exclusive, and whether the
-    /// folder needs the compile.
+    /// again. `stamps` are the run's. Gives the lock, what this process held of the folder, whether the lock is
+    /// exclusive, and whether the folder needs the compile.
     ///
     /// # Errors
     ///
     /// Returns the error of taking the lock or of listing the project again.
     fn lock(
         &self,
+        stamps: &unit::Stamps,
         listing: &mut Listing,
         sources: &mut BTreeMap<String, Found>,
         filesystems: &mut Filesystems,
@@ -663,7 +668,7 @@ impl HostsCompile {
             Some(lock) => lock,
             None => mago_database::lock::shared(&path)?,
         };
-        if every_compiled_file_is_current(configuration, root, folder, sources, filesystems) {
+        if every_compiled_file_is_current(configuration, stamps, folder, sources, filesystems) {
             return Ok((lock, held, false, false));
         }
         let stale = std::fs::read(&record_path).ok();
@@ -676,7 +681,7 @@ impl HostsCompile {
             *filesystems = Filesystems::new();
             *listing = orchestrator.list_database(&configuration.source.workspace)?;
             *sources = source_files(root, listing, filesystems, orchestrator.autoloader().as_deref());
-            every_compiled_file_is_current(configuration, root, folder, sources, filesystems)
+            every_compiled_file_is_current(configuration, stamps, folder, sources, filesystems)
         };
 
         Ok((lock, held, true, !reused))
@@ -719,10 +724,12 @@ impl HostsCompile {
 
     /// Compiles the project again from `last`, what the last compile of this process left, after the files `changed`
     /// names changed, as `database` holds them now, under the lock of the folder's [`COMPILE_LOCK`] as
-    /// [`Self::compile_whole`] takes it. A run that compiled into the folder since this process held it last leaves
-    /// `last` out of date, so the whole compile runs instead. Returns what changed in the folder's tree.
+    /// [`Self::compile_whole`] takes it, with `stamps`, the run's. A run that compiled into the folder since this process
+    /// held it last leaves `last` out of date, so the whole compile runs instead. Returns what changed in the folder's
+    /// tree.
     fn compile_changes(
         &mut self,
+        stamps: &unit::Stamps,
         mut last: LastCompile,
         database: &Database<'_>,
         changed: &[FileId],
@@ -738,7 +745,7 @@ impl HostsCompile {
                 .insert(self.folder.clone(), HeldFolder { lock: Some(lock), record });
         };
         let Some(held) = HOSTS_FOLDERS.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.folder) else {
-            return self.compile_whole(true);
+            return self.compile_whole(stamps, true);
         };
         let lock = match held.lock {
             Some(lock) => lock,
@@ -749,7 +756,7 @@ impl HostsCompile {
         if recorded() != held.record {
             hold(lock, held.record);
 
-            return self.compile_whole(true);
+            return self.compile_whole(stamps, true);
         }
 
         let touched = last.take_in(database, changed, &self.root);
@@ -764,20 +771,20 @@ impl HostsCompile {
             lock.unlock().and_then(|()| lock.lock_shared()).map_err(locking)?;
             hold(lock, held.record);
 
-            return self.compile_whole(true);
+            return self.compile_whole(stamps, true);
         }
         last.server.analyze_incremental(&touched)?;
         // A record the compile can't delete is in a folder it then fails to write its compiled files to.
         let _ = std::fs::remove_file(&record_path);
         let record = Record::start(
             &self.configuration,
-            &self.root,
+            stamps,
             &last.sources,
             &self.folder,
             last.filesystems.clone(),
             last.autoloader.as_deref(),
         );
-        let compiled = write_hosts_folder(&self.configuration, &self.root, &self.folder, &mut last, record)?;
+        let compiled = write_hosts_folder(&self.configuration, stamps, &self.folder, &mut last, record)?;
         lock.unlock().and_then(|()| lock.lock_shared()).map_err(locking)?;
         hold(lock, recorded());
         self.last = Some(last);
@@ -786,19 +793,21 @@ impl HostsCompile {
     }
 }
 
-/// Compiles the project at `root`, whose source files are `sources`, as [`source_files`] found them in `listing`, which
-/// `orchestrator` listed, with `filesystems`, into `folder` for its extension hosts, as [`compile_for_hosts`] says, from
-/// an analysis of its own, as [`write_hosts_folder`] writes it. Returns, when a file in `folder` changed, the files
-/// whose compiled file changed, and what the compile leaves for the next one to start from.
+/// Compiles the project at the root of `stamps`, the run's stamps, whose source files are `sources`, as
+/// [`source_files`] found them in `listing`, which `orchestrator` listed, with `filesystems`, into `folder` for its
+/// extension hosts, as [`compile_for_hosts`] says, from an analysis of its own, as [`write_hosts_folder`] writes it.
+/// Returns, when a file in `folder` changed, the files whose compiled file changed, and what the compile leaves for the
+/// next one to start from.
 fn compile_into(
     configuration: &Configuration,
-    root: &Path,
+    stamps: &unit::Stamps,
     folder: &Path,
     orchestrator: &Orchestrator<'_>,
     listing: &Listing,
     sources: &BTreeMap<String, Found>,
     filesystems: Filesystems,
 ) -> Result<(Option<Recompiled>, LastCompile), Error> {
+    let root = stamps.root();
     let record_path = folder.join(INPUTS);
     let mut filesystems = filesystems;
     let last_record = Record::read(&record_path);
@@ -807,7 +816,7 @@ fn compile_into(
     // own compile does.
     let analysis = last_record
         .as_ref()
-        .filter(|record| every_input_but_the_sources_is_current(record, configuration, root, &mut filesystems))
+        .filter(|record| every_input_but_the_sources_is_current(record, configuration, stamps, &mut filesystems))
         .and_then(|record| {
             Some((stored_analysis(&root.join(unit::COMPILED_FOLDER))?, analysis_key(configuration, record.marker)))
         });
@@ -815,8 +824,14 @@ fn compile_into(
     let outputs = last_record.map(|mut record| std::mem::take(&mut record.outputs)).unwrap_or_default();
     // A record the compile can't delete is in a folder it then fails to write its compiled files to.
     let _ = std::fs::remove_file(&record_path);
-    let record =
-        Record::start(configuration, root, sources, folder, filesystems.clone(), orchestrator.autoloader().as_deref());
+    let record = Record::start(
+        configuration,
+        stamps,
+        sources,
+        folder,
+        filesystems.clone(),
+        orchestrator.autoloader().as_deref(),
+    );
     let mut last = LastCompile::analyzed(
         configuration,
         root,
@@ -828,7 +843,7 @@ fn compile_into(
         outputs,
         analysis.as_ref(),
     )?;
-    let compiled = write_hosts_folder(configuration, root, folder, &mut last, record)?;
+    let compiled = write_hosts_folder(configuration, stamps, folder, &mut last, record)?;
 
     Ok((compiled, last))
 }
@@ -937,20 +952,21 @@ impl LastCompile {
     }
 }
 
-/// Compiles the project at `root` from `last`'s analysis into `folder` for its extension hosts, as
-/// [`compile_for_hosts`] says, and keeps the record of what it read and wrote in `folder`'s [`INPUTS`], which `record`
-/// starts. Each compiled file whose status the last compile recorded holds is kept unread while its key and its inputs'
-/// stamps hold, and each other one is written only when its bytes changed. Its log never decides the record: the
-/// loader and the analysis log from their worker threads too, which the main thread's subscriber doesn't silence, and
-/// the run with the hosts that follows reports what they log. Returns, when a file in `folder` changed, the files
-/// whose compiled file changed, and leaves in `last` what the next compile starts from.
+/// Compiles the project at the root of `stamps`, the run's stamps, from `last`'s analysis into `folder` for its
+/// extension hosts, as [`compile_for_hosts`] says, and keeps the record of what it read and wrote in `folder`'s
+/// [`INPUTS`], which `record` starts. Each compiled file whose status the last compile recorded holds is kept unread
+/// while its key and its inputs' stamps hold, and each other one is written only when its bytes changed. Its log never
+/// decides the record: the loader and the analysis log from their worker threads too, which the main thread's
+/// subscriber doesn't silence, and the run with the hosts that follows reports what they log. Returns, when a file in
+/// `folder` changed, the files whose compiled file changed, and leaves in `last` what the next compile starts from.
 fn write_hosts_folder(
     configuration: &Configuration,
-    root: &Path,
+    stamps: &unit::Stamps,
     folder: &Path,
     last: &mut LastCompile,
     record: Option<Record>,
 ) -> Result<Option<Recompiled>, Error> {
+    let root = stamps.root();
     let LastCompile {
         server,
         autoloader,
@@ -959,7 +975,7 @@ fn write_hosts_folder(
         library,
         compiled_files: last_compiled,
         outputs,
-        stamps,
+        stamps: kept,
         ..
     } = last;
     // A file whose errors the lowering does not survive is refused, whatever panic message its lowering printed.
@@ -970,10 +986,10 @@ fn write_hosts_folder(
     let held = server.database().read_only();
     // A source file's stamp holds until the file changes, and a listing's until a file of its folder does.
     let remembered = |path: &[u8]| -> Result<Option<unit::Input>, DatabaseError> {
-        if let Some(input) = stamps.get(path) {
+        if let Some(input) = kept.get(path) {
             return Ok(Some(input.clone()));
         }
-        let input = stamp_of(root, &held, path)?;
+        let input = stamp_of(stamps, &held, path)?;
         if let Some(input) = &input
             && (held.get_id(path).is_some() || path.ends_with(unit::SOURCE_LISTING.as_bytes()))
         {
@@ -1008,7 +1024,7 @@ fn write_hosts_folder(
     let inputs = listener_inputs(server.database(), remembered)?;
     let (recompiled, next_outputs, compiled_files) = write_hosts(
         configuration,
-        root,
+        stamps,
         folder,
         sources,
         server,
@@ -1021,7 +1037,7 @@ fn write_hosts_folder(
     )?;
     *outputs = next_outputs;
     *last_compiled = compiled_files;
-    stamps.extend(fresh.into_inner().unwrap_or_else(PoisonError::into_inner).into_iter().map(|input| {
+    kept.extend(fresh.into_inner().unwrap_or_else(PoisonError::into_inner).into_iter().map(|input| {
         let path = input.path.clone();
         (path, input)
     }));
@@ -1029,9 +1045,9 @@ fn write_hosts_folder(
     Ok(recompiled)
 }
 
-/// Writes into `folder`, for the extension hosts of the project at `root` with `configuration`, the folder's files
-/// beside the compiled files of `compiled`, which a compile made from `server`'s analysis and wrote as [`host_write`]
-/// writes them, and keeps the record of
+/// Writes into `folder`, for the extension hosts of the project at the root of `stamps`, the run's stamps, with
+/// `configuration`, the folder's files beside the compiled files of `compiled`, which a compile made from `server`'s
+/// analysis and wrote as [`host_write`] writes them, and keeps the record of
 /// what the compile read and wrote in `folder`'s [`INPUTS`], which `record` starts, with `stamped`, the stamps the
 /// compile took, those of the files `autoloader` serves, and `inputs`, the listeners' inputs [`listener_inputs`] gave
 /// from `server`'s database. A compiled file
@@ -1041,7 +1057,7 @@ fn write_hosts_folder(
 #[allow(clippy::too_many_arguments)]
 fn write_hosts(
     configuration: &Configuration,
-    root: &Path,
+    stamps: &unit::Stamps,
     folder: &Path,
     sources: &BTreeMap<String, Found>,
     server: &Server,
@@ -1052,10 +1068,11 @@ fn write_hosts(
     inputs: &[unit::Input],
     mut record: Option<Record>,
 ) -> Result<(Option<Recompiled>, Outputs, CompiledFiles), Error> {
+    let root = stamps.root();
     let record_path = folder.join(INPUTS);
     let compiled_files_path = folder.join(COMPILED_FILES);
     let database = server.database();
-    stamped.extend(served_stamps(root, database, autoloader)?);
+    stamped.extend(served_stamps(stamps, database, autoloader)?);
 
     // Whether a file a host's worker loads changed, so a watch knows to start the workers again.
     let mut changed = false;
@@ -1369,19 +1386,19 @@ fn declares_extern(file: &File) -> bool {
     file.contents.split(|byte| !(byte.is_ascii_alphanumeric() || *byte == b'_')).any(|word| word == b"extern")
 }
 
-/// Whether the hosts' `folder` of the project at `root`, whose source files are `sources`, holds for each PHP# file of
-/// `database` among `files` a compiled file the engine runs: one this checker build wrote from the file as it is now,
-/// none of whose inputs changed since, each input stamped once for every compiled file that names it.
+/// Whether the hosts' `folder` of the project at the root of `stamps`, the run's stamps, whose source files are
+/// `sources`, holds for each PHP# file of `database` among `files` a compiled file the engine runs: one this checker
+/// build wrote from the file as it is now, none of whose inputs changed since, each input stamped once in the run.
 fn holds_compiled(
-    root: &Path,
+    stamps: &unit::Stamps,
     folder: &Path,
     sources: &BTreeMap<String, Found>,
     database: &Database<'_>,
     files: &HashSet<FileId>,
 ) -> bool {
+    let root = stamps.root();
     let lowered: Vec<Arc<File>> =
         database.files().filter(|file| files.contains(&file.id) && is_lowered(file)).collect();
-    let stamps = unit::Stamps::new(root);
 
     lowered.par_iter().all(|file| {
         let Ok(Some(compiled)) = host_compiled_path(root, folder, sources, file) else {
@@ -1393,12 +1410,13 @@ fn holds_compiled(
 
         unit::header(&bytes)
             .is_ok_and(|header| header.checker == BUILD_ID && header.source_hash == unit::source_hash(&file.contents))
-            && unit::inputs_changed(&stamps, &bytes).is_ok_and(|changed| !changed)
+            && unit::inputs_changed(stamps, &bytes).is_ok_and(|changed| !changed)
     })
 }
 
 /// Lowers what the extension hosts of `hosts` load as their workers start, [`hosts_reach`], alone into their folder of
-/// the project at `root`, whose source files are `sources`, against `library` and its codex `codex`, unless the folder
+/// the project at the root of `stamps`, the run's stamps, whose source files are `sources`, against `library` and its
+/// codex `codex`, unless the folder
 /// holds a current compiled file of each of those files already: the compiled file of each of those files of
 /// `database`, the project's database as [`with_packages`] gives it, written only when its bytes changed, and the
 /// folder's [`HOST_REPORT`] of those it refuses, so a worker that loads one gets the checker's errors, and no other
@@ -1411,15 +1429,16 @@ fn holds_compiled(
 /// Returns the error of analyzing those files or of writing a compiled file.
 fn write_hosts_reach(
     configuration: &Configuration,
-    root: &Path,
+    stamps: &unit::Stamps,
     hosts: &HostsCompile,
     sources: &BTreeMap<String, Found>,
     database: &Database<'static>,
     library: &unit::Library,
     codex: Option<Arc<LibraryCodex>>,
 ) -> Result<HostsReach, Error> {
+    let root = stamps.root();
     let reach = hosts_reach(configuration, root, hosts, database);
-    if holds_compiled(root, &hosts.folder, sources, database, &reach.files) {
+    if holds_compiled(stamps, &hosts.folder, sources, database, &reach.files) {
         return Ok(reach);
     }
     let mut alone = database.clone();
@@ -1446,7 +1465,7 @@ fn write_hosts_reach(
     let compilations = server.compile(
         Folder { last: &CompiledFiles::default(), compiled: &compiled, intact: &mut |_: &File| false, write: &write },
         None,
-        |path| stamp_of(root, &held, path),
+        |path| stamp_of(stamps, &held, path),
         |_, _, _| Ok(Default::default()),
         BUILD_ID,
         library,
@@ -1567,14 +1586,15 @@ pub(crate) fn whole_workspace(
     Ok(orchestrator)
 }
 
-/// The stamp of each file of `database` that `autoloader`'s maps served the analysis, which the record keeps as an
-/// input, as [`source_files`] leaves out every file the maps serve.
+/// The stamp of each file of `database` that `autoloader`'s maps served the analysis, as [`stamp_of`] takes it with
+/// `stamps`, the run's stamps, which the record keeps as an input, as [`source_files`] leaves out every file the maps
+/// serve.
 ///
 /// # Errors
 ///
 /// Returns the error of reading a file.
 fn served_stamps(
-    root: &Path,
+    stamps: &unit::Stamps,
     database: &(impl DatabaseReader + Sync),
     autoloader: Option<&Autoloader>,
 ) -> Result<Vec<Stamp>, Error> {
@@ -1591,7 +1611,7 @@ fn served_stamps(
     // Stamped at once, and the first file in order that can't be read is the one named, as one after another.
     let stamped: Vec<Result<Stamp, Error>> = served
         .par_iter()
-        .map(|file| Ok(recorded(&file.name, stamp_of(root, database, &file.name)?.as_ref())))
+        .map(|file| Ok(recorded(&file.name, stamp_of(stamps, database, &file.name)?.as_ref())))
         .collect();
 
     stamped.into_iter().collect()
@@ -2084,8 +2104,9 @@ pub(crate) fn restored_scan_server(
     let workspace = configuration.source.workspace.as_path();
     let root = workspace.canonicalize().map_err(|error| Error::CanonicalizingPath(workspace.to_path_buf(), error))?;
     let compiled_folder = root.join(unit::COMPILED_FOLDER);
+    let stamps = unit::Stamps::new(&root);
     if let Some(record) = Record::read(&compiled_folder.join(INPUTS))
-        && every_input_but_the_sources_is_current(&record, configuration, &root, &mut Filesystems::new())
+        && every_input_but_the_sources_is_current(&record, configuration, &stamps, &mut Filesystems::new())
         && let Some(tree) = stored_analysis(&compiled_folder)
     {
         let store = objects(&hosts_folder_of(configuration, &root)?);
@@ -2285,6 +2306,7 @@ fn compiled(
     };
     let workspace = configuration.source.workspace.as_path();
     let root = workspace.canonicalize().map_err(|error| Error::CanonicalizingPath(workspace.to_path_buf(), error))?;
+    let stamps = unit::Stamps::new(&root);
     let compiled_folder = root.join(unit::COMPILED_FOLDER);
     let record_path = compiled_folder.join(INPUTS);
     let mut filesystems = Filesystems::new();
@@ -2300,7 +2322,7 @@ fn compiled(
     // The hosts' folder, locked, while the project has a PHP# file for the hosts to load, with whether it is out of
     // date.
     let hosts = match hosts.filter(|_| sources.keys().any(|name| name.ends_with(".sharp"))) {
-        Some(hosts) => Some((hosts, hosts.lock(&mut listing, &mut sources, &mut filesystems, &orchestrator)?)),
+        Some(hosts) => Some((hosts, hosts.lock(&stamps, &mut listing, &mut sources, &mut filesystems, &orchestrator)?)),
         None => None,
     };
     // A project with no PHP# file gets no `.sharp` folder to lock. The run takes the write lock once it holds the hosts'
@@ -2314,7 +2336,7 @@ fn compiled(
     let mut last = Record::read(&record_path);
     let all_but_the_sources = last
         .as_ref()
-        .is_some_and(|record| every_input_but_the_sources_is_current(record, configuration, &root, &mut filesystems));
+        .is_some_and(|record| every_input_but_the_sources_is_current(record, configuration, &stamps, &mut filesystems));
     if all_but_the_sources
         && let Some(record) = last.as_mut()
         && the_sources_are_current(record, &root, &sources)
@@ -2329,7 +2351,7 @@ fn compiled(
             let compiled = if stale && !refused_library {
                 let phase = Phase::start("hosts");
                 let (compiled, _) = silenced(|| {
-                    compile_into(configuration, &root, &hosts.folder, &orchestrator, &listing, &sources, filesystems)
+                    compile_into(configuration, &stamps, &hosts.folder, &orchestrator, &listing, &sources, filesystems)
                 })?;
                 phase.end();
                 Some(compiled)
@@ -2373,7 +2395,14 @@ fn compiled(
         .keys()
         .any(|name| name.ends_with(".sharp"))
         .then(|| {
-            Record::start(configuration, &root, &sources, &compiled_folder, filesystems.clone(), autoloader.as_deref())
+            Record::start(
+                configuration,
+                &stamps,
+                &sources,
+                &compiled_folder,
+                filesystems.clone(),
+                autoloader.as_deref(),
+            )
         })
         .flatten();
     // What the hosts' folder holds: its last compile's outputs, which this one keeps unread while their status holds,
@@ -2392,7 +2421,7 @@ fn compiled(
         // The record takes the `.sharp` folder's marker, so a compile into the hosts' folder alone restores the analysis
         // the compile of both folders keeps under that marker.
         let record =
-            Record::start(configuration, &root, &sources, &hosts.folder, filesystems.clone(), autoloader.as_deref())
+            Record::start(configuration, &stamps, &sources, &hosts.folder, filesystems.clone(), autoloader.as_deref())
                 .map(|mut hosts_record| {
                     if let Some(record) = &record {
                         hosts_record.marker = record.marker;
@@ -2448,7 +2477,7 @@ fn compiled(
     if let Some((hosts, ..)) = &hosts {
         let phase = Phase::start("hosts");
         reach = Some(silenced(|| {
-            write_hosts_reach(configuration, &root, hosts, &sources, &database, &library, codex.clone())
+            write_hosts_reach(configuration, &stamps, hosts, &sources, &database, &library, codex.clone())
         })?);
         phase.end();
         started = start();
@@ -2551,7 +2580,7 @@ fn compiled(
     let compilations = server.compile(
         Folder { last: &last, compiled: &compiled, intact: &mut intact, write: &write },
         hosts_folder,
-        recording_stamp(&root, &read_database, &stamped),
+        recording_stamp(&stamps, &read_database, &stamped),
         |translations, reach, errored| {
             lean.check(translations, reach, errored).map(|checked| {
                 outcomes_kept = checked.outcomes_kept;
@@ -2580,7 +2609,7 @@ fn compiled(
     let database = server.database();
     let mut stamped = in_path_order(stamped);
     let hosts_stamped = hosts.as_ref().map(|_| stamped.clone());
-    stamped.extend(served_stamps(&root, database, autoloader.as_deref())?);
+    stamped.extend(served_stamps(&stamps, database, autoloader.as_deref())?);
 
     let mut written = BTreeSet::new();
     // Each file of the generation and the hash of its bytes, which the record keeps once the generation is current.
@@ -2638,7 +2667,7 @@ fn compiled(
     }
 
     let listeners = server.listeners();
-    let inputs = listener_inputs(database, |path| stamp_of(&root, database, path))?;
+    let inputs = listener_inputs(database, |path| stamp_of(&stamps, database, path))?;
     if !inputs.is_empty() {
         let externs = server.extern_attributes();
         let tabled = |file_id: &FileId| in_listener_table(&accepted, server.database(), file_id);
@@ -2757,7 +2786,7 @@ fn compiled(
         let folder = &hosts.folder;
         write_hosts(
             configuration,
-            &root,
+            &stamps,
             folder,
             &sources,
             &server,
@@ -2962,19 +2991,19 @@ impl Outcome {
     }
 }
 
-/// Whether the hosts' compile in `folder` of the project at `root` has nothing to do: the project has no PHP# file for
-/// the hosts to load, or the record of the compile's last run in `folder` stands for a compile with `configuration` now,
-/// whose source files are `sources`, as [`every_input_is_current`] checks it.
+/// Whether the hosts' compile in `folder` of the project at the root of `stamps`, the run's stamps, has nothing to do:
+/// the project has no PHP# file for the hosts to load, or the record of the compile's last run in `folder` stands for a
+/// compile with `configuration` now, whose source files are `sources`, as [`every_input_is_current`] checks it.
 fn every_compiled_file_is_current(
     configuration: &Configuration,
-    root: &Path,
+    stamps: &unit::Stamps,
     folder: &Path,
     sources: &BTreeMap<String, Found>,
     filesystems: &mut Filesystems,
 ) -> bool {
     !sources.keys().any(|name| name.ends_with(".sharp"))
         || Record::read(&folder.join(INPUTS))
-            .is_some_and(|record| every_input_is_current(&record, configuration, root, sources, filesystems))
+            .is_some_and(|record| every_input_is_current(&record, configuration, stamps, sources, filesystems))
 }
 
 /// The status and hash of each file a compile wrote or kept, by name, as [`Record`] keeps them.
@@ -3019,9 +3048,10 @@ impl Record {
         serde_json::from_slice(&std::fs::read(path).ok()?).ok()
     }
 
-    /// Starts the record of a compile of the project at `root` with `configuration` in `folder`, before the compile
-    /// reads a file: creates the record's own temp file there and takes its modification time as the marker, keeps
-    /// `sources`, and stamps each input the loader and the compile read apart from the analysis. Those are the
+    /// Starts the record of a compile with `configuration` in `folder` of the project at the root of `stamps`, the run's
+    /// stamps, before the compile reads a file: creates the record's own temp file there and takes its modification
+    /// time as the marker, keeps `sources`, and stamps each input the loader and the compile read apart from the
+    /// analysis, as `stamps` gives it. Those are the
     /// `composer.json` of each PHP# source's folder, or of the nearest folder above it that holds one, as the loader
     /// reads it, each absent one below it, Composer's `installed.json`, the autoload maps of `autoloader`, the baseline,
     /// the `.sharp` folder of each folder that holds a package's PHP# file but the standard library's, whose package
@@ -3031,16 +3061,17 @@ impl Record {
     /// input can't be stamped, and the compile then keeps no record.
     fn start(
         configuration: &Configuration,
-        root: &Path,
+        stamps: &unit::Stamps,
         sources: &BTreeMap<String, Found>,
         folder: &Path,
         mut filesystems: Filesystems,
         autoloader: Option<&Autoloader>,
     ) -> Option<Self> {
+        let root = stamps.root();
         std::fs::create_dir_all(folder).ok()?;
         let marker_file = temp_file_in(folder).ok()?;
         let marker = Status::of(marker_file.path(), &marker_file.as_file().metadata().ok()?, &mut filesystems).1;
-        let stamp = |path: &[u8]| unit::stamp(root, path).ok().map(|input| recorded(path, input.as_ref()));
+        let stamp = |path: &[u8]| stamps.stamp(path).ok().map(|input| recorded(path, input.as_ref()));
         let mut inputs = Vec::new();
         let mut folders = HashSet::new();
         let mut library_codex_stamped = false;
@@ -3193,9 +3224,10 @@ impl Drop for Record {
     }
 }
 
-/// Whether `record` stands for a compile of the project at `root` with `configuration` now, whose source files are
-/// `sources`: its header names this checker build, `root` and `configuration`, it holds the same source files at the
-/// same real paths, each output is unchanged, each other input passes `unit::stamp`, and each source file is unchanged.
+/// Whether `record` stands for a compile with `configuration` now of the project at the root of `stamps`, the run's
+/// stamps, whose source files are `sources`: its header names this checker build, the root and `configuration`, it holds
+/// the same source files at the same real paths, each output is unchanged, each other input has the stamp `stamps`
+/// gives it, and each source file is unchanged.
 /// A source file is unchanged when its status is and both its times are older than the record's marker, or else when
 /// its bytes hash as the compile's did. A status that changed only makes the file's bytes hashed, as git hashes a
 /// racily clean file of its index, so a write in the same tick as the compile's read is caught. An output is unchanged
@@ -3205,24 +3237,25 @@ impl Drop for Record {
 fn every_input_is_current(
     record: &Record,
     configuration: &Configuration,
-    root: &Path,
+    stamps: &unit::Stamps,
     sources: &BTreeMap<String, Found>,
     filesystems: &mut Filesystems,
 ) -> bool {
-    every_input_but_the_sources_is_current(record, configuration, root, filesystems)
-        && the_sources_are_current(record, root, sources)
+    every_input_but_the_sources_is_current(record, configuration, stamps, filesystems)
+        && the_sources_are_current(record, stamps.root(), sources)
 }
 
-/// Whether `record` stands for a compile of the project at `root` with `configuration` now in all but its source
-/// files: its header names this checker build, `root` and `configuration`, each output is unchanged, and each other
-/// input passes `unit::stamp`, as [`every_input_is_current`] checks them. A compile whose record holds this rechecks
-/// the sources from the analysis that record's compile left in [`ANALYSIS`].
+/// Whether `record` stands for a compile with `configuration` now of the project at the root of `stamps`, the run's
+/// stamps, in all but its source files: its header names this checker build, the root and `configuration`, each output
+/// is unchanged, and each other input has the stamp `stamps` gives it, as [`every_input_is_current`] checks them. A
+/// compile whose record holds this rechecks the sources from the analysis that record's compile left in [`ANALYSIS`].
 fn every_input_but_the_sources_is_current(
     record: &Record,
     configuration: &Configuration,
-    root: &Path,
+    stamps: &unit::Stamps,
     filesystems: &mut Filesystems,
 ) -> bool {
+    let root = stamps.root();
     record.build == BUILD_ID
         && record.root == root
         && record.configuration == configuration_hash(configuration)
@@ -3230,7 +3263,7 @@ fn every_input_but_the_sources_is_current(
             let path = root.join(name);
             is_unchanged(&path, Some(output), filesystems) || hashes_as(&path, &output.1)
         })
-        && record.inputs.par_iter().all(|(path, size, hash)| match unit::stamp(root, path.as_bytes()) {
+        && record.inputs.par_iter().all(|(path, size, hash)| match stamps.stamp(path.as_bytes()) {
             Ok(Some(input)) => (input.size, input.hash) == (*size, *hash),
             // On a disk that ignores case, the loader reads a file whose name differs only in case.
             Ok(None) => (*size, *hash) == (0, [0; 16]) && !root.join(path).exists(),
@@ -3282,29 +3315,33 @@ fn is_unchanged(path: &Path, output: Option<&(Status, [u8; 16])>, filesystems: &
 /// An input as [`Record`] holds it: its path, size and hash, both zero when no file is there.
 type Stamp = (String, u64, [u8; 16]);
 
-/// The `stamp` a compile of the project at `root` takes, which stamps each input it is given as [`stamp_of`] does from
-/// `database`, and keeps the stamp in `stamped`, from whichever thread stamps it.
+/// The `stamp` a compile takes, which stamps each input it is given as [`stamp_of`] does from `stamps` and `database`,
+/// and keeps the stamp in `stamped`, from whichever thread stamps it.
 fn recording_stamp<'a>(
-    root: &'a Path,
+    stamps: &'a unit::Stamps,
     database: &'a ReadDatabase,
     stamped: &'a Mutex<Vec<Stamp>>,
 ) -> impl Fn(&[u8]) -> Result<Option<unit::Input>, DatabaseError> + Sync + 'a {
     move |path| {
-        let input = stamp_of(root, database, path)?;
+        let input = stamp_of(stamps, database, path)?;
         stamped.lock().unwrap_or_else(PoisonError::into_inner).push(recorded(path, input.as_ref()));
 
         Ok(input)
     }
 }
 
-/// The stamp of the input at `path` of the project at `root`: from the bytes the loader read into `database`, as
-/// [`unit::loaded_stamp`] gives it, so a file the analysis read is not read again, and from disk, as [`unit::stamp`]
-/// reads it, for every other input.
-fn stamp_of(root: &Path, database: &impl DatabaseReader, path: &[u8]) -> Result<Option<unit::Input>, DatabaseError> {
+/// The stamp of the input at `path`: from the bytes the loader read into `database`, as [`unit::loaded_stamp`] gives
+/// it, so a file the analysis read is not read again, and for every other input the one `stamps`, the run's stamps,
+/// takes once.
+fn stamp_of(
+    stamps: &unit::Stamps,
+    database: &impl DatabaseReader,
+    path: &[u8],
+) -> Result<Option<unit::Input>, DatabaseError> {
     let loaded = database.get_id(path).and_then(|id| database.get_ref(&id).ok());
     match loaded.and_then(unit::loaded_stamp) {
         Some(input) => Ok(Some(input)),
-        None => unit::stamp(root, path),
+        None => stamps.stamp(path),
     }
 }
 
@@ -3316,7 +3353,7 @@ fn in_path_order(stamped: Mutex<Vec<Stamp>>) -> Vec<Stamp> {
     stamped
 }
 
-/// The stamp of the input at `path`, as `unit::stamp` gave it.
+/// The stamp of the input at `path`, as [`unit::Stamps::stamp`] gave it.
 fn recorded(path: &[u8], input: Option<&unit::Input>) -> Stamp {
     match input {
         Some(input) => (String::from_utf8_lossy(&input.path).into_owned(), input.size, input.hash),
@@ -4139,7 +4176,11 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
     fn the_hosts_compile_runs_again_after_an_edit_of_a_vendor_file() {
         let (_directory, root, configuration) = project();
         let folder = tempfile::tempdir().unwrap();
-        let compile = || HostsCompile::at(&configuration, &root, folder.path()).compile_whole(false).unwrap();
+        let compile = || {
+            HostsCompile::at(&configuration, &root, folder.path())
+                .compile_whole(&unit::Stamps::new(&root), false)
+                .unwrap()
+        };
         assert!(matches!(compile(), HostsChange::Recompiled(_)), "a fresh folder is written");
         // A compile that runs writes its record anew, though every compiled file it writes is the same.
         let recorded = || std::fs::metadata(folder.path().join(INPUTS)).unwrap().modified().unwrap();
@@ -4173,7 +4214,9 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         );
         let folder = tempfile::tempdir().unwrap();
 
-        let Err(error) = HostsCompile::at(&configuration, &root, folder.path()).compile_whole(false) else {
+        let Err(error) =
+            HostsCompile::at(&configuration, &root, folder.path()).compile_whole(&unit::Stamps::new(&root), false)
+        else {
             panic!("the hosts' compile accepted library 0.5.9");
         };
         assert_eq!(
@@ -4216,7 +4259,10 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         let (_directory, root, configuration) = project();
         let folder = tempfile::tempdir().unwrap();
         let mut hosts = HostsCompile::at(&configuration, &root, folder.path());
-        assert!(matches!(hosts.compile_whole(true).unwrap(), HostsChange::Recompiled(_)), "a fresh folder is written");
+        assert!(
+            matches!(hosts.compile_whole(&unit::Stamps::new(&root), true).unwrap(), HostsChange::Recompiled(_)),
+            "a fresh folder is written"
+        );
         let written = |name: &str| std::fs::metadata(folder.path().join(name)).unwrap().modified().unwrap();
         let round = |hosts: &mut HostsCompile, changed: &str| {
             let orchestrator = whole_workspace(&configuration, ColorChoice::Never, false).unwrap();
@@ -4224,12 +4270,15 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
             let change = hosts.recompile(&database, &[FileId::new(changed.as_bytes())]).unwrap();
 
             let fresh = tempfile::tempdir().unwrap();
-            HostsCompile::at(&configuration, &root, fresh.path()).compile_whole(false).unwrap();
+            HostsCompile::at(&configuration, &root, fresh.path())
+                .compile_whole(&unit::Stamps::new(&root), false)
+                .unwrap();
             assert_eq!(folder_files(folder.path()), folder_files(fresh.path()), "after the change of {changed}");
             let mut filesystems = Filesystems::new();
             let sources = source_files(&root, &listing(&configuration), &mut filesystems, None);
+            let stamps = unit::Stamps::new(&root);
             assert!(
-                every_compiled_file_is_current(&configuration, &root, folder.path(), &sources, &mut filesystems),
+                every_compiled_file_is_current(&configuration, &stamps, folder.path(), &sources, &mut filesystems),
                 "the record stands for the tree after the change of {changed}"
             );
 
@@ -4271,7 +4320,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
     fn a_watch_round_of_the_hosts_compile_compiles_only_what_the_files_it_names_reach() {
         let (_directory, root, configuration) = project();
         let folder = tempfile::tempdir().unwrap();
-        HostsCompile::at(&configuration, &root, folder.path()).compile_whole(false).unwrap();
+        HostsCompile::at(&configuration, &root, folder.path()).compile_whole(&unit::Stamps::new(&root), false).unwrap();
         let mut hosts = HostsCompile::at(&configuration, &root, folder.path());
         let (database, _) =
             project_database(&whole_workspace(&configuration, ColorChoice::Never, false).unwrap(), &root).unwrap();
@@ -4290,6 +4339,37 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
 
         assert_eq!(files, HashSet::from([FileId::new(b"app/Order.sharp")]));
         assert_eq!(std::fs::read(folder.path().join("app/Paced.sharpc")).unwrap(), paced);
+    }
+
+    /// Each watch round is a run of its own: a file edited after the round before compiles from its edited bytes, and
+    /// the round's record stands for the tree as it is after the edit.
+    #[test]
+    fn a_watch_round_sees_a_file_edited_after_the_round_before() {
+        let (_directory, root, configuration) = project();
+        let folder = tempfile::tempdir().unwrap();
+        let mut hosts = HostsCompile::at(&configuration, &root, folder.path());
+        let round = |hosts: &mut HostsCompile, changed: &[FileId]| {
+            let (database, _) =
+                project_database(&whole_workspace(&configuration, ColorChoice::Never, false).unwrap(), &root).unwrap();
+            hosts.recompile(&database, changed).unwrap()
+        };
+        round(&mut hosts, &[]);
+
+        let edited = "namespace App;\n\npublic class Order\n{\n    public int total() => 5;\n}\n";
+        write(&root, "app/Order.sharp", edited);
+        round(&mut hosts, &[FileId::new(b"app/Order.sharp")]);
+
+        let compiled = std::fs::read(folder.path().join("app/Order.sharpc")).unwrap();
+        assert_eq!(unit::header(&compiled).unwrap().source_hash, unit::source_hash(edited.as_bytes()));
+        let mut filesystems = Filesystems::new();
+        let sources = source_files(&root, &listing(&configuration), &mut filesystems, None);
+        assert!(every_compiled_file_is_current(
+            &configuration,
+            &unit::Stamps::new(&root),
+            folder.path(),
+            &sources,
+            &mut filesystems
+        ));
     }
 
     /// Every file a compile of the project of `configuration` walks to, as [`compiled`] lists them.
@@ -4328,12 +4408,13 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
             forced.insert(std::fs::metadata(path).unwrap().dev(), false);
         }
         let sources = source_files(&root, &listing(&configuration), &mut forced, None);
-        let mut record = Record::start(&configuration, &root, &sources, folder, forced.clone(), None).unwrap();
+        let mut record =
+            Record::start(&configuration, &unit::Stamps::new(&root), &sources, folder, forced.clone(), None).unwrap();
         record.output(&output, unit::source_hash(b"compiled"));
         record.write(&folder.join(INPUTS), Outcome::default(), &ReadDatabase::empty(), []).unwrap();
         let mut current = || {
             let sources = source_files(&root, &listing(&configuration), &mut forced, None);
-            every_compiled_file_is_current(&configuration, &root, folder, &sources, &mut forced)
+            every_compiled_file_is_current(&configuration, &unit::Stamps::new(&root), folder, &sources, &mut forced)
         };
         assert!(current(), "each file hashes as it did");
 

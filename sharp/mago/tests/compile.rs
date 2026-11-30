@@ -19,7 +19,6 @@ use mago_sharp_bridge::unit::inputs;
 use mago_sharp_bridge::unit::inputs_changed;
 use mago_sharp_bridge::unit::release_checker;
 use mago_sharp_bridge::unit::source_hash;
-use mago_sharp_bridge::unit::stamp;
 
 use crate::common;
 use crate::common::Watch;
@@ -4145,7 +4144,7 @@ const NOTICES: &str = "namespace App;\n\npublic class OrderNotices\n{\n    publi
 
 /// The row of the input at `path` in the listener table, stamped as the engine reads it.
 fn input_row(root: &Path, path: &str) -> String {
-    let input = stamp(root, path.as_bytes()).unwrap().unwrap();
+    let input = Stamps::new(root).stamp(path.as_bytes()).unwrap().unwrap();
     let hash: String = input.hash.iter().map(|byte| format!("{byte:02x}")).collect();
 
     format!("        ['{path}', {}, {}, '{hash}'],\n", input.size, input.mtime_ns)
