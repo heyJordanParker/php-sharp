@@ -22,6 +22,7 @@ use mago_sharp_bridge::unit::source_hash;
 use mago_sharp_bridge::unit::stamp;
 
 use crate::common;
+use crate::common::WATCH_DEADLINE;
 use crate::common::Watch;
 use crate::common::compiling::LAWFUL_MONEY;
 use crate::common::compiling::LEGACY;
@@ -2184,6 +2185,16 @@ final class LogsItsProcess implements Plugin, BeforeAnalysisHook
 (new Worker(new Extension('logger', 'Logger', '0.0.0', analyzerPlugins: [new LogsItsProcess()])))->run();
 "#;
 
+/// A watch that never logs what its test waits for, as one whose FSEvents lost the change does on a loaded Mac, ends the
+/// test's wait at its deadline, so the test fails with the watch's log in place of holding its job (#1042).
+#[cfg(unix)]
+#[test]
+fn a_watch_wait_ends_at_its_deadline() {
+    let watch = Watch::start(Command::new("sleep").arg("600"), std::time::Duration::from_millis(100));
+
+    assert!(!watch.until(|seen| seen.contains("Initial analysis complete")), "{}", watch.log());
+}
+
 /// A host's worker keeps each class it loaded, as PHP declares a class once, so `mago analyze --watch` starts a host's
 /// worker again when the compiled file of a class it loaded changes.
 #[test]
@@ -2211,6 +2222,7 @@ fn a_watch_starts_the_hosts_again_when_a_php_sharp_file_changes() {
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
             .current_dir(root)
             .stdout(Stdio::null()),
+        WATCH_DEADLINE,
     );
     let started = watch.until(|seen| seen.contains("Initial analysis complete"));
     write(root, "app/Word.sharp", &word("second"));
@@ -2296,6 +2308,7 @@ fn a_watch_keeps_a_worker_that_never_loaded_the_edited_class() {
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
             .current_dir(root)
             .stdout(Stdio::null()),
+        WATCH_DEADLINE,
     );
     let started = watch.until(|seen| seen.contains("Initial analysis complete"));
     let first = log();
@@ -2357,7 +2370,7 @@ fn a_watch_reports_an_issue_that_points_into_a_vendor_file_the_autoload_maps_ser
     );
 
     let reports = tempfile::NamedTempFile::new().unwrap();
-    let mut watch = Watch::start(analyze(true).stdout(reports.reopen().unwrap()));
+    let mut watch = Watch::start(analyze(true).stdout(reports.reopen().unwrap()), WATCH_DEADLINE);
     let started = watch.until(|seen| seen.contains("Initial analysis complete") || seen.contains("ERROR"));
     let first = std::fs::read_to_string(reports.path()).unwrap();
     write(root, "app/Order.php", &order(6));
@@ -2412,7 +2425,7 @@ fn a_watch_reports_the_vendor_files_the_autoload_maps_served_through_deletes_cre
     let once = || String::from_utf8_lossy(&process::output(&mut analyze(false)).unwrap().stdout).into_owned();
 
     let reports = tempfile::NamedTempFile::new().unwrap();
-    let mut watch = Watch::start(analyze(true).stdout(reports.reopen().unwrap()));
+    let mut watch = Watch::start(analyze(true).stdout(reports.reopen().unwrap()), WATCH_DEADLINE);
     let reported = || std::fs::read_to_string(reports.path()).unwrap();
     let started = watch.until(|seen| seen.contains("Initial analysis complete") || seen.contains("ERROR"));
     let mut rounds: Vec<(&str, bool, String)> = Vec::new();
@@ -2481,6 +2494,7 @@ fn a_watch_whose_changes_hold_a_deleted_file_reports_its_dependents_and_keeps_wa
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
             .current_dir(root)
             .stdout(reports.reopen().unwrap()),
+        WATCH_DEADLINE,
     );
     let report = || std::fs::read_to_string(reports.path()).unwrap();
     let rounds = |seen: &str| seen.matches("Analysis complete.").count();
@@ -2531,6 +2545,7 @@ fn a_watch_starts_the_hosts_again_when_another_run_compiled_an_edit_while_it_wai
             .env("XDG_CACHE_HOME", cache.path())
             .current_dir(root)
             .stdout(Stdio::null()),
+        WATCH_DEADLINE,
     );
     let watch_id = libc::pid_t::try_from(watch.id()).unwrap();
     // SAFETY: `kill` only sends a signal, to the watch alone.
