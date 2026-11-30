@@ -519,7 +519,7 @@ fn refuse_missing_bounds(codebase: &mut CodebaseMetadata) {
             .return_type_declaration_metadata
             .iter_mut()
             .chain(function.return_type_metadata.iter_mut())
-            .chain(function.extension_receiver.iter_mut());
+            .chain(function.extension_receiver.as_deref_mut());
         let parameter_types = function.parameters.iter_mut().flat_map(|parameter| {
             parameter
                 .type_declaration_metadata

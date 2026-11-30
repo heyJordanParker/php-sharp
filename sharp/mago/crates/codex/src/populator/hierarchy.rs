@@ -301,12 +301,13 @@ pub fn populate_class_like_metadata_iterative(
         for method_name in &metadata.methods {
             let method_id = (classlike_name, *method_name);
             if let Some(method_metadata) = codebase.function_likes.get_mut(&method_id) {
-                let mut updated_context = method_metadata.type_resolution_context.clone().unwrap_or_default();
+                let mut updated_context =
+                    method_metadata.type_resolution_context.as_deref().cloned().unwrap_or_default();
                 for alias_name in metadata.type_aliases.keys() {
                     updated_context = updated_context.with_type_alias(*alias_name);
                 }
 
-                method_metadata.type_resolution_context = Some(updated_context);
+                method_metadata.type_resolution_context = Some(Box::new(updated_context));
             }
         }
     }

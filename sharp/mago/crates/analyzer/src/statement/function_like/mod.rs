@@ -520,7 +520,7 @@ pub fn analyze_function_like<'ctx, 'ast, 'arena>(
 ) -> Result<AnalysisArtifacts, AnalysisError> {
     let mut previous_type_resolution_context = std::mem::replace(
         &mut context.type_resolution_context,
-        function_like_metadata.type_resolution_context.clone().unwrap_or_default(),
+        function_like_metadata.type_resolution_context.as_deref().cloned().unwrap_or_default(),
     );
 
     let mut artifacts =

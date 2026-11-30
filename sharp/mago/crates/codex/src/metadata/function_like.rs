@@ -119,16 +119,18 @@ pub struct FunctionLikeMetadata {
     /// The object a closure or arrow function declares as its `$this`, installed by a
     /// declaration refinement. It describes the binding the closure is written for, so its
     /// body is analyzed against that receiver rather than the class it is written in.
-    pub refined_this_type: Option<TypeMetadata>,
+    /// Boxed, as almost every function-like has none, so the rest pay a pointer, not the type's size.
+    pub refined_this_type: Option<Box<TypeMetadata>>,
 
     /// The type a static extension member extends, spec section 26: it is called on that type, as `string.blank()`,
-    /// and takes no receiver. None for every other function-like.
-    pub extension_receiver: Option<TypeMetadata>,
+    /// and takes no receiver. None for every other function-like, so it is boxed.
+    pub extension_receiver: Option<Box<TypeMetadata>>,
 
     /// Set when a declaration refinement asks for this method's return to be taken from its
     /// body once the codebase is populated. It holds the issue reported at the declaration
-    /// when the body's returned type cannot be resolved, which keeps the native return.
-    pub return_from_body: Option<Issue>,
+    /// when the body's returned type cannot be resolved, which keeps the native return. Boxed, as almost every
+    /// function-like has none.
+    pub return_from_body: Option<Box<Issue>>,
 
     /// Generic type parameters (templates) defined for the function/method (e.g., `@template T`).
     /// Stores the template name and its constraint (defining entity and bound type).
@@ -152,8 +154,9 @@ pub struct FunctionLikeMetadata {
     pub uses: Vec<Word>,
 
     /// Contains context information needed for resolving types within this function's scope
-    /// (e.g., `use` statements, current namespace, class context). Often populated during analysis.
-    pub type_resolution_context: Option<TypeResolutionContext>,
+    /// (e.g., `use` statements, current namespace, class context). Often populated during analysis. Boxed, as about
+    /// half of the function-likes have none.
+    pub type_resolution_context: Option<Box<TypeResolutionContext>>,
 
     /// A list of types that this function/method might throw, derived from `@throws` docblock tags
     /// or inferred from `throw` statements within the body.
