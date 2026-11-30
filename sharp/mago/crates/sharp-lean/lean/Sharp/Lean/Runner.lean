@@ -596,7 +596,7 @@ def respond : IO Unit := do
     for module in request.modules do
       unless isGenerated module || wanted.contains module do wanted := wanted.push module
   let library ← wanted.filterM found
-  let env ← importModules (library.map ({ module := · })) {} (loadExts := true)
+  let env ← importModules (library.map ({ module := · })) {} (leakEnv := true) (loadExts := true)
   let shared : Shared := {
     sources := sources.foldl (fun sources source => sources.insert (nameOf source.name) source) {}
     library := env
