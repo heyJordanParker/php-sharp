@@ -952,6 +952,7 @@ EOF
 	# Don't build PIC code
 	command="$base_compile $qsrcfile"
       fi
+      pic_command="$command"
 
       if test ! -d "${xdir}$objdir"; then
 	$show "$mkdir ${xdir}$objdir"
@@ -1035,6 +1036,13 @@ EOF
       else
 	command="$base_compile $qsrcfile $pic_flag"
       fi
+      # When the non-PIC command is the PIC one, as pic_mode=yes makes it, the two are one compile: the build runs it
+      # once, and both names share its object.
+      if test "$build_libtool_libs" = yes && test -z "$output_obj" && test "X$command" = "X$pic_command"; then
+	$run $rm "$obj"
+	$show "ln $lobj $obj"
+	$run ln "$lobj" "$obj" || exit $EXIT_FAILURE
+      else
       if test "$compiler_c_o" = yes; then
 	command="$command -o $obj"
       fi
@@ -1078,6 +1086,7 @@ compiler."
 	  $run $rm $removelist
 	  exit $error
 	fi
+      fi
       fi
 
       # Append the name of the non-PIC object the libtool object file.
