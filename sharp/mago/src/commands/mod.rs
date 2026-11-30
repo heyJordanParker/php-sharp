@@ -207,8 +207,9 @@ pub enum MagoCommand {
 
     /// Print each file's symbols, imports and references.
     ///
-    /// Reads each file's text alone, with no project configuration, so a tool that indexes files can run it on each
-    /// file as it changes. `--json` prints them in the Language Server Protocol's document-symbol shape.
+    /// Each call's target is the declaration the last `mago compile` resolved it to, and it compiles nothing, so a tool
+    /// that indexes files can run it on each file as it changes. `--json` prints them in the Language Server Protocol's
+    /// document-symbol shape.
     ///
     /// **Usage**: `mago outline [--json] [--stdin-input] <PATHS>...`
     #[command(name = "outline")]

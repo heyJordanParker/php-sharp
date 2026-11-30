@@ -1,9 +1,10 @@
 //! `mago outline`: the symbols, imports and outbound references of one file, as JSON in the Language Server
-//! Protocol's `DocumentSymbol` shape, from its text alone.
+//! Protocol's `DocumentSymbol` shape.
 //!
-//! It parses the file and resolves its names with the file's own namespace and imports, and reads no other file, no
-//! project configuration and no database, so a tool that indexes or navigates files can run it on each file as it
-//! changes. [`outline`] builds the whole answer from one file, for any caller.
+//! It parses the file and resolves its declarations' names with the file's own namespace and imports. Each call's
+//! target is the declaration the last `mago compile`'s analysis resolved it to, read from the project's saved analysis
+//! as a code index is read: a file the analysis doesn't hold at the bytes outlined gets no targets. It compiles
+//! nothing, so a tool that indexes or navigates files can run it on each file as it changes.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -19,26 +20,29 @@ use rayon::iter::ParallelIterator;
 use serde::Serialize;
 
 use mago_allocator::LocalArena;
+use mago_analyzer::artifacts::CallTarget;
+use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_database::file::File;
 use mago_linter::rule::cyclomatic_complexity;
 use mago_names::ResolvedNames;
 use mago_names::binding::Binding;
 use mago_names::binding::php_method_name;
 use mago_names::resolver::NameResolver;
+use mago_objects::ObjectId;
+use mago_objects::Objects;
+use mago_orchestrator::service::incremental_analysis::content_hash;
+use mago_orchestrator::service::incremental_analysis::saved_call_targets;
+use mago_sharp_bridge::unit;
 use mago_span::HasSpan;
 use mago_span::Span;
-use mago_syntax::cst::Access;
 use mago_syntax::cst::AnonymousClass;
-use mago_syntax::cst::ArrowFunction;
 use mago_syntax::cst::AttributeList;
 use mago_syntax::cst::Call;
 use mago_syntax::cst::Class;
 use mago_syntax::cst::ClassConstantAccess;
 use mago_syntax::cst::ClassLikeConstant;
 use mago_syntax::cst::ClassLikeConstantSelector;
-use mago_syntax::cst::ClassLikeMember;
 use mago_syntax::cst::ClassLikeMemberSelector;
-use mago_syntax::cst::Closure;
 use mago_syntax::cst::ComputedProperty;
 use mago_syntax::cst::Constant;
 use mago_syntax::cst::Enum;
@@ -59,8 +63,6 @@ use mago_syntax::cst::Inheritance;
 use mago_syntax::cst::Instantiation;
 use mago_syntax::cst::Interface;
 use mago_syntax::cst::Law;
-use mago_syntax::cst::LocalDeclaration;
-use mago_syntax::cst::LocalTarget;
 use mago_syntax::cst::Method;
 use mago_syntax::cst::MethodCall;
 use mago_syntax::cst::Modifier;
@@ -72,7 +74,6 @@ use mago_syntax::cst::NullSafeMethodCall;
 use mago_syntax::cst::Operator;
 use mago_syntax::cst::PlainProperty;
 use mago_syntax::cst::Program;
-use mago_syntax::cst::PropertyAccess;
 use mago_syntax::cst::Sequence;
 use mago_syntax::cst::StaticMethodCall;
 use mago_syntax::cst::Struct;
@@ -82,14 +83,17 @@ use mago_syntax::cst::TypeParameterList;
 use mago_syntax::cst::Use;
 use mago_syntax::cst::UseItem;
 use mago_syntax::cst::UseItems;
-use mago_syntax::cst::Variable;
 use mago_syntax::cst::built_in_generic_arity;
 use mago_syntax::dialect::Dialect;
 use mago_syntax::parser::parse_file;
 use mago_syntax::walker::MutWalker;
 use mago_syntax::walker::walk_program_mut;
 
+use crate::commands::compile::hosts_folder_of;
+use crate::commands::compile::objects;
+use crate::commands::compile::stored_analysis;
 use crate::commands::stdin_input::resolve_stdin_override;
+use crate::config::Configuration;
 use crate::error::Error;
 
 /// The shape's version. It rises with any change to the shape, and a version only gains fields.
@@ -99,12 +103,12 @@ const VERSION: u32 = 1;
 #[derive(Parser, Debug)]
 #[command(
     name = "outline",
-    about = "Print each file's symbols, imports and references, from its text alone.",
+    about = "Print each file's symbols, imports and references.",
     long_about = "Print each file's symbols as an indented tree, each with its kind, name and position, then its \
-                  parse errors, from the file's text alone. `--json` prints its symbols, imports and outbound \
-                  references in the Language Server Protocol's document-symbol shape, one object per line in the \
-                  order given.\n\n\
-                  It reads no other file and no project configuration. A file with syntax errors prints what the \
+                  parse errors. `--json` prints its symbols, imports and outbound references in the Language Server \
+                  Protocol's document-symbol shape, one object per line in the order given.\n\n\
+                  Each call's target is the declaration the last `mago compile` resolved it to, and a file that \
+                  changed since then gets none: outline compiles nothing. A file with syntax errors prints what the \
                   parser recovered, with its errors. It exits with an error only for a file it can't read."
 )]
 pub struct OutlineCommand {
@@ -125,10 +129,11 @@ pub struct OutlineCommand {
 
 impl OutlineCommand {
     /// Prints the outline of each file, in the order given, the files outlined in parallel on `threads`, or the one
-    /// `--stdin-input` reads, labelled with its one path, relative to the folder the command runs in. It runs before
-    /// any logger starts, so it prints each reason it fails itself.
-    pub fn execute(&self, threads: Option<usize>) -> ExitCode {
-        match self.outline_all(threads) {
+    /// `--stdin-input` reads, labelled with its one path, relative to the folder the command runs in, with the call
+    /// targets of the analysis the last compile of `configuration`'s project saved. It prints each reason it fails
+    /// itself.
+    pub fn execute(&self, configuration: &Configuration, threads: Option<usize>) -> ExitCode {
+        match self.outline_all(configuration, threads) {
             Ok(exit_code) => exit_code,
             Err(error) => {
                 eprintln!("mago outline: {error}");
@@ -138,17 +143,25 @@ impl OutlineCommand {
         }
     }
 
-    fn outline_all(&self, threads: Option<usize>) -> Result<ExitCode, Error> {
+    fn outline_all(&self, configuration: &Configuration, threads: Option<usize>) -> Result<ExitCode, Error> {
+        let saved = SavedAnalysis::of(configuration)?;
+        let outlined = |path: &Path, name: String, contents: Vec<u8>| {
+            let targets = match &saved {
+                Some(saved) => saved.call_targets(path, &contents)?,
+                None => HashMap::new(),
+            };
+
+            self.render(&File::ephemeral(Cow::Owned(name.into_bytes()), Cow::Owned(contents)), targets)
+        };
         if let Some((name, contents)) = resolve_stdin_override(self.stdin_input, &self.paths, Path::new("."))? {
-            print!("{}", self.render(&File::ephemeral(Cow::Owned(name.into_bytes()), Cow::Owned(contents)))?);
+            print!("{}", outlined(&self.paths[0], name, contents)?);
 
             return Ok(ExitCode::SUCCESS);
         }
 
         let read = |path: &PathBuf| {
-            let name = path.to_string_lossy().into_owned().into_bytes();
             std::fs::read(path)
-                .map(|contents| self.render(&File::ephemeral(Cow::Owned(name), Cow::Owned(contents))))
+                .map(|contents| outlined(path, path.to_string_lossy().into_owned(), contents))
                 .map_err(|error| format!("mago outline can't read {}: {error}", path.display()))
         };
         let outlines: Vec<_> = match self.paths.as_slice() {
@@ -173,11 +186,59 @@ impl OutlineCommand {
         Ok(exit_code)
     }
 
-    /// The outline of `file` as `--json` asks: a line of JSON, or the indented tree.
-    fn render(&self, file: &File) -> Result<String, Error> {
-        let outline = outline(file);
+    /// The outline of `file`, whose calls run `targets`, as `--json` asks: a line of JSON, or the indented tree.
+    fn render(&self, file: &File, targets: HashMap<(u32, u32), Vec<CallTarget>>) -> Result<String, Error> {
+        let outline = outline(file, targets);
 
         Ok(if self.json { format!("{}\n", serde_json::to_string(&outline)?) } else { outline.tree() })
+    }
+}
+
+/// The analysis the last compile of a project saved, which outline reads each call's target from, as a code index is
+/// read.
+struct SavedAnalysis {
+    /// The project's root, which each file's name in the analysis is relative to.
+    root: PathBuf,
+    /// The project's store in its hosts' folder.
+    objects: Objects,
+    /// The analysis's tree in `objects`, which the compiled folder's analysis ref names.
+    tree: ObjectId,
+}
+
+impl SavedAnalysis {
+    /// The analysis the last compile of `configuration`'s project saved, or none when no compile saved one.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of finding mago's cache.
+    fn of(configuration: &Configuration) -> Result<Option<Self>, Error> {
+        let Ok(root) = configuration.source.workspace.canonicalize() else {
+            return Ok(None);
+        };
+        let Some(tree) = stored_analysis(&root.join(unit::COMPILED_FOLDER)) else {
+            return Ok(None);
+        };
+
+        Ok(Some(Self { objects: objects(&hosts_folder_of(configuration, &root)?), root, tree }))
+    }
+
+    /// What each PHP# call of the file at `path`, whose bytes are `contents`, runs, as the analysis resolved it, or none
+    /// when the analysis holds no part for the file, or holds it at other bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of reading the file's part.
+    fn call_targets(&self, path: &Path, contents: &[u8]) -> Result<HashMap<(u32, u32), Vec<CallTarget>>, Error> {
+        let name =
+            path.canonicalize().ok().and_then(|path| Some(path.strip_prefix(&self.root).ok()?.to_str()?.to_owned()));
+        let Some(name) = name else {
+            return Ok(HashMap::new());
+        };
+
+        Ok(match saved_call_targets(&self.objects, self.tree, &name)? {
+            Some((hash, targets)) if hash == content_hash(contents) => targets.into_iter().collect(),
+            _ => HashMap::new(),
+        })
     }
 }
 
@@ -328,13 +389,14 @@ enum ReferenceKind {
     Type,
 }
 
-/// The outline of `file`: its symbols, imports and outbound references, from its text alone.
-pub fn outline(file: &File) -> Outline {
+/// The outline of `file`: its symbols, imports and outbound references, each call's target and receiver type from
+/// `targets`, what each call runs by the call's range.
+pub fn outline(file: &File, targets: HashMap<(u32, u32), Vec<CallTarget>>) -> Outline {
     let arena = LocalArena::new();
     let program = parse_file(&arena, file);
     let names = NameResolver::new(&arena).resolve(program);
 
-    let mut outliner = Outliner::new(file, &names);
+    let mut outliner = Outliner::new(file, &names, targets);
     walk_program_mut(&mut outliner, program, &mut ());
     outliner.references.sort_by_key(|reference| reference.offset);
     let calls: HashMap<u32, usize> = outliner
@@ -402,14 +464,12 @@ fn tree(mut symbols: Vec<(Option<usize>, Symbol)>) -> Vec<Symbol> {
 }
 
 /// A declaration that holds members, or a class whose members are no symbols of their own: an anonymous class.
-struct Scope<'ast, 'arena> {
+struct Scope {
     symbol: Option<usize>,
     visibility: Visibility,
     interface: bool,
     /// What `this` is in its methods, for a class-like: the class's full name, or `None` in an anonymous class.
     class: Option<Option<String>>,
-    base: Option<String>,
-    properties: HashMap<&'arena [u8], &'ast Hint<'arena>>,
 }
 
 struct Outliner<'ast, 'arena> {
@@ -418,11 +478,9 @@ struct Outliner<'ast, 'arena> {
     sharp: bool,
     file_namespace: Option<String>,
     namespace: Option<String>,
-    scopes: Vec<Scope<'ast, 'arena>>,
-    /// The type each PHP# parameter and typed local is declared with, by the offset of its name, as a binding names it.
-    locals: HashMap<u32, &'ast Hint<'arena>>,
-    /// The type each PHP parameter is declared with, by its name, in each function that encloses the code.
-    parameters: Vec<HashMap<&'arena [u8], &'ast Hint<'arena>>>,
+    scopes: Vec<Scope>,
+    /// What each call of the file runs, by the call's range, as the last compile's analysis resolved it.
+    targets: HashMap<(u32, u32), Vec<CallTarget>>,
     /// Each symbol, after the one that holds it, with that one's index.
     symbols: Vec<(Option<usize>, Symbol)>,
     imports: Vec<Import>,
@@ -430,7 +488,11 @@ struct Outliner<'ast, 'arena> {
 }
 
 impl<'ast, 'arena> Outliner<'ast, 'arena> {
-    fn new(file: &'ast File, names: &'ast ResolvedNames<'arena>) -> Self {
+    fn new(
+        file: &'ast File,
+        names: &'ast ResolvedNames<'arena>,
+        targets: HashMap<(u32, u32), Vec<CallTarget>>,
+    ) -> Self {
         Self {
             file,
             names,
@@ -438,8 +500,7 @@ impl<'ast, 'arena> Outliner<'ast, 'arena> {
             file_namespace: None,
             namespace: None,
             scopes: Vec::new(),
-            locals: HashMap::new(),
-            parameters: Vec::new(),
+            targets,
             symbols: Vec::new(),
             imports: Vec::new(),
             references: Vec::new(),
@@ -558,60 +619,12 @@ impl<'ast, 'arena> Outliner<'ast, 'arena> {
         }
     }
 
-    fn class_scope(&self) -> Option<&Scope<'ast, 'arena>> {
+    fn class_scope(&self) -> Option<&Scope> {
         self.scopes.iter().rev().find(|scope| scope.class.is_some())
     }
 
     fn this(&self) -> Option<String> {
         self.class_scope().and_then(|scope| scope.class.clone().flatten())
-    }
-
-    fn property_type(&self, name: &[u8]) -> Option<String> {
-        self.class_scope().and_then(|scope| scope.properties.get(name)).and_then(|hint| self.type_name(hint))
-    }
-
-    /// Whether `expression` is `global` in the standard library, a file whose namespace is `Sharp` or under it, where
-    /// it names PHP's root namespace, as the compiler reads it. Only the standard library compiles in that namespace.
-    fn is_root_namespace(&self, expression: &Expression<'_>) -> bool {
-        let in_standard_library =
-            self.namespace.as_deref().is_some_and(|namespace| namespace == "Sharp" || namespace.starts_with("Sharp."));
-
-        in_standard_library
-            && matches!(expression, Expression::ConstantAccess(access) if access.name.value() == b"global")
-    }
-
-    fn is_this(&self, expression: &Expression<'_>) -> bool {
-        match expression {
-            Expression::ConstantAccess(access) => matches!(self.names.binding(&access.name), Some(Binding::This)),
-            Expression::Variable(Variable::Direct(variable)) => variable.name == b"$this",
-            _ => false,
-        }
-    }
-
-    /// The type of a call's receiver, when the file declares it: a parameter, a typed local, a property, `this`, the
-    /// base class `super` reaches, or the interface `super<Interface>` names.
-    fn receiver_type(&self, receiver: &Expression<'_>) -> Option<String> {
-        match receiver {
-            Expression::ConstantAccess(access) => match self.names.binding(&access.name)? {
-                Binding::Local(local) => self.type_name(self.locals.get(&local.declaration.start.offset)?),
-                Binding::This => self.this(),
-                Binding::Member => self.property_type(access.name.value()),
-                _ => None,
-            },
-            Expression::Variable(Variable::Direct(variable)) if variable.name == b"$this" => self.this(),
-            Expression::Variable(Variable::Direct(variable)) => {
-                self.type_name(self.parameters.last()?.get(variable.name)?)
-            }
-            Expression::Access(Access::Property(PropertyAccess {
-                object,
-                property: ClassLikeMemberSelector::Identifier(property),
-                ..
-            })) if self.is_this(object) => self.property_type(property.value),
-            Expression::Parenthesized(parenthesized) => self.receiver_type(parenthesized.expression),
-            Expression::Parent(_) => self.class_scope().and_then(|scope| scope.base.clone()),
-            Expression::SuperOf(super_of) => self.class_name(&super_of.interface),
-            _ => None,
-        }
     }
 
     fn visibility(&self, modifiers: &Sequence<'_, Modifier<'_>>, default: Visibility) -> Visibility {
@@ -694,51 +707,17 @@ impl<'ast, 'arena> Outliner<'ast, 'arena> {
     fn open(&mut self, symbol: Option<usize>, interface: bool, class: Option<Option<String>>) {
         let visibility = symbol.map_or(Visibility::Public, |index| self.symbols[index].1.visibility);
 
-        self.scopes.push(Scope { symbol, visibility, interface, class, base: None, properties: HashMap::new() });
+        self.scopes.push(Scope { symbol, visibility, interface, class });
     }
 
-    /// Opens the class-like `symbol`, whose supertypes are `supertypes` and whose methods read the properties `members`
-    /// declares.
-    fn open_class(
-        &mut self,
-        symbol: Option<usize>,
-        interface: bool,
-        supertypes: Vec<String>,
-        members: &'ast [ClassLikeMember<'arena>],
-    ) {
-        let mut properties = HashMap::new();
-        for member in members {
-            match member {
-                ClassLikeMember::Property(property) => {
-                    let Some(hint) = property.hint() else {
-                        continue;
-                    };
-                    for variable in property.variables() {
-                        properties.insert(variable.name.strip_prefix(b"$").unwrap_or(variable.name), hint);
-                    }
-                }
-                ClassLikeMember::Method(method) => {
-                    for parameter in method.parameter_list.parameters.iter() {
-                        if let (true, Some(hint)) = (parameter.is_promoted_property(), &parameter.hint) {
-                            let name = parameter.variable.name;
-                            properties.insert(name.strip_prefix(b"$").unwrap_or(name), hint);
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
+    /// Opens the class-like `symbol`, whose supertypes are `supertypes`.
+    fn open_class(&mut self, symbol: Option<usize>, interface: bool, supertypes: Vec<String>) {
         let class = symbol.map(|index| self.qualified(&self.symbols[index].1.name));
-        let base = supertypes.first().cloned();
         if let Some(index) = symbol {
             self.symbols[index].1.supertypes = supertypes;
         }
 
         self.open(symbol, interface, Some(class));
-        if let Some(scope) = self.scopes.last_mut() {
-            scope.base = base;
-            scope.properties = properties;
-        }
     }
 
     fn inheritance(&self, inheritance: Option<&Inheritance<'_>>) -> Vec<String> {
@@ -787,12 +766,40 @@ impl<'ast, 'arena> Outliner<'ast, 'arena> {
         });
     }
 
-    /// Adds the call of `method` on `receiver`, whose type is `receiver_type`.
-    fn call(&mut self, method: &ClassLikeMemberSelector<'_>, receiver: &Expression<'_>, receiver_type: Option<String>) {
+    /// The declaration a function or method `callee` names, in the file's language.
+    fn callee(&self, callee: &FunctionLikeIdentifier) -> String {
+        match callee {
+            FunctionLikeIdentifier::Function(name) => self.display(name.as_bytes()),
+            FunctionLikeIdentifier::Method(class, method) => {
+                self.member(&self.display(class.as_bytes()), &String::from_utf8_lossy(method.as_bytes()))
+            }
+            FunctionLikeIdentifier::Closure(name) => name.to_string(),
+        }
+    }
+
+    /// The type the call `call` names its callee on, and the declaration the call runs, as the analysis resolved them:
+    /// none for a call it resolved to no one declaration or didn't resolve.
+    fn resolved(&self, call: Span) -> (Option<String>, Option<String>) {
+        match self.targets.get(&(call.start.offset, call.end.offset)).map(Vec::as_slice) {
+            Some([CallTarget::FunctionLike { callee, class }]) => {
+                (class.map(|class| self.display(class.as_bytes())), Some(self.callee(callee)))
+            }
+            Some([CallTarget::MagicMethod { callee, .. }]) => (None, Some(self.callee(callee))),
+            Some([CallTarget::Property { class, property }]) => {
+                let property = property.as_bytes();
+                let property = String::from_utf8_lossy(property.strip_prefix(b"$").unwrap_or(property));
+                (None, Some(self.member(&self.display(class.as_bytes()), &property)))
+            }
+            _ => (None, None),
+        }
+    }
+
+    /// Adds the call `call` of `method` on `receiver`.
+    fn call(&mut self, method: &ClassLikeMemberSelector<'_>, receiver: &Expression<'_>, call: Span) {
         let ClassLikeMemberSelector::Identifier(method) = method else {
             return;
         };
-        let target = receiver_type.as_deref().map(|class| self.member(class, &String::from_utf8_lossy(method.value)));
+        let (receiver_type, target) = self.resolved(call);
 
         self.refer(method.value, method.span, ReferenceKind::Call, receiver_type, target);
         if let Some(reference) = self.references.last_mut() {
@@ -862,7 +869,7 @@ impl<'ast, 'arena> MutWalker<'ast, 'arena, ()> for Outliner<'ast, 'arena> {
         let mut supertypes = self.inheritance(class.inheritance.as_ref());
         supertypes.extend(self.names_of(class.extends.iter().flat_map(|extends| extends.types.iter())));
         supertypes.extend(self.names_of(class.implements.iter().flat_map(|implements| implements.types.iter())));
-        self.open_class(symbol, false, supertypes, class.members.as_slice());
+        self.open_class(symbol, false, supertypes);
     }
 
     fn walk_out_class(&mut self, _: &'ast Class<'arena>, _: &mut ()) {
@@ -884,7 +891,7 @@ impl<'ast, 'arena> MutWalker<'ast, 'arena, ()> for Outliner<'ast, 'arena> {
         self.declare_type_parameters(symbol, interface.type_parameters.as_ref());
         let mut supertypes = self.inheritance(interface.inheritance.as_ref());
         supertypes.extend(self.names_of(interface.extends.iter().flat_map(|extends| extends.types.iter())));
-        self.open_class(symbol, true, supertypes, interface.members.as_slice());
+        self.open_class(symbol, true, supertypes);
     }
 
     fn walk_out_interface(&mut self, _: &'ast Interface<'arena>, _: &mut ()) {
@@ -903,7 +910,7 @@ impl<'ast, 'arena> MutWalker<'ast, 'arena, ()> for Outliner<'ast, 'arena> {
             visibility,
             None,
         );
-        self.open_class(symbol, false, Vec::new(), r#trait.members.as_slice());
+        self.open_class(symbol, false, Vec::new());
     }
 
     fn walk_out_trait(&mut self, _: &'ast Trait<'arena>, _: &mut ()) {
@@ -925,7 +932,7 @@ impl<'ast, 'arena> MutWalker<'ast, 'arena, ()> for Outliner<'ast, 'arena> {
         self.declare_type_parameters(symbol, r#enum.type_parameters.as_ref());
         let mut supertypes = self.inheritance(r#enum.inheritance.as_ref());
         supertypes.extend(self.names_of(r#enum.implements.iter().flat_map(|implements| implements.types.iter())));
-        self.open_class(symbol, false, supertypes, r#enum.members.as_slice());
+        self.open_class(symbol, false, supertypes);
     }
 
     fn walk_out_enum(&mut self, _: &'ast Enum<'arena>, _: &mut ()) {
@@ -946,15 +953,15 @@ impl<'ast, 'arena> MutWalker<'ast, 'arena, ()> for Outliner<'ast, 'arena> {
         );
         self.declare_type_parameters(symbol, r#struct.type_parameters.as_ref());
         let supertypes = self.inheritance(r#struct.inheritance.as_ref());
-        self.open_class(symbol, false, supertypes, r#struct.members.as_slice());
+        self.open_class(symbol, false, supertypes);
     }
 
     fn walk_out_struct(&mut self, _: &'ast Struct<'arena>, _: &mut ()) {
         self.scopes.pop();
     }
 
-    fn walk_in_anonymous_class(&mut self, class: &'ast AnonymousClass<'arena>, _: &mut ()) {
-        self.open_class(None, false, Vec::new(), class.members.as_slice());
+    fn walk_in_anonymous_class(&mut self, _: &'ast AnonymousClass<'arena>, _: &mut ()) {
+        self.open_class(None, false, Vec::new());
     }
 
     fn walk_out_anonymous_class(&mut self, _: &'ast AnonymousClass<'arena>, _: &mut ()) {
@@ -1027,11 +1034,6 @@ impl<'ast, 'arena> MutWalker<'ast, 'arena, ()> for Outliner<'ast, 'arena> {
             }
             _ => self.set_return_type(symbol, method.return_type_hint.as_ref()),
         }
-        self.parameters.push(HashMap::new());
-    }
-
-    fn walk_out_method(&mut self, _: &'ast Method<'arena>, _: &mut ()) {
-        self.parameters.pop();
     }
 
     fn walk_in_named_constructor(&mut self, constructor: &'ast NamedConstructor<'arena>, _: &mut ()) {
@@ -1206,37 +1208,10 @@ impl<'ast, 'arena> MutWalker<'ast, 'arena, ()> for Outliner<'ast, 'arena> {
             Some(Node::Function(function)),
         );
         self.set_return_type(symbol, function.return_type_hint.as_ref());
-        self.parameters.push(HashMap::new());
     }
 
-    fn walk_out_function(&mut self, _: &'ast Function<'arena>, _: &mut ()) {
-        self.parameters.pop();
-    }
-
-    fn walk_in_closure(&mut self, _: &'ast Closure<'arena>, _: &mut ()) {
-        self.parameters.push(HashMap::new());
-    }
-
-    fn walk_out_closure(&mut self, _: &'ast Closure<'arena>, _: &mut ()) {
-        self.parameters.pop();
-    }
-
-    fn walk_in_arrow_function(&mut self, _: &'ast ArrowFunction<'arena>, _: &mut ()) {
-        self.parameters.push(HashMap::new());
-    }
-
-    fn walk_out_arrow_function(&mut self, _: &'ast ArrowFunction<'arena>, _: &mut ()) {
-        self.parameters.pop();
-    }
-
-    /// A parameter types its local, and a promoted one declares a property of its class.
+    /// A promoted parameter declares a property of its class.
     fn walk_in_function_like_parameter(&mut self, parameter: &'ast FunctionLikeParameter<'arena>, _: &mut ()) {
-        if let Some(hint) = &parameter.hint {
-            self.locals.insert(parameter.variable.span.start.offset, hint);
-            if let Some(parameters) = self.parameters.last_mut() {
-                parameters.insert(parameter.variable.name, hint);
-            }
-        }
         if parameter.is_promoted_property() {
             let visibility = self.visibility(&parameter.modifiers, self.member_default());
             let symbol = self.declare(
@@ -1253,53 +1228,25 @@ impl<'ast, 'arena> MutWalker<'ast, 'arena, ()> for Outliner<'ast, 'arena> {
         }
     }
 
-    fn walk_in_local_declaration(&mut self, declaration: &'ast LocalDeclaration<'arena>, _: &mut ()) {
-        if let (Some(hint), LocalTarget::Name(name)) = (declaration.hint, &declaration.target) {
-            self.locals.insert(name.span.start.offset, hint);
-        }
-    }
-
     fn walk_in_function_call(&mut self, call: &'ast FunctionCall<'arena>, _: &mut ()) {
         let Expression::Identifier(function) = call.function else {
             return;
         };
-        let target = match self.names.binding(function) {
-            Some(Binding::Local(_)) => None,
-            _ => self.names.resolve(function).map(|name| self.display(name)),
-        };
+        let (receiver_type, target) = self.resolved(call.span());
 
-        self.refer(function.value(), function.span(), ReferenceKind::Call, None, target);
+        self.refer(function.value(), function.span(), ReferenceKind::Call, receiver_type, target);
     }
 
     fn walk_in_method_call(&mut self, call: &'ast MethodCall<'arena>, _: &mut ()) {
-        if self.is_root_namespace(call.object)
-            && let ClassLikeMemberSelector::Identifier(function) = &call.method
-        {
-            let target = Some(String::from_utf8_lossy(function.value).into_owned());
-            self.refer(function.value, function.span, ReferenceKind::Call, None, target);
-
-            return;
-        }
-        let receiver_type = match self.names.static_call_class(call) {
-            Some(class) => self.class_name(&class.name),
-            None => self.receiver_type(call.object),
-        };
-        self.call(&call.method, call.object, receiver_type);
+        self.call(&call.method, call.object, call.span());
     }
 
     fn walk_in_null_safe_method_call(&mut self, call: &'ast NullSafeMethodCall<'arena>, _: &mut ()) {
-        let receiver_type = self.receiver_type(call.object);
-        self.call(&call.method, call.object, receiver_type);
+        self.call(&call.method, call.object, call.span());
     }
 
     fn walk_in_static_method_call(&mut self, call: &'ast StaticMethodCall<'arena>, _: &mut ()) {
-        let class = match call.class {
-            Expression::Identifier(class) => self.class_name(class),
-            Expression::Self_(_) | Expression::Static(_) => self.this(),
-            Expression::Parent(_) => self.class_scope().and_then(|scope| scope.base.clone()),
-            _ => None,
-        };
-        self.call(&call.method, call.class, class);
+        self.call(&call.method, call.class, call.span());
     }
 
     fn walk_in_instantiation(&mut self, instantiation: &'ast Instantiation<'arena>, _: &mut ()) {
