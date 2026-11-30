@@ -24,6 +24,7 @@ use mago_analyzer::Analyzer;
 use mago_analyzer::analysis_result::AnalysisResult;
 use mago_analyzer::analysis_result::LateSymbolReferenceIssueReconciler;
 use mago_analyzer::artifacts::AnalysisArtifacts;
+use mago_analyzer::artifacts::CallTarget;
 use mago_analyzer::artifacts::LoweringInput;
 use mago_analyzer::effects::EffectSummary;
 use mago_analyzer::effects::Effects;
@@ -49,6 +50,7 @@ use mago_analyzer::telemetry as analyzer_telemetry;
 use mago_analyzer::too_wide_members;
 use mago_analyzer::unused_classes;
 use mago_codex::diff::CodebaseDiff;
+use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::identifier::method::MethodIdentifier;
 use mago_codex::metadata::CodebaseEntryKeys;
 use mago_codex::metadata::CodebaseMetadata;
@@ -125,6 +127,11 @@ type IncrementalScan<Snapshot> = ((FileId, CodebaseMetadata, Snapshot, Vec<mago_
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct FileState {
     content_hash: u64,
+    /// What each PHP# call of the file runs, by the call's range in order, as the file's last analysis resolved it,
+    /// once no `lowering_input` holds it: until then that input's map is the one copy. The file's part holds it apart
+    /// from the state, as [`WrittenCallTargets`] writes it.
+    #[serde(skip)]
+    call_targets: CallTargets,
     entry_keys: CodebaseEntryKeys,
     unreconciled_analysis_issues: IssueCollection,
     analysis_issues: IssueCollection,
@@ -153,6 +160,15 @@ struct FileState {
     /// Whether the code of the file `lowering_input` holds the analysis of reaches a PHP# extension member.
     reaches_extension: bool,
     named_namespace_classes: Vec<mago_word::Word>,
+}
+
+impl FileState {
+    /// Drops the file's lowering input, keeping the call targets it held as the state's compact copy.
+    fn release_lowering_input(&mut self) {
+        if let Some(input) = self.lowering_input.take() {
+            self.call_targets = compact(input.into_call_targets());
+        }
+    }
 }
 
 /// What one file's analysis read from the codebase.
@@ -212,6 +228,133 @@ const SHARED: &[u8] = b"shared";
 /// The name of the blob of an analysis's tree that holds the codebase part of the file `file_id`.
 fn part_name(file_id: FileId) -> Vec<u8> {
     format!("{:016x}", file_id.as_u64()).into_bytes()
+}
+
+/// The hash of a file's `contents` its state keeps, by which an analysis tells the files that changed since the last.
+#[must_use]
+pub fn content_hash(contents: &[u8]) -> u64 {
+    xxhash_rust::xxh3::xxh3_64(contents)
+}
+
+/// What each PHP# call of a file runs, by the call's range, in order of the range, with no spare capacity.
+type CallTargets = Box<[((u32, u32), Box<[CallTarget]>)]>;
+
+/// What each PHP# call of a file runs, by the call's range, in order of the range, as [`saved_call_targets`] reads it.
+pub type SavedCallTargets = Vec<((u32, u32), Vec<CallTarget>)>;
+
+/// `call_targets` in order of the range, with no spare capacity, as a file's state keeps them once its analysis ends.
+fn compact(call_targets: HashMap<(u32, u32), Vec<CallTarget>>) -> CallTargets {
+    let mut compact: Vec<_> =
+        call_targets.into_iter().map(|(range, targets)| (range, targets.into_boxed_slice())).collect();
+    compact.sort_unstable_by_key(|(range, _)| *range);
+
+    compact.into_boxed_slice()
+}
+
+/// What each PHP# call of a file runs, as [`IncrementalAnalysisService::persist`] writes it into the file's part: by
+/// the call's range in order, and a method of an interface's `Defaults` trait, which holds the interface's default
+/// bodies, as the interface's own, since PHP# code never names the trait.
+struct WrittenCallTargets<'state> {
+    state: &'state FileState,
+    codebase: &'state CodebaseMetadata,
+}
+
+impl WrittenCallTargets<'_> {
+    /// `target` with each method of a `Defaults` trait it names as the interface's own.
+    fn written(&self, target: CallTarget) -> CallTarget {
+        let declared = |callee: FunctionLikeIdentifier| match callee {
+            FunctionLikeIdentifier::Method(class, method) => self
+                .codebase
+                .get_class_like(class)
+                .and_then(|class| self.codebase.get_defaults_interface(class))
+                .map_or(callee, |interface| FunctionLikeIdentifier::Method(interface.name, method)),
+            callee => callee,
+        };
+
+        match target {
+            CallTarget::FunctionLike { callee, class } => CallTarget::FunctionLike { callee: declared(callee), class },
+            CallTarget::MagicMethod { callee, class, method } => {
+                CallTarget::MagicMethod { callee: declared(callee), class, method }
+            }
+            target => target,
+        }
+    }
+}
+
+impl serde::Serialize for WrittenCallTargets<'_> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeSeq as _;
+
+        // A file a law reaches keeps its lowering input past the compile, so its map, sorted here, is still the one copy.
+        let entries: Vec<(&(u32, u32), &[CallTarget])> = match &self.state.lowering_input {
+            Some(input) => {
+                let mut entries: Vec<_> =
+                    input.call_targets().iter().map(|(range, targets)| (range, targets.as_slice())).collect();
+                entries.sort_unstable_by_key(|(range, _)| **range);
+                entries
+            }
+            None => self.state.call_targets.iter().map(|(range, targets)| (range, &**targets)).collect(),
+        };
+        let mut sequence = serializer.serialize_seq(Some(entries.len()))?;
+        for (range, targets) in entries {
+            sequence.serialize_element(&(range, WrittenTargets { targets, written: self }))?;
+        }
+
+        sequence.end()
+    }
+}
+
+/// The targets of one call, as [`WrittenCallTargets`] writes them.
+struct WrittenTargets<'state> {
+    targets: &'state [CallTarget],
+    written: &'state WrittenCallTargets<'state>,
+}
+
+impl serde::Serialize for WrittenTargets<'_> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.collect_seq(self.targets.iter().map(|target| self.written.written(*target)))
+    }
+}
+
+/// The hash of the file `file`'s bytes, and what each PHP# call of it ran, when the tree `root` last analyzed it.
+///
+/// `persist` stores both at the start of the file's part, and this decodes nothing else. None when the tree is gone or
+/// holds no part for the file, as for a file the analysis never loaded. `file` is the file's name as the analysis's
+/// database names it, relative to the workspace.
+///
+/// # Errors
+///
+/// Returns [`OrchestratorError`] when the file's part can't be read or decoded.
+pub fn saved_call_targets(
+    objects: &Objects,
+    root: ObjectId,
+    file: &str,
+) -> Result<Option<(u64, SavedCallTargets)>, OrchestratorError> {
+    let not_read = |error: std::io::Error| {
+        OrchestratorError::General(format!("The analysis's part of {file} can't be read: {error}."))
+    };
+    let tree = match objects.read_tree(root) {
+        Ok(tree) => tree,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(not_read(error)),
+    };
+    let Some((_, id)) = tree.get(&part_name(FileId::new(file.as_bytes()))) else {
+        return Ok(None);
+    };
+    let bytes = objects.read_blob(id).map_err(not_read)?;
+    let (owner, _) = bincode::serde::decode_from_slice::<Option<(FileId, SavedCallTargets, u64)>, _>(
+        &bytes,
+        bincode::config::standard(),
+    )
+    .map_err(|error| OrchestratorError::General(format!("The analysis's part of {file} does not decode: {error}.")))?;
+
+    Ok(owner.map(|(_, call_targets, content_hash)| (content_hash, call_targets)))
 }
 
 /// The bytes of `value`, as an analysis's tree stores it.
@@ -279,11 +422,15 @@ impl StoredPart {
     }
 }
 
-/// What a codebase part's blob holds: the ID and state of the file that owns the part, with what the analysis with the
-/// extension hosts gave the file apart from that state, or none for the [`SHARED`] part, then the part itself, and the
-/// part as the analysis with the hosts holds it, where it holds anything else.
-type PartBlob =
-    (Option<(FileId, Shared<FileState>, Option<Shared<HostedFile>>)>, CodebaseMetadata, Option<CodebaseMetadata>);
+/// What a codebase part's blob holds: the ID of the file that owns the part, the call targets and the state of the file,
+/// with what the analysis with the extension hosts gave the file apart from that state, or none for the [`SHARED`]
+/// part, then the part itself, and the part as the analysis with the hosts holds it, where it holds anything else. The
+/// file's state starts with its `content_hash`, so [`saved_call_targets`] decodes the call targets and that hash alone.
+type PartBlob = (
+    Option<(FileId, CallTargets, Shared<FileState>, Option<Shared<HostedFile>>)>,
+    CodebaseMetadata,
+    Option<CodebaseMetadata>,
+);
 
 /// The return each method that takes its return from its body declares, by its class's name and its own, as its file's
 /// last scan gave it.
@@ -477,6 +624,8 @@ struct SelectiveAnalysisOutput {
     per_file_issues: HashMap<FileId, IssueCollection>,
     /// The parse errors of each file the analysis analyzed, which its issues hold too.
     per_file_parse_issues: HashMap<FileId, IssueCollection>,
+    /// What each PHP# call runs, of each file of the project the analysis analyzed.
+    per_file_call_targets: HashMap<FileId, CallTargets>,
     snapshots: Vec<Arc<FileAnalysisSnapshot>>,
     codebase_issues: IssueCollection,
     per_file_effect_summaries: HashMap<FileId, Vec<EffectSummary>>,
@@ -865,20 +1014,22 @@ impl IncrementalAnalysisService {
         let mut owners: Vec<(&FileId, &Shared<FileState>)> =
             plain.map_or(&self.file_states, |plain| &plain.file_states).iter().collect();
         owners.sort_unstable_by_key(|(file_id, _)| **file_id);
-        let mut rest = plain.map_or(&self.codebase, |plain| &plain.codebase).clone();
+        let codebase = plain.map_or(&self.codebase, |plain| &plain.codebase);
+        let mut rest = codebase.clone();
         let parts = rest.split_off_files(&owners.iter().map(|(_, state)| &state.entry_keys).collect::<Vec<_>>());
         let shared = rest.split_off_shared_entries();
         let (hosted, hosted_files) = match plain {
             Some(plain) => self.hosted_parts(plain, &owners),
             None => (owners.iter().map(|_| (None, None)).collect(), Vec::new()),
         };
-        type Head = Option<(FileId, Shared<FileState>, Option<Shared<HostedFile>>)>;
+        type Head<'state> = Option<(FileId, WrittenCallTargets<'state>, Shared<FileState>, Option<Shared<HostedFile>>)>;
         let named: Vec<(Vec<u8>, Head, CodebaseMetadata, Option<CodebaseMetadata>)> = owners
             .iter()
             .zip(hosted)
             .zip(parts)
             .map(|(((file_id, state), (file, hosted_part)), part)| {
-                (part_name(**file_id), Some((**file_id, Shared::clone(state), file)), part, hosted_part)
+                let written = WrittenCallTargets { state, codebase };
+                (part_name(**file_id), Some((**file_id, written, Shared::clone(state), file)), part, hosted_part)
             })
             .chain(std::iter::once((SHARED.to_vec(), None, shared, None)))
             .collect();
@@ -892,8 +1043,8 @@ impl IncrementalAnalysisService {
                 // that encodes to the same bytes.
                 let hosted_part = hosted_part.filter(|hosted_part| !hosted_part.shares_entries_with(&entries));
                 let hosted_entries = hosted_part.as_ref().map(CodebaseMetadata::shared_entries);
-                let state = head.as_ref().map(|(_, state, _)| state);
-                let file = head.as_ref().and_then(|(_, _, file)| file.as_ref());
+                let state = head.as_ref().map(|(_, _, state, _)| state);
+                let file = head.as_ref().and_then(|(_, _, _, file)| file.as_ref());
                 let (id, hosted_entries, encoded) = match previous.get(&name) {
                     Some(last) if last.holds(state, &entries, file, hosted_entries.as_ref()) => {
                         (last.id, hosted_entries, false)
@@ -909,7 +1060,7 @@ impl IncrementalAnalysisService {
                     }
                 };
                 let (state, hosted) = match head {
-                    Some((_, state, hosted)) => (Some(state), hosted),
+                    Some((_, _, state, hosted)) => (Some(state), hosted),
                     None => (None, None),
                 };
 
@@ -1156,7 +1307,8 @@ impl IncrementalAnalysisService {
         for (name, id, (file, part, hosted_part)) in parts {
             let hosted_entries = hosted_part.as_ref().map(CodebaseMetadata::shared_entries);
             let (state, hosted) = match file {
-                Some((file_id, state, hosted)) => {
+                Some((file_id, call_targets, mut state, hosted)) => {
+                    state.call_targets = call_targets;
                     file_states.insert(file_id, Shared::clone(&state));
                     if let Some(hosted) = &hosted {
                         hosted_files.insert(file_id, Shared::clone(hosted));
@@ -1658,10 +1810,21 @@ impl IncrementalAnalysisService {
         }
     }
 
+    /// Caches the call targets of each file this run analyzed, writing each only where it changed.
+    fn store_call_targets(&mut self, call_targets: HashMap<FileId, CallTargets>) {
+        for (file_id, file_call_targets) in call_targets {
+            if let Some(state) = self.file_states.get_mut(&file_id)
+                && state.call_targets != file_call_targets
+            {
+                state.call_targets = file_call_targets;
+            }
+        }
+    }
+
     /// Takes `state` as the state of the file `file_id`, as its analysis this run left it, writing into the state the
     /// service holds only each field whose value changed, so a state equal to it stays the entry a store last held.
-    /// The effect summaries, project issues and parse issues stay, since this run's project passes and
-    /// [`Self::store_parse_issues`] give each analyzed file all three.
+    /// The effect summaries, project issues, parse issues and call targets stay, since this run's project passes,
+    /// [`Self::store_parse_issues`] and [`Self::store_call_targets`] give each analyzed file all four.
     fn take_file_state(&mut self, file_id: FileId, state: FileState) {
         let Some(held) = self.file_states.get_mut(&file_id) else {
             self.file_states.insert(file_id, Shared::new(state));
@@ -1691,8 +1854,13 @@ impl IncrementalAnalysisService {
         if held.package_errors != state.package_errors {
             held.package_errors = state.package_errors;
         }
-        if held.lowering_input.is_some() || state.lowering_input.is_some() {
-            held.lowering_input = state.lowering_input;
+        match state.lowering_input {
+            Some(input) => {
+                held.lowering_input = Some(input);
+                held.call_targets = CallTargets::default();
+            }
+            None if held.lowering_input.is_some() => held.release_lowering_input(),
+            None => {}
         }
         if held.reaches_extension != state.reaches_extension {
             held.reaches_extension = state.reaches_extension;
@@ -1800,7 +1968,7 @@ impl IncrementalAnalysisService {
                 .into_par_iter()
                 .zip(taken)
                 .map_init(LocalArena::new, |arena, (file, taken)| {
-                    let content_hash = xxhash_rust::xxh3::xxh3_64(file.contents.as_ref());
+                    let content_hash = content_hash(&file.contents);
                     let (metadata, codebase_scan, namespace_classes, reached) =
                         match taken.filter(|scan| scan.file == file) {
                             Some(Scan { metadata, namespace_classes, reached, .. }) => {
@@ -1971,6 +2139,7 @@ impl IncrementalAnalysisService {
                 file_id,
                 Shared::new(FileState {
                     content_hash,
+                    call_targets: CallTargets::default(),
                     entry_keys,
                     unreconciled_analysis_issues: IssueCollection::default(),
                     analysis_issues: IssueCollection::default(),
@@ -2001,6 +2170,7 @@ impl IncrementalAnalysisService {
             class_logs,
             per_file_issues,
             per_file_parse_issues,
+            per_file_call_targets,
             snapshots,
             codebase_issues: all_codebase_issues,
             per_file_effect_summaries,
@@ -2041,12 +2211,14 @@ impl IncrementalAnalysisService {
         for (file_id, (input, reaches_extension)) in lowering_inputs {
             if let Some(state) = self.file_states.get_mut(&file_id) {
                 state.lowering_input = Some(input);
+                state.call_targets = CallTargets::default();
                 state.reaches_extension = reaches_extension;
             }
         }
         self.store_project_passes(per_file_effect_summaries, per_file_project_issues);
         self.store_package_errors(per_file_package_errors);
         self.store_parse_issues(per_file_parse_issues);
+        self.store_call_targets(per_file_call_targets);
 
         self.codebase = merged_codebase;
         self.symbol_references = std::mem::take(&mut analysis_result.symbol_references);
@@ -2099,7 +2271,7 @@ impl IncrementalAnalysisService {
         // What the last analysis gave the lowering holds for the files it saw, and this one may change any of them.
         for state in self.file_states.values_mut() {
             if state.lowering_input.is_some() {
-                state.lowering_input = None;
+                state.release_lowering_input();
             }
         }
 
@@ -2134,7 +2306,7 @@ impl IncrementalAnalysisService {
 
             for file in &source_files {
                 if hint_set.contains(&file.id) || !self.file_states.contains_key(&file.id) {
-                    let hash = xxhash_rust::xxh3::xxh3_64(file.contents.as_ref());
+                    let hash = content_hash(&file.contents);
                     file_hashes.insert(file.id, hash);
 
                     if let Some(prev_state) = self.file_states.get(&file.id) {
@@ -2164,7 +2336,7 @@ impl IncrementalAnalysisService {
             let all_hashes: HashMap<FileId, u64> = source_files
                 .par_iter()
                 .map(|file| {
-                    let hash = xxhash_rust::xxh3::xxh3_64(file.contents.as_ref());
+                    let hash = content_hash(&file.contents);
                     (file.id, hash)
                 })
                 .collect();
@@ -2421,7 +2593,7 @@ impl IncrementalAnalysisService {
                 }
 
                 for file in &served {
-                    file_hashes.insert(file.id, xxhash_rust::xxh3::xxh3_64(file.contents.as_ref()));
+                    file_hashes.insert(file.id, content_hash(&file.contents));
                     current_file_ids.insert(file.id);
                 }
                 self.database.extend(served.iter().cloned());
@@ -2686,6 +2858,7 @@ impl IncrementalAnalysisService {
                 class_logs,
                 mut per_file_issues,
                 per_file_parse_issues,
+                per_file_call_targets,
                 snapshots,
                 codebase_issues: new_codebase_issues,
                 per_file_effect_summaries,
@@ -2766,6 +2939,7 @@ impl IncrementalAnalysisService {
                     file_id,
                     FileState {
                         content_hash,
+                        call_targets: CallTargets::default(),
                         entry_keys,
                         unreconciled_analysis_issues: analysis_issues.clone(),
                         analysis_issues,
@@ -2785,6 +2959,7 @@ impl IncrementalAnalysisService {
             self.store_project_passes(per_file_effect_summaries, per_file_project_issues);
             self.store_package_errors(per_file_package_errors);
             self.store_parse_issues(per_file_parse_issues);
+            self.store_call_targets(per_file_call_targets);
 
             self.codebase = merged_codebase;
             self.symbol_references = std::mem::take(&mut analysis_result.symbol_references);
@@ -3015,6 +3190,7 @@ impl IncrementalAnalysisService {
             class_logs,
             mut per_file_issues,
             per_file_parse_issues,
+            per_file_call_targets,
             snapshots,
             codebase_issues: new_codebase_issues,
             per_file_effect_summaries,
@@ -3095,6 +3271,7 @@ impl IncrementalAnalysisService {
                 file_id,
                 FileState {
                     content_hash,
+                    call_targets: CallTargets::default(),
                     entry_keys,
                     unreconciled_analysis_issues: analysis_issues.clone(),
                     analysis_issues,
@@ -3114,6 +3291,7 @@ impl IncrementalAnalysisService {
         self.store_project_passes(per_file_effect_summaries, per_file_project_issues);
         self.store_package_errors(per_file_package_errors);
         self.store_parse_issues(per_file_parse_issues);
+        self.store_call_targets(per_file_call_targets);
 
         self.codebase = merged_codebase;
         self.symbol_references = std::mem::take(&mut analysis_result.symbol_references);
@@ -3645,7 +3823,16 @@ impl IncrementalAnalysisService {
                     analysis_result.issues.extend(parse_issues.iter().cloned());
                     arena.reset();
 
-                    return Ok((file_id, analysis_result, parse_issues, None, Vec::new(), HashSet::default(), None));
+                    return Ok((
+                        file_id,
+                        analysis_result,
+                        parse_issues,
+                        None,
+                        Vec::new(),
+                        HashSet::default(),
+                        None,
+                        None,
+                    ));
                 }
                 let resolved_names = NameResolver::new(arena).resolve_in(
                     program,
@@ -3687,6 +3874,7 @@ impl IncrementalAnalysisService {
                         None,
                         std::mem::take(&mut artifacts.effect_summaries),
                         HashSet::default(),
+                        None,
                         None,
                     ));
                 }
@@ -3755,11 +3943,24 @@ impl IncrementalAnalysisService {
 
                 let effect_summaries = std::mem::take(&mut artifacts.effect_summaries);
                 let listings = std::mem::take(&mut artifacts.listings);
-                let lowering_input = (keep_lowering_inputs && is_sharp).then(|| {
-                    (artifacts.into_lowering_input(), reaches_extension(codebase, &analysis_result.symbol_references))
-                });
+                // A kept lowering input holds the file's call targets until the compile releases it.
+                let (call_targets, lowering_input) = if keep_lowering_inputs && is_sharp {
+                    let reaches = reaches_extension(codebase, &analysis_result.symbol_references);
+                    (None, Some((artifacts.into_lowering_input(), reaches)))
+                } else {
+                    (Some(compact(artifacts.into_call_targets())), None)
+                };
 
-                Ok((file_id, analysis_result, parse_issues, snapshot, effect_summaries, listings, lowering_input))
+                Ok((
+                    file_id,
+                    analysis_result,
+                    parse_issues,
+                    snapshot,
+                    effect_summaries,
+                    listings,
+                    lowering_input,
+                    call_targets,
+                ))
             })
             .collect::<Result<Vec<_>, OrchestratorError>>()?;
         if let Some(analyzing_bar) = analyzing_bar {
@@ -3794,7 +3995,10 @@ impl IncrementalAnalysisService {
         let mut lowering_inputs: HashMap<FileId, (LoweringInput, bool)> = HashMap::default();
         let mut per_file_package_errors: HashMap<FileId, IssueCollection> = HashMap::default();
 
-        for (file_id, result, parse_issues, snapshot, effect_summaries, listings, lowering_input) in results {
+        let mut per_file_call_targets: HashMap<FileId, CallTargets> = HashMap::default();
+        for (file_id, result, parse_issues, snapshot, effect_summaries, listings, lowering_input, call_targets) in
+            results
+        {
             per_file_effect_summaries.insert(file_id, effect_summaries);
             if summarized_files.contains(&file_id) {
                 per_file_package_errors.insert(file_id, result.issues);
@@ -3806,6 +4010,9 @@ impl IncrementalAnalysisService {
             aggregated_result.symbol_references.extend(result.symbol_references);
             per_file_issues.insert(file_id, result.issues);
             per_file_parse_issues.insert(file_id, parse_issues);
+            if let Some(call_targets) = call_targets {
+                per_file_call_targets.insert(file_id, call_targets);
+            }
             if !listings.is_empty() {
                 reads_by_file.insert(file_id, AnalysisReads { listings: listings.into(), ..AnalysisReads::default() });
             }
@@ -4000,6 +4207,7 @@ impl IncrementalAnalysisService {
             class_logs,
             per_file_issues,
             per_file_parse_issues,
+            per_file_call_targets,
             snapshots,
             codebase_issues,
             per_file_effect_summaries,

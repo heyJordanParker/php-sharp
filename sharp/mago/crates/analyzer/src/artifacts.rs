@@ -74,7 +74,7 @@ pub struct MemberCall {
 }
 
 /// What a PHP# call runs, as the analysis resolved it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CallTarget {
     /// A function or method, and the class the call names, which an `extern` lookup starts from.
     FunctionLike { callee: FunctionLikeIdentifier, class: Option<Word> },
@@ -450,6 +450,13 @@ impl AnalysisArtifacts {
         self.call_targets.get(&get_expression_range(call)).into_iter().flatten()
     }
 
+    /// What each PHP# call of the file runs, by the call's range, as [`Self::get_callees`] gives it for one call, for
+    /// an analysis that keeps no [`LoweringInput`].
+    #[must_use]
+    pub fn into_call_targets(self) -> HashMap<(u32, u32), Vec<CallTarget>> {
+        self.call_targets
+    }
+
     /// Records that the PHP# call at `span` runs `target`, once however often the analysis checks the call.
     pub(crate) fn record_call_target(&mut self, span: Span, target: CallTarget) {
         let recorded = self.call_targets.entry((span.start.offset, span.end.offset)).or_default();
@@ -749,6 +756,18 @@ impl LoweringInput {
         T: HasSpan,
     {
         self.call_targets.get(&get_expression_range(call)).into_iter().flatten()
+    }
+
+    /// What each PHP# call of the file runs, by the call's range, as [`Self::get_callees`] gives it for one call.
+    #[must_use]
+    pub fn call_targets(&self) -> &HashMap<(u32, u32), Vec<CallTarget>> {
+        &self.call_targets
+    }
+
+    /// What each PHP# call of the file runs, by the call's range, once the lowering needs nothing else of the file.
+    #[must_use]
+    pub fn into_call_targets(self) -> HashMap<(u32, u32), Vec<CallTarget>> {
+        self.call_targets
     }
 
     /// What the method `callee` gives, of the several the PHP# method call `call` runs, as
