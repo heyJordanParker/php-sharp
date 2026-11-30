@@ -353,14 +353,13 @@ fn inherit_exact_names(metadata: &mut ClassLikeMetadata, codebase: &mut Codebase
         if metadata.pseudo_methods.remove(&key) {
             metadata.pseudo_methods.insert(exact);
         }
-        for ids in [
-            &mut metadata.appearing_method_ids,
-            &mut metadata.declaring_method_ids,
-            &mut metadata.inheritable_method_ids,
-        ] {
+        for ids in [&mut metadata.appearing_method_ids, &mut metadata.declaring_method_ids] {
             if ids.remove(&key).is_some() {
                 ids.insert(exact, MethodIdentifier::new(class, exact));
             }
+        }
+        if metadata.uninheritable_method_names.remove(&key) {
+            metadata.uninheritable_method_names.insert(exact);
         }
     }
 }
@@ -394,12 +393,16 @@ fn inherit_declared_parse(metadata: &mut ClassLikeMetadata, codebase: &CodebaseM
     for (ids, parent_ids) in [
         (&mut metadata.declaring_method_ids, &parent.declaring_method_ids),
         (&mut metadata.appearing_method_ids, &parent.appearing_method_ids),
-        (&mut metadata.inheritable_method_ids, &parent.inheritable_method_ids),
     ] {
         match parent_ids.get(&parent_key) {
             Some(id) => ids.insert(key, *id),
             None => ids.remove(&key),
         };
+    }
+    if parent.uninheritable_method_names.contains(&parent_key) {
+        metadata.uninheritable_method_names.insert(key);
+    } else {
+        metadata.uninheritable_method_names.remove(&key);
     }
 }
 

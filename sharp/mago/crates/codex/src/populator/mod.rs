@@ -693,12 +693,9 @@ mod tests {
     use super::*;
     use crate::scanner::scan_program;
 
-    /// Each closure is the source of the references its signature makes, as a function is, so two closures of one file
-    /// never share one source, whose body references would then depend on which closure was populated first.
-    #[test]
-    fn two_closures_in_one_file_record_their_references_apart() {
-        let code = "<?php\nclass Apple {}\nclass Pear {}\n$first = function (Apple $apple): void {};\n$second = function (Pear $pear): void {};\n";
-        let file = File::ephemeral(Cow::Borrowed(b"closures.php"), Cow::Borrowed(code.as_bytes()));
+    /// The codebase of the one file `code` and the references its population records.
+    fn populated(code: &'static str) -> (CodebaseMetadata, SymbolReferences) {
+        let file = File::ephemeral(Cow::Borrowed(b"code.php"), Cow::Borrowed(code.as_bytes()));
         let configuration =
             mago_database::DatabaseConfiguration::new(std::path::Path::new("/"), vec![], vec![], vec![], vec![])
                 .into_static();
@@ -719,6 +716,17 @@ mod tests {
         let mut references = SymbolReferences::new();
         populate_codebase(&mut codebase, &mut references, WordSet::default(), HashSet::default());
 
+        (codebase, references)
+    }
+
+    /// Each closure is the source of the references its signature makes, as a function is, so two closures of one file
+    /// never share one source, whose body references would then depend on which closure was populated first.
+    #[test]
+    fn two_closures_in_one_file_record_their_references_apart() {
+        let (codebase, references) = populated(
+            "<?php\nclass Apple {}\nclass Pear {}\n$first = function (Apple $apple): void {};\n$second = function (Pear $pear): void {};\n",
+        );
+
         let source_of = |class: &str| {
             let class = codebase.symbols.class_key(word(class));
             let sources: Vec<ReferenceOrigin> = references.referrers_of(&(class, empty_word())).collect();
@@ -732,5 +740,20 @@ mod tests {
         };
 
         assert_ne!(source_of("Apple"), source_of("Pear"));
+    }
+
+    /// A trait's private method that a class's `use` makes public is inherited by that class's children and theirs, as
+    /// PHP inherits it, whether the class takes it from the trait itself or through a trait that uses it.
+    #[test]
+    fn a_trait_method_made_public_by_an_alias_is_inherited_by_every_descendant() {
+        for code in [
+            "<?php\ntrait T { private function m(): void {} }\nclass A { use T { m as public; } }\nclass B extends A {}\nclass C extends B {}\n",
+            "<?php\ntrait T2 { private function m(): void {} }\ntrait T1 { use T2; }\nclass A { use T1 { m as public; } }\nclass B extends A {}\nclass C extends B {}\n",
+        ] {
+            let (codebase, _) = populated(code);
+            let c = codebase.get_class_like(word("C")).expect("C is scanned");
+
+            assert!(c.declaring_method_ids.contains_key(&word("m")), "C inherits no `m` in:\n{code}");
+        }
     }
 }
