@@ -469,3 +469,9 @@ opt-level = 3
 # checker archive mago embeds, and for mago, which unpacks it on the first compile that proves a law.
 [profile.dev.package.zstd-sys]
 opt-level = 3
+
+# blake3 builds optimized in the dev build, its SIMD C code included. It hashes each object the analysis store writes,
+# and the whole pack for its trailer, which at opt-level 0 gave a spec slice's cold compile a second write phase of
+# 0.47 s of its 0.98 CPU-seconds, and 0.25 s of 0.75 with blake3 at 3, medians of three on the Mac Studio (#1384).
+[profile.dev.package.blake3]
+opt-level = 3
