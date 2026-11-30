@@ -27,7 +27,7 @@ pub const SET_MEMBERS: (&str, &str) = library_file!("Sharp/SetMembers.sharp");
 /// The lazy operations of an `Iterable`, as `LIST_MEMBERS` are a `List`'s members.
 pub const ITERABLE_MEMBERS: (&str, &str) = library_file!("Sharp/IterableMembers.sharp");
 
-pub const EFFECT_CLASSES: [(&str, &str); 75] = [
+pub const EFFECT_CLASSES: [(&str, &str); 76] = [
     LIST_MEMBERS,
     library_file!("Sharp/Error.sharp"),
     library_file!("Sharp/Result.sharp"),
@@ -75,6 +75,7 @@ pub const EFFECT_CLASSES: [(&str, &str); 75] = [
     library_file!("Sharp/Net/MailAddress.sharp"),
     library_file!("Sharp/Net/MailMessage.sharp"),
     library_file!("Sharp/Net/Url.sharp"),
+    library_file!("Sharp/Encoding/Query.sharp"),
     library_file!("Sharp/System/SystemEnvironment.sharp"),
     library_file!("Sharp/Time/SystemClock.sharp"),
     library_file!("Sharp/SystemRandom.sharp"),
