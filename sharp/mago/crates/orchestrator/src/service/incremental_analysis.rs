@@ -3035,7 +3035,7 @@ impl IncrementalAnalysisService {
         let file_reads: Vec<(mago_word::Word, &HashSet<SymbolIdentifier>)> = names
             .iter()
             .filter_map(|(file_id, name)| Some((*name, &self.file_states.get(file_id)?.reads.extension)))
-            .flat_map(|(name, reads)| [(name, &reads.issues.symbols), (name, &reads.code.symbols)])
+            .flat_map(|(name, reads)| [(name, &*reads.issues.symbols), (name, &*reads.code.symbols)])
             .collect();
         let (mut invalid_files, extension_symbol_changed) =
             merged_codebase.mark_safe_symbols(&diff, &self.native_symbol_references, &pass_reads.symbols, &file_reads);

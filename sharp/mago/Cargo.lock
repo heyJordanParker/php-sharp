@@ -1493,6 +1493,7 @@ dependencies = [
 name = "mago-analyzer"
 version = "0.0.0"
 dependencies = [
+ "bincode",
  "codspeed-criterion-compat",
  "diffy",
  "foldhash",
@@ -1780,6 +1781,7 @@ dependencies = [
 name = "mago-names"
 version = "0.0.0"
 dependencies = [
+ "bincode",
  "foldhash",
  "mago-allocator",
  "mago-database",

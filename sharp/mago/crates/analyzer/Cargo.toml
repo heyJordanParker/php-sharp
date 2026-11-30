@@ -52,6 +52,7 @@ serde = { workspace = true, features = ["rc"] }
 mago-prelude = { workspace = true, features = ["build"] }
 
 [dev-dependencies]
+bincode = { workspace = true }
 mago-prelude = { workspace = true, features = ["serde"] }
 mago-semantics = { workspace = true }
 indoc = { workspace = true }

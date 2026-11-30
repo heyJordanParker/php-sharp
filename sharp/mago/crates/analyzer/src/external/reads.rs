@@ -16,6 +16,7 @@ use mago_extension::Value;
 use mago_extension::ValueReader;
 use mago_extension::ValueWriter;
 use mago_word::StableMap;
+use mago_word::StableSet;
 use mago_word::Word;
 use mago_word::ascii_lowercase_word;
 use mago_word::empty_word;
@@ -42,7 +43,8 @@ pub struct SessionReads {
     pub class_logs: ClassLogs,
 }
 
-/// What extension callbacks read from the codebase, kept apart by what a read can change.
+/// What extension callbacks read from the codebase, kept apart by what a read can change. Its maps and sets encode in
+/// the order of their keys, so equal reads encode to the same bytes in every process.
 ///
 /// The worker sorts each read by the plugin that made it, in any callback: a plugin that registers a provider may answer
 /// it from what it read.
@@ -54,7 +56,7 @@ pub struct ExtensionReads {
     pub code: FileReads,
     /// How many entries of each worker's class log the callbacks read, by the id the worker drew at its start: a
     /// callback may keep what any class its worker loaded before it ran left behind.
-    pub classes: HashMap<u64, u32>,
+    pub classes: StableMap<u64, u32, RandomState>,
 }
 
 impl ExtensionReads {
@@ -202,8 +204,11 @@ impl RecordedReads {
 
         let mut session = SessionReads::default();
         for (file_id, lists) in &self.files {
-            let reads =
-                ExtensionReads { issues: join(&lists.issues), code: join(&lists.code), classes: lists.classes.clone() };
+            let reads = ExtensionReads {
+                issues: join(&lists.issues),
+                code: join(&lists.code),
+                classes: lists.classes.clone().into(),
+            };
             match file_id {
                 Some(file_id) => {
                     session.files.insert(*file_id, reads);
@@ -251,9 +256,10 @@ impl ClassLoads {
     }
 }
 
-/// Each worker's class log, as far as responses reported it, by the id the worker drew at its start.
+/// Each worker's class log, as far as responses reported it, by the id the worker drew at its start, which encodes in
+/// the order of the ids.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ClassLogs(HashMap<u64, Vec<Word>>);
+pub struct ClassLogs(StableMap<u64, Vec<Word>, RandomState>);
 
 impl ClassLogs {
     /// Places the entries `loads` reports in their worker's log.
@@ -292,13 +298,13 @@ impl ClassLogs {
     }
 }
 
-/// What one file's extension hooks and providers read from the codebase.
+/// What one file's extension hooks and providers read from the codebase, whose sets encode in the order of their items.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FileReads {
     /// The class-likes, functions, and constants they read, keyed as the reference graph keys
     /// top-level symbols. A class-like stands for its members too: the invalidation cascade marks a
     /// class-like invalid when any of its members or ancestors changes signature.
-    pub symbols: HashSet<SymbolIdentifier>,
+    pub symbols: StableSet<SymbolIdentifier, RandomState>,
     /// The sets of names they read whole, each with the answer the read got, as [`Listing::answer`] hashes it against
     /// the codebase the read was made on. A later analysis compares that answer, never one taken after an edit, since
     /// a host can keep what it read in its own memory.
@@ -566,8 +572,8 @@ mod tests {
         let first = &reads.files[&FileId::new(b"first.php")];
         let later = &reads.files[&FileId::new(b"later.php")];
 
-        assert_eq!(first.classes, HashMap::from_iter([(7, 1)]));
-        assert_eq!(later.classes, HashMap::from_iter([(7, 2)]));
+        assert_eq!(first.classes, StableMap::from_iter([(7, 1)]));
+        assert_eq!(later.classes, StableMap::from_iter([(7, 2)]));
         assert!(
             !reads.files.contains_key(&FileId::new(b"none.php")),
             "reads that end at the log's start read no class"
@@ -587,7 +593,7 @@ mod tests {
             .expect("two lists of known reads");
 
         // A class-like read stays as written, without its leading `\`, for the codebase to key.
-        assert_eq!(reads.issues.symbols, HashSet::from_iter([(word(b"App\\Order"), empty_word())]));
+        assert_eq!(reads.issues.symbols, StableSet::from_iter([(word(b"App\\Order"), empty_word())]));
         assert!(reads.issues.listings.is_empty());
         assert!(reads.code.symbols.is_empty());
         assert_eq!(listed(&reads.code), HashSet::from_iter([Listing::Functions]));
@@ -621,11 +627,11 @@ mod tests {
         assert_eq!(reads.files[&FileId::new(b"a.php")], reads.files[&FileId::new(b"b.php")]);
         assert_eq!(
             reads.files[&FileId::new(b"b.php")].issues.symbols,
-            HashSet::from_iter([(word(b"Order"), empty_word())])
+            StableSet::from_iter([(word(b"Order"), empty_word())])
         );
         assert_eq!(
             reads.files[&FileId::new(b"c.php")].code.symbols,
-            HashSet::from_iter([(word(b"LIMIT"), empty_word())])
+            StableSet::from_iter([(word(b"LIMIT"), empty_word())])
         );
         assert_eq!(listed(&reads.files[&FileId::new(b"a.php")].code), HashSet::from_iter([Listing::Functions]));
     }
@@ -673,7 +679,7 @@ mod tests {
         reads.extend(decoded(&[], &[(metadata::GET_CONSTANTS, b"LIMIT")]).expect("a constant"));
 
         assert_eq!(listed(&reads.issues), HashSet::from_iter([Listing::Constants]));
-        assert_eq!(reads.code.symbols, HashSet::from_iter([(word(b"LIMIT"), empty_word())]));
+        assert_eq!(reads.code.symbols, StableSet::from_iter([(word(b"LIMIT"), empty_word())]));
         assert!(!reads.is_empty());
     }
 
@@ -687,7 +693,7 @@ mod tests {
         ])
         .expect("two class loads of one file");
 
-        assert_eq!(reads.files[&FileId::new(b"a.php")].classes, HashMap::from_iter([(7, 2)]));
+        assert_eq!(reads.files[&FileId::new(b"a.php")].classes, StableMap::from_iter([(7, 2)]));
     }
 
     /// Reads include another's when they hold each of its symbols and listings, and not when either misses one.
@@ -702,6 +708,32 @@ mod tests {
         assert!(both.includes(&class) && both.includes(&listing) && both.includes(&FileReads::default()));
         assert!(!class.includes(&both), "a listing it misses");
         assert!(!listing.includes(&both), "a symbol it misses");
+    }
+
+    /// Two lists holding the same reads encode to the same bytes, whatever order the reads came in, so a stored file
+    /// whose reads didn't change is the same object in the next analysis's store.
+    #[test]
+    fn file_reads_encode_in_key_order() {
+        let encoded = |reads: &[(u8, &[u8])]| {
+            let mut list = FileReads::default();
+            for (operation, name) in reads {
+                list.record(*operation, 0, name).expect("a known read");
+            }
+
+            bincode::serde::encode_to_vec(&list, bincode::config::standard()).expect("reads encode")
+        };
+        let reads: [(u8, &[u8]); 6] = [
+            (metadata::GET_CLASS_LIKES, b"App\\Zeta"),
+            (metadata::GET_CLASS_LIKES, b"App\\Alpha"),
+            (metadata::GET_CLASS_LIKES, b"App\\Mid"),
+            (metadata::LIST_CONSTANTS, b""),
+            (metadata::LIST_FUNCTIONS, b""),
+            (metadata::LIST_CLASS_LIKES, b""),
+        ];
+        let mut reversed = reads;
+        reversed.reverse();
+
+        assert_eq!(encoded(&reads), encoded(&reversed));
     }
 
     /// A read the protocol does not know is refused with its operation and name.
