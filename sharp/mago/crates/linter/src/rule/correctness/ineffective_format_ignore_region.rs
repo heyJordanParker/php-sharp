@@ -6,12 +6,10 @@ use mago_reporting::Issue;
 use mago_reporting::Level;
 use mago_span::HasSpan;
 use mago_span::Span;
-use mago_syntax::cst::ClassLikeMember;
+use mago_syntax::cst::Descend;
 use mago_syntax::cst::Node;
 use mago_syntax::cst::NodeKind;
 use mago_syntax::cst::Program;
-use mago_syntax::cst::Statement;
-use mago_syntax::walker::MutWalker;
 
 use crate::category::Category;
 use crate::context::LintContext;
@@ -121,8 +119,15 @@ impl LintRule for IneffectiveFormatIgnoreRegionRule {
         }
 
         // Walk the CST to mark regions as used when they contain statement starts
-        let mut checker = IgnoreRegionChecker { regions: &mut regions };
-        mago_syntax::walker::walk_program_mut(&mut checker, program, &mut ());
+        Node::Program(program).for_each_descendant(|node| {
+            match node {
+                Node::Statement(statement) => mark_used(&mut regions, statement.span().start_offset()),
+                Node::ClassLikeMember(member) => mark_used(&mut regions, member.span().start_offset()),
+                _ => {}
+            }
+
+            Descend::Yes
+        });
 
         // Report any regions that weren't used
         for region in regions {
@@ -194,31 +199,11 @@ fn build_ignore_regions(program: &Program<'_>) -> Vec<IgnoreRegion> {
     regions
 }
 
-/// Walker context that tracks which ignore regions are used.
-struct IgnoreRegionChecker<'regions> {
-    regions: &'regions mut [IgnoreRegion],
-}
-
-impl<'ast, 'arena> MutWalker<'ast, 'arena, ()> for IgnoreRegionChecker<'_> {
-    fn walk_in_statement(&mut self, statement: &'ast Statement<'arena>, _context: &mut ()) {
-        let stmt_start = statement.span().start_offset();
-
-        // Mark any region that contains this statement's start as used
-        for region in self.regions.iter_mut() {
-            if stmt_start >= region.start && stmt_start < region.end {
-                region.used = true;
-            }
-        }
-    }
-
-    fn walk_in_class_like_member(&mut self, member: &'ast ClassLikeMember<'arena>, _context: &mut ()) {
-        let member_start = member.span().start_offset();
-
-        // Mark any region that contains this member's start as used
-        for region in self.regions.iter_mut() {
-            if member_start >= region.start && member_start < region.end {
-                region.used = true;
-            }
+/// Marks used every region that holds `start`, the start of a statement or class member.
+fn mark_used(regions: &mut [IgnoreRegion], start: u32) {
+    for region in regions.iter_mut() {
+        if start >= region.start && start < region.end {
+            region.used = true;
         }
     }
 }

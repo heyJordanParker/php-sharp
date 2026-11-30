@@ -7,7 +7,6 @@ use mago_reporting::Issue;
 use mago_reporting::Level;
 use mago_span::Span;
 use mago_syntax::cst::*;
-use mago_syntax::walker::MutWalker;
 
 use crate::category::Category;
 use crate::context::LintContext;
@@ -114,11 +113,57 @@ impl LintRule for NoParameterShadowingRule {
         let params: HashMap<&[u8], Span> =
             parameter_list.parameters.iter().map(|p| (p.variable.name, p.variable.span)).collect();
 
-        let mut collector = ShadowCollector { params: &params, shadows: HashMap::default() };
+        let mut shadows: HashMap<&[u8], Vec<Span>> = HashMap::default();
+        let mut shadowed = |name: &'arena [u8], span: Span| {
+            if params.contains_key(name) {
+                shadows.entry(name).or_default().push(span);
+            }
+        };
 
-        collector.walk_block(body, &mut ());
+        Node::Block(body).for_each_descendant(|node| match node {
+            Node::Foreach(foreach) => {
+                match &foreach.target {
+                    ForeachTarget::Value(v) => shadowed_by_expression(v.value, &mut shadowed),
+                    ForeachTarget::KeyValue(kv) => {
+                        shadowed_by_expression(kv.key, &mut shadowed);
+                        shadowed_by_expression(kv.value, &mut shadowed);
+                    }
+                }
 
-        for (param_name, shadow_spans) in &collector.shadows {
+                Descend::Yes
+            }
+            Node::TryCatchClause(clause) => {
+                if let Some(var) = &clause.variable {
+                    shadowed(var.name, var.span);
+                }
+
+                Descend::Yes
+            }
+            Node::Global(global) => {
+                for variable in global.variables.iter() {
+                    if let Variable::Direct(var) = variable {
+                        shadowed(var.name, var.span);
+                    }
+                }
+
+                Descend::Yes
+            }
+            Node::Static(r#static) => {
+                for item in r#static.items.iter() {
+                    let var = item.variable();
+                    shadowed(var.name, var.span);
+                }
+
+                Descend::Yes
+            }
+            // Don't descend into nested function-like scopes — they have their own parameters.
+            Node::Function(_) | Node::Closure(_) | Node::Method(_) | Node::ArrowFunction(_) | Node::PropertyHook(_) => {
+                Descend::No
+            }
+            _ => Descend::Yes,
+        });
+
+        for (param_name, shadow_spans) in &shadows {
             let param_span = params[param_name];
             let name_display = mago_bytes::BytesDisplay(param_name);
 
@@ -150,65 +195,10 @@ impl LintRule for NoParameterShadowingRule {
     }
 }
 
-struct ShadowCollector<'rule, 'arena> {
-    params: &'rule HashMap<&'arena [u8], Span>,
-    shadows: HashMap<&'arena [u8], Vec<Span>>,
-}
-
-impl<'arena> ShadowCollector<'_, 'arena> {
-    fn check_variable(&mut self, name: &'arena [u8], span: Span) {
-        if self.params.contains_key(name) {
-            self.shadows.entry(name).or_default().push(span);
-        }
+fn shadowed_by_expression<'arena>(expr: &Expression<'arena>, shadowed: &mut impl FnMut(&'arena [u8], Span)) {
+    if let Expression::Variable(Variable::Direct(var)) = expr {
+        shadowed(var.name, var.span);
     }
-
-    fn check_expression<'ast>(&mut self, expr: &'ast Expression<'arena>) {
-        let Expression::Variable(Variable::Direct(var)) = expr else {
-            return;
-        };
-
-        self.check_variable(var.name, var.span);
-    }
-}
-
-impl<'ast, 'arena> MutWalker<'ast, 'arena, ()> for ShadowCollector<'_, 'arena> {
-    fn walk_in_foreach(&mut self, foreach: &'ast Foreach<'arena>, _: &mut ()) {
-        match &foreach.target {
-            ForeachTarget::Value(v) => self.check_expression(v.value),
-            ForeachTarget::KeyValue(kv) => {
-                self.check_expression(kv.key);
-                self.check_expression(kv.value);
-            }
-        }
-    }
-
-    fn walk_in_try_catch_clause(&mut self, clause: &'ast TryCatchClause<'arena>, _: &mut ()) {
-        if let Some(var) = &clause.variable {
-            self.check_variable(var.name, var.span);
-        }
-    }
-
-    fn walk_in_global(&mut self, global: &'ast Global<'arena>, _: &mut ()) {
-        for variable in global.variables.iter() {
-            if let Variable::Direct(var) = variable {
-                self.check_variable(var.name, var.span);
-            }
-        }
-    }
-
-    fn walk_in_static(&mut self, r#static: &'ast Static<'arena>, _: &mut ()) {
-        for item in r#static.items.iter() {
-            let var = item.variable();
-            self.check_variable(var.name, var.span);
-        }
-    }
-
-    // Don't descend into nested function-like scopes — they have their own parameters.
-    fn walk_function(&mut self, _: &'ast Function<'arena>, _: &mut ()) {}
-    fn walk_closure(&mut self, _: &'ast Closure<'arena>, _: &mut ()) {}
-    fn walk_method(&mut self, _: &'ast Method<'arena>, _: &mut ()) {}
-    fn walk_arrow_function(&mut self, _: &'ast ArrowFunction<'arena>, _: &mut ()) {}
-    fn walk_property_hook(&mut self, _: &'ast PropertyHook<'arena>, _: &mut ()) {}
 }
 
 #[cfg(test)]
