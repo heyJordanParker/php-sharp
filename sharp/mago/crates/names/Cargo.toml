@@ -12,10 +12,6 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
-[lib]
-# No unit test lives in src, so no lib test binary builds. A unit test added there removes this line.
-test = false
-
 [dependencies]
 mago-span = { workspace = true }
 mago-syntax = { workspace = true }
@@ -27,6 +23,7 @@ mago-allocator = { workspace = true }
 memchr = { workspace = true }
 
 [dev-dependencies]
+bincode = { workspace = true }
 mago-database = { workspace = true }
 
 [features]
@@ -34,4 +31,5 @@ default = []
 serde = [
     "dep:serde",
     "mago-span/serde",
+    "mago-word/serde",
 ]

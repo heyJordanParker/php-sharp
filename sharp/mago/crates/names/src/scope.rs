@@ -1,11 +1,13 @@
 use std::borrow::Cow;
 
 use foldhash::HashMap;
+use foldhash::fast::RandomState;
 
 use mago_syntax::cst::Identifier;
 use mago_syntax::cst::Use;
 use mago_syntax::cst::UseItems;
 use mago_syntax::cst::UseType;
+use mago_word::StableMap;
 
 use crate::kind::NameKind;
 
@@ -61,7 +63,8 @@ pub(crate) fn concat_with_sep(parts: &[&[u8]], sep: u8) -> Vec<u8> {
 /// aliases, the `namespace` keyword, and namespace relativity).
 ///
 /// Aliases are stored case-insensitively (keys in the maps are lowercase)
-/// but resolve to the original case-sensitive FQN.
+/// but resolve to the original case-sensitive FQN. Each map encodes in the order of its keys, so a scope encodes to
+/// the same bytes in every process.
 #[derive(Debug, Clone, Eq, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct NamespaceScope {
@@ -71,15 +74,15 @@ pub struct NamespaceScope {
 
     /// Stores aliases for classes, interfaces, traits, and namespaces.
     /// Key: Lowercase alias name. Value: FQN.
-    default_aliases: HashMap<Vec<u8>, Vec<u8>>,
+    default_aliases: StableMap<Vec<u8>, Vec<u8>, RandomState>,
 
     /// Stores aliases for functions.
     /// Key: Lowercase alias name. Value: FQN.
-    function_aliases: HashMap<Vec<u8>, Vec<u8>>,
+    function_aliases: StableMap<Vec<u8>, Vec<u8>, RandomState>,
 
     /// Stores aliases for constants.
     /// Key: Lowercase alias name. Value: FQN.
-    constant_aliases: HashMap<Vec<u8>, Vec<u8>>,
+    constant_aliases: StableMap<Vec<u8>, Vec<u8>, RandomState>,
 }
 
 impl NamespaceScope {
@@ -88,9 +91,9 @@ impl NamespaceScope {
     pub fn new(namespace_name: Option<Vec<u8>>) -> Self {
         NamespaceScope {
             namespace_name,
-            default_aliases: HashMap::default(),
-            function_aliases: HashMap::default(),
-            constant_aliases: HashMap::default(),
+            default_aliases: StableMap::default(),
+            function_aliases: StableMap::default(),
+            constant_aliases: StableMap::default(),
         }
     }
 
@@ -99,9 +102,9 @@ impl NamespaceScope {
     pub fn global() -> Self {
         NamespaceScope {
             namespace_name: None,
-            default_aliases: HashMap::default(),
-            function_aliases: HashMap::default(),
-            constant_aliases: HashMap::default(),
+            default_aliases: StableMap::default(),
+            function_aliases: StableMap::default(),
+            constant_aliases: StableMap::default(),
         }
     }
 
@@ -110,9 +113,9 @@ impl NamespaceScope {
     pub fn for_namespace(namespace: impl Into<Vec<u8>>) -> Self {
         NamespaceScope {
             namespace_name: Some(namespace.into()),
-            default_aliases: HashMap::default(),
-            function_aliases: HashMap::default(),
-            constant_aliases: HashMap::default(),
+            default_aliases: StableMap::default(),
+            function_aliases: StableMap::default(),
+            constant_aliases: StableMap::default(),
         }
     }
 
@@ -398,5 +401,28 @@ impl NamespaceScope {
             })
             .map(Cow::Owned)
         }
+    }
+}
+
+#[cfg(all(test, feature = "serde"))]
+#[allow(clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    fn encoded(names: &[&str]) -> Vec<u8> {
+        let mut scope = NamespaceScope::for_namespace("App");
+        for name in names {
+            scope.add(NameKind::Default, name, &None::<&str>);
+        }
+
+        bincode::serde::encode_to_vec(&scope, bincode::config::standard()).expect("a scope encodes")
+    }
+
+    #[test]
+    fn a_scope_encodes_its_aliases_in_key_order() {
+        assert_eq!(
+            encoded(&["Lib\\Zeta", "Lib\\Alpha", "Lib\\Mid"]),
+            encoded(&["Lib\\Mid", "Lib\\Zeta", "Lib\\Alpha"])
+        );
     }
 }
