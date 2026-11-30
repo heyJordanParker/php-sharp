@@ -822,7 +822,11 @@ zend_result _call_user_function_impl(zval *object, zval *function_name, zval *re
 }
 /* }}} */
 
-zend_result zend_call_function(zend_fcall_info *fci, zend_fcall_info_cache *fci_cache) /* {{{ */
+/* PHP#: every call zend_call_function makes, which also gives a user function the type arguments `type_arguments`, or
+ * none for NULL, in the hidden CV its ZEND_SHARP_RECV_TYPE_ARGS keeps them in, as a PHP# call's ZEND_DO_*CALL gives a
+ * generic method its own. */
+static zend_result zend_call_function_with_type_arguments(
+	zend_fcall_info *fci, zend_fcall_info_cache *fci_cache, const sharp_type *type_arguments) /* {{{ */
 {
 	uint32_t i;
 	zend_execute_data *call;
@@ -1036,6 +1040,10 @@ cleanup_args:
 		uint32_t orig_jit_trace_num = EG(jit_trace_num);
 
 		zend_init_func_execute_data(call, &func->op_array, fci->retval);
+		const zend_op *receive = UNEXPECTED(type_arguments) ? zend_sharp_type_arguments_receive(&func->op_array) : NULL;
+		if (receive) {
+			ZVAL_PTR(ZEND_CALL_VAR(call, receive->result.var), (void *) type_arguments);
+		}
 		ZEND_OBSERVER_FCALL_BEGIN(call);
 		zend_execute_ex(call);
 		EG(jit_trace_num) = orig_jit_trace_num;
@@ -1112,9 +1120,15 @@ cleanup_args:
 }
 /* }}} */
 
-ZEND_API void zend_call_known_function(
+zend_result zend_call_function(zend_fcall_info *fci, zend_fcall_info_cache *fci_cache) /* {{{ */
+{
+	return zend_call_function_with_type_arguments(fci, fci_cache, NULL);
+}
+/* }}} */
+
+static void zend_call_known(
 		zend_function *fn, zend_object *object, zend_class_entry *called_scope, zval *retval_ptr,
-		uint32_t param_count, zval *params, HashTable *named_params)
+		uint32_t param_count, zval *params, HashTable *named_params, const sharp_type *type_arguments)
 {
 	zval retval;
 	zend_fcall_info fci;
@@ -1134,7 +1148,7 @@ ZEND_API void zend_call_known_function(
 	fcic.object = object;
 	fcic.called_scope = called_scope;
 
-	zend_result result = zend_call_function(&fci, &fcic);
+	zend_result result = zend_call_function_with_type_arguments(&fci, &fcic, type_arguments);
 	if (UNEXPECTED(result == FAILURE)) {
 		if (!EG(exception)) {
 			zend_error_noreturn(E_CORE_ERROR, "Couldn't execute method %s%s%s",
@@ -1146,6 +1160,20 @@ ZEND_API void zend_call_known_function(
 	if (!retval_ptr) {
 		zval_ptr_dtor(&retval);
 	}
+}
+
+ZEND_API void zend_call_known_function(
+		zend_function *fn, zend_object *object, zend_class_entry *called_scope, zval *retval_ptr,
+		uint32_t param_count, zval *params, HashTable *named_params)
+{
+	zend_call_known(fn, object, called_scope, retval_ptr, param_count, params, named_params, NULL);
+}
+
+ZEND_API void zend_call_known_function_with_type_arguments(
+		zend_function *fn, zend_object *object, zend_class_entry *called_scope, zval *retval_ptr,
+		uint32_t param_count, zval *params, const sharp_type *type_arguments)
+{
+	zend_call_known(fn, object, called_scope, retval_ptr, param_count, params, NULL, type_arguments);
 }
 
 ZEND_API void zend_call_known_instance_method_with_2_params(

@@ -7292,6 +7292,28 @@ public class FormBuilder
 }
 ```
 
+<!-- example class-values -->
+```csharp
+// app/Forms.sharp
+namespace App;
+
+public class Forms
+{
+    public TItem make<TItem : Element>(string key) => new TItem(key);
+}
+```
+
+<!-- example class-values: statements
+import App.Element;
+import App.Forms;
+import App.InputElement;
+-->
+```csharp
+const make = typeof(Forms).methods().first(method => method.name == "make");
+make.typeParameters()[0].bound() == typeof(Element);            // true
+make.makeGenericMethod([typeof(InputElement)]).createInvoker<Function<Element(Object, List<Any?>)>>();
+```
+
 - **`new (type)(…)`** creates an object from a class value. The parentheses around `type` mark it as an expression, not a class name. It needs a `required` constructor, as `new Self(…)` does. For a plain PHP class, such as `Class<Model>`, the checker checks the call against that class's own constructor.
 - **A class value reflects, and reaches no static.** A static is reached through its class's name, `Element.defaultTag()`, or through a type parameter, `TModel.find(id)` (section 11). The static of a class known only while the code runs is reached through `methods()` and `createInvoker`. `type.defaultTag()` is a compile error.
 - **`Class`'s own members are what a class value reaches,** such as `attributes`. Any code may extend `Class<T>`, and `Class`'s own members still win over an extension's.

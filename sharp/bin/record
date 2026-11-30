@@ -14,11 +14,12 @@ set -euo pipefail
 # <peak_mib> <exit>` appends the line of work its caller measured, as sharp/bin/test's parts and a CI job's usage, which
 # started at the epoch seconds <start> and ends now, and exits 0. An empty <peak_mib> is unknown.
 #
-# A line holds the record's id, its parent's, its name and argv, the checkout, branch and commit it ran on, how dirty
-# the tree was (the count of changed paths and the SHA-256 of `git diff HEAD`), the host, its processor model, cores and
-# load, the start and end in UTC, the wall seconds, the CPU-seconds the command and every process it waited for used,
-# its peak memory, which is the most the command and its descendants held at once, sampled each second, so a command
-# that ends within a second has none, its exit status, and the CI run and job when one runs it. A container
+# A line holds the record's id, its parent's, its name and argv, the CARGO_*, RUSTFLAGS and MAGO_* variables it started
+# with, the checkout, branch and commit it ran on, how dirty the tree was (the count of changed paths and the SHA-256 of
+# `git diff HEAD`), the host, its processor model, cores and load, the start and end in UTC, the wall seconds, the
+# CPU-seconds the command and every process it waited for used, its peak memory, which is the most the command and its
+# descendants held at once, sampled each second, so a command that ends within a second has none, its exit status, and
+# the CI run and job when one runs it. A container
 # sharp/docker/run starts under it adds the CPU-seconds and the peak memory its cgroup counted, page cache included.
 #
 # A record under another starts no process of its own but the command and the sampler, since a step's own overhead adds
@@ -160,6 +161,19 @@ else
   cores="$(getconf _NPROCESSORS_ONLN 2>/dev/null || true)"
 fi
 
+# The CARGO_*, RUSTFLAGS and MAGO_* variables the run started with: each changes what cargo builds or what mago does,
+# so a run's record names them, as two builds of one commit started new incremental folders for every crate (#1323).
+environment_json='{'
+for variable in ${!CARGO_@} ${!MAGO_@} RUSTFLAGS; do
+  [[ -v $variable ]] || continue
+  [[ $environment_json == '{' ]] || environment_json+=','
+  quoted "$variable"
+  environment_json+="$REPLY:"
+  quoted "${!variable}"
+  environment_json+=$REPLY
+done
+environment_json+='}'
+
 if [[ ! -d $state ]]; then
   mkdir -p "$state"
 fi
@@ -278,6 +292,7 @@ line+=",\"parent\":$REPLY"
 quoted "$name"
 line+=",\"name\":$REPLY"
 line+=",\"argv\":$argv_json"
+line+=",\"environment\":$environment_json"
 quoted "$root"
 line+=",\"checkout\":$REPLY"
 quoted_or_null "$branch"

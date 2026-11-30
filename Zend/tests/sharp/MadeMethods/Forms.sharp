@@ -1,0 +1,6 @@
+namespace MadeMethods;
+
+public class Forms
+{
+    public TItem make<TItem : Element>(string key) => new TItem(key);
+}

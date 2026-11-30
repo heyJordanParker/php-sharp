@@ -190,11 +190,9 @@ const MARKED_EVERY: Duration = Duration::from_hours(1);
 /// The file in a project's hosts' folder that names the project's root, which [`delete_stores_of_gone_projects`] reads.
 const ROOT: &str = "root";
 
-/// The hosts' folder of the project at `root`, in the cache of `configuration`'s environment. One already there is
-/// marked used, as [`mark_used`] marks it, so [`clean_hosts`] keeps it. One that isn't is made, naming `root` in its
-/// [`ROOT`] file, after [`delete_stores_of_gone_projects`] deletes the folders whose project is gone, as pnpm's store
-/// prune deletes what no project links: a project's first compile, which costs seconds already, pays for it, and no
-/// edit's compile does.
+/// The hosts' folder of the project at `root`, in the cache of `configuration`'s environment, marked used when it is
+/// there, as [`mark_used`] marks it, so [`clean_hosts`] keeps it. It makes nothing: a writer makes the folder with
+/// [`make_hosts_folder`], so a run that only reads leaves none behind.
 ///
 /// # Errors
 ///
@@ -202,24 +200,35 @@ const ROOT: &str = "root";
 pub(crate) fn hosts_folder_of(configuration: &Configuration, root: &Path) -> Result<PathBuf, Error> {
     let project: String =
         unit::source_hash(root.as_os_str().as_encoded_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
-    let hosts = mago_sharp_lean::cache_root(&configuration.environment)
+    let folder = mago_sharp_lean::cache_root(&configuration.environment)
         .map_err(|error| OrchestratorError::General(error.to_string()))?
-        .join(HOSTS);
-    let folder = hosts.join(project);
+        .join(HOSTS)
+        .join(project);
     if folder.is_dir() {
         mark_used(&folder, SystemTime::now());
-    } else {
-        delete_stores_of_gone_projects(&hosts);
-        // A folder the cache can't take fails the store that writes into it, which warns once, as `store_analysis`
-        // says, and a root that isn't UTF-8 goes unnamed, so the age clean alone deletes its folder.
-        if let Err(error) = std::fs::create_dir_all(&folder)
-            .and_then(|()| root.to_str().map_or(Ok(()), |root| std::fs::write(folder.join(ROOT), root)))
-        {
-            tracing::debug!("The hosts' folder {} names no project: {error}.", folder.display());
-        }
     }
 
     Ok(folder)
+}
+
+/// Makes `folder`, the hosts' folder of the project at `root`, when it isn't there, naming `root` in its [`ROOT`] file,
+/// after [`delete_stores_of_gone_projects`] deletes the folders in its parent whose project is gone, as pnpm's store
+/// prune deletes what no project links. The two writers of a store call it before their first write, the hosts'
+/// compile's lock and [`store_analysis`], so a project's first compile, which costs seconds already, pays for it, and
+/// no edit's compile does. A folder the cache can't take fails the write that follows, which says so, and a root that
+/// isn't UTF-8 goes unnamed, so the age clean alone deletes its folder.
+fn make_hosts_folder(folder: &Path, root: &Path) {
+    if folder.is_dir() {
+        return;
+    }
+    if let Some(hosts) = folder.parent() {
+        delete_stores_of_gone_projects(hosts);
+    }
+    if let Err(error) = std::fs::create_dir_all(folder)
+        .and_then(|()| root.to_str().map_or(Ok(()), |root| std::fs::write(folder.join(ROOT), root)))
+    {
+        tracing::debug!("The hosts' folder {} names no project: {error}.", folder.display());
+    }
 }
 
 /// Deletes each project's hosts' folder in `hosts` whose [`ROOT`] file names a folder that is gone, as a deleted
@@ -296,17 +305,24 @@ pub(crate) fn stored_analysis(folder: &Path) -> Option<ObjectId> {
     read_ref(&folder.join(ANALYSIS))
 }
 
-/// Stores the analysis `server` holds under `key` in the store of the hosts' folder `hosts_folder`, points the
-/// [`ANALYSIS`] ref of the `.sharp` folder `compiled_folder` at its tree, and then deletes each object that ref doesn't
-/// reach, as `git gc` keeps what each ref reaches. Gives whether it stored one, which the server leaves out when its
-/// analysis holds state no store keeps. A store mago's cache can't take never fails the compile, as a build cache never
-/// fails a build: the compile warns once, naming the store's folder, and keeps no analysis, so the next one analyzes
-/// from scratch.
+/// Stores the analysis `server` holds under `key` in the store of the hosts' folder `hosts_folder` of the project at
+/// `root`, which it makes as [`make_hosts_folder`] makes it, points the [`ANALYSIS`] ref of the `.sharp` folder
+/// `compiled_folder` at its tree, and then deletes each object that ref doesn't reach, as `git gc` keeps what each ref
+/// reaches. Gives whether it stored one, which the server leaves out when its analysis holds state no store keeps. A
+/// store mago's cache can't take never fails the compile, as a build cache never fails a build: the compile warns once,
+/// naming the store's folder, and keeps no analysis, so the next one analyzes from scratch.
 ///
 /// # Errors
 ///
 /// Returns the error of writing the ref.
-fn store_analysis(server: &Server, hosts_folder: &Path, compiled_folder: &Path, key: &[u8]) -> Result<bool, Error> {
+fn store_analysis(
+    server: &Server,
+    hosts_folder: &Path,
+    root: &Path,
+    compiled_folder: &Path,
+    key: &[u8],
+) -> Result<bool, Error> {
+    make_hosts_folder(hosts_folder, root);
     let path = compiled_folder.join(ANALYSIS);
     let objects = objects(hosts_folder);
     let root = match server.persist(key, &objects) {
@@ -639,6 +655,7 @@ impl HostsCompile {
         orchestrator: &Orchestrator<'_>,
     ) -> Result<(std::fs::File, Option<HeldFolder>, bool, bool), Error> {
         let Self { configuration, root, folder, .. } = self;
+        make_hosts_folder(folder, root);
         let path = folder.join(COMPILE_LOCK);
         let record_path = folder.join(INPUTS);
         let mut held = HOSTS_FOLDERS.lock().unwrap_or_else(PoisonError::into_inner).remove(folder);
@@ -2119,7 +2136,7 @@ fn hosted(
     orchestrator.add_external_initialization_files(server.database_mut())?;
     let issues = server.analyze_with_hosts(orchestrator.get_analyzer_plugin_registry(), hosts.to_vec())?.issues;
     if let Some(record) = record {
-        store_analysis(&server, &hosts_folder, &compiled_folder, &analysis_key(configuration, record.marker))?;
+        store_analysis(&server, &hosts_folder, &root, &compiled_folder, &analysis_key(configuration, record.marker))?;
     }
 
     Ok((server, issues))
@@ -2667,7 +2684,7 @@ fn compiled(
         let stored = match record.as_ref() {
             Some(record) if kept && matches!(keeping, Keeping::Nothing | Keeping::Files) => {
                 let key = analysis_key(configuration, record.marker);
-                store_analysis(&server, &hosts_folder_of(configuration, &root)?, &compiled_folder, &key)?
+                store_analysis(&server, &hosts_folder_of(configuration, &root)?, &root, &compiled_folder, &key)?
             }
             Some(_) => kept && hosts_key.is_some(),
             None => false,

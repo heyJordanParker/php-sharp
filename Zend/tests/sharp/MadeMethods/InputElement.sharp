@@ -1,0 +1,6 @@
+namespace MadeMethods;
+
+public class InputElement : Element
+{
+    public required InputElement(string key) : super(key) { }
+}

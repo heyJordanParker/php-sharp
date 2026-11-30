@@ -70,7 +70,7 @@ A mistake that no check can catch yet goes in `docs/architecture/guards.md`, wit
 
 ## Platforms
 
-PHP# supports macOS on Apple silicon, for development, and glibc Linux on arm64 and x86_64: the Linux VMs on the Mac and the Hetzner servers. CI and releases build for those only.
+PHP# supports macOS on Apple silicon, for development, and glibc 2.39 or later Linux on arm64 and x86_64: the Linux VMs on the Mac and the Hetzner servers. CI and releases build for those only.
 
 ## Where things are written
 

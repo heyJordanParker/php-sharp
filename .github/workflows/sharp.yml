@@ -228,8 +228,8 @@ jobs:
           end: true
 
   # The image of the .deb files .github/actions/engine-packages installs, made on each runner the engine builds on:
-  # BUILD_MAGO_ENGINE's ubuntu-24.04, and release.yml's ubuntu-24.04-arm and ubuntu-22.04, whose x86_64 binary keeps
-  # Ubuntu 22.04's glibc. BUILD_MAGO_ENGINE needs it, so the run's engine build installs the image its tree names, and
+  # BUILD_MAGO_ENGINE's and release.yml's x86_64 ubuntu-24.04, and release.yml's ubuntu-24.04-arm. BUILD_MAGO_ENGINE
+  # needs it, so the run's engine build installs the image its tree names, and
   # the staging run makes the images release.yml's builds of its tree install: as base-images.yml's job in a workflow of
   # its own, its push raced BUILD_MAGO_ENGINE's pull, which got "manifest unknown" 5 seconds before it (#1275). The
   # action explains the tag, and a run whose tags the registry holds makes nothing.
@@ -237,7 +237,7 @@ jobs:
     if: *checked
     strategy:
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm, ubuntu-22.04]
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     permissions:

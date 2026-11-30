@@ -508,7 +508,7 @@ impl<'analysis> Types<'analysis> {
     /// What reflection reads of the fully qualified class name `class` when it is a PHP# class-like, spec section 25:
     /// a first line of its type parameters' names joined by `, `, then a line per property, constant and method it
     /// declares, the properties and the methods each in the order of their names, since their sets keep none, `$tags set private: List<string>`, `::LIMIT: int` and `first virtual: Function<$0?(List<$0>, int)>`,
-    /// a property with what writes
+    /// a generic method with its own type parameters' names after its name, as `make<TItem>: Function<…>`, a property with what writes
     /// it as [`setter_text`] spells it, then `virtual` for a member a subclass may replace and `override` for one named
     /// in `overrides`, the names, a property's without `$`, of the members the declaration writes `override` on, and
     /// each type as [`Parameter::Declared`] writes it. `constants` are the names of the constants the declaration
@@ -579,9 +579,11 @@ impl<'analysis> Types<'analysis> {
                 && method.method_metadata.as_ref().is_some_and(|declared| {
                     !declared.is_final && !declared.is_constructor && declared.visibility != Visibility::Private
                 });
+            let names: Vec<String> = method.template_types.keys().map(ToString::to_string).collect();
             lines.push(format!(
-                "{}{}{}: Function<{}({})>",
+                "{}{}{}{}: Function<{}({})>",
                 method.original_name,
+                if names.is_empty() { String::new() } else { format!("<{}>", names.join(", ")) },
                 if open { " virtual" } else { "" },
                 if overridden(method.original_name.as_bytes()) { " override" } else { "" },
                 written(method.return_type_metadata.as_ref()),
@@ -2760,9 +2762,12 @@ impl<'analysis> Types<'analysis> {
     }
 
     /// How `==` compares a value of `lhs` with one of `rhs`, spec section 19, as the lowering writes it and the law
-    /// checker reads it.
+    /// checker reads it. No value but `null` equals `null`, so `== null` is `===` on a value of any type.
     #[must_use]
     pub fn equality(&self, lhs: &TUnion, rhs: &TUnion) -> Equality {
+        if lhs.is_null() || rhs.is_null() {
+            return Equality::Identical;
+        }
         if compares_unchecked(lhs, rhs)
             || compares_unchecked(rhs, lhs)
             || compares_mixed_collection(lhs, rhs)

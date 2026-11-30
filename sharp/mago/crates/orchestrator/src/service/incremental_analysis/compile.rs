@@ -1,5 +1,6 @@
 //! Compiles each `.sharp` file of the last analysis into the `.sharpc` file the engine runs.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -190,7 +191,7 @@ struct Inputs<'folder, Written> {
     refused: HashMap<FileId, IssueCollection>,
     /// The hash of the declarations of each file the folder accepts, where it is not all zero.
     read_by_declarations: HashMap<FileId, [u8; 16]>,
-    /// The inputs of each file the folder keeps or lowered.
+    /// The inputs of each file the folder keeps or lowered beside the inputs of every file, in path order.
     input_paths: HashMap<FileId, Vec<InputPath>>,
 }
 
@@ -353,9 +354,80 @@ fn compiled_with(checker: [u8; 16], configuration: [u8; 16]) -> Vec<u8> {
     bytes
 }
 
-/// The workspace path of an input of a compiled file, with the hash of the declarations the compiled file reads there,
-/// spec section 27, or all zero for an input that holds while its stamp does.
-type InputPath = (Vec<u8>, [u8; 16]);
+/// The place of an input's workspace path in its compile's [`InputNames`], which follows the byte order of the paths, so
+/// two ids compare as their paths do.
+type PathId = u32;
+
+/// An input of a compiled file by its path's [`PathId`], with the hash of the declarations the compiled file reads
+/// there, spec section 27, or all zero for an input that holds while its stamp does.
+type InputPath = (PathId, [u8; 16]);
+
+/// Sorts `paths`, each a path's id and its declarations hash, and keeps one of each path: the one that keeps its stamp
+/// alone when another rule also names it, since an all-zero hash sorts first.
+fn in_path_order(paths: &mut Vec<InputPath>) {
+    paths.sort_unstable();
+    paths.dedup_by(|later, first| later.0 == first.0);
+}
+
+/// The workspace path of each input one compile's compiled files name, each once, by the id [`InputNames::ordered`]
+/// gives it.
+#[derive(Default)]
+struct InputNames<'names> {
+    ids: HashMap<Cow<'names, [u8]>, PathId>,
+}
+
+impl<'names> InputNames<'names> {
+    /// The id of `path`, which a later [`Self::ordered`] moves to its place in byte order.
+    fn id(&mut self, path: Cow<'names, [u8]>) -> PathId {
+        let next = PathId::try_from(self.ids.len()).unwrap_or(PathId::MAX);
+
+        *self.ids.entry(path).or_insert(next)
+    }
+
+    /// Each path in byte order, and, at each id [`Self::id`] gave, the id of that path's place among them.
+    fn ordered(self) -> (Vec<Cow<'names, [u8]>>, Vec<PathId>) {
+        let mut paths: Vec<_> = self.ids.into_iter().collect();
+        paths.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+        let mut places = vec![0; paths.len()];
+        let mut names = Vec::with_capacity(paths.len());
+        for (place, (path, id)) in paths.into_iter().enumerate() {
+            places[id as usize] = PathId::try_from(place).unwrap_or(PathId::MAX);
+            names.push(path);
+        }
+
+        (names, places)
+    }
+}
+
+/// The inputs every compiled file of one compile names, in path order: the source files every file reads and
+/// `composer.lock`, which a standard library file, which stamps its own sources alone, leaves out.
+struct EveryFileInputs {
+    paths: Vec<InputPath>,
+    composer_lock: PathId,
+}
+
+impl EveryFileInputs {
+    /// The inputs of `file`, whose compiled file names `own` beside the inputs of every file, in path order, each once,
+    /// as [`in_path_order`] keeps it.
+    fn of<'inputs>(&'inputs self, file: &File, own: &'inputs [InputPath]) -> impl Iterator<Item = InputPath> + 'inputs {
+        let left_out = file.is_standard_library.then_some(self.composer_lock);
+        let mut every_file = self.paths.iter().copied().filter(move |(id, _)| Some(*id) != left_out).peekable();
+        let mut own = own.iter().copied().peekable();
+
+        std::iter::from_fn(move || match (every_file.peek().copied(), own.peek().copied()) {
+            (Some(shared), Some(named)) if shared.0 == named.0 => {
+                every_file.next();
+                own.next();
+
+                Some(shared.min(named))
+            }
+            (Some(shared), Some(named)) if shared < named => every_file.next(),
+            (Some(_), None) => every_file.next(),
+            (_, Some(_)) => own.next(),
+            (None, None) => None,
+        })
+    }
+}
 
 /// The hash of what a compiled file holds beside its code that decides whether the engine runs it: the
 /// `declarations_hash` of its source, each of its `inputs` in their order, and the standard `library` it names. An input
@@ -885,7 +957,16 @@ impl IncrementalAnalysisService {
         for file in &files {
             folder_files.entry(folder_of(&file.name)).or_default().push(&file.name);
         }
-        let first = self.inputs(
+        let mut names = InputNames::default();
+        let composer_lock = names.id(Cow::Borrowed(COMPOSER_LOCK));
+        let mut every_file_paths: Vec<InputPath> = read_by_every_file
+            .iter()
+            .filter_map(|file_id| self.database.get_ref(file_id).ok())
+            .filter(|file| is_source(file))
+            .map(|file| (names.id(Cow::Borrowed(file.name.as_ref())), [0; 16]))
+            .chain(std::iter::once((composer_lock, [0; 16])))
+            .collect();
+        let mut first = self.inputs(
             first,
             refused,
             &files,
@@ -895,8 +976,9 @@ impl IncrementalAnalysisService {
             &modules,
             &folder_files,
             &read_by_every_file,
+            &mut names,
         );
-        let hosts = hosts.map(|hosts| {
+        let mut hosts = hosts.map(|hosts| {
             self.inputs(
                 hosts,
                 HashMap::default(),
@@ -907,9 +989,25 @@ impl IncrementalAnalysisService {
                 &modules,
                 &folder_files,
                 &read_by_every_file,
+                &mut names,
             )
         });
-        let mut counts: Vec<usize> = first.input_paths.values().map(Vec::len).collect();
+        let (names, places) = names.ordered();
+        let in_place = |paths: &mut Vec<InputPath>| {
+            for path in paths.iter_mut() {
+                path.0 = places[path.0 as usize];
+            }
+            in_path_order(paths);
+        };
+        in_place(&mut every_file_paths);
+        for inputs in std::iter::once(&mut first).chain(hosts.as_mut()) {
+            inputs.input_paths.values_mut().for_each(in_place);
+        }
+        let every_file = EveryFileInputs { paths: every_file_paths, composer_lock: places[composer_lock as usize] };
+        let mut counts: Vec<usize> = files
+            .iter()
+            .filter_map(|file| Some(every_file.of(file, first.input_paths.get(&file.id)?).count()))
+            .collect();
         counts.sort_unstable();
         tracing::debug!(
             "Found the inputs of {} PHP# files: a median of {} inputs, and {} at most.",
@@ -920,40 +1018,47 @@ impl IncrementalAnalysisService {
 
         // Each input of an accepted file is read once, all at once, and the first in the order the files name them that
         // can't be read fails the compile, as reading them one after another did.
-        let named: Vec<Vec<u8>> = {
-            let mut seen: HashSet<&[u8]> = HashSet::default();
+        let read_paths: Vec<PathId> = {
+            let mut seen = vec![false; names.len()];
             std::iter::once(&first)
                 .chain(hosts.as_ref())
                 .flat_map(|inputs| {
-                    files
-                        .iter()
-                        .filter(|file| inputs.accepted(file, &lowerings))
-                        .flat_map(|file| inputs.input_paths.get(&file.id).into_iter().flatten())
+                    files.iter().filter(|file| inputs.accepted(file, &lowerings)).flat_map(|file| {
+                        every_file.of(file, inputs.input_paths.get(&file.id).map_or(&[][..], Vec::as_slice))
+                    })
                 })
-                .map(|(path, _)| path)
-                .filter(|path| seen.insert(path.as_slice()))
-                .cloned()
+                .map(|(id, _)| id)
+                .filter(|id| !std::mem::replace(&mut seen[*id as usize], true))
                 .collect()
         };
-        let stamped: Vec<Result<Option<Input>, DatabaseError>> = named.par_iter().map(|path| stamp(path)).collect();
-        let mut stamps: HashMap<Vec<u8>, Input> = HashMap::default();
-        for (path, input) in named.into_iter().zip(stamped) {
+        let stamped: Vec<Result<Option<Input>, DatabaseError>> =
+            read_paths.par_iter().map(|id| stamp(&names[*id as usize])).collect();
+        let mut stamps: HashMap<PathId, Input> = HashMap::default();
+        for (id, input) in read_paths.into_iter().zip(stamped) {
             let input = input?.unwrap_or_else(|| Input {
-                path: path.clone(),
+                path: names[id as usize].to_vec(),
                 size: 0,
                 mtime_ns: 0,
                 hash: [0; 16],
                 declarations_hash: [0; 16],
             });
-            stamps.insert(path, input);
+            stamps.insert(id, input);
         }
         inputs.end();
         let write = Phase::start("write");
-        let compiled = self.compiled(first, &files, &lowerings, &reads, &stamps, checker, standard_library)?;
+        let compiled =
+            self.compiled(first, &files, &lowerings, &reads, &every_file, &stamps, checker, standard_library)?;
         let hosts = match hosts {
-            Some(hosts) => {
-                Some(self.compiled(hosts, &files, &lowerings, &reads, &stamps, checker, standard_library)?)
-            }
+            Some(hosts) => Some(self.compiled(
+                hosts,
+                &files,
+                &lowerings,
+                &reads,
+                &every_file,
+                &stamps,
+                checker,
+                standard_library,
+            )?),
             None => None,
         };
         write.end();
@@ -1068,12 +1173,13 @@ impl IncrementalAnalysisService {
 
     /// What `target`'s folder reads once `refused`, the issues of each file whose law is not proved, refuse their
     /// files in it: the declarations hash of each of `files` it accepts, and the inputs of each it keeps or lowered from
-    /// `lowerings`. A file's inputs are each source `reach` and `dependencies` give it, the module files its check reads
-    /// as `modules` places them, the files of its folder in `folder_files` when its code reaches an extension, and the
-    /// files in `read_by_every_file`.
+    /// `lowerings` beside the inputs of every file, each path by its id in `names`. A file's inputs are each source
+    /// `reach` and `dependencies` give it, the module files its check reads as `modules` places them, and the files of
+    /// its folder in `folder_files` when its code reaches an extension. The files in `read_by_every_file` are inputs of
+    /// every file, which [`EveryFileInputs`] names once.
     #[allow(clippy::too_many_arguments)]
-    fn inputs<'folder, Written>(
-        &self,
+    fn inputs<'names, 'folder, Written>(
+        &'names self,
         target: Target<'folder, Written>,
         refused: HashMap<FileId, IssueCollection>,
         files: &[Arc<File>],
@@ -1081,8 +1187,9 @@ impl IncrementalAnalysisService {
         reach: &Reach,
         dependencies: &Dependencies<'_>,
         modules: &ModuleFiles,
-        folder_files: &HashMap<&[u8], Vec<&[u8]>>,
+        folder_files: &HashMap<&'names [u8], Vec<&'names [u8]>>,
         read_by_every_file: &HashSet<FileId>,
+        names: &mut InputNames<'names>,
     ) -> Inputs<'folder, Written> {
         let mut inputs =
             Inputs { target, refused, read_by_declarations: HashMap::default(), input_paths: HashMap::default() };
@@ -1103,8 +1210,7 @@ impl IncrementalAnalysisService {
 
             Some((file, &lowered.namespace_classes, lowered.reaches_extension))
         }) {
-            let mut sources: HashSet<FileId> = read_by_every_file.clone();
-            sources.extend(reach.files(file.id));
+            let mut sources: HashSet<FileId> = reach.files(file.id).iter().copied().collect();
             sources.insert(file.id);
             // A file this one reaches through declarations or bodies names the hash of its declarations beside its
             // stamp, so an edit to its bodies leaves this file current: the key holds the returns and effects it read
@@ -1112,11 +1218,13 @@ impl IncrementalAnalysisService {
             // reads of it. Every other source keeps its stamp alone.
             let mut imports: Vec<InputPath> = Vec::new();
             for reached in dependencies.reached_through_bodies(file.id) {
-                if sources.contains(&reached) {
+                if sources.contains(&reached) || read_by_every_file.contains(&reached) {
                     continue;
                 }
-                match (read_by_declarations.get(&reached), self.database.get(&reached)) {
-                    (Some(declarations_hash), Ok(import)) => imports.push((import.name.to_vec(), *declarations_hash)),
+                match (read_by_declarations.get(&reached), self.database.get_ref(&reached)) {
+                    (Some(declarations_hash), Ok(import)) => {
+                        imports.push((names.id(Cow::Borrowed(import.name.as_ref())), *declarations_hash));
+                    }
                     _ => {
                         sources.insert(reached);
                     }
@@ -1129,44 +1237,39 @@ impl IncrementalAnalysisService {
             let namespace_class_files = namespace_classes.iter().filter(|_| is_source(file)).flat_map(|class| {
                 let class = short_name(class);
 
-                [".sharp", ".php"].map(|extension| [folder, class.as_bytes(), extension.as_bytes()].concat())
+                [".sharp", ".php"]
+                    .map(|extension| Cow::Owned([folder, class.as_bytes(), extension.as_bytes()].concat()))
             });
             // Spec section 26 applies the extensions of the file's namespace with no import, so a file whose code reaches
             // an extension compiles to other code when a file of its folder gains, changes or loses one. Its inputs are
             // the folder's listing and each `.sharp` file in it. A call no extension reaches can't change this way: a
             // member the type declares wins, and a call with no member is a compile error.
-            let namespace_files: Vec<Vec<u8>> = if reaches_extension && is_source(file) {
+            let namespace_files: Vec<Cow<'names, [u8]>> = if reaches_extension && is_source(file) {
                 folder_files
                     .get(folder)
                     .into_iter()
                     .flatten()
-                    .map(|name| name.to_vec())
-                    .chain(std::iter::once([folder, SOURCE_LISTING.as_bytes()].concat()))
+                    .map(|name| Cow::Borrowed(*name))
+                    .chain(std::iter::once(Cow::Owned([folder, SOURCE_LISTING.as_bytes()].concat())))
                     .collect()
             } else {
                 Vec::new()
             };
-            // A module no file is at, or one this compile refuses, has no declarations hash and keeps its stamp alone.
-            let module_files = self.module_inputs(file, dependencies, modules).into_iter().map(|path| {
-                let declarations_hash = read_by_declarations.get(&FileId::new(&path)).copied().unwrap_or_default();
-
-                (path, declarations_hash)
-            });
             let mut paths: Vec<InputPath> = sources
                 .into_iter()
-                .filter_map(|source| self.database.get(&source).ok())
+                .filter_map(|source| self.database.get_ref(&source).ok())
                 .filter(|source| source.id == file.id || is_source(source))
-                .map(|source| source.name.to_vec())
+                .map(|source| Cow::Borrowed(source.name.as_ref()))
                 .chain(namespace_class_files)
                 .chain(namespace_files)
-                .chain((!file.is_standard_library).then(|| COMPOSER_LOCK.to_vec()))
-                .map(|path| (path, [0; 16]))
-                .chain(module_files)
-                .chain(imports)
+                .map(|path| (names.id(path), [0; 16]))
                 .collect();
-            // A path another rule also names keeps its stamp alone, which sorts first.
-            paths.sort_unstable();
-            paths.dedup_by(|later, first| later.0 == first.0);
+            // A module no file is at, or one this compile refuses, has no declarations hash and keeps its stamp alone.
+            for path in self.module_inputs(file, dependencies, modules) {
+                let declarations_hash = read_by_declarations.get(&FileId::new(&path)).copied().unwrap_or_default();
+                paths.push((names.id(Cow::Owned(path)), declarations_hash));
+            }
+            paths.extend(imports);
             input_paths.insert(file.id, paths);
         }
         inputs.read_by_declarations = read_by_declarations;
@@ -1178,15 +1281,17 @@ impl IncrementalAnalysisService {
     /// The compilation of each of `files` in `inputs`' folder, in file name order, then of each plain PHP file the
     /// folder refuses, as [`Self::unlinkable_plain_php_classes`] finds them, and the [`CompiledFiles`] the next compile
     /// into the folder keeps files by. A file the folder keeps or lowered from `lowerings` compiles with what `reads`
-    /// holds it read, the stamp `stamps` holds of each of its inputs, and `standard_library`. The files compile at once,
-    /// and the folder's `write` takes each accepted file's bytes as soon as they are made.
+    /// holds it read, its inputs beside `every_file`'s with the stamp `stamps` holds of each, and `standard_library`.
+    /// The files compile at once, and the folder's `write` takes each accepted file's bytes as soon as they are made.
+    #[allow(clippy::too_many_arguments)]
     fn compiled<Written>(
         &self,
         inputs: Inputs<'_, Written>,
         files: &[Arc<File>],
         lowerings: &[Lowering],
         reads: &ProjectReads,
-        stamps: &HashMap<Vec<u8>, Input>,
+        every_file: &EveryFileInputs,
+        stamps: &HashMap<PathId, Input>,
         checker: [u8; 16],
         standard_library: &Library,
     ) -> Result<Compiled<Written>, OrchestratorError>
@@ -1194,10 +1299,10 @@ impl IncrementalAnalysisService {
         Written: Send,
     {
         let Inputs { mut target, mut refused, read_by_declarations, mut input_paths } = inputs;
-        let stamped = |paths: Vec<InputPath>| -> Vec<Input> {
-            paths
-                .into_iter()
-                .map(|(path, declarations_hash)| Input { declarations_hash, ..stamps[&path].clone() })
+        let stamped = |file: &File, own: &[InputPath]| -> Vec<Input> {
+            every_file
+                .of(file, own)
+                .map(|(id, declarations_hash)| Input { declarations_hash, ..stamps[&id].clone() })
                 .collect()
         };
         // Each file the folder keeps or lowered, in file name order, with the issues that refuse it, its inputs, what it
@@ -1236,7 +1341,7 @@ impl IncrementalAnalysisService {
                     if let Some(issues) = issues {
                         return Ok(refused_with(file, issues.clone(), RefusedFile::Laws(record.clone(), issues)));
                     }
-                    let inputs = stamped(paths);
+                    let inputs = stamped(file, &paths);
                     let stamps = stamps_hash(declarations_hash, &inputs, standard_library);
                     let next = CompiledFile { stamps, ..record.clone() };
                     let bytes = match bytes {
@@ -1286,7 +1391,7 @@ impl IncrementalAnalysisService {
                 if let Some(issues) = issues {
                     return Ok(refused_with(file, issues.clone(), RefusedFile::Laws(next, issues)));
                 }
-                let inputs = stamped(paths);
+                let inputs = stamped(file, &paths);
                 let stamps = stamps_hash(declarations_hash, &inputs, standard_library);
                 let bytes = encode(unit, &file.contents, key, declarations_hash, &inputs, checker, standard_library);
 

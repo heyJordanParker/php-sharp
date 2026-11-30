@@ -2,8 +2,9 @@
 //! that names blobs and trees, stored once, under the hash of its kind and bytes. A tree whose few entries change is
 //! written again as a new tree beside the objects it keeps, so a store writes only what changed. A ref file names a
 //! root tree, and [`Objects::collect`] deletes each loose object no root reaches, as `git prune` does, and packs the
-//! objects the roots reach into one file once the loose ones are many, as `git gc --auto` does, so a reader opens one
-//! pack in place of a file for each object.
+//! objects the roots reach into one file once the loose ones or the packs are many, as `git gc --auto` does, so a reader
+//! opens one pack in place of a file for each object. A [`Batch`] writes every object it adds as one pack, as Git's
+//! object-database transaction writes every object of one `git add`, so a writer of many objects makes two files.
 
 // A pack and its index are files of fixed byte order, as a compiled file is.
 #![allow(clippy::big_endian_bytes, clippy::little_endian_bytes)]
@@ -13,6 +14,7 @@ use std::collections::HashSet;
 use std::fmt;
 use std::fs;
 use std::io;
+use std::io::Seek as _;
 use std::io::Write as _;
 use std::path::Path;
 use std::path::PathBuf;
@@ -179,6 +181,9 @@ impl Tree {
 
 /// How many loose objects a store holds before [`Objects::collect`] packs them, as Git's `gc.auto` sets it.
 const GC_AUTO: usize = 6700;
+
+/// How many packs a store holds before [`Objects::collect`] packs them into one, as Git's `gc.autoPackLimit` sets it.
+const GC_AUTO_PACK_LIMIT: usize = 50;
 
 /// The folder of a store that holds its packs, as `.git/objects/pack` does.
 const PACK_FOLDER: &str = "pack";
@@ -411,16 +416,11 @@ impl Objects {
     /// renamed to the object's name, so a reader finds the whole object or none.
     fn write(&self, kind: Kind, content: &[u8]) -> io::Result<ObjectId> {
         let header = header(kind, content.len());
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(&header);
-        hasher.update(content);
-        let id = ObjectId(*hasher.finalize().as_bytes());
-        let path = self.path(id);
-        if self.packs()?.iter().any(|pack| pack.entries.binary_search_by_key(&id, |(entry, _)| *entry).is_ok())
-            || path.exists()
-        {
+        let id = object_id(&header, content);
+        if self.holds(id)? {
             return Ok(id);
         }
+        let path = self.path(id);
         fs::create_dir_all(path.parent().unwrap_or(&self.folder))?;
         let temporary = self.temporary();
         let mut file = fs::File::create(&temporary)?;
@@ -430,6 +430,12 @@ impl Objects {
         fs::rename(&temporary, &path)?;
 
         Ok(id)
+    }
+
+    /// Whether a pack of the store or a loose file holds the object `id`.
+    fn holds(&self, id: ObjectId) -> io::Result<bool> {
+        Ok(self.packs()?.iter().any(|pack| pack.entries.binary_search_by_key(&id, |(entry, _)| *entry).is_ok())
+            || self.path(id).exists())
     }
 
     /// A new file's name in the store's folder, for a write to rename once it is whole.
@@ -475,9 +481,9 @@ impl Objects {
     }
 
     /// Deletes each loose object no tree of `roots` reaches, and each file a write left behind, as `git prune` does,
-    /// and once more loose objects than Git's `gc.auto` remain, packs every object the roots reach into one pack and
-    /// deletes the loose objects and the other packs, as `git gc --auto` repacks, while nothing else writes to the
-    /// store. Gives how many files it deleted.
+    /// and once more loose objects than Git's `gc.auto` remain, or more packs than its `gc.autoPackLimit`, packs every
+    /// object the roots reach into one pack and deletes the loose objects and the other packs, as `git gc --auto`
+    /// repacks, while nothing else writes to the store. Gives how many files it deleted.
     ///
     /// # Errors
     ///
@@ -485,7 +491,7 @@ impl Objects {
     pub fn collect(&self, roots: &[ObjectId]) -> io::Result<usize> {
         let reached = self.reached(roots)?;
         let (mut deleted, loose) = self.sweep(&reached)?;
-        if loose > GC_AUTO {
+        if loose > GC_AUTO || self.packs()?.len() > GC_AUTO_PACK_LIMIT {
             deleted += self.repack(&reached)?;
         }
 
@@ -553,44 +559,7 @@ impl Objects {
     fn repack(&self, reached: &HashSet<ObjectId>) -> io::Result<usize> {
         let mut ids: Vec<ObjectId> = reached.iter().copied().collect();
         ids.sort_unstable();
-        let written = self.temporary();
-        let mut pack = PackWriter::new(fs::File::create(&written)?);
-        pack.write_all(PACK_SIGNATURE)?;
-        pack.write_all(&PACK_VERSION.to_le_bytes())?;
-        pack.write_all(&u32::try_from(ids.len()).unwrap_or(u32::MAX).to_le_bytes())?;
-        let mut offsets = Vec::with_capacity(ids.len());
-        for id in &ids {
-            let (kind, content) = self.read_any(*id)?;
-            offsets.push(pack.length);
-            pack.write_all(&entry_header(kind, content.len()))?;
-            pack.write_all(&content)?;
-        }
-        let trailer = pack.finish()?;
-        let mut index = Vec::with_capacity(8 + 256 * 4 + ids.len() * 40 + 64);
-        index.extend_from_slice(INDEX_SIGNATURE);
-        index.extend_from_slice(&PACK_VERSION.to_le_bytes());
-        for first in 0..=255u8 {
-            let below = ids.partition_point(|id| id.0[0] <= first);
-            index.extend_from_slice(&u32::try_from(below).unwrap_or(u32::MAX).to_le_bytes());
-        }
-        for id in &ids {
-            index.extend_from_slice(&id.0);
-        }
-        for offset in &offsets {
-            index.extend_from_slice(&offset.to_le_bytes());
-        }
-        index.extend_from_slice(&trailer);
-        let checksum = *blake3::hash(&index).as_bytes();
-        index.extend_from_slice(&checksum);
-
-        let folder = self.folder.join(PACK_FOLDER);
-        fs::create_dir_all(&folder)?;
-        let name = format!("pack-{}", ObjectId(trailer));
-        let (pack_path, index_path) = (folder.join(format!("{name}.pack")), folder.join(format!("{name}.idx")));
-        fs::rename(&written, &pack_path)?;
-        let temporary = self.temporary();
-        fs::write(&temporary, &index)?;
-        fs::rename(&temporary, &index_path)?;
+        let (pack_path, index_path) = self.write_pack(&ids, |id| self.read_any(id))?;
         let old = self.packs()?;
         *self.packs.lock().unwrap_or_else(PoisonError::into_inner) = None;
         let mut deleted = self.sweep(&HashSet::default())?.0;
@@ -605,10 +574,220 @@ impl Objects {
 
         Ok(deleted)
     }
+
+    /// Writes the objects `ids`, in ID order, whose kind and content `object` gives, into one new pack and its index.
+    /// Gives the pack's file and its index's file.
+    fn write_pack(
+        &self,
+        ids: &[ObjectId],
+        mut object: impl FnMut(ObjectId) -> io::Result<(Kind, Vec<u8>)>,
+    ) -> io::Result<(PathBuf, PathBuf)> {
+        let written = self.temporary();
+        let mut pack = PackWriter::new(fs::File::create(&written)?);
+        pack.write_all(&pack_header(ids.len()))?;
+        let mut entries = Vec::with_capacity(ids.len());
+        for id in ids {
+            let (kind, content) = object(*id)?;
+            entries.push((*id, pack.length));
+            pack.write_all(&entry_header(kind, content.len()))?;
+            pack.write_all(&content)?;
+        }
+        let trailer = pack.finish()?;
+
+        self.install_pack(&written, &entries, trailer)
+    }
+
+    /// Renames the pack file `written`, whose trailer is `trailer`, into the store's [`PACK_FOLDER`], then writes its
+    /// index of `entries`, each object's ID and the offset of its entry in ID order, under a temporary name it renames
+    /// beside it, so a reader that finds the index finds the pack. Gives the pack's file and its index's file.
+    fn install_pack(
+        &self,
+        written: &Path,
+        entries: &[(ObjectId, u64)],
+        trailer: [u8; 32],
+    ) -> io::Result<(PathBuf, PathBuf)> {
+        let mut index = Vec::with_capacity(8 + 256 * 4 + entries.len() * 40 + 64);
+        index.extend_from_slice(INDEX_SIGNATURE);
+        index.extend_from_slice(&PACK_VERSION.to_le_bytes());
+        for first in 0..=255u8 {
+            let below = entries.partition_point(|(id, _)| id.0[0] <= first);
+            index.extend_from_slice(&u32::try_from(below).unwrap_or(u32::MAX).to_le_bytes());
+        }
+        for (id, _) in entries {
+            index.extend_from_slice(&id.0);
+        }
+        for (_, offset) in entries {
+            index.extend_from_slice(&offset.to_le_bytes());
+        }
+        index.extend_from_slice(&trailer);
+        let checksum = *blake3::hash(&index).as_bytes();
+        index.extend_from_slice(&checksum);
+
+        let folder = self.folder.join(PACK_FOLDER);
+        fs::create_dir_all(&folder)?;
+        let name = format!("pack-{}", ObjectId(trailer));
+        let (pack_path, index_path) = (folder.join(format!("{name}.pack")), folder.join(format!("{name}.idx")));
+        fs::rename(written, &pack_path)?;
+        let temporary = self.temporary();
+        fs::write(&temporary, &index)?;
+        fs::rename(&temporary, &index_path)?;
+
+        Ok((pack_path, index_path))
+    }
 }
 
-/// A pack's file as [`Objects::repack`] writes it: each byte goes to the file and into the hash of the pack's trailer,
-/// and the length so far is the offset of the next entry.
+/// A pack's header: its signature, its version and how many objects it holds, `count`.
+fn pack_header(count: usize) -> [u8; 12] {
+    let mut header = [0; 12];
+    header[..4].copy_from_slice(PACK_SIGNATURE);
+    header[4..8].copy_from_slice(&PACK_VERSION.to_le_bytes());
+    header[8..].copy_from_slice(&u32::try_from(count).unwrap_or(u32::MAX).to_le_bytes());
+
+    header
+}
+
+/// Objects written together into one pack, as Git's object-database transaction streams one `git add`'s objects into
+/// a pack.
+///
+/// The pack is a temporary file of the store from the batch's start: each object written through the batch that
+/// neither the store nor the batch holds goes into it at once, and the batch keeps only its ID and its offset there.
+/// [`Batch::finish`] puts the pack and its index in place. A batch dropped unfinished, or one that wrote no object,
+/// deletes its file and leaves the store as it was.
+#[derive(Debug)]
+pub struct Batch<'objects> {
+    objects: &'objects Objects,
+    /// The pack's temporary file.
+    path: PathBuf,
+    /// The pack being written, or none once a write to it failed.
+    pack: Mutex<Option<BatchPack>>,
+}
+
+/// The pack a [`Batch`] writes: its file, its length so far, and the offset of each object's entry in it, by ID.
+#[derive(Debug)]
+struct BatchPack {
+    file: io::BufWriter<fs::File>,
+    length: u64,
+    entries: BTreeMap<ObjectId, u64>,
+}
+
+impl Objects {
+    /// A batch whose objects [`Batch::finish`] puts in the store as one pack, which starts as a temporary file of the
+    /// store holding a pack's header.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of creating the store's folder or the pack's file.
+    pub fn batch(&self) -> io::Result<Batch<'_>> {
+        fs::create_dir_all(&self.folder)?;
+        let path = self.temporary();
+        let mut file = io::BufWriter::new(fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path)?);
+        let header = pack_header(0);
+        file.write_all(&header)?;
+
+        Ok(Batch {
+            objects: self,
+            path,
+            pack: Mutex::new(Some(BatchPack { file, length: to_u64(header.len()), entries: BTreeMap::new() })),
+        })
+    }
+}
+
+impl Batch<'_> {
+    /// Writes `bytes` as a blob into the batch's pack, unless the store or the batch holds that blob already, and gives
+    /// its ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of reading the store's packs or writing the pack's file.
+    pub fn write_blob(&self, bytes: &[u8]) -> io::Result<ObjectId> {
+        self.write(Kind::Blob, bytes)
+    }
+
+    /// Writes `tree` into the batch's pack, unless the store or the batch holds that tree already, and gives its ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of reading the store's packs or writing the pack's file.
+    pub fn write_tree(&self, tree: &Tree) -> io::Result<ObjectId> {
+        self.write(Kind::Tree, &tree.encode())
+    }
+
+    /// Writes `content` as an object of `kind` at the end of the batch's pack, unless the store or the batch holds it,
+    /// and gives its ID. A write that fails ends the batch's pack, so [`Batch::finish`] fails too.
+    fn write(&self, kind: Kind, content: &[u8]) -> io::Result<ObjectId> {
+        let id = object_id(&header(kind, content.len()), content);
+        if self.objects.holds(id)? {
+            return Ok(id);
+        }
+        let mut guard = self.pack.lock().unwrap_or_else(PoisonError::into_inner);
+        let pack = guard.as_mut().ok_or_else(failed_batch)?;
+        if pack.entries.contains_key(&id) {
+            return Ok(id);
+        }
+        let entry = entry_header(kind, content.len());
+        if let Err(error) = pack.file.write_all(&entry).and_then(|()| pack.file.write_all(content)) {
+            *guard = None;
+            return Err(error);
+        }
+        pack.entries.insert(id, pack.length);
+        pack.length += to_u64(entry.len() + content.len());
+
+        Ok(id)
+    }
+
+    /// Writes the count of the pack's objects into its header and its trailer, the hash of every byte before it, at its
+    /// end, as Git fixes a streamed pack's header up, and puts the pack and its index in the store, which every later
+    /// read of the store finds. A batch that wrote no object deletes its file and writes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of an earlier write of the batch, or of writing, reading or renaming the pack's files.
+    pub fn finish(self) -> io::Result<()> {
+        let pack = self.pack.lock().unwrap_or_else(PoisonError::into_inner).take().ok_or_else(failed_batch)?;
+        let mut file = pack.file.into_inner().map_err(io::IntoInnerError::into_error)?;
+        if pack.entries.is_empty() {
+            drop(file);
+            return fs::remove_file(&self.path);
+        }
+        file.seek(io::SeekFrom::Start(0))?;
+        file.write_all(&pack_header(pack.entries.len()))?;
+        file.seek(io::SeekFrom::Start(0))?;
+        let mut hasher = blake3::Hasher::new();
+        io::copy(&mut file, &mut hasher)?;
+        let trailer = *hasher.finalize().as_bytes();
+        file.write_all(&trailer)?;
+        drop(file);
+        let entries: Vec<(ObjectId, u64)> = pack.entries.into_iter().collect();
+        self.objects.install_pack(&self.path, &entries, trailer)?;
+        *self.objects.packs.lock().unwrap_or_else(PoisonError::into_inner) = None;
+
+        Ok(())
+    }
+}
+
+impl Drop for Batch<'_> {
+    /// Deletes the pack's temporary file, unless [`Batch::finish`] renamed it into the store or deleted it already.
+    fn drop(&mut self) {
+        drop(fs::remove_file(&self.path));
+    }
+}
+
+/// The error of a batch one of whose writes failed.
+fn failed_batch() -> io::Error {
+    io::Error::other("an earlier write of the batch failed, so its pack is incomplete")
+}
+
+/// The ID of the object whose header is `header` and whose content is `content`.
+fn object_id(header: &[u8], content: &[u8]) -> ObjectId {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(header);
+    hasher.update(content);
+
+    ObjectId(*hasher.finalize().as_bytes())
+}
+
+/// A pack's file as [`Objects::write_pack`] writes it: each byte goes to the file and into the hash of the pack's
+/// trailer, and the length so far is the offset of the next entry.
 struct PackWriter {
     file: io::BufWriter<fs::File>,
     hasher: blake3::Hasher,
@@ -761,6 +940,99 @@ mod tests {
         reopened.read_blob(gone).unwrap_err();
         assert_eq!(reopened.write_blob(b"7").unwrap(), tree.get(b"7").unwrap().1);
         assert_eq!(fs::read_dir(objects.folder()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_batch_writes_its_objects_as_one_pack_that_reads_back() {
+        let folder = tempfile::tempdir().unwrap();
+        let objects = Objects::at(folder.path().join("objects"));
+        let batch = objects.batch().unwrap();
+        let mut tree = Tree::new();
+        for name in ["one", "two", "three"] {
+            tree.insert(name, Kind::Blob, batch.write_blob(name.as_bytes()).unwrap());
+        }
+        let root = batch.write_tree(&tree).unwrap();
+
+        batch.finish().unwrap();
+
+        let files: Vec<PathBuf> = fs::read_dir(objects.folder()).unwrap().map(|entry| entry.unwrap().path()).collect();
+        assert_eq!(files, [objects.folder().join(PACK_FOLDER)]);
+        let mut pack: Vec<String> = fs::read_dir(objects.folder().join(PACK_FOLDER))
+            .unwrap()
+            .map(|entry| entry.unwrap().path().extension().unwrap().to_string_lossy().into_owned())
+            .collect();
+        pack.sort_unstable();
+        assert_eq!(pack, ["idx", "pack"]);
+        for store in [&objects, &Objects::at(objects.folder())] {
+            assert_eq!(store.read_tree(root).unwrap(), tree);
+            for (name, _, id) in tree.iter() {
+                assert_eq!(store.read_blob(id).unwrap(), name);
+            }
+        }
+    }
+
+    #[test]
+    fn a_batch_skips_the_objects_the_store_holds() {
+        let folder = tempfile::tempdir().unwrap();
+        let objects = Objects::at(folder.path().join("objects"));
+        let held = objects.write_blob(b"held").unwrap();
+        let only_loose = || {
+            let mut files: Vec<PathBuf> =
+                fs::read_dir(objects.folder()).unwrap().map(|entry| entry.unwrap().path()).collect();
+            files.sort_unstable();
+            files
+        };
+        let before = only_loose();
+        let batch = objects.batch().unwrap();
+        assert_eq!(batch.write_blob(b"held").unwrap(), held);
+        batch.finish().unwrap();
+        assert_eq!(only_loose(), before);
+        let dropped = objects.batch().unwrap();
+        dropped.write_blob(b"dropped").unwrap();
+        drop(dropped);
+        assert_eq!(only_loose(), before);
+
+        let batch = objects.batch().unwrap();
+        batch.write_blob(b"held").unwrap();
+        let new = batch.write_blob(b"new").unwrap();
+        assert_eq!(batch.write_blob(b"new").unwrap(), new);
+        batch.finish().unwrap();
+
+        let packs = Objects::at(objects.folder()).packs().unwrap();
+        let packed: Vec<Vec<ObjectId>> =
+            packs.iter().map(|pack| pack.entries.iter().map(|(id, _)| *id).collect()).collect();
+        assert_eq!(packed, [vec![new]]);
+        assert_eq!(objects.read_blob(held).unwrap(), b"held");
+        assert_eq!(objects.read_blob(new).unwrap(), b"new");
+    }
+
+    #[test]
+    fn a_collection_packs_the_reached_objects_into_one_once_the_packs_outnumber_git_s_gc_auto_pack_limit() {
+        let folder = tempfile::tempdir().unwrap();
+        let objects = Objects::at(folder.path().join("objects"));
+        let pack = |number: usize| {
+            let batch = objects.batch().unwrap();
+            let mut tree = Tree::new();
+            tree.insert("number", Kind::Blob, batch.write_blob(number.to_string().as_bytes()).unwrap());
+            let root = batch.write_tree(&tree).unwrap();
+            batch.finish().unwrap();
+
+            root
+        };
+        let pack_files = || fs::read_dir(objects.folder().join(PACK_FOLDER)).unwrap().count();
+        let mut roots: Vec<ObjectId> = (0..GC_AUTO_PACK_LIMIT).map(pack).collect();
+        objects.collect(&roots).unwrap();
+        assert_eq!(pack_files(), 2 * GC_AUTO_PACK_LIMIT);
+
+        roots.push(pack(GC_AUTO_PACK_LIMIT));
+        let last = roots[GC_AUTO_PACK_LIMIT];
+        objects.collect(&[last]).unwrap();
+
+        assert_eq!(pack_files(), 2);
+        let reopened = Objects::at(objects.folder());
+        let (_, id) = reopened.read_tree(last).unwrap().get(b"number").unwrap();
+        assert_eq!(reopened.read_blob(id).unwrap(), GC_AUTO_PACK_LIMIT.to_string().as_bytes());
+        reopened.read_tree(roots[0]).unwrap_err();
     }
 
     #[test]

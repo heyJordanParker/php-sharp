@@ -29,9 +29,8 @@ check that has none stopped. A runner that answers on one thread stopped in a ge
 the next runner gets the module among the request's stopped ones, which refuse each check that reaches them without
 elaborating them again.
 -/
-import Lean
-import Sharp.Lean.Law
 import Sharp.Lean.Proof
+import Lean.Elab.Frontend
 
 open Lean Elab
 
@@ -597,7 +596,7 @@ def respond : IO Unit := do
     for module in request.modules do
       unless isGenerated module || wanted.contains module do wanted := wanted.push module
   let library ← wanted.filterM found
-  let env ← importModules (library.map ({ module := · })) {} (loadExts := true)
+  let env ← importModules (library.map ({ module := · })) {} (leakEnv := true) (loadExts := true)
   let shared : Shared := {
     sources := sources.foldl (fun sources source => sources.insert (nameOf source.name) source) {}
     library := env

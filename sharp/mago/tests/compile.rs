@@ -910,6 +910,50 @@ fn a_host_s_new_narrowing_analyzes_its_readers_again_and_leaves_the_compile_s_ef
     assert_eq!(reported, compiled_from_scratch_without_hosts(root).0);
 }
 
+/// A project with the host of [`HOST_NARROWING_MAKE`], here refining `App\Maker::make` to return `App\Other`, which
+/// `app/Reader.sharp` returns where it declares a `Ticking`. Only the analysis with the host sees that refinement.
+fn project_with_a_host_refining_make_to_other() -> tempfile::TempDir {
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    write(root, "app/Ticking.sharp", "namespace App;\n\npublic class Ticking\n{\n    public int at() => 0;\n}\n");
+    write(root, "app/Other.sharp", "namespace App;\n\npublic class Other\n{\n    public int size() => 0;\n}\n");
+    write(
+        root,
+        "app/Maker.sharp",
+        "namespace App;\n\npublic class Maker\n{\n    public static Ticking make() => new Ticking();\n}\n",
+    );
+    write(
+        root,
+        "app/Reader.sharp",
+        "namespace App;\n\npublic class Reader\n{\n    public static Ticking read() => Maker.make();\n}\n",
+    );
+    write(root, "tools/host.php", &HOST_NARROWING_MAKE.replace("'App\\Still'", "'App\\Other'"));
+    write(
+        root,
+        "mago.toml",
+        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.narrower]\nfile = \"tools/host.php\"\n",
+    );
+    directory
+}
+
+/// The hosts take over each compile's own analysis, which runs with no host. After an edit that adds a host's refinement
+/// of `make` and changes no declaration that analysis sees, the compile reports in `app/Reader.sharp`, which didn't
+/// change but reads `make`, what a compile with the host from scratch reports.
+#[test]
+fn a_compile_the_refining_hosts_take_over_reports_what_a_compile_with_them_from_scratch_reports() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let directory = project_with_a_host_refining_make_to_other();
+    let root = directory.path();
+    compile_counting_analyzed(root);
+
+    write(root, "app/Maker.sharp", &read(root, "app/Maker.sharp").replace("public class", "// narrow\npublic class"));
+    let (reported, _) = compile_counting_analyzed(root);
+
+    assert_eq!(reported, compiled_from_scratch(root).0);
+    assert!(reported.iter().any(|line| line.contains("app/Reader.sharp")), "{reported:?}");
+}
+
 /// An extension host that requests the URL `tools/url.txt` names through curl as its analysis starts, and appends the
 /// body it gets to `host.log`.
 const HOST_REQUESTING_A_URL: &str = r#"<?php
@@ -5554,6 +5598,33 @@ fn scan_only(root: &Path, cache: &Path) -> Output {
             .current_dir(root),
     )
     .unwrap()
+}
+
+/// How many project folders the hosts' folder of mago's cache in `cache` holds.
+fn hosts_stores(cache: &Path) -> usize {
+    std::fs::read_dir(cache.join("mago/hosts"))
+        .map(|entries| entries.flatten().filter(|entry| entry.path().is_dir()).count())
+        .unwrap_or(0)
+}
+
+/// A scan only reads the project's hosts store, so a project whose store is gone, as the cache's clean leaves it after
+/// a month unused, gets no store back from `mago analyze --scan-only`.
+#[test]
+fn a_scan_creates_no_hosts_store() {
+    let directory = library_project(&[(
+        "app/Shapes/Shape.sharp",
+        "namespace App.Shapes;\n\npublic class Shape\n{\n    public int sides() => 0;\n}\n",
+    )]);
+    let root = directory.path();
+    let cache = tempfile::tempdir().unwrap();
+    let compiled = process::output(command(root, "never").env("XDG_CACHE_HOME", cache.path())).unwrap();
+    assert!(root.join(".sharp/analysis").is_file(), "the compile kept no analysis: {}", printed(&compiled));
+    std::fs::remove_dir_all(cache.path().join("mago/hosts")).unwrap();
+
+    let scanned = scan_only(root, cache.path());
+
+    assert!(scanned.status.success(), "{}", printed(&scanned));
+    assert_eq!(hosts_stores(cache.path()), 0, "{}", printed(&scanned));
 }
 
 /// A scan-only run after a compile and a body edit restores the analysis the compile kept and rescans the edited file
