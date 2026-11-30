@@ -198,10 +198,10 @@ def lanes():
             stalled.append(f"{lane} runs {kind}, not php-sharp-builder")
     stalled += [f"{' and '.join(held)} both hold {path}" for path, held in owners.items() if len(held) > 1]
     # The disk check lives here as well as in SKILL.md step 3: that step was deleted on 11-23 00:48, and on 11-24 the
-    # disk sat at 0.5 to 4 GiB from 06:56 to 10:14 with the lanes stopped (log.md 11-24 10:14). Since builds moved to the
+    # disk sat at 0.5 to 4 GB from 06:56 to 10:14 with the lanes stopped (log.md 11-24 10:14). Since builds moved to the
     # Studio, this MacBook holds the checkout, one worktree per open pull request and the consumer's OrbStack data. On
-    # 11-30 OrbStack filled it to 0 GiB and stopped every session for 48 minutes, so both machines share the language
-    # owner's 60 GiB line.
+    # 11-30 OrbStack filled it to 0 GB and stopped every session for 48 minutes, so both machines share the language
+    # owner's 60 GB line, in the GB Finder shows him.
     free = free_gb()
     if free < 60:
         stalled.append(f"disk {free} GB free on this MacBook: SKILL.md step 3")

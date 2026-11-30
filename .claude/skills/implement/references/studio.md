@@ -14,4 +14,4 @@ Every speed number comes from the frozen project, a read-only copy at `~/lanes/s
 
 A process you start with `sudo` runs as root, so a signal your own user sends it is refused: stop it with `sudo -n kill -INT <its PID>`, which you record when you start it. On 11-29 two traces of exited PIDs ran for 41 and 33 minutes and held the kernel's one trace session from two other lanes, and `sudo -n kill -INT` ended one at once. Start a trace on a process that is still running, and stop it the moment that process exits.
 
-Before each Studio build, read `df -g /System/Volumes/Data`. Under 60 GiB free, build nothing and tell the maintainer. The turn your pull request merges, move its Studio trees, build folders and scratch to the Trash.
+Before each Studio build, read `df -H /System/Volumes/Data`, which counts in GB. Under 60 GB free, build nothing and tell the maintainer. The turn your pull request merges, move its Studio trees, build folders and scratch to the Trash.
