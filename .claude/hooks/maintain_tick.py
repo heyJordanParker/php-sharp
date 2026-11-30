@@ -359,8 +359,10 @@ def backlog():
             "to an outcome or close it, this tick:\n" + "\n".join(lines))
 
 
-def report():
-    """The status box and block every reply opens with, whole: disk, both bars, each target and each lane."""
+def report(measured=None):
+    """The status box and block every reply opens with, whole: disk, both bars, each target and each lane, from
+    `measured`, the tick's own targets() output, so a tick counts its targets once: counting them twice took the
+    tick's hook to 24 s and wrote two history rows a tick (11-30)."""
     # The disk is managed in the background on every report: census.py deletes what the loop made and nobody uses.
     subprocess.Popen([sys.executable, os.path.expanduser("~/.claude/orchestrate/php-sharp/census.py")],
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
@@ -369,7 +371,7 @@ def report():
     # targets.py waits on GitHub and git, and lanes() on the disk, so they run at once.
     with concurrent.futures.ThreadPoolExecutor(2) as pool:
         lanes_f = pool.submit(lanes)
-        out = targets()
+        out = measured if measured is not None else targets()
         lane_rows = lanes_f.result()
     if out.startswith("TICK INPUT MISSING"):
         return out
@@ -488,7 +490,7 @@ def main():
         context = f"{stale}{mods_off(event.get('session_id', ''))}{reviews()}{unread()}{unworked(measured)}{lanes()}\n\n{measured}\n\n{speed_entries(measured)}\n{backlog()}\n{upstream_engine()}\n\n{bench}"
         # The language owner, 11-29: the status and its bars reach him on every tick by themselves, so the report goes
         # to him as the hook's systemMessage, which Claude Code shows the person, besides the maintainer's context.
-        json.dump({"systemMessage": report(), "hookSpecificOutput": {"hookEventName": hook, "additionalContext": context}},
+        json.dump({"systemMessage": report(measured), "hookSpecificOutput": {"hookEventName": hook, "additionalContext": context}},
                   sys.stdout)
         return 0
     else:
