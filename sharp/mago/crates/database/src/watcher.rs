@@ -1416,6 +1416,22 @@ mod tests {
         poll_until(Duration::from_mins(1), || log.text().contains(line))
     }
 
+    /// A watch of two folders starts one FSEvents stream for both, as each stream FSEvents starts again is one it can
+    /// fail to start (#1042).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_watch_of_two_folders_starts_one_stream() {
+        let (_directory, root) = project();
+        let folders = [(root.join("app"), RecursiveMode::Recursive), (root.join("vendor"), RecursiveMode::Recursive)];
+
+        let (_watcher, log) = start_logged::<SystemWatcher>(&folders);
+
+        assert!(logs(&log, "The file watcher reported its cookies after"), "{}", log.text());
+        let text = log.text();
+        assert_eq!(text.matches("The FSEvents stream started on 2 paths.").count(), 1, "{text}");
+        assert!(!text.contains("on 1 paths"), "{text}");
+    }
+
     /// A watcher that reports, in each folder it watches, a `composer.lock` written before it started and then the
     /// folder's cookie, as a busy FSEvents does.
     struct ReportsAnEarlierChange {

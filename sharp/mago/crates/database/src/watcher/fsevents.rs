@@ -21,6 +21,7 @@ use notify::Error;
 use notify::Event;
 use notify::EventHandler;
 use notify::EventKind;
+use notify::PathsMut;
 use notify::RecursiveMode;
 use notify::Watcher;
 use notify::WatcherKind;
@@ -502,8 +503,9 @@ impl FsEventWatcher {
 
     fn run(&mut self) -> notify::Result<()> {
         // SAFETY: `paths` is the watcher's array.
-        if unsafe { (self.frameworks.array_get_count)(self.paths) } == 0 {
-            return Err(Error::path_not_found());
+        let count = unsafe { (self.frameworks.array_get_count)(self.paths) };
+        if count == 0 {
+            return Ok(());
         }
         let context = Box::into_raw(Box::new(StreamContextInfo {
             event_handler: Arc::clone(&self.event_handler),
@@ -517,7 +519,7 @@ impl FsEventWatcher {
             copy_description: None,
         };
         // SAFETY: the stream copies the context and the paths, and owns the boxed info, which `release_context` frees.
-        let stream = SendRef(unsafe {
+        let created = unsafe {
             (self.frameworks.stream_create)(
                 ptr::null_mut(),
                 callback,
@@ -527,7 +529,13 @@ impl FsEventWatcher {
                 0.0,
                 CREATE_FILE_EVENTS | CREATE_NO_DEFER,
             )
-        });
+        };
+        if created.is_null() {
+            // SAFETY: no stream took the boxed info, so it is freed here, once.
+            drop(unsafe { Box::from_raw(context) });
+            return Err(Error::generic("FSEvents could not create the stream"));
+        }
+        let stream = SendRef(created);
         let frameworks = self.frameworks;
         let (sender, receiver) = mpsc::channel();
         let thread_handle = thread::Builder::new().name("mago fsevents loop".to_owned()).spawn(move || {
@@ -537,29 +545,35 @@ impl FsEventWatcher {
             // SAFETY: the stream is scheduled on this thread's run loop, in its default mode.
             unsafe { (frameworks.stream_schedule_with_run_loop)(stream.0, runloop, frameworks.run_loop_default_mode) };
             // SAFETY: the stream is scheduled.
-            unsafe { (frameworks.stream_start)(stream.0) };
-            if sender.send(SendRef(runloop)).is_err() {
+            let started = unsafe { (frameworks.stream_start)(stream.0) } != 0;
+            if sender.send(started.then_some(SendRef(runloop))).is_err() {
                 tracing::warn!("The FSEvents watcher stopped waiting for its run loop.");
             }
-            // SAFETY: `stop` ends this with `CFRunLoopStop`.
-            unsafe { (frameworks.run_loop_run)() };
-            // SAFETY: the stream was started on this thread.
-            unsafe { (frameworks.stream_stop)(stream.0) };
-            // SAFETY: as notify does, the events still pending are purged so the callback isn't called after the
-            // stream stopped.
-            let event_id = unsafe { (frameworks.get_current_event_id)() };
-            // SAFETY: the stream is valid until it is released below.
-            let device = unsafe { (frameworks.stream_get_device_being_watched)(stream.0) };
-            // SAFETY: `device` and `event_id` are FSEvents' own.
-            unsafe { (frameworks.purge_events_for_device_up_to_event_id)(device, event_id) };
-            // SAFETY: the stream is stopped.
+            if started {
+                // SAFETY: `stop` ends this with `CFRunLoopStop`.
+                unsafe { (frameworks.run_loop_run)() };
+                // SAFETY: the stream was started on this thread.
+                unsafe { (frameworks.stream_stop)(stream.0) };
+                // SAFETY: as notify does, the events still pending are purged so the callback isn't called after the
+                // stream stopped.
+                let event_id = unsafe { (frameworks.get_current_event_id)() };
+                // SAFETY: the stream is valid until it is released below.
+                let device = unsafe { (frameworks.stream_get_device_being_watched)(stream.0) };
+                // SAFETY: `device` and `event_id` are FSEvents' own.
+                unsafe { (frameworks.purge_events_for_device_up_to_event_id)(device, event_id) };
+            }
+            // SAFETY: the stream is stopped, or never started.
             unsafe { (frameworks.stream_invalidate)(stream.0) };
             // SAFETY: the stream is invalidated, and released once.
             unsafe { (frameworks.stream_release)(stream.0) };
         })?;
         let runloop =
             receiver.recv().map_err(|_| Error::generic("the FSEvents run loop's thread ended at its start"))?;
+        let Some(runloop) = runloop else {
+            return Err(Error::generic("FSEvents could not start the stream"));
+        };
         self.runloop = Some((runloop, thread_handle));
+        tracing::debug!("The FSEvents stream started on {count} paths.");
 
         Ok(())
     }
@@ -625,21 +639,47 @@ impl Watcher for FsEventWatcher {
 
     fn watch(&mut self, path: &Path, recursive_mode: RecursiveMode) -> notify::Result<()> {
         self.stop();
-        let result = self.append_path(path, recursive_mode);
-        // An empty path list starts no stream, which isn't the watch's error.
-        let _ = self.run();
-        result
+        let appended = self.append_path(path, recursive_mode);
+        let ran = self.run();
+        appended.and(ran)
     }
 
     fn unwatch(&mut self, path: &Path) -> notify::Result<()> {
         self.stop();
-        let result = self.remove_path(path);
-        let _ = self.run();
-        result
+        let removed = self.remove_path(path);
+        let ran = self.run();
+        removed.and(ran)
+    }
+
+    fn paths_mut<'me>(&'me mut self) -> Box<dyn PathsMut + 'me> {
+        Box::new(FsEventPathsMut::new(self))
     }
 
     fn kind() -> WatcherKind {
         WatcherKind::Fsevent
+    }
+}
+
+struct FsEventPathsMut<'watcher>(&'watcher mut FsEventWatcher);
+
+impl<'watcher> FsEventPathsMut<'watcher> {
+    fn new(watcher: &'watcher mut FsEventWatcher) -> Self {
+        watcher.stop();
+        Self(watcher)
+    }
+}
+
+impl PathsMut for FsEventPathsMut<'_> {
+    fn add(&mut self, path: &Path, recursive_mode: RecursiveMode) -> notify::Result<()> {
+        self.0.append_path(path, recursive_mode)
+    }
+
+    fn remove(&mut self, path: &Path) -> notify::Result<()> {
+        self.0.remove_path(path)
+    }
+
+    fn commit(self: Box<Self>) -> notify::Result<()> {
+        self.0.run()
     }
 }
 
