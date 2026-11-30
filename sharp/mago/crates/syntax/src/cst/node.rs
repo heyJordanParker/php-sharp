@@ -958,7 +958,7 @@ impl<'ast, 'arena> Node<'ast, 'arena> {
 
             pending.push((node, true));
             let first_child = pending.len();
-            node.visit_children(|child| pending.push((child, false)));
+            node.visit_children(&mut |child| pending.push((child, false)));
             pending[first_child..].reverse();
         }
 
@@ -1343,10 +1343,9 @@ impl<'ast, 'arena> Node<'ast, 'arena> {
         }
     }
 
-    pub fn visit_children<F>(&self, mut f: F)
-    where
-        F: FnMut(Node<'ast, 'arena>),
-    {
+    /// Calls `f` with each child of this node, in order. `f` is a trait object, so the match below compiles once, in
+    /// mago-syntax, rather than once for each closure that calls it in each crate (#1394).
+    pub fn visit_children(&self, f: &mut dyn FnMut(Node<'ast, 'arena>)) {
         match &self {
             Node::Program(node) => {
                 for node in node.statements.as_slice() {
@@ -3409,7 +3408,7 @@ impl<'ast, 'arena> Node<'ast, 'arena> {
     #[must_use]
     pub fn children(&self) -> Vec<Node<'ast, 'arena>> {
         let mut children = vec![];
-        self.visit_children(|child| children.push(child));
+        self.visit_children(&mut |child| children.push(child));
         children
     }
 }

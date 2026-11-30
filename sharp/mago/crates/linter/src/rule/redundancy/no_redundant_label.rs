@@ -122,5 +122,5 @@ fn collect_labels_and_gotos<'arena>(
         _ => {}
     }
 
-    node.visit_children(|child| collect_labels_and_gotos(child, labels, gotos));
+    node.visit_children(&mut |child| collect_labels_and_gotos(child, labels, gotos));
 }

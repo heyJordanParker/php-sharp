@@ -230,7 +230,7 @@ fn collect_defect_factors(node: Node<'_, '_>) -> (usize, usize, usize) {
     let mut while_count = 0;
     let mut if_count = 0;
 
-    node.visit_children(|child| {
+    node.visit_children(&mut |child| {
         let (s, w, i) = collect_defect_factors(child);
         select_count += s;
         while_count += w;

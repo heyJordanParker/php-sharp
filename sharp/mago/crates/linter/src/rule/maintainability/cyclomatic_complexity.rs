@@ -313,7 +313,7 @@ pub fn cyclomatic_complexity(node: Node<'_, '_>) -> usize {
 fn get_cyclomatic_complexity_of_node(node: Node<'_, '_>) -> usize {
     let mut number = 0;
 
-    node.visit_children(|child| number += get_cyclomatic_complexity_of_node(child));
+    node.visit_children(&mut |child| number += get_cyclomatic_complexity_of_node(child));
 
     match node {
         Node::If(_)
