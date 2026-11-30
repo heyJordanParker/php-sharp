@@ -1,0 +1,14 @@
+namespace Repro;
+
+import Illuminate.Database.Eloquent.Model;
+
+// An `extern` property Eloquent's `__get` gives, the value the constructor set.
+public class Email : Model
+{
+    public Email(string address = "") : super()
+    {
+        this.setRelation("address", address);
+    }
+
+    public extern string address { get; }
+}
