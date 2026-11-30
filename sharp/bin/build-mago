@@ -94,14 +94,14 @@ build_engine() {
       *) options+=("$option") ;;
     esac
   done < <("$root/sharp/docker/runtime/configure-options")
-  # Only a debug engine runs ZEND_ASSERT and reports a leak, and the suite's observer and executor tests run on
-  # zend_test, which builds as a shared extension the phpt runner loads for each test that names it: built in, its
-  # exported copy_file_range took glibc's place in every Linux binary that links the engine, where Rust's
-  # std::fs::copy reached it on a thread no engine started, and it faulted reading zend_test's globals (#967). It
-  # compiles at -O0 without autoconf's -g, since no job reads its debug info: configure.ac's debug build adds only -O0
-  # to the CFLAGS it finds, which in its options configure records with the rest (#955).
+  # Only a debug engine runs ZEND_ASSERT and reports a leak. It compiles at -O0 without autoconf's -g, since no job
+  # reads its debug info: configure.ac's debug build adds only -O0 to the CFLAGS it finds, which in its options configure
+  # records with the rest (#955). The suite's observer and executor tests run on zend_test, which builds after the
+  # engine's install, below, so the engine's configure names no shared module: with one, configure turns libtool's
+  # shared objects on, and libtool compiled every source twice, into an object for the archive and one no link reads
+  # (#1377).
   if $debug; then
-    options+=(--enable-debug --enable-zend-test=shared CFLAGS=-O0)
+    options+=(--enable-debug CFLAGS=-O0)
   fi
   # Empties the engine's folder but the mago build that sharp/build/<os>-<arch> holds beside a debug engine.
   clear_engine() {
@@ -363,18 +363,31 @@ build_engine() {
   fi
   CARGO_BUILD_JOBS="$("$root/sharp/bin/jobs")" "$record" make -- \
     make -C "$engine" -j"$("$root/sharp/bin/jobs")" "${linked[@]}" "${programs[@]}" >/dev/null
-  # The install copies the headers, php-config and phpize, which change only with a configure or a header, never with
-  # an object, so it runs only when one of those is newer than the last install.
+  # The install copies the headers, php-config and phpize, with the build files phpize reads, which change only with a
+  # configure or a header, never with an object, so it runs only when one of those is newer than the last install.
   installed="$engine/install/installed"
   if [[ ! -f $installed || $stamp -nt $installed ]] || [[ -n "$(find "$root/Zend" "$root/main" "$root/TSRM" "$root/ext" \
     "$root/sapi/embed" "$engine/main" "$engine/Zend" -name '*.h' -newer "$installed" -print -quit)" ]]; then
-    "$record" "make install" -- make -C "$engine" install-headers install-programs >/dev/null
+    "$record" "make install" -- make -C "$engine" install-headers install-build install-programs >/dev/null
     touch "$installed"
   fi
-  # A debug engine's shared zend_test builds and installs into the extension folder its php reads, where the phpt
-  # runner finds it. The install copies one file, so it runs on each build.
+  # A debug engine's zend_test builds as a shared extension through the installed phpize and php-config, from a copy of
+  # ext/zend_test, and installs into the extension folder its php reads, where the phpt runner loads it for each test
+  # that names it. It stays shared: built in, its exported copy_file_range took glibc's place in every Linux binary
+  # that links the engine, where Rust's std::fs::copy reached it on a thread no engine started, and it faulted reading
+  # zend_test's globals (#967). phpize and configure run again when the engine's install or a file of ext/zend_test is
+  # newer than the copy's Makefile. The install copies one file, so it runs on each build.
   if $debug; then
-    "$record" "make install-modules" -- make -C "$engine" -j"$("$root/sharp/bin/jobs")" install-modules >/dev/null
+    extension="$engine/zend_test"
+    if [[ ! -f $extension/Makefile || $installed -nt $extension/Makefile ]] \
+      || [[ -n "$(find "$root/ext/zend_test" -newer "$extension/Makefile" -print -quit)" ]]; then
+      mkdir -p "$extension"
+      cp -R "$root/ext/zend_test/." "$extension"
+      (cd "$extension" && "$record" "phpize of zend_test" -- "$engine/install/bin/phpize" >/dev/null)
+      (cd "$extension" && "$record" "configure of zend_test" -- \
+        ./configure --with-php-config="$engine/install/bin/php-config" >/dev/null)
+    fi
+    "$record" "make install of zend_test" -- make -C "$extension" -j"$("$root/sharp/bin/jobs")" install >/dev/null
   fi
   # libphp.so changes with any object, so its install runs whenever the link made a newer one.
   if $shared && [[ ! -f "$engine/install/lib/libphp.so" || "$engine/libs/libphp.so" -nt "$engine/install/lib/libphp.so" ]]; then
