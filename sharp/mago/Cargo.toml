@@ -413,6 +413,15 @@ lto = false
 incremental = true
 codegen-units = 256
 
+# The test-run mago with the line tables samply reads, which `sharp/bin/build-mago --profiling` builds, with
+# `--features dhat-heap` for dhat. Line tables and a feature each change every crate's hash, so a profiling build of
+# test-run itself started a new incremental folder for each crate on each switch: the speed lane's test-run held 20 of
+# mago's from 13 builds (#1323). Cargo builds each profile into a folder of its own, so this one shares none of them.
+[profile.profiling]
+inherits = 'test-run'
+debug = 'line-tables-only'
+strip = 'none'
+
 # The one profile a worktree builds: sharp/bin/build-mago builds mago and every test binary in it, as `cargo test
 # --workspace` does, and sharp/bin/test, sharp/bin/hosts and sharp/bin/bench run that mago. It keeps debug assertions
 # and overflow checks on, which the tests need.

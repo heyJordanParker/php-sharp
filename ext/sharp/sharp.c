@@ -5589,13 +5589,16 @@ static void sharp_php_type_text(
 	zend_string_release(written);
 }
 
-/* A line of sharp_declared, zend.h: the type after `: `, and the words between the member's name and the `: `: what
- * writes a property, `set private` or `init protected`, and `virtual` and `override` as the declaration states them. */
+/* A line of sharp_declared, zend.h: the type after `: `, the words between the member's name and the `: `: what
+ * writes a property, `set private` or `init protected`, and `virtual` and `override` as the declaration states them,
+ * and a generic method's own type parameters' names, which follow its name in `<>`, joined by `, `, as `make<TItem>`. */
 typedef struct {
 	const char *type;
 	size_t type_length;
 	const char *words;
 	size_t words_length;
+	const char *parameters;
+	size_t parameters_length;
 } sharp_declared_member;
 
 /* A member line of an index, see sharp_declared_index: its member, its key, and the next line whose key in lowercase
@@ -5635,17 +5638,33 @@ static void sharp_declared_index_free(zval *entry)
 }
 
 /* The member line `line`, whose first `: ` is at `colon` and which ends at `stop`, reads, when the key it opens with is
- * `key_length` bytes long, into `member`: what follows `: ` is its type, and what lies between its key and `: ` its
- * words. False for a line with no `: `, and for a key that ends elsewhere. */
+ * `key_length` bytes long, into `member`: what follows `: ` is its type, the names in the `<>` right after its key its
+ * type parameters, and what lies between those, or its key, and `: ` its words. False for a line with no `: `, and for
+ * a key that ends elsewhere. */
 static bool sharp_declared_member_of(
 	const char *line, const char *colon, const char *stop, size_t key_length, sharp_declared_member *member)
 {
 	const char *after = line + key_length;
-	if (!colon || colon < after || (after != colon && *after != ' ')) {
+	if (!colon || colon < after) {
+		return false;
+	}
+	const char *parameters = NULL;
+	size_t parameters_length = 0;
+	if (after != colon && *after == '<') {
+		const char *close = memchr(after, '>', colon - after);
+		if (!close) {
+			return false;
+		}
+		parameters = after + 1;
+		parameters_length = close - parameters;
+		after = close + 1;
+	}
+	if (after != colon && *after != ' ') {
 		return false;
 	}
 	*member = (sharp_declared_member) {
-		colon + 2, stop - colon - 2, after == colon ? after : after + 1, after == colon ? 0 : colon - after - 1
+		colon + 2, stop - colon - 2, after == colon ? after : after + 1, after == colon ? 0 : colon - after - 1,
+		parameters, parameters_length
 	};
 
 	return true;
@@ -5678,8 +5697,10 @@ static sharp_declared_index *sharp_declared_index_of(HashTable *indexes, const z
 		if (!colon) {
 			continue;
 		}
-		const char *space = memchr(line, ' ', colon - line);
-		size_t key_length = (space ? space : colon) - line;
+		size_t key_length = 0;
+		while (line + key_length < colon && line[key_length] != ' ' && line[key_length] != '<') {
+			key_length++;
+		}
 		sharp_indexed_line *indexed = &index->lines[read];
 		if (!sharp_declared_member_of(line, colon, stop, key_length, &indexed->member)) {
 			continue;
@@ -5719,7 +5740,7 @@ static bool sharp_declared_line(const zend_class_entry *ce, const char *key, siz
 	const char *line = ZSTR_VAL(declared);
 	const char *line_end = memchr(line, '\n', end - line);
 	if (!key_length) {
-		*member = (sharp_declared_member) {line, (line_end ? line_end : end) - line, NULL, 0};
+		*member = (sharp_declared_member) {line, (line_end ? line_end : end) - line, NULL, 0, NULL, 0};
 		return true;
 	}
 	if (indexes) {
@@ -5772,6 +5793,71 @@ static bool sharp_class_parameters(smart_str *text, const zend_class_entry *ce)
 	}
 
 	return true;
+}
+
+/* How many type parameters the method `func` declares of its own, spec section 25, with their names, as its line of
+ * sharp_declared writes them after its name, joined by `, `, in `*names`, of `*length` bytes. 0 for a method that
+ * declares none, and for one plain PHP declares. */
+static uint32_t sharp_method_parameter_names(const zend_function *func, const char **names, size_t *length)
+{
+	sharp_declared_member line;
+	*names = NULL;
+	*length = 0;
+	if (!sharp_declared_line(sharp_type_scope(func->common.scope, func), ZSTR_VAL(func->common.function_name),
+			ZSTR_LEN(func->common.function_name), &line, NULL)
+		|| !line.parameters_length) {
+		return 0;
+	}
+	*names = line.parameters;
+	*length = line.parameters_length;
+	uint32_t count = 1;
+	for (size_t i = 0; i < line.parameters_length; i++) {
+		count += line.parameters[i] == ',';
+	}
+
+	return count;
+}
+
+/* The bounds of the type parameters the generic method `func` declares of its own, the last `count` of those its
+ * ZEND_SHARP_RECV_TYPE_ARGS spells, read into `reader`'s arena, the first of them, or NULL for any other function. */
+static sharp_type_node *sharp_method_bounds(const zend_function *func, uint32_t count, sharp_type_reader *reader)
+{
+	const zend_op *receive = count && ZEND_USER_CODE(func->type)
+		? zend_sharp_type_arguments_receive(&func->op_array)
+		: NULL;
+	if (!receive) {
+		return NULL;
+	}
+	sharp_type_node *bounds = sharp_type_node_list(Z_STR_P(RT_CONSTANT(receive, receive->op1)), reader);
+	sharp_type_node *bound = bounds->first;
+	for (uint32_t i = count; bound && i < bounds->count; i++) {
+		bound = bound->next;
+	}
+
+	return bound;
+}
+
+/* Appends the type parameters the method `func` declares of its own, as sharp_class_parameters spells a class's: each
+ * by its name and its bound, `TItem : App.Element`. Appends none for a method that declares none. */
+static void sharp_method_parameters(smart_str *text, const zend_function *func)
+{
+	const char *names;
+	size_t length;
+	uint32_t count = sharp_method_parameter_names(func, &names, &length);
+	sharp_type_reader reader = sharp_type_reader_of(NULL, 0, zend_arena_create(1024));
+	const char *end = names + length;
+	uint32_t i = 0;
+	for (sharp_type_node *bound = sharp_method_bounds(func, count, &reader); bound; bound = bound->next, i++) {
+		const char *comma = memchr(names, ',', end - names);
+		if (i) {
+			smart_str_appends(text, ", ");
+		}
+		smart_str_appendl(text, names, (comma ? comma : end) - names);
+		smart_str_appends(text, " : ");
+		smart_str_appendl(text, bound->text, bound->length);
+		names = comma ? comma + 2 : end;
+	}
+	zend_arena_destroy(reader.arena);
 }
 
 /* sharp_declared_types of a text in which no `Self` stands. */
@@ -6456,17 +6542,19 @@ static const sharp_type *sharp_function_parameters(zval *parameters, sharp_refle
 
 /* Builds in `method` the `Sharp\Method` of the method `name` that `declaring` declares, read on the class value
  * `read_on`, spec section 25, holding what ReflectionClass::getMethods() builds a ReflectionMethod of, its name and
- * its class. Its modifiers, its access modifier, its type and its parameters are read when asked for, see
- * Sharp_Internal_methodFacts. False with an exception. */
+ * its class, and no type arguments, which `makeGenericMethod` gives a Method it makes. Its modifiers, its access
+ * modifier, its type and its parameters are read when asked for, see Sharp_Internal_methodFacts. False with an
+ * exception. */
 static bool sharp_method_value(
 	zval *method, const sharp_reflection *reflection, zend_string *read_on, zend_string *declaring, zend_string *name)
 {
-	zval slots[3];
+	zval slots[4];
 	ZVAL_STR_COPY(&slots[0], read_on);
 	ZVAL_STR_COPY(&slots[1], declaring);
 	ZVAL_STR_COPY(&slots[2], name);
+	ZVAL_EMPTY_ARRAY(&slots[3]);
 
-	return sharp_reflection_value(method, reflection->value, slots, 3);
+	return sharp_reflection_value(method, reflection->value, slots, 4);
 }
 
 /* The method `name` of `ce`, by the key the engine gives it: as written in a class with exact names, spec section 24,
@@ -11767,7 +11855,9 @@ static const sharp_type *sharp_php_function_type(const zend_function *func, cons
  * static one runs on `ce`, the class of the class value its Method was read from. It reads and writes a property in
  * `scope`, that of the code that made it, as that code's direct use would, and reads a plain PHP override's `extern`
  * effects from the listener table above `file`, that code's file, or NULL. Its function type is `type`. One
- * `Method.createInvoker` makes spreads its arguments: it takes the method's arguments as one list after its receiver. */
+ * `Method.createInvoker` makes spreads its arguments: it takes the method's arguments as one list after its receiver.
+ * A generic method's runs with `method_arguments`, the type arguments `makeGenericMethod` gave it, as a PHP# call gives
+ * them, see sharp_delegate_close, and NULL for any other. */
 typedef struct {
 	const sharp_type *type;
 	zend_function *func;
@@ -11778,6 +11868,7 @@ typedef struct {
 	/* ZEND_PROPERTY_HOOK_GET or ZEND_PROPERTY_HOOK_SET for an accessor, -1 for a method. */
 	int accessor;
 	bool spreads;
+	const sharp_type *method_arguments;
 	/* The plain PHP closure a delegate made at a crossing calls, see sharp_closure_check, and UNDEF for a method's. */
 	zval closure;
 	zend_object std;
@@ -12015,6 +12106,18 @@ static bool sharp_delegate_fits(const zend_function *func, const zend_string *fi
 	return fits;
 }
 
+/* The method `name` that the class `class_name` declares, as a `Sharp\Method` names it, or NULL with an Error. */
+static zend_function *sharp_declared_method(zend_string *class_name, zend_string *name)
+{
+	zend_class_entry *declaring = zend_lookup_class(class_name);
+	zend_function *func = declaring ? sharp_method_named(declaring, name) : NULL;
+	if (!func && !EG(exception)) {
+		zend_throw_error(NULL, "Call to undefined method %s::%s()", ZSTR_VAL(class_name), ZSTR_VAL(name));
+	}
+
+	return func;
+}
+
 /* The method `name` that `class_name` declares, which a delegate runs on a class value of `ce` whose type arguments are
  * `arguments`: the one `ce` runs unless it is private, as a call through `ce` runs it, with its function type in
  * `declared`, as sharp_method_declared_types reads it. The code `caller` runs reaches it as a direct call would, see
@@ -12022,10 +12125,8 @@ static bool sharp_delegate_fits(const zend_function *func, const zend_string *fi
 static zend_function *sharp_delegate_method(const zend_execute_data *caller, zend_class_entry *ce,
 	const sharp_type *arguments, zend_string *class_name, zend_string *name, zend_string **declared)
 {
-	zend_class_entry *declaring = zend_lookup_class(class_name);
-	zend_function *func = declaring ? sharp_method_named(declaring, name) : NULL;
+	zend_function *func = sharp_declared_method(class_name, name);
 	if (!func) {
-		zend_throw_error(NULL, "Call to undefined method %s::%s()", ZSTR_VAL(class_name), ZSTR_VAL(name));
 		return NULL;
 	}
 	if (!sharp_reaches_method(caller, func, name)) {
@@ -12083,25 +12184,110 @@ static zend_function *sharp_delegate_accessor(const zend_execute_data *caller, z
 	return func;
 }
 
+/* Marks each type parameter in `node` that `names`, of `length` bytes, names, joined by `, `, as the `#i` of its index
+ * i, so sharp_type_node_substitute replaces it with a method's own type argument at that index. */
+static void sharp_type_node_name_method_parameters(sharp_type_node *node, const char *names, size_t length)
+{
+	if (node->kind == SHARP_TYPE_PARAMETER) {
+		const char *end = names + length;
+		uint32_t index = 1;
+		for (const char *at = names; at < end; index++) {
+			const char *comma = memchr(at, ',', end - at);
+			const char *name_end = comma ? comma : end;
+			if ((size_t) (name_end - at) == node->name_length && memcmp(at, node->name, node->name_length) == 0) {
+				node->method_parameter = index;
+				return;
+			}
+			at = comma ? comma + 2 : end;
+		}
+	}
+	for (sharp_type_node *member = node->first; member; member = member->next) {
+		sharp_type_node_name_method_parameters(member, names, length);
+	}
+}
+
+/* Gives a delegate of the generic method `func`, read on a class value of `ce` whose type arguments are `arguments`, the
+ * type arguments `given`, the class values `makeGenericMethod` checked, in `*method_arguments`: those of `ce`'s type
+ * parameters first for a static method of a generic class, whose ZEND_SHARP_RECV_TYPE_ARGS spells their bounds too,
+ * then `given`. Its function type `*declared` becomes the one each of its own type parameters closes to. A method that
+ * declares none keeps both. False with the ValueError of a generic method `makeGenericMethod` gave no type arguments. */
+static bool sharp_delegate_close(const zend_function *func, const zend_class_entry *ce, const sharp_type *arguments,
+	HashTable *given, zend_string **declared, const sharp_type **method_arguments)
+{
+	const char *names;
+	size_t length;
+	uint32_t count = sharp_method_parameter_names(func, &names, &length);
+	if (!count) {
+		return true;
+	}
+	if (!given || zend_hash_num_elements(given) != count) {
+		sharp_delegate_refuse(func, "is generic, and was given no type arguments: call makeGenericMethod first.");
+		return false;
+	}
+	smart_str own = {0};
+	zval *argument;
+	ZEND_HASH_FOREACH_VAL(given, argument) {
+		const sharp_type *type = Z_TYPE_P(argument) == IS_STRING ? sharp_class_value_of(Z_STR_P(argument)) : NULL;
+		if (!type) {
+			smart_str_free(&own);
+			if (!EG(exception)) {
+				zend_argument_type_error(5, "must be a list of class values");
+			}
+			return false;
+		}
+		if (own.s) {
+			smart_str_appends(&own, ", ");
+		}
+		smart_str_append(&own, type->text);
+	} ZEND_HASH_FOREACH_END();
+	smart_str_0(&own);
+
+	sharp_type_reader reader = sharp_type_reader_of(NULL, 0, zend_arena_create(1024));
+	const zend_op *receive = zend_sharp_type_arguments_receive(&func->op_array);
+	smart_str all = {0};
+	if (receive && sharp_type_node_list(Z_STR_P(RT_CONSTANT(receive, receive->op1)), &reader)->count > count) {
+		smart_str_append(&all, (arguments ? arguments : sharp_class_bounds(ce))->text);
+		smart_str_appends(&all, ", ");
+	}
+	smart_str_append_smart_str(&all, &own);
+	smart_str_0(&all);
+	*method_arguments = sharp_type_list(ZSTR_VAL(all.s), ZSTR_LEN(all.s));
+	smart_str_free(&all);
+
+	sharp_type_node *type = sharp_type_text_read(ZSTR_VAL(*declared), ZSTR_LEN(*declared), &reader);
+	sharp_type_node_name_method_parameters(type, names, length);
+	sharp_type_node *closed = sharp_type_node_substitute(type, NULL, sharp_type_node_list(own.s, &reader), false, &reader);
+	ZEND_ASSERT(closed && *method_arguments);
+	zend_string_release_ex(*declared, false);
+	*declared = zend_string_init(closed->text, closed->length, false);
+	smart_str_free(&own);
+	zend_arena_destroy(reader.arena);
+
+	return true;
+}
+
 /* Spec section 25: `Method.createDelegate<TFunction>()`, or `Method.createInvoker<TFunction>()` when it `spreads`, as
  * `member` names it, a value of the function type `type` that calls the method `method` that `class` declares, or the
  * accessor a `Property.getter()` or `Property.setter()` names, `$total::get`. An instance one takes its receiver, of
  * `read_on`, the class value its Method was read from, as the type's first parameter, and a static one runs on
  * `read_on`. An invoker takes the member's arguments as one list after that. The caller reaches the member as a direct
  * use would. A member whose parameters, result or effects don't fit the type, see sharp_delegate_fits, is a ValueError,
- * so the type alone says what a call of the value has, and the checker types the call by it. */
+ * so the type alone says what a call of the value has, and the checker types the call by it. A generic method runs with
+ * `given`, the type arguments `makeGenericMethod` gave its Method, see sharp_delegate_close. */
 static void sharp_delegate_make(INTERNAL_FUNCTION_PARAMETERS, const char *member, bool spreads)
 {
 	zend_string *read_on;
 	zend_string *class_name;
 	zend_string *name;
 	zend_string *value;
+	HashTable *given;
 
-	ZEND_PARSE_PARAMETERS_START(4, 4)
+	ZEND_PARSE_PARAMETERS_START(5, 5)
 		Z_PARAM_STR(read_on)
 		Z_PARAM_STR(class_name)
 		Z_PARAM_STR(name)
 		Z_PARAM_STR(value)
+		Z_PARAM_ARRAY_HT(given)
 	ZEND_PARSE_PARAMETERS_END();
 
 	const sharp_type *type = sharp_class_value_of(value);
@@ -12124,7 +12310,9 @@ static void sharp_delegate_make(INTERNAL_FUNCTION_PARAMETERS, const char *member
 	zend_function *func = accessor >= 0 ? sharp_delegate_accessor(caller, ce, arguments, property, accessor, &declared)
 		: sharp_delegate_method(caller, ce, arguments, class_name, name, &declared);
 	bool is_static = func && (func->common.fn_flags & ZEND_ACC_STATIC);
-	if (!func || !sharp_delegate_fits(func, file, declared, is_static ? NULL : read_on, type, spreads)) {
+	const sharp_type *method_arguments = NULL;
+	if (!func || (accessor < 0 && !sharp_delegate_close(func, ce, arguments, given, &declared, &method_arguments))
+		|| !sharp_delegate_fits(func, file, declared, is_static ? NULL : read_on, type, spreads)) {
 		if (property) {
 			zend_string_release_ex(property, false);
 		}
@@ -12146,6 +12334,7 @@ static void sharp_delegate_make(INTERNAL_FUNCTION_PARAMETERS, const char *member
 	delegate->property = property;
 	delegate->accessor = accessor;
 	delegate->spreads = spreads;
+	delegate->method_arguments = method_arguments;
 	zend_create_fake_closure(return_value, sharp_delegate_call, sharp_ce_delegate, sharp_ce_delegate, &object);
 	zval_ptr_dtor(&object);
 }
@@ -12158,6 +12347,110 @@ ZEND_FUNCTION(Sharp_Internal_createDelegate)
 ZEND_FUNCTION(Sharp_Internal_createInvoker)
 {
 	sharp_delegate_make(INTERNAL_FUNCTION_PARAM_PASSTHRU, "createInvoker", true);
+}
+
+/* Spec section 25: `Method.typeParameters()`, the type parameters the method `method` that `class` declares declares of
+ * its own, each the class value of a TypeParameter with its name and its bound, as `Class<T>.typeParameters()` gives a
+ * class's. A method that declares none gives none. */
+ZEND_FUNCTION(Sharp_Internal_methodTypeParameters)
+{
+	zend_string *class_name;
+	zend_string *name;
+
+	ZEND_PARSE_PARAMETERS_START(2, 2)
+		Z_PARAM_STR(class_name)
+		Z_PARAM_STR(name)
+	ZEND_PARSE_PARAMETERS_END();
+
+	zend_function *func = sharp_declared_method(class_name, name);
+	if (!func) {
+		RETURN_THROWS();
+	}
+	array_init(return_value);
+	smart_str text = {0};
+	sharp_method_parameters(&text, func);
+	smart_str_0(&text);
+	sharp_add_parameters(return_value, &text);
+	smart_str_free(&text);
+}
+
+/* Spec section 25: the type arguments `Method.makeGenericMethod(arguments)` gives the method `method` that `class`
+ * declares, `arguments`, class values, as its Method keeps them, so a delegate or an invoker of it runs the method with
+ * them, see sharp_delegate_close. Throws InvalidArgumentException, as makeGenericType does, when `arguments` has another
+ * count than the method has type parameters of its own, and when an argument falls outside its parameter's bound, each
+ * message naming the method as sharp_delegate_name does. */
+ZEND_FUNCTION(Sharp_Internal_makeGenericMethod)
+{
+	zend_string *class_name;
+	zend_string *name;
+	HashTable *given;
+
+	ZEND_PARSE_PARAMETERS_START(3, 3)
+		Z_PARAM_STR(class_name)
+		Z_PARAM_STR(name)
+		Z_PARAM_ARRAY_HT(given)
+	ZEND_PARSE_PARAMETERS_END();
+
+	zend_function *func = sharp_declared_method(class_name, name);
+	if (!func) {
+		RETURN_THROWS();
+	}
+	const char *names;
+	size_t length;
+	uint32_t arity = sharp_method_parameter_names(func, &names, &length);
+	smart_str method = {0};
+	sharp_delegate_name(&method, func);
+	smart_str_0(&method);
+	if (zend_hash_num_elements(given) != arity) {
+		zend_throw_exception_ex(spl_ce_InvalidArgumentException, 0,
+			"`%s` takes %" PRIu32 " type argument%s, and makeGenericMethod gave it %" PRIu32,
+			ZSTR_VAL(method.s), arity, arity == 1 ? "" : "s", zend_hash_num_elements(given));
+		smart_str_free(&method);
+		RETURN_THROWS();
+	}
+	smart_str text = {0};
+	zval *argument;
+	ZEND_HASH_FOREACH_VAL(given, argument) {
+		const sharp_type *argument_type = Z_TYPE_P(argument) == IS_STRING ? sharp_class_value_of(Z_STR_P(argument)) : NULL;
+		if (!argument_type) {
+			smart_str_free(&text);
+			smart_str_free(&method);
+			if (!EG(exception)) {
+				zend_argument_type_error(3, "must be a list of class values");
+			}
+			RETURN_THROWS();
+		}
+		if (text.s) {
+			smart_str_appends(&text, ", ");
+		}
+		smart_str_append(&text, argument_type->text);
+	} ZEND_HASH_FOREACH_END();
+	smart_str_0(&text);
+	sharp_type_reader reader = sharp_type_reader_of(NULL, 0, zend_arena_create(1024));
+	bool fits = true;
+	if (text.s) {
+		sharp_type_node *bound = sharp_method_bounds(func, arity, &reader);
+		for (sharp_type_node *made = sharp_type_node_list(text.s, &reader)->first; fits && made && bound;
+				made = made->next, bound = bound->next) {
+			fits = sharp_type_fits(made, bound, &reader);
+		}
+	}
+	zend_arena_destroy(reader.arena);
+	if (!fits) {
+		zend_throw_exception_ex(spl_ce_InvalidArgumentException, 0,
+			"`%s<%s>` gives `%s` type arguments outside the bounds of its type parameters", ZSTR_VAL(method.s),
+			ZSTR_VAL(text.s), ZSTR_VAL(method.s));
+		smart_str_free(&text);
+		smart_str_free(&method);
+		RETURN_THROWS();
+	}
+	smart_str_free(&text);
+	smart_str_free(&method);
+	array_init_size(return_value, zend_hash_num_elements(given));
+	ZEND_HASH_FOREACH_VAL(given, argument) {
+		Z_TRY_ADDREF_P(argument);
+		zend_hash_next_index_insert_new(Z_ARRVAL_P(return_value), argument);
+	} ZEND_HASH_FOREACH_END();
 }
 
 /* The function `delegate` runs on `receiver`: the receiver's override of its method unless that is private, or its
@@ -12240,7 +12533,8 @@ static void sharp_delegate_run(const sharp_delegate *delegate, zval *arguments, 
 			sharp_static_accessor_call(delegate->scope, func, delegate->ce, delegate->property, count ? arguments : NULL,
 				return_value);
 		} else {
-			zend_call_known_function(func, NULL, delegate->ce, return_value, count, arguments, NULL);
+			zend_call_known_function_with_type_arguments(func, NULL, delegate->ce, return_value, count, arguments,
+				delegate->method_arguments);
 		}
 		return;
 	}
@@ -12259,7 +12553,8 @@ static void sharp_delegate_run(const sharp_delegate *delegate, zval *arguments, 
 		RETURN_THROWS();
 	}
 	if (!delegate->property) {
-		zend_call_known_function(func, receiver, receiver->ce, return_value, count - 1, arguments + 1, NULL);
+		zend_call_known_function_with_type_arguments(func, receiver, receiver->ce, return_value, count - 1, arguments + 1,
+			delegate->method_arguments);
 	} else if (delegate->accessor == ZEND_PROPERTY_HOOK_GET) {
 		zval value;
 		zval *read = zend_read_property_ex(delegate->scope, receiver, delegate->property, false, &value);

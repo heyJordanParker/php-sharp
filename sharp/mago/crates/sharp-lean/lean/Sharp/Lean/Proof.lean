@@ -1,5 +1,11 @@
-import Lean
 import Sharp.Lean.Law
+import Lean.Elab.Tactic.BuiltinTactic
+import Lean.Elab.Tactic.Simp
+import Lean.Elab.Tactic.Omega
+import Lean.Elab.Tactic.Grind
+import Lean.Elab.Tactic.Decide
+import Lean.Elab.Tactic.Split
+import Lean.Elab.Tactic.Unfold
 
 /-!
 The steps of the proof Mago writes for a PHP# law, from its body or, for a law without one, from its claim alone.

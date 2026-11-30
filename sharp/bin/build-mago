@@ -18,10 +18,12 @@ set -euo pipefail
 # job builds one engine, which mago links too and the suite runs on, and on Linux BUILD_LINUX does too, with the shared
 # libphp.so sharp/bin/hosts builds FrankenPHP against (#955). `--test-run` builds the mago of the test-run
 # profile, which behaves as release's without its fat LTO, as sharp/mago/Cargo.toml explains, into test-run/mago, for
-# sharp/bin/check. `--cargo-tests` builds and runs the tests cargo builds only as it runs them: the doc tests, and
-# mago-codex's property tests, which build with a feature of their own. `--crate <package>` builds and runs the
-# package's integration test, as `--test` names it, then the package's clippy, so a builder's loop on one crate is in
-# the build record and keeps its units.
+# sharp/bin/check. `--profiling` builds that mago with the line tables a profiler reads, in a profile of its own, into
+# profiling/mago, with any further cargo arguments, such as `--features dhat-heap`, so a profiling build never starts
+# new incremental folders in test-run's (#1323). `--cargo-tests` builds and runs the tests cargo builds only as it runs
+# them: the doc tests, and mago-codex's property tests, which build with a feature of their own. `--crate <package>`
+# builds and runs the package's integration test, as `--test` names it, then the package's clippy, so a builder's loop
+# on one crate is in the build record and keeps its units.
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 # Each run leaves its line in the build record, with each step's under it, see sharp/bin/record.
 [[ ${SHARP_RECORDED:-} == sharp/bin/build-mago ]] || exec "$root/sharp/bin/record" sharp/bin/build-mago -- "$0" "$@"
@@ -29,7 +31,7 @@ record="$root/sharp/bin/record"
 mode=tests
 debug=false
 case ${1:-} in
-  --bin | --engine | --test-run | --cargo-tests) mode=${1#--}; shift ;;
+  --bin | --engine | --test-run | --profiling | --cargo-tests) mode=${1#--}; shift ;;
   --crate)
     mode=crate
     package=${2:?--crate names the package whose tests and clippy it runs}
@@ -482,9 +484,9 @@ fi
 # Each kind of build keeps cargo's messages about it in a file of its own under $target, one JSON object per line, among
 # them every file it made or found fresh and the folder each build script wrote, while the diagnostics print as cargo
 # prints them: build.json, whose test binaries sharp/bin/test runs, as a CI job does on another job's build with
-# sharp/bin/test --no-build, bin.json, test-run.json, cargo-tests.json and crate-<package>.json. So no build overwrites
-# another kind's file, and the prune keeps every unit each one names. A failed build leaves no file, so no run takes a
-# build that failed for one that passed.
+# sharp/bin/test --no-build, bin.json, test-run.json, profiling.json, cargo-tests.json and crate-<package>.json. So no
+# build overwrites another kind's file, and the prune keeps every unit each one names. A failed build leaves no file, so
+# no run takes a build that failed for one that passed.
 case $mode in
   tests) messages=$target/build.json ;;
   crate) messages=$target/crate-$package.json ;;
@@ -522,8 +524,8 @@ case $mode in
   bin)
     cargo_in_target test --workspace --no-run --test suite "$@" > "$messages.part.$$"
     ;;
-  test-run)
-    cargo_in_target build --profile test-run --bin mago "$@" > "$messages.part.$$"
+  test-run | profiling)
+    cargo_in_target build --profile "$mode" --bin mago "$@" > "$messages.part.$$"
     ;;
   cargo-tests)
     # Both runs run, and the build fails when either did.

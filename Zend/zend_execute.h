@@ -48,6 +48,24 @@ ZEND_API void zend_init_code_execute_data(zend_execute_data *execute_data, zend_
 ZEND_API void zend_execute(zend_op_array *op_array, zval *return_value);
 ZEND_API void execute_ex(zend_execute_data *execute_data);
 ZEND_API void execute_internal(zend_execute_data *execute_data, zval *return_value);
+/* PHP#: zend_call_known_function with positional `params` only, which gives a generic method its own type arguments
+ * `type_arguments` as a PHP# call gives them, see zend_call_function_with_type_arguments. */
+struct _sharp_type;
+ZEND_API void zend_call_known_function_with_type_arguments(
+	zend_function *fn, zend_object *object, zend_class_entry *called_scope, zval *retval_ptr,
+	uint32_t param_count, zval *params, const struct _sharp_type *type_arguments);
+
+/* PHP#: the ZEND_SHARP_RECV_TYPE_ARGS of a generic method, `op_array`, which follows its RECVs, see
+ * zend_compile_sharp_recv_type_args: its CONST op1 spells the bounds of its type parameters, after those of its class's
+ * for a static method of a generic class, and its result is the hidden CV that holds its type arguments. NULL for any
+ * other function. */
+static zend_always_inline const zend_op *zend_sharp_type_arguments_receive(const zend_op_array *op_array)
+{
+	const zend_op *receive = op_array->opcodes + op_array->num_args
+		+ ((op_array->fn_flags & ZEND_ACC_VARIADIC) != 0);
+
+	return receive->opcode == ZEND_SHARP_RECV_TYPE_ARGS && receive->op1_type == IS_CONST ? receive : NULL;
+}
 ZEND_API bool zend_is_valid_class_name(zend_string *name);
 ZEND_API zend_class_entry *zend_lookup_class(zend_string *name);
 ZEND_API zend_class_entry *zend_lookup_class_ex(zend_string *name, zend_string *lcname, uint32_t flags);

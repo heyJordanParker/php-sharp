@@ -24016,6 +24016,36 @@ fn a_null_safe_call_and_a_map_of_floats_check_their_results() {
 }
 
 /// ```php
+/// return $type === null && $value !== null;
+/// ```
+///
+/// Spec section 19: no value but `null` equals `null`, so `== null` and `!= null` are PHP's `===` and `!==` on any value,
+/// a class value and a value of a type parameter included, and run no `\Sharp\Internal\equals`.
+#[test]
+fn equality_with_null_is_identity_for_a_class_value_and_a_type_parameter() {
+    let lowered = Lowered::new(
+        "namespace App;\n\npublic class Report\n{\n    public static bool run<T>(Class<Object>? type, T value) => type == null && value != null;\n}\n",
+    );
+
+    assert_eq!(
+        lowered.body(),
+        indoc! {r#"
+            STMT_LIST
+              RETURN
+                AND
+                  BINARY_OP [16]
+                    VAR
+                      ZVAL "type"
+                    ZVAL null
+                  BINARY_OP [17]
+                    VAR
+                      ZVAL "value"
+                    ZVAL null
+        "#}
+    );
+}
+
+/// ```php
 /// $b = \Sharp\Internal\equals($kind, $other); $b = !\Sharp\Internal\equals($kind, $other);
 /// return $b && \Sharp\Internal\contains($kinds, $kind);
 /// ```
