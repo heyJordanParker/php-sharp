@@ -27,10 +27,11 @@ use mago_extension::Hosts;
 pub const NO_DEADLINE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// A `mago analyze --watch` that a test reads the log of as the watch writes it, so the test waits for the watch's own
-/// events and never for wall time. Dropping it kills the watch.
+/// events, each wait ending at the watch's deadline. Dropping it kills the watch.
 pub struct Watch {
     child: Child,
     log: Arc<(Mutex<Log>, Condvar)>,
+    deadline: Duration,
 }
 
 /// What a watch wrote to its stderr so far, and whether it closed it.
@@ -41,8 +42,8 @@ struct Log {
 }
 
 impl Watch {
-    /// Starts the watch `command` runs, with its stderr read line by line.
-    pub fn start(command: &mut Command) -> Self {
+    /// Starts the watch `command` runs, with its stderr read line by line, each of whose waits ends at `deadline`.
+    pub fn start(command: &mut Command, deadline: Duration) -> Self {
         let mut child = process::spawn(command.stderr(Stdio::piped())).unwrap();
         let mut stderr = BufReader::new(child.stderr.take().unwrap());
         let log = Arc::new((Mutex::new(Log::default()), Condvar::new()));
@@ -59,13 +60,16 @@ impl Watch {
             wrote.notify_all();
         });
 
-        Self { child, log }
+        Self { child, log, deadline }
     }
 
-    /// Waits until `done` holds of the watch's log, and returns whether it did before the watch closed its stderr.
+    /// Waits until `done` holds of the watch's log, and returns whether it did before the watch closed its stderr and
+    /// before its deadline.
     pub fn until(&self, done: impl Fn(&str) -> bool) -> bool {
         let (log, wrote) = &*self.log;
-        let log = wrote.wait_while(log.lock().unwrap(), |log| !log.closed && !done(&log.text)).unwrap();
+        let (log, _) = wrote
+            .wait_timeout_while(log.lock().unwrap(), self.deadline, |log| !log.closed && !done(&log.text))
+            .unwrap();
 
         done(&log.text)
     }
