@@ -29,9 +29,8 @@ check that has none stopped. A runner that answers on one thread stopped in a ge
 the next runner gets the module among the request's stopped ones, which refuse each check that reaches them without
 elaborating them again.
 -/
-import Lean
-import Sharp.Lean.Law
 import Sharp.Lean.Proof
+import Lean.Elab.Frontend
 
 open Lean Elab
 
