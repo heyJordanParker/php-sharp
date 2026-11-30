@@ -721,7 +721,6 @@ impl<'configuration> Session<'configuration> {
         let analysis = self.server.analyze()?;
         let database = self.server.database().read_only();
         let issues = keys(&self.server, prover.hidden.shown(analysis.issues, &database));
-        let stamps = unit::Stamps::new(&prover.root);
         let ((compilations, _), _) = self.server.compile(
             Folder {
                 last: &CompiledFiles::default(),
@@ -730,7 +729,7 @@ impl<'configuration> Session<'configuration> {
                 write: &|_, _| (),
             },
             None,
-            |path| stamps.stamp(path),
+            |path| unit::stamp(&prover.root, path),
             |_, _, _| Ok(Default::default()),
             crate::consts::BUILD_ID,
             &prover.standard_library,

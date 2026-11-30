@@ -51,16 +51,12 @@ use mago_sharp_bridge::unit::restamp;
 use mago_sharp_bridge::unit::sharp_input;
 use mago_sharp_bridge::unit::sharp_unit_header;
 use mago_sharp_bridge::unit::source_hash;
+use mago_sharp_bridge::unit::stamp;
 use mago_word::word;
 use xxhash_rust::xxh3::xxh3_128;
 
 /// An abstract class, which has no `parse`, so the unit holds only what the source writes.
 const SOURCE: &str = "namespace App.Tenant;\n\nabstract class Report\n{\n    public string title()\n    {\n        return \"weekly\";\n    }\n}\n";
-
-/// The stamp of the input at `path` under `root`, as a run's [`Stamps`] takes it.
-fn stamp(root: &Path, path: &[u8]) -> Result<Option<Input>, DatabaseError> {
-    Stamps::new(root).stamp(path)
-}
 
 /// The unit the bridge lowers from `source`, which the checker accepts.
 fn lowered(source: &str) -> Unit {
