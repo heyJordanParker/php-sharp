@@ -108,6 +108,12 @@ impl Clock for FakeClock {
     }
 }
 
+/// How long a test waits for a watch to report the change it made.
+///
+/// FSEvents on a loaded Mac can deliver no event for a minute after its stream starts, so a watch hears of the change
+/// only from a later cookie, and the test fails with the watch's log in place of holding its job (#1042).
+pub const WATCH_DEADLINE: Duration = Duration::from_mins(3);
+
 /// The first and the longest pause between two looks of [`poll_until`].
 const FIRST_POLL: Duration = Duration::from_millis(1);
 const LONGEST_POLL: Duration = Duration::from_millis(100);

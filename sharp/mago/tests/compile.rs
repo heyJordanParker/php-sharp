@@ -6,6 +6,7 @@ use std::process::Command;
 use std::process::Output;
 use std::process::Stdio;
 
+use mago_database::clock::WATCH_DEADLINE;
 use mago_database::clock::poll_until;
 use mago_database::process;
 use mago_sharp_bridge::unit::CURRENT_GENERATION;
@@ -22,7 +23,6 @@ use mago_sharp_bridge::unit::source_hash;
 use mago_sharp_bridge::unit::stamp;
 
 use crate::common;
-use crate::common::WATCH_DEADLINE;
 use crate::common::Watch;
 use crate::common::compiling::LAWFUL_MONEY;
 use crate::common::compiling::LEGACY;

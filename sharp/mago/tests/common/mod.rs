@@ -26,11 +26,6 @@ use mago_extension::Hosts;
 /// machine never reaches it, where `Duration::MAX` would overflow the engine's clock.
 pub const NO_DEADLINE: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// How long a [`Watch::until`] waits for what its test waits for: FSEvents on a loaded Mac can lose an event without a
-/// flag, so a watch never hears of the change its test made, and the test fails with the watch's log in place of
-/// holding its job (#1042).
-pub const WATCH_DEADLINE: Duration = Duration::from_secs(180);
-
 /// A `mago analyze --watch` that a test reads the log of as the watch writes it, so the test waits for the watch's own
 /// events, each wait ending at the watch's deadline. Dropping it kills the watch.
 pub struct Watch {
