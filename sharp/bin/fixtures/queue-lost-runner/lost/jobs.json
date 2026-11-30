@@ -506,7 +506,7 @@
       },
       {
         "id": 139587195999,
-        "name": "MACOS / x86_64-unknown-linux-gnu (ubuntu-24.04)",
+        "name": "MACOS / x86_64-unknown-linux-gnu (ubuntu-22.04)",
         "conclusion": "success",
         "steps": [
           {
