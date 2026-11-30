@@ -1,6 +1,6 @@
 use std::fmt::Display;
 
-use foldhash::fast::RandomState;
+use foldhash::fast::FixedState;
 use indexmap::IndexMap;
 
 use mago_span::HasSpan;
@@ -459,9 +459,9 @@ fn get_named_static_class_type(class_type: &StaticClassType) -> Option<&TNamedOb
 pub(super) fn get_class_template_parameters_from_result(
     template_result: &TemplateResult,
     context: &Context<'_, '_>,
-) -> IndexMap<Word, Vec<GenericTemplate>, RandomState> {
-    let mut class_generic_parameters: IndexMap<Word, Vec<GenericTemplate>, RandomState> =
-        IndexMap::with_hasher(RandomState::default());
+) -> IndexMap<Word, Vec<GenericTemplate>, FixedState> {
+    let mut class_generic_parameters: IndexMap<Word, Vec<GenericTemplate>, FixedState> =
+        IndexMap::with_hasher(FixedState::default());
 
     for (template_name, type_map) in &template_result.lower_bounds {
         for (generic_parent, lower_bounds) in type_map {
@@ -498,7 +498,7 @@ pub(super) fn refine_template_result_for_function_like<'ctx>(
     base_class_metadata: Option<&'ctx ClassLikeMetadata>,
     calling_class_like_metadata: Option<&'ctx ClassLikeMetadata>,
     function_like_metadata: &'ctx FunctionLikeMetadata,
-    class_template_parameters: &IndexMap<Word, Vec<GenericTemplate>, RandomState>,
+    class_template_parameters: &IndexMap<Word, Vec<GenericTemplate>, FixedState>,
 ) {
     if !template_result.template_types.is_empty() {
         return;
@@ -528,5 +528,5 @@ pub(super) fn refine_template_result_for_function_like<'ctx>(
                     .collect(),
             )
         })
-        .collect::<IndexMap<_, _, RandomState>>();
+        .collect::<IndexMap<_, _, FixedState>>();
 }

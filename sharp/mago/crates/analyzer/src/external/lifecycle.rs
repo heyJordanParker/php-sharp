@@ -164,7 +164,7 @@ pub struct FileAnalysisSnapshot {
     encoded_target_source: Box<[Value]>,
     encoded_target_analysis: Box<[Value]>,
     encoded_types: Box<[Value]>,
-    expression_types: HashMap<(u32, u32), Range<usize>>,
+    expression_types: std::collections::HashMap<(u32, u32), Range<usize>, foldhash::fast::FixedState>,
     inferred_return_types: Vec<Range<usize>>,
     inferred_yield_key_types: Vec<Range<usize>>,
     inferred_yield_value_types: Vec<Range<usize>>,
@@ -528,8 +528,10 @@ impl FileAnalysisSnapshot {
 
         let mut writer = ValueWriter::new();
         let mut type_handles = Vec::new();
-        let mut expression_types =
-            HashMap::with_capacity_and_hasher(artifacts.expression_types.len(), foldhash::fast::RandomState::default());
+        let mut expression_types = std::collections::HashMap::with_capacity_and_hasher(
+            artifacts.expression_types.len(),
+            foldhash::fast::FixedState::default(),
+        );
         for (span, union) in &artifacts.expression_types {
             expression_types.insert(
                 *span,

@@ -1,5 +1,5 @@
 use foldhash::HashMap;
-use foldhash::fast::RandomState;
+use foldhash::fast::FixedState;
 use indexmap::IndexMap;
 
 use mago_codex::metadata::CodebaseMetadata;
@@ -161,7 +161,7 @@ pub(crate) fn resolve_template_parameter(
 
 fn expand_type(
     input_type_extends: &TUnion,
-    template_extended_parameters: &WordMap<IndexMap<Word, TUnion, RandomState>>,
+    template_extended_parameters: &WordMap<IndexMap<Word, TUnion, FixedState>>,
     static_class_name: Word,
     static_class_template_types: &TemplateTypes,
 ) -> Vec<TAtomic> {

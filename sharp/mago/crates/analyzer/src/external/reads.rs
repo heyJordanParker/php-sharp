@@ -7,7 +7,7 @@ use std::hash::Hasher;
 
 use foldhash::HashMap;
 use foldhash::HashSet;
-use foldhash::fast::RandomState;
+use foldhash::fast::FixedState;
 
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::symbol::SymbolIdentifier;
@@ -56,7 +56,7 @@ pub struct ExtensionReads {
     pub code: FileReads,
     /// How many entries of each worker's class log the callbacks read, by the id the worker drew at its start: a
     /// callback may keep what any class its worker loaded before it ran left behind.
-    pub classes: StableMap<u64, u32, RandomState>,
+    pub classes: StableMap<u64, u32, FixedState>,
 }
 
 impl ExtensionReads {
@@ -75,7 +75,7 @@ impl ExtensionReads {
 }
 
 /// Notes that callbacks read `worker`'s class log up to `end`, the furthest end any of them read.
-fn read_to(classes: &mut HashMap<u64, u32>, worker: u64, end: u32) {
+fn read_to(classes: &mut StableMap<u64, u32, FixedState>, worker: u64, end: u32) {
     let read = classes.entry(worker).or_default();
     *read = (*read).max(end);
 }
@@ -131,7 +131,7 @@ pub(super) struct RecordedReads {
 struct ReadLists {
     issues: HashSet<(u64, u32)>,
     code: HashSet<(u64, u32)>,
-    classes: HashMap<u64, u32>,
+    classes: StableMap<u64, u32, FixedState>,
 }
 
 impl RecordedReads {
@@ -196,11 +196,8 @@ impl RecordedReads {
 
         let mut session = SessionReads::default();
         for (file_id, lists) in &self.files {
-            let reads = ExtensionReads {
-                issues: join(&lists.issues),
-                code: join(&lists.code),
-                classes: lists.classes.clone().into(),
-            };
+            let reads =
+                ExtensionReads { issues: join(&lists.issues), code: join(&lists.code), classes: lists.classes.clone() };
             match file_id {
                 Some(file_id) => {
                     session.files.insert(*file_id, reads);
@@ -251,7 +248,7 @@ impl ClassLoads {
 /// Each worker's class log, as far as responses reported it, by the id the worker drew at its start, which encodes in
 /// the order of the ids.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ClassLogs(StableMap<u64, Vec<Word>, RandomState>);
+pub struct ClassLogs(StableMap<u64, Vec<Word>, FixedState>);
 
 impl ClassLogs {
     /// Places the entries `loads` reports in their worker's log.
@@ -296,9 +293,9 @@ pub struct FileReads {
     /// The class-likes, functions, and constants they read, keyed as the reference graph keys
     /// top-level symbols. A class-like stands for its members too: the invalidation cascade marks a
     /// class-like invalid when any of its members or ancestors changes signature.
-    pub symbols: StableSet<SymbolIdentifier, RandomState>,
+    pub symbols: StableSet<SymbolIdentifier, FixedState>,
     /// The sets of names they read whole.
-    pub listings: StableSet<Listing, RandomState>,
+    pub listings: StableSet<Listing, FixedState>,
 }
 
 /// A set of names a hook or provider read whole, which changes when a name joins or leaves it.

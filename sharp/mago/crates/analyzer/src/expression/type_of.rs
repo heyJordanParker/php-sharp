@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use foldhash::HashMap;
-use foldhash::fast::RandomState;
+use foldhash::fast::FixedState;
 use indexmap::IndexMap;
 
 use mago_codex::reference::ReferenceOrigin;
@@ -133,7 +133,7 @@ fn class_value<'ctx>(
             display_class_like_name(context, class),
             metadata.name_span.unwrap_or(metadata.span),
             &metadata.template_types,
-            &mut TemplateResult::new(IndexMap::with_hasher(RandomState::default()), HashMap::default()),
+            &mut TemplateResult::new(IndexMap::with_hasher(FixedState::default()), HashMap::default()),
         );
         let class = TAtomic::Object(TObject::Named(TNamedObject::new_with_type_parameters(class, type_arguments)));
         if metadata.flags.is_sharp() && !metadata.template_types.is_empty() {
