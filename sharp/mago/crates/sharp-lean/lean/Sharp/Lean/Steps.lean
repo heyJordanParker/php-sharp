@@ -9,12 +9,12 @@ lemma with the set of each pass that rewrites with it, so the library builds eac
 where a `simp_all only` that listed the lemmas built each one's again on every call.
 -/
 
-/-- The lemmas of the fixed steps' first two passes: the monad's steps, a law's claim and the choices it makes, and the
+/-- The lemmas of the fixed steps' first pass: the monad's steps, a law's claim and the choices it makes, and the
 facts a case holds, split into one fact for each branch and each value. An int step stays folded, so two steps that
 compute from the same values stay one term. -/
 register_simp_attr sharp_step
 
-/-- The lemmas of the fixed steps' third pass and of their last rewrite of a goal the passes leave open: those of
+/-- The lemmas of the fixed steps' second pass and of their last rewrite of a goal the passes leave open: those of
 `sharp_step` and the ones that read an int step as the `Int` it gives. -/
 register_simp_attr sharp_full
 
