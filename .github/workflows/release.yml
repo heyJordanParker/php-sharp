@@ -192,20 +192,11 @@ jobs:
   # acquired by Runner of type hosted even after multiple attempts", for macOS arm64's capacity, so a release that waits
   # on it can't publish. And glibc 2.39 or later Linux on arm64 and x86_64, each built on an Ubuntu 24.04 runner of its
   # own architecture, which builds the PHP# engine mago links from 24.04's static archives, as BUILD_MAGO_ENGINE does.
-  #
-  # `pgo: true` builds with profile-guided optimization, with the profile profile.yml trained on corpus/ and published
-  # last. Only aarch64-apple-darwin sets it. On the M2 Max, fat LTO with one codegen unit and a profile analyzed and
-  # compiled a 14,860-file vendor tree in 15% fewer instructions and 15 to 19% fewer CPU-seconds than a thin-LTO build
-  # of the same source with 16 units, and a 1,536-file PHP# project in 1.6 to 2.4% fewer instructions. The release
-  # trains no profile of its own, as Chromium's release builds compile with a published one: the instrumented build and
-  # the training took 15.5 of the Mac build's 32.5 to 33.7 minutes, on the one Mac every landing's MAC_TESTS waits for
-  # (#1134).
   build:
     name: ${{ matrix.job.target }} (${{ matrix.job.os }})
     runs-on: ${{ matrix.job.os }}
     needs: crate_metadata
     permissions:
-      actions: read
       contents: read
       id-token: write
       attestations: write
@@ -213,7 +204,7 @@ jobs:
       fail-fast: false
       matrix:
         job:
-          - { target: aarch64-apple-darwin, os: macos-arm64-local, pgo: true }
+          - { target: aarch64-apple-darwin, os: macos-arm64-local }
           - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
           - { target: x86_64-unknown-linux-gnu, os: ubuntu-24.04 }
     # The release's version, which mago and the engine read, as the workflow's header explains.
@@ -264,16 +255,6 @@ jobs:
           toolchain: ${{ needs.crate_metadata.outputs.msrv }}
           targets: ${{ matrix.job.target }}
 
-      # cargo install puts cargo-pgo in the runner's CARGO_HOME, which the Mac's runner keeps, so it installs it once.
-      - name: install PGO tools
-        if: matrix.job.pgo
-        shell: bash
-        run: |
-          rustup component add llvm-tools-preview
-          if ! command -v cargo-pgo &>/dev/null; then
-            cargo install cargo-pgo
-          fi
-
       - name: show version information (Rust, cargo, GCC)
         shell: bash
         run: |
@@ -298,45 +279,8 @@ jobs:
         uses: ./.github/actions/setup-lean
 
       - name: build
-        if: ${{ !matrix.job.pgo }}
         shell: bash
         run: cargo build --locked --release --target=${{ matrix.job.target }}
-
-      # The newest profile profile.yml published, the raw profiles of its training run, where cargo pgo optimize reads
-      # them. A release with no published profile fails here and trains none, so no release spends the Mac's 15.5
-      # minutes on one: a dispatch of profile.yml publishes it.
-      - name: Download the newest published profile
-        if: matrix.job.pgo
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          read -r run commit trained < <(gh run list --workflow profile.yml --branch master --status success --limit 1 \
-            --json databaseId,headSha,updatedAt --jq '.[] | "\(.databaseId) \(.headSha) \(.updatedAt)"') || true
-          if [[ -z ${run:-} ]]; then
-            echo "::error::profile.yml published no profile, so the release has none to compile with. Dispatch profile.yml, then release again."
-            exit 1
-          fi
-          gh run download "$run" --name mago-profile --dir "$CARGO_TARGET_DIR/pgo-profiles"
-          echo "PROFILE=profile run $run, trained on $commit at $trained" >> "$GITHUB_ENV"
-          echo "The release compiles with the profile of profile run $run, trained on $commit at $trained."
-
-      # cargo-pgo logs each function the profile lacks, with its module, only at debug level, so the log names the crates
-      # its "PGO profile data was not found" count belongs to (#897), and the count goes in the run's summary. The build
-      # compiles with [profile.release], as profile.yml's instrumented build does: cargo hashes the profile into each
-      # crate's module names, and LLVM finds a local function's profile by its module's name, so an instrumented build
-      # without fat LTO in 16 codegen units left 31,616 functions with no profile on the 0.8.9 release (#897).
-      - name: Build the release mago with the profile
-        if: matrix.job.pgo
-        shell: bash
-        env:
-          RUST_LOG: cargo_pgo=debug
-        run: |
-          cargo pgo optimize build -- --target=${{ matrix.job.target }} 2>&1 | tee "$RUNNER_TEMP/optimize.log"
-          missing=$(sed -n 's/.*PGO profile data was not found for \([0-9]*\) functions.*/\1/p' "$RUNNER_TEMP/optimize.log" | tail -n 1)
-          echo "::notice title=Functions without profile data::${missing:-0}, with the $PROFILE."
-          echo "${missing:-0} functions compiled without profile data, with the $PROFILE." >> "$GITHUB_STEP_SUMMARY"
 
       - name: set binary name
         id: bin

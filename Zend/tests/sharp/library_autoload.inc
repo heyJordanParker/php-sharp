@@ -92,76 +92,70 @@ namespace {
     [, $native, $layout, $version, $class] = $argv;
     Composer\InstalledVersions::$version = $version === 'absent' ? null : $version;
     $root = dirname(__DIR__, 3);
-    $package = sys_get_temp_dir() . "/sharp_library_autoload_{$native}_{$layout}_{$version}_" . strtr($class, '\\', '_') . '_' . ($argv[5] ?? 'app') . '_' . getmypid();
-    @mkdir("$package/vendor/composer", 0777, true);
-    @mkdir("$package/src/App", 0777, true);
-    @mkdir("$package/library/Sharp/Time", 0777, true);
-    @mkdir("$package/library/Sharp/Net", 0777, true);
-    @mkdir("$package/library/Sharp/Text", 0777, true);
-    @mkdir("$package/library/Sharp/IO", 0777, true);
-    @mkdir("$package/library/Sharp/System", 0777, true);
-    @mkdir("$package/library/Sharp/Testing", 0777, true);
-    @mkdir("$package/library/Sharp/Interop", 0777, true);
-    @mkdir("$package/library/Sharp/Internal", 0777, true);
-    @mkdir("$package/library/Sharp/Data", 0777, true);
+    $project = sys_get_temp_dir() . "/sharp_library_autoload_{$native}_{$layout}_{$version}_" . strtr($class, '\\', '_') . '_' . ($argv[5] ?? 'app') . '_' . getmypid();
+    $package = "$project/vendor/heyjordanparker/php-sharp-composer";
+    @mkdir("$project/vendor/composer", 0777, true);
+    @mkdir("$project/src/App", 0777, true);
+    foreach (standard_library($package) as $path => $contents) {
+        is_dir(dirname($path)) || mkdir(dirname($path), recursive: true);
+        file_put_contents($path, $contents);
+    }
     copy("$root/sharp/composer/autoload.php", "$package/autoload.php");
     copy("$root/sharp/composer/require-engine.php", "$package/require-engine.php");
     file_put_contents("$package/composer.json", '{"name": "heyjordanparker/php-sharp-composer"}');
-    foreach (LIBRARY_MODULE as $library) {
-        copy("$root/sharp/composer/library/Sharp/$library.sharp", "$package/library/Sharp/$library.sharp");
-    }
+    file_put_contents("$project/composer.json", '{"type": "library"}' . "\n");
     if ($native === 'engine') {
         copy("$root/sharp/composer/native.php", "$package/native.php");
     } else {
         $bodies = $native === 'missing' ? ['Sharp.Text.StringMembers.missing', 'Sharp.Text.StringMembers.slugOf'] : ['Sharp.Text.StringMembers.slugOf'];
         file_put_contents("$package/native.php", '<?php return ' . var_export(['fingerprint' => '0123456789abcdef0123456789abcdef', 'bodies' => $bodies], true) . ';');
     }
-    file_put_contents("$package/src/App/Clock.sharp", "namespace App;\n\npublic class Clock\n{\n    public string now() => \"noon\";\n}\n");
-    file_put_contents("$package/src/App/Tick.sharp", "namespace App;\n\npublic enum Tick\n{\n    case Later;\n    case Now(string at);\n}\n");
-    file_put_contents("$package/src/App/Timed.sharp", "namespace App;\n\npublic interface Timed\n{\n    string now() => \"default noon\";\n}\n");
-    file_put_contents("$package/src/App/Ticking.sharp", "namespace App;\n\npublic interface Ticking\n{\n    string now();\n}\n");
-    file_put_contents("$package/src/App/Stamp.sharp", "namespace App;\n\nimport Attribute;\n\n[Attribute] public class Stamp\n{\n    public string now() => \"stamped\";\n}\n");
+    file_put_contents("$project/src/App/Clock.sharp", "namespace App;\n\npublic class Clock\n{\n    public string now() => \"noon\";\n}\n");
+    file_put_contents("$project/src/App/Tick.sharp", "namespace App;\n\npublic enum Tick\n{\n    case Later;\n    case Now(string at);\n}\n");
+    file_put_contents("$project/src/App/Timed.sharp", "namespace App;\n\npublic interface Timed\n{\n    string now() => \"default noon\";\n}\n");
+    file_put_contents("$project/src/App/Ticking.sharp", "namespace App;\n\npublic interface Ticking\n{\n    string now();\n}\n");
+    file_put_contents("$project/src/App/Stamp.sharp", "namespace App;\n\nimport Attribute;\n\n[Attribute] public class Stamp\n{\n    public string now() => \"stamped\";\n}\n");
     // An extern declaration file, which declares no type, named like the class its line declares. The class map reads
-    // it, and mago compiles only src and library.
-    @mkdir("$package/stubs/App", 0777, true);
-    file_put_contents("$package/stubs/App/Failed.sharp", "namespace App;\n\nimport Lib.Failed;\n\nextern event Failed uses none;\n");
-    file_put_contents("$package/mago.toml", "[source]\npaths = [\"src\", \"library\"]\nextensions = [\"sharp\"]\n");
+    // it, and mago compiles only src.
+    @mkdir("$project/stubs/App", 0777, true);
+    file_put_contents("$project/stubs/App/Failed.sharp", "namespace App;\n\nimport Lib.Failed;\n\nextern event Failed uses none;\n");
+    file_put_contents("$project/mago.toml", "[source]\npaths = [\"src\"]\nincludes = [\"vendor\"]\nextensions = [\"sharp\"]\n");
     $uncompiled = ($argv[5] ?? null) === 'uncompiled';
     if ($uncompiled) {
-        file_put_contents("$package/src/App/Greeting.sharp", "namespace App;\n\npublic class Greeting\n{\n    public Greeting(private string text) { }\n\n    public string now() => this.text;\n}\n");
-        file_put_contents("$package/src/App/Module.sharp", "namespace App;\n\nimport Sharp.System.Environment;\n\nmodule\n{\n    singleton Greeting(Environment environment) = new Greeting(environment.variable(\"SHARP_GREETING\") ?? \"no greeting\");\n}\n");
+        file_put_contents("$project/src/App/Greeting.sharp", "namespace App;\n\npublic class Greeting\n{\n    public Greeting(private string text) { }\n\n    public string now() => this.text;\n}\n");
+        file_put_contents("$project/src/App/Module.sharp", "namespace App;\n\nimport Sharp.System.Environment;\n\nmodule\n{\n    singleton Greeting(Environment environment) = new Greeting(environment.variable(\"SHARP_GREETING\") ?? \"no greeting\");\n}\n");
     } else {
-        run_mago($package);
+        run_mago($project);
     }
 
-    $library = __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp';
+    $library = "$package/library/Sharp";
     if ($layout === 'classmap') {
         require "$root/sharp/composer/src/Plugin.php";
         $declaredClasses = new ReflectionMethod(PhpSharp\Composer\Plugin::class, 'declaredClasses');
         $classMap = [];
-        foreach (["$package/src/App/Clock.sharp", "$package/src/App/Tick.sharp", "$package/src/App/Timed.sharp", "$package/src/App/Ticking.sharp", "$package/src/App/Stamp.sharp", "$package/stubs/App/Failed.sharp", "$library/Text/StringMembers.sharp", "$library/Module.sharp"] as $file) {
+        foreach (["$project/src/App/Clock.sharp", "$project/src/App/Tick.sharp", "$project/src/App/Timed.sharp", "$project/src/App/Ticking.sharp", "$project/src/App/Stamp.sharp", "$project/stubs/App/Failed.sharp", "$library/Text/StringMembers.sharp", "$library/Module.sharp"] as $file) {
             $classMap += array_fill_keys($declaredClasses->invoke(null, new SplFileInfo($file)), $file);
         }
         // A module's file and an extern declaration file declare no type, spec section 27, so the class map lists
         // nothing for them.
         echo 'class map the plugin writes: ', json_encode(array_keys($classMap)), "\n";
-        file_put_contents("$package/vendor/composer/autoload_sharp.php", '<?php return ' . var_export($classMap, true) . ';');
+        file_put_contents("$project/vendor/composer/autoload_sharp.php", '<?php return ' . var_export($classMap, true) . ';');
         $loader = new ClassLoader([], true);
     } else {
-        $loader = new ClassLoader(['Sharp\\' => [$library], 'App\\' => ["$package/src/App"]], false);
+        $loader = new ClassLoader(['Sharp\\' => [$library], 'App\\' => ["$project/src/App"]], false);
     }
-    ClassLoader::$loaders = ["$package/vendor" => $loader];
+    ClassLoader::$loaders = ["$project/vendor" => $loader];
 
     try {
         require "$package/autoload.php";
         echo 'booted, with ', class_exists('Sharp\Text\StringMembers', false) ? 'a' : 'no', " library class declared\n";
         echo 'class map handed to Composer: ', json_encode(array_keys($loader->classMap)), "\n";
         if ($uncompiled) {
-            run_mago($package);
+            run_mago($project);
         }
         if (($argv[5] ?? null) === 'runner') {
             require "$package/require-engine.php";
-            require "$package/src/" . strtr($class, '\\', '/') . '.sharp';
+            require "$project/src/" . strtr($class, '\\', '/') . '.sharp';
         }
         echo match ($class) {
             'Sharp\Text\StringMembers' => \Sharp\Text\StringMembers::slug('A B'),
@@ -181,5 +175,5 @@ namespace {
         echo count(array_filter(get_included_files(), static fn (string $file): bool => str_contains($file, '.sharp'))), " .sharp files included\n";
     }
 
-    remove_project($package);
+    remove_project($project);
 }

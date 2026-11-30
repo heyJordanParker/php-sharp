@@ -136,11 +136,6 @@ pub fn run(main_start: Instant) -> Result<ExitCode, Error> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    // An outline reads its files alone, so it loads no configuration.
-    if let MagoCommand::Outline(command) = &arguments.command {
-        return Ok(command.execute(arguments.threads));
-    }
-
     // Configure global color settings based on the color choice.
     // This must be done before initializing the logger or any other
     // component that uses colors.
@@ -181,6 +176,11 @@ pub fn run(main_start: Instant) -> Result<ExitCode, Error> {
         process_environment(),
     )?;
     let config_load_duration = config_load_start.map(|s| s.elapsed()).unwrap_or_default();
+
+    // An outline reads the project's configuration only to find its saved analysis, so it checks no versions.
+    if let MagoCommand::Outline(command) = &command {
+        return Ok(command.execute(&configuration, threads));
+    }
 
     if let MagoCommand::SelfUpdate(cmd) = command {
         return commands::self_update::execute(cmd, configuration.version);

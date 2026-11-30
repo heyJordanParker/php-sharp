@@ -7,6 +7,13 @@ use mago_database::process;
 use serde_json::Value;
 use serde_json::json;
 
+use crate::common::compiling::compile;
+use crate::common::compiling::compile_succeeds;
+use crate::common::compiling::files_under;
+use crate::common::compiling::library_project;
+use crate::common::compiling::printed;
+use crate::common::compiling::write;
+
 fn repository_file(path: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(path)
 }
@@ -24,13 +31,6 @@ fn outline_stdin(label: &str, file: &Path) -> Output {
     .unwrap()
 }
 
-fn outline_of(path: &str) -> Value {
-    let output = outline_stdin(path, &repository_file(path));
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-
-    serde_json::from_slice(&output.stdout).unwrap()
-}
-
 fn outline_of_source(label: &str, source: &str) -> (Output, Value) {
     let folder = tempfile::tempdir().unwrap();
     let file = folder.path().join("source");
@@ -39,6 +39,43 @@ fn outline_of_source(label: &str, source: &str) -> (Output, Value) {
     let outline = serde_json::from_slice(&output.stdout).unwrap();
 
     (output, outline)
+}
+
+/// `mago outline --json <path>` in the project at `root`, with the cache its compile used, so it reads that compile's
+/// analysis.
+fn outline_in(root: &Path, path: &str) -> Value {
+    let output = process::output(
+        Command::new(env!("CARGO_BIN_EXE_mago"))
+            .args(["outline", "--json", path])
+            .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
+            .current_dir(root),
+    )
+    .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+/// A library's `composer.json` that maps each namespace of `roots` to its folder, as `(namespace, folder)`, and
+/// `App\` to `app/`.
+fn mapping(roots: &[(&str, &str)]) -> (&'static str, String) {
+    let roots: Vec<String> = std::iter::once(("App", "app/"))
+        .chain(roots.iter().copied())
+        .map(|(namespace, folder)| format!("\"{namespace}\\\\\": \"{folder}\""))
+        .collect();
+
+    ("composer.json", format!("{{\"type\": \"library\", \"autoload\": {{\"psr-4\": {{{}}}}}}}\n", roots.join(", ")))
+}
+
+/// Each call of `outline`, as its name, the type it names its callee on, and the declaration it runs.
+fn calls(outline: &Value) -> Vec<(&str, &Value, &Value)> {
+    outline["references"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|reference| reference["kind"] == "call")
+        .map(|reference| (reference["name"].as_str().unwrap(), &reference["receiverType"], &reference["target"]))
+        .collect()
 }
 
 /// A range as the Language Server Protocol writes it: 0-based lines, and characters in UTF-16 code units.
@@ -168,19 +205,42 @@ fn a_sharp_file_prints_its_symbols_imports_and_references() {
         member("Store", "class", "public class Store", range(4, 0, 38, 1), range(4, 13, 4, 18), "public", json!({}));
     let references = json!([
         {"name": "Order", "kind": "type", "range": range(9, 72, 9, 77), "receiverType": null, "target": "Paging.Order"},
-        {"name": "link", "kind": "call", "range": range(31, 80, 31, 84), "receiverType": null, "target": null, "receiverCall": null},
+        {"name": "link", "kind": "call", "range": range(31, 80, 31, 84), "receiverType": "Paging.Shareable", "target": "Paging.Shareable.link", "receiverCall": null},
         {"name": "named", "kind": "call", "range": range(33, 92, 33, 97), "receiverType": "Lib.Probe", "target": "Lib.Probe.named", "receiverCall": null},
         {"name": "named", "kind": "call", "range": range(35, 88, 35, 93), "receiverType": "Lib.Probe", "target": "Lib.Probe.named", "receiverCall": null},
         {"name": "Order", "kind": "type", "range": range(37, 81, 37, 86), "receiverType": null, "target": "Paging.Order"}
     ]);
     store["children"] = json!(children);
 
+    let store_source =
+        std::fs::read_to_string(repository_file("sharp/mago/tests/fixtures/outline/Store.sharp")).unwrap();
+    let composer = mapping(&[("Paging", "app/Paging/"), ("Lib", "app/Lib/")]);
+    let project = library_project(&[
+        (composer.0, &composer.1),
+        ("app/Paging/Store.sharp", &store_source),
+        ("app/Lib/Entity.sharp", "namespace Lib;\n\npublic interface Entity\n{\n}\n"),
+        (
+            "app/Lib/Probe.sharp",
+            "namespace Lib;\n\npublic static class Probe\n{\n    public static string named(Class<Entity> type) => \"probe\";\n}\n",
+        ),
+        (
+            "app/Paging/DatabaseEntity.sharp",
+            "namespace Paging;\n\nimport Lib.Entity;\n\npublic interface DatabaseEntity : Entity\n{\n    int id { get; }\n}\n",
+        ),
+        ("app/Paging/Shareable.sharp", "namespace Paging;\n\npublic interface Shareable\n{\n    string link();\n}\n"),
+        (
+            "app/Paging/Order.sharp",
+            "namespace Paging;\n\npublic class Order : DatabaseEntity\n{\n    public Order(public int id { get; }) { }\n}\n",
+        ),
+    ]);
+    compile_succeeds(project.path());
+
     assert_eq!(
-        outline_of("sharp/mago/tests/fixtures/outline/Store.sharp"),
+        outline_in(project.path(), "app/Paging/Store.sharp"),
         json!({
             "version": 1,
             "language": "sharp",
-            "path": "sharp/mago/tests/fixtures/outline/Store.sharp",
+            "path": "app/Paging/Store.sharp",
             "namespace": "Paging",
             "errors": [],
             "symbols": [store],
@@ -400,7 +460,7 @@ fn a_struct_prints_each_member_with_its_complexity_and_type() {
             None,
         ),
         ("ValueError", "new", range(8, 22, 8, 32), None, Some("ValueError"), None),
-        ("floorDiv", "call", range(16, 28, 16, 36), None, None, None),
+        ("floorDiv", "call", range(16, 28, 16, 36), Some("Sharp.Int"), Some("Sharp.Int.floorDiv"), None),
         ("Date", "new", range(23, 19, 23, 23), None, Some("Sharp.Time.Date"), None),
         (
             "daysFromCivil",
@@ -411,7 +471,7 @@ fn a_struct_prints_each_member_with_its_complexity_and_type() {
             None,
         ),
         ("from", "call", range(30, 38, 30, 42), Some("Sharp.Time.Weekday"), Some("Sharp.Time.Weekday.from"), None),
-        ("mod", "call", range(30, 63, 30, 66), None, None, None),
+        ("mod", "call", range(30, 63, 30, 66), Some("Sharp.Int"), Some("Sharp.Int.mod"), None),
         ("from", "call", range(32, 38, 32, 42), Some("Sharp.Time.Month"), Some("Sharp.Time.Month.from"), None),
         (
             "daysInMonth",
@@ -429,8 +489,8 @@ fn a_struct_prints_each_member_with_its_complexity_and_type() {
             Some("Sharp.Time.Date.ofEpochDay"),
             None,
         ),
-        ("floorDiv", "call", range(43, 27, 43, 35), None, None, None),
-        ("mod", "call", range(44, 28, 44, 31), None, None, None),
+        ("floorDiv", "call", range(43, 27, 43, 35), Some("Sharp.Int"), Some("Sharp.Int.floorDiv"), None),
+        ("mod", "call", range(44, 28, 44, 31), Some("Sharp.Int"), Some("Sharp.Int.mod"), None),
         ("Date", "new", range(46, 19, 46, 23), None, Some("Sharp.Time.Date"), None),
         ("min", "call", range(46, 42, 46, 45), Some("Sharp.Math"), Some("Sharp.Math.min"), None),
         (
@@ -449,7 +509,14 @@ fn a_struct_prints_each_member_with_its_complexity_and_type() {
             Some("Sharp.Time.TimeZone.instantAt"),
             None,
         ),
-        ("inZone", "call", range(55, 89, 55, 95), None, None, Some(15)),
+        (
+            "inZone",
+            "call",
+            range(55, 89, 55, 95),
+            Some("Sharp.Time.Instant"),
+            Some("Sharp.Time.Instant.inZone"),
+            Some(15),
+        ),
         ("padded", "call", range(60, 48, 60, 54), Some("Sharp.Time.Date"), Some("Sharp.Time.Date.padded"), None),
         ("padded", "call", range(60, 123, 60, 129), Some("Sharp.Time.Date"), Some("Sharp.Time.Date.padded"), None),
         ("padded", "call", range(62, 33, 62, 39), Some("Sharp.Time.Date"), Some("Sharp.Time.Date.padded"), None),
@@ -475,7 +542,7 @@ fn a_struct_prints_each_member_with_its_complexity_and_type() {
             None,
         ),
         ("Date", "new", range(85, 99, 85, 103), None, Some("Sharp.Time.Date"), None),
-        ("floorDiv", "call", range(92, 32, 92, 40), None, None, None),
+        ("floorDiv", "call", range(92, 32, 92, 40), Some("Sharp.Int"), Some("Sharp.Int.floorDiv"), None),
     ]
     .into_iter()
     .map(|(name, kind, range, receiver_type, target, receiver_call): Shown| {
@@ -489,12 +556,30 @@ fn a_struct_prints_each_member_with_its_complexity_and_type() {
     })
     .collect();
 
+    // The fixture is a struct of the standard library, so it compiles in a copy of the library in place of its `Date`.
+    // It predates the library's `Int.parse` result, so the compile refuses it and keeps its analysis.
+    let library = tempfile::tempdir().unwrap();
+    let package = repository_file("sharp/composer");
+    for file in files_under(&package.join("library")) {
+        let source = std::fs::read_to_string(package.join("library").join(&file)).unwrap();
+        write(library.path(), &format!("library/{}", file.display()), &source);
+    }
+    write(library.path(), "composer.json", &std::fs::read_to_string(package.join("composer.json")).unwrap());
+    write(library.path(), "mago.toml", "php-version = \"8.4\"\n\n[source]\npaths = [\"library\"]\n");
+    write(
+        library.path(),
+        "library/Sharp/Time/Date.sharp",
+        &std::fs::read_to_string(repository_file("sharp/mago/tests/fixtures/outline/Date.sharp")).unwrap(),
+    );
+    let output = compile(library.path());
+    assert!(printed(&output).contains("Compiled"), "{}", printed(&output));
+
     assert_eq!(
-        outline_of("sharp/mago/tests/fixtures/outline/Date.sharp"),
+        outline_in(library.path(), "library/Sharp/Time/Date.sharp"),
         json!({
             "version": 1,
             "language": "sharp",
-            "path": "sharp/mago/tests/fixtures/outline/Date.sharp",
+            "path": "library/Sharp/Time/Date.sharp",
             "namespace": "Sharp.Time",
             "errors": [],
             "symbols": [date],
@@ -578,12 +663,21 @@ fn each_call_in_a_chain_names_the_call_it_is_made_on() {
 
 #[test]
 fn a_call_on_super_of_an_interface_targets_that_interfaces_method() {
-    let (output, outline) = outline_of_source(
-        "app/Shop/Thumbnail.sharp",
-        "namespace Shop;\n\npublic class Thumbnail : HasLabel\n{\n    public string caption() => super<HasLabel>.label();\n}\n",
-    );
+    let composer = mapping(&[("Shop", "app/Shop/")]);
+    let project = library_project(&[
+        (composer.0, &composer.1),
+        (
+            "app/Shop/HasLabel.sharp",
+            "namespace Shop;\n\npublic interface HasLabel\n{\n    string label() => \"label\";\n}\n",
+        ),
+        (
+            "app/Shop/Thumbnail.sharp",
+            "namespace Shop;\n\npublic class Thumbnail : HasLabel\n{\n    public string caption() => super<HasLabel>.label();\n}\n",
+        ),
+    ]);
+    compile_succeeds(project.path());
+    let outline = outline_in(project.path(), "app/Shop/Thumbnail.sharp");
 
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     assert_eq!(
         outline["references"],
         json!([
@@ -594,12 +688,22 @@ fn a_call_on_super_of_an_interface_targets_that_interfaces_method() {
 
 #[test]
 fn a_call_on_super_targets_the_base_class_method() {
-    let (output, outline) = outline_of_source(
-        "app/Shop/Circle.sharp",
-        "namespace Shop;\n\npublic class Circle : Shape, Named\n{\n    public override string name() => super.name() + \" circle\";\n}\n",
-    );
+    let composer = mapping(&[("Shop", "app/Shop/")]);
+    let project = library_project(&[
+        (composer.0, &composer.1),
+        (
+            "app/Shop/Shape.sharp",
+            "namespace Shop;\n\npublic abstract class Shape\n{\n    public virtual string name() => \"shape\";\n}\n",
+        ),
+        ("app/Shop/Named.sharp", "namespace Shop;\n\npublic interface Named\n{\n    string name();\n}\n"),
+        (
+            "app/Shop/Circle.sharp",
+            "namespace Shop;\n\npublic class Circle : Shape, Named\n{\n    public override string name() => super.name() + \" circle\";\n}\n",
+        ),
+    ]);
+    compile_succeeds(project.path());
+    let outline = outline_in(project.path(), "app/Shop/Circle.sharp");
 
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     assert_eq!(
         outline["references"],
         json!([
@@ -674,4 +778,101 @@ fn a_batch_prints_each_file_in_the_order_given() {
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         assert_eq!(printed, paths, "--threads {threads}");
     }
+}
+
+const ORDER: &str =
+    "namespace App.Billing;\n\npublic class Order\n{\n    public Order(public int number { get; }) { }\n}\n";
+
+const ORDER_LABELS: &str = "namespace App.Billing;\n\npublic static class OrderLabels\n{\n    extension(Order order)\n    {\n        public string caption() => \"order\";\n    }\n}\n";
+
+const CAPTIONS: &str = "namespace App.Checkout;\n\nimport App.Billing.Order;\nimport App.Billing.OrderLabels;\n\npublic static class Captions\n{\n    public static string captioned(Order order) => order.caption();\n}\n";
+
+/// A library whose `Captions` calls `caption` on an `Order`, a member the extension class `OrderLabels` declares.
+fn captions_project() -> tempfile::TempDir {
+    library_project(&[
+        ("app/Billing/Order.sharp", ORDER),
+        ("app/Billing/OrderLabels.sharp", ORDER_LABELS),
+        ("app/Checkout/Captions.sharp", CAPTIONS),
+    ])
+}
+
+#[test]
+fn outline_names_the_extension_member_a_call_reaches() {
+    let project = captions_project();
+    compile_succeeds(project.path());
+
+    assert_eq!(
+        calls(&outline_in(project.path(), "app/Checkout/Captions.sharp")),
+        [("caption", &json!("App.Billing.OrderLabels"), &json!("App.Billing.OrderLabels.caption"))]
+    );
+}
+
+#[test]
+fn outline_names_the_standard_library_member_a_call_on_a_built_in_receiver_reaches() {
+    let project = library_project(&[(
+        "app/Checkout/Calls.sharp",
+        "namespace App.Checkout;\n\npublic static class Calls\n{\n    public static int? find(int id)\n    {\n        Map<int, int> stores = [1: 2];\n        return stores.get(id);\n    }\n\n    public static List<int> doubled(List<int> sizes) => sizes.map(size => size * 2);\n\n    public static string trimmed()\n    {\n        string title = \" Spring Sale \";\n        return title.trim();\n    }\n\n    public static int absolute(int amount) => amount.abs();\n}\n",
+    )]);
+    compile_succeeds(project.path());
+
+    assert_eq!(
+        calls(&outline_in(project.path(), "app/Checkout/Calls.sharp")),
+        [
+            ("get", &json!("Sharp.MapMembers"), &json!("Sharp.MapMembers.get")),
+            ("map", &json!("Sharp.ListMembers"), &json!("Sharp.ListMembers.map")),
+            ("trim", &json!("Sharp.Text.StringMembers"), &json!("Sharp.Text.StringMembers.trim")),
+            ("abs", &json!("Sharp.Int"), &json!("Sharp.Int.abs")),
+        ]
+    );
+}
+
+#[test]
+fn outline_of_a_file_changed_since_the_last_compile_gives_no_targets() {
+    let project = captions_project();
+    compile_succeeds(project.path());
+    write(
+        project.path(),
+        "app/Checkout/Captions.sharp",
+        &CAPTIONS.replace("=> order.caption();", "=> order.caption() + order.caption();"),
+    );
+
+    assert_eq!(
+        calls(&outline_in(project.path(), "app/Checkout/Captions.sharp")),
+        [("caption", &Value::Null, &Value::Null), ("caption", &Value::Null, &Value::Null)]
+    );
+}
+
+#[test]
+fn outline_gives_a_union_call_no_target_and_a_magic_call_its_magic_method() {
+    let project = library_project(&[
+        (
+            "app/Shapes/Square.sharp",
+            "namespace App.Shapes;\n\npublic class Square\n{\n    public string name() => \"square\";\n}\n",
+        ),
+        (
+            "app/Shapes/Disc.sharp",
+            "namespace App.Shapes;\n\npublic class Disc\n{\n    public string name() => \"disc\";\n}\n",
+        ),
+        (
+            "app/Legacy/Magic.php",
+            "<?php\n\nnamespace App\\Legacy;\n\nfinal class Magic\n{\n    public function __call(string $name, array $arguments): string\n    {\n        return $name;\n    }\n}\n",
+        ),
+        (
+            "app/Shapes/Externs.sharp",
+            "namespace App.Shapes;\n\nimport App.Legacy.Magic;\n\nextern Magic.__call uses none;\n",
+        ),
+        (
+            "app/Shapes/Names.sharp",
+            "namespace App.Shapes;\n\nimport App.Legacy.Magic;\n\npublic static class Names\n{\n    public static string named(Square|Disc shape) => shape.name();\n\n    public static string greeted(Magic magic) => magic.hello();\n}\n",
+        ),
+    ]);
+    // A call only `__call` answers is a missing method, spec section 23, so the compile refuses the file and keeps
+    // its analysis.
+    let output = compile(project.path());
+    assert!(printed(&output).contains("Method `Magic.hello` does not exist."), "{}", printed(&output));
+
+    assert_eq!(
+        calls(&outline_in(project.path(), "app/Shapes/Names.sharp")),
+        [("name", &Value::Null, &Value::Null), ("hello", &Value::Null, &json!("App.Legacy.Magic.__call"))]
+    );
 }

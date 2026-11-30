@@ -166,7 +166,7 @@ const ANALYSIS: &str = "analysis";
 const OBJECTS: &str = "objects";
 
 /// The store in the hosts' folder `hosts_folder`.
-fn objects(hosts_folder: &Path) -> Objects {
+pub(crate) fn objects(hosts_folder: &Path) -> Objects {
     Objects::at(hosts_folder.join(OBJECTS))
 }
 
@@ -197,7 +197,7 @@ const ROOT: &str = "root";
 /// # Errors
 ///
 /// Returns the error of finding mago's cache.
-fn hosts_folder_of(configuration: &Configuration, root: &Path) -> Result<PathBuf, Error> {
+pub(crate) fn hosts_folder_of(configuration: &Configuration, root: &Path) -> Result<PathBuf, Error> {
     let project: String =
         unit::source_hash(root.as_os_str().as_encoded_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
     let folder = mago_sharp_lean::cache_root(&configuration.environment)
@@ -301,7 +301,7 @@ pub(crate) fn clean_hosts(environment: &Environment, now: SystemTime) {
 }
 
 /// The tree of the analysis the last compile into `folder` stored, which the folder's [`ANALYSIS`] ref names.
-fn stored_analysis(folder: &Path) -> Option<ObjectId> {
+pub(crate) fn stored_analysis(folder: &Path) -> Option<ObjectId> {
     read_ref(&folder.join(ANALYSIS))
 }
 
