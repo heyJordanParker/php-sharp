@@ -144,7 +144,7 @@ const _: () = {
 ///
 /// An input no file was at when it was stamped is absent: its size, modification time and hash are all zero. A file
 /// that exists never has that stamp, because the hash of an empty file is not zero.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Input {
     /// Workspace-relative, with `/` separators.
     pub path: Vec<u8>,
@@ -918,7 +918,7 @@ fn decode_inputs(table: &[u8], texts: &[u8], base: usize) -> Option<Vec<Input>> 
 }
 
 /// The bytes of a generation's [`GENERATION_INPUTS`] file: a compiled file with no tree, by the checker build
-/// `checker`, whose inputs are `inputs`, each once, in byte order of their fields.
+/// `checker`, whose unique inputs are `inputs`, in byte order of their fields.
 ///
 /// # Panics
 ///
@@ -934,7 +934,6 @@ pub fn generation_inputs(mut inputs: Vec<Input>, checker: [u8; 16]) -> Vec<u8> {
             b.declarations_hash,
         ))
     });
-    inputs.dedup();
     let code = Code {
         key: [0; 16],
         source_hash: [0; 16],

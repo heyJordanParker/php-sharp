@@ -1708,9 +1708,9 @@ struct Generation {
     current: PathBuf,
     /// Each file of the generation, by its path under the current link.
     files: Mutex<BTreeMap<PathBuf, GenerationFile>>,
-    /// Every input the generation's compiled files record, which [`Generation::publish`] lists once each in its
+    /// Every input the generation's compiled files record, each once, which [`Generation::publish`] lists in its
     /// [`unit::GENERATION_INPUTS`] file.
-    inputs: Mutex<Vec<unit::Input>>,
+    inputs: Mutex<HashSet<unit::Input>>,
 }
 
 /// A file of a [`Generation`]: the hash of its bytes, and the file written for it, or none when the current file at its
@@ -1820,7 +1820,7 @@ impl Generation {
     /// Returns the error of writing a file or a tree, of making or renaming the link, or of deleting a tree.
     fn publish(self, compiled_folder: &Path) -> Result<(PathBuf, [u8; 16]), DatabaseError> {
         let inputs = std::mem::take(&mut *self.inputs.lock().unwrap_or_else(PoisonError::into_inner));
-        let listed = unit::generation_inputs(inputs, BUILD_ID);
+        let listed = unit::generation_inputs(inputs.into_iter().collect(), BUILD_ID);
         let list = self.current.join(unit::GENERATION_INPUTS);
         self.write(&list, &listed)?;
         let mut root = GenerationFolder::default();
