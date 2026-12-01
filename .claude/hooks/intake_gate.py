@@ -306,6 +306,16 @@ def require_listed_precedent(issue: str, lines: list) -> None:
              + ". A system missing there gets its precedent added first.")
 
 
+def require_experiments_searched(issue: str, entry: str) -> None:
+    """Refuses a speed entry's brief whose boxes never searched benchmark/experiments/ (TRIAGE.md step 2): on 12-01 #1377's
+    brief repeated `[profile.dev] opt-level = 1`, dropped on 11-27 and 12-01, and its pull request was reviewed before the
+    tick's report flagged the entry."""
+    if entry.startswith("Speed:") and "benchmark/experiments" not in entry:
+        deny(f"#{issue} is a speed entry whose boxes never searched benchmark/experiments/. Run `trace grep` over "
+             "benchmark/experiments and benchmark/experiments.md for the change, and name the lines it found in the design "
+             "box, with the new reason for any dropped line it repeats (TRIAGE.md step 2).")
+
+
 def require_newest_release(issue: str, lines: list) -> None:
     """Refuses a brief whose verified box ran on a mago older than the newest release (TRIAGE.md step 3): on 11-25 the
     #817 entry was verified on 0.6.52 while 0.7.3 was out (session review)."""
@@ -349,6 +359,7 @@ def check(event: dict, match: re.Match, text: str) -> None:
         deny(f"#{issue}'s intake entry is not ready: " + "; ".join(missing + unchecked) + ". Every box is checked with what it asks for before the brief (TRIAGE.md).")
     require_request(issue, entry, lines)
     require_listed_precedent(issue, lines)
+    require_experiments_searched(issue, entry)
     require_newest_release(issue, lines)
     for design in re.findall(r"- \[x\] (?:design|proposal): `(proposals/[^`]+\.md)`", entry):
         run = subprocess.run([sys.executable, str(FACTS), str(INTAKE.parent / design)], capture_output=True, text=True, timeout=110)
