@@ -12,6 +12,8 @@ use std::borrow::Cow;
 use std::ffi::OsString;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Mutex;
+use std::sync::PoisonError;
 
 use foldhash::HashMap;
 use foldhash::HashSet;
@@ -30,7 +32,7 @@ use crate::utils::bytes_to_path;
 /// Resolves whether a single path belongs to the workspace database and, if so,
 /// as which [`FileType`]. Built once from a [`DatabaseConfiguration`]; cheap to
 /// query per path.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct WorkspaceMatcher {
     workspace: PathBuf,
     extensions: HashSet<OsString>,
@@ -41,6 +43,8 @@ pub struct WorkspaceMatcher {
     host_bases: HashMap<PathBuf, usize>,
     include_bases: HashMap<PathBuf, usize>,
     patch_bases: HashMap<PathBuf, usize>,
+    /// Each folder's real path, resolved the first time a file in it is classified.
+    real_folders: Mutex<HashMap<PathBuf, PathBuf>>,
 }
 
 impl WorkspaceMatcher {
@@ -108,14 +112,23 @@ impl WorkspaceMatcher {
         let include_bases = make_bases(&configuration.includes);
         let patch_bases = make_bases(&configuration.patches);
 
-        Ok(Self { workspace, extensions, glob_excludes, path_excludes, host_bases, include_bases, patch_bases })
+        Ok(Self {
+            workspace,
+            extensions,
+            glob_excludes,
+            path_excludes,
+            host_bases,
+            include_bases,
+            patch_bases,
+            real_folders: Mutex::default(),
+        })
     }
 
     /// Returns the [`FileType`] for `file` if it would be part of the database,
     /// or `None` if the path lies outside every configured root or is excluded.
     #[must_use]
     pub fn classify(&self, file: &Path) -> Option<FileType> {
-        let canonical = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
+        let canonical = self.real_path(file);
 
         let host = max_specificity(&self.host_bases, &canonical);
         let include = max_specificity(&self.include_bases, &canonical);
@@ -143,6 +156,26 @@ impl WorkspaceMatcher {
     #[must_use]
     pub fn contains(&self, path: &Path) -> bool {
         self.classify(path).is_some()
+    }
+
+    /// The real path of `file`: its folder's real path, resolved once per folder, joined with its name. A file that is
+    /// itself a link, or one with no folder in its path, resolves whole.
+    fn real_path(&self, file: &Path) -> PathBuf {
+        let is_link = file.symlink_metadata().map(|metadata| metadata.file_type().is_symlink());
+        let (Ok(false), Some(folder), Some(name)) = (is_link, file.parent(), file.file_name()) else {
+            return file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
+        };
+        if folder.as_os_str().is_empty() {
+            return file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
+        }
+        if let Some(real) = self.real_folders.lock().unwrap_or_else(PoisonError::into_inner).get(folder) {
+            return real.join(name);
+        }
+        let real = folder.canonicalize().unwrap_or_else(|_| folder.to_path_buf());
+        let path = real.join(name);
+        self.real_folders.lock().unwrap_or_else(PoisonError::into_inner).insert(folder.to_path_buf(), real);
+
+        path
     }
 
     fn is_excluded(&self, canonical: &Path) -> bool {
@@ -352,5 +385,21 @@ mod tests {
         let matcher = matcher(&config(&dir, &[], &[], vec![]));
 
         assert_eq!(matcher.classify(&dir.path().join("anywhere/Foo.php")), Some(FileType::Host));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_under_a_linked_folder_and_a_file_that_is_a_link_classify_by_their_real_paths() {
+        let dir = TempDir::new().unwrap();
+        touch(&dir, "src/Foo.php");
+        touch(&dir, "lib/Lib.php");
+        std::os::unix::fs::symlink(dir.path().join("src"), dir.path().join("linked")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("lib/Lib.php"), dir.path().join("src/Link.php")).unwrap();
+        let matcher = matcher(&config(&dir, &["src"], &["lib"], vec![]));
+
+        assert_eq!(matcher.classify(&dir.path().join("src/Foo.php")), Some(FileType::Host));
+        assert_eq!(matcher.classify(&dir.path().join("linked/Foo.php")), Some(FileType::Host));
+        assert_eq!(matcher.classify(&dir.path().join("src/Link.php")), Some(FileType::Vendored));
+        assert_eq!(matcher.classify(&dir.path().join("linked/Link.php")), Some(FileType::Vendored));
     }
 }
