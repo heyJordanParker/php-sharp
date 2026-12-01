@@ -182,8 +182,10 @@ def lanes():
         agent, kind = match.group(1), match.group(2).rstrip(",|")
         # A builder is this session's subagent (agent-<id>.jsonl) or, when cmod runs a background agent as a
         # session of its own, that session (<session id>.jsonl beside the project's other sessions).
+        # A builder resumed by a message runs as a fork whose cwd is its worktree, so its transcript sits in that
+        # worktree's project folder: on 12-01 the engine and CI forks showed "no transcript found" (06:5xZ).
         logs = glob.glob(os.path.join(SUBAGENTS, "*", "subagents", f"agent-{agent}.jsonl")) + glob.glob(
-            os.path.join(SUBAGENTS, f"{agent}*.jsonl")
+            os.path.join(SUBAGENTS + "*", f"{agent}*.jsonl")
         )
         if not logs:
             rows.append(f"  {lane:<9} {agent} {kind}: no transcript found")
