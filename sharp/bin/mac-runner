@@ -1,0 +1,242 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# The Mac CI runner: one macOS virtual machine on the Mac Studio, which runs every job labelled macos-arm64-local
+# (#1042). A job on the Studio itself shared fseventsd, one daemon per kernel, with the builds and measurements the
+# Studio runs beside it: while one process flooded ~/lanes with file writes, a fresh FSEvents stream heard 1 of 30
+# writes, and eight staging batches failed MAC_TESTS on its watch tests. The machine has a kernel of its own, so no
+# write on the Studio reaches its file events. It is one long-lived machine with one runner, which checks every job
+# out clean and builds it from source, as the Studio's own runner did.
+#
+# `sharp/bin/mac-runner image` builds the machine from Cirrus Labs' vanilla macOS 26 image, and builds it again from
+# that image when what it installs changes: the Command Line Tools, Homebrew with the formulae the Mac jobs build and
+# test with, rustup, elan and the GitHub Actions runner, which it registers. Its standard input is the runner's
+# registration token, which the MacBook's gh mints, so the Studio keeps no GitHub credential:
+#
+#   gh api -X POST repos/heyJordanParker/php-sharp/actions/runners/registration-token --jq .token |
+#     ssh mac-studio <checkout>/sharp/bin/mac-runner image
+#
+# The token lasts an hour, which the whole build fits in. `image` installs a launchd job on the Studio that runs
+# `sharp/bin/mac-runner serve`, which runs the machine, as the runner's own svc.sh installs a launchd job that runs its
+# runsvc.sh: KeepAlive with SuccessfulExit false starts it again when it stops, and at the Studio's login.
+
+usage() {
+  echo "usage: sharp/bin/mac-runner image < registration-token" >&2
+  echo "       sharp/bin/mac-runner serve" >&2
+  exit 2
+}
+[[ $# -eq 1 ]] || usage
+
+vm=php-sharp-runner
+# Pinned by digest, so a rebuild starts from the image the last one did; the digest moves only with this line.
+image=ghcr.io/cirruslabs/macos-tahoe-vanilla@sha256:eeec54bfe1f076e27786c5d92b89187a05b1d109b5071eb2dcdf02d596e34640
+# Sized to the job, as GitHub's own macOS runners are: a staging job's peak memory is 7.2 to 8.7 GiB at the median,
+# and a machine holds all of its memory on the Studio while it runs, whether a job uses it or not.
+cpus=8
+memory_mib=16384
+# The image's 50 GB disk leaves 14 GB free once the tools are in, where the Studio's runner's work folder holds 9.6 GB
+# after a job and its toolchain folder 4.9 GB. The disk file grows on the Studio only as the guest writes to it.
+disk_gb=100
+# Tart from its release, checked against the release's checksums: Homebrew installs it only from a tap it doesn't
+# trust by default.
+tart_version=2.42.0
+home="$HOME/.github-runners/$vm"
+tart="$home/tart-$tart_version/tart.app/Contents/MacOS/tart"
+label=actions.runner.heyJordanParker-php-sharp.$vm
+plist="$HOME/Library/LaunchAgents/$label.plist"
+logs="$HOME/Library/Logs/$label"
+
+if [[ $1 == serve ]]; then
+  exec "$tart" run --no-graphics "$vm"
+fi
+[[ $1 == image ]] || usage
+
+token="$(cat)"
+if [[ -z $token ]]; then
+  echo "sharp/bin/mac-runner image reads the runner's registration token on its standard input, and it was empty." >&2
+  exit 2
+fi
+
+mkdir -p "$home" "$logs"
+if [[ ! -x $tart ]]; then
+  (
+    cd "$(mktemp -d)"
+    release="https://github.com/cirruslabs/tart/releases/download/$tart_version"
+    curl -fsSLO "$release/tart.tar.gz"
+    curl -fsSLO "$release/tart_${tart_version}_checksums.txt"
+    grep ' tart.tar.gz$' "tart_${tart_version}_checksums.txt" | shasum -a 256 -c
+    mkdir -p "$home/tart-$tart_version"
+    tar -xzf tart.tar.gz -C "$home/tart-$tart_version"
+  )
+fi
+
+# A pull needs the image's compressed size free, and the Studio keeps 60 GB free beside it for every lane's build. An
+# image Tart's cache holds clones with no pull, as APFS copies a file's blocks only when one copy writes them.
+if ! "$tart" list --source oci --quiet | grep -qxF "$image"; then
+  size="$(curl -fsS "https://ghcr.io/token?scope=repository:cirruslabs/macos-tahoe-vanilla:pull" |
+    /usr/bin/python3 -c 'import json, sys; print(json.load(sys.stdin)["token"])' |
+    { read -r pull; curl -fsS -H "Authorization: Bearer $pull" -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
+      "https://ghcr.io/v2/cirruslabs/macos-tahoe-vanilla/manifests/${image#*@}"; } |
+    /usr/bin/python3 -c 'import json, sys; print(sum(layer["size"] for layer in json.load(sys.stdin)["layers"]))')"
+  need=$(((size + 999999999) / 1000000000 + 60))
+  free="$(df -g /System/Volumes/Data | awk 'NR == 2 {print $4}')"
+  if ((free < need)); then
+    echo "The image needs $need GB free on the Studio, its $((size / 1000000000)) GB and 60 more, and $free GB are." >&2
+    exit 1
+  fi
+fi
+
+# A rebuild replaces the machine and its runner: the launchd job stops first, so nothing runs the old machine.
+launchctl bootout "gui/$(id -u)/$label" 2> /dev/null || true
+if "$tart" get "$vm" > /dev/null 2>&1; then
+  "$tart" delete "$vm"
+fi
+"$tart" clone "$image" "$vm"
+"$tart" set "$vm" --cpu "$cpus" --memory "$memory_mib" --disk-size "$disk_gb"
+
+"$tart" run --no-graphics "$vm" > "$logs/image.log" 2>&1 &
+machine=$!
+trap '"$tart" stop "$vm" > /dev/null 2>&1 || true' EXIT
+ip="$("$tart" ip "$vm" --wait 300)"
+
+# The vanilla image's one user is admin, password admin. The first ssh logs in with that password, through an askpass
+# program, and installs this machine's key, which every later ssh uses.
+key="$home/id_ed25519"
+if [[ ! -f $key ]]; then
+  ssh-keygen -q -t ed25519 -N '' -C "$label" -f "$key"
+fi
+ssh_options=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=10)
+askpass="$home/askpass"
+printf '#!/bin/sh\necho admin\n' > "$askpass"
+chmod 700 "$askpass"
+for try in $(seq 30); do
+  if SSH_ASKPASS="$askpass" SSH_ASKPASS_REQUIRE=force ssh "${ssh_options[@]}" -o PubkeyAuthentication=no "admin@$ip" \
+    'mkdir -p -m 700 ~/.ssh && cat >> ~/.ssh/authorized_keys' < "$key.pub"; then
+    break
+  fi
+  if ((try == 30)); then
+    echo "The machine at $ip took no ssh login in 30 tries." >&2
+    exit 1
+  fi
+  sleep 10
+done
+guest() {
+  ssh "${ssh_options[@]}" -i "$key" "admin@$ip" "$@"
+}
+
+# What the Mac jobs find on their runner, installed as the Studio's runner has it: the runner's folder holds its
+# RUSTUP_HOME, CARGO_HOME and HOME, which the runner's .env names, and the jobs use Homebrew's formulae as installed,
+# since a job installs nothing outside its workspace and those folders.
+# The Lean the checkout this script runs from pins, since MAC_TESTS builds mago, whose law checker's build script
+# requires that Lean, before its step that installs Lean.
+lean="$(cat "$(dirname "$0")/../mago/crates/sharp-lean/lean/lean-toolchain")"
+guest bash -s -- "$cpus" "$lean" << 'GUEST'
+set -euo pipefail
+cpus=$1
+lean=$2
+# Every sudo below runs without a password.
+echo admin | sudo -S sh -c 'echo "admin ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/admin && chmod 440 /etc/sudoers.d/admin'
+# The runner's launchd job runs in admin's login session, which starts when the machine boots.
+sudo sysadminctl -autologin set -userName admin -password admin
+# The larger disk's new space follows the image's recovery container, which macOS keeps in place: diskutil refuses to
+# erase it, since it is an "APFS Recovery Physical Store", so the system container can't grow past it. repairDisk
+# extends the partition map to the disk's new end, and that space becomes a container of its own, Work, which holds
+# the runner's work folder and toolchain.
+sudo diskutil repairDisk disk0 <<< y > /dev/null
+sudo diskutil addPartition disk0s3 APFS Work 0 > /dev/null
+
+# The Command Line Tools, which softwareupdate lists while this file exists, as Homebrew's installer installs them.
+pending=/tmp/.com.apple.dt.CommandLineTools.installondemand.in-progress
+touch "$pending"
+tools="$(softwareupdate --list | sed -n 's/^\* Label: \(Command Line Tools for Xcode.*\)$/\1/p' | sort -V | tail -n 1)"
+sudo softwareupdate --install "$tools"
+rm -f "$pending"
+
+# Homebrew from its release's installer, checked against the digest its release lists.
+brew_version=7.0.18
+curl -fsSLo /tmp/Homebrew.pkg "https://github.com/Homebrew/brew/releases/download/$brew_version/Homebrew.pkg"
+echo "ec946db1fb251f0e83ffca449c7f53857f080fb329a145d4224316ff975e2e65  /tmp/Homebrew.pkg" | shasum -a 256 -c
+# The installer gives /opt/homebrew to the user this file names, where it would take the console's, which an install
+# over ssh may not have.
+sudo defaults write /var/tmp/.homebrew_pkg_user HOMEBREW_PKG_USER admin
+sudo installer -pkg /tmp/Homebrew.pkg -target /
+rm /tmp/Homebrew.pkg
+# What the Mac jobs run: the engine's build formulae, which their first step checks, CMake for the libraries
+# sharp/bin/build-mago builds, gh for the packages it publishes, Composer and its PHP, rustup and elan, and bash,
+# since sharp/bin's scripts run on `#!/usr/bin/env bash` and read bash 5's EPOCHREALTIME, where macOS's is 3.2.
+HOMEBREW_NO_AUTO_UPDATE=1 /opt/homebrew/bin/brew install autoconf bison re2c pkgconf cmake gh composer rustup elan-init bash
+
+runner_version=2.338.2
+runner="$HOME/actions-runner"
+mkdir -p "$runner"
+cd "$runner"
+curl -fsSLO "https://github.com/actions/runner/releases/download/v$runner_version/actions-runner-osx-arm64-$runner_version.tar.gz"
+echo "25a065af409ffa317ab4d5a3b614dd15fc9c40f2172bc1b35a1b1258e919a388  actions-runner-osx-arm64-$runner_version.tar.gz" |
+  shasum -a 256 -c
+tar -xzf "actions-runner-osx-arm64-$runner_version.tar.gz"
+rm "actions-runner-osx-arm64-$runner_version.tar.gz"
+toolchain=/Volumes/Work/toolchain
+mkdir -p "$toolchain/rustup" "$toolchain/cargo" "$toolchain/home"
+# The build steps take every core of the machine.
+cat > .env << ENV
+LANG=en_US.UTF-8
+RUSTUP_HOME=$toolchain/rustup
+CARGO_HOME=$toolchain/cargo
+HOMEBREW_NO_AUTO_UPDATE=1
+CARGO_BUILD_JOBS=$cpus
+HOME=$toolchain/home
+ENV
+HOME="$toolchain/home" /opt/homebrew/bin/elan toolchain install "$lean"
+GUEST
+
+# The token goes to config.sh on its standard input's first line, so it is never on a command line on the Studio or in
+# a file. The runner takes the Studio's runner's label, and its svc.sh installs its launchd job in admin's session.
+# ssh joins its arguments into one command for the guest's login shell, so the command is one string.
+# shellcheck disable=SC2016 # The guest's shell expands $token.
+printf '%s\n' "$token" | guest 'cd ~/actions-runner &&
+  read -r token &&
+  ./config.sh --unattended --replace --url https://github.com/heyJordanParker/php-sharp --token "$token" \
+    --name jordan-studio-vm --labels macos-arm64-local --work /Volumes/Work/_work > /dev/null &&
+  ./svc.sh install > /dev/null'
+# The runner's PATH, as the Studio's runner has it: Homebrew's folders on it, as GitHub's runner images put them, and
+# the toolchain's cargo first. config.sh writes .path from the PATH it runs with, so this comes after it.
+guest 'echo "/Volumes/Work/toolchain/cargo/bin:/opt/homebrew/opt/rustup/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" > ~/actions-runner/.path'
+guest 'sudo shutdown -h now' || true
+wait "$machine" || true
+trap - EXIT
+
+# The launchd job runs a copy of this script, which no checkout's branch can move.
+cp "$0" "$home/mac-runner"
+cat > "$plist" << PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>Label</key>
+	<string>$label</string>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/bash</string>
+		<string>$home/mac-runner</string>
+		<string>serve</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StandardErrorPath</key>
+	<string>$logs/stderr.log</string>
+	<key>StandardOutPath</key>
+	<string>$logs/stdout.log</string>
+	<key>WorkingDirectory</key>
+	<string>$home</string>
+</dict>
+</plist>
+PLIST
+launchctl bootstrap "gui/$(id -u)" "$plist"
+echo "The machine $vm runs under launchd's $label, and its runner jordan-studio-vm takes macos-arm64-local's jobs."
