@@ -421,9 +421,10 @@ def runtime():
         return ["", f"Runtime  NOT MEASURED: runtime.json unreadable ({error})"]
     goal_row = next(row for row in read["rows"] if row["server"] == read["goal"]["server"])
     goal = goal_row["us"]
-    # Beside CPU, each server's total RAM: the peak of every process of the server under the same load, its container's
-    # cgroup `memory.peak`, against the goal server's. The language owner, 12-01: "add to our speed metrics not just CPU
-    # time but total RAM - compared vs the same targets too". A row with no `ram_bytes` prints that it isn't measured.
+    # Beside CPU, each server's total RAM: each of its processes' own peak RSS (`VmHWM`) summed under the same load,
+    # against the goal server's. The language owner, 12-01: "add to our speed metrics not just CPU time but total RAM -
+    # compared vs the same targets too". The cgroup's `memory.peak` was tried first and left out file pages another
+    # cgroup was charged for, unevenly by server (#1413 part 12). A row with no `ram_bytes` prints that it isn't measured.
     goal_ram = goal_row.get("ram_bytes")
 
     def ram(row):
