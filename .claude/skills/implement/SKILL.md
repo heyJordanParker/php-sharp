@@ -46,7 +46,7 @@ A run counts only for the tree it built. An edit, or a `Brief update:` that chan
 
 ## 4. Work in your lane's folders
 
-Every build, test and measurement runs on the Mac Studio, as [studio.md](references/studio.md) says: read it before your first Studio command.
+Every build, test and measurement runs on the Mac Studio, as [studio.md](references/studio.md) says: read it on each dispatch.
 - Change only the files the brief lists, plus any test file, fixture or `[dev-dependencies]` line a criterion's test needs. A change that needs any other file is a question for the maintainer, and so is a command, tool or measurement the maintainer named that can't run: a builder never substitutes another.
 - Never edit `docs/spec.md` beyond the spec text the brief quotes. The spec is the language owner's: a rule it seems to need is a question for the maintainer.
 - Make no branch but `issue/<issue>` for the issue you build, and never make another copy of the repository beyond your lane's Studio tree and one MacBook worktree per open pull request.
