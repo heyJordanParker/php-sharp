@@ -420,8 +420,11 @@ def runtime():
     except (OSError, ValueError) as error:
         return ["", f"Runtime  NOT MEASURED: runtime.json unreadable ({error})"]
     goal = next(row["us"] for row in read["rows"] if row["server"] == read["goal"]["server"])
-    rows = [f"  {row['server']:<36} {row['us']:>8.1f} µs  {row['rps']:>8,} rps  "
-            + ("goal" if row["us"] == goal else f"{row['us'] / goal:.1f}x the goal") + f"  ({row['measured']}, {row['source']})"
+    # Each row prints its plain `setup`, never its `source`: the language owner, 12-01, of issue and comment numbers in
+    # this table, "those are useless in a review; I don't know what those mean & can't read those references".
+    rows = [f"  {row['server']:<36} {row['us']:>8.1f} µs  " + (f"{row['rps']:>8,} rps  " if row["rps"] else f"{'':>12}  ")
+            + ("goal" if row["us"] == goal else "part of a request" if not row["rps"] else f"{row['us'] / goal:.1f}x the goal")
+            + f"  ({row['setup']}, {row['measured']})"
             for row in read["rows"]]
     return ["", f"Runtime, CPU per request, goal {read['goal']['server']}'s {goal} µs", *rows]
 
@@ -510,6 +513,10 @@ def report(measured=None):
     # with nothing measuring it.
     took = time.time() - began
     block += ["", f"Report  {took:.1f} s / 5 s" + ("" if took <= 5 else f"  {took / 5:.1f}x off")]
+    # The language owner reads the report in a review and can't follow issue numbers, comment ids or research parts
+    # (12-01), so a line that prints one heads the report until the script that wrote it is fixed.
+    references = [line.strip() for line in block if re.search(r"#\d|\bcomment \d|\bpart \d|\b\d{7,}\b", line)]
+    block = [f"REPORT PRINTS A REFERENCE, FIX maintain_tick.py: {line}" for line in references] + block
     width = len(box) + 2
     return "\n".join(["```text", "╔" + "═" * width + "╗", f"║ {box} ║", "╚" + "═" * width + "╝", "```", "",
                       "```text", *block, "", "Now   ", "Next  ", "```"])
