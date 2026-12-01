@@ -13,11 +13,17 @@ on:
 permissions: {}
 
 jobs:
+  # A pull request that closes unmerged while the queue's batch on staging merges it would still land with that batch,
+  # since its staging run is a push run of staging: #1432 closed at 23:30 UTC on 2026-12-01 while staging run
+  # 46769105622, "Merge pull request #1432", ran on (#1437). So this also cancels each staging run that hasn't ended
+  # whose batch, the commits between master and the run's head, merges the pull request, and the queue forms its next
+  # batch from the pull requests still open. A merged pull request's batch lands as it is.
   CLEAN_UP:
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
       actions: write
+      contents: read
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -35,3 +41,20 @@ jobs:
             gh api --method POST "repos/$GITHUB_REPOSITORY/actions/runs/$id/cancel" --silent
             echo "Cancelled $name run $id."
           done < "$RUNNER_TEMP/runs"
+      - name: Cancel every staging run whose batch merges the pull request, when it closed unmerged
+        if: ${{ !github.event.pull_request.merged }}
+        env:
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          for status in requested waiting pending queued in_progress; do
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs?event=push&branch=staging&status=$status&per_page=100" \
+              --jq '.workflow_runs[] | "\(.id)\t\(.head_sha)\t\(.name)"'
+          done | sort -u > "$RUNNER_TEMP/staging-runs"
+          echo "$(wc -l < "$RUNNER_TEMP/staging-runs") runs of staging haven't ended."
+          while IFS=$'\t' read -r id sha name; do
+            if gh api "repos/$GITHUB_REPOSITORY/compare/master...$sha" --jq '.commits[].commit.message' \
+              | grep "^Merge pull request #$NUMBER from " > /dev/null; then
+              gh api --method POST "repos/$GITHUB_REPOSITORY/actions/runs/$id/cancel" --silent
+              echo "Cancelled $name run $id, whose batch merges pull request #$NUMBER."
+            fi
+          done < "$RUNNER_TEMP/staging-runs"
