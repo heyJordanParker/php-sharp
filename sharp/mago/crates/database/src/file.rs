@@ -282,6 +282,7 @@ impl File {
     /// The file at `path`, named `name`, of `size` bytes, whose bytes hash to `source_hash` as a record of an earlier
     /// run holds: it reads them only when [`Self::contents`] is first called, as git reads a file its index holds the
     /// hash of only when a command needs its bytes.
+    #[cfg(feature = "loader")]
     #[must_use]
     pub(crate) fn recorded(
         name: Cow<'static, [u8]>,
