@@ -29075,12 +29075,13 @@ fn an_extern_property_reaches_get_and_set_under_its_key() {
 
 /// ```php
 /// $this->__set('total_cents', $value#1 = \Sharp\Internal\returned($this->__get('total_cents'), null, '', 'int', 'App.Tenant.Row.totalCents') + 1) ?? $value#1;
-/// return \Sharp\Internal\returned($row?->__get('total_cents'), null, '', 'int?', 'App.Tenant.Row.totalCents');
+/// return ($row === null ? null : \Sharp\Internal\returned($row->__get('total_cents'), null, '', 'int', 'App.Tenant.Row.totalCents'));
 /// ```
 ///
 /// Every read of an `extern` property crosses in through `\Sharp\Internal\returned` as its declared type, spec section
-/// 14.3: the read a compound assignment makes before it writes through `__set`, and a read through `?.`, whose type
-/// holds the `null` an absent receiver gives.
+/// 14.3: the read a compound assignment makes before it writes through `__set`, and a read through `?.`, which a
+/// conditional tests the receiver of, since the `__get` call ends PHP's `?->` chain, spec section 14.4. So a null
+/// `__get` gives for a non-null property throws `TypeError` where it enters, and only a null receiver gives null.
 #[test]
 fn an_extern_property_read_through_a_compound_assignment_or_a_null_safe_access_crosses_in() {
     let model = (
@@ -29091,12 +29092,14 @@ fn an_extern_property_read_through_a_compound_assignment_or_a_null_safe_access_c
     let lowered = Lowered::with(code, &[model, KEY]);
     let returned = "ZVAL \"Sharp\\\\Internal\\\\returned\"";
 
-    for (body, read) in [(lowered.body(), "ZVAL \"int\""), (lowered.body_of("total"), "ZVAL \"int?\"")] {
+    for body in [lowered.body(), lowered.body_of("total")] {
         assert_eq!(body.matches(returned).count(), 1, "{body}");
         assert_eq!(body.matches("ZVAL \"__get\"").count(), 1, "{body}");
-        assert!(body.contains(read), "{body}");
+        assert!(body.contains("ZVAL \"int\""), "{body}");
     }
     assert!(lowered.body().contains("ZVAL \"__set\""), "{}", lowered.body());
+    let total = lowered.body_of("total");
+    assert!(total.contains("CONDITIONAL") && !total.contains("NULLSAFE"), "{total}");
 }
 
 /// ```php

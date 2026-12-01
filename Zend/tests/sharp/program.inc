@@ -47,6 +47,8 @@ function program_project(string $name, string $vendor, array $files = []): strin
         "$library/composer.json" => '{"name": "heyjordanparker/php-sharp-composer"}',
         "$library/autoload.php" => file_get_contents("$package/autoload.php"),
         "$library/native.php" => file_get_contents("$package/native.php"),
+        "$vendor/composer/autoload_sharp.php" => '<?php return [];',
+        "$vendor/composer/autoload_sharp_exports.php" => "<?php\n\ndeclare(strict_types=1);\n",
         // A dev version names no release, so mago compiles against it.
         "$vendor/composer/installed.json" => '{"packages": [{"name": "heyjordanparker/php-sharp-composer", "version": "9.9.x-dev"}]}',
         "$vendor/composer/autoload_psr4.php" => <<<'PHP'

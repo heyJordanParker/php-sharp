@@ -8,8 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 
-use foldhash::HashSet;
-use foldhash::fast::RandomState;
+use foldhash::fast::FixedState;
 
 use mago_algebra::assertion_set::Conjunction;
 use mago_allocator::LocalArena;
@@ -380,7 +379,7 @@ pub(super) fn decode_initialization_response(
         }
 
         let stub_count = reader.read_count("external stubs", MAXIMUM_STUBS)?;
-        let mut filenames = HashSet::with_capacity_and_hasher(stub_count, RandomState::default());
+        let mut filenames = std::collections::HashSet::with_capacity_and_hasher(stub_count, FixedState::default());
         for _ in 0..stub_count {
             let filename = non_empty(reader.read_bytes("external stub filename")?.to_vec(), "external stub filename")?;
             if filename.contains(&0) {
@@ -796,7 +795,7 @@ where
             return Err(protocol(format!("{description} {index} has unknown requirements {requirements:#04x}")));
         }
         let targets = read_targets(reader, description, index, read_target)?;
-        let mut unique = HashSet::with_capacity_and_hasher(targets.len(), RandomState::default());
+        let mut unique = std::collections::HashSet::with_capacity_and_hasher(targets.len(), FixedState::default());
         if targets.iter().any(|target| !unique.insert(target)) {
             return Err(protocol(format!("{description} {index} contains a duplicate target")));
         }
@@ -3014,7 +3013,7 @@ where
     let allows_named_arguments = reader.read_bool("allows named arguments flag")?;
     let count = reader.read_count("effective callable parameters", MAXIMUM_TYPE_MEMBERS)?;
     let mut parameters = Vec::with_capacity(count);
-    let mut names = HashSet::with_capacity_and_hasher(count, RandomState::default());
+    let mut names = std::collections::HashSet::with_capacity_and_hasher(count, FixedState::default());
     let mut optional = false;
     for index in 0..count {
         let name = if let Some(name) = reader.read_optional_bytes("effective callable parameter name")? {
@@ -4156,6 +4155,7 @@ fn validate_provider_indices(
 pub(super) mod testing {
     use std::sync::LazyLock;
 
+    use foldhash::HashSet;
     use mago_allocator::LocalArena;
     use mago_codex::populator::populate_codebase;
     use mago_codex::scanner::scan_program;

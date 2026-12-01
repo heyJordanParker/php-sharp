@@ -962,7 +962,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(debug_assertions)]
+    #[cfg_attr(not(debug_assertions), ignore = "debug_assert! is compiled out")]
     #[should_panic(expected = "No references found for variable")]
     fn remove_possible_reference_panics_on_stale_counts_in_debug() {
         let mut block_context = block_context_with_locals(&["$stale"]);

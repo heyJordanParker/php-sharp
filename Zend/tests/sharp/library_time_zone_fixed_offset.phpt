@@ -1,5 +1,5 @@
 --TEST--
-TimeZone's fixedOffset gives the offset of every zone whose clocks never change, from the zone's rules: a fixed offset's name, as "+03:00", "UTC" and "Etc/GMT-3", and null for a zone the database gives any change of offset, as "Europe/Sofia" and "Asia/Kolkata", which last changed in 1945. A project's struct refuses any zone that never changes its clocks in its constructor through it, and a zone of either kind keeps its one field, its name, so Json writes only that, and still round-trips through toString, DateTime.parse and Json
+TimeZone's fixedOffset gives the offset of every zone whose clocks never change, from the zone's rules: a fixed offset's name, as "+03:00", "UTC" and "Etc/GMT-3", and null for a zone the database gives any change of offset, as "Europe/Sofia" and "Asia/Kolkata", which last changed in 1945. A project's struct refuses any zone that never changes its clocks in its constructor through it, and a zone of either kind stores as its name, so Json writes the name string, and still round-trips through toString, DateTime.parse and Json
 --FILE--
 <?php
 function attempt(callable $call): void
@@ -38,7 +38,7 @@ string(12) "Asia/Kolkata"
 ValueError: A home zone follows its region's daylight saving, and the clocks of "+03:00" stay 180 minutes from UTC. in HomeZone.sharp on line %d
 ValueError: A home zone follows its region's daylight saving, and the clocks of "UTC" stay 0 minutes from UTC. in HomeZone.sharp on line %d
 ValueError: A home zone follows its region's daylight saving, and the clocks of "Etc/GMT-3" stay 180 minutes from UTC. in HomeZone.sharp on line %d
-{"name":"+03:00"}
+"+03:00"
 bool(true)
 bool(true)
 bool(true)

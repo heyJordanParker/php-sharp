@@ -1,7 +1,7 @@
 use std::borrow::Cow;
+use std::collections::HashMap;
 
-use foldhash::HashMap;
-use foldhash::fast::RandomState;
+use foldhash::fast::FixedState;
 
 use mago_syntax::cst::Identifier;
 use mago_syntax::cst::Use;
@@ -74,15 +74,15 @@ pub struct NamespaceScope {
 
     /// Stores aliases for classes, interfaces, traits, and namespaces.
     /// Key: Lowercase alias name. Value: FQN.
-    default_aliases: StableMap<Vec<u8>, Vec<u8>, RandomState>,
+    default_aliases: StableMap<Vec<u8>, Vec<u8>, FixedState>,
 
     /// Stores aliases for functions.
     /// Key: Lowercase alias name. Value: FQN.
-    function_aliases: StableMap<Vec<u8>, Vec<u8>, RandomState>,
+    function_aliases: StableMap<Vec<u8>, Vec<u8>, FixedState>,
 
     /// Stores aliases for constants.
     /// Key: Lowercase alias name. Value: FQN.
-    constant_aliases: StableMap<Vec<u8>, Vec<u8>, RandomState>,
+    constant_aliases: StableMap<Vec<u8>, Vec<u8>, FixedState>,
 }
 
 impl NamespaceScope {
@@ -134,19 +134,19 @@ impl NamespaceScope {
 
     /// Returns a reference to the map of default (class/namespace) aliases.
     #[must_use]
-    pub fn default_aliases(&self) -> &HashMap<Vec<u8>, Vec<u8>> {
+    pub fn default_aliases(&self) -> &HashMap<Vec<u8>, Vec<u8>, FixedState> {
         &self.default_aliases
     }
 
     /// Returns a reference to the map of function aliases.
     #[must_use]
-    pub fn function_aliases(&self) -> &HashMap<Vec<u8>, Vec<u8>> {
+    pub fn function_aliases(&self) -> &HashMap<Vec<u8>, Vec<u8>, FixedState> {
         &self.function_aliases
     }
 
     /// Returns a reference to the map of constant aliases.
     #[must_use]
-    pub fn constant_aliases(&self) -> &HashMap<Vec<u8>, Vec<u8>> {
+    pub fn constant_aliases(&self) -> &HashMap<Vec<u8>, Vec<u8>, FixedState> {
         &self.constant_aliases
     }
 

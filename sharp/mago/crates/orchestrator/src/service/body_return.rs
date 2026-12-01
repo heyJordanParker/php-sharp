@@ -125,7 +125,7 @@ pub(crate) fn resolve_body_returns(
         }
 
         if let Some(method) = codebase.function_likes.get_mut(&key)
-            && let Some(issue) = method.return_from_body.clone()
+            && let Some(issue) = method.return_from_body.as_deref().cloned()
         {
             method.issues.push(issue);
         }

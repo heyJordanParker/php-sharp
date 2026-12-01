@@ -6,16 +6,11 @@ use mago_reporting::Issue;
 use mago_reporting::Level;
 use mago_span::HasSpan;
 use mago_syntax::cst::Block;
-use mago_syntax::cst::Conditional;
-use mago_syntax::cst::DirectVariable;
+use mago_syntax::cst::Descend;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Hint;
-use mago_syntax::cst::If;
-use mago_syntax::cst::IfColonDelimitedBodyElseIfClause;
-use mago_syntax::cst::IfStatementBodyElseIfClause;
 use mago_syntax::cst::Node;
 use mago_syntax::cst::NodeKind;
-use mago_syntax::walker::MutWalker;
 
 use crate::category::Category;
 use crate::context::LintContext;
@@ -201,73 +196,45 @@ fn enclosing_function_like_body<'ctx, 'arena>(ctx: &LintContext<'ctx, 'arena>) -
 /// ternary (`?:`) expression, the positions that branch on its value. A
 /// parameter that is only stored, passed on, or returned is not a flag.
 fn is_used_as_flag(name: &[u8], body: &Block<'_>) -> bool {
-    let mut walker = FlagParameterWalker { target: name, used_as_flag: false };
-    walker.walk_block(body, &mut ());
-    walker.used_as_flag
-}
+    let mut used_as_flag = false;
+    Node::Block(body).for_each_descendant(|node| {
+        let condition = match node {
+            Node::If(r#if) => Some(r#if.condition),
+            Node::IfStatementBodyElseIfClause(clause) => Some(clause.condition),
+            Node::IfColonDelimitedBodyElseIfClause(clause) => Some(clause.condition),
+            Node::Conditional(conditional) => Some(conditional.condition),
+            _ => None,
+        };
 
-/// Walks a function body and flags the parameter when it appears in a branching
-/// condition. Only the conditions of `if`/`elseif` statements and ternaries are
-/// inspected; their bodies are still traversed so nested conditions are found.
-struct FlagParameterWalker<'target> {
-    target: &'target [u8],
-    used_as_flag: bool,
-}
-
-impl FlagParameterWalker<'_> {
-    /// Marks the parameter as a flag if it is referenced anywhere within the
-    /// given branching `condition`.
-    fn check_condition(&mut self, condition: &Expression<'_>) {
-        if self.used_as_flag {
-            return;
+        // Only the conditions of `if`/`elseif` statements and ternaries are inspected; their bodies are still
+        // traversed so nested conditions are found.
+        if let Some(condition) = condition
+            && !used_as_flag
+            && names_variable(name, condition)
+        {
+            used_as_flag = true;
         }
 
-        let mut finder = VariableFinder { target: self.target, found: false };
-        finder.walk_expression(condition, &mut ());
-        if finder.found {
-            self.used_as_flag = true;
+        Descend::Yes
+    });
+
+    used_as_flag
+}
+
+/// Reports whether the direct variable `name` appears anywhere in `expression`.
+fn names_variable(name: &[u8], expression: &Expression<'_>) -> bool {
+    let mut found = false;
+    Node::Expression(expression).for_each_descendant(|node| {
+        if let Node::DirectVariable(variable) = node
+            && variable.name == name
+        {
+            found = true;
         }
-    }
-}
 
-impl<'ast, 'arena> MutWalker<'ast, 'arena, ()> for FlagParameterWalker<'_> {
-    fn walk_in_if(&mut self, r#if: &'ast If<'arena>, _: &mut ()) {
-        self.check_condition(r#if.condition);
-    }
+        Descend::Yes
+    });
 
-    fn walk_in_if_statement_body_else_if_clause(
-        &mut self,
-        clause: &'ast IfStatementBodyElseIfClause<'arena>,
-        _: &mut (),
-    ) {
-        self.check_condition(clause.condition);
-    }
-
-    fn walk_in_if_colon_delimited_body_else_if_clause(
-        &mut self,
-        clause: &'ast IfColonDelimitedBodyElseIfClause<'arena>,
-        _: &mut (),
-    ) {
-        self.check_condition(clause.condition);
-    }
-
-    fn walk_in_conditional(&mut self, conditional: &'ast Conditional<'arena>, _: &mut ()) {
-        self.check_condition(conditional.condition);
-    }
-}
-
-/// Reports whether a specific direct variable appears anywhere in an expression.
-struct VariableFinder<'target> {
-    target: &'target [u8],
-    found: bool,
-}
-
-impl<'ast, 'arena> MutWalker<'ast, 'arena, ()> for VariableFinder<'_> {
-    fn walk_in_direct_variable(&mut self, variable: &'ast DirectVariable<'arena>, _: &mut ()) {
-        if variable.name == self.target {
-            self.found = true;
-        }
-    }
+    found
 }
 
 #[cfg(test)]

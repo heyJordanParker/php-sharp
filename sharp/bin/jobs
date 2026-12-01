@@ -3,8 +3,9 @@ set -euo pipefail
 
 # Prints how many jobs a build or a test runs at once: CARGO_BUILD_JOBS when it is set, as the Mac's self-hosted
 # runner sets it to the Studio's 20 cores and sharp.yml's MAC_TESTS test step to 10, or else 6, or the machine's cores
-# when it has fewer, as GitHub's 4-core runners do. A builder's Mac has 12 cores and 64 GiB, and runs other builders' work beside its own, so 6 keeps one run from
-# taking the machine.
+# when it has fewer, as GitHub's 4-core runners do. The builders' Mac is the Studio, with 20 cores and 128 GiB, which runs
+# other builders' work and the runner's jobs beside each run, so 6 keeps one run from taking the machine. Its
+# ~/.cargo/config.toml sets [build] jobs = 6, so a bare cargo command there runs the same 6.
 # sharp/bin/build's make, sharp/bin/build-mago's cargo, sharp/bin/test's run-tests.php workers and test threads, and
 # sharp/bin/spec's compiles each run this many.
 cores="$(getconf _NPROCESSORS_ONLN)"

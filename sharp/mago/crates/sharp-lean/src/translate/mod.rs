@@ -175,7 +175,8 @@ pub(crate) struct Declaration {
 /// What a declaration is in Lean.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Role {
-    /// A structure, which Lean never nests: a cycle through one is a type that holds itself.
+    /// A structure, which Lean nests through a `List`, a `Map` or an `Option`, as it nests an inductive: one that holds
+    /// itself only through those writes its own `==`, and a cycle of it with any other type is a type that holds itself.
     Structure,
     /// An inductive, which Lean nests through a `List`, a `Map` or an `Option`: one that holds itself only through
     /// those writes its own `==`, and a cycle of it with any other type is a type that holds itself.
@@ -299,19 +300,7 @@ pub fn translate(checked: &CheckedProgram<'_>, reach: &Reach) -> Translation {
 /// lemmas. No `Repr`, which only prints a value, and no proof prints one.
 const DERIVED: &str = "  deriving DecidableEq, Inhabited";
 
-/// How an enum's inductive gets its `==`, which Lean derives for one that holds no value of itself.
-enum Equality {
-    Derived,
-    /// The lines after its constructors when it holds itself only inside `List`s, `Map`s' values and nullables, in any
-    /// composition: Lean derives no `DecidableEq` for a nested inductive, so it is written out, as Lean core's
-    /// `tests/elab/structuralOverNested.lean` writes a nested inductive's functions, one `mutual` block of a function
-    /// over the type and one over each container type that nests it, which Lean sees end by structural recursion.
-    Written(Vec<String>),
-    /// It holds a value of itself in any other way, which a law reasons about no more than a class that holds itself.
-    HoldsItself,
-}
-
-/// A container a field's type nests the enum it is a field of in.
+/// A container a field's type nests the type it is a field of in.
 #[derive(Clone, PartialEq, Eq)]
 enum Container {
     List,
@@ -320,11 +309,11 @@ enum Container {
     Map(String),
 }
 
-/// How a field's type holds the enum it is a field of.
+/// How a field's type holds the type it is a field of.
 #[derive(Clone, PartialEq, Eq)]
 enum Held {
     Absent,
-    /// The containers around the enum, outermost first; none when the field is the enum.
+    /// The containers around the type, outermost first; none when the field is the type.
     In(Vec<Container>),
     /// Any other way, as a generic class of the enum.
     Otherwise,
@@ -341,11 +330,20 @@ impl Held {
             other => other,
         }
     }
+
+    /// Whether it holds the type inside a container, as a field whose `==` the type's written block decides.
+    fn nests(&self) -> bool {
+        matches!(self, Self::In(path) if !path.is_empty())
+    }
 }
 
-/// The `==` of the inductive `lean`, whose cases are `cases`, each its constructor and how each of its fields holds
-/// the enum.
-fn equality(lean: &str, cases: &[(String, Vec<Held>)]) -> Equality {
+/// The lines after the declaration of the type `lean` that give it its `==`, where `cases` are its constructors and
+/// how each of their fields holds the type. Lean derives it for a type that holds no value of itself. One that holds
+/// itself only inside `List`s, `Map`s' values and nullables, in any composition, has it written out, since Lean
+/// derives no `DecidableEq` for a nested type: as Lean core's `tests/elab/structuralOverNested.lean` writes a nested
+/// inductive's functions, one `mutual` block of a function over the type and one over each container type that nests
+/// it, which Lean sees end by structural recursion. A type that holds itself in any other way is refused at `span`.
+fn equality(body: &mut Body<'_, '_>, span: Span, lean: &str, cases: &[(String, Vec<Held>)]) -> Vec<String> {
     let mut paths: Vec<&[Container]> = Vec::new();
     for held in cases.iter().flat_map(|(_, fields)| fields) {
         match held {
@@ -357,11 +355,14 @@ fn equality(lean: &str, cases: &[(String, Vec<Held>)]) -> Equality {
                     }
                 }
             }
-            _ => return Equality::HoldsItself,
+            _ => {
+                body.unmodeled(span, "a type that holds itself".to_owned(), issues::SELF_HOLDING);
+                return vec![DERIVED.to_owned()];
+            }
         }
     }
     if paths.is_empty() {
-        return Equality::Derived;
+        return vec![DERIVED.to_owned()];
     }
 
     let deciding = names::member(lean, b"$decEq");
@@ -446,7 +447,7 @@ fn equality(lean: &str, cases: &[(String, Vec<Held>)]) -> Equality {
     }
     lines.extend(["end".to_owned(), String::new(), format!("instance : DecidableEq {lean} := {deciding}")]);
 
-    Equality::Written(lines)
+    lines
 }
 
 /// A `match` on `decisions`, each a `Decidable` of two values' equality, indented by `by`: the values that hold the two
@@ -588,7 +589,9 @@ impl Translator<'_, '_> {
             lines.push("  make ::".to_owned());
         }
         let mut types = Vec::new();
+        let mut held: Vec<Held> = parent.iter().map(|_| Held::Absent).collect();
         for field in &fields {
+            held.push(field.hint.map_or(Held::Absent, |hint| self.held(&mut body, hint, full)));
             let r#type = body.declared_type(field.hint, name.span);
             if names::RESERVED.contains(&String::from_utf8_lossy(field.name).as_ref()) {
                 body.unmodeled(
@@ -600,7 +603,9 @@ impl Translator<'_, '_> {
             lines.push(format!("  protected {} : {type}", names::identifier(field.name)));
             types.push(r#type);
         }
-        lines.push(DERIVED.to_owned());
+        let constructor_name = if fields.iter().any(|field| field.name == b"mk") { "make" } else { "mk" };
+        let nests: Vec<bool> = held.iter().skip(usize::from(parent.is_some())).map(Held::nests).collect();
+        lines.extend(equality(&mut body, name.span, &lean, &[(constructor_name.to_owned(), held)]));
         let coercions = self.coercions(&mut body, &lean, self.own_parents(full, inheritance));
         self.declare_type(body, (lean.clone(), Role::Structure), name.span, lines, coercions);
 
@@ -631,7 +636,7 @@ impl Translator<'_, '_> {
         self.members(full, &lean, &short, members.as_slice());
         if r#struct {
             self.value_equality(full, &lean, &short, name.span, members, |body| {
-                fields_equality(body, full, name.span, &fields)
+                fields_equality(body, full, name.span, &fields, &nests)
             });
         }
     }
@@ -867,14 +872,7 @@ impl Translator<'_, '_> {
                 EnumCaseItem::Unit(_) => lines.push(format!("  | protected {}", names::identifier(name.value))),
             }
         }
-        match equality(&lean, &held) {
-            Equality::Derived => lines.push(DERIVED.to_owned()),
-            Equality::Written(written) => lines.extend(written),
-            Equality::HoldsItself => {
-                body.unmodeled(r#enum.name.span, "a type that holds itself".to_owned(), issues::SELF_HOLDING);
-                lines.push(DERIVED.to_owned());
-            }
-        }
+        lines.extend(equality(&mut body, r#enum.name.span, &lean, &held));
         let coercions = self.coercions(&mut body, &lean, self.own_parents(full, r#enum.inheritance.as_ref()));
         self.declare_type(body, (lean.clone(), Role::Inductive), r#enum.name.span, lines, coercions);
         self.class_values(full, &lean, &short, r#enum.name.span);
@@ -1028,10 +1026,11 @@ impl Translator<'_, '_> {
         }
     }
 
-    /// How the declared type `hint` of a field of the enum `full` holds the enum: inside the `List`s, `Map`s' values and
-    /// nullables around it, as [`Body::valid`] steps into the same containers, or any other way.
+    /// How the declared type `hint` of a field of the class-like `full` holds it: inside the `List`s, `Map`s' values
+    /// and nullables around it, as [`Body::valid`] steps into the same containers, or any other way. A field of an
+    /// enum's case class holds the enum.
     fn held(&self, body: &mut Body<'_, '_>, hint: &Hint, full: &[u8]) -> Held {
-        let is_enum = |class: &[u8]| {
+        let is_own = |class: &[u8]| {
             class.eq_ignore_ascii_case(full)
                 || class.iter().rposition(|byte| *byte == b'\\').is_some_and(|separator| {
                     let (r#enum, case) = (&class[..separator], &class[separator + 1..]);
@@ -1044,7 +1043,7 @@ impl Translator<'_, '_> {
             Hint::Nullable(nullable) => self.held(body, nullable.hint, full).within(Container::Option),
             Hint::Self_(_) => Held::In(Vec::new()),
             Hint::Identifier(identifier) if !self.checked.names().is_type_parameter(identifier) => {
-                if is_enum(self.checked.names().get(identifier)) { Held::In(Vec::new()) } else { Held::Absent }
+                if is_own(self.checked.names().get(identifier)) { Held::In(Vec::new()) } else { Held::Absent }
             }
             Hint::Union(union) => match (self.held(body, union.left, full), self.held(body, union.right, full)) {
                 (Held::Absent, Held::Absent) => Held::Absent,
@@ -1787,10 +1786,11 @@ fn default_arms(body: &Body<'_, '_>, class: &[u8], covers: &[String]) -> Vec<Str
 }
 
 /// Whether each of the struct `full`'s `fields` holds equal values in `a` and `b`, by that field's own `==`, spec
-/// section 19, each a term of `body`, whose refusals stand at `span`.
-fn fields_equality(body: &mut Body<'_, '_>, full: &[u8], span: Span, fields: &[Field]) -> Vec<String> {
+/// section 19, each a term of `body`, whose refusals stand at `span`. `nests` tells, for each field, whether it holds
+/// the struct inside a container, which the struct's written `==` compares, as [`equality`] writes it.
+fn fields_equality(body: &mut Body<'_, '_>, full: &[u8], span: Span, fields: &[Field], nests: &[bool]) -> Vec<String> {
     let mut equal = Vec::new();
-    for field in fields {
+    for (field, nests) in fields.iter().zip(nests) {
         let Some(hint) = field.hint else {
             equal.push(body.unmodeled(span, "a declaration without a type".to_owned(), issues::MISSING_TYPE));
             continue;
@@ -1802,7 +1802,7 @@ fn fields_equality(body: &mut Body<'_, '_>, full: &[u8], span: Span, fields: &[F
             &TypeResolutionContext::new(),
             Dialect::Sharp,
         );
-        equal.push(body.fields_equal(span, full, field.name, &field_type));
+        equal.push(body.fields_equal(span, full, (field.name, *nests), &field_type));
     }
 
     equal

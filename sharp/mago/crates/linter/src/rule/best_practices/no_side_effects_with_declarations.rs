@@ -5,23 +5,13 @@ use mago_reporting::Annotation;
 use mago_reporting::Issue;
 use mago_reporting::Level;
 use mago_span::HasSpan;
-use mago_span::Span;
-use mago_syntax::cst::AnonymousClass;
-use mago_syntax::cst::ArrowFunction;
 use mago_syntax::cst::Call;
-use mago_syntax::cst::Class;
-use mago_syntax::cst::Closure;
-use mago_syntax::cst::Enum;
+use mago_syntax::cst::Descend;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::ExpressionStatement;
-use mago_syntax::cst::Function;
-use mago_syntax::cst::Interface;
 use mago_syntax::cst::Node;
 use mago_syntax::cst::NodeKind;
 use mago_syntax::cst::Statement;
-use mago_syntax::cst::Trait;
-use mago_syntax::walker::MutWalker;
-use mago_syntax::walker::walk_program_mut;
 
 use crate::category::Category;
 use crate::context::LintContext;
@@ -143,27 +133,62 @@ impl LintRule for NoSideEffectsWithDeclarationsRule {
             return;
         };
 
-        let mut collector = StatementCollector { cfg: &self.cfg, declarations: Vec::new(), side_effects: Vec::new() };
+        let mut declarations = Vec::new();
+        let mut side_effects = Vec::new();
+        let context: &LintContext<'_, 'arena> = ctx;
+        Node::Program(program).for_each_descendant(|node| match node {
+            Node::Statement(statement) => {
+                match statement {
+                    _ if statement.is_declaration()
+                        && !matches!(statement, Statement::Declare(_) | Statement::Namespace(_)) =>
+                    {
+                        declarations.push(statement.span());
+                    }
+                    Statement::OpeningTag(_)
+                    | Statement::ClosingTag(_)
+                    | Statement::Use(_)
+                    | Statement::Declare(_)
+                    | Statement::Namespace(_)
+                    | Statement::Block(_)
+                    | Statement::Noop(_) => {}
+                    Statement::If(_) if self.cfg.allow_conditional_declarations => {}
+                    Statement::Expression(expr_stmt) if self.is_allowed_expression(expr_stmt, context) => {}
+                    _ => {
+                        side_effects.push(statement.span());
+                    }
+                }
 
-        walk_program_mut(&mut collector, program, ctx);
+                Descend::Yes
+            }
+            // Stop descent into symbol bodies; we only care about top-level statements.
+            Node::Class(_)
+            | Node::Interface(_)
+            | Node::Trait(_)
+            | Node::Enum(_)
+            | Node::Function(_)
+            | Node::Closure(_)
+            | Node::ArrowFunction(_)
+            | Node::AnonymousClass(_) => Descend::No,
+            _ => Descend::Yes,
+        });
 
-        if collector.declarations.is_empty() || collector.side_effects.is_empty() {
+        if declarations.is_empty() || side_effects.is_empty() {
             return;
         }
 
-        let first_declaration = collector.declarations[0];
-        let first_side_effect = collector.side_effects[0];
+        let first_declaration = declarations[0];
+        let first_side_effect = side_effects[0];
 
         let mut issue = Issue::new(self.cfg.level(), "File mixes symbol declarations and side-effects.")
             .with_code(self.meta.code)
             .with_annotation(Annotation::primary(first_side_effect).with_message("Side-effect here"))
             .with_annotation(Annotation::secondary(first_declaration).with_message("Declaration here"));
 
-        for &span in collector.declarations.iter().skip(1) {
+        for &span in declarations.iter().skip(1) {
             issue = issue.with_annotation(Annotation::secondary(span).with_message("Declaration here"));
         }
 
-        for &span in collector.side_effects.iter().skip(1) {
+        for &span in side_effects.iter().skip(1) {
             issue = issue.with_annotation(Annotation::secondary(span).with_message("Side-effect here"));
         }
 
@@ -177,47 +202,7 @@ impl LintRule for NoSideEffectsWithDeclarationsRule {
     }
 }
 
-struct StatementCollector<'cfg> {
-    cfg: &'cfg NoSideEffectsWithDeclarationsConfig,
-    declarations: Vec<Span>,
-    side_effects: Vec<Span>,
-}
-
-impl<'ast, 'arena> MutWalker<'ast, 'arena, LintContext<'_, 'arena>> for StatementCollector<'_> {
-    fn walk_in_statement(&mut self, statement: &'ast Statement<'arena>, ctx: &mut LintContext<'_, 'arena>) {
-        match statement {
-            _ if statement.is_declaration()
-                && !matches!(statement, Statement::Declare(_) | Statement::Namespace(_)) =>
-            {
-                self.declarations.push(statement.span());
-            }
-            Statement::OpeningTag(_)
-            | Statement::ClosingTag(_)
-            | Statement::Use(_)
-            | Statement::Declare(_)
-            | Statement::Namespace(_)
-            | Statement::Block(_)
-            | Statement::Noop(_) => {}
-            Statement::If(_) if self.cfg.allow_conditional_declarations => {}
-            Statement::Expression(expr_stmt) if self.is_allowed_expression(expr_stmt, ctx) => {}
-            _ => {
-                self.side_effects.push(statement.span());
-            }
-        }
-    }
-
-    // Stop descent into symbol bodies; we only care about top-level statements.
-    fn walk_class(&mut self, _: &'ast Class<'arena>, _: &mut LintContext<'_, 'arena>) {}
-    fn walk_interface(&mut self, _: &'ast Interface<'arena>, _: &mut LintContext<'_, 'arena>) {}
-    fn walk_trait(&mut self, _: &'ast Trait<'arena>, _: &mut LintContext<'_, 'arena>) {}
-    fn walk_enum(&mut self, _: &'ast Enum<'arena>, _: &mut LintContext<'_, 'arena>) {}
-    fn walk_function(&mut self, _: &'ast Function<'arena>, _: &mut LintContext<'_, 'arena>) {}
-    fn walk_closure(&mut self, _: &'ast Closure<'arena>, _: &mut LintContext<'_, 'arena>) {}
-    fn walk_arrow_function(&mut self, _: &'ast ArrowFunction<'arena>, _: &mut LintContext<'_, 'arena>) {}
-    fn walk_anonymous_class(&mut self, _: &'ast AnonymousClass<'arena>, _: &mut LintContext<'_, 'arena>) {}
-}
-
-impl StatementCollector<'_> {
+impl NoSideEffectsWithDeclarationsRule {
     fn is_allowed_expression<'arena>(
         &self,
         expr_stmt: &ExpressionStatement<'arena>,

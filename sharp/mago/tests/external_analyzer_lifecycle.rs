@@ -337,9 +337,12 @@ fn external_analyzer_lifecycle_is_exact_across_workers_and_incremental_runs() {
 
     let without_late_reference_audit = read_audit(&audit_log);
     let late_reference_removal_audit = &without_late_reference_audit[second_audit.len()..];
-    // Only `src/file5.php`'s hook reads `ENABLE_LATE_FRAMEWORK_ACTION`, so only that file runs again when the constant
-    // leaves.
-    assert_eq!(late_reference_removal_audit.iter().filter(|entry| entry.1 == "after-file").count(), PLUGINS.len());
+    // Only `src/file5.php`'s hook reads `ENABLE_LATE_FRAMEWORK_ACTION`, but a host may answer any file from what it read
+    // for `src/file5.php`, so every file of the pass runs again when the constant leaves.
+    assert_eq!(
+        late_reference_removal_audit.iter().filter(|entry| entry.1 == "after-file").count(),
+        FILE_COUNT * PLUGINS.len()
+    );
 
     service.update_database(second_updated_database.read_only());
     let restored_late_reference = service
@@ -349,7 +352,11 @@ fn external_analyzer_lifecycle_is_exact_across_workers_and_incremental_runs() {
 
     let restored_late_reference_audit = read_audit(&audit_log);
     let late_reference_restoration_audit = &restored_late_reference_audit[without_late_reference_audit.len()..];
-    assert_eq!(late_reference_restoration_audit.iter().filter(|entry| entry.1 == "after-file").count(), PLUGINS.len());
+    // So does every file when the constant comes back.
+    assert_eq!(
+        late_reference_restoration_audit.iter().filter(|entry| entry.1 == "after-file").count(),
+        FILE_COUNT * PLUGINS.len()
+    );
 
     let (without_framework_reference, _) = make_database(Some(6), false, true, &initialization_sources);
     service.update_database(without_framework_reference.read_only());

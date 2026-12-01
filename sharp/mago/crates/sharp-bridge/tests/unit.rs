@@ -577,30 +577,60 @@ fn a_compiled_file_is_current_until_one_of_its_inputs_changes() {
     let bytes = compiled_with_inputs(root, &["app/Report.sharp", "app/Money.sharp", "app/Absent.sharp"]);
 
     assert!(
-        !inputs_changed(&Stamps::new(root), &unit::inputs(&bytes).unwrap()).unwrap(),
+        !inputs_changed(&Stamps::new(root, []), &unit::inputs(&bytes).unwrap()).unwrap(),
         "every input is as it was stamped"
     );
 
     write(root, "app/Money.sharp", "namespace App;\n\npublic class Money\n{\n    public int amount = 0;\n}\n");
-    assert!(inputs_changed(&Stamps::new(root), &unit::inputs(&bytes).unwrap()).unwrap(), "an input's bytes changed");
+    assert!(
+        inputs_changed(&Stamps::new(root, []), &unit::inputs(&bytes).unwrap()).unwrap(),
+        "an input's bytes changed"
+    );
 
     write(root, "app/Money.sharp", money);
     assert!(
-        !inputs_changed(&Stamps::new(root), &unit::inputs(&bytes).unwrap()).unwrap(),
+        !inputs_changed(&Stamps::new(root, []), &unit::inputs(&bytes).unwrap()).unwrap(),
         "rewriting the same bytes keeps it current"
     );
 
     write(root, "app/Absent.sharp", "namespace App;\n\npublic class Absent\n{\n}\n");
     assert!(
-        inputs_changed(&Stamps::new(root), &unit::inputs(&bytes).unwrap()).unwrap(),
+        inputs_changed(&Stamps::new(root, []), &unit::inputs(&bytes).unwrap()).unwrap(),
         "a file appeared where an input was absent"
     );
 
     fs::remove_file(root.join("app/Absent.sharp")).unwrap();
     fs::remove_file(root.join("app/Money.sharp")).unwrap();
     assert!(
-        inputs_changed(&Stamps::new(root), &unit::inputs(&bytes).unwrap()).unwrap(),
+        inputs_changed(&Stamps::new(root, []), &unit::inputs(&bytes).unwrap()).unwrap(),
         "an input that was there is gone"
+    );
+}
+
+/// A run stamps a loaded file's input from the bytes the loader read, as the run reads each input once: a write to the
+/// file after its load leaves the compiled file of its loaded bytes current, where a run that loaded nothing reads the
+/// new bytes from the disk.
+#[test]
+fn a_loaded_file_s_stamp_needs_no_disk_read() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let money = "namespace App;\n\npublic class Money\n{\n}\n";
+    write(root, "app/Report.sharp", SOURCE);
+    write(root, "app/Money.sharp", money);
+    let bytes = compiled_with_inputs(root, &["app/Report.sharp", "app/Money.sharp"]);
+    let mut loaded =
+        File::new(Cow::Borrowed(b"app/Money.sharp"), FileType::Host, None, Cow::Borrowed(money.as_bytes()));
+    loaded.modified_ns = Some(stamp(root, b"app/Money.sharp").unwrap().expect("a file is there").mtime_ns);
+
+    write(root, "app/Money.sharp", "namespace App;\n\npublic class Money\n{\n    public int amount = 0;\n}\n");
+
+    assert!(
+        !inputs_changed(&Stamps::new(root, [&loaded]), &unit::inputs(&bytes).unwrap()).unwrap(),
+        "the loaded bytes stamp the input"
+    );
+    assert!(
+        inputs_changed(&Stamps::new(root, []), &unit::inputs(&bytes).unwrap()).unwrap(),
+        "the disk holds the new bytes"
     );
 }
 
@@ -619,7 +649,7 @@ fn every_compiled_file_that_reads_a_changed_input_reports_it_changed_in_one_run(
     let alone = compiled_with_inputs(root, &["app/Report.sharp"]);
 
     write(root, "app/Money.sharp", "namespace App;\n\npublic class Money\n{\n    public int amount = 0;\n}\n");
-    let stamps = Stamps::new(root);
+    let stamps = Stamps::new(root, []);
 
     assert!(
         inputs_changed(&stamps, &unit::inputs(&report).unwrap()).unwrap(),
@@ -654,32 +684,32 @@ fn a_declaration_input_is_current_while_the_compiled_file_of_its_import_names_it
     let bytes = encode(&lowered(SOURCE), SOURCE.as_bytes(), KEY, DECLARATIONS, &inputs, CHECKER, &library());
 
     assert!(
-        !inputs_changed(&Stamps::new(&root), &unit::inputs(&bytes).unwrap()).unwrap(),
+        !inputs_changed(&Stamps::new(&root, []), &unit::inputs(&bytes).unwrap()).unwrap(),
         "every input is as it was stamped"
     );
 
     write(&root, "app/Money.sharp", &money.replace("=> 1", "=> 2"));
     assert!(
-        !inputs_changed(&Stamps::new(&root), &unit::inputs(&bytes).unwrap()).unwrap(),
+        !inputs_changed(&Stamps::new(&root, []), &unit::inputs(&bytes).unwrap()).unwrap(),
         "a body edit leaves the import's declarations as they were"
     );
 
     declarations([6; 16]);
     assert!(
-        inputs_changed(&Stamps::new(&root), &unit::inputs(&bytes).unwrap()).unwrap(),
+        inputs_changed(&Stamps::new(&root, []), &unit::inputs(&bytes).unwrap()).unwrap(),
         "the import's compiled file names other declarations"
     );
 
     fs::remove_file(root.join(".sharp/current/app/Money.sharpc")).unwrap();
     assert!(
-        inputs_changed(&Stamps::new(&root), &unit::inputs(&bytes).unwrap()).unwrap(),
+        inputs_changed(&Stamps::new(&root, []), &unit::inputs(&bytes).unwrap()).unwrap(),
         "an import with no compiled file is no current import"
     );
 
     declarations([5; 16]);
     fs::remove_file(root.join("app/Money.sharp")).unwrap();
     assert!(
-        inputs_changed(&Stamps::new(&root), &unit::inputs(&bytes).unwrap()).unwrap(),
+        inputs_changed(&Stamps::new(&root, []), &unit::inputs(&bytes).unwrap()).unwrap(),
         "an import that is gone declares nothing"
     );
 }
@@ -743,10 +773,10 @@ fn a_compiled_file_another_checker_build_wrote_keeps_its_inputs_current() {
     let mut other_build = compiled_with_inputs(root, &["app/Report.sharp"]);
     other_build[offset_of!(sharp_unit_header, checker)] ^= 1;
 
-    assert!(!inputs_changed(&Stamps::new(root), &unit::inputs(&other_build).unwrap()).unwrap());
+    assert!(!inputs_changed(&Stamps::new(root, []), &unit::inputs(&other_build).unwrap()).unwrap());
     assert!(unit::inputs(b"not a compiled file").is_none());
     write(root, "app/Report.sharp", &format!("{SOURCE}\n"));
-    assert!(inputs_changed(&Stamps::new(root), &unit::inputs(&other_build).unwrap()).unwrap());
+    assert!(inputs_changed(&Stamps::new(root, []), &unit::inputs(&other_build).unwrap()).unwrap());
 }
 
 fn read(name: &str, fingerprint: u64) -> Read {

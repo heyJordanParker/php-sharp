@@ -241,9 +241,16 @@ impl ExternalAnalysisSession {
         std::mem::take(&mut *self.reads.lock().unwrap_or_else(std::sync::PoisonError::into_inner)).into_session_reads()
     }
 
-    /// Records what the callbacks read while Mago analyzed `file_id`, or what the before-analysis hooks read, and the
-    /// class loads their worker reported with them.
-    fn record_reads(&self, file_id: Option<FileId>, reads: ResponseReads) -> Result<(), ExternalAnalyzerError> {
+    /// Records what the callbacks read while Mago analyzed `file_id`, or what the before-analysis hooks read, with the
+    /// answer each listing they read got from `codebase`, the codebase they read, and the class loads their worker
+    /// reported with them.
+    fn record_reads(
+        &self,
+        file_id: Option<FileId>,
+        mut reads: ResponseReads,
+        codebase: &CodebaseMetadata,
+    ) -> Result<(), ExternalAnalyzerError> {
+        reads.answer(codebase, self);
         self.reads.lock().unwrap_or_else(std::sync::PoisonError::into_inner).record(file_id, reads)
     }
 
@@ -260,11 +267,16 @@ impl ExternalAnalysisSession {
         self.rule_times.record(calls, file_id.and_then(|file_id| self.source_name(file_id)));
     }
 
-    /// Records the codebase reads and the rule times a provider or issue filter's `response` leads with, made while
-    /// Mago analyzed `file_id`, and returns the response without them.
-    fn record_response(&self, file_id: FileId, response: Vec<Value>) -> Result<Vec<Value>, ExternalAnalyzerError> {
+    /// Records the codebase reads and the rule times a provider or issue filter's `response` leads with, made against
+    /// `codebase` while Mago analyzed `file_id`, and returns the response without them.
+    fn record_response(
+        &self,
+        file_id: FileId,
+        response: Vec<Value>,
+        codebase: &CodebaseMetadata,
+    ) -> Result<Vec<Value>, ExternalAnalyzerError> {
         let (reads, rule_times, response) = protocol::take_reads_and_rule_times(response)?;
-        self.record_reads(Some(file_id), reads)?;
+        self.record_reads(Some(file_id), reads, codebase)?;
         self.record_rule_times(rule_times, Some(file_id));
 
         Ok(response)
@@ -1869,7 +1881,7 @@ where
             let response_fields = response.len();
             let decode_start = self.trace_enabled.then(Instant::now);
             let removed = session
-                .record_response(file.id, response)
+                .record_response(file.id, response, codebase)
                 .and_then(|response| protocol::decode_issue_filter_response(&response, issue_count))
                 .inspect_err(|_| self.record_issue_filter_error())?;
             let removed = removed.into_iter().map(|index| candidate_indices[index]).collect::<Vec<_>>();
@@ -2352,7 +2364,7 @@ where
             protocol::resolve_type_handle(&request.types, handle)
         })?;
 
-        session.record_response(file_id, response)
+        session.record_response(file_id, response, codebase)
     }
 
     fn decode_provider_response<R>(
@@ -3004,7 +3016,7 @@ where
                 self.exchange_provider_payload(backend, request.payload, &running, codebase, session, |handle| {
                     protocol::resolve_type_handle(&request.types, handle)
                 })?;
-            let response = session.record_response(span.file_id, response)?;
+            let response = session.record_response(span.file_id, response, codebase)?;
 
             let decode_start = self.trace_enabled.then(Instant::now);
             let result = protocol::decode_property_type_response(&response, |handle| {
@@ -3089,7 +3101,7 @@ where
                 self.exchange_provider_payload(backend, request.payload, &running, codebase, session, |handle| {
                     protocol::resolve_type_handle(&request.types, handle)
                 })?;
-            let response = session.record_response(source_file.id, response)?;
+            let response = session.record_response(source_file.id, response, codebase)?;
 
             let result = protocol::decode_call_forwarding_response(&response, |handle| {
                 protocol::resolve_type_handle(&request.types, handle)
@@ -3168,6 +3180,7 @@ where
             let response = session.record_response(
                 source_file.id,
                 self.exchange_provider_payload(backend, request, &running, codebase, session, |_| None)?,
+                codebase,
             )?;
 
             let decode_start = self.trace_enabled.then(Instant::now);
@@ -3270,6 +3283,7 @@ where
             let response = session.record_response(
                 source_file.id,
                 self.exchange_provider_payload(backend, request, &running, codebase, session, |_| None)?,
+                codebase,
             )?;
 
             let decode_start = self.trace_enabled.then(Instant::now);

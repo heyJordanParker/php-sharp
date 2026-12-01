@@ -7,7 +7,6 @@ use mago_reporting::Level;
 use mago_span::HasSpan;
 use mago_span::Span;
 use mago_syntax::cst::*;
-use mago_syntax::walker::MutWalker;
 
 use crate::category::Category;
 use crate::context::LintContext;
@@ -104,38 +103,59 @@ impl LintRule for NoArrayAccumulationInLoopRule {
     fn check<'arena>(&self, ctx: &mut LintContext<'_, 'arena>, node: Node<'_, 'arena>) {
         let loop_span = node.span();
 
-        let mut collector = AccumulationCollector { findings: Vec::new() };
+        let mut findings = Vec::new();
+        let context: &LintContext<'_, 'arena> = ctx;
+        let mut collect = |node: Node<'_, 'arena>| match node {
+            Node::Assignment(assignment) => {
+                if let Some(finding) = accumulation_in(assignment, context) {
+                    findings.push(finding);
+                }
+
+                Descend::Yes
+            }
+            // Don't descend into nested loops, they'll be checked separately as their own targets, nor into nested
+            // function scopes.
+            Node::For(_)
+            | Node::Foreach(_)
+            | Node::While(_)
+            | Node::DoWhile(_)
+            | Node::Function(_)
+            | Node::Closure(_)
+            | Node::ArrowFunction(_)
+            | Node::Method(_) => Descend::No,
+            _ => Descend::Yes,
+        };
 
         match node {
             Node::For(r#for) => match &r#for.body {
-                ForBody::Statement(stmt) => collector.walk_statement(stmt, ctx),
+                ForBody::Statement(stmt) => Node::Statement(stmt).for_each_descendant(&mut collect),
                 ForBody::ColonDelimited(body) => {
                     for stmt in body.statements.iter() {
-                        collector.walk_statement(stmt, ctx);
+                        Node::Statement(stmt).for_each_descendant(&mut collect);
                     }
                 }
             },
             Node::Foreach(foreach) => match &foreach.body {
-                ForeachBody::Statement(stmt) => collector.walk_statement(stmt, ctx),
+                ForeachBody::Statement(stmt) => Node::Statement(stmt).for_each_descendant(&mut collect),
                 ForeachBody::ColonDelimited(body) => {
                     for stmt in body.statements.iter() {
-                        collector.walk_statement(stmt, ctx);
+                        Node::Statement(stmt).for_each_descendant(&mut collect);
                     }
                 }
             },
             Node::While(r#while) => match &r#while.body {
-                WhileBody::Statement(stmt) => collector.walk_statement(stmt, ctx),
+                WhileBody::Statement(stmt) => Node::Statement(stmt).for_each_descendant(&mut collect),
                 WhileBody::ColonDelimited(body) => {
                     for stmt in body.statements.iter() {
-                        collector.walk_statement(stmt, ctx);
+                        Node::Statement(stmt).for_each_descendant(&mut collect);
                     }
                 }
             },
-            Node::DoWhile(do_while) => collector.walk_statement(do_while.statement, ctx),
+            Node::DoWhile(do_while) => Node::Statement(do_while.statement).for_each_descendant(&mut collect),
             _ => return,
         }
 
-        for finding in &collector.findings {
+        for finding in &findings {
             let (message, span, help) = match finding {
                 Finding::Merge { function_name, span } => (
                     format!("`{function_name}()` called inside a loop causes O(n²) array copying."),
@@ -172,43 +192,25 @@ enum Finding {
     Spread { span: Span },
 }
 
-struct AccumulationCollector {
-    findings: Vec<Finding>,
-}
-
-impl<'ctx, 'arena> MutWalker<'_, 'arena, LintContext<'ctx, 'arena>> for AccumulationCollector {
-    fn walk_in_assignment(&mut self, assignment: &Assignment<'arena>, ctx: &mut LintContext<'ctx, 'arena>) {
-        if let Expression::Call(Call::Function(call)) = assignment.rhs {
-            if let Some(name) = function_call_matches_any(ctx, call, MERGE_FUNCTIONS) {
-                self.findings.push(Finding::Merge { function_name: name, span: call.span() });
-                return;
-            }
-
-            if let Some(name) = function_call_matches_any(ctx, call, ACCUMULATOR_FUNCTIONS) {
-                self.findings.push(Finding::Transform { function_name: name, span: call.span() });
-                return;
-            }
+fn accumulation_in<'arena>(assignment: &Assignment<'arena>, ctx: &LintContext<'_, 'arena>) -> Option<Finding> {
+    if let Expression::Call(Call::Function(call)) = assignment.rhs {
+        if let Some(name) = function_call_matches_any(ctx, call, MERGE_FUNCTIONS) {
+            return Some(Finding::Merge { function_name: name, span: call.span() });
         }
 
-        // Check: $result = [...$result, ...$item]
-        if let Expression::Array(array) = assignment.rhs
-            && array.elements.iter().any(|el| el.is_variadic())
-        {
-            self.findings.push(Finding::Spread { span: assignment.span() });
+        if let Some(name) = function_call_matches_any(ctx, call, ACCUMULATOR_FUNCTIONS) {
+            return Some(Finding::Transform { function_name: name, span: call.span() });
         }
     }
 
-    // Don't descend into nested loops, they'll be checked separately as their own targets.
-    fn walk_for(&mut self, _: &For<'arena>, _: &mut LintContext<'ctx, 'arena>) {}
-    fn walk_foreach(&mut self, _: &Foreach<'arena>, _: &mut LintContext<'ctx, 'arena>) {}
-    fn walk_while(&mut self, _: &While<'arena>, _: &mut LintContext<'ctx, 'arena>) {}
-    fn walk_do_while(&mut self, _: &DoWhile<'arena>, _: &mut LintContext<'ctx, 'arena>) {}
+    // Check: $result = [...$result, ...$item]
+    if let Expression::Array(array) = assignment.rhs
+        && array.elements.iter().any(|el| el.is_variadic())
+    {
+        return Some(Finding::Spread { span: assignment.span() });
+    }
 
-    // Don't descend into nested function scopes.
-    fn walk_function(&mut self, _: &Function<'arena>, _: &mut LintContext<'ctx, 'arena>) {}
-    fn walk_closure(&mut self, _: &Closure<'arena>, _: &mut LintContext<'ctx, 'arena>) {}
-    fn walk_arrow_function(&mut self, _: &ArrowFunction<'arena>, _: &mut LintContext<'ctx, 'arena>) {}
-    fn walk_method(&mut self, _: &Method<'arena>, _: &mut LintContext<'ctx, 'arena>) {}
+    None
 }
 
 #[cfg(test)]

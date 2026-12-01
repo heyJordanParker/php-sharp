@@ -1,5 +1,5 @@
 --TEST--
-A PHP# class calls every member of Sharp.Time.TimeZone: names lists the time zone database, utc and tryOf name a zone, an older name of the database included, a fixed offset from -18:00 to +18:00 names a zone, as Java's ZoneId.of and Kotlin's TimeZone.of take one, tryOf gives null for a name the database lacks, an offset outside the range or written another way, an abbreviation, a name in another case and a database name PHP reads as a fixed abbreviation without the database's rules, as CET, GMT, EST and UCT, which names leaves out, the constructor's ValueError for one names tryOf and for such a name asks for the region's name, and offsetAt follows a zone's clock changes and gives a fixed offset's own
+A PHP# class calls every member of Sharp.Time.TimeZone: names lists the time zone database, utc and parse name a zone, an older name of the database included, a fixed offset from -18:00 to +18:00 names a zone, as Java's ZoneId.of and Kotlin's TimeZone.of take one, parse gives an Err for a name the database lacks, an offset outside the range or written another way, an abbreviation, a name in another case and a database name PHP reads as a fixed abbreviation without the database's rules, as CET, GMT, EST and UCT, which names leaves out, the constructor's ValueError for one names parse and for such a name asks for the region's name, and offsetAt follows a zone's clock changes and gives a fixed offset's own
 --FILE--
 <?php
 require __DIR__ . '/vendor/autoload.php';
@@ -43,7 +43,7 @@ string(6) "-18:00"
 NULL
 NULL
 NULL
-ValueError: `TimeZone` takes a name from the time zone database, such as "Europe/Sofia", or an offset from -18:00 to +18:00, such as "+03:00", and "+19:00" is neither. `TimeZone.tryOf` gives null for it instead.
+ValueError: `TimeZone` takes a name from the time zone database, such as "Europe/Sofia", or an offset from -18:00 to +18:00, such as "+03:00", and "+19:00" is neither. `TimeZone.parse` gives an `Err` for it instead.
 NULL
 NULL
 NULL
@@ -51,7 +51,7 @@ NULL
 string(15) "Europe/Brussels"
 string(7) "Etc/UTC"
 bool(false)
-ValueError: `TimeZone` takes a zone with the time zone database's rules, and PHP reads "CET" as a fixed abbreviation without them. Name the region instead, such as "Europe/Brussels". `TimeZone.tryOf` gives null for it instead.
+ValueError: `TimeZone` takes a zone with the time zone database's rules, and PHP reads "CET" as a fixed abbreviation without them. Name the region instead, such as "Europe/Brussels". `TimeZone.parse` gives an `Err` for it instead.
 int(180)
 int(120)
 int(345)

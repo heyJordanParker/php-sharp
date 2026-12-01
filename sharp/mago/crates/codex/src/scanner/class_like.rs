@@ -1549,9 +1549,7 @@ fn scan_class_like<'arena>(
             let method_name = ascii_lowercase_word(method_tag.name.value);
             class_like_metadata.methods.insert(method_name);
             class_like_metadata.pseudo_methods.insert(method_name);
-            class_like_metadata
-                .inheritable_method_ids
-                .insert(method_name, MethodIdentifier::new(class_like_metadata.name, method_name));
+            class_like_metadata.uninheritable_method_names.remove(&method_name);
 
             let method_id = (name, method_name);
 
@@ -2186,7 +2184,7 @@ fn add_method(
 
     class_like_metadata.methods.insert(name);
     class_like_metadata.add_declaring_method_id(name, method_identifier);
-    class_like_metadata.inheritable_method_ids.insert(name, method_identifier);
+    class_like_metadata.uninheritable_method_names.remove(&name);
     codebase.function_likes.insert(method_id, function_like_metadata.into());
 }
 

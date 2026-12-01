@@ -7,6 +7,8 @@ use std::mem::ManuallyDrop;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::PoisonError;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
@@ -25,6 +27,7 @@ use notify::EventHandler;
 use notify::EventKind;
 use notify::RecursiveMode;
 use notify::Watcher as NotifyWatcher;
+use notify::event::Flag;
 use notify::event::MetadataKind;
 use notify::event::ModifyKind;
 
@@ -69,6 +72,8 @@ const STABILITY_CHECK_MS: u64 = 10;
 
 /// The start of the name of each cookie file [`start_watcher`] writes, so every watcher leaves out every cookie.
 const COOKIE_PREFIX: &str = ".mago-watch-cookie-";
+
+const COOKIE_DEADLINE: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct ChangedFile {
@@ -140,16 +145,17 @@ impl<'config> DatabaseWatcher<'config> {
     /// - Directories cannot be watched
     #[inline]
     pub fn watch(&mut self, options: WatchOptions) -> Result<(), DatabaseError> {
-        self.watch_of::<SystemWatcher>(options, &unique_cookie(), remote_filesystem)
+        self.watch_of::<SystemWatcher>(options, &unique_cookie(), remote_filesystem, SystemClock)
     }
 
-    /// [`Self::watch`] with a watcher of type `W`, which [`start_watcher_of`] starts with `cookie`, polling each path
-    /// `remote` names a filesystem of.
+    /// [`Self::watch`] with a watcher of type `W`, which [`start_watcher_of`] starts with `cookie` on `clock`, polling
+    /// each path `remote` names a filesystem of.
     fn watch_of<W>(
         &mut self,
         options: WatchOptions,
         cookie: &str,
         remote: fn(&Path) -> Option<&'static str>,
+        clock: impl Clock + 'static,
     ) -> Result<(), DatabaseError>
     where
         W: NotifyWatcher + Send + 'static,
@@ -271,6 +277,7 @@ impl<'config> DatabaseWatcher<'config> {
             options.poll_interval.unwrap_or(Duration::from_millis(DEFAULT_POLL_INTERVAL_MS)),
             remote,
             polled,
+            clock,
         )?;
         for path in &watched_paths {
             tracing::debug!("Watching path: {}", path.display());
@@ -384,10 +391,7 @@ impl<'config> DatabaseWatcher<'config> {
             return Some(Report::Dropped(event.paths.into_iter().next()));
         }
 
-        // The poll watcher reports an edit as a new write time, the one change of metadata that counts as an edit.
-        if matches!(event.kind, EventKind::Other | EventKind::Any | EventKind::Access(_))
-            || matches!(event.kind, EventKind::Modify(ModifyKind::Metadata(kind)) if kind != MetadataKind::WriteTime)
-        {
+        if !reports_change(event.kind) {
             tracing::debug!("Ignoring non-modification event: {:?}", event.kind);
 
             return None;
@@ -685,6 +689,7 @@ where
         poll_interval,
         remote_filesystem,
         |_: &Path, _| true,
+        SystemClock,
     )
 }
 
@@ -722,6 +727,14 @@ impl Drop for StopsAside {
     }
 }
 
+struct Unsynced {
+    folder: PathBuf,
+    recursive_mode: RecursiveMode,
+    cookie: String,
+    seen: HashMap<PathBuf, Seen>,
+    first_written: Instant,
+}
+
 /// A start of cookie names that no other watcher of any `mago` uses.
 fn unique_cookie() -> String {
     static WATCHERS: AtomicUsize = AtomicUsize::new(0);
@@ -739,7 +752,7 @@ enum Syncing {
 
 /// [`start_watcher`] with a watcher of type `W`, whose cookie in the folder at index `n` of the watched folders is
 /// named `cookie` then `n`, and which polls each path `remote` names a filesystem of. A walk reads only the folders and
-/// files `polled` takes, as [`Walk`] says.
+/// files `polled` takes, as [`Walk`] says. The cookies' waits read `clock`.
 fn start_watcher_of<W, H, P>(
     handler: H,
     paths: &[(PathBuf, RecursiveMode)],
@@ -747,6 +760,7 @@ fn start_watcher_of<W, H, P>(
     poll_interval: Duration,
     remote: fn(&Path) -> Option<&'static str>,
     polled: P,
+    clock: impl Clock + 'static,
 ) -> Result<Box<dyn NotifyWatcher + Send>, DatabaseError>
 where
     W: NotifyWatcher + Send + 'static,
@@ -768,7 +782,8 @@ where
 
     let mut watching = Watching { syncing: None, polling: None };
     if !native_paths.is_empty() {
-        watching.syncing = Some(start_synced::<W, H, P>(handler.clone(), &native_paths, cookie, Arc::clone(&polled))?);
+        watching.syncing =
+            Some(start_synced::<W, H, P>(handler.clone(), &native_paths, cookie, Arc::clone(&polled), clock)?);
     }
     if !polled_paths.is_empty() {
         tracing::info!(
@@ -794,16 +809,18 @@ where
 ///
 /// Returns the error of starting the watcher, of watching one of `paths`, or of starting the thread.
 fn start_synced<W, H, P>(
-    mut handler: H,
+    handler: H,
     paths: &[(PathBuf, RecursiveMode)],
     cookie: &str,
     polled: Arc<P>,
+    clock: impl Clock + 'static,
 ) -> Result<mpsc::Sender<Syncing>, DatabaseError>
 where
     W: NotifyWatcher + Send + 'static,
     H: EventHandler + Clone,
     P: Fn(&Path, bool) -> bool + Send + Sync + 'static,
 {
+    let mut handler = ReportsOnce { handler, reported: Arc::default() };
     let (syncing, heard) = mpsc::channel();
     // Whether the watcher reported every folder's cookie, from which on `handler` gets every change it reports.
     let started = Arc::new(AtomicBool::new(false));
@@ -861,13 +878,13 @@ where
         added.add(path, *recursive_mode).map_err(DatabaseError::WatcherWatch)?;
     }
     added.commit().map_err(DatabaseError::WatcherWatch)?;
-    let watcher = StopsAside(Some(Box::new(watcher)));
+    let mut watcher = StopsAside(Some(Box::new(watcher)));
 
     spawn_logging("mago-watch-sync", move || {
-        let mut unsynced: Vec<(PathBuf, RecursiveMode, String, HashMap<PathBuf, Seen>)> = Vec::new();
-        for ((folder, recursive_mode, name), seen) in folders.into_iter().zip(before) {
-            match write_cookie(&folder, &name) {
-                Ok(()) => unsynced.push((folder, recursive_mode, name, seen)),
+        let mut unsynced: Vec<Unsynced> = Vec::new();
+        for ((folder, recursive_mode, cookie), seen) in folders.into_iter().zip(before) {
+            match write_cookie(&folder, &cookie) {
+                Ok(()) => unsynced.push(Unsynced { folder, recursive_mode, cookie, seen, first_written: clock.now() }),
                 Err(error) => tracing::warn!(
                     "Could not write the file watcher's cookie in {}, so a change made there as the watch starts can be missed: {error}",
                     folder.display()
@@ -875,8 +892,11 @@ where
             }
         }
         // A watcher can miss a cookie written as its stream starts, so each cookie it has not reported is written again,
-        // a second after the last write and twice as long each time after, up to half a minute apart.
-        let (mut written, mut rewrite) = (Instant::now(), Duration::from_secs(1));
+        // a second after the last write and twice as long each time after, up to `COOKIE_DEADLINE` apart. A cookie still
+        // unheard `COOKIE_DEADLINE` after its first write means the stream dropped the folder's events, as Watchman
+        // treats FSEvents' dropped-events flags: the folder is reported dropped, which reads its files again, and its
+        // stream is started again.
+        let (mut written, mut rewrite) = (clock.now(), Duration::from_secs(1));
         loop {
             if unsynced.is_empty() && !started.swap(true, Ordering::SeqCst) {
                 tracing::debug!("The file watcher reported its cookies after {:?}.", starting.elapsed());
@@ -884,21 +904,53 @@ where
             let message = if unsynced.is_empty() {
                 heard.recv().map_err(|_| RecvTimeoutError::Disconnected)
             } else {
-                heard.recv_timeout(rewrite.saturating_sub(written.elapsed()))
+                clock.recv_timeout(&heard, rewrite.saturating_sub(clock.now().duration_since(written)))
             };
             match message {
                 Ok(Syncing::Reported(name)) => {
-                    if let Some(index) = unsynced.iter().position(|(_, _, cookie, _)| *cookie == name) {
-                        let (folder, recursive_mode, _, seen) = unsynced.remove(index);
+                    if let Some(index) = unsynced.iter().position(|folder| folder.cookie == name) {
+                        let Unsynced { folder, recursive_mode, seen, .. } = unsynced.remove(index);
                         let walk = Walk { folders: vec![(folder, recursive_mode)], polled: Arc::clone(&polled) };
                         report_changes(&seen, &walk.walk(), &mut handler);
                     }
                 }
                 Err(RecvTimeoutError::Timeout) => {
-                    for (folder, _, name, _) in &unsynced {
-                        let _ = write_cookie(folder, name);
+                    let now = clock.now();
+                    let dropped: Vec<&mut Unsynced> = unsynced
+                        .iter_mut()
+                        .filter(|unsynced| now.duration_since(unsynced.first_written) >= COOKIE_DEADLINE)
+                        .collect();
+                    if !dropped.is_empty()
+                        && let Some(stream) = watcher.0.as_mut()
+                    {
+                        let mut restarted = stream.paths_mut();
+                        let mut result = Ok(());
+                        for unsynced in &dropped {
+                            result = result
+                                .and(restarted.remove(&unsynced.folder))
+                                .and(restarted.add(&unsynced.folder, unsynced.recursive_mode));
+                        }
+                        if let Err(error) = result.and(restarted.commit()) {
+                            let folders: Vec<String> =
+                                dropped.iter().map(|unsynced| unsynced.folder.display().to_string()).collect();
+                            tracing::warn!(
+                                "The file watcher could not start its stream on {} again: {error}",
+                                folders.join(", ")
+                            );
+                        }
                     }
-                    (written, rewrite) = (Instant::now(), (rewrite * 2).min(Duration::from_secs(30)));
+                    for Unsynced { folder, recursive_mode, seen, first_written, .. } in dropped {
+                        handler.handle_event(Ok(Event::new(EventKind::Other)
+                            .set_flag(Flag::Rescan)
+                            .add_path(folder.clone())));
+                        *seen = Walk { folders: vec![(folder.clone(), *recursive_mode)], polled: Arc::clone(&polled) }
+                            .walk();
+                        *first_written = now;
+                    }
+                    for Unsynced { folder, cookie, .. } in &unsynced {
+                        let _ = write_cookie(folder, cookie);
+                    }
+                    (written, rewrite) = (now, (rewrite * 2).min(COOKIE_DEADLINE));
                 }
                 Ok(Syncing::Stop) | Err(RecvTimeoutError::Disconnected) => break,
             }
@@ -931,10 +983,67 @@ fn write_cookie(folder: &Path, name: &str) -> std::io::Result<()> {
 }
 
 /// What a file was at a walk: its size and write time, the status a walk reads without the file's contents.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Seen {
     size: u64,
     modified: Option<std::time::SystemTime>,
+}
+
+impl Seen {
+    fn of(metadata: &std::fs::Metadata) -> Self {
+        Self { size: metadata.len(), modified: metadata.modified().ok() }
+    }
+}
+
+/// Whether an event of `kind` reports a change to its paths. The poll watcher reports an edit as a new write time, the
+/// one change of metadata that counts as an edit.
+fn reports_change(kind: EventKind) -> bool {
+    !matches!(kind, EventKind::Other | EventKind::Any | EventKind::Access(_))
+        && !matches!(kind, EventKind::Modify(ModifyKind::Metadata(kind)) if kind != MetadataKind::WriteTime)
+}
+
+#[derive(Clone)]
+struct ReportsOnce<H> {
+    handler: H,
+    reported: Arc<Mutex<HashMap<PathBuf, Seen>>>,
+}
+
+impl<H> EventHandler for ReportsOnce<H>
+where
+    H: EventHandler,
+{
+    fn handle_event(&mut self, event: notify::Result<Event>) {
+        let Ok(mut event) = event else {
+            return self.handler.handle_event(event);
+        };
+        if event.need_rescan() || event.paths.is_empty() || !reports_change(event.kind) {
+            return self.handler.handle_event(Ok(event));
+        }
+        let mut reported = self.reported.lock().unwrap_or_else(PoisonError::into_inner);
+        event.paths.retain(|path| match std::fs::metadata(path) {
+            Ok(metadata) => {
+                let seen = Seen::of(&metadata);
+                let last = reported.insert(path.clone(), seen.clone());
+                if last.as_ref() == Some(&seen) {
+                    tracing::debug!(
+                        "The file watcher dropped a {:?} event of {}, reported as {last:?} and now {seen:?}.",
+                        event.kind,
+                        path.display()
+                    );
+                }
+
+                last.as_ref() != Some(&seen)
+            }
+            Err(_) => {
+                reported.remove(path);
+                true
+            }
+        });
+        drop(reported);
+        if !event.paths.is_empty() {
+            self.handler.handle_event(Ok(event));
+        }
+    }
 }
 
 /// A walk of folders that reads each file's status, which the poll of a folder on a filesystem [`remote_filesystem`]
@@ -988,7 +1097,7 @@ where
                     continue;
                 }
                 let Ok(metadata) = entry.metadata() else { continue };
-                seen.insert(path.to_path_buf(), Seen { size: metadata.len(), modified: metadata.modified().ok() });
+                seen.insert(path.to_path_buf(), Seen::of(&metadata));
             }
         }
 
@@ -1201,11 +1310,15 @@ mod tests {
     use std::sync::PoisonError;
 
     use notify::WatcherKind;
+    use notify::event::AccessKind;
+    use notify::event::AccessMode;
     use notify::event::CreateKind;
     use notify::event::DataChange;
     use notify::event::Flag;
 
     use super::*;
+    use crate::clock::FakeClock;
+    use crate::clock::WATCH_DEADLINE;
     use crate::clock::poll_until;
     use crate::error::IOAction;
     use crate::file::File;
@@ -1231,10 +1344,10 @@ mod tests {
         path.file_name().is_some_and(|name| name.to_string_lossy().starts_with(COOKIE_PREFIX))
     }
 
-    /// The paths of each event `received` gives, up to the first that names `file`, or of each within a minute when
-    /// none does.
+    /// The paths of each event `received` gives, up to the first that names `file`, or of each within
+    /// [`WATCH_DEADLINE`] when none does.
     fn paths_until(received: &Receiver<notify::Result<Event>>, file: &Path) -> Vec<PathBuf> {
-        let deadline = Instant::now() + Duration::from_mins(1);
+        let deadline = Instant::now() + WATCH_DEADLINE;
         let mut paths = Vec::new();
         while !paths.iter().any(|path| path == file)
             && let Ok(event) = received.recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -1252,20 +1365,20 @@ mod tests {
         let mut watcher = SystemWatcher::new(events, Config::default()).expect("the watcher should start");
         watcher.watch(folder, RecursiveMode::Recursive).expect("the folder should be watched");
         let ready = folder.join("ready");
-        let reported = poll_until(Duration::from_mins(1), || {
+        let reported = poll_until(WATCH_DEADLINE, || {
             std::fs::write(&ready, "").expect("the file should be written");
             received
                 .recv_timeout(Duration::from_millis(100))
                 .is_ok_and(|event| event.is_ok_and(|event| event.paths.contains(&ready)))
         });
-        assert!(reported, "the watcher reported no write of {} within a minute", ready.display());
+        assert!(reported, "the watcher reported no write of {} within {WATCH_DEADLINE:?}", ready.display());
 
         (watcher, received)
     }
 
-    /// The cookies whose delete `received` reports, once `count` of them, or each within a minute.
+    /// The cookies whose delete `received` reports, once `count` of them, or each within [`WATCH_DEADLINE`].
     fn removed_cookies(received: &Receiver<notify::Result<Event>>, count: usize) -> HashSet<PathBuf> {
-        let deadline = Instant::now() + Duration::from_mins(1);
+        let deadline = Instant::now() + WATCH_DEADLINE;
         let mut removed = HashSet::new();
         while removed.len() < count
             && let Ok(event) = received.recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -1404,6 +1517,7 @@ mod tests {
                 Duration::from_millis(50),
                 |_| None,
                 |_: &Path, _| true,
+                SystemClock,
             )
             .expect("the watcher should start")
         });
@@ -1411,9 +1525,26 @@ mod tests {
         (watcher, log)
     }
 
-    /// Whether `log` holds `line` within a minute.
+    /// Whether `log` holds `line` within [`WATCH_DEADLINE`].
     fn logs(log: &Log, line: &str) -> bool {
-        poll_until(Duration::from_mins(1), || log.text().contains(line))
+        poll_until(WATCH_DEADLINE, || log.text().contains(line))
+    }
+
+    /// Each FSEvents stream a watch of two folders starts watches both, as each stream FSEvents starts again per folder
+    /// is one it can fail to start (#1042).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn every_stream_of_a_watch_of_two_folders_watches_both() {
+        let (_directory, root) = project();
+        let folders = [(root.join("app"), RecursiveMode::Recursive), (root.join("vendor"), RecursiveMode::Recursive)];
+
+        let (_watcher, log) = start_logged::<SystemWatcher>(&folders);
+
+        assert!(logs(&log, "The file watcher reported its cookies after"), "{}", log.text());
+        let text = log.text();
+        let starts: Vec<&str> = text.lines().filter(|line| line.contains("The FSEvents stream started on")).collect();
+        assert!(!starts.is_empty(), "{text}");
+        assert!(starts.iter().all(|line| line.ends_with("The FSEvents stream started on 2 paths.")), "{text}");
     }
 
     /// A watcher that reports, in each folder it watches, a `composer.lock` written before it started and then the
@@ -1466,6 +1597,7 @@ mod tests {
                 Duration::from_millis(50),
                 |_| None,
                 |_: &Path, _| true,
+                SystemClock,
             )
             .expect("the watcher should start")
         });
@@ -1507,7 +1639,7 @@ mod tests {
         let database = DatabaseLoader::new(configuration).load().expect("the database should read the files");
         let mut watcher = DatabaseWatcher::new(database);
 
-        let started = watcher.watch_of::<FailsToStart>(WatchOptions::default(), TEST_COOKIE, |_| None);
+        let started = watcher.watch_of::<FailsToStart>(WatchOptions::default(), TEST_COOKIE, |_| None, SystemClock);
 
         let Err(DatabaseError::WatcherInit(error)) = started else {
             panic!("a watcher that fails to start should fail the watch, not give {started:?}");
@@ -1626,6 +1758,7 @@ mod tests {
                 Duration::from_millis(50),
                 |_| Some("nfs"),
                 |_: &Path, _| true,
+                SystemClock,
             )
             .expect("the poll watcher should start")
         });
@@ -1633,10 +1766,10 @@ mod tests {
         (watcher, received, log)
     }
 
-    /// Whether `received` gives a change of `app/a.php` in `root` within a minute.
+    /// Whether `received` gives a change of `app/a.php` in `root` within [`WATCH_DEADLINE`].
     fn reports_a_change(received: &Receiver<Vec<ChangedFile>>, root: &Path) -> bool {
         let expected = ChangedFile { id: FileId::new(b"app/a.php"), path: root.join("app/a.php") };
-        let deadline = Instant::now() + Duration::from_mins(1);
+        let deadline = Instant::now() + WATCH_DEADLINE;
 
         std::iter::from_fn(|| received.recv_timeout(deadline.saturating_duration_since(Instant::now())).ok())
             .any(|changes| changes.contains(&expected))
@@ -1672,20 +1805,22 @@ mod tests {
         let database = DatabaseLoader::new(configuration).load().expect("the database should read the files");
         let mut watcher = DatabaseWatcher::new(database);
         let options = WatchOptions { poll_interval: Some(Duration::from_millis(50)), ..WatchOptions::default() };
-        watcher.watch_of::<FailsToStart>(options, TEST_COOKIE, |_| Some("nfs")).expect("the watcher should start");
+        watcher
+            .watch_of::<FailsToStart>(options, TEST_COOKIE, |_| Some("nfs"), SystemClock)
+            .expect("the watcher should start");
 
         write(&root, "app/a.php", "<?php echo 'edited';\n");
-        let round = changes_within_a_minute(&mut watcher);
+        let round = changes_within_the_deadline(&mut watcher);
 
         assert_eq!(round, vec![FileId::new(b"app/a.php")]);
         let file = watcher.database().get_by_name(b"app/a.php").expect("the database should hold app/a.php");
         assert_eq!(file.contents(), b"<?php echo 'edited';\n");
     }
 
-    /// The first round of `watcher` that holds a change, within a minute.
-    fn changes_within_a_minute(watcher: &mut DatabaseWatcher<'static>) -> Vec<FileId> {
+    /// The first round of `watcher` that holds a change, within [`WATCH_DEADLINE`].
+    fn changes_within_the_deadline(watcher: &mut DatabaseWatcher<'static>) -> Vec<FileId> {
         let mut changed = Vec::new();
-        poll_until(Duration::from_mins(1), || {
+        poll_until(WATCH_DEADLINE, || {
             changed = watcher.wait().expect("the watcher should report its changes");
             !changed.is_empty()
         });
@@ -1714,6 +1849,7 @@ mod tests {
                 Duration::from_millis(50),
                 |_| Some("nfs"),
                 |_: &Path, _| true,
+                SystemClock,
             );
             let _ = started.send(watcher);
         });
@@ -1773,10 +1909,10 @@ mod tests {
         let log = Log::default();
         let changed = tracing::dispatcher::with_default(&log.dispatch(), || {
             watcher
-                .watch_of::<DropsEvents>(WatchOptions::default(), TEST_COOKIE, |_| None)
+                .watch_of::<DropsEvents>(WatchOptions::default(), TEST_COOKIE, |_| None, SystemClock)
                 .expect("the watcher should start");
             let mut changed = Vec::new();
-            poll_until(Duration::from_mins(1), || {
+            poll_until(WATCH_DEADLINE, || {
                 changed = watcher.wait().expect("the watcher should report its changes");
                 log.text().contains("dropped events")
             });
@@ -1886,10 +2022,10 @@ mod tests {
 
         let mut watcher = DatabaseWatcher::new(database);
         watcher
-            .watch_of::<EditsChangedPhp>(WatchOptions::default(), TEST_COOKIE, |_| None)
+            .watch_of::<EditsChangedPhp>(WatchOptions::default(), TEST_COOKIE, |_| None, SystemClock)
             .expect("the watcher should start");
         let mut waited = Ok(Vec::new());
-        poll_until(Duration::from_mins(1), || {
+        poll_until(WATCH_DEADLINE, || {
             waited = watcher.wait();
             waited.as_ref().map_or(true, |changed| !changed.is_empty())
         });
@@ -2009,6 +2145,7 @@ mod tests {
                 Duration::from_millis(50),
                 |path: &Path| path.ends_with("vendor").then_some("nfs"),
                 |_: &Path, _| true,
+                SystemClock,
             )
             .expect("the watcher should start")
         });
@@ -2076,6 +2213,11 @@ mod tests {
     /// Has the [`ReportsOnRequest`] watcher of `folder` report that the file at `path` was edited, once it watches the
     /// folder.
     fn report(folder: &Path, path: PathBuf) {
+        report_as(folder, EventKind::Modify(ModifyKind::Data(DataChange::Content)), path);
+    }
+
+    /// Has the [`ReportsOnRequest`] watcher of `folder` report an event of `kind` at `path`, once it watches the folder.
+    fn report_as(folder: &Path, kind: EventKind, path: PathBuf) {
         let mut watching = None;
         let watched = poll_until(Duration::from_mins(1), || {
             watching = ON_REQUEST
@@ -2087,14 +2229,37 @@ mod tests {
             watching.is_some()
         });
         let handler = watching.filter(|_| watched).unwrap_or_else(|| panic!("no watcher watches {}", folder.display()));
-        let edit = EventKind::Modify(ModifyKind::Data(DataChange::Content));
-        handler.lock().unwrap_or_else(PoisonError::into_inner).handle_event(Ok(Event::new(edit).add_path(path)));
+        handler.lock().unwrap_or_else(PoisonError::into_inner).handle_event(Ok(Event::new(kind).add_path(path)));
+    }
+
+    /// An edit reaches a round when the watcher reports the edited file's open before its write, as inotify does.
+    #[test]
+    fn an_edit_whose_file_was_opened_first_reaches_a_round() {
+        let (_directory, root) = project();
+        write(&root, "app/a.php", "<?php echo 1;\n");
+        let configuration = DatabaseConfiguration::new(&root, vec![b"app"], vec![], vec![], vec![b"php"]).into_static();
+        let database = DatabaseLoader::new(configuration).load().expect("the database should read the files");
+        let mut watcher = DatabaseWatcher::new(database);
+        let log = Log::default();
+        tracing::dispatcher::with_default(&log.dispatch(), || {
+            watcher.watch_of::<ReportsOnRequest<true>>(WatchOptions::default(), TEST_COOKIE, |_| None, SystemClock)
+        })
+        .expect("the watcher should start");
+        assert!(logs(&log, "The file watcher reported its cookies after"), "{}", log.text());
+        let app = root.join("app");
+
+        write(&root, "app/a.php", "<?php echo 22;\n");
+        report_as(&app, EventKind::Access(AccessKind::Open(AccessMode::Any)), app.join("a.php"));
+        report(&app, app.join("a.php"));
+        let round = changes_within_the_deadline(&mut watcher);
+
+        assert_eq!(round, vec![FileId::new(b"app/a.php")]);
     }
 
     /// A stream of edits to another file never holds back the round of an earlier edit: `app/b.php` changes at each look
     /// of a `poll_until`, at most 100 ms apart, until the round that holds `app/a.php` is reported, so the round ends the
     /// stream. A watcher that held the round back for as long as changes came would report it only once the stream ran
-    /// out, at its minute.
+    /// out, at [`WATCH_DEADLINE`].
     #[test]
     fn a_stream_of_edits_to_another_file_never_holds_back_the_round_of_an_earlier_edit() {
         let (_directory, root) = project();
@@ -2105,7 +2270,7 @@ mod tests {
         let mut watcher = DatabaseWatcher::new(database);
         let log = Log::default();
         tracing::dispatcher::with_default(&log.dispatch(), || {
-            watcher.watch_of::<ReportsOnRequest<true>>(WatchOptions::default(), TEST_COOKIE, |_| None)
+            watcher.watch_of::<ReportsOnRequest<true>>(WatchOptions::default(), TEST_COOKIE, |_| None, SystemClock)
         })
         .expect("the watcher should start");
         assert!(logs(&log, "The file watcher reported its cookies after"), "{}", log.text());
@@ -2118,7 +2283,7 @@ mod tests {
             let reported = Arc::clone(&reported);
             move || {
                 let mut count = 0;
-                poll_until(Duration::from_mins(1), || {
+                poll_until(WATCH_DEADLINE, || {
                     if reported.load(Ordering::Acquire) {
                         return true;
                     }
@@ -2135,7 +2300,10 @@ mod tests {
         let ended_by_the_round = stream.join().expect("the stream of edits should end");
 
         assert!(round.contains(&FileId::new(b"app/a.php")), "{round:?}");
-        assert!(ended_by_the_round, "app/b.php changed for a minute, and the round of app/a.php came only after");
+        assert!(
+            ended_by_the_round,
+            "app/b.php changed for {WATCH_DEADLINE:?}, and the round of app/a.php came only after"
+        );
     }
 
     /// A cookie the watcher has not reported is written again, as one a watcher missed while its stream started would
@@ -2157,6 +2325,7 @@ mod tests {
             Duration::from_millis(50),
             |_| None,
             |_: &Path, _| true,
+            SystemClock,
         )
         .expect("the watcher should start");
 
@@ -2183,6 +2352,7 @@ mod tests {
                 Duration::from_millis(50),
                 |_| None,
                 |_: &Path, _| true,
+                SystemClock,
             )
             .expect("the watcher should start")
         });
@@ -2198,6 +2368,60 @@ mod tests {
         assert!(paths.contains(&edited), "the walk at the cookie reported no edit of app/a.php: {paths:?}");
     }
 
+    #[test]
+    fn an_edit_the_walk_reported_is_not_reported_again_by_its_late_event() {
+        let (_directory, root) = project();
+        write(&root, "app/a.php", "<?php echo 1;\n");
+        let configuration = DatabaseConfiguration::new(&root, vec![b"app"], vec![], vec![], vec![b"php"]).into_static();
+        let database = DatabaseLoader::new(configuration).load().expect("the database should read the files");
+        let mut watcher = DatabaseWatcher::new(database);
+        watcher
+            .watch_of::<ReportsOnRequest<false>>(WatchOptions::default(), TEST_COOKIE, |_| None, SystemClock)
+            .expect("the watcher should start");
+        let app = root.join("app");
+
+        write(&root, "app/a.php", "<?php echo 2;\n");
+        report(&app, app.join(format!("{TEST_COOKIE}0")));
+        let round = changes_within_the_deadline(&mut watcher);
+        report(&app, app.join("a.php"));
+        let later: Vec<Vec<FileId>> =
+            std::iter::repeat_with(|| watcher.wait().expect("the watcher should report its changes"))
+                .take(10)
+                .collect();
+
+        assert_eq!(round, vec![FileId::new(b"app/a.php")]);
+        assert!(later.iter().all(Vec::is_empty), "the late event of the walk's edit gave a second round: {later:?}");
+    }
+
+    #[test]
+    fn a_cookie_unheard_for_its_deadline_reports_its_folder_dropped_and_restarts_its_stream() {
+        let (_directory, root) = project();
+        write(&root, "app/a.php", "<?php echo 1;\n");
+        let configuration = DatabaseConfiguration::new(&root, vec![b"app"], vec![], vec![], vec![b"php"]).into_static();
+        let database = DatabaseLoader::new(configuration).load().expect("the database should read the files");
+        let mut watcher = DatabaseWatcher::new(database);
+        let app = root.join("app");
+        let log = Log::default();
+        let round = tracing::dispatcher::with_default(&log.dispatch(), || {
+            write(&root, "app/a.php", "<?php echo 2;\n");
+            watcher
+                .watch_of::<ReportsOnRequest<false>>(WatchOptions::default(), TEST_COOKIE, |_| None, FakeClock::new())
+                .expect("the watcher should start");
+            changes_within_the_deadline(&mut watcher)
+        });
+        let starts = ON_REQUEST
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|(watched, _)| *watched == app)
+            .count();
+        drop(watcher);
+
+        assert_eq!(round, vec![FileId::new(b"app/a.php")]);
+        assert!(log.text().contains(&format!("dropped events in {}", app.display())), "{}", log.text());
+        assert!(starts >= 2, "the stream of {} started {starts} times", app.display());
+    }
+
     /// An edit the operating system's watcher reports, mago's own FSEvents watcher on macOS (#832), gives one round
     /// that holds the edited file, and no round follows it.
     #[test]
@@ -2211,7 +2435,7 @@ mod tests {
 
         write(&root, "app/a.php", "<?php echo 2;\n");
         let mut round = Vec::new();
-        let reported = poll_until(Duration::from_mins(1), || {
+        let reported = poll_until(WATCH_DEADLINE, || {
             round = watcher.wait().expect("the watcher should report its changes");
             !round.is_empty()
         });
@@ -2220,7 +2444,7 @@ mod tests {
                 .take(10)
                 .collect();
 
-        assert!(reported, "the watcher reported no round within a minute");
+        assert!(reported, "the watcher reported no round within {WATCH_DEADLINE:?}");
         assert_eq!(round, vec![FileId::new(b"app/a.php")]);
         assert!(later.iter().all(Vec::is_empty), "a second round followed the edit's: {later:?}");
     }

@@ -1861,7 +1861,7 @@ mod tests {
         writer.finish()
     }
 
-    /// The listing a worker's read of [`owner_search`] records, answered against `files`.
+    /// The answer a worker's read of [`owner_search`] records, read against `files`.
     fn owner_listing_answer(files: (&'static str, &'static str)) -> u64 {
         let search = owner_search();
         let mut read = ValueWriter::new();
@@ -1869,14 +1869,14 @@ mod tests {
         read.write_u8(FIND_METHODS);
         read.write_u8(0);
         read.write_bytes(&search).expect("the search should fit in a frame");
-        let reads = crate::external::FileReads::decode(&mut ValueReader::new(&read.finish()))
+        let mut reads = crate::external::FileReads::decode(&mut ValueReader::new(&read.finish()))
             .expect("a whole method search is a read");
         assert_eq!(reads.listings.len(), 1, "the read is one listing: {reads:?}");
-        let listing = *reads.listings.iter().next().expect("the read is one listing");
 
         analyzed(&[files], |analysis| {
-            listing.answer(analysis.codebase, &ExternalAnalysisSession::from_files(analysis.files.iter().cloned()))
-        })
+            reads.answer(analysis.codebase, &ExternalAnalysisSession::from_files(analysis.files.iter().cloned()));
+        });
+        *reads.listings.values().next().expect("the read is one listing")
     }
 
     /// A method search is answered by what it finds, so an edit that leaves the methods it finds as they were leaves

@@ -4619,12 +4619,13 @@ fn a_law_reaching_a_mutual_recursion_that_does_not_get_smaller_is_refused() {
     );
 }
 
-/// A class whose property holds the class is a Lean structure that holds itself, which Lean refuses.
+/// A class whose property holds the class itself, in no `List`, `Map` or nullable, is a Lean structure that holds
+/// itself, which Lean refuses.
 #[test]
 fn a_law_reaching_a_type_that_holds_itself_is_refused() {
     assert_unmodeled(
-        "namespace App.Shared;\n\npublic class Shape\n{\n    public Shape(public int value { get; }, public Shape? next { get; }) { }\n\n    law keepsValue(Shape shape) => shape.value == shape.value;\n}\n",
-        "Law keepsValue reaches a type that holds itself in Shape. A law reasons only about a class whose properties never hold a value of the class itself.",
+        "namespace App.Shared;\n\npublic class Shape\n{\n    public Shape(public int value { get; }, public Shape next { get; }) { }\n\n    law keepsValue(Shape shape) => shape.value == shape.value;\n}\n",
+        "Law keepsValue reaches a type that holds itself in Shape. A law reasons about a class only when its properties hold a value of the class itself inside a `List`, a `Map`'s values or a nullable, and nowhere else.",
     );
 }
 
@@ -4678,11 +4679,60 @@ fn an_enum_that_holds_itself_outside_a_container_is_refused() {
 
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
     assert!(
-        printed(&output).contains("error - unmodeled-construct: Law sameIsSame reaches a type that holds itself in Doc. A law reasons only about a class whose properties never hold a value of the class itself."),
+        printed(&output).contains("error - unmodeled-construct: Law sameIsSame reaches a type that holds itself in Doc. A law reasons about a class only when its properties hold a value of the class itself inside a `List`, a `Map`'s values or a nullable, and nowhere else."),
         "{}",
         printed(&output)
     );
     assert!(!compiled(root, "app/Shared/Doc.sharp").exists());
+}
+
+/// Spec sections 10 and 28: a struct that holds itself inside a `List` is a value a law reasons about, as an enum that
+/// does is, so a law that a copy of it equals it proves.
+#[test]
+fn a_law_proves_over_a_struct_that_holds_a_list_of_itself() {
+    let directory = library_project(&[(
+        "app/Shared/Tree.sharp",
+        "namespace App.Shared;\n\npublic struct Tree\n{\n    public Tree(public int label { get; }, public List<Tree> children { get; }) { }\n\n    law copyIsEqual(Tree tree) => new Tree(tree.label, tree.children) == tree;\n}\n",
+    )]);
+    let root = directory.path();
+
+    compile_succeeds(root);
+    assert!(compiled(root, "app/Shared/Tree.sharp").exists());
+}
+
+/// Spec sections 10 and 28: a struct, the final class it lowers to, that holds itself as a `Map`'s values and as a
+/// nullable is a value a law reasons about, as one that holds a `List` of itself is.
+#[test]
+fn a_law_proves_over_a_class_that_holds_a_map_of_itself_and_a_nullable_of_itself() {
+    let directory = library_project(&[(
+        "app/Shared/Branch.sharp",
+        "namespace App.Shared;\n\npublic struct Branch\n{\n    public Branch(public int label { get; }, public Map<string, Branch> children { get; }, public Branch? parent { get; }) { }\n\n    law copyIsEqual(Branch branch) => new Branch(branch.label, branch.children, branch.parent) == branch;\n}\n",
+    )]);
+    let root = directory.path();
+
+    compile_succeeds(root);
+    assert!(compiled(root, "app/Shared/Branch.sharp").exists());
+}
+
+/// Spec section 19: the `==` a struct that holds itself gets compares every field, its children included, so a law
+/// that its label alone decides it is not proven, and a value with children breaks it.
+#[test]
+fn a_law_that_ignores_a_self_holding_struct_s_children_is_not_proven() {
+    let directory = library_project(&[(
+        "app/Shared/Tree.sharp",
+        "namespace App.Shared;\n\npublic struct Tree\n{\n    public Tree(public int label { get; }, public List<Tree> children { get; }) { }\n\n    law childrenDontMatter(Tree tree) => new Tree(tree.label, []) == tree;\n}\n",
+    )]);
+    let root = directory.path();
+
+    let output = compile(root);
+
+    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert!(
+        printed(&output).contains("error[law-unproven]: law childrenDontMatter is not proven\n"),
+        "{}",
+        printed(&output)
+    );
+    assert!(printed(&output).contains(" = fails for: tree = new Tree(0, [new Tree("), "{}", printed(&output));
 }
 
 /// Spec section 28: the small values that break a law are built at most two classes deep, so a law over a class that

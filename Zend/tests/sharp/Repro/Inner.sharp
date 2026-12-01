@@ -1,0 +1,14 @@
+namespace Repro;
+
+import Illuminate.Database.Eloquent.Model;
+
+// A non-null `extern` property Eloquent's `__get` gives, the relation the constructor set, which may be null.
+public class Inner : Model
+{
+    public Inner(Email? email = null) : super()
+    {
+        this.setRelation("email", email);
+    }
+
+    public extern Email email { get; }
+}

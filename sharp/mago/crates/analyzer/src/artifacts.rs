@@ -843,7 +843,7 @@ fn node_or_same_span_descendant_is_targeted(node: Node<'_, '_>, span: Span, targ
     }
 
     let mut targeted = false;
-    node.visit_children(|child| {
+    node.visit_children(&mut |child| {
         if !targeted && child.span() == span {
             targeted = node_or_same_span_descendant_is_targeted(child, span, targets);
         }

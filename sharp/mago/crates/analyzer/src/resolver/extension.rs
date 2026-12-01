@@ -758,7 +758,7 @@ fn is_class_member(class: Word, metadata: &FunctionLikeMetadata) -> bool {
 /// The type an extension member extends, spec section 26: a static member's written type, or an instance member's
 /// first parameter, the receiver.
 fn receiver_of(metadata: &FunctionLikeMetadata) -> Option<&TypeMetadata> {
-    match &metadata.extension_receiver {
+    match metadata.extension_receiver.as_deref() {
         Some(receiver) => Some(receiver),
         None => metadata.parameters.first().and_then(|parameter| parameter.get_type_metadata()),
     }

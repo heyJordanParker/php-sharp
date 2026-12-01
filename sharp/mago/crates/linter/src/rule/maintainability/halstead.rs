@@ -277,14 +277,14 @@ fn gather_and_compute_halstead<'arena>(arena: &'arena LocalArena, node: Node<'_,
             return;
         }
 
-        node.visit_children(|child| {
+        node.visit_children(&mut |child| {
             recurse(child, operators, operands, total_operators, total_operands);
         });
 
         categorize_node(node, operators, operands, total_operators, total_operands);
     }
 
-    node.visit_children(|child| {
+    node.visit_children(&mut |child| {
         recurse(child, &mut operators, &mut operands, &mut total_operators, &mut total_operands);
     });
 

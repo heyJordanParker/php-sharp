@@ -174,11 +174,11 @@ pub fn scan_method<'arena>(
         )));
     }
 
-    metadata.extension_receiver = method
-        .extension_receiver
-        .map(|hint| get_type_metadata_from_hint(hint, Some(class_like_metadata.original_name), &type_context, context));
+    metadata.extension_receiver = method.extension_receiver.map(|hint| {
+        Box::new(get_type_metadata_from_hint(hint, Some(class_like_metadata.original_name), &type_context, context))
+    });
 
-    metadata.type_resolution_context = Some(type_context).filter(|c| !c.is_empty());
+    metadata.type_resolution_context = Some(Box::new(type_context)).filter(|c| !c.is_empty());
 
     let mut method_metadata = MethodMetadata {
         is_final: method.modifiers.contains_final(),
@@ -293,7 +293,7 @@ pub(crate) fn scan_law<'arena>(
         MetadataFlags::origin_flags(context.file.file_type) | MetadataFlags::SHARP,
     );
     metadata.name_span = Some(law.name.span);
-    metadata.type_resolution_context = Some(type_resolution_context.clone()).filter(|c| !c.is_empty());
+    metadata.type_resolution_context = Some(Box::new(type_resolution_context.clone())).filter(|c| !c.is_empty());
     metadata.parameters = law
         .parameter_list
         .parameters
@@ -498,7 +498,7 @@ pub fn scan_function<'arena>(
     }
 
     metadata.type_resolution_context =
-        if type_resolution_context.is_empty() { None } else { Some(type_resolution_context) };
+        if type_resolution_context.is_empty() { None } else { Some(Box::new(type_resolution_context)) };
 
     scan_function_like_docblock(function.span(), functionlike_id, &mut metadata, classname, context, scope);
 
@@ -560,7 +560,7 @@ pub fn scan_closure<'arena>(
     }
 
     metadata.type_resolution_context =
-        if type_resolution_context.is_empty() { None } else { Some(type_resolution_context) };
+        if type_resolution_context.is_empty() { None } else { Some(Box::new(type_resolution_context)) };
 
     scan_function_like_docblock(span, functionlike_id, &mut metadata, classname, context, scope);
 
@@ -617,7 +617,7 @@ pub fn scan_arrow_function<'arena>(
     }
 
     metadata.type_resolution_context =
-        if type_resolution_context.is_empty() { None } else { Some(type_resolution_context) };
+        if type_resolution_context.is_empty() { None } else { Some(Box::new(type_resolution_context)) };
 
     scan_function_like_docblock(span, functionlike_id, &mut metadata, classname, context, scope);
 
@@ -724,7 +724,7 @@ fn scan_function_like_docblock(
         }
     }
 
-    let mut type_context = metadata.type_resolution_context.clone().unwrap_or_default();
+    let mut type_context = metadata.type_resolution_context.as_deref().cloned().unwrap_or_default();
     for tag in document.tags() {
         let TagValue::Template(template) = &tag.value else {
             continue;
@@ -1063,7 +1063,7 @@ fn scan_function_like_docblock(
         }
     }
 
-    metadata.type_resolution_context = Some(type_context);
+    metadata.type_resolution_context = Some(Box::new(type_context));
 
     if ignore_nullable_return || ignore_falsable_return {
         if let Some(return_type) = &mut metadata.return_type_metadata {

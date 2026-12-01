@@ -1,0 +1,17 @@
+namespace Repro;
+
+import Illuminate.Database.Eloquent.Model;
+
+// `?.` over a nullable `extern` property, with `extern` properties after it: a null `inner` skips the rest of the
+// chain, spec section 14.4.
+public class Outer : Model
+{
+    public Outer(Inner? inner = null) : super()
+    {
+        this.setRelation("inner", inner);
+    }
+
+    public extern Inner? inner { get; }
+
+    public string? address => this.inner?.email.address;
+}

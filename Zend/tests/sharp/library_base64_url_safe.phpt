@@ -10,7 +10,7 @@ function refused(Closure $call): void
 {
     try {
         $call();
-    } catch (ValueError $error) {
+    } catch (LogicException $error) {
         echo get_class($error), ': ', $error->getMessage(), "\n";
     }
 }
@@ -33,7 +33,7 @@ bool(true)
 string(2) "61"
 string(2) "61"
 bool(true)
-ValueError: Base64.decode: the text is not valid URL-safe base64
-ValueError: Base64.decode: the text is not valid URL-safe base64
-ValueError: Base64.decode: the text is not valid URL-safe base64
-ValueError: Base64.decode: the text is not valid base64
+LogicException: `Base64.decode` reads URL-safe base64 text, such as "aGk", and the text is not.
+LogicException: `Base64.decode` reads URL-safe base64 text, such as "aGk", and the text is not.
+LogicException: `Base64.decode` reads URL-safe base64 text, such as "aGk", and the text is not.
+LogicException: `Base64.decode` reads base64 text, such as "aGk=", and the text is not.

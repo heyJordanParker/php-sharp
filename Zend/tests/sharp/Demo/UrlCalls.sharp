@@ -1,5 +1,6 @@
 namespace Demo;
 
+import Sharp.Encoding.Query;
 import Sharp.Net.Url;
 
 public class UrlCalls
@@ -14,7 +15,7 @@ public class UrlCalls
 
     public static bool isValid(string url) => Url.isValid(url);
 
-    public static Map<int|string, Any?> parseQuery(string query) => Url.parseQuery(query);
+    public static Map<int|string, Any?> values(string query) => Query.values(query);
 
     public static List<string> parts(string text)
     {
