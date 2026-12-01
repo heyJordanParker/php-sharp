@@ -885,14 +885,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           MAGO_DEPS_PUBLISH: ${{ github.event_name == 'push' && '1' || '' }}
         run: sharp/bin/build-mago --engine --debug
+      # The Lean the checkout's lean-toolchain pins, before the build, since the law checker's build script requires it
+      # (#1042): the build failed on a runner with no Lean yet, where a runner that kept an earlier job's Lean passed.
+      - name: Install elan and Lean
+        uses: ./.github/actions/setup-lean
       # mago and every test binary of the workspace, in the dev profile, which keeps the debug assertions and overflow
-      # checks the tests need, linked with the engine the step before built, as BUILD_LINUX builds them.
+      # checks the tests need, linked with the engine the step before last built, as BUILD_LINUX builds them.
       - name: Build mago and its test binaries
         env:
           MAGO_ENGINE: ${{ github.workspace }}/sharp/build/darwin-arm64/install
         run: sharp/bin/build-mago --quiet
-      - name: Install elan and Lean
-        uses: ./.github/actions/setup-lean
       # One sharp/bin/test runs the PHP# suite and mago's workspace tests in one pool of the Mac's cores, the
       # whole-project proof of mago convert among them, as sharp/bin/test explains. The doc tests and the property tests,
       # which cargo builds on every core in the target the step before last built, run after it, alone. Each run writes
