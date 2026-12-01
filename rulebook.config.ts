@@ -15,6 +15,7 @@ export default defineConfig({
     'sharp/block-auto-merge-off': 'error',
     'sharp/block-intake-shell-writes': 'error',
     'sharp/require-utility-builds': 'error',
+    'sharp/require-bounded-scripts': 'error',
     'sharp/require-one-thread-mago': 'error',
     'sharp/block-local-suites': 'error',
     'sharp/block-pattern-kills': 'error',
