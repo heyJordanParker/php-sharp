@@ -32,7 +32,7 @@ use crate::utils::bytes_to_path;
 /// Resolves whether a single path belongs to the workspace database and, if so,
 /// as which [`FileType`]. Built once from a [`DatabaseConfiguration`]; cheap to
 /// query per path.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct WorkspaceMatcher {
     workspace: PathBuf,
     extensions: HashSet<OsString>,
@@ -43,8 +43,38 @@ pub struct WorkspaceMatcher {
     host_bases: HashMap<PathBuf, usize>,
     include_bases: HashMap<PathBuf, usize>,
     patch_bases: HashMap<PathBuf, usize>,
-    /// Each folder's real path, resolved the first time a file in it is classified.
-    real_folders: Mutex<HashMap<PathBuf, PathBuf>>,
+}
+
+/// The real path of each folder one run classifies a file in.
+///
+/// Each is resolved the first time the run asks for it and shared by every file in the folder, as `Stamps` takes each
+/// input once in a run. A run makes a map of its own, so it sees each folder as it is when the run first looks at it,
+/// and no map is kept after its run.
+#[derive(Debug, Default)]
+pub struct CanonicalFolders {
+    real: Mutex<HashMap<PathBuf, PathBuf>>,
+}
+
+impl CanonicalFolders {
+    /// The real path of `file`: its folder's real path joined with its name. A file that is itself a link, or one with
+    /// no folder in its path, resolves whole.
+    fn real_path(&self, file: &Path) -> PathBuf {
+        let is_link = file.symlink_metadata().map(|metadata| metadata.file_type().is_symlink());
+        let (Ok(false), Some(folder), Some(name)) = (is_link, file.parent(), file.file_name()) else {
+            return file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
+        };
+        if folder.as_os_str().is_empty() {
+            return file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
+        }
+        if let Some(real) = self.real.lock().unwrap_or_else(PoisonError::into_inner).get(folder) {
+            return real.join(name);
+        }
+        let real = folder.canonicalize().unwrap_or_else(|_| folder.to_path_buf());
+        let path = real.join(name);
+        self.real.lock().unwrap_or_else(PoisonError::into_inner).insert(folder.to_path_buf(), real);
+
+        path
+    }
 }
 
 impl WorkspaceMatcher {
@@ -112,23 +142,15 @@ impl WorkspaceMatcher {
         let include_bases = make_bases(&configuration.includes);
         let patch_bases = make_bases(&configuration.patches);
 
-        Ok(Self {
-            workspace,
-            extensions,
-            glob_excludes,
-            path_excludes,
-            host_bases,
-            include_bases,
-            patch_bases,
-            real_folders: Mutex::default(),
-        })
+        Ok(Self { workspace, extensions, glob_excludes, path_excludes, host_bases, include_bases, patch_bases })
     }
 
     /// Returns the [`FileType`] for `file` if it would be part of the database,
     /// or `None` if the path lies outside every configured root or is excluded.
+    /// `folders` is the run's map of each folder's real path.
     #[must_use]
-    pub fn classify(&self, file: &Path) -> Option<FileType> {
-        let canonical = self.real_path(file);
+    pub fn classify(&self, file: &Path, folders: &CanonicalFolders) -> Option<FileType> {
+        let canonical = folders.real_path(file);
 
         let host = max_specificity(&self.host_bases, &canonical);
         let include = max_specificity(&self.include_bases, &canonical);
@@ -152,30 +174,10 @@ impl WorkspaceMatcher {
         Some(resolve_file_type(host, include, patch))
     }
 
-    /// Returns `true` if `path` would be part of the database.
+    /// Returns `true` if `path` would be part of the database, with `folders` the run's map of each folder's real path.
     #[must_use]
-    pub fn contains(&self, path: &Path) -> bool {
-        self.classify(path).is_some()
-    }
-
-    /// The real path of `file`: its folder's real path, resolved once per folder, joined with its name. A file that is
-    /// itself a link, or one with no folder in its path, resolves whole.
-    fn real_path(&self, file: &Path) -> PathBuf {
-        let is_link = file.symlink_metadata().map(|metadata| metadata.file_type().is_symlink());
-        let (Ok(false), Some(folder), Some(name)) = (is_link, file.parent(), file.file_name()) else {
-            return file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
-        };
-        if folder.as_os_str().is_empty() {
-            return file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
-        }
-        if let Some(real) = self.real_folders.lock().unwrap_or_else(PoisonError::into_inner).get(folder) {
-            return real.join(name);
-        }
-        let real = folder.canonicalize().unwrap_or_else(|_| folder.to_path_buf());
-        let path = real.join(name);
-        self.real_folders.lock().unwrap_or_else(PoisonError::into_inner).insert(folder.to_path_buf(), real);
-
-        path
+    pub fn contains(&self, path: &Path, folders: &CanonicalFolders) -> bool {
+        self.classify(path, folders).is_some()
     }
 
     fn is_excluded(&self, canonical: &Path) -> bool {
@@ -265,7 +267,10 @@ mod tests {
         touch(&dir, "src/Foo.php");
         let matcher = matcher(&config(&dir, &["src"], &[], vec![]));
 
-        assert_eq!(matcher.classify(&dir.path().join("src/Foo.php")), Some(FileType::Host));
+        assert_eq!(
+            matcher.classify(&dir.path().join("src/Foo.php"), &CanonicalFolders::default()),
+            Some(FileType::Host)
+        );
     }
 
     #[test]
@@ -274,7 +279,10 @@ mod tests {
         touch(&dir, "src/Foo.php");
         let matcher = matcher(&config(&dir, &["src/**/*.php", "src/"], &["src/**/*.php"], vec![]));
 
-        assert_eq!(matcher.classify(&dir.path().join("src/Foo.php")), Some(FileType::Host));
+        assert_eq!(
+            matcher.classify(&dir.path().join("src/Foo.php"), &CanonicalFolders::default()),
+            Some(FileType::Host)
+        );
     }
 
     #[test]
@@ -288,8 +296,13 @@ mod tests {
         let roots: Vec<&str> = files.iter().map(String::as_str).collect();
         let matcher = matcher(&config(&dir, &roots, &[], vec![]));
 
-        assert!(files.iter().all(|file| matcher.classify(&dir.path().join(file)) == Some(FileType::Host)));
-        assert_eq!(matcher.classify(&dir.path().join("app/Other.php")), None);
+        assert!(
+            files
+                .iter()
+                .all(|file| matcher.classify(&dir.path().join(file), &CanonicalFolders::default())
+                    == Some(FileType::Host))
+        );
+        assert_eq!(matcher.classify(&dir.path().join("app/Other.php"), &CanonicalFolders::default()), None);
     }
 
     #[test]
@@ -299,7 +312,7 @@ mod tests {
         touch(&dir, "scripts/build.php");
         let matcher = matcher(&config(&dir, &["src"], &[], vec![]));
 
-        assert_eq!(matcher.classify(&dir.path().join("scripts/build.php")), None);
+        assert_eq!(matcher.classify(&dir.path().join("scripts/build.php"), &CanonicalFolders::default()), None);
     }
 
     #[test]
@@ -310,8 +323,11 @@ mod tests {
         let excludes = vec![Exclusion::Pattern(Cow::Borrowed("src/generated/**"))];
         let matcher = matcher(&config(&dir, &["src"], &[], excludes));
 
-        assert_eq!(matcher.classify(&dir.path().join("src/Foo.php")), Some(FileType::Host));
-        assert_eq!(matcher.classify(&dir.path().join("src/generated/Bar.php")), None);
+        assert_eq!(
+            matcher.classify(&dir.path().join("src/Foo.php"), &CanonicalFolders::default()),
+            Some(FileType::Host)
+        );
+        assert_eq!(matcher.classify(&dir.path().join("src/generated/Bar.php"), &CanonicalFolders::default()), None);
     }
 
     #[test]
@@ -322,7 +338,7 @@ mod tests {
         let excludes = vec![Exclusion::Path(Cow::Owned(dir.path().join("app/cache")))];
         let matcher = matcher(&config(&dir, &["app"], &[], excludes));
 
-        assert_eq!(matcher.classify(&dir.path().join("app/cache/Bar.php")), None);
+        assert_eq!(matcher.classify(&dir.path().join("app/cache/Bar.php"), &CanonicalFolders::default()), None);
     }
 
     #[test]
@@ -331,7 +347,10 @@ mod tests {
         touch(&dir, "vendor/foo/Lib.php");
         let matcher = matcher(&config(&dir, &["src"], &["vendor/foo"], vec![]));
 
-        assert_eq!(matcher.classify(&dir.path().join("vendor/foo/Lib.php")), Some(FileType::Vendored));
+        assert_eq!(
+            matcher.classify(&dir.path().join("vendor/foo/Lib.php"), &CanonicalFolders::default()),
+            Some(FileType::Vendored)
+        );
     }
 
     #[test]
@@ -342,7 +361,7 @@ mod tests {
         let excludes = vec![Exclusion::Pattern(Cow::Borrowed("vendor/**"))];
         let matcher = matcher(&config(&dir, &["src"], &["vendor/foo"], excludes));
 
-        assert_eq!(matcher.classify(&dir.path().join("vendor/foo/Lib.php")), None);
+        assert_eq!(matcher.classify(&dir.path().join("vendor/foo/Lib.php"), &CanonicalFolders::default()), None);
     }
 
     #[test]
@@ -353,7 +372,10 @@ mod tests {
         configuration.patches = vec![Cow::Owned(b"stubs".to_vec())];
         let matcher = matcher(&configuration);
 
-        assert_eq!(matcher.classify(&dir.path().join("stubs/Override.php")), Some(FileType::Patch));
+        assert_eq!(
+            matcher.classify(&dir.path().join("stubs/Override.php"), &CanonicalFolders::default()),
+            Some(FileType::Patch)
+        );
     }
 
     #[test]
@@ -366,7 +388,10 @@ mod tests {
         configuration.patches = vec![Cow::Owned(b"lib".to_vec())];
         let matcher = matcher(&configuration);
 
-        assert_eq!(matcher.classify(&dir.path().join("lib/Lib.php")), Some(FileType::Patch));
+        assert_eq!(
+            matcher.classify(&dir.path().join("lib/Lib.php"), &CanonicalFolders::default()),
+            Some(FileType::Patch)
+        );
     }
 
     #[test]
@@ -375,7 +400,7 @@ mod tests {
         touch(&dir, "src/notes.txt");
         let matcher = matcher(&config(&dir, &["src"], &[], vec![]));
 
-        assert_eq!(matcher.classify(&dir.path().join("src/notes.txt")), None);
+        assert_eq!(matcher.classify(&dir.path().join("src/notes.txt"), &CanonicalFolders::default()), None);
     }
 
     #[test]
@@ -384,7 +409,10 @@ mod tests {
         touch(&dir, "anywhere/Foo.php");
         let matcher = matcher(&config(&dir, &[], &[], vec![]));
 
-        assert_eq!(matcher.classify(&dir.path().join("anywhere/Foo.php")), Some(FileType::Host));
+        assert_eq!(
+            matcher.classify(&dir.path().join("anywhere/Foo.php"), &CanonicalFolders::default()),
+            Some(FileType::Host)
+        );
     }
 
     #[cfg(unix)]
@@ -397,9 +425,11 @@ mod tests {
         std::os::unix::fs::symlink(dir.path().join("lib/Lib.php"), dir.path().join("src/Link.php")).unwrap();
         let matcher = matcher(&config(&dir, &["src"], &["lib"], vec![]));
 
-        assert_eq!(matcher.classify(&dir.path().join("src/Foo.php")), Some(FileType::Host));
-        assert_eq!(matcher.classify(&dir.path().join("linked/Foo.php")), Some(FileType::Host));
-        assert_eq!(matcher.classify(&dir.path().join("src/Link.php")), Some(FileType::Vendored));
-        assert_eq!(matcher.classify(&dir.path().join("linked/Link.php")), Some(FileType::Vendored));
+        let folders = CanonicalFolders::default();
+
+        assert_eq!(matcher.classify(&dir.path().join("src/Foo.php"), &folders), Some(FileType::Host));
+        assert_eq!(matcher.classify(&dir.path().join("linked/Foo.php"), &folders), Some(FileType::Host));
+        assert_eq!(matcher.classify(&dir.path().join("src/Link.php"), &folders), Some(FileType::Vendored));
+        assert_eq!(matcher.classify(&dir.path().join("linked/Link.php"), &folders), Some(FileType::Vendored));
     }
 }

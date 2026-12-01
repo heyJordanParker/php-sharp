@@ -80,6 +80,7 @@ use mago_database::file::File;
 use mago_database::file::FileId;
 use mago_database::file::FileType;
 use mago_database::file::FolderNamespace;
+use mago_database::membership::CanonicalFolders;
 use mago_names::ResolvedNames;
 use mago_names::resolver::ChangingMembers;
 use mago_names::resolver::ExternNamespaces;
@@ -1304,11 +1305,12 @@ impl IncrementalAnalysisService {
             return Ok(false);
         };
         let mut autoloaded = Vec::with_capacity(state.autoloaded.len());
+        let folders = CanonicalFolders::default();
         for path in &state.autoloaded {
             let Some(file) = self
                 .autoloader
                 .as_ref()
-                .map(|autoloader| autoloader.read(path, |id| self.database.get(&id).ok()))
+                .map(|autoloader| autoloader.read(path, &folders, |id| self.database.get(&id).ok()))
                 .transpose()?
                 .flatten()
             else {
@@ -1421,11 +1423,12 @@ impl IncrementalAnalysisService {
         let mut hosted = self.hosted.take();
         let mut served = Vec::new();
         let mut gone = false;
+        let folders = CanonicalFolders::default();
         for path in hosted.iter().flat_map(|hosted| &hosted.project.autoloaded) {
             match self
                 .autoloader
                 .as_ref()
-                .map(|autoloader| autoloader.read(path, |id| self.database.get(&id).ok()))
+                .map(|autoloader| autoloader.read(path, &folders, |id| self.database.get(&id).ok()))
                 .transpose()?
                 .flatten()
             {
@@ -2597,6 +2600,7 @@ impl IncrementalAnalysisService {
             )?);
         }
         if let Some(autoloader) = self.autoloader.clone() {
+            let folders = CanonicalFolders::default();
             let mut tried = WordSet::default();
             let mut reached: Vec<mago_word::Word> =
                 scans.iter().flat_map(|(_, reached)| reached.iter().copied()).collect();
@@ -2607,7 +2611,7 @@ impl IncrementalAnalysisService {
                         || scans.iter().any(|((_, metadata, _, _), _)| metadata.class_like_exists(name));
                     if !declared
                         && tried.insert(mago_word::ascii_lowercase_word(name.as_bytes()))
-                        && let Some(file) = autoloader.load(name.as_bytes(), |_| None)?
+                        && let Some(file) = autoloader.load(name.as_bytes(), &folders, |_| None)?
                         && self.database.get(&file.id).is_err()
                     {
                         served.push(file);
@@ -4365,7 +4369,8 @@ fn autoload(
     let mut tried = WordSet::default();
     let mut served_ids: HashSet<FileId> = HashSet::default();
     let mut served = Vec::new();
-    let mut read = autoloader.files(&held)?;
+    let folders = CanonicalFolders::default();
+    let mut read = autoloader.files(&folders, &held)?;
     loop {
         let names: Vec<Word> = reached
             .iter()
@@ -4379,7 +4384,7 @@ fn autoload(
         read.extend(
             names
                 .par_iter()
-                .filter_map(|name| autoloader.load(name.as_bytes(), &held).transpose())
+                .filter_map(|name| autoloader.load(name.as_bytes(), &folders, &held).transpose())
                 .collect::<Result<Vec<_>, _>>()?,
         );
         let files: Vec<Arc<File>> = std::mem::take(&mut read)

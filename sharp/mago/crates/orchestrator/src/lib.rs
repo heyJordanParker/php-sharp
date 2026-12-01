@@ -59,6 +59,7 @@ use mago_database::file::FileType;
 use mago_database::loader::DatabaseLoader;
 use mago_database::loader::Listing;
 use mago_database::loader::read_listed;
+use mago_database::membership::CanonicalFolders;
 use mago_database::membership::WorkspaceMatcher;
 use mago_sharp_bridge::unit::COMPILED_FOLDER;
 
@@ -135,8 +136,8 @@ impl Autoloader {
     }
 
     /// The plain PHP file the maps place `class` in, as the database would hold it, or `None` when no map places it in
-    /// a file the database would hold among the vendor folder's. `held` gives the file when another analysis of the run
-    /// already read it, as [`Self::read`] takes it.
+    /// a file the database would hold among the vendor folder's. `folders` and `held` are the run's, as [`Self::read`]
+    /// takes them.
     ///
     /// # Errors
     ///
@@ -144,9 +145,10 @@ impl Autoloader {
     pub(crate) fn load(
         &self,
         class: &[u8],
+        folders: &CanonicalFolders,
         held: impl Fn(FileId) -> Option<Arc<File>>,
     ) -> Result<Option<Arc<File>>, DatabaseError> {
-        self.autoload.locate(class).map_or(Ok(None), |path| self.read(&path, held))
+        self.autoload.locate(class).map_or(Ok(None), |path| self.read(&path, folders, held))
     }
 
     /// The files Composer loads on every request, `autoload_files.php`'s, among those the database would hold among the
@@ -155,13 +157,18 @@ impl Autoloader {
     /// # Errors
     ///
     /// Returns a [`DatabaseError`] when a file can't be read.
-    pub(crate) fn files(&self, held: impl Fn(FileId) -> Option<Arc<File>>) -> Result<Vec<Arc<File>>, DatabaseError> {
-        self.autoload.files().iter().filter_map(|path| self.read(path, &held).transpose()).collect()
+    pub(crate) fn files(
+        &self,
+        folders: &CanonicalFolders,
+        held: impl Fn(FileId) -> Option<Arc<File>>,
+    ) -> Result<Vec<Arc<File>>, DatabaseError> {
+        self.autoload.files().iter().filter_map(|path| self.read(path, folders, &held).transpose()).collect()
     }
 
     /// The file at `path` as the database would hold it among the vendor folder's, or `None` when the database would
-    /// leave it out or no file is there. A file `held` gives for its ID is taken when it is this vendored file at this
-    /// path, which another analysis of the run read, so the run reads each served file once.
+    /// leave it out or no file is there. `folders` is the run's map of each folder's real path. A file `held` gives for
+    /// its ID is taken when it is this vendored file at this path, which another analysis of the run read, so the run
+    /// reads each served file once.
     ///
     /// # Errors
     ///
@@ -169,9 +176,10 @@ impl Autoloader {
     pub(crate) fn read(
         &self,
         path: &Path,
+        folders: &CanonicalFolders,
         held: impl Fn(FileId) -> Option<Arc<File>>,
     ) -> Result<Option<Arc<File>>, DatabaseError> {
-        if self.matcher.classify(path) != Some(FileType::Vendored) {
+        if self.matcher.classify(path, folders) != Some(FileType::Vendored) {
             return Ok(None);
         }
         let name = File::logical_name(&self.workspace, path);
