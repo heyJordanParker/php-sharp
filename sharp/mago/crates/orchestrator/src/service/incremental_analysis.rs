@@ -51,6 +51,7 @@ use mago_analyzer::unused_classes;
 use mago_codex::diff::CodebaseDiff;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::identifier::method::MethodIdentifier;
+use mago_codex::metadata::CodebaseEntries;
 use mago_codex::metadata::CodebaseEntryKeys;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::r#extern::ExternMetadata;
@@ -384,11 +385,11 @@ struct StoredPart {
     state: Option<Shared<FileState>>,
     /// The part's class-likes, their scans and function-likes, each the copy the part held, so a part whose file's
     /// state and copies no write replaced since holds what its blob holds.
-    entries: CodebaseMetadata,
+    entries: CodebaseEntries,
     /// What the analysis with the extension hosts gave the file apart from `state`, the copy the part held.
     hosted: Option<Shared<HostedFile>>,
     /// The entries of the part as the analysis with the hosts held them, where they hold anything else than `entries`.
-    hosted_entries: Option<CodebaseMetadata>,
+    hosted_entries: Option<CodebaseEntries>,
 }
 
 impl StoredPart {
@@ -397,9 +398,9 @@ impl StoredPart {
     fn holds(
         &self,
         state: Option<&Shared<FileState>>,
-        entries: &CodebaseMetadata,
+        entries: &CodebaseEntries,
         hosted: Option<&Shared<HostedFile>>,
-        hosted_entries: Option<&CodebaseMetadata>,
+        hosted_entries: Option<&CodebaseEntries>,
     ) -> bool {
         let same_state = match (&self.state, state) {
             (Some(last), Some(state)) => Shared::ptr_eq(last, state),
@@ -1053,8 +1054,14 @@ impl IncrementalAnalysisService {
                 let entries = part.shared_entries();
                 // The hosts' copy of a part that holds the same copies of its entries is the part itself, and so is one
                 // that encodes to the same bytes.
-                let hosted_part = hosted_part.filter(|hosted_part| !hosted_part.shares_entries_with(&entries));
-                let hosted_entries = hosted_part.as_ref().map(CodebaseMetadata::shared_entries);
+                let (hosted_part, hosted_entries) = hosted_part
+                    .map(|hosted_part| {
+                        let hosted_entries = hosted_part.shared_entries();
+
+                        (hosted_part, hosted_entries)
+                    })
+                    .filter(|(_, hosted_entries)| !hosted_entries.shares_entries_with(&entries))
+                    .unzip();
                 let state = head.as_ref().map(|(_, _, state, _)| state);
                 let file = head.as_ref().and_then(|(_, _, _, file)| file.as_ref());
                 let (id, hosted_entries, encoded) = match previous.get(&name) {

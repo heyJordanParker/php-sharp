@@ -227,6 +227,27 @@ pub struct CodebaseMetadata {
     pub(crate) scanned_class_likes: WordMap<Shared<ClassLikeMetadata>>,
 }
 
+/// The class-likes, their scans and the function-likes of a codebase, each the copy the codebase holds, as
+/// [`CodebaseMetadata::shared_entries`] gives them.
+#[derive(Debug)]
+#[allow(clippy::struct_field_names)]
+pub struct CodebaseEntries {
+    class_likes: WordMap<Shared<ClassLikeMetadata>>,
+    scanned_class_likes: WordMap<Shared<ClassLikeMetadata>>,
+    function_likes: StableMap<(Word, Word), Shared<FunctionLikeMetadata>, foldhash::fast::FixedState>,
+}
+
+impl CodebaseEntries {
+    /// Whether these entries and `other` hold the same class-likes, scans of them and function-likes, each the same
+    /// copy of its entry, so no write changed one since one codebase was cloned from the other.
+    #[must_use]
+    pub fn shares_entries_with(&self, other: &CodebaseEntries) -> bool {
+        same_copies(&self.class_likes, &other.class_likes)
+            && same_copies(&self.scanned_class_likes, &other.scanned_class_likes)
+            && same_copies(&self.function_likes, &other.function_likes)
+    }
+}
+
 impl CodebaseMetadata {
     /// Creates a new, empty `CodebaseMetadata` with default values.
     #[inline]
@@ -2758,24 +2779,14 @@ impl CodebaseMetadata {
         }
     }
 
-    /// A codebase of this one's class-likes, their scans and function-likes alone, each shared with this one.
+    /// This codebase's class-likes, their scans and function-likes, each shared with this one.
     #[must_use]
-    pub fn shared_entries(&self) -> CodebaseMetadata {
-        CodebaseMetadata {
+    pub fn shared_entries(&self) -> CodebaseEntries {
+        CodebaseEntries {
             class_likes: self.class_likes.clone(),
             scanned_class_likes: self.scanned_class_likes.clone(),
             function_likes: self.function_likes.clone(),
-            ..CodebaseMetadata::default()
         }
-    }
-
-    /// Whether this codebase and `other` hold the same class-likes, scans of them and function-likes, each the same copy
-    /// of its entry, so no write changed one since one codebase was cloned from the other.
-    #[must_use]
-    pub fn shares_entries_with(&self, other: &CodebaseMetadata) -> bool {
-        same_copies(&self.class_likes, &other.class_likes)
-            && same_copies(&self.scanned_class_likes, &other.scanned_class_likes)
-            && same_copies(&self.function_likes, &other.function_likes)
     }
 
     /// Puts `parts` back into this codebase, each a part [`Self::split_off_files`] or [`Self::split_off_shared_entries`]
