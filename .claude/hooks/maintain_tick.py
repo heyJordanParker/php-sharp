@@ -363,14 +363,8 @@ def report(measured=None):
     """The status box and block every reply opens with, whole: disk, both bars, each target and each lane, from
     `measured`, the tick's own targets() output, so a tick counts its targets once: counting them twice took the
     tick's hook to 24 s and wrote two history rows a tick (11-30)."""
-    # The disk is managed in the background on every report: census.py deletes what the loop made and nobody uses.
-    # Its output goes to census.log, since on 12-01 the Studio's Trash kept 34 GB through three reports and nothing
-    # showed why, until a run by hand emptied it.
-    with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/census.log"), "a") as log:
-        log.write(f"--- {time.strftime('%m-%d %H:%M:%SZ', time.gmtime())}\n")
-        log.flush()
-        subprocess.Popen([sys.executable, os.path.expanduser("~/.claude/orchestrate/php-sharp/census.py")],
-                         stdout=log, stderr=log, start_new_session=True)
+    # The disk is managed by the MacBook's launchd agent php-sharp.census, which runs census.py every 5 minutes, since
+    # on 12-01 the lanes moved about 20 GB to the Studio's Trash every 10 minutes, faster than a report's run emptied it.
     began = time.time()
     archive_finished()
     # targets.py waits on GitHub and git, and lanes() on the disk, so they run at once.
