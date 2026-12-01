@@ -62,6 +62,7 @@ use mago_codex::metadata::ttype::TypeMetadata;
 use mago_codex::populator::populate_codebase;
 use mago_codex::populator::populate_codebase_targeted;
 use mago_codex::reference::ReferenceOrigin;
+use mago_codex::reference::SymbolReferenceParts;
 use mago_codex::reference::SymbolReferences;
 use mago_codex::scanner::scan_program;
 use mago_codex::scanner::var_tag_class_likes;
@@ -209,7 +210,6 @@ struct Persisted<'state> {
 /// reads, since a scan analyzes no file.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct ReferenceGraphs<'state> {
-    all: Cow<'state, SymbolReferences>,
     native: Cow<'state, SymbolReferences>,
     external: Cow<'state, SymbolReferences>,
     late: Cow<'state, SymbolReferences>,
@@ -566,7 +566,6 @@ struct PlainLayer {
     hosts: Vec<u8>,
     file_states: HashMap<FileId, Shared<FileState>>,
     codebase: CodebaseMetadata,
-    symbol_references: SymbolReferences,
     native_symbol_references: SymbolReferences,
     external_symbol_references: SymbolReferences,
     late_symbol_references: SymbolReferences,
@@ -649,7 +648,6 @@ struct SelectiveAnalysisOutput {
 pub struct IncrementalAnalysisService {
     database: ReadDatabase,
     codebase: CodebaseMetadata,
-    symbol_references: SymbolReferences,
     native_symbol_references: SymbolReferences,
     external_symbol_references: SymbolReferences,
     late_symbol_references: SymbolReferences,
@@ -840,7 +838,6 @@ impl IncrementalAnalysisService {
         Self {
             database,
             codebase: CodebaseMetadata::new(),
-            symbol_references: SymbolReferences::new(),
             native_symbol_references: SymbolReferences::new(),
             external_symbol_references: SymbolReferences::new(),
             late_symbol_references: SymbolReferences::new(),
@@ -969,7 +966,6 @@ impl IncrementalAnalysisService {
     /// Call this after an analysis fails: a failed analysis leaves its state half updated.
     pub fn reset(&mut self) {
         self.codebase = CodebaseMetadata::new();
-        self.symbol_references = SymbolReferences::new();
         self.native_symbol_references = SymbolReferences::new();
         self.external_symbol_references = SymbolReferences::new();
         self.late_symbol_references = SymbolReferences::new();
@@ -1107,18 +1103,13 @@ impl IncrementalAnalysisService {
         };
         let mut bytes = key.to_vec();
         bytes.extend(encode(&state)?);
-        let graphs = |all, native, external, late| ReferenceGraphs {
-            all: Cow::Borrowed(all),
+        let graphs = |native, external, late| ReferenceGraphs {
             native: Cow::Borrowed(native),
             external: Cow::Borrowed(external),
             late: Cow::Borrowed(late),
         };
-        let own = graphs(
-            &self.symbol_references,
-            &self.native_symbol_references,
-            &self.external_symbol_references,
-            &self.late_symbol_references,
-        );
+        let own =
+            graphs(&self.native_symbol_references, &self.external_symbol_references, &self.late_symbol_references);
         let mut tree = Tree::new();
         let mut hosted_bytes = 0;
         let references = match plain {
@@ -1129,15 +1120,13 @@ impl IncrementalAnalysisService {
                     return Ok(None);
                 };
                 let references = graphs(
-                    &plain.symbol_references,
                     &plain.native_symbol_references,
                     &plain.external_symbol_references,
                     &plain.late_symbol_references,
                 );
                 let project = HostedProject {
                     autoloaded: hosted_autoloaded,
-                    references: (own.all != references.all
-                        || own.native != references.native
+                    references: (own.native != references.native
                         || own.external != references.external
                         || own.late != references.late)
                         .then_some(own),
@@ -1353,7 +1342,6 @@ impl IncrementalAnalysisService {
         self.codebase = codebase;
         *self.stored.get_mut().unwrap_or_else(PoisonError::into_inner) = stored;
         if let Some(references) = references {
-            self.symbol_references = references.all.into_owned();
             self.native_symbol_references = references.native.into_owned();
             self.external_symbol_references = references.external.into_owned();
             self.late_symbol_references = references.late.into_owned();
@@ -1440,7 +1428,6 @@ impl IncrementalAnalysisService {
             hosts,
             file_states: self.file_states.clone(),
             codebase: self.codebase.clone(),
-            symbol_references: std::mem::take(&mut self.symbol_references),
             native_symbol_references: std::mem::take(&mut self.native_symbol_references),
             external_symbol_references: std::mem::take(&mut self.external_symbol_references),
             late_symbol_references: std::mem::take(&mut self.late_symbol_references),
@@ -1538,13 +1525,11 @@ impl IncrementalAnalysisService {
         }
         match references {
             Some(references) => {
-                self.symbol_references = references.all.into_owned();
                 self.native_symbol_references = references.native.into_owned();
                 self.external_symbol_references = references.external.into_owned();
                 self.late_symbol_references = references.late.into_owned();
             }
             None => {
-                self.symbol_references = plain.symbol_references.clone();
                 self.native_symbol_references = plain.native_symbol_references.clone();
                 self.external_symbol_references = plain.external_symbol_references.clone();
                 self.late_symbol_references = plain.late_symbol_references.clone();
@@ -1668,10 +1653,14 @@ impl IncrementalAnalysisService {
         &self.codebase
     }
 
-    /// Returns a reference to the current symbol references.
+    /// The symbol references of the last analysis: its native, external and late parts.
     #[must_use]
-    pub fn symbol_references(&self) -> &SymbolReferences {
-        &self.symbol_references
+    pub fn symbol_references(&self) -> SymbolReferenceParts<'_> {
+        SymbolReferenceParts::new(
+            &self.native_symbol_references,
+            &self.external_symbol_references,
+            &self.late_symbol_references,
+        )
     }
 
     /// Returns a reference to the current database.
@@ -1916,7 +1905,7 @@ impl IncrementalAnalysisService {
             return;
         }
 
-        let reconciler = LateSymbolReferenceIssueReconciler::new(&self.codebase, &self.symbol_references);
+        let reconciler = LateSymbolReferenceIssueReconciler::new(&self.codebase, self.symbol_references());
         for state in self.file_states.values_mut() {
             let issues = reconciler.reconcile(state.unreconciled_analysis_issues.clone());
             if state.analysis_issues != issues {
@@ -1960,8 +1949,9 @@ impl IncrementalAnalysisService {
             self.plugin_registry
                 .run_external_codebase_scan(Vec::new())
                 .map_err(mago_analyzer::error::AnalysisError::from)?;
-            (self.codebase, self.symbol_references) = (self.prelude)();
-            self.native_symbol_references = self.symbol_references.clone();
+            (self.codebase, self.native_symbol_references) = (self.prelude)();
+            self.external_symbol_references = SymbolReferences::new();
+            self.late_symbol_references = SymbolReferences::new();
             self.initialized = true;
             return Ok(AnalysisResult::new(SymbolReferences::new()));
         }
@@ -2246,7 +2236,6 @@ impl IncrementalAnalysisService {
         self.store_call_targets(per_file_call_targets);
 
         self.codebase = merged_codebase;
-        self.symbol_references = std::mem::take(&mut analysis_result.symbol_references);
         self.refresh_late_reference_issues();
         analysis_result.issues = self.collect_all_issues();
         tracing::debug!(
@@ -2987,7 +2976,6 @@ impl IncrementalAnalysisService {
             self.store_call_targets(per_file_call_targets);
 
             self.codebase = merged_codebase;
-            self.symbol_references = std::mem::take(&mut analysis_result.symbol_references);
             self.refresh_late_reference_issues();
             analysis_result.issues = self.collect_all_issues();
 
@@ -3312,7 +3300,6 @@ impl IncrementalAnalysisService {
         self.store_call_targets(per_file_call_targets);
 
         self.codebase = merged_codebase;
-        self.symbol_references = std::mem::take(&mut analysis_result.symbol_references);
         self.refresh_late_reference_issues();
         analysis_result.issues = self.collect_all_issues();
 
@@ -3561,7 +3548,7 @@ impl IncrementalAnalysisService {
             issues.extend(analyzer_issues);
         } else {
             issues.extend(
-                LateSymbolReferenceIssueReconciler::new(&self.codebase, &self.symbol_references)
+                LateSymbolReferenceIssueReconciler::new(&self.codebase, self.symbol_references())
                     .reconcile(analyzer_issues),
             );
         }
@@ -3611,7 +3598,7 @@ impl IncrementalAnalysisService {
             issues.extend(analyzer_issues);
         } else {
             issues.extend(
-                LateSymbolReferenceIssueReconciler::new(&self.codebase, &self.symbol_references)
+                LateSymbolReferenceIssueReconciler::new(&self.codebase, self.symbol_references())
                     .reconcile(analyzer_issues),
             );
         }
@@ -4106,9 +4093,9 @@ impl IncrementalAnalysisService {
         let library = self.library.iter().flat_map(|library| library.effect_summaries.iter());
         let effect_summaries: Vec<EffectSummary> =
             library.chain(effect_summaries.into_iter().flat_map(|(_, summaries)| summaries.iter())).cloned().collect();
-        let native_symbol_references = aggregated_result.symbol_references.clone();
-        aggregated_result.symbol_references.extend(external_symbol_references.clone());
-        aggregated_result.symbol_references.extend(late_symbol_references.clone());
+        let mut native_symbol_references = std::mem::take(&mut aggregated_result.symbol_references);
+        let references =
+            SymbolReferenceParts::new(&native_symbol_references, &external_symbol_references, &late_symbol_references);
 
         // The too-wide and unused-class errors read the uses of every file, the skipped ones' included, and a scan
         // analyzes none.
@@ -4121,8 +4108,8 @@ impl IncrementalAnalysisService {
                 .filter(|file| file.folder_namespace == Some(FolderNamespace::Test))
                 .map(|file| file.id)
                 .collect();
-            let mut issues = too_wide_members(codebase, &aggregated_result.symbol_references, &test_files);
-            issues.extend(unused_classes(codebase, &aggregated_result.symbol_references, &test_files));
+            let mut issues = too_wide_members(codebase, references, &test_files);
+            issues.extend(unused_classes(codebase, references, &test_files));
 
             issues
         };
@@ -4153,10 +4140,10 @@ impl IncrementalAnalysisService {
             project_files.extend(snapshots.iter().cloned());
             project_files.sort_unstable_by_key(|snapshot| snapshot.file_id());
 
-            let mut project_result = AnalysisResult::new(aggregated_result.symbol_references.clone());
-            project_result.issues.extend(aggregated_result.issues.iter().cloned());
             let late_reconciler = (!late_symbol_references.is_empty())
-                .then(|| LateSymbolReferenceIssueReconciler::new(codebase, &aggregated_result.symbol_references));
+                .then(|| LateSymbolReferenceIssueReconciler::new(codebase, references));
+            let mut project_result = AnalysisResult::new(std::mem::take(&mut native_symbol_references));
+            project_result.issues.extend(aggregated_result.issues.iter().cloned());
             for issues in per_file_issues.values().cloned() {
                 project_result.issues.extend(match late_reconciler.as_ref() {
                     Some(reconciler) => reconciler.reconcile(issues),
@@ -4180,11 +4167,14 @@ impl IncrementalAnalysisService {
             let after_issues = plugin_registry
                 .run_external_after_analysis_hooks(
                     &project_result,
+                    &external_symbol_references,
+                    &late_symbol_references,
                     &project_files,
                     codebase,
                     external_session.as_deref(),
                 )
                 .map_err(mago_analyzer::error::AnalysisError::from)?;
+            native_symbol_references = project_result.symbol_references;
             #[cfg(not(target_arch = "wasm32"))]
             if let Some(start) = after_start {
                 tracing::trace!(

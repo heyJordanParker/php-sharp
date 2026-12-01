@@ -1,3 +1,6 @@
+use std::hash::Hash;
+use std::sync::LazyLock;
+
 use foldhash::HashMap;
 use foldhash::HashSet;
 use foldhash::fast::FixedState;
@@ -343,6 +346,206 @@ pub struct SymbolReferences {
     file_property_read_references: StableMap<Word, StableSet<SymbolIdentifier, FixedState>, FixedState>,
 }
 
+/// Each source's targets, as every map of [`SymbolReferences`] holds them.
+type Targets<K, T> = StableMap<K, StableSet<T, FixedState>, FixedState>;
+
+static NO_REFERENCES: LazyLock<SymbolReferences> = LazyLock::new(SymbolReferences::new);
+
+/// The references of an analysis as its native, external and late parts hold them, read as the one set they make: a
+/// reference an earlier part already holds is visited and counted once.
+#[derive(Debug, Clone, Copy)]
+pub struct SymbolReferenceParts<'references> {
+    parts: [&'references SymbolReferences; 3],
+}
+
+impl<'references> From<&'references SymbolReferences> for SymbolReferenceParts<'references> {
+    fn from(native: &'references SymbolReferences) -> Self {
+        Self::new(native, &NO_REFERENCES, &NO_REFERENCES)
+    }
+}
+
+impl<'references> SymbolReferenceParts<'references> {
+    #[must_use]
+    pub fn new(
+        native: &'references SymbolReferences,
+        external: &'references SymbolReferences,
+        late: &'references SymbolReferences,
+    ) -> Self {
+        Self { parts: [native, external, late] }
+    }
+
+    /// The targets of `source` in `map` of each part before the `index`th.
+    fn held_before<K, T>(
+        &self,
+        index: usize,
+        map: &impl Fn(&SymbolReferences) -> &Targets<K, T>,
+        source: &K,
+    ) -> Vec<&'references StableSet<T, FixedState>>
+    where
+        K: Eq + Hash + 'references,
+        T: Eq + Hash + 'references,
+    {
+        self.parts[..index].iter().filter_map(|part| map(part).get(source)).collect()
+    }
+
+    /// Visits each reference `map` holds in one of the parts once.
+    fn for_each_in<K, T>(&self, map: impl Fn(&SymbolReferences) -> &Targets<K, T>, mut visit: impl FnMut(&K, &T))
+    where
+        K: Eq + Hash + 'references,
+        T: Eq + Hash + 'references,
+    {
+        for (index, part) in self.parts.iter().enumerate() {
+            for (source, targets) in map(part).iter() {
+                let held = self.held_before(index, &map, source);
+                for target in targets.iter().filter(|target| !held.iter().any(|earlier| earlier.contains(*target))) {
+                    visit(source, target);
+                }
+            }
+        }
+    }
+
+    /// How many references `map` holds in all the parts.
+    fn count_in<K, T>(&self, map: impl Fn(&SymbolReferences) -> &Targets<K, T>) -> usize
+    where
+        K: Eq + Hash + 'references,
+        T: Eq + Hash + 'references,
+    {
+        let mut count = 0;
+        for (index, part) in self.parts.iter().enumerate() {
+            for (source, targets) in map(part).iter() {
+                let held = self.held_before(index, &map, source);
+                count += if held.is_empty() {
+                    targets.len()
+                } else {
+                    targets.iter().filter(|target| !held.iter().any(|earlier| earlier.contains(*target))).count()
+                };
+            }
+        }
+
+        count
+    }
+
+    /// How many sources `map` holds in all the parts.
+    fn sources_in<K, T>(&self, map: impl Fn(&SymbolReferences) -> &Targets<K, T>) -> usize
+    where
+        K: Eq + Hash,
+    {
+        self.parts
+            .iter()
+            .enumerate()
+            .map(|(index, part)| {
+                map(part)
+                    .keys()
+                    .filter(|source| !self.parts[..index].iter().any(|earlier| map(earlier).contains_key(*source)))
+                    .count()
+            })
+            .sum()
+    }
+
+    /// Counts the body references from symbols and files.
+    #[must_use]
+    pub fn count_body_references(&self) -> usize {
+        self.count_in(|part| &part.symbol_references_to_symbols.to)
+            + self.count_in(|part| &part.attribute_references.to)
+            + self.count_in(|part| &part.file_references_to_symbols.to)
+    }
+
+    /// Counts the signature references from symbols and files.
+    #[must_use]
+    pub fn count_signature_references(&self) -> usize {
+        self.count_in(|part| &part.symbol_references_to_symbols_in_signature.to)
+            + self.count_in(|part| &part.attribute_references_in_signature.to)
+            + self.count_in(|part| &part.file_references_to_symbols_in_signature.to)
+    }
+
+    /// The number of sources across all reference maps, each map's counted once.
+    #[must_use]
+    pub fn total_map_entries(&self) -> usize {
+        self.sources_in(|part| &part.symbol_references_to_symbols.to)
+            + self.sources_in(|part| &part.symbol_references_to_symbols_in_signature.to)
+            + self.sources_in(|part| &part.attribute_references.to)
+            + self.sources_in(|part| &part.attribute_references_in_signature.to)
+            + self.sources_in(|part| &part.symbol_references_to_overridden_members)
+            + self.sources_in(|part| &part.functionlike_references_to_functionlike_returns)
+            + self.sources_in(|part| &part.file_references_to_symbols.to)
+            + self.sources_in(|part| &part.file_references_to_symbols_in_signature.to)
+            + self.sources_in(|part| &part.property_write_references)
+            + self.sources_in(|part| &part.property_read_references)
+            + self.sources_in(|part| &part.file_property_write_references)
+            + self.sources_in(|part| &part.file_property_read_references)
+    }
+
+    /// Counts the symbols and files that reference `symbol`, in their signatures when `in_signature` and in their
+    /// bodies otherwise.
+    #[must_use]
+    pub fn count_referencing_symbols(&self, symbol: &SymbolIdentifier, in_signature: bool) -> usize {
+        let mut symbols = HashSet::<SymbolIdentifier>::default();
+        let mut files = HashSet::<Word>::default();
+        for part in self.parts {
+            let (references, attributes, file_references) = if in_signature {
+                (
+                    &part.symbol_references_to_symbols_in_signature,
+                    &part.attribute_references_in_signature,
+                    &part.file_references_to_symbols_in_signature,
+                )
+            } else {
+                (&part.symbol_references_to_symbols, &part.attribute_references, &part.file_references_to_symbols)
+            };
+            symbols.extend(
+                references
+                    .iter()
+                    .chain(attributes.iter())
+                    .filter(|(_, targets)| targets.contains(symbol))
+                    .map(|(source, _)| *source),
+            );
+            files.extend(file_references.iter().filter(|(_, targets)| targets.contains(symbol)).map(|(file, _)| *file));
+        }
+
+        symbols.len() + files.len()
+    }
+
+    /// Visits every recorded reference without materializing a copy of the graph.
+    pub fn for_each_reference(&self, mut visit: impl FnMut(ReferenceOrigin, SymbolIdentifier, SymbolReferenceKind)) {
+        let symbols =
+            |map: fn(&SymbolReferences) -> &Targets<SymbolIdentifier, SymbolIdentifier>,
+             kind,
+             visit: &mut dyn FnMut(ReferenceOrigin, SymbolIdentifier, SymbolReferenceKind)| {
+                self.for_each_in(map, |source, target| visit(ReferenceOrigin::Symbol(*source), *target, kind));
+            };
+        symbols(|part| &part.symbol_references_to_symbols.to, SymbolReferenceKind::Body, &mut visit);
+        symbols(|part| &part.attribute_references.to, SymbolReferenceKind::Body, &mut visit);
+        symbols(|part| &part.symbol_references_to_symbols_in_signature.to, SymbolReferenceKind::Signature, &mut visit);
+        symbols(|part| &part.attribute_references_in_signature.to, SymbolReferenceKind::Signature, &mut visit);
+        symbols(
+            |part| &part.symbol_references_to_overridden_members,
+            SymbolReferenceKind::OverriddenMember,
+            &mut visit,
+        );
+        self.for_each_in(
+            |part| &part.functionlike_references_to_functionlike_returns,
+            |source, target| {
+                if let (Some(source), Some(target)) =
+                    (function_like_symbol_identifier(source), function_like_symbol_identifier(target))
+                {
+                    visit(ReferenceOrigin::Symbol(source), target, SymbolReferenceKind::FunctionLikeReturn);
+                }
+            },
+        );
+        let files =
+            |map: fn(&SymbolReferences) -> &Targets<Word, SymbolIdentifier>,
+             kind,
+             visit: &mut dyn FnMut(ReferenceOrigin, SymbolIdentifier, SymbolReferenceKind)| {
+                self.for_each_in(map, |source, target| visit(ReferenceOrigin::File(*source), *target, kind));
+            };
+        files(|part| &part.file_references_to_symbols.to, SymbolReferenceKind::Body, &mut visit);
+        files(|part| &part.file_references_to_symbols_in_signature.to, SymbolReferenceKind::Signature, &mut visit);
+        symbols(|part| &part.property_read_references, SymbolReferenceKind::PropertyRead, &mut visit);
+        symbols(|part| &part.property_write_references, SymbolReferenceKind::PropertyWrite, &mut visit);
+        files(|part| &part.file_property_read_references, SymbolReferenceKind::PropertyRead, &mut visit);
+        files(|part| &part.file_property_write_references, SymbolReferenceKind::PropertyWrite, &mut visit);
+    }
+}
+
 impl SymbolReferences {
     /// Creates a new, empty `SymbolReferences` collection.
     #[inline]
@@ -373,18 +576,14 @@ impl SymbolReferences {
     #[inline]
     #[must_use]
     pub fn count_body_references(&self) -> usize {
-        self.symbol_references_to_symbols.values().map(|targets| targets.len()).sum::<usize>()
-            + self.attribute_references.values().map(|targets| targets.len()).sum::<usize>()
-            + self.file_references_to_symbols.values().map(|targets| targets.len()).sum::<usize>()
+        SymbolReferenceParts::from(self).count_body_references()
     }
 
     /// Counts the total number of signature references from symbols and files.
     #[inline]
     #[must_use]
     pub fn count_signature_references(&self) -> usize {
-        self.symbol_references_to_symbols_in_signature.values().map(|targets| targets.len()).sum::<usize>()
-            + self.attribute_references_in_signature.values().map(|targets| targets.len()).sum::<usize>()
-            + self.file_references_to_symbols_in_signature.values().map(|targets| targets.len()).sum::<usize>()
+        SymbolReferenceParts::from(self).count_signature_references()
     }
 
     /// Returns the total number of map entries (keys) across all reference maps.
@@ -393,18 +592,7 @@ impl SymbolReferences {
     #[inline]
     #[must_use]
     pub fn total_map_entries(&self) -> usize {
-        self.symbol_references_to_symbols.len()
-            + self.symbol_references_to_symbols_in_signature.len()
-            + self.attribute_references.len()
-            + self.attribute_references_in_signature.len()
-            + self.symbol_references_to_overridden_members.len()
-            + self.functionlike_references_to_functionlike_returns.len()
-            + self.file_references_to_symbols.len()
-            + self.file_references_to_symbols_in_signature.len()
-            + self.property_write_references.len()
-            + self.property_read_references.len()
-            + self.file_property_write_references.len()
-            + self.file_property_read_references.len()
+        SymbolReferenceParts::from(self).total_map_entries()
     }
 
     /// Counts how many symbols reference the given symbol.
@@ -418,23 +606,7 @@ impl SymbolReferences {
     #[inline]
     #[must_use]
     pub fn count_referencing_symbols(&self, symbol: &SymbolIdentifier, in_signature: bool) -> usize {
-        let (map, attributes) = if in_signature {
-            (&self.symbol_references_to_symbols_in_signature, &self.attribute_references_in_signature)
-        } else {
-            (&self.symbol_references_to_symbols, &self.attribute_references)
-        };
-
-        let files =
-            if in_signature { &self.file_references_to_symbols_in_signature } else { &self.file_references_to_symbols };
-
-        let referencing: HashSet<&SymbolIdentifier> = map
-            .iter()
-            .chain(attributes)
-            .filter(|(_, referenced_set)| referenced_set.contains(symbol))
-            .map(|(referencing, _)| referencing)
-            .collect();
-
-        referencing.len() + files.values().filter(|referenced_set| referenced_set.contains(symbol)).count()
+        SymbolReferenceParts::from(self).count_referencing_symbols(symbol, in_signature)
     }
 
     /// Counts how many symbols have a *read* reference to the given property.
@@ -879,64 +1051,8 @@ impl SymbolReferences {
 
     /// Visits every recorded reference without materializing a copy of the graph.
     #[inline]
-    pub fn for_each_reference(&self, mut visit: impl FnMut(ReferenceOrigin, SymbolIdentifier, SymbolReferenceKind)) {
-        for (source, targets) in self.symbol_references_to_symbols.iter().chain(&self.attribute_references) {
-            for target in targets {
-                visit(ReferenceOrigin::Symbol(*source), *target, SymbolReferenceKind::Body);
-            }
-        }
-        for (source, targets) in
-            self.symbol_references_to_symbols_in_signature.iter().chain(&self.attribute_references_in_signature)
-        {
-            for target in targets {
-                visit(ReferenceOrigin::Symbol(*source), *target, SymbolReferenceKind::Signature);
-            }
-        }
-        for (source, targets) in &self.symbol_references_to_overridden_members {
-            for target in targets {
-                visit(ReferenceOrigin::Symbol(*source), *target, SymbolReferenceKind::OverriddenMember);
-            }
-        }
-        for (source, targets) in &self.functionlike_references_to_functionlike_returns {
-            let Some(source) = function_like_symbol_identifier(source) else {
-                continue;
-            };
-            for target in targets {
-                if let Some(target) = function_like_symbol_identifier(target) {
-                    visit(ReferenceOrigin::Symbol(source), target, SymbolReferenceKind::FunctionLikeReturn);
-                }
-            }
-        }
-        for (source, targets) in &self.file_references_to_symbols {
-            for target in targets {
-                visit(ReferenceOrigin::File(*source), *target, SymbolReferenceKind::Body);
-            }
-        }
-        for (source, targets) in &self.file_references_to_symbols_in_signature {
-            for target in targets {
-                visit(ReferenceOrigin::File(*source), *target, SymbolReferenceKind::Signature);
-            }
-        }
-        for (source, targets) in &self.property_read_references {
-            for target in targets {
-                visit(ReferenceOrigin::Symbol(*source), *target, SymbolReferenceKind::PropertyRead);
-            }
-        }
-        for (source, targets) in &self.property_write_references {
-            for target in targets {
-                visit(ReferenceOrigin::Symbol(*source), *target, SymbolReferenceKind::PropertyWrite);
-            }
-        }
-        for (source, targets) in &self.file_property_read_references {
-            for target in targets {
-                visit(ReferenceOrigin::File(*source), *target, SymbolReferenceKind::PropertyRead);
-            }
-        }
-        for (source, targets) in &self.file_property_write_references {
-            for target in targets {
-                visit(ReferenceOrigin::File(*source), *target, SymbolReferenceKind::PropertyWrite);
-            }
-        }
+    pub fn for_each_reference(&self, visit: impl FnMut(ReferenceOrigin, SymbolIdentifier, SymbolReferenceKind)) {
+        SymbolReferenceParts::from(self).for_each_reference(visit);
     }
 
     /// Each symbol, member and file whose body, signature or attributes reference `target`.

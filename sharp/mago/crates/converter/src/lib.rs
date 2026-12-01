@@ -17,7 +17,7 @@ use mago_analyzer::effects::Effects;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
 use mago_codex::metadata::class_like::TemplateTypes;
-use mago_codex::reference::SymbolReferences;
+use mago_codex::reference::SymbolReferenceParts;
 use mago_codex::ttype::resolution::TypeResolutionContext;
 use mago_codex::ttype::template::variance::Variance;
 use mago_codex::ttype::union::TUnion;
@@ -65,7 +65,7 @@ pub struct Input<'input, 'arena> {
     /// lists, spec sections 25 and 29.
     pub effects: &'input Effects,
     /// The project's references between symbols, which name every member and file that sets a property.
-    pub references: &'input SymbolReferences,
+    pub references: SymbolReferenceParts<'input>,
     /// The project's files in an `autoload-dev` folder, whose classes their test runner creates, spec section 5.
     pub test_files: &'input [FileId],
     /// The standard library's members that run a PHP function, which a bare call of a built-in becomes.

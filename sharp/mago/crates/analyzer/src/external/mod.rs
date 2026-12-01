@@ -19,6 +19,7 @@ use crate::plugin::provider::assertion::InvocationAssertions;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
+use mago_codex::reference::SymbolReferenceParts;
 use mago_codex::reference::SymbolReferences;
 use mago_codex::ttype::union::TUnion;
 use mago_database::file::File;
@@ -2277,13 +2278,17 @@ where
     pub(crate) fn run_after_analysis_hooks(
         &self,
         analysis_result: &crate::analysis_result::AnalysisResult,
+        external_references: &SymbolReferences,
+        late_references: &SymbolReferences,
         files: &[Arc<FileAnalysisSnapshot>],
         codebase: &CodebaseMetadata,
         session: &ExternalAnalysisSession,
     ) -> Result<IssueCollection, ExternalAnalyzerError> {
         let mut issues = IssueCollection::new();
         let store = lifecycle::AnalysisStore::Project(files);
-        let reference_store = lifecycle::SymbolReferenceStore::new(&analysis_result.symbol_references);
+        let references =
+            SymbolReferenceParts::new(&analysis_result.symbol_references, external_references, late_references);
+        let reference_store = lifecycle::SymbolReferenceStore::new(references);
         for backend in &self.backends {
             let plugins = &backend.registration.after_analysis_plugins;
             if plugins.is_empty() {
@@ -2292,9 +2297,14 @@ where
 
             let lifecycle_start = self.trace_enabled.then(Instant::now);
             let encode_start = self.trace_enabled.then(Instant::now);
-            let request =
-                lifecycle::encode_after_analysis_request(session.generation(), plugins, analysis_result, files)
-                    .inspect_err(|_| self.record_lifecycle_error())?;
+            let request = lifecycle::encode_after_analysis_request(
+                session.generation(),
+                plugins,
+                analysis_result,
+                references,
+                files,
+            )
+            .inspect_err(|_| self.record_lifecycle_error())?;
             if let Some(start) = encode_start {
                 self.telemetry.lifecycle_encode_ns.fetch_add(duration_nanos(start.elapsed()), Ordering::Relaxed);
             }
