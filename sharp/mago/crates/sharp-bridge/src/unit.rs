@@ -604,14 +604,16 @@ pub fn stamp(root: &Path, path: &[u8]) -> Result<Option<Input>, DatabaseError> {
 
 /// The stamps of one run, each input's and each folder's taken once and shared by every compiled file it checks.
 ///
-/// Each input's [`stamp`], and the names in each folder an input is in, are taken the first time the run asks for them,
-/// as salsa reads each input once per revision. A run makes a table of its own, so it sees each file as it is when the
+/// Each input's [`stamp`], the declarations hash its compiled file names, and the names in each folder an input is in,
+/// are taken the first time the run asks for them, as salsa reads each input once per revision. A run makes a table of its own, so it sees each file as it is when the
 /// run first reads it, and no table is kept after its run.
 pub struct Stamps {
     /// The root the inputs' paths are under.
     root: PathBuf,
     /// The stamp of each input path the run asked for.
     inputs: Mutex<HashMap<Vec<u8>, Option<Input>>>,
+    /// The declarations hash the compiled file of each input path the run asked for names.
+    declarations: Mutex<HashMap<Vec<u8>, [u8; 16]>>,
     /// The names in each folder the run looked in, or none for a folder that is not there.
     folders: Mutex<HashMap<PathBuf, Option<Arc<HashSet<OsString>>>>>,
 }
@@ -620,7 +622,12 @@ impl Stamps {
     /// A run's table of the inputs under `root`, which holds no stamp yet.
     #[must_use]
     pub fn new(root: &Path) -> Self {
-        Self { root: root.to_path_buf(), inputs: Mutex::default(), folders: Mutex::default() }
+        Self {
+            root: root.to_path_buf(),
+            inputs: Mutex::default(),
+            declarations: Mutex::default(),
+            folders: Mutex::default(),
+        }
     }
 
     /// The root the inputs' paths are under.
@@ -642,6 +649,22 @@ impl Stamps {
         self.inputs.lock().unwrap_or_else(PoisonError::into_inner).insert(path.to_vec(), stamped.clone());
 
         Ok(stamped)
+    }
+
+    /// The `declarations_hash` the compiled file of the input at `path` names, as [`compiled_declarations`] reads it,
+    /// read once in the run, as the input's stamp is.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of reading the compiled file, other than its absence.
+    pub fn declarations(&self, path: &[u8]) -> Result<[u8; 16], DatabaseError> {
+        if let Some(declarations) = self.declarations.lock().unwrap_or_else(PoisonError::into_inner).get(path) {
+            return Ok(*declarations);
+        }
+        let declarations = compiled_declarations(&self.root, path)?;
+        self.declarations.lock().unwrap_or_else(PoisonError::into_inner).insert(path.to_vec(), declarations);
+
+        Ok(declarations)
     }
 
     /// Whether the folder of the file at `full` holds a file of exactly its name, from the folder's names, listed once
@@ -834,7 +857,7 @@ pub fn inputs_changed(stamps: &Stamps, inputs: &[Input]) -> Result<bool, Databas
         }
         if stamped.is_none()
             || input.declarations_hash == [0; 16]
-            || compiled_declarations(stamps.root(), &input.path)? != input.declarations_hash
+            || stamps.declarations(&input.path)? != input.declarations_hash
         {
             return Ok(true);
         }
