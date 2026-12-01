@@ -1,4 +1,4 @@
-use foldhash::fast::RandomState;
+use foldhash::fast::FixedState;
 use indexmap::IndexMap;
 use mago_reporting::Annotation;
 use mago_reporting::Issue;
@@ -67,7 +67,7 @@ fn defaults_type_arguments(
     sorted_atoms(metadata.direct_parent_interfaces.iter().copied()).into_iter().find_map(|header_interface| {
         let header_metadata = codebase.get_class_like_by_word(header_interface)?;
         let through = header_metadata.template_extended_parameters.get(&interface)?;
-        let mut given: IndexMap<Word, TUnion, RandomState> = IndexMap::default();
+        let mut given: IndexMap<Word, TUnion, FixedState> = IndexMap::default();
         for (parameter, argument) in header_metadata
             .get_template_type_names()
             .into_iter()
@@ -301,12 +301,13 @@ pub fn populate_class_like_metadata_iterative(
         for method_name in &metadata.methods {
             let method_id = (classlike_name, *method_name);
             if let Some(method_metadata) = codebase.function_likes.get_mut(&method_id) {
-                let mut updated_context = method_metadata.type_resolution_context.clone().unwrap_or_default();
+                let mut updated_context =
+                    method_metadata.type_resolution_context.as_deref().cloned().unwrap_or_default();
                 for alias_name in metadata.type_aliases.keys() {
                     updated_context = updated_context.with_type_alias(*alias_name);
                 }
 
-                method_metadata.type_resolution_context = Some(updated_context);
+                method_metadata.type_resolution_context = Some(Box::new(updated_context));
             }
         }
     }
@@ -352,14 +353,13 @@ fn inherit_exact_names(metadata: &mut ClassLikeMetadata, codebase: &mut Codebase
         if metadata.pseudo_methods.remove(&key) {
             metadata.pseudo_methods.insert(exact);
         }
-        for ids in [
-            &mut metadata.appearing_method_ids,
-            &mut metadata.declaring_method_ids,
-            &mut metadata.inheritable_method_ids,
-        ] {
+        for ids in [&mut metadata.appearing_method_ids, &mut metadata.declaring_method_ids] {
             if ids.remove(&key).is_some() {
                 ids.insert(exact, MethodIdentifier::new(class, exact));
             }
+        }
+        if metadata.uninheritable_method_names.remove(&key) {
+            metadata.uninheritable_method_names.insert(exact);
         }
     }
 }
@@ -393,12 +393,16 @@ fn inherit_declared_parse(metadata: &mut ClassLikeMetadata, codebase: &CodebaseM
     for (ids, parent_ids) in [
         (&mut metadata.declaring_method_ids, &parent.declaring_method_ids),
         (&mut metadata.appearing_method_ids, &parent.appearing_method_ids),
-        (&mut metadata.inheritable_method_ids, &parent.inheritable_method_ids),
     ] {
         match parent_ids.get(&parent_key) {
             Some(id) => ids.insert(key, *id),
             None => ids.remove(&key),
         };
+    }
+    if parent.uninheritable_method_names.contains(&parent_key) {
+        metadata.uninheritable_method_names.insert(key);
+    } else {
+        metadata.uninheritable_method_names.remove(&key);
     }
 }
 

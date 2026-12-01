@@ -25076,8 +25076,8 @@ fn an_override_declares_the_type_parameters_of_the_method_it_overrides() {
     assert_eq!(
         each_file(worded, &sharp, &[]).concat(),
         [
-            refused(7, "ExtraRepository.total<TQuery>", "no type parameter", "Repository.total"),
             refused(5, "ExtraRepository.count<TQuery, TExtra>", "1 type parameter", "Repository.count<TQuery>"),
+            refused(7, "ExtraRepository.total<TQuery>", "no type parameter", "Repository.total"),
             refused(9, "ExtraRepository.pair<TLeft>", "2 type parameters", "Repository.pair<TLeft, TRight>"),
             "5:25 unused-template-parameter Type parameter `TExtra` is never used in method `count`. | Type parameter `TExtra` is defined on this method but never referenced | Remove `TExtra` from `count<…>`.".to_owned(),
         ]

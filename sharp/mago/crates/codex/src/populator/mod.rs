@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use foldhash::HashMap;
 use foldhash::HashSet;
+use foldhash::fast::FixedState;
 use indexmap::IndexMap;
 
 use mago_word::Word;
@@ -183,7 +183,9 @@ fn populate_codebase_inner(
                 return;
             }
 
-            let reference_source = if name.1.is_empty() || function_like_metadata.get_kind().is_closure() {
+            let reference_source = if function_like_metadata.get_kind().is_closure() {
+                ReferenceSource::Symbol(true, name.1)
+            } else if name.1.is_empty() {
                 ReferenceSource::Symbol(true, name.0)
             } else {
                 ReferenceSource::ClassLikeMember(true, name.0, name.1)
@@ -317,7 +319,7 @@ fn populate_codebase_inner(
 /// section 23: the declaration with the line's parameters and return type. A caller passes its arguments by the line's
 /// names only when each is the declaration's at its place, since PHP reads a named argument by its own name.
 fn populate_extern_signatures(codebase: &mut CodebaseMetadata, symbol_references: &mut SymbolReferences) {
-    let mut signatures = HashMap::default();
+    let mut signatures = std::collections::HashMap::with_hasher(FixedState::default());
     for declaration in codebase.externs.values().filter_map(|declarations| declarations.first()) {
         let (Some(parameters), Some(key)) = (&declaration.parameters, codebase.extern_declaration(declaration)) else {
             continue;
@@ -519,7 +521,7 @@ fn refuse_missing_bounds(codebase: &mut CodebaseMetadata) {
             .return_type_declaration_metadata
             .iter_mut()
             .chain(function.return_type_metadata.iter_mut())
-            .chain(function.extension_receiver.iter_mut());
+            .chain(function.extension_receiver.as_deref_mut());
         let parameter_types = function.parameters.iter_mut().flat_map(|parameter| {
             parameter
                 .type_declaration_metadata
@@ -673,4 +675,85 @@ fn populate_constant(
     }
 
     constant.flags |= MetadataFlags::POPULATED;
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use std::borrow::Cow;
+
+    use mago_allocator::LocalArena;
+    use mago_database::Database;
+    use mago_database::DatabaseReader;
+    use mago_database::file::File;
+    use mago_names::resolver::NameResolver;
+    use mago_syntax::parser::parse_file;
+    use mago_word::word;
+
+    use super::*;
+    use crate::scanner::scan_program;
+
+    /// The codebase of the one file `code` and the references its population records.
+    fn populated(code: &'static str) -> (CodebaseMetadata, SymbolReferences) {
+        let file = File::ephemeral(Cow::Borrowed(b"code.php"), Cow::Borrowed(code.as_bytes()));
+        let configuration =
+            mago_database::DatabaseConfiguration::new(std::path::Path::new("/"), vec![], vec![], vec![], vec![])
+                .into_static();
+        let database = Database::single(file, configuration);
+        let mut codebase = CodebaseMetadata::new();
+        let arena = LocalArena::new();
+        for file in database.files() {
+            let program = parse_file(&arena, &file);
+            let resolved_names = NameResolver::new(&arena).resolve(program);
+            codebase.extend(scan_program(
+                &arena,
+                &file,
+                program,
+                &resolved_names,
+                mago_php_version::PHPVersion::LATEST,
+            ));
+        }
+        let mut references = SymbolReferences::new();
+        populate_codebase(&mut codebase, &mut references, WordSet::default(), HashSet::default());
+
+        (codebase, references)
+    }
+
+    /// Each closure is the source of the references its signature makes, as a function is, so two closures of one file
+    /// never share one source, whose body references would then depend on which closure was populated first.
+    #[test]
+    fn two_closures_in_one_file_record_their_references_apart() {
+        let (codebase, references) = populated(
+            "<?php\nclass Apple {}\nclass Pear {}\n$first = function (Apple $apple): void {};\n$second = function (Pear $pear): void {};\n",
+        );
+
+        let source_of = |class: &str| {
+            let class = codebase.symbols.class_key(word(class));
+            let sources: Vec<ReferenceOrigin> = references.referrers_of(&(class, empty_word())).collect();
+            let [ReferenceOrigin::Symbol((closure, member))] = sources[..] else {
+                panic!("one closure references {class}, but its sources are {sources:?}");
+            };
+            assert!(member.is_empty());
+            assert!(codebase.get_closure(&closure).is_some(), "{closure} is no closure");
+
+            closure
+        };
+
+        assert_ne!(source_of("Apple"), source_of("Pear"));
+    }
+
+    /// A trait's private method that a class's `use` makes public is inherited by that class's children and theirs, as
+    /// PHP inherits it, whether the class takes it from the trait itself or through a trait that uses it.
+    #[test]
+    fn a_trait_method_made_public_by_an_alias_is_inherited_by_every_descendant() {
+        for code in [
+            "<?php\ntrait T { private function m(): void {} }\nclass A { use T { m as public; } }\nclass B extends A {}\nclass C extends B {}\n",
+            "<?php\ntrait T2 { private function m(): void {} }\ntrait T1 { use T2; }\nclass A { use T1 { m as public; } }\nclass B extends A {}\nclass C extends B {}\n",
+        ] {
+            let (codebase, _) = populated(code);
+            let c = codebase.get_class_like(word("C")).expect("C is scanned");
+
+            assert!(c.declaring_method_ids.contains_key(&word("m")), "C inherits no `m` in:\n{code}");
+        }
+    }
 }

@@ -362,7 +362,7 @@ fn get_placed_type(
     let placed = get_empty_literal_type(Some(value), declared)?;
     let sees = |parameter: &TGenericParameter| {
         function_like
-            .and_then(|function_like| function_like.type_resolution_context.as_ref())
+            .and_then(|function_like| function_like.type_resolution_context.as_deref())
             .and_then(|visible| visible.get_template_definition(parameter.parameter_name))
             .is_some_and(|templates| {
                 templates.iter().any(|template| template.defining_entity == parameter.defining_entity)

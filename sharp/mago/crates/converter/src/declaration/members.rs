@@ -904,7 +904,7 @@ impl Converter<'_, '_> {
             && reaches_end == Some(&true);
         match &method.body {
             MethodBody::Concrete(block) => {
-                let resolution = declared.type_resolution_context.clone().unwrap_or_default();
+                let resolution = declared.type_resolution_context.as_deref().cloned().unwrap_or_default();
                 let copies = self.rename_locals(&parameters, |names| names.walk_block(block, &mut ()));
                 let checks_return = returning.as_ref().is_some_and(|returning| {
                     natively_checked(declared.return_type_declaration_metadata.as_ref(), returning, self.input.codebase)

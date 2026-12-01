@@ -1,4 +1,4 @@
-use foldhash::fast::RandomState;
+use foldhash::fast::FixedState;
 use indexmap::IndexMap;
 use mago_word::Word;
 use mago_word::WordMap;
@@ -25,7 +25,7 @@ pub fn extend_template_parameters(metadata: &mut ClassLikeMetadata, parent_metad
             let parent_template_type_names = parent_metadata.get_template_type_names();
             let supplied_count = parent_offsets.len();
 
-            let mut parent_path: IndexMap<Word, TUnion, RandomState> = IndexMap::default();
+            let mut parent_path: IndexMap<Word, TUnion, FixedState> = IndexMap::default();
             for (i, extended_type_arc) in parent_offsets.into_iter().enumerate() {
                 if let Some(mapped_name) = parent_template_type_names.get(i).copied() {
                     metadata.add_template_extended_parameter(parent_name, mapped_name, extended_type_arc.clone());
@@ -42,7 +42,7 @@ pub fn extend_template_parameters(metadata: &mut ClassLikeMetadata, parent_metad
             metadata.record_template_extended_path(parent_name, parent_path);
             let current_child_extended_params = metadata.template_extended_parameters.clone();
             for (grandparent_fqcn, extended_parameters) in &parent_metadata.template_extended_parameters {
-                let mut grandparent_path: IndexMap<Word, TUnion, RandomState> = IndexMap::default();
+                let mut grandparent_path: IndexMap<Word, TUnion, FixedState> = IndexMap::default();
                 for (template_name, type_to_resolve_arc) in extended_parameters {
                     let resolved_type = extend_type(type_to_resolve_arc, &current_child_extended_params);
 
@@ -55,7 +55,7 @@ pub fn extend_template_parameters(metadata: &mut ClassLikeMetadata, parent_metad
 
             for (grandparent_fqcn, parameterizations) in &parent_metadata.template_extended_parameter_paths {
                 for parameterization in parameterizations {
-                    let mut resolved_path: IndexMap<Word, TUnion, RandomState> = IndexMap::default();
+                    let mut resolved_path: IndexMap<Word, TUnion, FixedState> = IndexMap::default();
                     for (template_name, type_to_resolve) in parameterization {
                         resolved_path
                             .insert(*template_name, extend_type(type_to_resolve, &current_child_extended_params));
@@ -65,7 +65,7 @@ pub fn extend_template_parameters(metadata: &mut ClassLikeMetadata, parent_metad
                 }
             }
         } else {
-            let mut parent_path: IndexMap<Word, TUnion, RandomState> = IndexMap::default();
+            let mut parent_path: IndexMap<Word, TUnion, FixedState> = IndexMap::default();
             for (parameter_name, template) in &parent_metadata.template_types {
                 let omitted = template.omitted_type_argument();
                 metadata.add_template_extended_parameter(parent_name, *parameter_name, omitted.clone());
@@ -100,7 +100,7 @@ fn inherit_template_extended_paths(metadata: &mut ClassLikeMetadata, parent_meta
 /// maps `T` defined on `ParentClass` to `string`, this returns a `TUnion` containing `string`.
 pub fn extend_type(
     extended_type: &TUnion,
-    template_extended_parameters: &WordMap<IndexMap<Word, TUnion, RandomState>>,
+    template_extended_parameters: &WordMap<IndexMap<Word, TUnion, FixedState>>,
 ) -> TUnion {
     if !extended_type.has_template() {
         return extended_type.clone();

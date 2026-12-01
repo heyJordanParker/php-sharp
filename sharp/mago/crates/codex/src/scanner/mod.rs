@@ -524,7 +524,9 @@ impl Scanner {
         class_like_metadata.add_declaring_method_id(name, method_identifier);
         if !method_metadata.visibility.is_private() || is_constructor || is_clone || class_like_metadata.kind.is_trait()
         {
-            class_like_metadata.inheritable_method_ids.insert(name, method_identifier);
+            class_like_metadata.uninheritable_method_names.remove(&name);
+        } else {
+            class_like_metadata.uninheritable_method_names.insert(name);
         }
 
         // PHP#'s `required` constructor is one every subclass keeps, so `new Self(…)` can call it, spec section 25. The
@@ -631,7 +633,7 @@ impl Scanner {
             let method_identifier = MethodIdentifier::new(name, method_name);
             defaults.methods.insert(method_name);
             defaults.add_declaring_method_id(method_name, method_identifier);
-            defaults.inheritable_method_ids.insert(method_name, method_identifier);
+            defaults.uninheritable_method_names.remove(&method_name);
             self.codebase.function_likes.insert((name, method_name), body);
         }
 
@@ -1416,7 +1418,7 @@ impl<'ctx, 'arena> MutWalker<'arena, 'arena, Context<'ctx, 'arena>> for Scanner 
             let method_identifier = MethodIdentifier::new(class_like_metadata.name, constructor.name);
             class_like_metadata.methods.insert(constructor.name);
             class_like_metadata.add_declaring_method_id(constructor.name, method_identifier);
-            class_like_metadata.inheritable_method_ids.insert(constructor.name, method_identifier);
+            class_like_metadata.uninheritable_method_names.remove(&constructor.name);
             self.codebase.function_likes.insert((class_like_metadata.name, constructor.name), constructor.into());
             self.has_constructor = true;
         }
@@ -1522,7 +1524,7 @@ fn finalize_class_like(scanner: &mut Scanner, context: &Context<'_, '_>) {
         class_like_metadata.methods.insert(constructor_name);
         let constructor_method_id = MethodIdentifier::new(class_like_metadata.name, constructor_name);
         class_like_metadata.add_declaring_method_id(constructor_name, constructor_method_id);
-        class_like_metadata.inheritable_method_ids.insert(constructor_name, constructor_method_id);
+        class_like_metadata.uninheritable_method_names.remove(&constructor_name);
 
         let mut flags = MetadataFlags::PURE | MetadataFlags::GENERATED;
         flags |= MetadataFlags::origin_flags(context.file.file_type);
