@@ -309,7 +309,8 @@ def archive_finished():
     intake = os.path.expanduser("~/.claude/orchestrate/php-sharp/intake.md")
     with open(intake, encoding="utf-8") as fh:
         head, *entries = re.split(r"(?m)^(?=## )", fh.read())
-    working = ("(in progress)", "(waiting", "(paused")
+    # Any open-paren state, as "(in progress, waiting on …)": on 12-01 that heading matched none and #1407 was archived.
+    working = ("(in progress", "(waiting", "(paused")
 
     def finished(entry):
         heading, boxes = entry.split("\n", 1)[0], re.findall(r"(?m)^\s*- \[([ x])\]", entry)
