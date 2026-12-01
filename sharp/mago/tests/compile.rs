@@ -3286,6 +3286,96 @@ fn compile_reports_a_hosts_issue_only_on_the_projects_own_files() {
     assert!(compiled(root, "app/Marked.sharp").exists(), "{}", printed(&output));
 }
 
+/// An extension host whose before-analysis hook writes to `host.log` whether the hosts' folder holds a compiled file
+/// of `app/Runner.sharp`, the file a host that loads `App\Runner` reads.
+const HOST_LOOKING_FOR_THE_COMPILED_RUNNER: &str = r#"<?php
+
+declare(strict_types=1);
+
+use Mago\Sdk\Analyzer\BeforeAnalysisContext;
+use Mago\Sdk\Analyzer\BeforeAnalysisHook;
+use Mago\Sdk\Analyzer\Plugin;
+use Mago\Sdk\Analyzer\PluginDefinition;
+use Mago\Sdk\Analyzer\PluginRegistry;
+use Mago\Sdk\Extension;
+use Mago\Sdk\Worker;
+
+final class LooksForTheCompiledRunner implements Plugin, BeforeAnalysisHook
+{
+    public function getDefinition(): PluginDefinition
+    {
+        return new PluginDefinition('looks-for-the-compiled-runner', 'Looks for the compiled Runner', 'Looks for app/Runner.sharp compiled.');
+    }
+
+    public function register(PluginRegistry $registry): void
+    {
+        $registry->registerBeforeAnalysisHook($this);
+    }
+
+    public function beforeAnalysis(BeforeAnalysisContext $context): void
+    {
+        $compiled = is_file(getenv('SHARP_COMPILED') . '/app/Runner.sharpc') ? 'compiled' : 'not compiled';
+        file_put_contents('host.log', "{$compiled}\n", FILE_APPEND);
+    }
+}
+
+(new Worker(new Extension('reader', 'Reader', '0.0.0', analyzerPlugins: [new LooksForTheCompiledRunner()])))->run();
+"#;
+
+/// `app/Runner.sharp`, whose `run` hands `each` a lambda whose `for … of` loop holds an `if` that compares a call's
+/// result with `==`, with `in_loop` before the `if` and `after` after the call of `each`.
+fn runner(in_loop: &str, after: &str) -> String {
+    format!(
+        "namespace App;\n\npublic class Runner\n{{\n    public static int count(string name) => 1;\n\n    public void each(List<int> items, Function<void(List<int>)> visit)\n    {{\n        visit(items);\n    }}\n\n    public void run(List<int> items)\n    {{\n        this.each(items, (List<int> values) => {{\n            for (const value of values) {{\n{in_loop}                if (Runner.count(\"a\") == value) {{\n                    Runner.count(\"b\");\n                }}\n            }}\n        }});\n{after}    }}\n}}\n"
+    )
+}
+
+/// `mago compile` at the debug level of a library with `runner` as `app/Runner.sharp` and the extension host of
+/// [`HOST_LOOKING_FOR_THE_COMPILED_RUNNER`], and what the host found in the hosts' folder.
+fn compile_runner_with_a_host(runner: &str) -> (Output, String) {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    write(root, "app/Runner.sharp", runner);
+    write(root, "tools/host.php", HOST_LOOKING_FOR_THE_COMPILED_RUNNER);
+    write(
+        root,
+        "mago.toml",
+        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.reader]\nfile = \"tools/host.php\"\n",
+    );
+
+    let output = process::output(command(root, "never").env("MAGO_LOG", "debug")).unwrap();
+
+    (output, std::fs::read_to_string(root.join("host.log")).unwrap_or_default())
+}
+
+/// Spec section 7: the analysis reads no statement after one that ends its block, so it types nothing in the `if`
+/// after the lambda's `return;`, and the hosts' compile refuses `app/Runner.sharp` by its `unevaluated-code` error, as
+/// it refuses a file that doesn't lower (spec section 27), where its lowering panicked on the untyped call.
+#[test]
+fn a_statement_that_never_runs_refuses_its_file_in_the_hosts_folder_without_a_panic() {
+    let (output, host) = compile_runner_with_a_host(&runner("                return;\n", ""));
+
+    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert_eq!(printed(&output).matches("unevaluated-code").count(), 1, "{}", printed(&output));
+    assert!(!printed(&output).contains("panicked"), "{}", printed(&output));
+    assert_eq!(host, "not compiled\n", "{}", printed(&output));
+}
+
+/// As [`a_statement_that_never_runs_refuses_its_file_in_the_hosts_folder_without_a_panic`], with the comparison reachable
+/// and the statement that never runs after the call of `each`: the hosts' compile refuses the file all the same, since
+/// the analysis read none of the statements after the one that ends the block.
+#[test]
+fn a_statement_that_never_runs_after_a_reachable_comparison_refuses_its_file_in_the_hosts_folder() {
+    let (output, host) = compile_runner_with_a_host(&runner("", "        return;\n        Runner.count(\"c\");\n"));
+
+    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert_eq!(printed(&output).matches("unevaluated-code").count(), 1, "{}", printed(&output));
+    assert!(!printed(&output).contains("panicked"), "{}", printed(&output));
+    assert_eq!(host, "not compiled\n", "{}", printed(&output));
+}
+
 /// A host's rule reports on each file of `includes` outside a Composer package, as on a file under `paths`: the compile
 /// lowers the project's `lib/Shop/Report.sharp` too, so its error there fails the run, and the file compiles.
 #[test]
