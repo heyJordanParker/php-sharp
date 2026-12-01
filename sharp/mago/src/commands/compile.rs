@@ -1366,7 +1366,7 @@ fn hosts_reach(
 /// Whether `file`'s text holds the word `extern`, as each file with an `extern` line's does, so [`hosts_reach`] takes
 /// the files that declare plain PHP without parsing the others.
 fn declares_extern(file: &File) -> bool {
-    file.contents.split(|byte| !(byte.is_ascii_alphanumeric() || *byte == b'_')).any(|word| word == b"extern")
+    file.contents().split(|byte| !(byte.is_ascii_alphanumeric() || *byte == b'_')).any(|word| word == b"extern")
 }
 
 /// Whether the hosts' `folder` of the project at `root`, whose source files are `sources`, holds for each PHP# file of
@@ -1393,7 +1393,7 @@ fn holds_compiled(
         };
 
         header.checker == BUILD_ID
-            && header.source_hash == unit::source_hash(&file.contents)
+            && header.source_hash == file.source_hash()
             && unit::inputs_changed(&stamps, &inputs).is_ok_and(|changed| !changed)
     })
 }
@@ -1514,9 +1514,11 @@ fn with_packages(mut database: Database<'static>) -> (Database<'static>, HashSet
         .files()
         .filter(|file| file.file_type == FileType::Vendored && Dialect::of(file).is_sharp())
         .map(|file| {
-            let file_type = if file.is_standard_library { FileType::Builtin } else { FileType::Host };
+            let mut copy = File::clone(&file);
+            copy.file_type = if file.is_standard_library { FileType::Builtin } else { FileType::Host };
+            copy.dev_packages = Arc::default();
 
-            File { modified_ns: file.modified_ns, ..copy_of(&file, file_type, file.contents.clone()) }
+            copy
         })
         .collect();
     let included: HashSet<FileId> =
@@ -2313,6 +2315,15 @@ fn compiled(
         .then(|| mago_database::lock::exclusive(&compiled_folder.join(WRITE_LOCK)))
         .transpose()?;
     let mut last = Record::read(&record_path);
+    // As git takes the hash its index holds for a file whose status matches, the load takes the last compile's hash of
+    // each source file whose status that compile recorded, and reads the file only when something needs its bytes.
+    if let Some(record) = &last {
+        listing.reuse_source_hashes(|listed| {
+            let name = source_name(&root, &listed.path);
+
+            record.source_hash(&name, sources.get(&name)?)
+        });
+    }
     let all_but_the_sources = last
         .as_ref()
         .is_some_and(|record| every_input_but_the_sources_is_current(record, configuration, &root, &mut filesystems));
@@ -2910,7 +2921,12 @@ impl Outcome {
             let Ok(file) = prelude.get_by_name(name.as_bytes()) else {
                 return Ok(None);
             };
-            database.add(File::new(file.name.clone(), file.file_type, file.path.clone(), file.contents.clone()));
+            database.add(File::new(
+                file.name.clone(),
+                file.file_type,
+                file.path.clone(),
+                Cow::Owned(file.contents().to_vec()),
+            ));
         }
 
         Ok(Some(database.read_only()))
@@ -3099,6 +3115,15 @@ impl Record {
     }
 
     /// The path of the record's own temp file, which the compile keeps in its folder until it is done.
+    /// The hash this record holds of the bytes of the source file `name`, whose status is now `found`, while that is
+    /// the status it recorded and both its times are older than the marker. A file written in the marker's tick may
+    /// have changed again since without a change to its status, as git's racy-git check finds, so its bytes are read.
+    fn source_hash(&self, name: &str, found: &Found) -> Option<[u8; 16]> {
+        let (recorded, hash) = self.files.get(name)?;
+
+        (recorded == found && found.0.is_older_than(self.marker)).then_some(*hash)
+    }
+
     fn marker_path(&self) -> Option<PathBuf> {
         self.marker_file.as_ref().map(|file| file.path().to_path_buf())
     }
@@ -3151,7 +3176,7 @@ impl Record {
         let mut files = BTreeMap::new();
         for (name, (found, _)) in std::mem::take(&mut self.files) {
             let hash = match database.get_by_name(name.as_bytes()) {
-                Ok(file) => unit::source_hash(&file.contents),
+                Ok(file) => file.source_hash(),
                 Err(_) => match read_listed(&self.root.join(&name))? {
                     Some(bytes) => unit::source_hash(&bytes),
                     None => continue,
@@ -3577,21 +3602,20 @@ pub(crate) fn library_codex(root: &Path, database: &impl DatabaseReader) -> Resu
 }
 
 /// The hash of `library`, the standard library's PHP# files of the project at `root`, whose package is the folder
-/// `package`: each file's name in the package and its bytes, in name order, so the codex a release writes names the
+/// `package`: each file's name in the package and the hash of its bytes, in name order, so the codex a release writes names the
 /// sources it was compiled from, and a project's compile finds whether the library beside the codex is those sources.
 #[allow(clippy::little_endian_bytes)]
 fn library_sources(root: &Path, package: &Path, library: &[Arc<File>]) -> [u8; 16] {
-    let mut sources: Vec<(Vec<u8>, &[u8])> = library
+    let mut sources: Vec<(Vec<u8>, [u8; 16])> = library
         .iter()
-        .map(|file| (File::logical_name(package, &source_path(root, file)), file.contents.as_ref()))
+        .map(|file| (File::logical_name(package, &source_path(root, file)), file.source_hash()))
         .collect();
     sources.sort_unstable();
     let mut bytes = Vec::new();
-    for (name, contents) in sources {
+    for (name, hash) in sources {
         bytes.extend((name.len() as u64).to_le_bytes());
         bytes.extend(name);
-        bytes.extend((contents.len() as u64).to_le_bytes());
-        bytes.extend(contents);
+        bytes.extend(hash);
     }
 
     unit::source_hash(&bytes)
@@ -4349,6 +4373,29 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
             rewrite(&path, &bytes, an_hour_ago);
             assert!(current(), "{} holds its bytes again", path.display());
         }
+    }
+
+    /// A source file the record holds the hash of is read again when its times aren't older than the record's marker,
+    /// since a write in the marker's tick can leave its status as recorded, and the hash is taken only once they are.
+    #[test]
+    fn a_file_changed_within_the_record_s_second_is_read_again() {
+        let (_directory, root, configuration) = project();
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path();
+        let mut filesystems = Filesystems::new();
+        let sources = source_files(&root, &listing(&configuration), &mut filesystems, None);
+        let record = Record::start(&configuration, &root, &sources, folder, filesystems.clone(), None).unwrap();
+        let name = "app/Order.sharp";
+        let hash = unit::source_hash(&std::fs::read(root.join(name)).unwrap());
+
+        let written_in_its_tick = Found(Status(sources[name].0.0, record.marker, record.marker, 0, 0), None);
+        let mut recorded = record;
+        recorded.files.insert(name.to_owned(), (written_in_its_tick.clone(), hash));
+        assert_eq!(recorded.source_hash(name, &written_in_its_tick), None, "a file of the marker's tick is read");
+
+        let written_before = Found(Status(sources[name].0.0, recorded.marker - 1, recorded.marker - 1, 0, 0), None);
+        recorded.files.insert(name.to_owned(), (written_before.clone(), hash));
+        assert_eq!(recorded.source_hash(name, &written_before), Some(hash), "an older file takes the recorded hash");
     }
 
     /// Each setting that changes what a compile writes enters the record's header, the ones serde skips included, so a

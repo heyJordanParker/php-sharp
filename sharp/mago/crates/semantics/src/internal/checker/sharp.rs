@@ -6200,7 +6200,7 @@ fn report_unexpected(span: Span, context: &mut Context<'_, '_, '_>) {
 
 /// The error the parser gives a typo at the token `span` starts with, which every form outside the PHP# grammar gets.
 fn unexpected(span: Span, context: &Context<'_, '_, '_>) -> Issue {
-    Issue::from(&ParseError::unexpected_in_sharp(span.file_id, &context.source_file.contents, span.start.offset))
+    Issue::from(&ParseError::unexpected_in_sharp(span.file_id, context.source_file.contents(), span.start.offset))
 }
 
 /// The span of the PHP superglobal an expression names, written bare as `_SERVER` or with `$`, through any index of

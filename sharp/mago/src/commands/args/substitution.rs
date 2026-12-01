@@ -116,7 +116,7 @@ pub fn substitute(substitutions: &[Substitution], database: &mut Database<'_>, w
             Cow::Owned(name.to_string_lossy().into_owned().into_bytes()),
             original.file_type,
             None,
-            draft.contents,
+            Cow::Owned(draft.contents().to_vec()),
         );
         mark_sharp_file(&mut replacement, workspace);
         replacement.path = Some(substitution.temporary.clone());

@@ -106,8 +106,8 @@ impl LintRule for UseCompoundAssignmentRule {
             return;
         };
 
-        let assignment_lhs_text = &ctx.source_file.contents[assignment.lhs.span().to_range_usize()];
-        let binary_lhs_text = &ctx.source_file.contents[binary.lhs.span().to_range_usize()];
+        let assignment_lhs_text = &ctx.source_file.contents()[assignment.lhs.span().to_range_usize()];
+        let binary_lhs_text = &ctx.source_file.contents()[binary.lhs.span().to_range_usize()];
 
         if assignment_lhs_text != binary_lhs_text {
             return;

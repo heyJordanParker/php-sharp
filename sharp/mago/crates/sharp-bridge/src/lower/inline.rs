@@ -273,7 +273,7 @@ pub(crate) fn key(class: &[u8], method: &[u8]) -> Vec<u8> {
 /// class, a private one among them, runs as that method's native call, so a copy in another class reaches it.
 #[must_use]
 pub fn inline_forms(checked: &CheckedProgram<'_>) -> Vec<(Vec<u8>, InlineForm)> {
-    let lines = Lines::new(&checked.file().contents);
+    let lines = Lines::new(checked.file().contents());
     let mut forms = Vec::new();
     let classes = Node::Program(checked.program()).filter_map(|node| match node {
         Node::Class(class) => Some(*class),

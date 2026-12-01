@@ -153,7 +153,7 @@ impl LintRule for YodaConditionsRule {
             .with_help(help);
 
         ctx.collector.propose(issue, |edits| {
-            let source_code = ctx.source_file.contents.as_ref();
+            let source_code = ctx.source_file.contents();
 
             let right_side_span = binary.rhs.span();
             let right_side_start = right_side_span.start_offset() as usize;

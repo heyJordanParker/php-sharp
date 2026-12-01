@@ -6904,7 +6904,7 @@ fn the_php_sharp_stub_states_its_reasons_without_a_spec_section() {
         .files()
         .find(|file| file.name.ends_with(b"extensions/sharp.php"))
         .expect("the prelude holds the PHP# stub");
-    let contents = String::from_utf8_lossy(&stub.contents);
+    let contents = String::from_utf8_lossy(stub.contents());
 
     assert_eq!(contents.lines().filter(|line| line.contains("section")).collect::<Vec<_>>(), Vec::<&str>::new());
 }

@@ -371,7 +371,7 @@ fn emit_stdin_result(status: FileFormatStatus, file: &File) -> ExitCode {
     use std::io::Write;
     match status {
         FileFormatStatus::Unchanged => {
-            let _ = std::io::stdout().write_all(&file.contents);
+            let _ = std::io::stdout().write_all(file.contents());
             ExitCode::SUCCESS
         }
         FileFormatStatus::Changed(new_content) => {

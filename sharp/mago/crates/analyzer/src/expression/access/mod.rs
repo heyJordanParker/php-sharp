@@ -317,7 +317,7 @@ pub(crate) fn report_full_name(
     if let Some(new) = new
         && !reported
     {
-        let written = BytesDisplay(&context.source_file.contents[new.span().to_range_usize()]);
+        let written = BytesDisplay(&context.source_file.contents()[new.span().to_range_usize()]);
         context.collector.report_with_code(
             IssueCode::ReplacedBySyntax,
             Issue::error(format!("`{written}` needs parentheses: write `{written}()`."))
@@ -599,7 +599,7 @@ fn mixed_kinds_issue(
 
 /// The source text of `object`, as the message names it.
 fn receiver_text(context: &Context<'_, '_>, object: &Expression<'_>) -> String {
-    String::from_utf8_lossy(&context.source_file.contents[object.span().to_range_usize()]).into_owned()
+    String::from_utf8_lossy(&context.source_file.contents()[object.span().to_range_usize()]).into_owned()
 }
 
 /// Spec section 11: a static method of a generic PHP# class runs with its class's type arguments ahead of its own, so

@@ -700,27 +700,21 @@ fn stamp_in(
         Err(error) => return Err(DatabaseError::io(IOAction::ReadFile, &full, error)),
     };
 
-    Ok(Some(file_stamp(path, &contents, nanos_since_epoch(modified))))
+    Ok(Some(file_stamp(path, contents.len() as u64, source_hash(&contents), nanos_since_epoch(modified))))
 }
 
-/// The stamp [`stamp`] gives `file` at its name, from the bytes the loader read.
+/// The stamp [`stamp`] gives `file` at its name, from the bytes the loader read or the hash it took from a record.
 ///
-/// It takes the modification time the loader took just before the read, so the compile hashes the bytes its analysis
+/// It takes the modification time the loader took just before the read, so the compile stamps the bytes its analysis
 /// read without reading the file again. None when `file` has no modification time, as a file no walk listed.
 #[must_use]
 pub fn loaded_stamp(file: &File) -> Option<Input> {
-    file.modified_ns.map(|mtime_ns| file_stamp(&file.name, &file.contents, mtime_ns))
+    file.modified_ns.map(|mtime_ns| file_stamp(&file.name, u64::from(file.size), file.source_hash(), mtime_ns))
 }
 
-/// The stamp of the file at `path` that holds `contents` and was modified at `mtime_ns`.
-fn file_stamp(path: &[u8], contents: &[u8], mtime_ns: i64) -> Input {
-    Input {
-        path: path.to_vec(),
-        size: contents.len() as u64,
-        mtime_ns,
-        hash: source_hash(contents),
-        declarations_hash: [0; 16],
-    }
+/// The stamp of the file at `path` of `size` bytes that hash to `hash`, modified at `mtime_ns`.
+fn file_stamp(path: &[u8], size: u64, hash: [u8; 16], mtime_ns: i64) -> Input {
+    Input { path: path.to_vec(), size, mtime_ns, hash, declarations_hash: [0; 16] }
 }
 
 /// Whether `names`, the names in the folder of the file at `full`, hold exactly its name, case included. A disk that

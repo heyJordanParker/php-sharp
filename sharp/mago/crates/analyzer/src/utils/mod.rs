@@ -346,7 +346,7 @@ fn is_fixed_at_compile_time(context: &Context<'_, '_>, object: &Expression<'_>) 
 /// The source text at `span`, as one line: every run of whitespace that holds a newline becomes one space, so a value
 /// written over several lines keeps a message's title on one line.
 pub(crate) fn quoted_source(context: &Context<'_, '_>, span: Span) -> String {
-    let text = String::from_utf8_lossy(&context.source_file.contents[span.to_range_usize()]);
+    let text = String::from_utf8_lossy(&context.source_file.contents()[span.to_range_usize()]);
     let mut quoted = String::with_capacity(text.len());
     let mut whitespace = String::new();
 

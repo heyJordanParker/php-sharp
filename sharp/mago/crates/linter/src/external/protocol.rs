@@ -178,8 +178,8 @@ pub(super) fn encode_lint_request<'arena>(
     timed: bool,
     trace_enabled: bool,
 ) -> Result<Option<LintRequest>, ExternalLintError> {
-    if file.contents.len() > u32::MAX as usize {
-        return Err(ExternalLintError::FileTooLarge(file.contents.len()));
+    if file.contents().len() > u32::MAX as usize {
+        return Err(ExternalLintError::FileTooLarge(file.contents().len()));
     }
 
     let snapshot_start = trace_enabled.then(Instant::now);
@@ -195,7 +195,7 @@ pub(super) fn encode_lint_request<'arena>(
     let mut writer = message_writer(LINT_FILE_REQUEST);
     writer.write_bool(timed);
     writer.write_bytes(file.name.as_ref())?;
-    writer.write_bytes(file.contents.as_ref())?;
+    writer.write_bytes(file.contents())?;
     writer.write_u16(
         u16::try_from(active_rules.len()).map_err(|_| protocol("more than u16::MAX linter rules are active"))?,
     );

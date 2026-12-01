@@ -159,7 +159,7 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Instantiation<'arena> {
                 ),
                 _ => {
                     let written = String::from_utf8_lossy(
-                        &context.source_file.contents[value.expression.span().to_range_usize()],
+                        &context.source_file.contents()[value.expression.span().to_range_usize()],
                     );
                     let issue = Issue::error(format!(
                         "`{written}` is a `{}`, not a `Class`: `new (…)` creates an object from a class value.",
@@ -959,7 +959,7 @@ fn analyze_class_instantiation<'ctx, 'arena>(
     // constructor checks the call.
     // `new TItem.fromJson(…)` and `new Self.fromJson(…)` call the named constructor of a class below, which declares
     // its own, as it inherits none, so it needs one marked `required`, which every subclass keeps, spec section 11.
-    let written = || String::from_utf8_lossy(&context.source_file.contents[class_expression_span.to_range_usize()]);
+    let written = || String::from_utf8_lossy(&context.source_file.contents()[class_expression_span.to_range_usize()]);
     let holder = || match &classname.origin {
         ResolutionOrigin::SpecificClassLikeString(TClassLikeString::Generic { parameter_name, .. }) => {
             format!("`{parameter_name}` can be")

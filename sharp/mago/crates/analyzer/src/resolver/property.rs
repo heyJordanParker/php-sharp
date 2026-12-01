@@ -2099,7 +2099,7 @@ pub(crate) fn check_redundant_nullsafe<'arena>(
 
     // A PHP# file that writes PHP's `?->` already has a parse error at the operator.
     let written =
-        context.source_file.contents.get(operator_span.start_offset() as usize..operator_span.end_offset() as usize);
+        context.source_file.contents().get(operator_span.start_offset() as usize..operator_span.end_offset() as usize);
     if written != Some(nullsafe.as_bytes()) {
         return;
     }

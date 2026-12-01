@@ -121,7 +121,7 @@ where
     ///
     /// A new `Parser` instance.
     pub fn for_file(arena: &'arena A, file: &'input File, settings: ParserSettings) -> Self {
-        Self::for_dialect(arena, file.file_id(), file.contents.as_ref(), Dialect::of(file), settings)
+        Self::for_dialect(arena, file.file_id(), file.contents(), Dialect::of(file), settings)
     }
 
     /// Parses and returns the program CST.
@@ -364,7 +364,7 @@ where
     A: Arena,
 {
     let file_id = file.file_id();
-    let source_text = arena.alloc_slice_copy(file.contents.as_ref());
+    let source_text = arena.alloc_slice_copy(file.contents());
     Parser::for_dialect(arena, file_id, source_text, dialect, settings).parse(source_text, file_id)
 }
 

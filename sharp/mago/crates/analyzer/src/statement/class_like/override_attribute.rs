@@ -267,7 +267,7 @@ pub fn check_override_attribute<'ctx, 'arena>(
             let line_start_offset =
                 context.source_file.get_line_start_offset(context.source_file.line_number(offset)).unwrap_or(offset);
 
-            let line_slice = &context.source_file.contents[line_start_offset as usize..offset as usize];
+            let line_slice = &context.source_file.contents()[line_start_offset as usize..offset as usize];
             let indent_end = line_slice.iter().take_while(|b| b.is_ascii_whitespace()).count();
             let indent = std::str::from_utf8(&line_slice[..indent_end]).map(str::to_string).unwrap_or_default();
 

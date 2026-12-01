@@ -165,7 +165,7 @@ impl<'db> DatabaseFiles<'db> {
         let mut sources: HashMap<FileId, String> = HashMap::default();
         for file_id in referenced_ids {
             if let Ok(file) = database.get_ref(&file_id) {
-                sources.insert(file_id, utf8_preserving_byte_offsets(file.contents.as_ref()).into_owned());
+                sources.insert(file_id, utf8_preserving_byte_offsets(file.contents()).into_owned());
             }
         }
 
@@ -208,7 +208,7 @@ impl<'files> Files<'files> for DatabaseFiles<'_> {
     fn line_range(&self, file_id: FileId, line_index: usize) -> Result<Range<usize>, Error> {
         let file = self.database.get(&file_id).map_err(|_| Error::FileMissing)?;
 
-        codespan_line_range(&file.lines, file.size, line_index)
+        codespan_line_range(file.lines(), file.size, line_index)
     }
 }
 

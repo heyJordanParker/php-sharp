@@ -1497,7 +1497,7 @@ impl<'analysis> Types<'analysis> {
                 })
                 .then(|| {
                     let span = function.span();
-                    let written = &self.file.contents[span.start.offset as usize..span.end.offset as usize];
+                    let written = &self.file.contents()[span.start.offset as usize..span.end.offset as usize];
 
                     String::from_utf8_lossy(written).into_owned()
                 }),

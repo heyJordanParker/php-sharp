@@ -575,7 +575,7 @@ impl<'config> DatabaseWatcher<'config> {
 
         let added_or_edited = on_disk
             .files()
-            .filter(|file| !self.database.get_ref(&file.id).is_ok_and(|read| read.contents == file.contents));
+            .filter(|file| !self.database.get_ref(&file.id).is_ok_and(|read| read.contents() == file.contents()));
         let removed = self.database.files().filter(|file| on_disk.get_ref(&file.id).is_err());
 
         added_or_edited
@@ -1679,7 +1679,7 @@ mod tests {
 
         assert_eq!(round, vec![FileId::new(b"app/a.php")]);
         let file = watcher.database().get_by_name(b"app/a.php").expect("the database should hold app/a.php");
-        assert_eq!(file.contents.as_ref(), b"<?php echo 'edited';\n");
+        assert_eq!(file.contents(), b"<?php echo 'edited';\n");
     }
 
     /// The first round of `watcher` that holds a change, within a minute.
@@ -1799,7 +1799,7 @@ mod tests {
 
         assert_eq!(changed, vec![FileId::new(b"app/a.php")]);
         let file = watcher.database().get_by_name(b"app/a.php").expect("the database should hold app/a.php");
-        assert_eq!(file.contents.as_ref(), b"<?php echo 2;\n");
+        assert_eq!(file.contents(), b"<?php echo 2;\n");
         let line = format!(
             "The file watcher dropped events in {}, so this run reads the watched files again.",
             root.join("app").display()

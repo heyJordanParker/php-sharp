@@ -93,7 +93,7 @@ impl Formatter for AriadneFormatter {
 
                 relevant_sources.push((
                     String::from_utf8_lossy(&file.name).into_owned(),
-                    utf8_preserving_byte_offsets(&file.contents).into_owned(),
+                    utf8_preserving_byte_offsets(file.contents()).into_owned(),
                 ));
             }
 

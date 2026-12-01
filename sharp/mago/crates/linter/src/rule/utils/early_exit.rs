@@ -81,7 +81,7 @@ pub fn check_early_exit(
                 // Already negated, remove the negation
                 edits.push(TextEdit::replace(
                     condition.span(),
-                    &ctx.source_file.contents.as_ref()
+                    &ctx.source_file.contents()
                         [unary.operand.start_offset() as usize..unary.operand.end_offset() as usize],
                 ));
             }
@@ -116,7 +116,7 @@ pub fn check_early_exit(
             }
         }
 
-        let source = ctx.source_file.contents.as_ref();
+        let source = ctx.source_file.contents();
         let gap_has_comment =
             |from: u32, to: u32| source[from as usize..to as usize].iter().any(|byte| !byte.is_ascii_whitespace());
 

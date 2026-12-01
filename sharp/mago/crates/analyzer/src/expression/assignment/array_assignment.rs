@@ -1198,8 +1198,11 @@ fn report_array_append_overflow(context: &mut Context<'_, '_>, target_span: mago
 
 /// PHP's `[] = value` is no PHP# syntax, so it fails as a typo does, at its `[`.
 fn report_append_in_sharp(context: &mut Context<'_, '_>, left_bracket: Span) {
-    let error =
-        ParseError::unexpected_in_sharp(left_bracket.file_id, &context.source_file.contents, left_bracket.start.offset);
+    let error = ParseError::unexpected_in_sharp(
+        left_bracket.file_id,
+        context.source_file.contents(),
+        left_bracket.start.offset,
+    );
     context.collector.report(Issue::from(&error));
 }
 

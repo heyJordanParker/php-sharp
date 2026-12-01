@@ -581,7 +581,7 @@ fn bare_member_call(context: &Context<'_, '_>, block_context: &BlockContext<'_>,
 /// Whether the source holds `name` where it stands, as every name code writes does. The PHP a pattern runs as calls
 /// PHP's type tests by name, as `is_string` at the type `string`, spec section 21, and no source writes those names.
 fn is_written(context: &Context<'_, '_>, name: &Identifier<'_>) -> bool {
-    context.source_file.contents.get(name.span().to_range_usize()).is_some_and(|written| written == name.value())
+    context.source_file.contents().get(name.span().to_range_usize()).is_some_and(|written| written == name.value())
 }
 
 #[cfg(test)]

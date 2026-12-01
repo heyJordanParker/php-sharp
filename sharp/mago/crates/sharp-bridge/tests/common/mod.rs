@@ -295,7 +295,7 @@ fn checked_file_with_effects<R>(
             (library_file, program)
         })
         .collect();
-    let code = String::from_utf8_lossy(&file.contents);
+    let code = String::from_utf8_lossy(file.contents());
     let program = parse_file_with_dialect(&arena, file, Dialect::Sharp, ParserSettings::default());
 
     // A class-like's name never depends on how names resolve, so a first scan finds each class-like that wins over a

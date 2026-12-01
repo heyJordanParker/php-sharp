@@ -136,7 +136,7 @@ impl ExternNamespace {
 pub fn convert(input: &Input<'_, '_>) -> Result<Converted, Vec<Refusal>> {
     let mut converter = Converter {
         input,
-        source: &input.file.contents,
+        source: input.file.contents(),
         edits: Edits::default(),
         imports: Imports::new("", input.codebase, input.library),
         scope: NamespaceScope::global(),
