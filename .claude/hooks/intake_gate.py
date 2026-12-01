@@ -254,10 +254,18 @@ def require_ruling(issue: str, comments: list) -> None:
     # sharp/bin/check while sharp/composer/tests/LauncherTest.php already tested that launcher (11-29).
     whole = [line for line in rulings if "read: `" in line and "options:" in line
              and any(f"precedent: {system}:" in line for system in systems)]
-    if len(whole) < needed or "consistent: `" not in whole[-1]:
+    # The ruling is the maintainer's own reading of the code or a run, never a builder's report read back: the language
+    # owner, 12-01, "the agent makes ZERO decisions - you make ALL decisions ... YOU come up with all decisions from first
+    # principles & YOUR read, not whatever the agent said". So its `read:` names a command on the code, a diff, a run or
+    # the Studio, beside any comment it read.
+    reads_code = whole and re.search(
+        r"`(trace |gh pr (diff|checks) |gh run |gh api repos/\S+/(commits|actions|compare)|ssh |git )",
+        whole[-1].split("read: ", 1)[-1].split("consistent: ", 1)[0])
+    if len(whole) < needed or "consistent: `" not in whole[-1] or not reads_code:
         deny(f"#{issue}'s Brief update is ruling number {needed} since its last Agent Brief, and its intake entry holds "
              f"{len(whole)} whole `- [x] ruling <comment id or HH:MM>:` boxes. Add one for this update with `read: \\`<the "
-             "command you ran on the code it reaches>\\` <what it showed>`, `consistent: \\`<the search for every existing "
+             "command you ran on the code it reaches>\\` <what it showed>` (a `trace`, `gh pr diff`, `gh run`, `git` or "
+             "`ssh` command, or the commits, actions or compare API; a builder's comment alone is its claim, not your read), `consistent: \\`<the search for every existing "
              "file, test, name or command doing the same job>\\` <each match>`, `options: <each option and the failure it "
              "causes>` and `precedent: <a system of precedents.md>: <how the ruling copies it>`, decided from your own "
              "reading, never the option a builder offered because it offered it (TRIAGE.md step 4).")
