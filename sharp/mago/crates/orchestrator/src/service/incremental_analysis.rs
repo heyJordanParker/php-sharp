@@ -587,10 +587,26 @@ struct PlainLayer {
 }
 
 /// What [`IncrementalAnalysisService::hosted_parts`] gives: for each file of the analysis without the extension hosts,
-/// what the hosts gave it apart from its state there and its codebase part as the hosts' analysis holds it, and each
-/// file only the hosts' analysis holds, with its state and part.
-type HostedParts =
-    (Vec<(Option<Shared<HostedFile>>, Option<CodebaseMetadata>)>, Vec<(FileId, Shared<FileState>, CodebaseMetadata)>);
+/// what the hosts gave it apart from its state there; the keys of those files as the hosts' analysis holds them, then of
+/// each file only it holds; the entries each of them owns in the hosts' codebase, then those none owns; and each file
+/// only the hosts' analysis holds, with its state and part.
+type HostedParts<'state> = (
+    Vec<Option<Shared<HostedFile>>>,
+    Vec<&'state CodebaseEntryKeys>,
+    Vec<CodebaseEntries>,
+    Vec<(FileId, Shared<FileState>, CodebaseMetadata)>,
+);
+
+/// A part [`IncrementalAnalysisService::persist`] stores: its name and its head, the entries it holds and the hosts' copy
+/// of them, its file's place among the owners, and the part itself when it is built already.
+type Named<'state> = (
+    Vec<u8>,
+    Option<(FileId, WrittenCallTargets<'state>, Shared<FileState>, Option<Shared<HostedFile>>)>,
+    CodebaseEntries,
+    Option<CodebaseEntries>,
+    usize,
+    Option<CodebaseMetadata>,
+);
 
 /// What a pass of the service changed, which an analysis with the extension hosts laid over it then rechecks too.
 #[derive(Default)]
@@ -1023,41 +1039,49 @@ impl IncrementalAnalysisService {
             plain.map_or(&self.file_states, |plain| &plain.file_states).iter().collect();
         owners.sort_unstable_by_key(|(file_id, _)| **file_id);
         let codebase = plain.map_or(&self.codebase, |plain| &plain.codebase);
-        let mut rest = codebase.clone();
-        let parts = rest.split_off_files(&owners.iter().map(|(_, state)| &state.entry_keys).collect::<Vec<_>>());
+        let keys: Vec<&CodebaseEntryKeys> = owners.iter().map(|(_, state)| &state.entry_keys).collect();
+        let mut rest = codebase.file_part(&keys, keys.len());
         let shared = rest.split_off_shared_entries();
-        let (hosted, hosted_files) = match plain {
-            Some(plain) => self.hosted_parts(plain, &owners),
-            None => (owners.iter().map(|_| (None, None)).collect(), Vec::new()),
+        let mut entries = codebase.file_entries(&keys);
+        let left = entries.split_off(keys.len());
+        let (hosted_files, hosted_keys, hosted_entries, only): (_, _, Vec<Option<CodebaseEntries>>, _) = match plain {
+            Some(plain) => {
+                let (files, keys, entries, only) = self.hosted_parts(plain, &owners);
+
+                (files, Some(keys), entries.into_iter().take(owners.len()).map(Some).collect(), only)
+            }
+            None => (owners.iter().map(|_| None).collect(), None, owners.iter().map(|_| None).collect(), Vec::new()),
         };
-        type Head<'state> = Option<(FileId, WrittenCallTargets<'state>, Shared<FileState>, Option<Shared<HostedFile>>)>;
-        let named: Vec<(Vec<u8>, Head, CodebaseMetadata, Option<CodebaseMetadata>)> = owners
+        // Each part by its name and its head, with the entries it holds and the hosts' copy of them, its file's place
+        // among the owners, and the part itself for the [`SHARED`] part, which the rest gave already.
+        let named: Vec<Named> = owners
             .iter()
-            .zip(hosted)
-            .zip(parts)
-            .map(|(((file_id, state), (file, hosted_part)), part)| {
+            .zip(hosted_files)
+            .zip(entries)
+            .zip(hosted_entries)
+            .enumerate()
+            .map(|(index, ((((file_id, state), file), entries), hosted_entries))| {
                 let written = WrittenCallTargets { state, codebase };
-                (part_name(**file_id), Some((**file_id, written, Shared::clone(state), file)), part, hosted_part)
+                let head = Some((**file_id, written, Shared::clone(state), file));
+
+                (part_name(**file_id), head, entries, hosted_entries, index, None)
             })
-            .chain(std::iter::once((SHARED.to_vec(), None, shared, None)))
+            .chain(
+                left.into_iter()
+                    .zip(std::iter::once(shared))
+                    .map(|(entries, shared)| (SHARED.to_vec(), None, entries, None, keys.len(), Some(shared))),
+            )
             .collect();
         let mut last = self.stored.lock().unwrap_or_else(PoisonError::into_inner);
         let previous = &*last;
         let batch = objects.batch().map_err(not_stored)?;
         let stored: Vec<(Vec<u8>, StoredPart, bool)> = named
             .into_par_iter()
-            .map(|(name, head, part, hosted_part)| {
-                let entries = part.shared_entries();
+            .map(|(name, head, entries, hosted_entries, index, built)| {
                 // The hosts' copy of a part that holds the same copies of its entries is the part itself, and so is one
                 // that encodes to the same bytes.
-                let (hosted_part, hosted_entries) = hosted_part
-                    .map(|hosted_part| {
-                        let hosted_entries = hosted_part.shared_entries();
-
-                        (hosted_part, hosted_entries)
-                    })
-                    .filter(|(_, hosted_entries)| !hosted_entries.shares_entries_with(&entries))
-                    .unzip();
+                let hosted_entries =
+                    hosted_entries.filter(|hosted_entries| !hosted_entries.shares_entries_with(&entries));
                 let state = head.as_ref().map(|(_, _, state, _)| state);
                 let file = head.as_ref().and_then(|(_, _, _, file)| file.as_ref());
                 let (id, hosted_entries, encoded) = match previous.get(&name) {
@@ -1065,8 +1089,13 @@ impl IncrementalAnalysisService {
                         (last.id, hosted_entries, false)
                     }
                     _ => {
-                        let hosted_part = match hosted_part {
-                            Some(hosted_part) if encode(&hosted_part)? != encode(&part)? => Some(hosted_part),
+                        let part = built.unwrap_or_else(|| codebase.file_part(&keys, index));
+                        let hosted_part = match (&hosted_keys, &hosted_entries) {
+                            (Some(hosted_keys), Some(_)) => {
+                                let hosted_part = self.codebase.file_part(hosted_keys, index);
+
+                                (encode(&hosted_part)? != encode(&part)?).then_some(hosted_part)
+                            }
                             _ => None,
                         };
                         let blob = encode(&(&head, &part, &hosted_part))?;
@@ -1150,7 +1179,7 @@ impl IncrementalAnalysisService {
                         .map(|(file_id, scan)| (*file_id, scan.stored()))
                         .collect(),
                     refinements: Cow::Borrowed(&self.refinements),
-                    files: hosted_files,
+                    files: only,
                 };
                 let mut hosted = key.to_vec();
                 hosted.extend(&plain.hosts);
@@ -1187,9 +1216,14 @@ impl IncrementalAnalysisService {
     }
 
     /// For each of `owners`, the files of `plain`, the analysis without the extension hosts, with their states there:
-    /// what the hosts' analysis the service holds now gave the file apart from that state, and the file's codebase part
-    /// as the hosts' analysis holds it; and each file only the hosts' analysis holds, with its state and part.
-    fn hosted_parts(&self, plain: &PlainLayer, owners: &[(&FileId, &Shared<FileState>)]) -> HostedParts {
+    /// what the hosts' analysis the service holds now gave the file apart from that state; the keys of those files as
+    /// the hosts' analysis holds them, then of each file only it holds, and the entries each owns in the hosts' codebase,
+    /// in that order; and each file only the hosts' analysis holds, with its state and part.
+    fn hosted_parts<'state>(
+        &'state self,
+        plain: &PlainLayer,
+        owners: &[(&FileId, &'state Shared<FileState>)],
+    ) -> HostedParts<'state> {
         let mut only: Vec<(&FileId, &Shared<FileState>)> =
             self.file_states.iter().filter(|(file_id, _)| !plain.file_states.contains_key(file_id)).collect();
         only.sort_unstable_by_key(|(file_id, _)| **file_id);
@@ -1200,30 +1234,26 @@ impl IncrementalAnalysisService {
             })
             .chain(only.iter().map(|(_, state)| &state.entry_keys))
             .collect();
-        let mut parts = self.codebase.clone().split_off_files(&keys);
-        let only_parts = parts.split_off(owners.len());
-        let hosted = owners
+        let entries = self.codebase.file_entries(&keys);
+        let files = owners
             .iter()
-            .zip(parts)
-            .map(|((file_id, plain_state), part)| {
-                let file = match self.file_states.get(file_id) {
-                    Some(state) if !Shared::ptr_eq(state, plain_state) => match plain.overlaid.get(file_id) {
-                        Some((overlay, file)) if Shared::ptr_eq(overlay, state) => Some(Shared::clone(file)),
-                        _ => HostedFile::between(plain_state, state).map(Shared::new),
-                    },
-                    _ => None,
-                };
-
-                (file, Some(part))
+            .map(|(file_id, plain_state)| match self.file_states.get(file_id) {
+                Some(state) if !Shared::ptr_eq(state, plain_state) => match plain.overlaid.get(file_id) {
+                    Some((overlay, file)) if Shared::ptr_eq(overlay, state) => Some(Shared::clone(file)),
+                    _ => HostedFile::between(plain_state, state).map(Shared::new),
+                },
+                _ => None,
             })
             .collect();
         let only = only
             .into_iter()
-            .zip(only_parts)
-            .map(|((file_id, state), part)| (*file_id, Shared::clone(state), part))
+            .enumerate()
+            .map(|(place, (file_id, state))| {
+                (*file_id, Shared::clone(state), self.codebase.file_part(&keys, owners.len() + place))
+            })
             .collect();
 
-        (hosted, only)
+        (files, keys, entries, only)
     }
 
     /// Takes the state [`Self::persist`] stored in `objects` as the tree `root` as the state its last analysis left:
@@ -5021,6 +5051,37 @@ mod tests {
         let (observed, expected): (Vec<_>, Vec<_>) =
             encodings.into_iter().map(|(name, parts, encoded)| ((name, parts), (name, encoded.to_vec()))).unzip();
         assert_eq!(observed, expected);
+    }
+
+    /// A class whose name the keys of two files hold, as a duplicate declaration's keys do, is stored in the part of the
+    /// file that comes first among the stored files, whichever file that is, and only there, so restoring the parts
+    /// gives back the one class the codebase holds.
+    #[test]
+    fn an_entry_two_files_declare_is_stored_in_the_first_file_s_part() {
+        let db = make_database(vec![
+            ("src/a.php", "<?php\nclass Twin { public function one(): int { return 1; } }\n"),
+            ("src/b.php", "<?php\nclass Other { public function two(): int { return 2; } }\n"),
+        ]);
+        let mut service = make_service(&db);
+        service.analyze().expect("the analysis runs");
+        let twin = word("twin");
+        let keys = |name: &str| service.file_states[&FileId::new(name.as_bytes())].entry_keys.clone();
+        let declaring = keys("src/a.php");
+        let mut duplicate = keys("src/b.php");
+        duplicate.class_like_names.push(twin);
+
+        for owners in [[&declaring, &duplicate], [&duplicate, &declaring]] {
+            let entries = service.codebase.file_entries(&owners);
+            let parts: Vec<CodebaseMetadata> =
+                (0..=2).map(|index| service.codebase.file_part(&owners, index)).collect();
+
+            let holding: Vec<bool> = parts.iter().map(|part| part.class_likes.contains_key(&twin)).collect();
+            assert_eq!(holding, [true, false, false]);
+            assert!(!parts[2].symbols.contains(twin));
+            let held: Vec<CodebaseEntries> = parts.iter().map(CodebaseMetadata::shared_entries).collect();
+            assert_eq!(entries.len(), held.len());
+            assert!(entries.iter().zip(&held).all(|(given, held)| given.shares_entries_with(held)));
+        }
     }
 
     #[test]

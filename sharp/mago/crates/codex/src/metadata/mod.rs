@@ -2655,116 +2655,259 @@ impl CodebaseMetadata {
         self.extensions.retain(|_, members| !members.is_empty());
     }
 
-    /// Moves the entries each file of `owners` owns out of this codebase, as its keys name them and as
-    /// [`Self::remove_entries_by_keys`] removes them, into a part of its own, in the order of `owners`. The codebase keeps
-    /// what no file of `owners` owns, and each entry it keeps keeps the attributes every file's `extern` lines give it.
-    /// [`Self::join`] puts the parts back.
-    pub fn split_off_files(&mut self, owners: &[&CodebaseEntryKeys]) -> Vec<CodebaseMetadata> {
-        let mut parts: Vec<CodebaseMetadata> = owners.iter().map(|_| CodebaseMetadata::default()).collect();
-        let mut owner_of: HashMap<FileId, usize> = HashMap::default();
-        for (index, keys) in owners.iter().enumerate() {
-            let part = &mut parts[index];
+    /// The class-likes, their scans and the function-likes each file of `owners`, each file's keys in order, owns, as
+    /// [`Self::file_part`] gives them, each the copy this codebase holds, then those no file owns. An entry the keys of
+    /// two files name belongs to the first.
+    #[must_use]
+    pub fn file_entries(&self, owners: &[&CodebaseEntryKeys]) -> Vec<CodebaseEntries> {
+        let empty = || CodebaseEntries {
+            class_likes: WordMap::default(),
+            scanned_class_likes: WordMap::default(),
+            function_likes: StableMap::default(),
+        };
+        let mut named: HashSet<Word> = HashSet::default();
+        let mut named_functions: HashSet<(Word, Word)> = HashSet::default();
+        let mut all = Vec::with_capacity(owners.len() + 1);
+        for keys in owners {
+            let mut entries = empty();
             for name in &keys.class_like_names {
-                if let Some(class_like) = self.class_likes.remove(name) {
-                    part.class_likes.insert(*name, class_like);
+                if !named.insert(*name) {
+                    continue;
                 }
-                if let Some(class_like) = self.scanned_class_likes.remove(name) {
-                    part.scanned_class_likes.insert(*name, class_like);
+                if let Some(class_like) = self.class_likes.get(name) {
+                    entries.class_likes.insert(*name, Shared::clone(class_like));
                 }
-            }
-            part.symbols = self.symbols.part(&keys.class_like_names);
-            for name in &keys.class_like_names {
-                self.symbols.remove(*name);
-            }
-            for (alias, _, _) in &keys.class_like_aliases {
-                if let Some(declaration) = self.class_like_alias_declarations.remove(alias) {
-                    part.class_like_alias_declarations.insert(*alias, declaration);
+                if let Some(class_like) = self.scanned_class_likes.get(name) {
+                    entries.scanned_class_likes.insert(*name, Shared::clone(class_like));
                 }
             }
             for key in &keys.function_like_keys {
-                if let Some(function_like) = self.function_likes.remove(key) {
-                    part.function_likes.insert(*key, function_like);
+                if named_functions.insert(*key)
+                    && let Some(function_like) = self.function_likes.get(key)
+                {
+                    entries.function_likes.insert(*key, Shared::clone(function_like));
                 }
             }
-            for name in &keys.constant_names {
-                if let Some(constant) = self.constants.remove(name) {
-                    part.constants.insert(*name, constant);
-                }
+            all.push(entries);
+        }
+        let mut left = empty();
+        for (name, class_like) in self.class_likes.iter().filter(|(name, _)| !named.contains(*name)) {
+            left.class_likes.insert(*name, Shared::clone(class_like));
+        }
+        for (name, class_like) in self.scanned_class_likes.iter().filter(|(name, _)| !named.contains(*name)) {
+            left.scanned_class_likes.insert(*name, Shared::clone(class_like));
+        }
+        for (key, function_like) in self.function_likes.iter().filter(|(key, _)| !named_functions.contains(*key)) {
+            left.function_likes.insert(*key, Shared::clone(function_like));
+        }
+        all.push(left);
+
+        all
+    }
+
+    /// The part of this codebase the file at `index` of `owners`, each file's keys in order, owns, as
+    /// [`Self::remove_entries_by_keys`] removes a file's entries: its class-likes, their scans and symbols, aliases,
+    /// function-likes and constants, and its file's own records, each unless the keys of a file before it name them,
+    /// and what its file's code declares, unless a file after it lists that file too. At `owners.len()`, the rest of
+    /// the codebase: what no file owns, the records no file divides included, which [`Self::join`] puts the parts back
+    /// into. Each entry is the copy this codebase holds.
+    #[must_use]
+    pub fn file_part(&self, owners: &[&CodebaseEntryKeys], index: usize) -> CodebaseMetadata {
+        let Some(keys) = owners.get(index) else {
+            return self.rest_of(owners);
+        };
+        let (before, after) = (&owners[..index], &owners[index + 1..]);
+        let named = |name: &Word| before.iter().any(|keys| keys.class_like_names.contains(name));
+        let class_names: Vec<Word> = keys.class_like_names.iter().copied().filter(|name| !named(name)).collect();
+        let aliased =
+            |alias: &Word| before.iter().any(|keys| keys.class_like_aliases.iter().any(|(own, _, _)| own == alias));
+        let functions = |key: &(Word, Word)| before.iter().any(|keys| keys.function_like_keys.contains(key));
+        let constants = |name: &Word| before.iter().any(|keys| keys.constant_names.contains(name));
+        let files = |file: &FileId| before.iter().any(|keys| keys.file_ids.contains(file));
+        let listed_after = |file: &FileId| after.iter().any(|keys| keys.file_ids.contains(file));
+        let mut part = CodebaseMetadata { symbols: self.symbols.part(&class_names), ..CodebaseMetadata::default() };
+        for name in &class_names {
+            if let Some(class_like) = self.class_likes.get(name) {
+                part.class_likes.insert(*name, Shared::clone(class_like));
             }
-            for file in &keys.file_ids {
-                owner_of.insert(*file, index);
-                if let Some(signature) = self.file_signatures.remove(file) {
-                    part.file_signatures.insert(*file, signature);
-                }
-                if let Some(name) = self.file_names.remove(file) {
-                    part.file_names.insert(*file, name);
-                }
-                if self.standard_library_files.remove(file) {
-                    part.standard_library_files.insert(*file);
-                }
-                if self.test_files.remove(file) {
-                    part.test_files.insert(*file);
-                }
-                if let Some(packages) = self.dev_packages.remove(file) {
-                    part.dev_packages.insert(*file, packages);
-                }
-            }
-        }
-        let owner = |span: &Span| owner_of.get(&span.file_id).copied();
-        for (name, patch) in std::mem::take(&mut self.patch_class_likes) {
-            match owner(&patch.span) {
-                Some(index) => parts[index].patch_class_likes.insert(name, patch),
-                None => self.patch_class_likes.insert(name, patch),
-            };
-        }
-        for (key, patch) in std::mem::take(&mut self.patch_function_likes) {
-            match owner(&patch.span) {
-                Some(index) => parts[index].patch_function_likes.insert(key, patch),
-                None => self.patch_function_likes.insert(key, patch),
-            };
-        }
-        for (name, patch) in std::mem::take(&mut self.patch_constants) {
-            match owner(&patch.span) {
-                Some(index) => parts[index].patch_constants.insert(name, patch),
-                None => self.patch_constants.insert(name, patch),
-            };
-        }
-        for (target, declarations) in std::mem::take(&mut self.externs) {
-            for declaration in declarations {
-                match owner(&declaration.span) {
-                    Some(index) => parts[index].externs.entry(target).or_default().push(declaration),
-                    None => self.externs.entry(target).or_default().push(declaration),
-                }
+            if let Some(class_like) = self.scanned_class_likes.get(name) {
+                part.scanned_class_likes.insert(*name, Shared::clone(class_like));
             }
         }
-        for module in std::mem::take(&mut self.modules) {
-            match owner(&module.span) {
-                Some(index) => parts[index].modules.push(module),
-                None => self.modules.push(module),
+        for (alias, _, _) in keys.class_like_aliases.iter().filter(|(alias, _, _)| !aliased(alias)) {
+            if let Some(declaration) = self.class_like_alias_declarations.get(alias) {
+                part.class_like_alias_declarations.insert(*alias, *declaration);
             }
         }
-        for declaration in std::mem::take(&mut self.extern_namespaces) {
-            match owner(&declaration.span) {
-                Some(index) => parts[index].extern_namespaces.push(declaration),
-                None => self.extern_namespaces.push(declaration),
+        for key in keys.function_like_keys.iter().filter(|key| !functions(key)) {
+            if let Some(function_like) = self.function_likes.get(key) {
+                part.function_likes.insert(*key, Shared::clone(function_like));
             }
         }
-        for import in std::mem::take(&mut self.namespace_imports) {
-            match owner(&import.span) {
-                Some(index) => parts[index].namespace_imports.push(import),
-                None => self.namespace_imports.push(import),
+        for name in keys.constant_names.iter().filter(|name| !constants(name)) {
+            if let Some(constant) = self.constants.get(name) {
+                part.constants.insert(*name, constant.clone());
             }
         }
-        for (name, members) in std::mem::take(&mut self.extensions) {
-            for member in members {
-                match owner(&member.0) {
-                    Some(index) => parts[index].extensions.entry(name).or_default().push(member),
-                    None => self.extensions.entry(name).or_default().push(member),
-                }
+        for file in keys.file_ids.iter().filter(|file| !files(file)) {
+            if let Some(signature) = self.file_signatures.get(file) {
+                part.file_signatures.insert(*file, signature.clone());
+            }
+            if let Some(name) = self.file_names.get(file) {
+                part.file_names.insert(*file, *name);
+            }
+            if self.standard_library_files.contains(file) {
+                part.standard_library_files.insert(*file);
+            }
+            if self.test_files.contains(file) {
+                part.test_files.insert(*file);
+            }
+            if let Some(packages) = self.dev_packages.get(file) {
+                part.dev_packages.insert(*file, packages.clone());
+            }
+        }
+        let owns = |span: &Span| keys.file_ids.contains(&span.file_id) && !listed_after(&span.file_id);
+        for (name, patch) in self.patch_class_likes.iter().filter(|(_, patch)| owns(&patch.span)) {
+            part.patch_class_likes.insert(*name, patch.clone());
+        }
+        for (key, patch) in self.patch_function_likes.iter().filter(|(_, patch)| owns(&patch.span)) {
+            part.patch_function_likes.insert(*key, patch.clone());
+        }
+        for (name, patch) in self.patch_constants.iter().filter(|(_, patch)| owns(&patch.span)) {
+            part.patch_constants.insert(*name, patch.clone());
+        }
+        for (target, declarations) in &self.externs {
+            for declaration in declarations.iter().filter(|declaration| owns(&declaration.span)) {
+                part.externs.entry(*target).or_default().push(declaration.clone());
+            }
+        }
+        part.modules = self.modules.iter().filter(|module| owns(&module.span)).cloned().collect();
+        part.extern_namespaces =
+            self.extern_namespaces.iter().filter(|declaration| owns(&declaration.span)).copied().collect();
+        part.namespace_imports = self.namespace_imports.iter().filter(|import| owns(&import.span)).copied().collect();
+        for (name, members) in &self.extensions {
+            for member in members.iter().filter(|member| owns(&member.0)) {
+                part.extensions.entry(*name).or_default().push(*member);
             }
         }
 
-        parts
+        part
+    }
+
+    /// What this codebase holds that no file of `owners` owns, for [`Self::file_part`]: each entry whose name, alias, key
+    /// or file no file's keys hold, each item whose span's file no file's keys list, the symbols of no file's
+    /// class-likes, and every record no file divides.
+    fn rest_of(&self, owners: &[&CodebaseEntryKeys]) -> CodebaseMetadata {
+        let names: HashSet<Word> = owners.iter().flat_map(|keys| keys.class_like_names.iter().copied()).collect();
+        let aliases: HashSet<Word> =
+            owners.iter().flat_map(|keys| keys.class_like_aliases.iter().map(|(alias, _, _)| *alias)).collect();
+        let functions: HashSet<(Word, Word)> =
+            owners.iter().flat_map(|keys| keys.function_like_keys.iter().copied()).collect();
+        let constants: HashSet<Word> = owners.iter().flat_map(|keys| keys.constant_names.iter().copied()).collect();
+        let files: HashSet<FileId> = owners.iter().flat_map(|keys| keys.file_ids.iter().copied()).collect();
+        let CodebaseMetadata {
+            infer_types_from_usage,
+            class_likes,
+            short_names: _,
+            interop_names: _,
+            class_like_aliases,
+            class_like_alias_declarations,
+            class_like_aliases_dirty: _,
+            function_likes,
+            symbols,
+            constants: constant_entries,
+            externs,
+            extern_signatures,
+            modules,
+            extern_namespaces,
+            namespace_imports,
+            import_cycles: _,
+            extensions,
+            all_class_like_descendants,
+            direct_classlike_descendants,
+            safe_symbols,
+            safe_symbol_members,
+            file_signatures,
+            patch_class_likes,
+            patch_function_likes,
+            patch_constants,
+            file_names,
+            standard_library_files,
+            test_files,
+            dev_packages,
+            scanned_class_likes,
+        } = self;
+        let unowned = |file: &FileId| !files.contains(file);
+        let undeclared = |span: &Span| !files.contains(&span.file_id);
+        let mut rest = CodebaseMetadata {
+            infer_types_from_usage: *infer_types_from_usage,
+            class_like_aliases: class_like_aliases.clone(),
+            symbols: symbols.clone(),
+            extern_signatures: extern_signatures.clone(),
+            modules: modules.iter().filter(|module| undeclared(&module.span)).cloned().collect(),
+            extern_namespaces: extern_namespaces
+                .iter()
+                .filter(|declaration| undeclared(&declaration.span))
+                .copied()
+                .collect(),
+            namespace_imports: namespace_imports.iter().filter(|import| undeclared(&import.span)).copied().collect(),
+            all_class_like_descendants: all_class_like_descendants.clone(),
+            direct_classlike_descendants: direct_classlike_descendants.clone(),
+            safe_symbols: safe_symbols.clone(),
+            safe_symbol_members: safe_symbol_members.clone(),
+            standard_library_files: standard_library_files.iter().copied().filter(unowned).collect(),
+            test_files: test_files.iter().copied().filter(unowned).collect(),
+            ..CodebaseMetadata::default()
+        };
+        for name in &names {
+            rest.symbols.remove(*name);
+        }
+        for (name, class_like) in class_likes.iter().filter(|(name, _)| !names.contains(*name)) {
+            rest.class_likes.insert(*name, Shared::clone(class_like));
+        }
+        for (name, class_like) in scanned_class_likes.iter().filter(|(name, _)| !names.contains(*name)) {
+            rest.scanned_class_likes.insert(*name, Shared::clone(class_like));
+        }
+        for (key, function_like) in function_likes.iter().filter(|(key, _)| !functions.contains(*key)) {
+            rest.function_likes.insert(*key, Shared::clone(function_like));
+        }
+        for (alias, declaration) in class_like_alias_declarations.iter().filter(|(alias, _)| !aliases.contains(*alias))
+        {
+            rest.class_like_alias_declarations.insert(*alias, *declaration);
+        }
+        for (name, constant) in constant_entries.iter().filter(|(name, _)| !constants.contains(*name)) {
+            rest.constants.insert(*name, constant.clone());
+        }
+        for (target, declarations) in externs {
+            for declaration in declarations.iter().filter(|declaration| undeclared(&declaration.span)) {
+                rest.externs.entry(*target).or_default().push(declaration.clone());
+            }
+        }
+        for (name, members) in extensions {
+            for member in members.iter().filter(|member| undeclared(&member.0)) {
+                rest.extensions.entry(*name).or_default().push(*member);
+            }
+        }
+        for (file, signature) in file_signatures.iter().filter(|(file, _)| unowned(file)) {
+            rest.file_signatures.insert(*file, signature.clone());
+        }
+        for (name, patch) in patch_class_likes.iter().filter(|(_, patch)| undeclared(&patch.span)) {
+            rest.patch_class_likes.insert(*name, patch.clone());
+        }
+        for (key, patch) in patch_function_likes.iter().filter(|(_, patch)| undeclared(&patch.span)) {
+            rest.patch_function_likes.insert(*key, patch.clone());
+        }
+        for (name, patch) in patch_constants.iter().filter(|(_, patch)| undeclared(&patch.span)) {
+            rest.patch_constants.insert(*name, patch.clone());
+        }
+        for (file, name) in file_names.iter().filter(|(file, _)| unowned(file)) {
+            rest.file_names.insert(*file, *name);
+        }
+        for (file, packages) in dev_packages.iter().filter(|(file, _)| unowned(file)) {
+            rest.dev_packages.insert(*file, packages.clone());
+        }
+
+        rest
     }
 
     /// Moves the class-likes, their scans and the function-likes out of this codebase into a part of their own, the
@@ -2789,8 +2932,9 @@ impl CodebaseMetadata {
         }
     }
 
-    /// Puts `parts` back into this codebase, each a part [`Self::split_off_files`] or [`Self::split_off_shared_entries`]
-    /// split off a codebase this one is the rest of, so the codebase is the one they were split from.
+    /// Puts `parts` back into this codebase, each a part [`Self::file_part`] gave of a file or
+    /// [`Self::split_off_shared_entries`] split off a codebase this one is the rest of, so the codebase is the one they
+    /// were taken from.
     pub fn join(&mut self, parts: impl IntoIterator<Item = CodebaseMetadata>) {
         for part in parts {
             let CodebaseMetadata {
