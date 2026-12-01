@@ -638,10 +638,7 @@ if $mago && ! $cargo_built; then
   done < "$messages"
   mapfile -t binaries < <(printf '%s\n' "${binaries[@]}" | LC_ALL=C sort -u)
   # The tests write below the folder cargo names CARGO_TARGET_TMPDIR, which a build makes and a copy of the binaries
-  # alone leaves out. Each run starts it empty, as a CI job starts from a clean workspace, so a test's temporary files
-  # live for its run: kept, they held 2.9 GB in one lane's tree (#1368). One run uses a worktree at a time, as
-  # docs/how-we-work.md's "Test runs" says, so no other run is writing there.
-  rm -rf "$build_dir/mago/tmp"
+  # alone leaves out.
   mkdir -p "$build_dir/mago/tmp"
 
   # Each binary's tests, as its --list prints them, by the binary's index. A binary that can't list them fails the run:
