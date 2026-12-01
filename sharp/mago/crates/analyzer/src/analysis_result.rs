@@ -2,6 +2,7 @@
 use std::time::Duration;
 
 use mago_codex::metadata::CodebaseMetadata;
+use mago_codex::reference::SymbolReferenceParts;
 use mago_codex::reference::SymbolReferences;
 use mago_reporting::IssueCollection;
 
@@ -42,7 +43,7 @@ pub struct LateSymbolReferenceIssueReconciler {
 
 impl LateSymbolReferenceIssueReconciler {
     #[must_use]
-    pub fn new(codebase: &CodebaseMetadata, symbol_references: &SymbolReferences) -> Self {
+    pub fn new(codebase: &CodebaseMetadata, symbol_references: SymbolReferenceParts<'_>) -> Self {
         Self { spans: find_unused_member_spans(codebase, symbol_references) }
     }
 

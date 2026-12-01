@@ -222,9 +222,11 @@ impl AnalysisService {
             }
 
             if has_late_references {
-                analysis_result.issues =
-                    LateSymbolReferenceIssueReconciler::new(&self.codebase, &analysis_result.symbol_references)
-                        .reconcile(std::mem::take(&mut analysis_result.issues));
+                analysis_result.issues = LateSymbolReferenceIssueReconciler::new(
+                    &self.codebase,
+                    (&analysis_result.symbol_references).into(),
+                )
+                .reconcile(std::mem::take(&mut analysis_result.issues));
             }
         }
 
@@ -236,12 +238,9 @@ impl AnalysisService {
             .filter(|file| file.folder_namespace == Some(FolderNamespace::Test))
             .map(|file| file.id)
             .collect();
-        analysis_result.issues.extend(too_wide_members(
-            &self.codebase,
-            &analysis_result.symbol_references,
-            &test_files,
-        ));
-        analysis_result.issues.extend(unused_classes(&self.codebase, &analysis_result.symbol_references, &test_files));
+        let references = (&analysis_result.symbol_references).into();
+        analysis_result.issues.extend(too_wide_members(&self.codebase, references, &test_files));
+        analysis_result.issues.extend(unused_classes(&self.codebase, references, &test_files));
         analysis_result.issues.extend(self.codebase.take_issues(true));
         issues.extend(analysis_result.issues.iter().cloned());
         if after_analysis {
@@ -258,6 +257,8 @@ impl AnalysisService {
             project_result.issues = issues.clone();
             let reported = self.plugin_registry.run_external_after_analysis_hooks(
                 &project_result,
+                &SymbolReferences::new(),
+                &SymbolReferences::new(),
                 &[snapshot],
                 &self.codebase,
                 external_session.as_ref(),

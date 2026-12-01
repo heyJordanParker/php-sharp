@@ -11,6 +11,7 @@ use mago_analyzer::artifacts::AnalysisArtifacts;
 use mago_analyzer::effects::Effects;
 use mago_analyzer::plugin::PluginRegistry;
 use mago_codex::metadata::CodebaseMetadata;
+use mago_codex::reference::SymbolReferenceParts;
 use mago_codex::reference::SymbolReferences;
 use mago_database::Database;
 use mago_database::DatabaseReader;
@@ -165,7 +166,7 @@ impl Server {
     /// The references between the symbols of the last analysis, as each property write with the member or the file
     /// that writes it, which `mago convert` reads to find who sets a property.
     #[must_use]
-    pub fn symbol_references(&self) -> &SymbolReferences {
+    pub fn symbol_references(&self) -> SymbolReferenceParts<'_> {
         self.service.symbol_references()
     }
 

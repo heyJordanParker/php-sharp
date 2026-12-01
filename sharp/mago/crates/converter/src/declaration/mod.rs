@@ -21,7 +21,7 @@ use mago_codex::metadata::class_like::ClassLikeMetadata;
 use mago_codex::metadata::ttype::TypeMetadata;
 use mago_codex::reference::ReferenceOrigin;
 use mago_codex::reference::SymbolReferenceKind;
-use mago_codex::reference::SymbolReferences;
+use mago_codex::reference::SymbolReferenceParts;
 use mago_names::DYNAMICALLY_ACCESSED;
 use mago_span::HasSpan;
 use mago_span::Span;
@@ -130,7 +130,7 @@ impl Uses {
 fn member_uses(
     class: &ClassLikeMetadata,
     codebase: &CodebaseMetadata,
-    references: &SymbolReferences,
+    references: SymbolReferenceParts<'_>,
 ) -> HashMap<Word, Uses> {
     let key = codebase.class_key(class.name);
     let full_name = class.original_name.as_str_lossy();
@@ -231,7 +231,7 @@ fn has(modifiers: &Sequence<'_, Modifier<'_>>, matches: impl Fn(&Modifier<'_>) -
 fn writers(
     class: &ClassLikeMetadata,
     codebase: &CodebaseMetadata,
-    references: &SymbolReferences,
+    references: SymbolReferenceParts<'_>,
 ) -> HashMap<Word, BTreeSet<String>> {
     let key = codebase.class_key(class.name);
     let mut writers: HashMap<Word, BTreeSet<String>> = HashMap::new();
@@ -259,7 +259,7 @@ fn writers(
 fn cycles(
     class: &ClassLikeMetadata,
     codebase: &CodebaseMetadata,
-    references: &SymbolReferences,
+    references: SymbolReferenceParts<'_>,
 ) -> BTreeMap<String, (String, String)> {
     let declared = class.original_name.as_str_lossy();
     let own = namespace_of(&declared);

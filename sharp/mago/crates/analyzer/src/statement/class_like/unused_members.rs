@@ -26,6 +26,7 @@ use mago_codex::metadata::flags::MetadataFlags;
 use mago_codex::metadata::function_like::FunctionLikeMetadata;
 use mago_codex::reference::ReferenceOrigin;
 use mago_codex::reference::SymbolReferenceKind;
+use mago_codex::reference::SymbolReferenceParts;
 use mago_codex::reference::SymbolReferences;
 use mago_codex::symbol::SymbolIdentifier;
 use mago_codex::visibility::Visibility;
@@ -280,7 +281,7 @@ fn find_unused_members(
 
 pub(crate) fn find_unused_member_spans(
     codebase: &CodebaseMetadata,
-    symbol_references: &SymbolReferences,
+    symbol_references: SymbolReferenceParts<'_>,
 ) -> UnusedMemberSpans {
     let mut referencing_symbols = HashMap::<SymbolIdentifier, HashSet<SymbolIdentifier>>::default();
     let mut externally_referenced = HashSet::<SymbolIdentifier>::default();
@@ -614,7 +615,7 @@ enum Access {
 #[must_use]
 pub fn too_wide_members(
     codebase: &CodebaseMetadata,
-    references: &SymbolReferences,
+    references: SymbolReferenceParts<'_>,
     test_files: &[FileId],
 ) -> IssueCollection {
     let reaches = unseen_reaches(codebase, test_files);
@@ -828,7 +829,7 @@ fn too_narrow_reaches(
 #[must_use]
 pub fn types_only_their_namespace_uses(
     codebase: &CodebaseMetadata,
-    references: &SymbolReferences,
+    references: SymbolReferenceParts<'_>,
     test_files: &[FileId],
 ) -> HashSet<Word> {
     namespace_types(codebase, &uses_on(codebase, references, &unseen_reaches(codebase, test_files)))
@@ -840,7 +841,7 @@ pub fn types_only_their_namespace_uses(
 /// override. Each of `reaches`, which the checker can't see, is a use from outside, as [`unseen_reaches`] gives them.
 fn uses_on(
     codebase: &CodebaseMetadata,
-    references: &SymbolReferences,
+    references: SymbolReferenceParts<'_>,
     reaches: &[Reach],
 ) -> HashMap<(Word, Word), Vec<Option<Word>>> {
     let mut uses_on = HashMap::<(Word, Word), Vec<Option<Word>>>::default();
@@ -1089,7 +1090,7 @@ fn namespace_types(codebase: &CodebaseMetadata, uses_on: &HashMap<(Word, Word), 
 #[must_use]
 pub fn unused_classes(
     codebase: &CodebaseMetadata,
-    references: &SymbolReferences,
+    references: SymbolReferenceParts<'_>,
     test_files: &[FileId],
 ) -> IssueCollection {
     let mut used: HashSet<Word> = unseen_reaches(codebase, test_files).into_iter().map(|reach| reach.on).collect();

@@ -10,6 +10,7 @@ use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
 use mago_codex::reference::ReferenceOrigin;
 use mago_codex::reference::SymbolReferenceKind;
+use mago_codex::reference::SymbolReferenceParts;
 use mago_codex::reference::SymbolReferences;
 use mago_codex::symbol::SymbolIdentifier;
 use mago_codex::ttype::union::TUnion;
@@ -112,13 +113,13 @@ impl LifecycleEffects {
 }
 
 pub(super) struct SymbolReferenceStore<'analysis> {
-    references: &'analysis SymbolReferences,
+    references: SymbolReferenceParts<'analysis>,
     by_target: OnceLock<HashMap<SymbolIdentifier, Vec<RecordedReference>>>,
     by_source: OnceLock<HashMap<ReferenceOrigin, Vec<RecordedReference>>>,
 }
 
 impl<'analysis> SymbolReferenceStore<'analysis> {
-    pub fn new(references: &'analysis SymbolReferences) -> Self {
+    pub fn new(references: SymbolReferenceParts<'analysis>) -> Self {
         Self { references, by_target: OnceLock::new(), by_source: OnceLock::new() }
     }
 
@@ -989,7 +990,9 @@ impl FileView<'_> {
 
     fn write_reference_summary(&self, writer: &mut ValueWriter) {
         match self {
-            Self::Artifacts(_, _, _, artifacts, ..) => write_reference_summary(writer, &artifacts.symbol_references),
+            Self::Artifacts(_, _, _, artifacts, ..) => {
+                write_reference_summary(writer, (&artifacts.symbol_references).into())
+            }
             Self::Snapshot(file) => file.references.write_to(writer),
         }
     }
@@ -1174,12 +1177,13 @@ pub(super) fn encode_after_analysis_request(
     generation: u64,
     plugins: &[u16],
     result: &AnalysisResult,
+    references: SymbolReferenceParts<'_>,
     files: &[Arc<FileAnalysisSnapshot>],
 ) -> Result<Vec<Value>, ExternalAnalyzerError> {
     let mut writer = lifecycle_writer(AFTER_ANALYSIS_REQUEST, generation, plugins)?;
     writer
         .write_u32(u32::try_from(result.issues.len()).map_err(|_| protocol("analysis has more than u32::MAX issues"))?);
-    write_reference_summary(&mut writer, &result.symbol_references);
+    write_reference_summary(&mut writer, references);
     writer.write_u32(u32::try_from(files.len()).map_err(|_| protocol("analysis has more than u32::MAX files"))?);
     for file in files {
         write_file_summary(&mut writer, FileView::Snapshot(file), false, None, None, 0, None)?;
@@ -1240,7 +1244,7 @@ fn write_file_summary(
     Ok(())
 }
 
-fn write_reference_summary(writer: &mut ValueWriter, references: &SymbolReferences) {
+fn write_reference_summary(writer: &mut ValueWriter, references: SymbolReferenceParts<'_>) {
     writer.write_u64(references.count_body_references() as u64);
     writer.write_u64(references.count_signature_references() as u64);
     writer.write_u64(references.total_map_entries() as u64);
@@ -2222,7 +2226,7 @@ mod tests {
             let mut references = SymbolReferences::new();
             references.add_symbol_reference((class, word(b"openLid")), (class, word(b"tag")), false);
             references.add_symbol_reference((class, word(b"tag")), (tagged, empty_word()), true);
-            let store = SymbolReferenceStore::new(&references);
+            let store = SymbolReferenceStore::new((&references).into());
 
             handle_symbol_reference_query(&writer.finish(), &session, analysis.codebase, &store)
                 .expect("the symbol-reference query should succeed")
