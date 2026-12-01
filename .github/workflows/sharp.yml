@@ -176,14 +176,17 @@ jobs:
           retention-days: 1
           if-no-files-found: error
       # What MAGO's slices run: the test binaries build.json names, mago, which the tests run, build.json, and the
-      # standard library mago compiled, which the tests install in their projects.
+      # standard library mago compiled, which the tests install in their projects. The binaries share most of their code,
+      # and a 1 GB window over the whole tar compresses it once: zstd's default 128 MB window packed run 46666655279's
+      # 2.71 GB tar into 772 MB, and --long=30 packed it into 413 MB at 7.2 CPU-s against 6.8 (#1394). MAGO unpacks it
+      # with the same window.
       - name: Pack Mago's test binaries
         run: |
           build="sharp/build/linux-$(uname -m)/mago"
           jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable) | .executable | ltrimstr("/src/")' \
             "$build/build.json" | sort -u > "$RUNNER_TEMP/test-binaries"
-          tar --zstd -cf "$RUNNER_TEMP/tests.tar.zst" "$build/build.json" "$build/debug/mago" sharp/composer/.sharp \
-            --files-from "$RUNNER_TEMP/test-binaries"
+          tar -I 'zstd -3 --long=30 -T0' -cf "$RUNNER_TEMP/tests.tar.zst" "$build/build.json" "$build/debug/mago" \
+            sharp/composer/.sharp --files-from "$RUNNER_TEMP/test-binaries"
       - name: Upload Mago's test binaries
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -643,7 +646,7 @@ jobs:
           name: tests-linux
           path: ${{ runner.temp }}
       - name: Unpack BUILD_LINUX's test binaries
-        run: tar --zstd -xf "$RUNNER_TEMP/tests.tar.zst"
+        run: tar -I 'zstd -d --long=30' -xf "$RUNNER_TEMP/tests.tar.zst"
       - name: Test a third of the workspace's tests
         run: sharp/bin/test --linux --mago --no-build --shard ${{ matrix.shard }}/3
       - *upload-shard-test-report
