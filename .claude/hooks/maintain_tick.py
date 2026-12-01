@@ -419,14 +419,32 @@ def runtime():
             read = json.load(fh)
     except (OSError, ValueError) as error:
         return ["", f"Runtime  NOT MEASURED: runtime.json unreadable ({error})"]
-    goal = next(row["us"] for row in read["rows"] if row["server"] == read["goal"]["server"])
+    goal_row = next(row for row in read["rows"] if row["server"] == read["goal"]["server"])
+    goal = goal_row["us"]
+    # Beside CPU, each server's total RAM: the peak of every process of the server under the same load, its container's
+    # cgroup `memory.peak`, against the goal server's. The language owner, 12-01: "add to our speed metrics not just CPU
+    # time but total RAM - compared vs the same targets too". A row with no `ram_bytes` prints that it isn't measured.
+    goal_ram = goal_row.get("ram_bytes")
+
+    def ram(row):
+        if not row.get("ram_bytes"):
+            return f"{'RAM not measured':<28}"
+        mb = row["ram_bytes"] / 1e6
+        against = ("goal" if row is goal_row else f"{row['ram_bytes'] / goal_ram:.1f}x the goal" if goal_ram
+                   else "goal not measured")
+        return f"{mb:>9,.1f} MB  {against:<15}"
+
     # Each row prints its plain `setup`, never its `source`: the language owner, 12-01, of issue and comment numbers in
     # this table, "those are useless in a review; I don't know what those mean & can't read those references".
+    def cpu(row):
+        return "goal" if row is goal_row else "part of a request" if not row["rps"] else f"{row['us'] / goal:.1f}x the goal"
+
     rows = [f"  {row['server']:<36} {row['us']:>8.1f} µs  " + (f"{row['rps']:>8,} rps  " if row["rps"] else f"{'':>12}  ")
-            + ("goal" if row["us"] == goal else "part of a request" if not row["rps"] else f"{row['us'] / goal:.1f}x the goal")
+            + f"{cpu(row):<17}" + (ram(row) if row["rps"] else "")
             + f"  ({row['setup']}, {row['measured']})"
             for row in read["rows"]]
-    return ["", f"Runtime, CPU per request, goal {read['goal']['server']}'s {goal} µs", *rows]
+    ram_goal = f"{goal_ram / 1e6:,.1f} MB" if goal_ram else "not measured yet"
+    return ["", f"Runtime, CPU per request and total RAM, goal {read['goal']['server']}'s {goal} µs and {ram_goal}", *rows]
 
 
 def report(measured=None):
