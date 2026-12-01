@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# sharp/bin/download-artifact <name> <folder>: downloads the artifact <name> of this workflow run into <folder>, with
+# GH_TOKEN, in a CI job. actions/download-artifact hung for its step's whole limit on 8 of 185 MAGO tries in a day's 60
+# runs, where the same run's other jobs took 4 to 103 s for the same artifact: 7 tries stopped after "Starting download"
+# with no byte, and one printed "Artifact download completed successfully" but its process never exited, and a second
+# try in the same job hung in 3 of the 5 (#1394). So curl fetches it, and drops a transfer that moves under 1 MB/s for
+# 10 s, or a connection that doesn't open in 10 s, and starts it again, as Cargo drops a stalled registry download.
+# curl sends the token only to GitHub's API, never to the blob storage the API redirects to.
+if (($# != 2)); then
+  echo "usage: sharp/bin/download-artifact <name> <folder>" >&2
+  exit 2
+fi
+name=$1
+folder=$2
+
+# GitHub's API answered HTTP 502 on 3 of about 120 calls on 12-01, so the lookup retries, as CHANGES' lookup of
+# master's tip does.
+for attempt in 1 2 3; do
+  if id=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$name" --jq '.artifacts[0].id'); then
+    break
+  fi
+  if ((attempt == 3)); then
+    echo "::error::GitHub's API refused the list of this run's artifacts 3 times. The output above names the cause."
+    exit 1
+  fi
+  echo "Retrying the list of this run's artifacts in $((attempt * 5)) seconds (retry $attempt of 2)" >&2
+  sleep $((attempt * 5))
+done
+if [[ -z $id || $id == null ]]; then
+  echo "::error::This run has no artifact named $name."
+  exit 1
+fi
+
+mkdir -p "$folder"
+zip="$folder/.$name.zip"
+curl -fsSL --connect-timeout 10 --speed-limit 1000000 --speed-time 10 --retry 3 --retry-all-errors \
+  -H "Authorization: Bearer $GH_TOKEN" -o "$zip" \
+  "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip"
+unzip -q -o "$zip" -d "$folder"
+rm -f "$zip"
+echo "Downloaded $name ($id) into $folder."
