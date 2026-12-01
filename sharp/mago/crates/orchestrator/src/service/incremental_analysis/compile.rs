@@ -285,9 +285,21 @@ pub struct CompiledFiles {
     /// Each workspace path a file of `files` names as its own input, once, in byte order, with the stamp it had, so the
     /// next compile stamps each path once and keeps every file none of whose inputs changed with no input built.
     paths: Vec<RecordedPath>,
-    /// The [`stamps_hash`] of the inputs every file names, which [`EveryFileInputs`] holds, and of the standard library,
+    /// The inputs every file names, which [`EveryFileInputs`] holds, each by its place in [`Self::paths`], in path order,
     /// so a change to one of them builds the inputs of every file again.
-    every_file: [u8; 16],
+    every_file: Vec<PathId>,
+    /// The standard library the files compiled against, which each compiled file's header names, so a change to it
+    /// builds the inputs of every file again.
+    #[serde(with = "RecordedLibrary")]
+    library: Library,
+}
+
+/// How [`CompiledFiles`] records a [`Library`].
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Library")]
+struct RecordedLibrary {
+    native_fingerprint: [u8; 16],
+    version: Vec<u8>,
 }
 
 /// A path of [`CompiledFiles::paths`]: its stamp, and the hash of its file's declarations where a compiled file reads
@@ -388,12 +400,13 @@ impl CompiledFiles {
         Ok(bytes)
     }
 
-    /// Makes [`Self::paths`] each path a file of [`Self::files`] names, by the compile's id in `stamps`, which holds its
-    /// stamp, in byte order, with the hash of the declarations a file reads through it that `declared` holds, and makes
-    /// each file name its paths by their places there.
+    /// Makes [`Self::paths`] each path a file of [`Self::files`] or [`Self::every_file`] names, by the compile's id in
+    /// `stamps`, which holds its stamp, in byte order, with the hash of the declarations a file reads through it that
+    /// `declared` holds, and makes each of them name its paths by their places there.
     fn place_paths(&mut self, stamps: &HashMap<PathId, Input>, declared: &HashMap<PathId, [u8; 16]>) {
         let mut named: Vec<bool> = Vec::new();
-        for (id, _) in self.files.values().flat_map(|file| &file.inputs) {
+        let own = self.files.values().flat_map(|file| &file.inputs).map(|(id, _)| id);
+        for id in own.chain(&self.every_file) {
             let id = *id as usize;
             if named.len() <= id {
                 named.resize(id + 1, false);
@@ -408,9 +421,41 @@ impl CompiledFiles {
             places[id as usize] = PathId::try_from(self.paths.len()).unwrap_or(PathId::MAX);
             self.paths.push(RecordedPath { path, size, mtime_ns, hash, declarations_hash });
         }
-        for (id, _) in self.files.values_mut().flat_map(|file| &mut file.inputs) {
+        let own = self.files.values_mut().flat_map(|file| &mut file.inputs).map(|(id, _)| id);
+        for id in own.chain(&mut self.every_file) {
             *id = places[*id as usize];
         }
+    }
+
+    /// Every input the compiled files of `kept` name in their headers, each once, from [`Self::paths`]: each path with
+    /// the stamp it holds there, and the hash of the declarations a file reads through it, or all zero where a file
+    /// counts it by its stamp, as the header names it. The inputs every file names are among them, `composer.lock`
+    /// included, which a project's files name, though the standard library's leave it out.
+    pub fn inputs(&self, kept: impl IntoIterator<Item = FileId>) -> Vec<Input> {
+        let kept: HashSet<FileId> = kept.into_iter().collect();
+        // Whether a kept file names each path by its stamp, then through its declarations.
+        let mut named = vec![[false; 2]; self.paths.len()];
+        let files = self.files.iter().filter(|(name, _)| kept.contains(&FileId::new(name)));
+        for (place, by_declarations) in files.flat_map(|(_, file)| &file.inputs) {
+            if let Some(named) = named.get_mut(*place as usize) {
+                named[usize::from(*by_declarations)] = true;
+            }
+        }
+        for place in &self.every_file {
+            if let Some(named) = named.get_mut(*place as usize) {
+                named[0] = true;
+            }
+        }
+        let mut inputs = Vec::new();
+        for (named, recorded) in named.into_iter().zip(&self.paths) {
+            for by_declarations in [false, true].into_iter().filter(|by| named[usize::from(*by)]) {
+                let declarations_hash = if by_declarations { recorded.declarations_hash } else { [0; 16] };
+                let RecordedPath { path, size, mtime_ns, hash, .. } = recorded.clone();
+                inputs.push(Input { path, size, mtime_ns, hash, declarations_hash });
+            }
+        }
+
+        inputs
     }
 
     /// Forgets each refusal of a law, as a compile whose laws' check ended a law on what no record holds keeps them, so
@@ -1087,11 +1132,19 @@ impl IncrementalAnalysisService {
         let first_recorded = first.recorded(&mut names, &mut stamped_first);
         let hosts_recorded = hosts.as_ref().map(|hosts| hosts.recorded(&mut names, &mut stamped_first));
         let mut stamps = stamp_each(&stamp, stamped_first.into_iter().collect())?;
-        let mut every_file_inputs: Vec<Input> = every_file_paths.iter().map(|(id, _)| stamps[id].clone()).collect();
+        let mut every_file_inputs: Vec<&Input> = every_file_paths.iter().map(|(id, _)| &stamps[id]).collect();
         every_file_inputs.sort_unstable_by(|left, right| left.path.cmp(&right.path));
-        let every_file_stamps = stamps_hash([0; 16], &every_file_inputs, standard_library);
-        let first_held = first.folder.last.every_file == every_file_stamps;
-        let hosts_held = hosts.as_ref().is_some_and(|hosts| hosts.folder.last.every_file == every_file_stamps);
+        // Whether the inputs of every file a folder's last record names are this compile's, each with its stamp, and its
+        // standard library this compile's.
+        let every_file_held = |last: &CompiledFiles| {
+            last.library == *standard_library
+                && last.every_file.len() == every_file_inputs.len()
+                && last.every_file.iter().zip(&every_file_inputs).all(|(place, input)| {
+                    last.paths.get(*place as usize).is_some_and(|path| path.path == input.path && path.holds(input))
+                })
+        };
+        let first_held = every_file_held(first.folder.last);
+        let hosts_held = hosts.as_ref().is_some_and(|hosts| every_file_held(hosts.folder.last));
         let mut first = self.inputs(
             first,
             refused,
@@ -1181,7 +1234,6 @@ impl IncrementalAnalysisService {
             &every_file,
             &stamps,
             &first_recorded,
-            every_file_stamps,
             checker,
             standard_library,
         )?;
@@ -1194,7 +1246,6 @@ impl IncrementalAnalysisService {
                 &every_file,
                 &stamps,
                 &hosts_recorded,
-                every_file_stamps,
                 checker,
                 standard_library,
             )?),
@@ -1467,7 +1518,7 @@ impl IncrementalAnalysisService {
     ///
     /// A file the folder keeps with no inputs built, as [`Self::inputs`] carries it, keeps its record, its inputs each
     /// by the id `recorded` gives its place in the folder's last record. The next record's paths are each path a file
-    /// it holds names, with the stamp `stamps` holds, and `every_file_stamps`, the hash of the inputs of every file.
+    /// it holds or `every_file` names, with the stamp `stamps` holds, and its library is `standard_library`.
     #[allow(clippy::too_many_arguments)]
     fn compiled<Written>(
         &self,
@@ -1478,7 +1529,6 @@ impl IncrementalAnalysisService {
         every_file: &EveryFileInputs,
         stamps: &HashMap<PathId, Input>,
         recorded: &[Option<PathId>],
-        every_file_stamps: [u8; 16],
         checker: [u8; 16],
         standard_library: &Library,
     ) -> Result<Compiled<Written>, OrchestratorError>
@@ -1608,7 +1658,9 @@ impl IncrementalAnalysisService {
                 ))
             })
             .collect();
-        let mut next = CompiledFiles { every_file: every_file_stamps, ..CompiledFiles::default() };
+        let every_file_ids = every_file.paths.iter().map(|(id, _)| *id).collect();
+        let mut next =
+            CompiledFiles { every_file: every_file_ids, library: standard_library.clone(), ..CompiledFiles::default() };
         let mut compilations = Vec::with_capacity(made.len());
         for made in made {
             let (file, compilation, record) = made?;
