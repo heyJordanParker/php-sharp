@@ -59,6 +59,7 @@ use mago_database::DatabaseReader;
 use mago_database::file::File;
 use mago_database::file::FileId;
 use mago_database::file::FileType;
+use mago_database::membership::CanonicalFolders;
 use mago_database::membership::WorkspaceMatcher;
 use mago_database::watcher::DatabaseWatcher;
 use mago_database::watcher::WatchOptions;
@@ -775,9 +776,9 @@ fn scope_to(
     Ok(scope)
 }
 
-/// Whether `scope`, the paths `mago analyze` names, names `file`.
+/// Whether `scope`, the paths `mago analyze` names, names `file`, each file's real path resolved for its own check.
 fn named_by(scope: WorkspaceMatcher) -> impl Fn(&File) -> bool + Send + Sync + 'static {
-    move |file| file.path.as_deref().is_some_and(|path| scope.contains(path))
+    move |file| file.path.as_deref().is_some_and(|path| scope.contains(path, &CanonicalFolders::default()))
 }
 
 /// Decodes the embedded prelude's codebase and symbol references.

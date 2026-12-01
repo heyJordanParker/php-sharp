@@ -63,6 +63,7 @@ use mago_database::loader::Listing;
 use mago_database::loader::Manifests;
 use mago_database::loader::nearest_manifest;
 use mago_database::loader::read_listed;
+use mago_database::membership::CanonicalFolders;
 use mago_database::membership::WorkspaceMatcher;
 use mago_extension::WorkerError;
 use mago_names::resolver::ChangingMembers;
@@ -849,12 +850,15 @@ impl LastCompile {
     /// leaves a status the record never matches. Returns the files the analysis holds that changed.
     fn take_in(&mut self, database: &Database<'_>, changed: &[FileId], root: &Path) -> Vec<FileId> {
         let mut touched = Vec::new();
+        let folders = CanonicalFolders::default();
         for id in changed {
             let held = self.server.database().get(id).ok();
             let Some(file) = database
                 .get(id)
                 .ok()
-                .filter(|file| held.is_some() || file.path.as_deref().is_some_and(|path| self.workspace.contains(path)))
+                .filter(|file| {
+                    held.is_some() || file.path.as_deref().is_some_and(|path| self.workspace.contains(path, &folders))
+                })
                 .or(held)
             else {
                 continue;

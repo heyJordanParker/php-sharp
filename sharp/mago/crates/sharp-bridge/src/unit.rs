@@ -720,15 +720,15 @@ fn stamp_in(
 
     let full = root.join(String::from_utf8_lossy(path).as_ref());
     // A path no file is at under its name in any case is absent, which a look at the path says without listing the
-    // folder, as most of a compile's absent inputs are, a folder's `Module.sharp` among them.
-    if matches!(full.try_exists(), Ok(false)) || !folder_holds_name(&full)? {
+    // folder, as most of a compile's absent inputs are, a folder's `Module.sharp` among them. The same look gives the
+    // modification time, taken before the contents. A write between the two leaves a stamp whose time is older than the
+    // file's, so the engine hashes the file instead of trusting the time and size.
+    let metadata = std::fs::metadata(&full);
+    if metadata.as_ref().is_err_and(|error| error.kind() == io::ErrorKind::NotFound) || !folder_holds_name(&full)? {
         return Ok(None);
     }
-    // The modification time is taken before the contents. A write between the two leaves a stamp whose time is older
-    // than the file's, so the engine hashes the file instead of trusting the time and size.
-    let read = std::fs::metadata(&full)
-        .and_then(|metadata| metadata.modified())
-        .and_then(|modified| Ok((std::fs::read(&full)?, modified)));
+    let read =
+        metadata.and_then(|metadata| metadata.modified()).and_then(|modified| Ok((std::fs::read(&full)?, modified)));
     let (contents, modified) = match read {
         Ok(read) => read,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
