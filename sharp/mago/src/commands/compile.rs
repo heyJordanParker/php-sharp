@@ -1396,6 +1396,8 @@ fn holds_compiled(
         let Ok(Some(compiled)) = host_compiled_path(root, folder, sources, file) else {
             return false;
         };
+        #[cfg(test)]
+        HEADERS_READ.lock().unwrap_or_else(PoisonError::into_inner).push(compiled.clone());
         let Ok(Some((header, inputs))) = unit::read_header(&compiled) else {
             return false;
         };
@@ -1714,6 +1716,10 @@ struct Generation {
     inputs: Mutex<HashSet<unit::Input>>,
 }
 
+/// Each compiled file whose header a compile read, which the tests of what an edit compile reads count.
+#[cfg(test)]
+static HEADERS_READ: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
 /// A file of a [`Generation`]: the hash of its bytes, and the file written for it, or none when the current file at its
 /// path holds them.
 struct GenerationFile {
@@ -1782,16 +1788,13 @@ impl Generation {
         Ok(!unchanged)
     }
 
-    /// Keeps the current file at `path`, under the current link, in the generation. `hash` is the hash of its bytes,
-    /// which the file is read for when it is none.
+    /// Keeps the current file at `path`, under the current link, in the generation, whose inputs the compile's record
+    /// gives [`Generation::record_inputs`]. `hash` is the hash of its bytes, which the file is read for when it is none.
     ///
     /// # Errors
     ///
     /// Returns the error of reading the file.
     fn keep(&self, path: &Path, hash: Option<[u8; 16]>) -> Result<(), DatabaseError> {
-        if is_unit(path) {
-            self.record_inputs(unit::read_header(path)?.map(|(_, inputs)| inputs));
-        }
         let hash = match hash {
             Some(hash) => hash,
             None => unit::source_hash(
@@ -2627,6 +2630,8 @@ fn compiled(
     let mut refused_files = 0;
     let mut refused_php_files = 0;
     let mut packaged_refusals = Vec::new();
+    // Each file that keeps its compiled file, whose inputs the record gives the generation.
+    let mut kept_files = Vec::new();
     for (file_id, compilation) in compilations {
         let file = database.get_ref(&file_id)?;
         let name = String::from_utf8_lossy(&file.name);
@@ -2653,6 +2658,7 @@ fn compiled(
                 if let Some(generation) = &generation {
                     generation.keep(&compiled, hash)?;
                 }
+                kept_files.push(file_id);
                 if let Some(hash) = hash {
                     published.push((compiled, hash));
                 }
@@ -2698,6 +2704,7 @@ fn compiled(
         }
     }
     if let Some(generation) = generation {
+        generation.record_inputs(Some(compiled_files.inputs(kept_files)));
         published.push(generation.publish(&compiled_folder)?);
     } else if releases_library {
         collect_generations(&compiled_folder)?;
@@ -4258,6 +4265,70 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
             )
         );
         assert!(!folder.path().join("app/Order.sharpc").exists());
+    }
+
+    /// The project of [`project`] as a library, so spec section 5's rules for a project refuse none of its unused
+    /// classes, with `App\Shelf`, which reads `App\Order` through its declarations, and `app/Legacy.php`, which no
+    /// PHP# file reads.
+    fn shelved_project() -> (tempfile::TempDir, PathBuf, Configuration) {
+        const SHELF: &str = "namespace App;\n\npublic class Shelf\n{\n    public int count(Order order) => 1;\n}\n";
+        let (directory, root, configuration) = project();
+        write(&root, "composer.json", "{\"type\": \"library\"}\n");
+        write(&root, "app/Shelf.sharp", SHELF);
+        write(&root, "app/Legacy.php", "<?php\n\nnamespace App;\n\nfinal class Legacy {}\n");
+
+        (directory, root, configuration)
+    }
+
+    /// The bytes of the generation's inputs file of the project at `root`.
+    fn generation_inputs(root: &Path) -> Vec<u8> {
+        let compiled = root.join(unit::COMPILED_FOLDER);
+        std::fs::read(compiled.join(unit::CURRENT_GENERATION).join(unit::GENERATION_INPUTS)).unwrap()
+    }
+
+    /// `name` with a newline appended, as an edit that changes no declaration leaves it.
+    fn append_newline(root: &Path, name: &str) {
+        let contents = std::fs::read_to_string(root.join(name)).unwrap();
+        write(root, name, &format!("{contents}\n"));
+    }
+
+    /// A compile after an edit lists the generation's inputs a compile of the edited tree from scratch lists, and reads
+    /// no compiled file it keeps: a newline keeps `App\Order`'s declarations, which `App\Shelf` reads.
+    #[test]
+    fn an_edit_compile_writes_the_generation_inputs_of_a_clean_compile_without_reading_a_kept_file() {
+        let (_directory, root, configuration) = shelved_project();
+        let compiled = root.join(unit::COMPILED_FOLDER);
+        compile(&configuration, ColorChoice::Never).unwrap();
+        append_newline(&root, "app/Order.sharp");
+
+        compile(&configuration, ColorChoice::Never).unwrap();
+        let edited = generation_inputs(&root);
+        let read: Vec<PathBuf> = HEADERS_READ
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|path| path.starts_with(&compiled))
+            .cloned()
+            .collect();
+        std::fs::remove_dir_all(&compiled).unwrap();
+        compile(&configuration, ColorChoice::Never).unwrap();
+
+        assert!(edited == generation_inputs(&root), "the edit compile's generation inputs aren't a clean compile's");
+        assert_eq!(read, Vec::<PathBuf>::new());
+    }
+
+    /// A compile that rewrites no PHP# file still lists `composer.lock`, which every compiled file of the project names,
+    /// in the generation's inputs, so the engine finds the generation stale once Composer changes `vendor/`.
+    #[test]
+    fn a_compile_that_rewrites_no_sharp_file_lists_composer_lock_in_the_generation() {
+        let (_directory, root, configuration) = shelved_project();
+        compile(&configuration, ColorChoice::Never).unwrap();
+        append_newline(&root, "app/Legacy.php");
+
+        compile(&configuration, ColorChoice::Never).unwrap();
+        let listed = unit::inputs(&generation_inputs(&root)).unwrap();
+
+        assert!(listed.iter().any(|input| input.path == b"composer.lock"), "{listed:?}");
     }
 
     /// Each file of a hosts' folder but its record of inputs and the store of the analysis, by its path in the folder.
