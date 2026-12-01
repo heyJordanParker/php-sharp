@@ -14,7 +14,9 @@ TICK = "Maintainer tick"
 STATE = os.path.expanduser("~/.claude/orchestrate/php-sharp/state.md")
 SUBAGENTS = os.path.expanduser("~/.claude/projects/-Users-jordan-Developer-php-sharp")
 IDLE = 10
-RUN_LIMIT = 30
+# A research run ends within 5 minutes and a full build within 15, so a lane waiting longer on its run waits on a hung
+# process: on 12-01 a heap run and an fs_usage trace each held a lane about an hour under the old 30 (retro, 06:2xZ).
+RUN_LIMIT = 15
 
 
 def waits_on_its_run(log):
