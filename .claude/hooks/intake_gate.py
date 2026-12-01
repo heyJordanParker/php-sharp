@@ -192,6 +192,13 @@ def main() -> None:
                  "criterion>, outside the brief: <each call it made, and my ruling, or none>` box in intake. Read the "
                  "diff first (SKILL.md section 5).")
         require_shippable(head)
+    # Each lane's batch holds at least two issues, so a stop on one never idles the lane (SKILL.md section 4): on 12-01
+    # every dispatch named one issue and the lanes sat idle 277 of 960 lane-minutes (retro 18:4xZ). Dispatches go
+    # through `cmod sessions send`, which the SendMessage check above never saw.
+    for match in re.finditer(r"\bcmod sessions send (\S+) [\"']?/implement([^\"'\n]*)", command):
+        if match.group(1)[:8] in builders and len(re.findall(r"#\d+@", match.group(2))) < 2:
+            deny("A lane's batch holds at least two issues (SKILL.md section 4). Brief the lane's next issue by rank, "
+                 "then dispatch both as `/implement #<a>@<HH:MM> #<b>@<HH:MM>`.")
     for match in re.finditer(r"\bgh issue (create|comment|edit)\b(?:\s+(\d+))?", command):
         invocation = re.split(r"\s(?:&&|\|\||;)\s|\n(?!\s)", command[match.start():], maxsplit=1)[0]
         check(event, match, body_of(invocation))
