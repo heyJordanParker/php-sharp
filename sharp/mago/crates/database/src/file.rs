@@ -95,8 +95,9 @@ pub struct File {
     pub dev_packages: Arc<[DevPackage]>,
 
     /// The contents of the file, which [`Self::contents`] reads on first use for a file the loader took the hash of
-    /// from a record instead of reading it.
-    contents: OnceLock<Cow<'static, [u8]>>,
+    /// from a record instead of reading it, or why that read failed, as for a file deleted while a compile runs, which
+    /// [`Self::read_error`] gives.
+    contents: OnceLock<Result<Cow<'static, [u8]>, String>>,
 
     /// The modification time of the file, in nanoseconds since the Unix epoch, as [`nanos_since_epoch`] gives it, taken just
     /// before the loader read `contents`. The loader sets it on each file a walk listed under its exact name, and a
@@ -128,6 +129,7 @@ impl PartialEq for File {
             && self.modified_ns == other.modified_ns
             && self.size == other.size
             && self.source_hash() == other.source_hash()
+            && self.read_error() == other.read_error()
     }
 }
 
@@ -210,7 +212,7 @@ impl<'de> serde::Deserialize<'de> for File {
             folder_namespace: read.folder_namespace,
             is_project: read.is_project,
             dev_packages: read.dev_packages,
-            contents: OnceLock::from(Cow::Owned(read.contents)),
+            contents: OnceLock::from(Ok(Cow::Owned(read.contents))),
             modified_ns: read.modified_ns,
             size: read.size,
             lines: OnceLock::from(read.lines),
@@ -269,7 +271,7 @@ impl File {
             folder_namespace: None,
             is_project: false,
             dev_packages: Arc::default(),
-            contents: OnceLock::from(contents),
+            contents: OnceLock::from(Ok(contents)),
             modified_ns: None,
             size,
             lines: OnceLock::new(),
@@ -305,36 +307,38 @@ impl File {
         }
     }
 
-    /// The contents of the file.
-    ///
-    /// # Panics
-    ///
-    /// When the file is one the loader took the hash of from a record, and its path can no longer be read.
+    /// The contents of the file. A file the loader took the hash of from a record is read now, and one that can no
+    /// longer be read keeps the error, which [`Self::read_error`] gives, and has empty contents.
     #[must_use]
     pub fn contents(&self) -> &[u8] {
+        self.loaded().as_deref().unwrap_or_default()
+    }
+
+    /// Why the file couldn't be read when [`Self::contents`] first read it, or none when it was read.
+    #[must_use]
+    pub fn read_error(&self) -> Option<&str> {
+        self.contents.get()?.as_ref().err().map(String::as_str)
+    }
+
+    /// The contents of the file, read now when the loader took their hash from a record, or why they can't be read.
+    fn loaded(&self) -> &Result<Cow<'static, [u8]>, String> {
         self.contents.get_or_init(|| {
             let path = self.path.as_deref().unwrap_or_else(|| unreachable!("a recorded file has a path"));
 
-            Cow::Owned(
-                std::fs::read(path)
-                    .unwrap_or_else(|error| panic!("{} changed while it was being compiled: {error}", path.display())),
-            )
+            std::fs::read(path).map(Cow::Owned).map_err(|error| error.to_string())
         })
     }
 
     /// The contents of the file, as the database writes them to disk.
     pub(crate) fn owned_contents(&self) -> Cow<'static, [u8]> {
-        match self.contents.get() {
-            Some(contents) => contents.clone(),
-            None => Cow::Owned(self.contents().to_vec()),
-        }
+        self.loaded().clone().unwrap_or_default()
     }
 
     /// Replaces the file's contents, as an edit in memory does: its size, its lines and its hash follow them, and it
     /// keeps no modification time.
     pub(crate) fn replace_contents(&mut self, contents: Cow<'static, [u8]>) {
         self.size = contents.len() as u32;
-        self.contents = OnceLock::from(contents);
+        self.contents = OnceLock::from(Ok(contents));
         self.lines = OnceLock::new();
         self.source_hash = OnceLock::new();
         self.modified_ns = None;

@@ -88,6 +88,7 @@ use mago_orchestrator::service::incremental_analysis::compile::Listener;
 use mago_orchestrator::service::incremental_analysis::compile::RecordedModule;
 use mago_orchestrator::service::phase::Phase;
 use mago_prelude::Prelude;
+use mago_reporting::Annotation;
 use mago_reporting::CompiledIgnoreSet;
 use mago_reporting::Issue;
 use mago_reporting::IssueCollection;
@@ -104,6 +105,8 @@ use mago_sharp_bridge::unit;
 use mago_sharp_lean::Lean;
 use mago_sharp_lean::PACKAGE_FOLDER;
 use mago_sharp_lean::PROOFS;
+use mago_span::Position;
+use mago_span::Span;
 use mago_syntax::dialect::Dialect;
 use mago_syntax::parser::parse_file_with_settings;
 use mago_word::Word;
@@ -1666,6 +1669,23 @@ fn write_compiled(compiled: Option<PathBuf>, bytes: &[u8]) -> Result<Written, Da
 /// The folder of the `.sharp` folder that holds every tree of every generation, each at the hex of its hash.
 const TREES: &str = "trees";
 
+/// An error at each file of `database` the compile took the hash of from its record and then couldn't read when it
+/// needed the file's bytes, as one deleted while the compile ran.
+fn read_errors(database: &impl DatabaseReader) -> IssueCollection {
+    database
+        .files()
+        .filter_map(|file| {
+            let error = file.read_error()?;
+            let start = Span::new(file.id, Position::zero(), Position::zero());
+
+            Some(
+                Issue::error(format!("{} couldn't be read: {error}.", String::from_utf8_lossy(&file.name)))
+                    .with_annotation(Annotation::primary(start)),
+            )
+        })
+        .collect()
+}
+
 /// Whether `path` is a compiled file's, whose inputs a generation lists.
 fn is_unit(path: &Path) -> bool {
     path.extension().is_some_and(|extension| extension == "sharpc")
@@ -2761,7 +2781,9 @@ fn compiled(
         summary
             .push_str(&format!(" {}: fix the errors and run vendor/bin/mago compile again.", refusals.join(", and ")));
     }
-    let failed = !errors.is_empty() || !refusals.is_empty();
+    let unreadable = read_errors(database);
+    let failed = !errors.is_empty() || !refusals.is_empty() || !unreadable.is_empty();
+    refused.extend(unreadable);
     let outcome = Outcome::new(refused, database, errors, summary, failed);
     let record = record.filter(|_| logger::warnings() == warnings && outcomes_kept);
     let listed = inputs.iter().map(|input| recorded(&input.path, Some(input)));
@@ -3176,6 +3198,8 @@ impl Record {
         let mut files = BTreeMap::new();
         for (name, (found, _)) in std::mem::take(&mut self.files) {
             let hash = match database.get_by_name(name.as_bytes()) {
+                // A file the compile couldn't read keeps no hash, so the next compile reads it again.
+                Ok(file) if file.read_error().is_some() => continue,
                 Ok(file) => file.source_hash(),
                 Err(_) => match read_listed(&self.root.join(&name))? {
                     Some(bytes) => unit::source_hash(&bytes),
@@ -4396,6 +4420,36 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         let written_before = Found(Status(sources[name].0.0, recorded.marker - 1, recorded.marker - 1, 0, 0), None);
         recorded.files.insert(name.to_owned(), (written_before.clone(), hash));
         assert_eq!(recorded.source_hash(name, &written_before), Some(hash), "an older file takes the recorded hash");
+    }
+
+    /// A source file the compile took the hash of from its record and that is deleted before the compile reads it gets
+    /// an error at the file, and the record keeps no hash of it, so the next compile reads it again.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_deleted_during_a_compile_is_reported_and_read_again() {
+        let (_directory, root, configuration) = project();
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path();
+        let mut filesystems = Filesystems::new();
+        let mut listed = listing(&configuration);
+        let sources = source_files(&root, &listed, &mut filesystems, None);
+        let name = "app/Order.sharp";
+        let hash = unit::source_hash(&std::fs::read(root.join(name)).unwrap());
+        listed.reuse_source_hashes(|file| (source_name(&root, &file.path) == name).then_some(hash));
+        let orchestrator = whole_workspace(&configuration, ColorChoice::Never, false).unwrap();
+        let database = orchestrator.load_listed(&configuration.source.workspace, &listed).unwrap();
+        std::fs::remove_file(root.join(name)).unwrap();
+
+        assert_eq!(database.get_by_name(name.as_bytes()).unwrap().contents(), b"");
+        let issues = read_errors(&database);
+        let messages: Vec<&str> = issues.iter().map(|issue| issue.message.as_str()).collect();
+        assert_eq!(messages, ["app/Order.sharp couldn't be read: No such file or directory (os error 2)."]);
+
+        let record = Record::start(&configuration, &root, &sources, folder, filesystems.clone(), None).unwrap();
+        record.write(&folder.join(INPUTS), Outcome::default(), &database, []).unwrap();
+        let written = Record::read(&folder.join(INPUTS)).expect("the compile keeps its record");
+        assert_eq!(written.source_hash(name, &sources[name]), None, "the next compile reads the file again");
+        assert!(written.files.contains_key("app/Paced.sharp"), "the record keeps every file it read");
     }
 
     /// Each setting that changes what a compile writes enters the record's header, the ones serde skips included, so a
