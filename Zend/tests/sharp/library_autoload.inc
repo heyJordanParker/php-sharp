@@ -147,7 +147,7 @@ namespace {
         $loader = new ClassLoader(['Sharp\\' => [$library], 'App\\' => ["$project/src/App"]], false);
     }
     $layout === 'blocked' || file_put_contents("$project/vendor/composer/autoload_sharp_exports.php", "<?php\n\ndeclare(strict_types=1);\n");
-    ClassLoader::$loaders = ["$project/vendor" => $loader];
+    ClassLoader::$loaders = [realpath("$project/vendor") => $loader];
 
     try {
         require "$package/autoload.php";
