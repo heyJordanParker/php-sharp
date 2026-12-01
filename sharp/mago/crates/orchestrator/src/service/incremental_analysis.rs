@@ -729,6 +729,9 @@ pub struct IncrementalAnalysisService {
     /// The files a compile analyzed again to lower them, which the tests of what the lowering reads count.
     #[cfg(test)]
     analyzed_to_lower: std::sync::Mutex<HashSet<FileId>>,
+    /// The files a compile built the input paths of, which the tests of what an edit compile does count.
+    #[cfg(test)]
+    inputs_built: std::sync::Mutex<HashSet<FileId>>,
     /// The parts the last [`Self::persist`] encoded again, by their names in the tree, which the store's tests compare
     /// with the files an edit changed.
     #[cfg(test)]
@@ -880,6 +883,8 @@ impl IncrementalAnalysisService {
             library_scan: CodebaseMetadata::new(),
             #[cfg(test)]
             analyzed_to_lower: std::sync::Mutex::default(),
+            #[cfg(test)]
+            inputs_built: std::sync::Mutex::default(),
             #[cfg(test)]
             encoded_parts: Mutex::default(),
         }
