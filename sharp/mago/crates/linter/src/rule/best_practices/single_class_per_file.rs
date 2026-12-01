@@ -8,14 +8,9 @@ use mago_reporting::Issue;
 use mago_reporting::Level;
 use mago_span::HasSpan;
 use mago_span::Span;
-use mago_syntax::cst::Class;
-use mago_syntax::cst::Enum;
-use mago_syntax::cst::Interface;
+use mago_syntax::cst::Descend;
 use mago_syntax::cst::Node;
 use mago_syntax::cst::NodeKind;
-use mago_syntax::cst::Trait;
-use mago_syntax::walker::MutWalker;
-use mago_syntax::walker::walk_program_mut;
 
 use crate::category::Category;
 use crate::context::LintContext;
@@ -104,20 +99,32 @@ impl LintRule for SingleClassPerFileRule {
             return;
         };
 
-        let mut collector = ClassLikeCollector { definitions: Vec::new() };
-        walk_program_mut(&mut collector, program, &mut ());
+        let mut definitions: Vec<(&'static str, &[u8], Span)> = Vec::new();
+        Node::Program(program).for_each_descendant(|node| {
+            match node {
+                Node::Class(class) => definitions.push(("class", class.name.value, class.name.span())),
+                Node::Interface(interface) => {
+                    definitions.push(("interface", interface.name.value, interface.name.span()));
+                }
+                Node::Trait(r#trait) => definitions.push(("trait", r#trait.name.value, r#trait.name.span())),
+                Node::Enum(r#enum) => definitions.push(("enum", r#enum.name.value, r#enum.name.span())),
+                _ => {}
+            }
+
+            Descend::Yes
+        });
 
         let mut seen = HashSet::with_capacity(2);
-        collector.definitions.retain(|d| seen.insert(d.1));
+        definitions.retain(|d| seen.insert(d.1));
 
-        if collector.definitions.len() <= 1 {
+        if definitions.len() <= 1 {
             return;
         }
 
-        let (first_kind, first_name, first_span) = collector.definitions[0];
+        let (first_kind, first_name, first_span) = definitions[0];
         let first_name_display = mago_bytes::BytesDisplay(first_name);
 
-        for &(kind, name, span) in &collector.definitions[1..] {
+        for &(kind, name, span) in &definitions[1..] {
             let name_display = mago_bytes::BytesDisplay(name);
             let issue = Issue::new(
                 self.cfg.level(),
@@ -133,27 +140,5 @@ impl LintRule for SingleClassPerFileRule {
 
             ctx.collector.report(issue);
         }
-    }
-}
-
-struct ClassLikeCollector<'arena> {
-    definitions: Vec<(&'static str, &'arena [u8], Span)>,
-}
-
-impl<'ast, 'arena> MutWalker<'ast, 'arena, ()> for ClassLikeCollector<'arena> {
-    fn walk_in_class(&mut self, class: &'ast Class<'arena>, _: &mut ()) {
-        self.definitions.push(("class", class.name.value, class.name.span()));
-    }
-
-    fn walk_in_interface(&mut self, interface: &'ast Interface<'arena>, _: &mut ()) {
-        self.definitions.push(("interface", interface.name.value, interface.name.span()));
-    }
-
-    fn walk_in_trait(&mut self, r#trait: &'ast Trait<'arena>, _: &mut ()) {
-        self.definitions.push(("trait", r#trait.name.value, r#trait.name.span()));
-    }
-
-    fn walk_in_enum(&mut self, r#enum: &'ast Enum<'arena>, _: &mut ()) {
-        self.definitions.push(("enum", r#enum.name.value, r#enum.name.span()));
     }
 }

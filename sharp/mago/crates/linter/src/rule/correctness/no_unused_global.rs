@@ -6,7 +6,6 @@ use mago_reporting::Annotation;
 use mago_reporting::Issue;
 use mago_reporting::Level;
 use mago_syntax::cst::*;
-use mago_syntax::walker::MutWalker;
 
 use crate::category::Category;
 use crate::context::LintContext;
@@ -103,19 +102,39 @@ impl LintRule for NoUnusedGlobalRule {
             return;
         };
 
-        let mut decls = GlobalDeclCollector { items: Vec::new() };
-        decls.walk_block(parts.body, &mut ());
-        if decls.items.is_empty() {
+        let mut items: Vec<(&'arena [u8], mago_span::Span)> = Vec::new();
+        Node::Block(parts.body).for_each_descendant(|node| match node {
+            Node::Global(g) => {
+                for v in g.variables.iter() {
+                    if let Variable::Direct(d) = v {
+                        items.push((d.name, d.span));
+                    }
+                }
+
+                Descend::No
+            }
+            Node::Function(_)
+            | Node::Method(_)
+            | Node::Closure(_)
+            | Node::ArrowFunction(_)
+            | Node::Class(_)
+            | Node::Interface(_)
+            | Node::Trait(_)
+            | Node::Enum(_)
+            | Node::AnonymousClass(_) => Descend::No,
+            _ => Descend::Yes,
+        });
+        if items.is_empty() {
             return;
         }
 
-        let interest: HashSet<&'arena [u8]> = decls.items.iter().map(|(name, _)| *name).collect();
+        let interest: HashSet<&'arena [u8]> = items.iter().map(|(name, _)| *name).collect();
         let usage = variable_usage::collect_used_names(parts.body, interest);
         if usage.bailed {
             return;
         }
 
-        for (name, span) in &decls.items {
+        for (name, span) in &items {
             if variable_usage::is_silenced_name(name) {
                 continue;
             }
@@ -135,30 +154,6 @@ impl LintRule for NoUnusedGlobalRule {
             );
         }
     }
-}
-
-struct GlobalDeclCollector<'arena> {
-    items: Vec<(&'arena [u8], mago_span::Span)>,
-}
-
-impl<'ast, 'arena> MutWalker<'ast, 'arena, ()> for GlobalDeclCollector<'arena> {
-    fn walk_global(&mut self, g: &'ast Global<'arena>, _: &mut ()) {
-        for v in g.variables.iter() {
-            if let Variable::Direct(d) = v {
-                self.items.push((d.name, d.span));
-            }
-        }
-    }
-
-    fn walk_function(&mut self, _: &'ast Function<'arena>, _: &mut ()) {}
-    fn walk_method(&mut self, _: &'ast Method<'arena>, _: &mut ()) {}
-    fn walk_closure(&mut self, _: &'ast Closure<'arena>, _: &mut ()) {}
-    fn walk_arrow_function(&mut self, _: &'ast ArrowFunction<'arena>, _: &mut ()) {}
-    fn walk_class(&mut self, _: &'ast Class<'arena>, _: &mut ()) {}
-    fn walk_interface(&mut self, _: &'ast Interface<'arena>, _: &mut ()) {}
-    fn walk_trait(&mut self, _: &'ast Trait<'arena>, _: &mut ()) {}
-    fn walk_enum(&mut self, _: &'ast Enum<'arena>, _: &mut ()) {}
-    fn walk_anonymous_class(&mut self, _: &'ast AnonymousClass<'arena>, _: &mut ()) {}
 }
 
 #[cfg(test)]

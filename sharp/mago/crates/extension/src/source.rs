@@ -177,7 +177,7 @@ impl<'arena> SourceSnapshot<'arena> {
             }
 
             let start = stack.len();
-            node.visit_children(|child| stack.push(child));
+            node.visit_children(&mut |child| stack.push(child));
             stack[start..].reverse();
         }
 
@@ -256,7 +256,7 @@ impl<'arena> SourceSnapshot<'arena> {
             }
 
             let start = stack.len();
-            node.visit_children(|child| stack.push((child, Some(identifier))));
+            node.visit_children(&mut |child| stack.push((child, Some(identifier))));
             stack[start..].reverse();
         }
 

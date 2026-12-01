@@ -6,11 +6,9 @@ use mago_reporting::Issue;
 use mago_reporting::Level;
 use mago_span::HasSpan;
 use mago_span::Span;
-use mago_syntax::cst::ClassLikeMember;
+use mago_syntax::cst::Descend;
 use mago_syntax::cst::Node;
 use mago_syntax::cst::NodeKind;
-use mago_syntax::cst::Statement;
-use mago_syntax::walker::MutWalker;
 
 use crate::category::Category;
 use crate::context::LintContext;
@@ -117,8 +115,15 @@ impl LintRule for IneffectiveFormatIgnoreNextRule {
         }
 
         // Walk the CST to mark markers as used when they have a statement following
-        let mut checker = IgnoreNextChecker { markers: &mut markers };
-        mago_syntax::walker::walk_program_mut(&mut checker, program, &mut ());
+        Node::Program(program).for_each_descendant(|node| {
+            match node {
+                Node::Statement(statement) => mark_used(&mut markers, statement.span().start_offset()),
+                Node::ClassLikeMember(member) => mark_used(&mut markers, member.span().start_offset()),
+                _ => {}
+            }
+
+            Descend::Yes
+        });
 
         // Report any markers that weren't used
         for marker in markers {
@@ -166,30 +171,12 @@ fn build_ignore_next_markers(program: &mago_syntax::cst::Program<'_>) -> Vec<Ign
     markers
 }
 
-struct IgnoreNextChecker<'markers> {
-    markers: &'markers mut [IgnoreNextMarker],
-}
-
-impl<'ast, 'arena> MutWalker<'ast, 'arena, ()> for IgnoreNextChecker<'_> {
-    fn walk_in_statement(&mut self, statement: &'ast Statement<'arena>, _context: &mut ()) {
-        let stmt_start = statement.span().start_offset();
-
-        for marker in self.markers.iter_mut() {
-            if !marker.used && stmt_start > marker.marker_span.end_offset() {
-                marker.used = true;
-                break;
-            }
-        }
-    }
-
-    fn walk_in_class_like_member(&mut self, member: &'ast ClassLikeMember<'arena>, _context: &mut ()) {
-        let member_start = member.span().start_offset();
-
-        for marker in self.markers.iter_mut() {
-            if !marker.used && member_start > marker.marker_span.end_offset() {
-                marker.used = true;
-                break;
-            }
+/// Marks used the first unused marker that ends before a statement or class member starting at `start`.
+fn mark_used(markers: &mut [IgnoreNextMarker], start: u32) {
+    for marker in markers.iter_mut() {
+        if !marker.used && start > marker.marker_span.end_offset() {
+            marker.used = true;
+            break;
         }
     }
 }

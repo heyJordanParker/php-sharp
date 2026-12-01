@@ -4440,7 +4440,9 @@ fn check_accessor_node(node: Node<'_, '_>, property: &[u8], in_lambda: bool, con
         _ => {}
     }
 
-    ensure_sufficient_stack(|| node.visit_children(|child| check_accessor_node(child, property, in_lambda, context)));
+    ensure_sufficient_stack(|| {
+        node.visit_children(&mut |child| check_accessor_node(child, property, in_lambda, context))
+    });
 }
 
 /// Spec section 6.2: `willSet` runs before the write and cannot change it, so it never writes `value`, the local its
@@ -4466,7 +4468,7 @@ fn check_will_set(node: Node<'_, '_>, value: Span, context: &mut Context<'_, '_,
         );
     }
 
-    ensure_sufficient_stack(|| node.visit_children(|child| check_will_set(child, value, context)));
+    ensure_sufficient_stack(|| node.visit_children(&mut |child| check_will_set(child, value, context)));
 }
 
 /// Reports each `return` in a `finally` block of `willSet`, outside the lambdas and classes it declares. A `return` in
@@ -4485,9 +4487,9 @@ fn report_will_set_returns_in_finally(node: Node<'_, '_>, context: &mut Context<
                 );
             }
         }
-        _ => {
-            ensure_sufficient_stack(|| node.visit_children(|child| report_will_set_returns_in_finally(child, context)))
-        }
+        _ => ensure_sufficient_stack(|| {
+            node.visit_children(&mut |child| report_will_set_returns_in_finally(child, context))
+        }),
     }
 }
 
@@ -4530,7 +4532,7 @@ fn reads_code(node: Node<'_, '_>, context: &Context<'_, '_, '_>) -> bool {
     }
 
     let mut reads = false;
-    ensure_sufficient_stack(|| node.visit_children(|child| reads |= reads_code(child, context)));
+    ensure_sufficient_stack(|| node.visit_children(&mut |child| reads |= reads_code(child, context)));
 
     reads
 }
@@ -4550,7 +4552,9 @@ fn report_this(node: Node<'_, '_>, message: &str, help: Option<&str>, context: &
         reported = true;
     }
 
-    ensure_sufficient_stack(|| node.visit_children(|child| reported |= report_this(child, message, help, context)));
+    ensure_sufficient_stack(|| {
+        node.visit_children(&mut |child| reported |= report_this(child, message, help, context))
+    });
 
     reported
 }
@@ -5018,7 +5022,7 @@ fn names_loop(node: Node<'_, '_>, name: &[u8]) -> bool {
         Node::Closure(_) | Node::ArrowFunction(_) => false,
         _ => {
             let mut named = false;
-            ensure_sufficient_stack(|| node.visit_children(|child| named = named || names_loop(child, name)));
+            ensure_sufficient_stack(|| node.visit_children(&mut |child| named = named || names_loop(child, name)));
 
             named
         }
@@ -5799,7 +5803,7 @@ fn collection_element<'hint, 'arena>(generic: &'hint GenericHint<'arena>) -> Opt
 fn enter_tree(node: Node<'_, '_>, place: Place, context: &mut Context<'_, '_, '_>) {
     if let Some(inner) = enter(node, place, context) {
         context.slice_places.push(Some(inner));
-        ensure_sufficient_stack(|| node.visit_children(|child| enter_tree(child, inner, context)));
+        ensure_sufficient_stack(|| node.visit_children(&mut |child| enter_tree(child, inner, context)));
         context.slice_places.pop();
     }
 }

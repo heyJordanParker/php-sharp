@@ -7,13 +7,12 @@ use mago_reporting::Annotation;
 use mago_reporting::Issue;
 use mago_reporting::Level;
 use mago_span::HasSpan;
-use mago_syntax::cst::Closure;
+use mago_syntax::cst::Descend;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Node;
 use mago_syntax::cst::NodeKind;
 use mago_syntax::cst::Statement;
 use mago_syntax::cst::Variable;
-use mago_syntax::walker::MutWalker;
 use mago_text_edit::TextEdit;
 
 use crate::category::Category;
@@ -219,26 +218,21 @@ fn involves_references(expr: &Expression<'_>, var_name: &[u8]) -> bool {
         return true;
     }
 
-    struct RefCaptureChecker<'name> {
-        var_name: &'name [u8],
-        found: bool,
-    }
-
-    impl<'arena> MutWalker<'_, 'arena, ()> for RefCaptureChecker<'_> {
-        fn walk_closure(&mut self, closure: &'_ Closure<'arena>, _: &mut ()) {
-            let Some(use_clause) = &closure.use_clause else {
-                return;
-            };
-
-            if use_clause.variables.iter().any(|v| v.ampersand.is_some() && v.variable.name == self.var_name) {
-                self.found = true;
+    let mut found = false;
+    Node::Expression(expr).for_each_descendant(|node| match node {
+        Node::Closure(closure) => {
+            if let Some(use_clause) = &closure.use_clause
+                && use_clause.variables.iter().any(|v| v.ampersand.is_some() && v.variable.name == var_name)
+            {
+                found = true;
             }
-        }
-    }
 
-    let mut checker = RefCaptureChecker { var_name, found: false };
-    checker.walk_expression(expr, &mut ());
-    checker.found
+            Descend::No
+        }
+        _ => Descend::Yes,
+    });
+
+    found
 }
 
 /// Find the next non-whitespace character position after the given offset.

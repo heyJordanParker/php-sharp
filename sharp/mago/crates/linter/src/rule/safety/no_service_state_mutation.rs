@@ -7,7 +7,6 @@ use mago_reporting::Level;
 use mago_span::HasSpan;
 use mago_span::Span;
 use mago_syntax::cst::*;
-use mago_syntax::walker::MutWalker;
 
 use crate::category::Category;
 use crate::context::LintContext;
@@ -220,10 +219,41 @@ impl LintRule for NoServiceStateMutationRule {
                 continue;
             }
 
-            let mut collector = MutationCollector { findings: Vec::new() };
-            collector.walk_method(method, ctx);
+            let mut findings: Vec<Span> = Vec::new();
+            Node::Method(method).for_each_descendant(|node| match node {
+                Node::Assignment(assignment) => {
+                    findings.extend(is_property_mutation(assignment.lhs));
+                    Descend::Yes
+                }
+                Node::UnaryPrefix(prefix) => {
+                    if prefix.operator.is_increment_or_decrement()
+                        && let Some(span) = is_property_mutation(prefix.operand)
+                    {
+                        findings.push(span);
+                    }
 
-            for span in &collector.findings {
+                    Descend::Yes
+                }
+                Node::UnaryPostfix(postfix) => {
+                    findings.extend(is_property_mutation(postfix.operand));
+                    Descend::Yes
+                }
+                Node::Unset(unset) => {
+                    findings.extend(unset.values.iter().filter_map(|value| is_property_mutation(value)));
+                    Descend::Yes
+                }
+                // Don't descend into nested classes/functions — they have their own scope.
+                Node::AnonymousClass(_)
+                | Node::Closure(_)
+                | Node::ArrowFunction(_)
+                | Node::Class(_)
+                | Node::Trait(_)
+                | Node::Interface(_)
+                | Node::Enum(_) => Descend::No,
+                _ => Descend::Yes,
+            });
+
+            for span in &findings {
                 let issue = Issue::new(self.cfg.level, "Service state mutation detected.")
                     .with_code(self.meta.code)
                     .with_annotation(Annotation::primary(*span).with_message("Service property is mutated here"))
@@ -239,49 +269,6 @@ impl LintRule for NoServiceStateMutationRule {
             }
         }
     }
-}
-
-struct MutationCollector {
-    findings: Vec<Span>,
-}
-
-impl<'ctx, 'arena> MutWalker<'_, 'arena, LintContext<'ctx, 'arena>> for MutationCollector {
-    fn walk_in_assignment(&mut self, assignment: &Assignment<'arena>, _ctx: &mut LintContext<'ctx, 'arena>) {
-        if let Some(span) = is_property_mutation(assignment.lhs) {
-            self.findings.push(span);
-        }
-    }
-
-    fn walk_in_unary_prefix(&mut self, prefix: &UnaryPrefix<'arena>, _ctx: &mut LintContext<'ctx, 'arena>) {
-        if prefix.operator.is_increment_or_decrement()
-            && let Some(span) = is_property_mutation(prefix.operand)
-        {
-            self.findings.push(span);
-        }
-    }
-
-    fn walk_in_unary_postfix(&mut self, postfix: &UnaryPostfix<'arena>, _ctx: &mut LintContext<'ctx, 'arena>) {
-        if let Some(span) = is_property_mutation(postfix.operand) {
-            self.findings.push(span);
-        }
-    }
-
-    fn walk_in_unset(&mut self, unset: &Unset<'arena>, _ctx: &mut LintContext<'ctx, 'arena>) {
-        for value in unset.values.iter() {
-            if let Some(span) = is_property_mutation(value) {
-                self.findings.push(span);
-            }
-        }
-    }
-
-    // Don't descend into nested classes/functions — they have their own scope.
-    fn walk_anonymous_class(&mut self, _: &AnonymousClass<'arena>, _: &mut LintContext<'ctx, 'arena>) {}
-    fn walk_closure(&mut self, _: &Closure<'arena>, _: &mut LintContext<'ctx, 'arena>) {}
-    fn walk_arrow_function(&mut self, _: &ArrowFunction<'arena>, _: &mut LintContext<'ctx, 'arena>) {}
-    fn walk_class(&mut self, _: &Class<'arena>, _: &mut LintContext<'ctx, 'arena>) {}
-    fn walk_trait(&mut self, _: &Trait<'arena>, _: &mut LintContext<'ctx, 'arena>) {}
-    fn walk_interface(&mut self, _: &Interface<'arena>, _: &mut LintContext<'ctx, 'arena>) {}
-    fn walk_enum(&mut self, _: &Enum<'arena>, _: &mut LintContext<'ctx, 'arena>) {}
 }
 
 #[cfg(test)]

@@ -369,7 +369,7 @@ impl ImportTracker {
                 references.insert(ascii_lowercase_word(name));
             }
 
-            node.visit_children(|child| stack.push(child));
+            node.visit_children(&mut |child| stack.push(child));
         }
 
         self.scope.class_references = Some(references);

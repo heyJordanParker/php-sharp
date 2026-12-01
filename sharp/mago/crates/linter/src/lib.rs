@@ -203,7 +203,7 @@ fn walk<'ctx, 'arena>(root: Node<'ctx, 'arena>, ctx: &mut LintContext<'ctx, 'are
 
                 // Push children in reverse so they are processed left-to-right.
                 let start = stack.len();
-                node.visit_children(|child| stack.push(Op::Enter(child)));
+                node.visit_children(&mut |child| stack.push(Op::Enter(child)));
                 stack[start..].reverse();
             }
             Op::Exit { in_scope, in_constant_expression } => {

@@ -292,7 +292,7 @@ fn build_node_analysis_plan<'ast, 'arena>(
         }
 
         let start = stack.len();
-        node.visit_children(|child| stack.push(child));
+        node.visit_children(&mut |child| stack.push(child));
         stack[start..].reverse();
     }
 
@@ -351,7 +351,7 @@ pub(super) fn analyzed_names(
             }
         }
 
-        node.visit_children(|child| stack.push(child));
+        node.visit_children(&mut |child| stack.push(child));
     }
 
     names
