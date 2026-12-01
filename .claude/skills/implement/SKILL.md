@@ -56,7 +56,7 @@ Every build, test and measurement runs on the Mac Studio, as [studio.md](referen
 - Stop only a process you started, by the PID you recorded, never by a name or a pattern another lane's build can match.
 - Never use `git reset`, `git restore`, `git clean` or `git checkout` to undo work, nor `git read-tree --reset`, which does the same. A branch takes master's newer commits with `git merge origin/master`, never a rebase.
 - Delete only with plain `rm <literal path>`, or `/usr/bin/trash <literal path>` in a script, which move it to the Trash on both machines. Remove a worktree with `rm -r <literal path>`, then `git worktree prune`. Never `/bin/rm`, `git worktree remove`, `cargo clean` or any command that deletes outright.
-- The turn your pull request merges, move its MacBook worktree to the Trash.
+- Keep your MacBook worktree after its pull request merges.
 
 ## 5. Commit and push
 
