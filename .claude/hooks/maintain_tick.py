@@ -377,6 +377,22 @@ def backlog():
             "to an outcome or close it, this tick:\n" + "\n".join(lines))
 
 
+def runtime():
+    """The runtime table: each server's CPU per HTTP request against the goal server's, from runtime.json, which the
+    maintainer writes from each runtime measurement it rules on. The language owner, 12-01: "your reports should
+    include the runtime speed metrics we're trakcing too", after reports had shown only compile and CI targets."""
+    try:
+        with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/runtime.json"), encoding="utf-8") as fh:
+            read = json.load(fh)
+    except (OSError, ValueError) as error:
+        return ["", f"Runtime  NOT MEASURED: runtime.json unreadable ({error})"]
+    goal = next(row["us"] for row in read["rows"] if row["server"] == read["goal"]["server"])
+    rows = [f"  {row['server']:<36} {row['us']:>8.1f} µs  {row['rps']:>8,} rps  "
+            + ("goal" if row["us"] == goal else f"{row['us'] / goal:.1f}x the goal") + f"  ({row['measured']}, {row['source']})"
+            for row in read["rows"]]
+    return ["", f"Runtime, CPU per request, goal {read['goal']['server']}'s {goal} µs", *rows]
+
+
 def report(measured=None):
     """The status box and block every reply opens with, whole: disk, both bars, each target and each lane, from
     `measured`, the tick's own targets() output, so a tick counts its targets once: counting them twice took the
@@ -437,6 +453,7 @@ def report(measured=None):
     block +=["", f"  {'Targets, worst first':<36} {'now':>12}  {'24 h ago':>12}  {'goal':>8}  {'':>9}", *[row for _, row in sorted(goals, reverse=True)]]
     block += [f"  commit to shipped {line.split('by release: ', 1)[1]}" for line in lines if line.strip().startswith("by release: ")]
     block += [f"  {line.strip()}" for line in lines if line.strip().startswith("release ETA: ")]
+    block += runtime()
     block += ["", "Lanes"]
     for row in lane_rows.splitlines()[1:-1]:
         parts = row.split()
