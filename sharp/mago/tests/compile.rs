@@ -73,6 +73,7 @@ fn compile_writes_each_accepted_file_into_the_sharp_folder_at_its_source_path() 
         [
             Path::new("analysis"),
             Path::new("autoload.php"),
+            Path::new("classmap.php"),
             Path::new("compiled.bin"),
             Path::new("current/app/Order.sharpc"),
             Path::new("current/generation.inputs"),
@@ -104,6 +105,25 @@ fn compile_writes_an_autoload_script_that_requires_the_composer_autoloader() {
     assert_eq!(
         read(root, ".sharp/autoload.php"),
         "<?php\n\n// mago compile writes this file, the project's Composer autoloader. It rewrites it on every compile.\n\nrequire_once __DIR__ . '/../vendor/autoload.php';\n"
+    );
+}
+
+#[test]
+fn compile_writes_a_class_map_of_every_php_sharp_class_with_its_file() {
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    write(root, "app/Timed.sharp", "namespace App;\n\npublic interface Timed\n{\n    string now() => \"noon\";\n}\n");
+    write(
+        root,
+        "app/Tick.sharp",
+        "namespace App;\n\npublic enum Tick\n{\n    case Later;\n    case Now(string at);\n}\n",
+    );
+
+    compile_succeeds(root);
+
+    assert_eq!(
+        read(root, ".sharp/classmap.php"),
+        "<?php\n\n// mago compile writes this file, the class map of every PHP# class it compiled. It rewrites it on every compile.\n\nreturn [\n    'Acme\\\\Money' => __DIR__ . '/../vendor/acme/money/src/Money.sharp',\n    'App\\\\Order' => __DIR__ . '/../app/Order.sharp',\n    'App\\\\Tick' => __DIR__ . '/../app/Tick.sharp',\n    'App\\\\Tick\\\\Later' => __DIR__ . '/../app/Tick.sharp',\n    'App\\\\Tick\\\\Now' => __DIR__ . '/../app/Tick.sharp',\n    'App\\\\Timed' => __DIR__ . '/../app/Timed.sharp',\n    'App\\\\Timed\\\\Defaults' => __DIR__ . '/../app/Timed.sharp',\n];\n"
     );
 }
 
@@ -3475,6 +3495,7 @@ fn compile_deletes_the_compiled_file_of_a_renamed_or_removed_source() {
         [
             Path::new("analysis"),
             Path::new("autoload.php"),
+            Path::new("classmap.php"),
             Path::new("compiled.bin"),
             Path::new("current/generation.inputs"),
             Path::new("current/generation.lock"),
@@ -3559,6 +3580,7 @@ fn compile_reports_a_link_to_a_file_outside_the_project_and_writes_no_compiled_f
         [
             Path::new("analysis"),
             Path::new("autoload.php"),
+            Path::new("classmap.php"),
             Path::new("compiled.bin"),
             Path::new("current/app/Order.sharpc"),
             Path::new("current/generation.inputs"),
@@ -5354,6 +5376,7 @@ fn compile_deletes_the_lean_package_once_no_law_remains() {
         sharp_folder_files(root),
         [
             Path::new("autoload.php"),
+            Path::new("classmap.php"),
             Path::new("compiled.bin"),
             Path::new("current/app/Order.sharpc"),
             Path::new("current/generation.inputs"),

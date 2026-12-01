@@ -32,7 +32,8 @@ public class Import
 SHARP;
 
 // An application whose Composer vendor folder is $vendor, composer.json's config.vendor-dir unless it is `vendor`, with
-// the PHP# package installed in it, Composer's loader serving App\ from app/ and Sharp\ from the package's library, and
+// the PHP# package installed in it, Composer's loader serving the class map mago compile writes, App\ in app/ and Sharp\
+// in the package's library, and
 // Import.sharp, each file of $files written over the file of its path. Returns the project's folder, compiled.
 function program_project(string $name, string $vendor, array $files = []): string
 {
@@ -47,7 +48,7 @@ function program_project(string $name, string $vendor, array $files = []): strin
         "$library/composer.json" => '{"name": "heyjordanparker/php-sharp-composer"}',
         "$library/autoload.php" => file_get_contents("$package/autoload.php"),
         "$library/native.php" => file_get_contents("$package/native.php"),
-        "$vendor/composer/autoload_sharp.php" => '<?php return [];',
+        "$vendor/composer/autoload_sharp.php" => "<?php return (@include dirname(__DIR__, 2) . '/.sharp/classmap.php') ?: [];\n",
         "$vendor/composer/autoload_sharp_exports.php" => "<?php\n\ndeclare(strict_types=1);\n",
         // A dev version names no release, so mago compiles against it.
         "$vendor/composer/installed.json" => '{"packages": [{"name": "heyjordanparker/php-sharp-composer", "version": "9.9.x-dev"}]}',
@@ -67,14 +68,16 @@ namespace Composer\Autoload {
     final class ClassLoader
     {
         private static array $loaders = [];
-
-        private function __construct(private array $prefixes)
-        {
-        }
+        private array $classMap = [];
 
         public static function register(string $vendor): void
         {
-            self::$loaders[$vendor] = new self(require __DIR__ . '/autoload_psr4.php');
+            $loader = self::$loaders[$vendor] = new self();
+            spl_autoload_register(static function (string $class) use ($loader): void {
+                if (isset($loader->classMap[$class])) {
+                    include $loader->classMap[$class];
+                }
+            }, true, true);
         }
 
         public static function getRegisteredLoaders(): array
@@ -82,19 +85,9 @@ namespace Composer\Autoload {
             return self::$loaders;
         }
 
-        public function isClassMapAuthoritative(): bool
+        public function addClassMap(array $classMap): void
         {
-            return false;
-        }
-
-        public function getPrefixesPsr4(): array
-        {
-            return $this->prefixes;
-        }
-
-        public function getFallbackDirsPsr4(): array
-        {
-            return [];
+            $this->classMap += $classMap;
         }
     }
 }
