@@ -393,6 +393,13 @@ def retro():
                          "CronList for `Maintainer retro` at `17 */4 * * *`, recreate it if missing, and run one now.")
     else:
         lines.append("RETRO, ACT FIRST: log.md records no retro. Run one now.")
+    # monitor.sh touches its beat every loop of 3 minutes, so a beat older than 5 minutes is a Monitor that stopped:
+    # the 12-01 10:2xZ retro found it restarted only after it had died, at 08:07Z and 09:08Z.
+    beat = os.path.expanduser("~/.claude/orchestrate/php-sharp/monitor.beat")
+    stale = time.time() - os.path.getmtime(beat) if os.path.exists(beat) else None
+    if stale is None or stale > 300:
+        lines.append("MONITOR, ACT FIRST: monitor.sh's beat is " + ("missing" if stale is None else f"{stale / 60:.0f} min old")
+                     + ". Start the Monitor of ~/.claude/orchestrate/php-sharp/monitor.sh now (SKILL.md section 1 step 4).")
     with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/intake.md"), encoding="utf-8") as fh:
         for entry in re.split(r"(?m)^(?=## )", fh.read()):
             heading = entry.split("\n", 1)[0]
