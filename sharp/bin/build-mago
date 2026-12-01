@@ -576,11 +576,12 @@ esac
 # messages file names the files of every unit its build used, built or fresh. So an entry of deps, build, examples or
 # .fingerprint whose hash no messages file names goes, and the next build finds every unit it uses, and rebuilds
 # nothing it wouldn't have. A build folder also keeps only what a next build reads, as cargo-sweep's --time removes
-# what no build used in a week (#1206): a messages file no build wrote for 7 days goes, with the units only it named, a
-# profile folder no messages file names goes whole, as a tool's llvm-cov-target, and in each profile a build names, each
-# incremental session folder rustc wrote nothing into for 7 days goes, since rustc deletes an old session only inside
-# the folder of the crate hash it builds. The speed lane's test-run folder held 206 session folders for 36 crates, 19
-# GiB, on 2026-11-28. A profile folder in use stays. Cargo holds the flock on the folder's .cargo-lock while it builds
+# what no build used in its number of days (#1206): a messages file no build wrote for a day goes, with the units only it
+# named, a profile folder no messages file names goes whole, as a tool's llvm-cov-target, and in each profile a build
+# names, each incremental session folder rustc wrote nothing into for a day goes, since rustc deletes an old session only
+# inside the folder of the crate hash it builds. The speed lane's test-run folder held 206 session folders for 36 crates,
+# 19 GiB, on 2026-11-28. A day, since a week kept what cargo-sweep's 1-day dry run found no build had used: 7.25 GB of
+# the laws lane's target, 6.56 GB of debug and 0.69 GB of test-run, on 2026-12-02 (#1433). A profile folder in use stays. Cargo holds the flock on the folder's .cargo-lock while it builds
 # there, and releases it before it runs the test binaries, which run from the folder, as each mago the tests start
 # does. So the prune skips the folder while it can't take that flock without waiting, or while a process runs from the
 # build. Each sharp/docker/run is its own container with its own processes, so a prune there can't see a test binary
@@ -599,8 +600,8 @@ holding() {
 
 tab=$'\t'
 shopt -s nullglob
-week=$((7 * 24 * 60))
-find "$target" -maxdepth 1 -name '*.json' -type f -mmin +"$week" -exec rm -f {} +
+day=$((24 * 60))
+find "$target" -maxdepth 1 -name '*.json' -type f -mmin +"$day" -exec rm -f {} +
 all_messages=("$target"/*.json)
 named=$(cat "${all_messages[@]}")
 used=$({ grep -oE '/(deps|build|examples)/[^/"]+-[0-9a-f]{16}' <<< "$named" || true; } \
@@ -653,7 +654,7 @@ for lock in "$target"/*/.cargo-lock; do
       | sed -nE "s|^(.*-([0-9a-f]{16})([.][^/]*)?)\$|\\2$tab\\1|p" | LC_ALL=C sort -t "$tab" -k 1,1 \
       | LC_ALL=C join -t "$tab" -v 1 - <(printf '%s\n' "$used") | cut -f 2-)
     for session in "$profile"/incremental/*/; do
-      if [[ -z $(find "$session" -mmin -"$week" -print -quit) ]]; then
+      if [[ -z $(find "$session" -mmin -"$day" -print -quit) ]]; then
         stale+=$'\n'"${session%/}"
       fi
     done
