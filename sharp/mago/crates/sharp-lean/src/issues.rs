@@ -64,8 +64,8 @@ pub(crate) const MEMBER: &str = "Read a property the class declares, or call one
 pub(crate) const RECEIVER: &str = "Call it on a value of a PHP# class, enum or interface.";
 pub(crate) const LAW_MATCH: &str =
     "Match a parameter of the law, a value a pattern of its body names, or a property of one.";
-pub(crate) const SELF_HOLDING: &str =
-    "A law reasons only about a class whose properties never hold a value of the class itself.";
+pub(crate) const SELF_HOLDING: &str = "A law reasons about a class only when its properties hold a value of the class \
+                                      itself inside a `List`, a `Map`'s values or a nullable, and nowhere else.";
 
 /// Why a law cannot test which class a value of the interface `interface`, which is not sealed, is: its implementers
 /// are open.
