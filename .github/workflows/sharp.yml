@@ -901,18 +901,16 @@ jobs:
       # One sharp/bin/test runs the PHP# suite and mago's workspace tests in one pool of the Mac's cores, the
       # whole-project proof of mago convert among them, as sharp/bin/test explains. The doc tests and the property tests,
       # which cargo builds on every core in the target the step before last built, run after it, alone. Each run writes
-      # sharp/build/test-report.xml, so the pool's moves aside before the second run writes its own. The pool runs 10
-      # slots, where the runner's .env gives the build steps the Studio's 20 cores: the laws test binary, as the pool
-      # runs it on the Studio, took 72.4 s and 623.2 CPU-s at 10 at once, with its Lean runners' peak at 6,858 MiB,
-      # and 119.1 s and 1,943.5 CPU-s at 20, at 10,872 MiB, since a Lean runner's open costs 23.4 µs alone and 101.0 µs
-      # at 20 at once. 10 was the cheapest count of the sweep at no longer wall (#1354).
+      # sharp/build/test-report.xml, so the pool's moves aside before the second run writes its own. The pool runs as
+      # many slots as sharp/bin/jobs prints on the runner, its machine's 8 CPUs: the laws test binary took 73.2 s and
+      # 604.0 CPU-s at 8 at once, and 101.3 s and 883.6 CPU-s at 10, where its user time and page reclaims stayed the
+      # same and its kernel time rose from 261.9 to 516.0 CPU-s (#1394).
       - name: Test PHP# and mago's workspace
         # The last 5 green staging runs' test step took 7 to 9 minutes, so a test that waits forever, as a watch test
         # whose file event FSEvents lost (#1042), fails the step at 20, and cancel-failed-run ends the run (#1387).
         timeout-minutes: 20
         env:
           MAGO_ENGINE: ${{ github.workspace }}/sharp/build/darwin-arm64/install
-          CARGO_BUILD_JOBS: "10"
         run: |
           status=0
           sharp/bin/test --no-build --mago --census --spec --differential --phpunit || status=$?
