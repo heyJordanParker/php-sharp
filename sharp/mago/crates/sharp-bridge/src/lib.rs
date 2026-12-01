@@ -88,6 +88,11 @@ pub struct Unit {
     inlined: Vec<Read>,
     /// Each function type the file spells for its own methods and lambdas, with the fingerprint of its effects.
     function_types: Vec<Read>,
+    /// Each class the file declares, by its full PHP name, in the order the file declares them.
+    classes: Vec<Vec<u8>>,
+    /// Each global function the file's `[Export("name")]` methods give, spec section 23, as its name and the static
+    /// method it calls, `App\Auth::redirect`.
+    exports: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
 impl Unit {
@@ -132,6 +137,20 @@ impl Unit {
     #[must_use]
     pub fn function_types(&self) -> &[Read] {
         &self.function_types
+    }
+
+    /// Each class the file runs as, by its full PHP name, as `App\Light\On`: a class-like, an interface's `Defaults`
+    /// trait, each case class of an enum or a machine that runs as classes, an event, and a module's class.
+    #[must_use]
+    pub fn classes(&self) -> &[Vec<u8>] {
+        &self.classes
+    }
+
+    /// Each global function the file's `[Export("name")]` static methods give, spec section 23, as its name and the
+    /// method it calls, `(b"auth_redirect", b"App\\Auth::redirect")`.
+    #[must_use]
+    pub fn exports(&self) -> &[(Vec<u8>, Vec<u8>)] {
+        &self.exports
     }
 }
 

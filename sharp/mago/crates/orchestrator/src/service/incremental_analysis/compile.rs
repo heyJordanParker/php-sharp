@@ -326,7 +326,7 @@ enum RefusedFile {
     /// The errors the analysis reported in it, which hold while the next compile's analysis reports the same.
     Errors(IssueCollection),
     /// A law that is not proved, which holds while the file's key does and no law that reaches it is checked again.
-    Laws(CompiledFile, IssueCollection),
+    Laws(Box<CompiledFile>, IssueCollection),
 }
 
 /// What the next compile into a folder keeps of one file.
@@ -351,6 +351,10 @@ struct CompiledFile {
     forms: Vec<(Vec<u8>, InlineForm)>,
     namespace_classes: Vec<Word>,
     reaches_extension: bool,
+    /// Each class the file runs as, as its lowering declared it, by its full PHP name.
+    classes: Vec<Word>,
+    /// Each global function the file's `[Export]` methods give, with the method it calls, as its lowering gave them.
+    exports: Vec<(Word, Word)>,
     stamps: [u8; 16],
     /// The file's own inputs, beside the inputs of every file, each by its place in [`CompiledFiles::paths`], with
     /// whether the file reads it through its declarations, in path order. None for a refusal.
@@ -456,6 +460,18 @@ impl CompiledFiles {
         }
 
         inputs
+    }
+
+    /// Each class a file of these runs as, by its full PHP name, with the name of the `.sharp` file that declares it, in
+    /// file name order.
+    pub fn classes(&self) -> impl Iterator<Item = (Word, &[u8])> {
+        self.files.iter().flat_map(|(name, file)| file.classes.iter().map(move |class| (*class, name.as_slice())))
+    }
+
+    /// Each global function a file of these exports, spec section 23, with the static method it calls,
+    /// `App\Auth::redirect`, in file name order.
+    pub fn exports(&self) -> impl Iterator<Item = (Word, Word)> {
+        self.files.values().flat_map(|file| file.exports.iter().copied())
     }
 
     /// Forgets each refusal of a law, as a compile whose laws' check ended a law on what no record holds keeps them, so
@@ -1583,7 +1599,7 @@ impl IncrementalAnalysisService {
                 if let Some((bytes, record)) = kept {
                     if let Some(issues) = issues {
                         let refusal = CompiledFile { inputs: Vec::new(), ..record.clone() };
-                        return Ok(refused_with(file, issues.clone(), RefusedFile::Laws(refusal, issues)));
+                        return Ok(refused_with(file, issues.clone(), RefusedFile::Laws(Box::new(refusal), issues)));
                     }
                     let Some(paths) = paths else {
                         let inputs = record
@@ -1640,11 +1656,17 @@ impl IncrementalAnalysisService {
                     forms: forms.clone(),
                     namespace_classes: namespace_classes.clone(),
                     reaches_extension: *reaches_extension,
+                    classes: unit.classes().iter().map(mago_word::word).collect(),
+                    exports: unit
+                        .exports()
+                        .iter()
+                        .map(|(function, method)| (mago_word::word(function), mago_word::word(method)))
+                        .collect(),
                     stamps: [0; 16],
                     inputs: Vec::new(),
                 };
                 if let Some(issues) = issues {
-                    return Ok(refused_with(file, issues.clone(), RefusedFile::Laws(next, issues)));
+                    return Ok(refused_with(file, issues.clone(), RefusedFile::Laws(Box::new(next), issues)));
                 }
                 let paths = paths.unwrap_or_default();
                 let inputs = stamped(file, &paths);

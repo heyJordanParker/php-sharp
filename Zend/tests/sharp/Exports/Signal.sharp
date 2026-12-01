@@ -1,0 +1,16 @@
+namespace Exports;
+
+import Sharp.Interop.Export;
+
+public machine Signal : string
+{
+    case Red = "red"
+    {
+        public Signal.Green go() => Signal.Green;
+    }
+
+    final case Green = "green";
+
+    [Export("sharp_test_signal_start")]
+    public static Signal.Red start() => Signal.Red;
+}

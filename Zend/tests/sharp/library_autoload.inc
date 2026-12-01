@@ -5,8 +5,8 @@
 // authoritative class map, and Composer reporting the package at that version or not installed, then uses
 // Sharp\Text\StringMembers, App\Clock, App\Tick\Now, a case of the enum App/Tick.sharp declares, or the trait App\Timed\Defaults
 // of the interface App/Timed.sharp declares, or App\Ticking\Defaults of an interface without a default body, through a
-// plain PHP class, or App\Stamp, whose type line starts with an attribute. The class map lists the classes the package's
-// Composer plugin finds in each file, which it prints. With composer, Composer itself requires autoload.php, as it does to load a plugin.
+// plain PHP class, or App\Stamp, whose type line starts with an attribute. The class map is the one mago compile writes,
+// which autoload.php finds through Composer's installed.php. With composer, Composer itself requires autoload.php, as it does to load a plugin.
 // With uncompiled, autoload.php is required before mago compiles the project, as on a fresh clone, and the project's
 // module binds App\Greeting through the library's Environment, which Sharp\Container then builds. With runner, a test run
 // requires the package's require-engine.php after autoload.php, as phpunit.xml's bootstrap, then the class's file
@@ -115,10 +115,6 @@ namespace {
     file_put_contents("$project/src/App/Timed.sharp", "namespace App;\n\npublic interface Timed\n{\n    string now() => \"default noon\";\n}\n");
     file_put_contents("$project/src/App/Ticking.sharp", "namespace App;\n\npublic interface Ticking\n{\n    string now();\n}\n");
     file_put_contents("$project/src/App/Stamp.sharp", "namespace App;\n\nimport Attribute;\n\n[Attribute] public class Stamp\n{\n    public string now() => \"stamped\";\n}\n");
-    // An extern declaration file, which declares no type, named like the class its line declares. The class map reads
-    // it, and mago compiles only src.
-    @mkdir("$project/stubs/App", 0777, true);
-    file_put_contents("$project/stubs/App/Failed.sharp", "namespace App;\n\nimport Lib.Failed;\n\nextern event Failed uses none;\n");
     file_put_contents("$project/mago.toml", "[source]\npaths = [\"src\"]\nincludes = [\"vendor\"]\nextensions = [\"sharp\"]\n");
     $uncompiled = ($argv[5] ?? null) === 'uncompiled';
     if ($uncompiled) {
@@ -128,24 +124,13 @@ namespace {
         run_mago($project);
     }
 
-    $library = "$package/library/Sharp";
     if ($layout === 'classmap') {
-        require "$root/sharp/composer/src/Plugin.php";
-        $declaredClasses = new ReflectionMethod(PhpSharp\Composer\Plugin::class, 'declaredClasses');
-        $classMap = [];
-        foreach (["$project/src/App/Clock.sharp", "$project/src/App/Tick.sharp", "$project/src/App/Timed.sharp", "$project/src/App/Ticking.sharp", "$project/src/App/Stamp.sharp", "$project/stubs/App/Failed.sharp", "$library/Text/StringMembers.sharp", "$library/Module.sharp"] as $file) {
-            $classMap += array_fill_keys($declaredClasses->invoke(null, new SplFileInfo($file)), $file);
-        }
-        // A module's file and an extern declaration file declare no type, spec section 27, so the class map lists
-        // nothing for them.
-        echo 'class map the plugin writes: ', json_encode(array_keys($classMap)), "\n";
-        file_put_contents("$project/vendor/composer/autoload_sharp.php", '<?php return ' . var_export($classMap, true) . ';');
+        // Composer's record of the root package, whose folder holds the .sharp class map autoload.php reads.
+        file_put_contents("$project/vendor/composer/installed.php", "<?php return ['root' => ['install_path' => __DIR__ . '/../../']];");
         $loader = new ClassLoader([], true);
     } else {
-        file_put_contents("$project/vendor/composer/autoload_sharp.php", '<?php return [];');
-        $loader = new ClassLoader(['Sharp\\' => [$library], 'App\\' => ["$project/src/App"]], false);
+        $loader = new ClassLoader(['Sharp\\' => ["$package/library/Sharp"], 'App\\' => ["$project/src/App"]], false);
     }
-    file_put_contents("$project/vendor/composer/autoload_sharp_exports.php", "<?php\n\ndeclare(strict_types=1);\n");
     ClassLoader::$loaders = [realpath("$project/vendor") => $loader];
 
     try {
@@ -174,7 +159,7 @@ namespace {
         }, "\n";
     } catch (Error $error) {
         echo get_class($error), ': ', str_replace(phpversion('sharp'), '<engine version>', $error->getMessage()), "\n";
-        echo count(array_filter(get_included_files(), static fn (string $file): bool => str_contains($file, '.sharp'))), " .sharp files included\n";
+        echo count(array_filter(get_included_files(), static fn (string $file): bool => str_ends_with($file, '.sharp'))), " .sharp files included\n";
     }
 
     remove_project($project);

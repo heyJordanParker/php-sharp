@@ -9,6 +9,7 @@ use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::is_sealed_class;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::Member;
+use mago_codex::metadata::attribute::ConstantExpression;
 use mago_codex::metadata::class_like::ParsedField;
 use mago_codex::metadata::function_like::FunctionLikeMetadata;
 use mago_codex::metadata::module::BindingValueMetadata;
@@ -39,6 +40,7 @@ use mago_codex::ttype::takes_array;
 use mago_codex::ttype::takes_bytes;
 use mago_codex::ttype::takes_int_key_as_string;
 use mago_codex::ttype::union::TUnion;
+use mago_names::EXPORT;
 use mago_names::PROGRAM_ENTRY;
 use mago_names::ResolvedNames;
 use mago_names::binding::Binding;
@@ -566,6 +568,12 @@ struct Lowering<'lowering, 'arena> {
     inlined: Vec<Read>,
     /// Each function type the lowering spelled for a method or lambda of the file, with its text's fingerprint.
     function_types: Vec<Read>,
+    /// The file's namespace, as PHP writes it, which each class the file declares is named in.
+    namespace: Vec<u8>,
+    /// Each class the lowering declared, by its full PHP name.
+    classes: Vec<Vec<u8>>,
+    /// Each global function an `[Export("name")]` static method the lowering declared gives, with the method it calls.
+    exports: Vec<(Vec<u8>, Vec<u8>)>,
     /// The declared return type of the method being lowered, which a value it returns crosses into. A lambda declares
     /// none.
     returns: Option<TUnion>,
@@ -630,6 +638,9 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
             will_set_returns: None,
             inlined: Vec::new(),
             function_types: Vec::new(),
+            namespace: Vec::new(),
+            classes: Vec::new(),
+            exports: Vec::new(),
             returns: None,
             plain_result: None,
             local_types: HashMap::default(),
@@ -706,6 +717,8 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
         self.inlined.sort();
         self.inlined.dedup();
         self.function_types.sort();
+        self.exports.sort();
+        self.exports.dedup();
 
         Unit {
             nodes: self.nodes,
@@ -714,6 +727,8 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
             texts: self.texts,
             inlined: self.inlined,
             function_types: self.function_types,
+            classes: self.classes,
+            exports: self.exports,
         }
     }
 
@@ -733,7 +748,8 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
                     unreachable!("check_slice refuses a namespace without a name or with braces");
                 };
 
-                let name = self.string(0, self.line(name), &php_name(name));
+                self.namespace = php_name(name).into_owned();
+                let name = self.string(0, self.line(name), &self.namespace.clone());
                 statements.push(self.node(SHARP_AST_NAMESPACE, 0, self.line(namespace), &[name, NULL]));
                 for statement in &body.statements {
                     self.file_statement(statement, statements);
@@ -3040,6 +3056,17 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
         self.method_declaration(method, ZEND_ACC_PUBLIC, None)
     }
 
+    /// The global function the `[Export("name")]` method `method` of the class gives, spec section 23, or none for a
+    /// method without the attribute.
+    fn export(&self, method: &[u8]) -> Option<Vec<u8>> {
+        let metadata = self.types.codebase().get_method(word(self.class), word(method))?;
+        let export = metadata.attributes.iter().find(|attribute| attribute.name.as_bytes() == EXPORT.as_bytes())?;
+        match export.arguments.first().and_then(|argument| argument.value.as_ref()) {
+            Some(ConstantExpression::String(function)) => Some(function.as_bytes().to_vec()),
+            _ => unreachable!("the checker refuses an `[Export]` whose argument is no literal string: {export:?}"),
+        }
+    }
+
     /// A method with `flags`, whose body starts with `first_statements`, or which has no body when they are `None`.
     fn method_declaration(&mut self, method: &Method, flags: u32, first_statements: Option<&[u32]>) -> u32 {
         self.enter(method.name.value);
@@ -3139,6 +3166,11 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
                     && self.types.replaces_inherited_method(word(self.class), word(php_method_name(method)))
             });
         let attributes = self.attributes(&method.attribute_lists, r#override, &[]);
+        if flags & ZEND_ACC_STATIC != 0
+            && let Some(function) = self.export(php_method_name(method))
+        {
+            self.exports.push((function, [self.class, b"::", php_method_name(method)].concat()));
+        }
 
         self.declaration(
             SHARP_AST_METHOD,
@@ -10766,6 +10798,12 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
     ) -> u32 {
         let index = self.node(kind, flags, self.line(start), children);
         let end_line = self.lines.line(end.span().end.offset);
+        if kind == SHARP_AST_CLASS {
+            self.classes.push(match self.namespace.as_slice() {
+                [] => name.to_vec(),
+                namespace => [namespace, b"\\", name].concat(),
+            });
+        }
         let name = store_text(&mut self.texts, name);
 
         let node = &mut self.nodes[index as usize];
