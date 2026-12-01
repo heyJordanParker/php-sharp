@@ -1233,7 +1233,7 @@ pub(super) fn encode_issue_filter_request(
     }
 
     writer.write_bytes(&file.name)?;
-    writer.write_bytes(&file.contents)?;
+    writer.write_bytes(file.contents())?;
     writer.write_u32(u32::try_from(issues.len()).map_err(|_| protocol("more than u32::MAX issues to filter"))?);
     for issue in issues {
         write_issue_filter_candidate(&mut writer, issue, file, session)?;
@@ -1398,7 +1398,7 @@ fn encode_invocation<'type_info>(
         let value = argument.value();
         let expression = value
             .map(HasSpan::span)
-            .and_then(|span| source_file.contents.get(span.start.offset as usize..span.end.offset as usize))
+            .and_then(|span| source_file.contents().get(span.start.offset as usize..span.end.offset as usize))
             .unwrap_or_default();
         // Each argument as the target receives it, as a plugin's provider reads it: a `Map` or a `Set` PHP# passes to
         // plain PHP as the PHP array it crosses into, spec section 12, which is plain PHP's type.
@@ -3390,7 +3390,7 @@ fn handle_parse_request(
     let mut writer = message_writer(PARSE_RESPONSE);
     writer.write_u64(generation);
     writer.write_bytes(&file.name)?;
-    writer.write_bytes(&file.contents)?;
+    writer.write_bytes(file.contents())?;
     snapshot.write_values_to(&mut writer).map_err(|error| {
         protocol(format!("failed to encode parsed `{}`: {error}", String::from_utf8_lossy(&file.name)))
     })?;
@@ -4519,7 +4519,7 @@ pub(super) mod testing {
     /// The span of the first `call` in the analyzed file, a call as its code writes it.
     fn call_span(analysis: &Analysis<'_, '_>, call: &str) -> Span {
         let file = analysis.file();
-        let start = std::str::from_utf8(&file.contents).unwrap().find(call).unwrap() as u32;
+        let start = std::str::from_utf8(file.contents()).unwrap().find(call).unwrap() as u32;
 
         Span::new(file.id, Position::new(start), Position::new(start + call.len() as u32))
     }

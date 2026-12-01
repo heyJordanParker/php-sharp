@@ -85,7 +85,7 @@ impl<'src> Input<'src> {
     /// A new `Input` instance initialized with the file's ID and contents.
     #[must_use]
     pub fn from_file(file: &'src File) -> Self {
-        Self::new(file.id, file.contents.as_ref())
+        Self::new(file.id, file.contents())
     }
 
     /// Creates a new `Input` instance from the contents of a `File`.
@@ -101,7 +101,7 @@ impl<'src> Input<'src> {
     where
         A: Arena,
     {
-        Self::new(file.id, arena.alloc_slice_clone(file.contents.as_ref()))
+        Self::new(file.id, arena.alloc_slice_clone(file.contents()))
     }
 
     /// Creates a new `Input` instance representing a byte slice that is

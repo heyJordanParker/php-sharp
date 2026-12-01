@@ -264,6 +264,13 @@ impl<'config> DatabaseLoader<'config> {
             return Some(Ok(FileWithSpecificity { file, specificity: *specificity }));
         }
         let modified = if *exact { None } else { metadata.modified().ok() };
+        if let Some(source_hash) = listed.source_hash {
+            let name = Cow::Owned(File::logical_name(workspace, path));
+            let mut file = File::recorded(name, *file_type, path.clone(), metadata.len() as u32, source_hash);
+            file.modified_ns = modified.map(nanos_since_epoch);
+
+            return Some(Ok(FileWithSpecificity { file, specificity: *specificity }));
+        }
 
         read_listed_file(workspace, path, *file_type, modified)
             .map(|file| file.map(|file| FileWithSpecificity { file, specificity: *specificity }))
@@ -403,7 +410,7 @@ impl<'config> DatabaseLoader<'config> {
             // A file gone since the walk found it is no file, as a read that finds it gone leaves it out.
             let metadata = metadata.or_else(|| std::fs::metadata(&path).ok())?;
 
-            Some(Listed { path, real, metadata, file_type, specificity, exact })
+            Some(Listed { path, real, metadata, file_type, specificity, exact, source_hash: None })
         };
 
         let (direct_files, directory_files) = rayon::join(
@@ -494,6 +501,15 @@ impl Listing {
     pub fn files(&self) -> &[Listed] {
         &self.files
     }
+
+    /// Gives each listed file the hash `recorded` gives it, which a record of an earlier run holds for the file while
+    /// its metadata matches the record's, so [`DatabaseLoader::load_listed`] takes that hash and reads the file only
+    /// when its contents are needed, as git trusts the hash its index holds for a file whose status matches.
+    pub fn reuse_source_hashes(&mut self, recorded: impl Fn(&Listed) -> Option<[u8; 16]>) {
+        for listed in &mut self.files {
+            listed.source_hash = recorded(listed);
+        }
+    }
 }
 
 /// A file a walk found, before any file was read: the path it is named by, its real path, and its metadata, with the
@@ -511,6 +527,8 @@ pub struct Listed {
     specificity: usize,
     /// Whether a root names the file itself, which keeps no modification time.
     exact: bool,
+    /// The hash of the file's bytes a record of an earlier run holds, which the load takes in place of reading them.
+    source_hash: Option<[u8; 16]>,
 }
 
 fn workspace_relative_string(path: &Path, workspace: &Path) -> String {
@@ -1220,11 +1238,7 @@ mod tests {
         let db = loader.load().unwrap();
 
         let file = db.files().find(|f| name_str(&f.name).contains("foo.php")).unwrap();
-        assert_eq!(
-            file.contents.as_ref(),
-            b"<?php\n// from stdin",
-            "stdin override content should be used instead of disk"
-        );
+        assert_eq!(file.contents(), b"<?php\n// from stdin", "stdin override content should be used instead of disk");
     }
 
     #[test]
@@ -1309,7 +1323,7 @@ mod tests {
 
         let file = db.files().find(|f| name_str(&f.name).contains("unsaved.php")).unwrap();
         assert_eq!(file.file_type, FileType::Host);
-        assert_eq!(file.contents.as_ref(), b"<?php\n// unsaved buffer");
+        assert_eq!(file.contents(), b"<?php\n// unsaved buffer");
     }
 
     #[test]
@@ -1327,7 +1341,7 @@ mod tests {
         let db = loader.load().unwrap();
 
         let file = db.files().find(|f| name_str(&f.name).contains("buffer.php")).unwrap();
-        assert_eq!(file.contents.as_ref(), content.as_slice());
+        assert_eq!(file.contents(), content.as_slice());
     }
 
     #[cfg(unix)]
@@ -1394,7 +1408,7 @@ mod tests {
 
         let file = db.files().find(|f| name_str(&f.name).ends_with("bin/console")).unwrap();
         assert_eq!(file.file_type, FileType::Host);
-        assert_eq!(file.contents.as_ref(), b"<?php\n// entrypoint");
+        assert_eq!(file.contents(), b"<?php\n// entrypoint");
     }
 
     #[test]
@@ -1444,6 +1458,38 @@ mod tests {
 
     /// A file the loader can't read fails the load with its path and what the loader was doing. Root reads a file of
     /// mode 000, so the test has nothing to show there.
+    /// A file the listing gives the hash a record holds for it, as `mago compile` gives a file whose status is the one
+    /// it recorded, is never read by the load: here one that can no longer be read loads, with that hash, and its
+    /// contents are read only once they are asked for. Root reads a file of mode 000, so the test has nothing to show
+    /// there.
+    #[cfg(unix)]
+    #[test]
+    #[allow(clippy::big_endian_bytes)]
+    fn an_unchanged_file_whose_stat_matches_the_record_is_never_read() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp_dir = TempDir::new().unwrap();
+        create_test_file(&temp_dir, "src/a.php", "<?php");
+        let path = temp_dir.path().canonicalize().unwrap().join("src/a.php");
+        let loader = DatabaseLoader::new(create_test_config(&temp_dir, vec!["src"], vec![]));
+        let mut listing = loader.list().unwrap();
+        let recorded = xxhash_rust::xxh3::xxh3_128(b"<?php").to_be_bytes();
+        listing.reuse_source_hashes(|_| Some(recorded));
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&path).is_ok() {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            return;
+        }
+
+        let result = loader.load_listed(&listing);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let database = result.expect("the load reads no file whose hash the record holds");
+        let file = database.get(&FileId::new(b"src/a.php")).unwrap();
+        assert_eq!(file.source_hash(), recorded);
+        assert_eq!(file.contents(), b"<?php");
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_file_the_loader_cannot_read_is_named_in_the_error() {

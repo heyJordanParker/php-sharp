@@ -236,7 +236,7 @@ fn external_analyzer_lifecycle_is_exact_across_workers_and_incremental_runs() {
     let initialization_sources = analyzer
         .initialization_files()
         .into_iter()
-        .map(|file| (file.name.into_owned(), file.contents.into_owned()))
+        .map(|file| (file.name.to_vec(), file.contents().to_vec()))
         .collect::<Vec<_>>();
     assert_eq!(initialization_sources.len(), 1);
     let mut registry = PluginRegistry::with_library_providers();
@@ -429,7 +429,7 @@ fn orchestrator_loads_initialization_stubs_into_the_source_database() {
     assert!(external[0].name.starts_with(b"@mago-extension/"));
     assert!(
         external[0]
-            .contents
+            .contents()
             .windows(b"class ExtensionProvided".len())
             .any(|bytes| { bytes == b"class ExtensionProvided" })
     );

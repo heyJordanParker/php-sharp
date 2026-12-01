@@ -24,7 +24,6 @@ use mago_server::Settings;
 use mago_sharp_bridge::unit::Input;
 use mago_sharp_bridge::unit::Library;
 use mago_sharp_bridge::unit::header;
-use mago_sharp_bridge::unit::source_hash;
 use mago_syntax::settings::ParserSettings;
 
 use crate::common;
@@ -512,9 +511,9 @@ fn compiled(server: &mut Server) -> (BTreeMap<String, Option<Input>>, Vec<u8>) {
             |path| {
                 let input = database.get(&FileId::new(path)).ok().map(|file| Input {
                     path: path.to_vec(),
-                    size: file.contents.len() as u64,
+                    size: u64::from(file.size),
                     mtime_ns: 0,
-                    hash: source_hash(&file.contents),
+                    hash: file.source_hash(),
                     declarations_hash: [0; 16],
                 });
                 inputs.lock().unwrap().insert(String::from_utf8_lossy(path).into_owned(), input.clone());

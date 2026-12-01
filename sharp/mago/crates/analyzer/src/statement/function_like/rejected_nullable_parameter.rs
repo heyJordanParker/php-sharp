@@ -103,7 +103,7 @@ fn report_rejected_nullable_parameter<'arena>(
     let hint_span = parameter.hint.as_ref().map_or(parameter.variable.span, HasSpan::span);
     let non_null_hint = context
         .source_file
-        .contents
+        .contents()
         .get(hint_span.start_offset() as usize..hint_span.end_offset() as usize)
         .and_then(|hint| std::str::from_utf8(hint).ok())
         .and_then(|hint| hint.strip_suffix('?'))

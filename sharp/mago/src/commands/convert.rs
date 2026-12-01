@@ -325,7 +325,7 @@ impl ConvertCommand {
                     );
                     refuse(&file.name, reason);
                 } else if committed.files.contains(&name) {
-                    checked.push((file.name.to_vec(), file.contents.to_vec()));
+                    checked.push((file.name.to_vec(), file.contents().to_vec()));
                 } else {
                     refuse(
                         &file.name,
@@ -392,7 +392,9 @@ impl ConvertCommand {
         for (name, held) in checked {
             // A file changed or gone since git was read holds bytes git doesn't, so it is no longer git's to undo.
             let database = session.server.database();
-            let Some(file) = database.get_ref(&FileId::new(&name)).ok().filter(|file| *file.contents == *held) else {
+            let Some(file) =
+                database.get_ref(&FileId::new(&name)).ok().filter(|file| file.contents() == held.as_slice())
+            else {
                 let reason = format!(
                     "{}: it changed since mago convert read git, so git, which undoes a conversion, can't give back its plain PHP",
                     display(&name)
@@ -426,7 +428,7 @@ impl ConvertCommand {
                     candidates.push(Candidate {
                         name,
                         path: file.path.clone(),
-                        original: file.contents.to_vec(),
+                        original: file.contents().to_vec(),
                         text,
                         extern_namespaces,
                         undeclared,

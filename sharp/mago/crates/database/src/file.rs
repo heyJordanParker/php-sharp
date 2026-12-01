@@ -5,6 +5,7 @@ use std::hash::Hasher;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::OnceLock;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
@@ -54,8 +55,7 @@ pub enum FileType {
 ///
 /// This struct encapsulates all the necessary information about a file, including its content,
 /// location, and metadata for change detection.
-#[derive(Debug, Eq, PartialEq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone)]
 pub struct File {
     /// A stable, unique identifier for the file, which persists across application runs and content modifications.
     ///
@@ -94,8 +94,10 @@ pub struct File {
     /// `is_standard_library`.
     pub dev_packages: Arc<[DevPackage]>,
 
-    /// The contents of the file, if available.
-    pub contents: Cow<'static, [u8]>,
+    /// The contents of the file, which [`Self::contents`] reads on first use for a file the loader took the hash of
+    /// from a record instead of reading it, or why that read failed, as for a file deleted while a compile runs, which
+    /// [`Self::read_error`] gives.
+    contents: OnceLock<Result<Cow<'static, [u8]>, String>>,
 
     /// The modification time of the file, in nanoseconds since the Unix epoch, as [`nanos_since_epoch`] gives it, taken just
     /// before the loader read `contents`. The loader sets it on each file a walk listed under its exact name, and a
@@ -105,10 +107,118 @@ pub struct File {
     /// The size of the file's contents in bytes.
     pub size: u32,
 
-    /// A vector containing the starting byte offsets of each line in `contents`.
-    /// The first line always starts at offset 0. This is useful for quickly
-    /// navigating to a specific line number without scanning the whole file.
-    pub lines: Vec<u32>,
+    /// The starting byte offset of each line of the contents, which [`Self::lines`] finds on first use.
+    lines: OnceLock<Vec<u32>>,
+
+    /// The xxh3-128 of the contents, which [`Self::source_hash`] takes on first use, or the loader from a record.
+    source_hash: OnceLock<[u8; 16]>,
+}
+
+/// Two files are equal when every field is, and their contents hash alike, so a file the loader took the hash of
+/// from a record is compared without reading it.
+impl PartialEq for File {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.name == other.name
+            && self.path == other.path
+            && self.file_type == other.file_type
+            && self.is_standard_library == other.is_standard_library
+            && self.folder_namespace == other.folder_namespace
+            && self.is_project == other.is_project
+            && self.dev_packages == other.dev_packages
+            && self.modified_ns == other.modified_ns
+            && self.size == other.size
+            && self.source_hash() == other.source_hash()
+            && self.read_error() == other.read_error()
+    }
+}
+
+impl Eq for File {}
+
+/// A [`File`] as serde writes it: every field, with its contents and its lines read.
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize)]
+struct Written<'file> {
+    id: FileId,
+    name: &'file [u8],
+    path: Option<&'file Path>,
+    file_type: FileType,
+    is_standard_library: bool,
+    folder_namespace: Option<&'file FolderNamespace>,
+    is_project: bool,
+    dev_packages: &'file [DevPackage],
+    contents: &'file [u8],
+    modified_ns: Option<i64>,
+    size: u32,
+    lines: &'file [u32],
+}
+
+/// A [`File`] as serde reads it back.
+#[cfg(feature = "serde")]
+#[derive(serde::Deserialize)]
+struct Read {
+    id: FileId,
+    name: Vec<u8>,
+    path: Option<PathBuf>,
+    file_type: FileType,
+    is_standard_library: bool,
+    folder_namespace: Option<FolderNamespace>,
+    is_project: bool,
+    dev_packages: Arc<[DevPackage]>,
+    contents: Vec<u8>,
+    modified_ns: Option<i64>,
+    size: u32,
+    lines: Vec<u32>,
+}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for File {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        Written {
+            id: self.id,
+            name: &self.name,
+            path: self.path.as_deref(),
+            file_type: self.file_type,
+            is_standard_library: self.is_standard_library,
+            folder_namespace: self.folder_namespace.as_ref(),
+            is_project: self.is_project,
+            dev_packages: &self.dev_packages,
+            contents: self.contents(),
+            modified_ns: self.modified_ns,
+            size: self.size,
+            lines: self.lines(),
+        }
+        .serialize(serializer)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for File {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let read = Read::deserialize(deserializer)?;
+
+        Ok(Self {
+            id: read.id,
+            name: Cow::Owned(read.name),
+            path: read.path,
+            file_type: read.file_type,
+            is_standard_library: read.is_standard_library,
+            folder_namespace: read.folder_namespace,
+            is_project: read.is_project,
+            dev_packages: read.dev_packages,
+            contents: OnceLock::from(Ok(Cow::Owned(read.contents))),
+            modified_ns: read.modified_ns,
+            size: read.size,
+            lines: OnceLock::from(read.lines),
+            source_hash: OnceLock::new(),
+        })
+    }
 }
 
 /// The namespace a PHP# file's folder gives it, from the PSR-4 folders of its nearest `composer.json`.
@@ -151,7 +261,6 @@ impl File {
     ) -> Self {
         let id = FileId::new(&name);
         let size = contents.len() as u32;
-        let lines = line_starts(contents.as_ref());
 
         Self {
             id,
@@ -162,11 +271,91 @@ impl File {
             folder_namespace: None,
             is_project: false,
             dev_packages: Arc::default(),
-            contents,
+            contents: OnceLock::from(Ok(contents)),
             modified_ns: None,
             size,
-            lines,
+            lines: OnceLock::new(),
+            source_hash: OnceLock::new(),
         }
+    }
+
+    /// The file at `path`, named `name`, of `size` bytes, whose bytes hash to `source_hash` as a record of an earlier
+    /// run holds: it reads them only when [`Self::contents`] is first called, as git reads a file its index holds the
+    /// hash of only when a command needs its bytes.
+    #[cfg(feature = "loader")]
+    #[must_use]
+    pub(crate) fn recorded(
+        name: Cow<'static, [u8]>,
+        file_type: FileType,
+        path: PathBuf,
+        size: u32,
+        source_hash: [u8; 16],
+    ) -> Self {
+        Self {
+            id: FileId::new(&name),
+            name,
+            path: Some(path),
+            file_type,
+            is_standard_library: false,
+            folder_namespace: None,
+            is_project: false,
+            dev_packages: Arc::default(),
+            contents: OnceLock::new(),
+            modified_ns: None,
+            size,
+            lines: OnceLock::new(),
+            source_hash: OnceLock::from(source_hash),
+        }
+    }
+
+    /// The contents of the file. A file the loader took the hash of from a record is read now, and one that can no
+    /// longer be read keeps the error, which [`Self::read_error`] gives, and has empty contents.
+    #[must_use]
+    pub fn contents(&self) -> &[u8] {
+        self.loaded().as_deref().unwrap_or_default()
+    }
+
+    /// Why the file couldn't be read when [`Self::contents`] first read it, or none when it was read.
+    #[must_use]
+    pub fn read_error(&self) -> Option<&str> {
+        self.contents.get()?.as_ref().err().map(String::as_str)
+    }
+
+    /// The contents of the file, read now when the loader took their hash from a record, or why they can't be read.
+    fn loaded(&self) -> &Result<Cow<'static, [u8]>, String> {
+        self.contents.get_or_init(|| {
+            let path = self.path.as_deref().unwrap_or_else(|| unreachable!("a recorded file has a path"));
+
+            std::fs::read(path).map(Cow::Owned).map_err(|error| error.to_string())
+        })
+    }
+
+    /// The contents of the file, as the database writes them to disk.
+    pub(crate) fn owned_contents(&self) -> Cow<'static, [u8]> {
+        self.loaded().clone().unwrap_or_default()
+    }
+
+    /// Replaces the file's contents, as an edit in memory does: its size, its lines and its hash follow them, and it
+    /// keeps no modification time.
+    pub(crate) fn replace_contents(&mut self, contents: Cow<'static, [u8]>) {
+        self.size = contents.len() as u32;
+        self.contents = OnceLock::from(Ok(contents));
+        self.lines = OnceLock::new();
+        self.source_hash = OnceLock::new();
+        self.modified_ns = None;
+    }
+
+    /// The starting byte offset of each line of the contents. The first line always starts at offset 0.
+    #[must_use]
+    pub fn lines(&self) -> &[u32] {
+        self.lines.get_or_init(|| line_starts(self.contents()))
+    }
+
+    /// The xxh3-128 of the file's contents, in canonical big-endian order.
+    #[must_use]
+    #[allow(clippy::big_endian_bytes)]
+    pub fn source_hash(&self) -> [u8; 16] {
+        *self.source_hash.get_or_init(|| xxhash_rust::xxh3::xxh3_128(self.contents()).to_be_bytes())
     }
 
     /// Creates a new `File` instance by reading its contents from the filesystem.
@@ -225,7 +414,7 @@ impl File {
     #[inline]
     #[must_use]
     pub fn line_number(&self, offset: u32) -> u32 {
-        self.lines.binary_search(&offset).unwrap_or_else(|next_line| next_line - 1) as u32
+        self.lines().binary_search(&offset).unwrap_or_else(|next_line| next_line - 1) as u32
     }
 
     /// Retrieve the byte offset for the start of the given line.
@@ -240,7 +429,7 @@ impl File {
     #[inline]
     #[must_use]
     pub fn get_line_start_offset(&self, line: u32) -> Option<u32> {
-        self.lines.get(line as usize).copied()
+        self.lines().get(line as usize).copied()
     }
 
     /// Retrieve the byte offset for the end of the given line.
@@ -255,9 +444,9 @@ impl File {
     #[inline]
     #[must_use]
     pub fn get_line_end_offset(&self, line: u32) -> Option<u32> {
-        match self.lines.get(line as usize + 1) {
+        match self.lines().get(line as usize + 1) {
             Some(&end) => Some(end - 1),
-            None if line as usize == self.lines.len() - 1 => Some(self.size),
+            None if line as usize == self.lines().len() - 1 => Some(self.size),
             _ => None,
         }
     }
@@ -276,7 +465,7 @@ impl File {
     pub fn column_number(&self, offset: u32) -> u32 {
         let line = self.line_number(offset) as usize;
 
-        offset - self.lines[line]
+        offset - self.lines()[line]
     }
 }
 

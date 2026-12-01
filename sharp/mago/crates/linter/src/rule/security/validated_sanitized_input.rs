@@ -197,7 +197,7 @@ impl LintRule for ValidatedSanitizedInputRule {
     }
 
     fn check<'arena>(&self, ctx: &mut LintContext<'_, 'arena>, node: Node<'_, 'arena>) {
-        let Some(contents) = ctx.source_file.contents.get(node.span().to_range_usize()) else {
+        let Some(contents) = ctx.source_file.contents().get(node.span().to_range_usize()) else {
             return;
         };
 

@@ -126,7 +126,7 @@ type IncrementalScan<Snapshot> = ((FileId, CodebaseMetadata, Snapshot, Vec<mago_
 /// file's state a write replaced, as it sees a codebase entry's.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct FileState {
-    content_hash: u64,
+    content_hash: [u8; 16],
     /// What each PHP# call of the file runs, by the call's range in order, as the file's last analysis resolved it,
     /// once no `lowering_input` holds it: until then that input's map is the one copy. The file's part holds it apart
     /// from the state, as [`WrittenCallTargets`] writes it.
@@ -230,12 +230,6 @@ fn part_name(file_id: FileId) -> Vec<u8> {
     format!("{:016x}", file_id.as_u64()).into_bytes()
 }
 
-/// The hash of a file's `contents` its state keeps, by which an analysis tells the files that changed since the last.
-#[must_use]
-pub fn content_hash(contents: &[u8]) -> u64 {
-    xxhash_rust::xxh3::xxh3_64(contents)
-}
-
 /// What each PHP# call of a file runs, by the call's range, in order of the range, with no spare capacity.
 type CallTargets = Box<[((u32, u32), Box<[CallTarget]>)]>;
 
@@ -335,7 +329,7 @@ pub fn saved_call_targets(
     objects: &Objects,
     root: ObjectId,
     file: &str,
-) -> Result<Option<(u64, SavedCallTargets)>, OrchestratorError> {
+) -> Result<Option<([u8; 16], SavedCallTargets)>, OrchestratorError> {
     let not_read = |error: std::io::Error| {
         OrchestratorError::General(format!("The analysis's part of {file} can't be read: {error}."))
     };
@@ -348,7 +342,7 @@ pub fn saved_call_targets(
         return Ok(None);
     };
     let bytes = objects.read_blob(id).map_err(not_read)?;
-    let (owner, _) = bincode::serde::decode_from_slice::<Option<(FileId, SavedCallTargets, u64)>, _>(
+    let (owner, _) = bincode::serde::decode_from_slice::<Option<(FileId, SavedCallTargets, [u8; 16])>, _>(
         &bytes,
         bincode::config::standard(),
     )
@@ -441,7 +435,7 @@ type DeclaredReturns = StableMap<(Word, Word), Option<TypeMetadata>, FixedState>
 /// holds none twice.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 struct HostedFile {
-    content_hash: Option<u64>,
+    content_hash: Option<[u8; 16]>,
     entry_keys: Option<CodebaseEntryKeys>,
     unreconciled_analysis_issues: Option<IssueCollection>,
     analysis_issues: Option<IssueCollection>,
@@ -1311,7 +1305,12 @@ impl IncrementalAnalysisService {
         };
         let mut autoloaded = Vec::with_capacity(state.autoloaded.len());
         for path in &state.autoloaded {
-            let Some(file) = self.autoloader.as_ref().map(|autoloader| autoloader.file_at(path)).transpose()?.flatten()
+            let Some(file) = self
+                .autoloader
+                .as_ref()
+                .map(|autoloader| autoloader.read(path, |id| self.database.get(&id).ok()))
+                .transpose()?
+                .flatten()
             else {
                 return Ok(false);
             };
@@ -1423,7 +1422,13 @@ impl IncrementalAnalysisService {
         let mut served = Vec::new();
         let mut gone = false;
         for path in hosted.iter().flat_map(|hosted| &hosted.project.autoloaded) {
-            match self.autoloader.as_ref().map(|autoloader| autoloader.file_at(path)).transpose()?.flatten() {
+            match self
+                .autoloader
+                .as_ref()
+                .map(|autoloader| autoloader.read(path, |id| self.database.get(&id).ok()))
+                .transpose()?
+                .flatten()
+            {
                 Some(file) => served.push(file),
                 None => gone = true,
             }
@@ -1597,7 +1602,7 @@ impl IncrementalAnalysisService {
             .iter_mut()
             .filter(|(file_id, state)| declaring.contains(file_id) || logs.read_any(&state.reads.extension, classes))
             .map(|(file_id, state)| {
-                state.content_hash = 0;
+                state.content_hash = [0; 16];
                 *file_id
             })
             .collect())
@@ -1988,7 +1993,7 @@ impl IncrementalAnalysisService {
                 .into_par_iter()
                 .zip(taken)
                 .map_init(LocalArena::new, |arena, (file, taken)| {
-                    let content_hash = content_hash(&file.contents);
+                    let content_hash = file.source_hash();
                     let (metadata, codebase_scan, namespace_classes, reached) =
                         match taken.filter(|scan| scan.file == file) {
                             Some(Scan { metadata, namespace_classes, reached, .. }) => {
@@ -2139,7 +2144,7 @@ impl IncrementalAnalysisService {
         for (_, _, metadata, _, _) in per_file_results.iter().filter(|(file, ..)| file.is_standard_library) {
             self.library_scan.extend(metadata.clone());
         }
-        let staged: Vec<(FileId, u64, CodebaseEntryKeys, Vec<mago_word::Word>)> = per_file_results
+        let staged: Vec<(FileId, [u8; 16], CodebaseEntryKeys, Vec<mago_word::Word>)> = per_file_results
             .into_iter()
             .map(|(file, content_hash, metadata, _, named)| {
                 let declared_keys = metadata.extract_owned_keys(&metadata);
@@ -2306,7 +2311,7 @@ impl IncrementalAnalysisService {
 
         let mut changed_files = Vec::new();
         let mut unchanged_file_ids = Vec::with_capacity(source_files.len());
-        let mut file_hashes: HashMap<FileId, u64> = HashMap::default();
+        let mut file_hashes: HashMap<FileId, [u8; 16]> = HashMap::default();
 
         // Detect deleted files (present in cache but no longer in database)
         let mut current_file_ids: HashSet<FileId> = source_files.iter().map(|f| f.id).collect();
@@ -2326,7 +2331,7 @@ impl IncrementalAnalysisService {
 
             for file in &source_files {
                 if hint_set.contains(&file.id) || !self.file_states.contains_key(&file.id) {
-                    let hash = content_hash(&file.contents);
+                    let hash = file.source_hash();
                     file_hashes.insert(file.id, hash);
 
                     if let Some(prev_state) = self.file_states.get(&file.id) {
@@ -2353,10 +2358,10 @@ impl IncrementalAnalysisService {
                 }
             }
         } else {
-            let all_hashes: HashMap<FileId, u64> = source_files
+            let all_hashes: HashMap<FileId, [u8; 16]> = source_files
                 .par_iter()
                 .map(|file| {
-                    let hash = content_hash(&file.contents);
+                    let hash = file.source_hash();
                     (file.id, hash)
                 })
                 .collect();
@@ -2613,7 +2618,7 @@ impl IncrementalAnalysisService {
                 }
 
                 for file in &served {
-                    file_hashes.insert(file.id, content_hash(&file.contents));
+                    file_hashes.insert(file.id, file.source_hash());
                     current_file_ids.insert(file.id);
                 }
                 self.database.extend(served.iter().cloned());
@@ -3428,7 +3433,7 @@ impl IncrementalAnalysisService {
                 self.database.get(file_id).is_ok_and(|file| {
                     members.iter().any(|member| {
                         let member = member.as_bytes();
-                        file.contents.windows(member.len()).any(|word| word.eq_ignore_ascii_case(member))
+                        file.contents().windows(member.len()).any(|word| word.eq_ignore_ascii_case(member))
                     })
                 })
             })
@@ -4299,7 +4304,7 @@ fn files_with_a_refused_bound(codebase: &CodebaseMetadata, declared: &WordSet) -
 
 /// A file's scan: the file, the hash of its contents, the metadata it declares, what the codebase scan plan captures of
 /// it, and each class-like of its namespace that would win over a default class-like it names.
-type FileScan = (Arc<File>, u64, CodebaseMetadata, Option<CodebaseScanFile>, Vec<Word>);
+type FileScan = (Arc<File>, [u8; 16], CodebaseMetadata, Option<CodebaseScanFile>, Vec<Word>);
 
 /// The first scan of each file an analysis from scratch scanned, and the settings it scanned them with.
 ///

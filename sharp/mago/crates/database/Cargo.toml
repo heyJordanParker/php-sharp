@@ -22,6 +22,7 @@ globset = { workspace = true }
 serde = { workspace = true, features = ["rc"], optional = true }
 serde_json = { workspace = true, optional = true, features = ["preserve_order"] }
 rayon = { workspace = true }
+xxhash-rust = { workspace = true }
 notify = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]

@@ -151,7 +151,7 @@ impl MoveCommand {
                         .is_some_and(|((own, _), old)| own == old));
             let namespace =
                 if moves { Some(target.as_str()) } else { source.namespace.as_ref().map(|(name, _)| name.as_str()) };
-            let contents = String::from_utf8_lossy(&source.file.contents).into_owned();
+            let contents = String::from_utf8_lossy(source.file.contents()).into_owned();
             let unimported = apply(&contents, &edits(source, namespace, &declared, &moved, renamed, &BTreeMap::new()));
             let moved_file =
                 File::ephemeral(Cow::Owned(source.file.name.to_vec()), Cow::Owned(unimported.into_bytes()));
@@ -435,7 +435,7 @@ fn rebinding_imports(
         )));
     }
 
-    let contents = source.file.contents.as_ref();
+    let contents = source.file.contents();
     let namespace = source.namespace.as_ref().map_or("", |(namespace, _)| namespace.as_str());
     let mut needed = BTreeMap::new();
     for ((span, before, _), (_, after, _)) in source.names.iter().zip(&rebound.names) {
@@ -463,7 +463,7 @@ fn rebinding_imports(
 /// another import of `needed` takes too. Each names the file as `shown`, the line, and the name.
 fn import_clashes(source: &Source, rebound: &Source, needed: &BTreeMap<String, Span>, shown: &str) -> Vec<String> {
     let short = |class: &str| class.rsplit('\\').next().unwrap_or(class).to_owned();
-    let rebound_contents = rebound.file.contents.as_ref();
+    let rebound_contents = rebound.file.contents();
     let rebound_text = |span: Span| {
         String::from_utf8_lossy(&rebound_contents[span.start.offset as usize..span.end.offset as usize]).into_owned()
     };
@@ -519,7 +519,7 @@ fn edits(
     let new_name = |class: &str| moved.get(&class.to_ascii_lowercase()).map(|(_, new)| new.clone());
     let in_namespace = |class: &str| class.rsplit_once('\\').map_or("", |(of, _)| of) == namespace.unwrap_or_default();
     let written = |class: &str| if source.is_sharp { dotted(class) } else { class.to_owned() };
-    let contents = source.file.contents.as_ref();
+    let contents = source.file.contents();
     let text = |span: Span| {
         String::from_utf8_lossy(&contents[span.start.offset as usize..span.end.offset as usize]).into_owned()
     };
@@ -652,7 +652,7 @@ fn string_mentions(
     rewritten: &str,
     moved: &Moved,
 ) -> Vec<String> {
-    let contents = source.file.contents.as_ref();
+    let contents = source.file.contents();
     let moved_to = |offset: usize| {
         let before: usize =
             edits.iter().filter(|(_, end, _)| *end as usize <= offset).map(|(_, _, text)| text.len()).sum();

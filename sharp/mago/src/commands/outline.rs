@@ -30,7 +30,6 @@ use mago_names::binding::php_method_name;
 use mago_names::resolver::NameResolver;
 use mago_objects::ObjectId;
 use mago_objects::Objects;
-use mago_orchestrator::service::incremental_analysis::content_hash;
 use mago_orchestrator::service::incremental_analysis::saved_call_targets;
 use mago_sharp_bridge::unit;
 use mago_span::HasSpan;
@@ -236,7 +235,7 @@ impl SavedAnalysis {
         };
 
         Ok(match saved_call_targets(&self.objects, self.tree, &name)? {
-            Some((hash, targets)) if hash == content_hash(contents) => targets.into_iter().collect(),
+            Some((hash, targets)) if hash == unit::source_hash(contents) => targets.into_iter().collect(),
             _ => HashMap::new(),
         })
     }
@@ -509,8 +508,8 @@ impl<'ast, 'arena> Outliner<'ast, 'arena> {
 
     fn position(&self, offset: u32) -> Position {
         let line = self.file.line_number(offset);
-        let start = self.file.lines[line as usize] as usize;
-        let before = String::from_utf8_lossy(&self.file.contents[start..offset as usize]);
+        let start = self.file.lines()[line as usize] as usize;
+        let before = String::from_utf8_lossy(&self.file.contents()[start..offset as usize]);
 
         Position { line, character: before.encode_utf16().count() as u32 }
     }
@@ -520,7 +519,7 @@ impl<'ast, 'arena> Outliner<'ast, 'arena> {
     }
 
     fn text(&self, start: u32, end: u32) -> String {
-        String::from_utf8_lossy(&self.file.contents[start as usize..end as usize]).trim_end().to_owned()
+        String::from_utf8_lossy(&self.file.contents()[start as usize..end as usize]).trim_end().to_owned()
     }
 
     /// A name the resolver gives, in PHP's form, in the file's language: `Paging.Order` in PHP#.

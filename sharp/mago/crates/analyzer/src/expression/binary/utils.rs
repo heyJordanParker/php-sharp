@@ -508,7 +508,7 @@ pub(crate) fn refuse_non_int_operands(
     operator: Span,
     operands: &[(&Expression<'_>, &TUnion)],
 ) -> Option<TUnion> {
-    let written = String::from_utf8_lossy(&context.source_file.contents[operator.to_range_usize()]).into_owned();
+    let written = String::from_utf8_lossy(&context.source_file.contents()[operator.to_range_usize()]).into_owned();
     let note = "PHP# gives `|`, `&`, `^`, `~`, `<<`, `>>` and their compound forms to `int` only.";
 
     if let [(lhs, lhs_type), (rhs, rhs_type)] = operands

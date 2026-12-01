@@ -2896,7 +2896,7 @@ impl<'body, 'program> Body<'body, 'program> {
 
     /// The source text at `span`, as messages quote it.
     fn source(&self, span: Span) -> String {
-        let contents = &self.checked.file().contents;
+        let contents = self.checked.file().contents();
         let text = contents.get(span.start.offset as usize..span.end.offset as usize).unwrap_or_default();
 
         String::from_utf8_lossy(text).into_owned()

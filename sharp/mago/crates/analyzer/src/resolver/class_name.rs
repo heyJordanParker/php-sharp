@@ -468,7 +468,7 @@ pub(crate) fn report_class_value_of_no_class(
     let issue = match parameter {
         Some(parameter) => type_parameter_of_no_class(parameter, value.span()),
         None => {
-            let written = String::from_utf8_lossy(&context.source_file.contents[value.span().to_range_usize()]);
+            let written = String::from_utf8_lossy(&context.source_file.contents()[value.span().to_range_usize()]);
 
             Issue::error(format!(
                 "`{written}` is a `{}`, and only a class's `Class` {does}.",

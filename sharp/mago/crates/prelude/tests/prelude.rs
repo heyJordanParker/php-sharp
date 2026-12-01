@@ -23,7 +23,7 @@ fn the_database_decodes_alone_as_it_decodes_with_the_whole_prelude() {
     let bytes = bincode::serde::encode_to_vec(&prelude, standard()).expect("the prelude encodes");
 
     let files = |database: &Database<'static>| {
-        database.files().map(|file| (file.name.clone(), file.contents.clone())).collect::<Vec<_>>()
+        database.files().map(|file| (file.name.clone(), file.contents().to_vec())).collect::<Vec<_>>()
     };
     let whole = Prelude::decode(&bytes).expect("the whole prelude decodes");
     let alone = Prelude::decode_database(&bytes).expect("the database decodes alone");

@@ -569,7 +569,7 @@ impl IssueProcessor {
             .into_par_iter()
             .map_init(LocalArena::new, |arena, (file_id, batches)| {
                 let file = read_database.get_ref(&file_id)?;
-                let mut editor = TextEditor::with_safety(&file.contents, safety_threshold);
+                let mut editor = TextEditor::with_safety(file.contents(), safety_threshold);
 
                 let mut skipped_unsafe = 0usize;
                 let mut skipped_potentially_unsafe = 0usize;
@@ -617,7 +617,7 @@ impl IssueProcessor {
                 }
 
                 let fixed_content = editor.finish();
-                if *fixed_content == *file.contents {
+                if *fixed_content == *file.contents() {
                     return Ok((false, skipped_unsafe, skipped_potentially_unsafe, bugs));
                 }
 
@@ -629,7 +629,7 @@ impl IssueProcessor {
                     let format_status = orchestrator.format_file_in(&ephemeral_file, arena)?;
 
                     match format_status {
-                        FileFormatStatus::Unchanged => ephemeral_file.contents.into_owned(),
+                        FileFormatStatus::Unchanged => ephemeral_file.contents().to_vec(),
                         FileFormatStatus::Changed(new_content) => new_content,
                         FileFormatStatus::FailedToParse(issue) => {
                             tracing::warn!(
@@ -638,7 +638,7 @@ impl IssueProcessor {
                                 issue.message
                             );
 
-                            ephemeral_file.contents.into_owned()
+                            ephemeral_file.contents().to_vec()
                         }
                     }
                 } else {

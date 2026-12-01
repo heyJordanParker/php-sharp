@@ -106,7 +106,7 @@ impl<'ctx, 'ast, 'arena> Context<'ctx, 'ast, 'arena> {
     pub fn get_code_snippet(&self, span: impl HasSpan) -> &'ctx [u8] {
         let s = span.span();
 
-        &self.source_file.contents[s.start.offset as usize..s.end.offset as usize]
+        &self.source_file.contents()[s.start.offset as usize..s.end.offset as usize]
     }
 
     /// Reports a semantic issue with the given `Issue`.
