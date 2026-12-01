@@ -71,4 +71,4 @@ The repository is open source, so commits, pull requests and docs never name a c
 
 ## 6. Report
 
-The final reply is the report, sent once the batch's last issue is pushed. For each issue it names the commit, lists each acceptance criterion with the command you ran and the output you observed, then each failure outside the brief that a run of this batch hit, with its command and output.
+Once pushed, send the report with `cmod sessions send php# "<report>"` to the maintainer, then end with it. Per issue: the commit, each acceptance criterion with the command you ran and its output, then each failure outside the brief this batch hit, with its command and output.
