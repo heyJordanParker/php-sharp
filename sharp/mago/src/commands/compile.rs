@@ -1379,9 +1379,9 @@ fn holds_compiled(
     database: &Database<'_>,
     files: &HashSet<FileId>,
 ) -> bool {
-    let lowered: Vec<Arc<File>> =
-        database.files().filter(|file| files.contains(&file.id) && is_lowered(file)).collect();
-    let stamps = unit::Stamps::new(root);
+    let loaded: Vec<Arc<File>> = database.files().collect();
+    let stamps = unit::Stamps::new(root, loaded.iter().map(Arc::as_ref));
+    let lowered: Vec<&Arc<File>> = loaded.iter().filter(|file| files.contains(&file.id) && is_lowered(file)).collect();
 
     lowered.par_iter().all(|file| {
         let Ok(Some(compiled)) = host_compiled_path(root, folder, sources, file) else {

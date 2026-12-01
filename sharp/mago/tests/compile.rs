@@ -3828,7 +3828,7 @@ fn every_compiled_file_is_current_after_a_compile() {
 
     for name in ["app/Environment.sharp", "app/Order.sharp", "app/Report.sharp", MONEY_PATH] {
         let bytes = std::fs::read(compiled(root, name)).unwrap();
-        assert!(!inputs_changed(&Stamps::new(&std::fs::canonicalize(root).unwrap()), &bytes).unwrap(), "{name}");
+        assert!(!inputs_changed(&Stamps::new(&std::fs::canonicalize(root).unwrap(), []), &bytes).unwrap(), "{name}");
     }
 }
 
@@ -3858,7 +3858,7 @@ fn a_compiled_file_goes_stale_only_when_a_file_it_reads_changes() {
     );
     let root = std::fs::canonicalize(root).unwrap();
     let stale =
-        |name: &str| inputs_changed(&Stamps::new(&root), &std::fs::read(compiled(&root, name)).unwrap()).unwrap();
+        |name: &str| inputs_changed(&Stamps::new(&root, []), &std::fs::read(compiled(&root, name)).unwrap()).unwrap();
 
     for alias_file in ["public/wp/aliases.php", "public/wp/rapid.php"] {
         compile_succeeds(&root);

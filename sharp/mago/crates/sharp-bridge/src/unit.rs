@@ -549,23 +549,31 @@ pub fn stamp(root: &Path, path: &[u8]) -> Result<Option<Input>, DatabaseError> {
 
 /// The stamps of one run, each input's and each folder's taken once and shared by every compiled file it checks.
 ///
-/// Each input's [`stamp`], and the names in each folder an input is in, are taken the first time the run asks for them,
-/// as salsa reads each input once per revision. A run makes a table of its own, so it sees each file as it is when the
-/// run first reads it, and no table is kept after its run.
+/// The loader's bytes stamp every file the run loaded, as [`loaded_stamp`] gives it, so the run reads no loaded file
+/// again. Those stamps are fixed before the run checks any file, so they are read with no lock. Each other input's
+/// [`stamp`], and the names in each folder such an input is in, are taken the first time the run asks for them, as salsa
+/// reads each input once per revision. A run makes a table of its own, so it sees each file as it is when the run first
+/// reads it, and no table is kept after its run.
 pub struct Stamps {
     /// The root the inputs' paths are under.
     root: PathBuf,
-    /// The stamp of each input path the run asked for.
-    inputs: Mutex<HashMap<Vec<u8>, Option<Input>>>,
+    /// The stamp of each file the run loaded, by its path.
+    loaded: HashMap<Vec<u8>, Input>,
+    /// The stamp of each other input path the run asked for, taken from the disk.
+    taken: Mutex<HashMap<Vec<u8>, Option<Input>>>,
     /// The names in each folder the run looked in, or none for a folder that is not there.
     folders: Mutex<HashMap<PathBuf, Option<Arc<HashSet<OsString>>>>>,
 }
 
 impl Stamps {
-    /// A run's table of the inputs under `root`, which holds no stamp yet.
+    /// A run's table of the inputs under `root`, which holds the [`loaded_stamp`] of each of the run's `loaded` files
+    /// that has one, under its name.
     #[must_use]
-    pub fn new(root: &Path) -> Self {
-        Self { root: root.to_path_buf(), inputs: Mutex::default(), folders: Mutex::default() }
+    pub fn new<'files>(root: &Path, loaded: impl IntoIterator<Item = &'files File>) -> Self {
+        let loaded =
+            loaded.into_iter().filter_map(|file| loaded_stamp(file).map(|input| (input.path.clone(), input))).collect();
+
+        Self { root: root.to_path_buf(), loaded, taken: Mutex::default(), folders: Mutex::default() }
     }
 
     /// The root the inputs' paths are under.
@@ -580,11 +588,14 @@ impl Stamps {
     ///
     /// Returns the error of reading the file or the folder, other than its absence.
     pub fn stamp(&self, path: &[u8]) -> Result<Option<Input>, DatabaseError> {
-        if let Some(stamped) = self.inputs.lock().unwrap_or_else(PoisonError::into_inner).get(path) {
+        if let Some(loaded) = self.loaded.get(path) {
+            return Ok(Some(loaded.clone()));
+        }
+        if let Some(stamped) = self.taken.lock().unwrap_or_else(PoisonError::into_inner).get(path) {
             return Ok(stamped.clone());
         }
         let stamped = stamp_in(&self.root, path, &|full| self.folder_holds_name(full))?;
-        self.inputs.lock().unwrap_or_else(PoisonError::into_inner).insert(path.to_vec(), stamped.clone());
+        self.taken.lock().unwrap_or_else(PoisonError::into_inner).insert(path.to_vec(), stamped.clone());
 
         Ok(stamped)
     }
