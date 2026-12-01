@@ -377,6 +377,32 @@ def backlog():
             "to an outcome or close it, this tick:\n" + "\n".join(lines))
 
 
+def retro():
+    """The 4-hour retro's state: when log.md last recorded one, and each retro entry in intake with a box left
+    unchecked. The language owner, 12-01: "make sure our 4-hour retros are running as instructed & are properly
+    automated", when the 06:2xZ retro's findings 1 to 11 sat unworked for 4 hours with nothing showing it."""
+    lines = []
+    with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/log.md"), encoding="utf-8") as fh:
+        stamps = re.findall(r"^\s*- (\d\d)-(\d\d) (\d\d):(\d\d)Z retro\b", fh.read(), re.MULTILINE)
+    now = datetime.datetime.now(datetime.timezone.utc)
+    if stamps:
+        month, day, hour, minute = map(int, stamps[-1])
+        age = (now - now.replace(month=month, day=day, hour=hour, minute=minute, second=0, microsecond=0)).total_seconds() / 3600
+        if age > 4.5:
+            lines.append(f"RETRO, ACT FIRST: log.md's last retro line is {age:.1f} h old, past the 4-hour cadence. Check "
+                         "CronList for `Maintainer retro` at `17 */4 * * *`, recreate it if missing, and run one now.")
+    else:
+        lines.append("RETRO, ACT FIRST: log.md records no retro. Run one now.")
+    with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/intake.md"), encoding="utf-8") as fh:
+        for entry in re.split(r"(?m)^(?=## )", fh.read()):
+            heading = entry.split("\n", 1)[0]
+            open_boxes = len(re.findall(r"(?m)^\s*- \[ \]", entry))
+            if heading.startswith("## Retro") and open_boxes:
+                lines.append(f"RETRO, ACT FIRST: {heading[3:60]} has {open_boxes} unworked box(es): verify and fix each "
+                             "finding at its SOP step this tick (SKILL.md section 4).")
+    return "\n".join(lines) + "\n\n" if lines else ""
+
+
 def runtime():
     """The runtime table: each server's CPU per HTTP request against the goal server's, from runtime.json, which the
     maintainer writes from each runtime measurement it rules on. The language owner, 12-01: "your reports should
@@ -522,7 +548,7 @@ def main():
                  "TICK INPUT STALE: this tick's prompt is more than its name. Recreate the tick: `CronList`, "
                  "`CronDelete` the job, then `CronCreate` at `7,37 * * * *` with exactly what "
                  "`python3 .claude/hooks/maintain_tick.py cron-prompt` prints.\n\n")
-        context = f"{stale}{mods_off(event.get('session_id', ''))}{reviews()}{unread()}{unworked(measured)}{lanes()}\n\n{measured}\n\n{speed_entries(measured)}\n{backlog()}\n{upstream_engine()}\n\n{bench}"
+        context = f"{stale}{mods_off(event.get('session_id', ''))}{reviews()}{unread()}{retro()}{unworked(measured)}{lanes()}\n\n{measured}\n\n{speed_entries(measured)}\n{backlog()}\n{upstream_engine()}\n\n{bench}"
         # The language owner, 11-29: the status and its bars reach him on every tick by themselves, so the report goes
         # to him as the hook's systemMessage, which Claude Code shows the person, besides the maintainer's context.
         json.dump({"systemMessage": report(measured), "hookSpecificOutput": {"hookEventName": hook, "additionalContext": context}},

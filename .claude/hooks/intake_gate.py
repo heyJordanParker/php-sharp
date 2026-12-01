@@ -100,9 +100,43 @@ def require_one_in_progress(event: dict) -> None:
         if min(minutes, 1440 - minutes) > 30:
             deny(f"The ruling stamp {hour}:{tens}x is not now: `date -u` is {now:%H:%M}Z. Read the time from `date -u` "
                  "before you write it.")
+    require_ran_reads(event, given.get("new_string", "") if tool == "Edit" else after,
+                      given.get("old_string", "") if tool == "Edit" else before)
     if proposed_red_checks(after) > proposed_red_checks(before):
         deny("A red check is PHP#'s own build, CI or process, which the maintainer decides: it takes no proposal box. "
              "Only a change to what a PHP# program says or means goes to the language owner (TRIAGE.md).")
+
+
+def require_ran_reads(event: dict, added: str, kept: str) -> None:
+    """Refuses a new ruling, verified or root cause box whose first backtick command this session never ran in the last
+    hour. The retro of 12-01 06:2xZ found rulings on #1042, #1391 and #1404 posted from turns that ran no command, and
+    boxes written 7 to 40 seconds after the gate refused a brief, only to pass it. A command matches when one of its
+    arguments of 8 characters or more, as a path, a comment id or a SHA, appears in a Bash call of the session."""
+    box = r"^- \[x\] (?:ruling [^:]+|verified|root cause)[^`\n]*?`([^`]+)`"
+    new = set(re.findall(box, added, re.MULTILINE)) - set(re.findall(box, kept, re.MULTILINE))
+    transcript = Path(event.get("transcript_path") or "")
+    if not new or not transcript.is_file():
+        return
+    since = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=1)
+    ran = []
+    for line in transcript.read_text(errors="replace").splitlines()[-4000:]:
+        try:
+            record = json.loads(line)
+            at = datetime.datetime.fromisoformat(record.get("timestamp", "").replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if at < since:
+            continue
+        for part in (record.get("message") or {}).get("content") or []:
+            if isinstance(part, dict) and part.get("type") == "tool_use" and part.get("name") == "Bash":
+                ran.append(part.get("input", {}).get("command", ""))
+    calls = "\n".join(ran)
+    for command in new:
+        tokens = [word.strip("'\"") for word in command.split()[1:] if len(word.strip("'\"")) >= 8]
+        if tokens and not any(token in calls for token in tokens):
+            deny(f"The box's command `{command}` ran nowhere in this session in the last hour. Run it, read its output, "
+                 "then write the box from what it showed (TRIAGE.md: each box holds the maintainer's own command "
+                 "from that turn).")
 
 
 def proposed_red_checks(text: str) -> int:
