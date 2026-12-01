@@ -1054,15 +1054,16 @@ impl<'body, 'program> Body<'body, 'program> {
 
     /// Whether the field `field`, of the declared type `r#type`, holds equal values in `a` and `b`, two values of the
     /// struct `class`, by the field's own `==`, spec section 19. An implementer of a sealed interface reads it through
-    /// the interface's accessor. The type is read as the codex populates a declared type, as [`Body::populated`] reads
-    /// it.
-    pub(crate) fn fields_equal(&mut self, span: Span, class: &[u8], field: &[u8], r#type: &TUnion) -> String {
-        let Some(populated) = r#type.types.iter().map(|atomic| self.populated(atomic)).collect::<Option<Vec<_>>>()
-        else {
-            return self.unmodeled(span, "the class operator `==`".to_owned(), issues::CLASS_OPERATOR);
-        };
-        let r#type = TUnion::from_vec(populated);
-
+    /// the interface's accessor. A field that `nests` the struct inside `List`s, `Map`s' values and nullables compares
+    /// by the `DecidableEq` the struct's written block gives. Any other type is read as the codex populates a declared
+    /// type, as [`Body::populated`] reads it.
+    pub(crate) fn fields_equal(
+        &mut self,
+        span: Span,
+        class: &[u8],
+        (field, nests): (&[u8], bool),
+        r#type: &TUnion,
+    ) -> String {
         let mut values = Vec::new();
         for side in ["a", "b"] {
             values.push(match self.sealed(span, class) {
@@ -1074,6 +1075,14 @@ impl<'body, 'program> Body<'body, 'program> {
                 None => format!("{side}.{}", names::identifier(field)),
             });
         }
+        if nests {
+            return format!("({} == {})", values[0], values[1]);
+        }
+        let Some(populated) = r#type.types.iter().map(|atomic| self.populated(atomic)).collect::<Option<Vec<_>>>()
+        else {
+            return self.unmodeled(span, "the class operator `==`".to_owned(), issues::CLASS_OPERATOR);
+        };
+        let r#type = TUnion::from_vec(populated);
 
         self.equal(span, (&r#type, &r#type), (&values[0], &values[1]), false)
     }
@@ -2887,7 +2896,7 @@ impl<'body, 'program> Body<'body, 'program> {
 
     /// The source text at `span`, as messages quote it.
     fn source(&self, span: Span) -> String {
-        let contents = &self.checked.file().contents;
+        let contents = self.checked.file().contents();
         let text = contents.get(span.start.offset as usize..span.end.offset as usize).unwrap_or_default();
 
         String::from_utf8_lossy(text).into_owned()

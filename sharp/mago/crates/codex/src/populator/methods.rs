@@ -82,7 +82,10 @@ pub fn inherit_methods_from_parent(
         }
     }
 
-    for (method_name_lc, declaring_method_id) in &parent_metadata.inheritable_method_ids {
+    for (method_name_lc, declaring_method_id) in &parent_metadata.declaring_method_ids {
+        if parent_metadata.uninheritable_method_names.contains(method_name_lc) {
+            continue;
+        }
         let key = child_key(*method_name_lc, declaring_method_id);
         let included = !excluded.contains(method_name_lc);
         if included && (!method_name_lc.eq(&word("__construct")) || parent_metadata.flags.has_consistent_constructor())
@@ -141,7 +144,9 @@ pub fn inherit_methods_from_parent(
                     .is_none_or(|visibility| !visibility.is_private());
 
             if is_inheritable {
-                metadata.inheritable_method_ids.insert(aliased_method_name, *declaring_method_id);
+                metadata.uninheritable_method_names.remove(&aliased_method_name);
+            } else {
+                metadata.uninheritable_method_names.insert(aliased_method_name);
             }
         };
 

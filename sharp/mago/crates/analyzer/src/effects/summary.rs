@@ -592,7 +592,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
     }
 
     fn text(&self, span: Span) -> Word {
-        word(&self.context.source_file.contents[span.start.offset as usize..span.end.offset as usize])
+        word(&self.context.source_file.contents()[span.start.offset as usize..span.end.offset as usize])
     }
 
     /// The roots of a value: whose state changing the value changes.

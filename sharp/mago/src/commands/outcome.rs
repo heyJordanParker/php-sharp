@@ -25,7 +25,7 @@ impl CommandOutcome {
         for file_id in file_ids {
             let file = database.get_ref(&file_id)?;
             let mut hasher = DefaultHasher::new();
-            file.contents.hash(&mut hasher);
+            file.contents().hash(&mut hasher);
             outcome.changed_files.insert(file_id, hasher.finish());
         }
 

@@ -79,7 +79,6 @@ use crate::exclusion::Exclusion;
 use crate::file::File;
 use crate::file::FileId;
 use crate::file::FileType;
-use crate::file::line_starts;
 use crate::operation::FilesystemOperation;
 
 mod utils;
@@ -322,10 +321,7 @@ impl<'config> Database<'config> {
         };
 
         if let Some(file) = Arc::get_mut(arc) {
-            file.contents = new_contents;
-            file.modified_ns = None;
-            file.size = file.contents.len() as u32;
-            file.lines = line_starts(file.contents.as_ref());
+            file.replace_contents(new_contents);
         } else {
             // other Arc clones exist (e.g., from a ReadDatabase snapshot).
             // Create a new File with updated contents and replace the Arc.
@@ -371,7 +367,7 @@ impl<'config> Database<'config> {
             match change {
                 Change::Add(file) => {
                     if write_to_disk && let Some(path) = &file.path {
-                        fs_operations.push(FilesystemOperation::Write(path.clone(), file.contents.clone()));
+                        fs_operations.push(FilesystemOperation::Write(path.clone(), file.owned_contents()));
                     }
 
                     self.add(file);
@@ -676,7 +672,7 @@ mod tests {
         assert_eq!(project.len(), 3);
         let shared = project.get_by_name(b"shared.php").unwrap();
         assert_eq!(shared.file_type, FileType::Host);
-        assert_eq!(shared.contents.as_ref(), b"project");
+        assert_eq!(shared.contents(), b"project");
 
         let builtin = project.get_by_name(b"builtin.php").unwrap();
         assert_eq!(builtin.file_type, FileType::Builtin);
@@ -693,7 +689,7 @@ mod tests {
 
         assert!(database.update(id, Cow::Borrowed(b"b")));
         assert!(database.get(&id).unwrap().is_standard_library);
-        assert_eq!(snapshot.get(&id).unwrap().contents.as_ref(), b"a");
+        assert_eq!(snapshot.get(&id).unwrap().contents(), b"a");
     }
 
     /// The modification time the loader read belongs to the bytes it read, so an update drops it, with a snapshot

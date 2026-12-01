@@ -1,4 +1,4 @@
-use foldhash::fast::RandomState;
+use foldhash::fast::FixedState;
 use indexmap::IndexMap;
 use mago_php_version::PHPVersion;
 use mago_php_version::PHPVersionRange;
@@ -35,7 +35,7 @@ use crate::visibility::Visibility;
 
 /// Type alias for template types stored in metadata.
 /// Maps template parameter names to their defining entity and constraint type.
-pub type TemplateTypes = IndexMap<Word, GenericTemplate, RandomState>;
+pub type TemplateTypes = IndexMap<Word, GenericTemplate, FixedState>;
 
 /// Contains comprehensive metadata for a PHP class-like structure (class, interface, trait, enum).
 ///
@@ -75,8 +75,8 @@ pub struct ClassLikeMetadata {
     pub template_readonly: WordSet,
     pub template_variance: Vec<Variance>,
     pub template_extended_offsets: WordMap<Vec<TUnion>>,
-    pub template_extended_parameters: WordMap<IndexMap<Word, TUnion, RandomState>>,
-    pub template_extended_parameter_paths: WordMap<Vec<IndexMap<Word, TUnion, RandomState>>>,
+    pub template_extended_parameters: WordMap<IndexMap<Word, TUnion, FixedState>>,
+    pub template_extended_parameter_paths: WordMap<Vec<IndexMap<Word, TUnion, FixedState>>>,
     pub template_type_extends_count: WordMap<usize>,
     pub template_type_implements_count: WordMap<usize>,
     pub template_type_uses_count: WordMap<usize>,
@@ -100,8 +100,10 @@ pub struct ClassLikeMetadata {
     pub static_pseudo_methods: WordSet,
     pub declaring_method_ids: WordMap<MethodIdentifier>,
     pub appearing_method_ids: WordMap<MethodIdentifier>,
-    pub inheritable_method_ids: WordMap<MethodIdentifier>,
-    pub overridden_method_ids: WordMap<IndexMap<Word, MethodIdentifier, RandomState>>,
+    /// The names in `declaring_method_ids` a child doesn't inherit: each private method that is not a constructor, a
+    /// `__clone` or a trait's, and each private method it took from a trait.
+    pub uninheritable_method_names: WordSet,
+    pub overridden_method_ids: WordMap<IndexMap<Word, MethodIdentifier, FixedState>>,
     /// The PHP# laws the class-like states, spec section 28, by lowercase name: each a static function-like that
     /// returns `bool`. A law is never one of `methods`, so no method rule reaches it.
     #[cfg_attr(feature = "serde", serde(default))]
@@ -268,7 +270,7 @@ impl ClassLikeMetadata {
             direct_parent_class: None,
             require_extends: WordSet::default(),
             require_implements: WordSet::default(),
-            inheritable_method_ids: WordMap::default(),
+            uninheritable_method_names: WordSet::default(),
             enum_type: None,
             struct_backing_type: None,
             inheritable_property_ids: WordMap::default(),
@@ -490,7 +492,7 @@ impl ClassLikeMetadata {
     #[inline]
     pub fn extend_template_extended_parameters(
         &mut self,
-        template_extended_parameters: WordMap<IndexMap<Word, TUnion, RandomState>>,
+        template_extended_parameters: WordMap<IndexMap<Word, TUnion, FixedState>>,
     ) {
         self.template_extended_parameters.extend(template_extended_parameters);
     }
@@ -509,7 +511,7 @@ impl ClassLikeMetadata {
     /// Records one complete parameterization of `ancestor` (a single inheritance
     /// path), de-duplicating against parameterizations already recorded.
     #[inline]
-    pub fn record_template_extended_path(&mut self, ancestor: Word, parameters: IndexMap<Word, TUnion, RandomState>) {
+    pub fn record_template_extended_path(&mut self, ancestor: Word, parameters: IndexMap<Word, TUnion, FixedState>) {
         if parameters.is_empty() {
             return;
         }
@@ -961,9 +963,7 @@ impl ClassLikeMetadata {
                     if let Some(id) = patch.appearing_method_ids.get(method_name) {
                         self.appearing_method_ids.insert(*method_name, *id);
                     }
-                    if let Some(id) = patch.inheritable_method_ids.get(method_name) {
-                        self.inheritable_method_ids.insert(*method_name, *id);
-                    }
+                    self.take_inheritability(patch, *method_name);
                 }
             } else if !self.methods.contains(method_name) {
                 patch.issues.push(
@@ -992,13 +992,23 @@ impl ClassLikeMetadata {
             if let Some(id) = patch.appearing_method_ids.get(name) {
                 self.appearing_method_ids.insert(*name, *id);
             }
-            if let Some(id) = patch.inheritable_method_ids.get(name) {
-                self.inheritable_method_ids.insert(*name, *id);
-            }
+            self.take_inheritability(patch, *name);
         }
 
         self.pseudo_methods.extend(patch.pseudo_methods.iter().copied());
         self.static_pseudo_methods.extend(patch.static_pseudo_methods.iter().copied());
+    }
+
+    /// Makes the method `name` the patch declares as inheritable here as it is in the patch.
+    fn take_inheritability(&mut self, patch: &ClassLikeMetadata, name: Word) {
+        if !patch.declaring_method_ids.contains_key(&name) {
+            return;
+        }
+        if patch.uninheritable_method_names.contains(&name) {
+            self.uninheritable_method_names.insert(name);
+        } else {
+            self.uninheritable_method_names.remove(&name);
+        }
     }
 
     /// Refines type annotations on existing properties. New properties are rejected unless
@@ -1163,7 +1173,7 @@ impl ClassLikeMetadata {
         self.overridden_property_ids.shrink_to_fit();
         self.appearing_method_ids.shrink_to_fit();
         self.declaring_method_ids.shrink_to_fit();
-        self.inheritable_method_ids.shrink_to_fit();
+        self.uninheritable_method_names.shrink_to_fit();
         self.overridden_method_ids.shrink_to_fit();
         self.laws.shrink_to_fit();
         self.attributes.shrink_to_fit();
@@ -1278,7 +1288,6 @@ mod tests {
         patch.methods.insert(method_override);
         patch.declaring_method_ids.insert(method_override, MethodIdentifier::new(class_name, method_override));
         patch.appearing_method_ids.insert(method_override, MethodIdentifier::new(class_name, method_override));
-        patch.inheritable_method_ids.insert(method_override, MethodIdentifier::new(class_name, method_override));
 
         let inherited: WordSet = once(method_override).collect();
         vendored.apply_patch(&mut patch, &inherited);
@@ -1297,7 +1306,7 @@ mod tests {
             vendored.appearing_method_ids.get(&method_override),
             Some(&MethodIdentifier::new(class_name, method_override)),
         );
-        assert!(vendored.inheritable_method_ids.contains_key(&method_override));
+        assert!(!vendored.uninheritable_method_names.contains(&method_override));
 
         // No warning: patch overrides of inherited methods are expected and intentional.
         assert!(issues.is_empty(), "{issues:?}");
@@ -1313,7 +1322,6 @@ mod tests {
         patch.pseudo_methods.insert(pseudo);
         patch.declaring_method_ids.insert(pseudo, MethodIdentifier::new(class_name, pseudo));
         patch.appearing_method_ids.insert(pseudo, MethodIdentifier::new(class_name, pseudo));
-        patch.inheritable_method_ids.insert(pseudo, MethodIdentifier::new(class_name, pseudo));
 
         vendored.apply_patch(&mut patch, &WordSet::default());
         let issues = patch.issues;
@@ -1322,7 +1330,7 @@ mod tests {
         assert!(vendored.pseudo_methods.contains(&pseudo));
         assert!(vendored.declaring_method_ids.contains_key(&pseudo));
         assert!(vendored.appearing_method_ids.contains_key(&pseudo));
-        assert!(vendored.inheritable_method_ids.contains_key(&pseudo));
+        assert!(!vendored.uninheritable_method_names.contains(&pseudo));
 
         // Must not appear as a real method.
         assert!(!vendored.methods.contains(&pseudo));

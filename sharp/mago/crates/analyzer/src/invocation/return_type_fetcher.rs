@@ -201,7 +201,7 @@ fn fetch_list_wrap_return_type(
     let source = String::from_utf8_lossy(
         context
             .source_file
-            .contents
+            .contents()
             .get(value.start_offset() as usize..value.end_offset() as usize)
             .unwrap_or_default(),
     );

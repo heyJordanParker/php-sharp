@@ -40,7 +40,8 @@ pub(crate) struct Program<'program> {
     translations: &'program [Translation],
     declarations: HashMap<&'program str, (usize, &'program Declaration)>,
     /// The declarations in a cycle of uses that Lean cannot see end: a recursion that does not get smaller, of methods,
-    /// or of types other than one inductive that holds itself.
+    /// or of types other than one type that holds itself, whose own translation refuses it unless it holds itself only
+    /// inside containers.
     recursive: HashMap<&'program str, Unmodeled>,
     /// The methods in a cycle of calls that each pass a smaller value, which Lean sees end by their measure.
     terminating: HashSet<&'program str>,
@@ -99,7 +100,7 @@ impl<'program> Program<'program> {
                 continue;
             }
             if let [only] = part.as_slice()
-                && declarations[only].1.role == Role::Inductive
+                && declarations[only].1.role.is_type()
             {
                 continue;
             }

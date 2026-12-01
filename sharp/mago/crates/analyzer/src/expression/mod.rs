@@ -2390,7 +2390,8 @@ fn report_case_patterns_without_php(
     });
     let mut reported = false;
     for (hint, fields) in case_patterns {
-        let written = BytesDisplay(&context.source_file.contents[hint.start.offset as usize..hint.end.offset as usize]);
+        let written =
+            BytesDisplay(&context.source_file.contents()[hint.start.offset as usize..hint.end.offset as usize]);
         let message = match names.case_fields(hint) {
             // A dotted name of a class that is no case has the error `report_dotted_types` gives where it is read.
             None if context

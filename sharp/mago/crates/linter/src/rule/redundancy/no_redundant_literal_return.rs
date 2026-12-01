@@ -245,7 +245,7 @@ impl LintRule for NoRedundantLiteralReturnRule {
                     edits.push(TextEdit::replace(return_span, replacement));
                 } else {
                     let if_span = if_stmt.span();
-                    let delete_end = find_next_non_whitespace(ctx.source_file.contents.as_ref(), if_span.end_offset());
+                    let delete_end = find_next_non_whitespace(ctx.source_file.contents(), if_span.end_offset());
                     edits.push(TextEdit::delete(if_span.start_offset()..delete_end));
                 }
             });

@@ -934,6 +934,13 @@ pub enum Node<'ast, 'arena> {
     ClassLikeConstantMissingSelector(Span),
 }
 
+/// Whether [`Node::for_each_descendant`] visits the children of the node it just passed to its callback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Descend {
+    Yes,
+    No,
+}
+
 impl<'ast, 'arena> Node<'ast, 'arena> {
     /// Applies `f` to this node and every node below it, children before their parent and siblings in order, and
     /// collects what it returns. It walks with a stack of its own rather than recursion, so a tree as deep as a PHP sum
@@ -958,11 +965,32 @@ impl<'ast, 'arena> Node<'ast, 'arena> {
 
             pending.push((node, true));
             let first_child = pending.len();
-            node.visit_children(|child| pending.push((child, false)));
+            node.visit_children(&mut |child| pending.push((child, false)));
             pending[first_child..].reverse();
         }
 
         result
+    }
+
+    /// Calls `f` with this node, then with each node below it in pre-order, siblings in document order. A node `f`
+    /// answers with [`Descend::No`] has none of its children visited. It walks with a stack of its own, as
+    /// [`Self::filter_map`] does. Each search of a subtree compiles only this loop for its closure, where each
+    /// `MutWalker` compiled every `walk_*` body for itself (#1394); `f` stays generic, since a `dyn` callback costs an
+    /// indirect call on every node, as `benchmark/experiments/11-29-1274-visit-children-once.md` measured.
+    pub fn for_each_descendant<F>(&self, mut f: F)
+    where
+        F: FnMut(Node<'ast, 'arena>) -> Descend,
+    {
+        let mut pending = vec![*self];
+        while let Some(node) = pending.pop() {
+            if f(node) == Descend::No {
+                continue;
+            }
+
+            let first_child = pending.len();
+            node.visit_children(&mut |child| pending.push(child));
+            pending[first_child..].reverse();
+        }
     }
 
     #[inline]
@@ -1343,10 +1371,9 @@ impl<'ast, 'arena> Node<'ast, 'arena> {
         }
     }
 
-    pub fn visit_children<F>(&self, mut f: F)
-    where
-        F: FnMut(Node<'ast, 'arena>),
-    {
+    /// Calls `f` with each child of this node, in order. `f` is a trait object, so the match below compiles once, in
+    /// mago-syntax, rather than once for each closure that calls it in each crate (#1394).
+    pub fn visit_children(&self, f: &mut dyn FnMut(Node<'ast, 'arena>)) {
         match &self {
             Node::Program(node) => {
                 for node in node.statements.as_slice() {
@@ -3409,7 +3436,7 @@ impl<'ast, 'arena> Node<'ast, 'arena> {
     #[must_use]
     pub fn children(&self) -> Vec<Node<'ast, 'arena>> {
         let mut children = vec![];
-        self.visit_children(|child| children.push(child));
+        self.visit_children(&mut |child| children.push(child));
         children
     }
 }

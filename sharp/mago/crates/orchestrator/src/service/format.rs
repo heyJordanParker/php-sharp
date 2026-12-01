@@ -75,7 +75,7 @@ impl FormatService {
 
         match formatter.format_file(file) {
             Ok(formatted_content) => {
-                if file.contents == formatted_content {
+                if file.contents() == formatted_content {
                     Ok(FileFormatStatus::Unchanged)
                 } else {
                     Ok(FileFormatStatus::Changed(formatted_content.to_vec()))
@@ -112,7 +112,7 @@ impl FormatService {
                 .with_parser_settings(context.parser_settings);
             let status = match formatter.format_file(&file) {
                 Ok(formatted_content) => {
-                    if file.contents == formatted_content {
+                    if file.contents() == formatted_content {
                         FileFormatStatus::Unchanged
                     } else {
                         FileFormatStatus::Changed(formatted_content.to_vec())
@@ -167,7 +167,7 @@ impl FormatService {
                 .with_parser_settings(context.parser_settings);
             let status = match formatter.format_file(&file) {
                 Ok(formatted_content) => {
-                    if file.contents == formatted_content {
+                    if file.contents() == formatted_content {
                         FileFormatStatus::Unchanged
                     } else {
                         FileFormatStatus::Changed(formatted_content.to_vec())

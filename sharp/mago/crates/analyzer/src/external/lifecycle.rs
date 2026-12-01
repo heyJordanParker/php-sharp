@@ -164,7 +164,7 @@ pub struct FileAnalysisSnapshot {
     encoded_target_source: Box<[Value]>,
     encoded_target_analysis: Box<[Value]>,
     encoded_types: Box<[Value]>,
-    expression_types: HashMap<(u32, u32), Range<usize>>,
+    expression_types: std::collections::HashMap<(u32, u32), Range<usize>, foldhash::fast::FixedState>,
     inferred_return_types: Vec<Range<usize>>,
     inferred_yield_key_types: Vec<Range<usize>>,
     inferred_yield_value_types: Vec<Range<usize>>,
@@ -292,7 +292,7 @@ fn build_node_analysis_plan<'ast, 'arena>(
         }
 
         let start = stack.len();
-        node.visit_children(|child| stack.push(child));
+        node.visit_children(&mut |child| stack.push(child));
         stack[start..].reverse();
     }
 
@@ -351,7 +351,7 @@ pub(super) fn analyzed_names(
             }
         }
 
-        node.visit_children(|child| stack.push(child));
+        node.visit_children(&mut |child| stack.push(child));
     }
 
     names
@@ -528,8 +528,10 @@ impl FileAnalysisSnapshot {
 
         let mut writer = ValueWriter::new();
         let mut type_handles = Vec::new();
-        let mut expression_types =
-            HashMap::with_capacity_and_hasher(artifacts.expression_types.len(), foldhash::fast::RandomState::default());
+        let mut expression_types = std::collections::HashMap::with_capacity_and_hasher(
+            artifacts.expression_types.len(),
+            foldhash::fast::FixedState::default(),
+        );
         for (span, union) in &artifacts.expression_types {
             expression_types.insert(
                 *span,
@@ -1119,7 +1121,7 @@ pub(super) fn encode_after_file_analysis_request(
         backend,
         node_analysis_requirements
             .is_some_and(NodeAnalysisRequirements::includes_source_text)
-            .then_some(file.contents.as_ref()),
+            .then_some(file.contents()),
     )?;
     Ok(writer.finish())
 }
@@ -1149,8 +1151,7 @@ pub(super) fn encode_after_file_analysis_batch_request(
                             session.generation()
                         ))
                     })?
-                    .contents
-                    .as_ref(),
+                    .contents(),
             )
         } else {
             None
@@ -1606,7 +1607,7 @@ pub(super) fn handle_analysis_query(
                     ))
                 })?;
 
-            writer.write_bytes(&source.contents)?;
+            writer.write_bytes(source.contents())?;
             file.write_source_snapshot(&mut writer)?;
         }
         value => return Err(protocol(format!("unknown analysis query operation {value}"))),
@@ -2131,7 +2132,7 @@ mod tests {
                 true,
             )
             .expect("the file should snapshot");
-            let code = &analysis.file().contents;
+            let code = analysis.file().contents();
             let mut named = analyzed_names(analysis.program, analysis.names, analysis.codebase)
                 .into_iter()
                 .map(|(start, end, name, binding)| {

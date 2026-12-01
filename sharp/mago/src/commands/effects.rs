@@ -83,7 +83,7 @@ impl EffectsCommand {
                 continue;
             };
             let written = String::from_utf8_lossy(
-                &file.contents[declaration.span.start.offset as usize..declaration.span.end.offset as usize],
+                &file.contents()[declaration.span.start.offset as usize..declaration.span.end.offset as usize],
             );
             let target = written
                 .trim_start_matches("extern")

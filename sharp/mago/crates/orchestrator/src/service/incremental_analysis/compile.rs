@@ -1378,7 +1378,7 @@ impl IncrementalAnalysisService {
                 let mut reads = reads.of(file);
                 reads.inlined = unit.inlined().to_vec();
                 reads.function_types = unit.function_types().to_vec();
-                let key = key(checker, source_hash(&file.contents), &reads);
+                let key = key(checker, file.source_hash(), &reads);
                 let next = CompiledFile {
                     key,
                     inlined: reads.inlined.into_iter().map(|read| read.name).collect(),
@@ -1393,7 +1393,7 @@ impl IncrementalAnalysisService {
                 }
                 let inputs = stamped(file, &paths);
                 let stamps = stamps_hash(declarations_hash, &inputs, standard_library);
-                let bytes = encode(unit, &file.contents, key, declarations_hash, &inputs, checker, standard_library);
+                let bytes = encode(unit, file.contents(), key, declarations_hash, &inputs, checker, standard_library);
 
                 Ok((
                     file,
@@ -1482,7 +1482,7 @@ impl IncrementalAnalysisService {
             })
             .collect();
 
-        key(checker, source_hash(&file.contents), &current)
+        key(checker, file.source_hash(), &current)
     }
 
     /// Refuses each plain PHP file that declares a class extending or implementing a PHP# type that it doesn't satisfy,
@@ -2794,9 +2794,9 @@ mod tests {
 
             Ok(database.get(&FileId::new(path)).ok().map(|file| Input {
                 path: path.to_vec(),
-                size: file.contents.len() as u64,
+                size: u64::from(file.size),
                 mtime_ns: 0,
-                hash: source_hash(&file.contents),
+                hash: file.source_hash(),
                 declarations_hash: [0; 16],
             }))
         }
@@ -4507,16 +4507,17 @@ mod tests {
             service.codebase.safe_symbol_members.clear();
             let unchanged: Vec<FileId> = files.iter().copied().filter(|file_id| *file_id != edited.id).collect();
             let pass_reads = super::super::pass_reads(&service.pass_reads);
-            let file_reads: Vec<(Word, &HashSet<SymbolIdentifier>)> = unchanged
-                .iter()
-                .filter_map(|file_id| {
-                    Some((
-                        mago_word::word(name(file_id).as_bytes()),
-                        &service.file_states.get(file_id)?.reads.extension,
-                    ))
-                })
-                .flat_map(|(name, reads)| [(name, &*reads.issues.symbols), (name, &*reads.code.symbols)])
-                .collect();
+            let file_reads: Vec<(Word, &std::collections::HashSet<SymbolIdentifier, foldhash::fast::FixedState>)> =
+                unchanged
+                    .iter()
+                    .filter_map(|file_id| {
+                        Some((
+                            mago_word::word(name(file_id).as_bytes()),
+                            &service.file_states.get(file_id)?.reads.extension,
+                        ))
+                    })
+                    .flat_map(|(name, reads)| [(name, &*reads.issues.symbols), (name, &*reads.code.symbols)])
+                    .collect();
             let (mut invalid_files, extension_symbol_changed) = service.codebase.mark_safe_symbols(
                 &diff,
                 &service.native_symbol_references,

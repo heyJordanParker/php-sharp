@@ -1251,7 +1251,7 @@ fn function_type_effects<'a>(code: &'a str, hint: &Hint) -> Vec<&'a str> {
         panic!("expected a function type, got {hint:#?}");
     };
     let mut effects = Vec::new();
-    Node::FunctionHint(function).visit_children(|child| {
+    Node::FunctionHint(function).visit_children(&mut |child| {
         if let Node::Uses(uses) = child {
             effects.extend(uses.names.iter().map(|name| source(code, name)));
         }
@@ -7193,7 +7193,7 @@ fn emit_raises_the_expression_after_it() {
 /// Every readonly type in `node`, as its source, in source order.
 fn readonly_types<'a>(code: &'a str, node: Node<'_, '_>) -> Vec<&'a str> {
     let mut found = Vec::new();
-    node.visit_children(|child| {
+    node.visit_children(&mut |child| {
         if let Node::ReadonlyHint(readonly) = child {
             assert_eq!(readonly.readonly.value, b"readonly", "a readonly type starts at its keyword");
             found.push(source(code, readonly));

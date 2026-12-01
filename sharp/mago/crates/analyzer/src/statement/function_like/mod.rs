@@ -520,7 +520,7 @@ pub fn analyze_function_like<'ctx, 'ast, 'arena>(
 ) -> Result<AnalysisArtifacts, AnalysisError> {
     let mut previous_type_resolution_context = std::mem::replace(
         &mut context.type_resolution_context,
-        function_like_metadata.type_resolution_context.clone().unwrap_or_default(),
+        function_like_metadata.type_resolution_context.as_deref().cloned().unwrap_or_default(),
     );
 
     let mut artifacts =
@@ -1741,7 +1741,7 @@ fn get_narrowed_return_type_text(
 ) -> Option<String> {
     let start = return_span.start_offset() as usize;
     let end = return_span.end_offset() as usize;
-    let source_text = std::str::from_utf8(context.source_file.contents.get(start..end)?).ok()?;
+    let source_text = std::str::from_utf8(context.source_file.contents().get(start..end)?).ok()?;
 
     // PHP writes a nullable type `?int`, and PHP# writes it `int?`.
     let (mut nullable_marker, rest) = if let Some(rest) = source_text.strip_prefix('?') {

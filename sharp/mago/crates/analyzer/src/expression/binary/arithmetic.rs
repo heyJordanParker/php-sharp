@@ -126,7 +126,7 @@ fn report_join(context: &mut Context<'_, '_>, artifacts: &AnalysisArtifacts, cha
 /// one value, as `count + 1` in `count + 1 + " items"`.
 fn template_of(context: &Context<'_, '_>, artifacts: &AnalysisArtifacts, operands: &[&Expression<'_>]) -> String {
     let source =
-        |span: Span| String::from_utf8_lossy(&context.source_file.contents[span.to_range_usize()]).into_owned();
+        |span: Span| String::from_utf8_lossy(&context.source_file.contents()[span.to_range_usize()]).into_owned();
     let numbers = operands
         .iter()
         .take_while(|operand| {

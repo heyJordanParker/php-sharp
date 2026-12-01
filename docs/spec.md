@@ -7808,7 +7808,7 @@ public class StoreService { … }       // compiles: StoreService.sharp declares
 public class StoreHelper { … }        // compile error: move StoreHelper to StoreHelper.sharp
 ```
 
-Plain PHP files keep `.php` and `<?php`, and the two call each other freely. Composer's autoloader tries `.sharp` after `.php`.
+Plain PHP files keep `.php` and `<?php`, and the two call each other freely. PHP#'s classes are in the class map `mago compile` writes to `.sharp/classmap.php`, which Composer's autoloader looks up before its `.php` folders, so a class runs the moment it compiles.
 
 **A `.sharp` file whose class declares `main` runs as a program.** PHP runs it by its path, as in `php app/Console/Import.sharp data.csv`, or through its `#!` line, as in `./app/Console/Import.sharp data.csv`:
 

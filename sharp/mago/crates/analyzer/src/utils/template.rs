@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use foldhash::HashMap;
-use foldhash::fast::RandomState;
+use foldhash::fast::FixedState;
 use indexmap::IndexMap;
 
 use mago_codex::identifier::method::MethodIdentifier;
@@ -94,12 +94,12 @@ pub fn get_template_types_for_class_member(
     appearing_class_name: Option<Word>,
     calling_class_meta: Option<&ClassLikeMetadata>,
     existing_template_types: &TemplateTypes,
-    class_template_parameters: &IndexMap<Word, Vec<GenericTemplate>, RandomState>,
+    class_template_parameters: &IndexMap<Word, Vec<GenericTemplate>, FixedState>,
 ) -> TemplateLowerBounds {
     let codebase = context.codebase;
 
     // Convert existing_template_types to internal Vec-based format for accumulation
-    let mut template_types: IndexMap<Word, Vec<GenericTemplate>, RandomState> =
+    let mut template_types: IndexMap<Word, Vec<GenericTemplate>, FixedState> =
         existing_template_types.iter().map(|(name, template)| (*name, vec![template.clone()])).collect();
 
     if let Some(declaring_class_meta) = declaring_class_meta {
@@ -217,7 +217,7 @@ pub fn get_template_types_for_class_member(
 pub fn get_generic_parameter_for_offset(
     class_like_name: Word,
     template_name: Word,
-    template_extended_parameters: &WordMap<IndexMap<Word, TUnion, RandomState>>,
+    template_extended_parameters: &WordMap<IndexMap<Word, TUnion, FixedState>>,
     found_generic_parameters: &WordMap<Vec<GenericTemplate>>,
 ) -> TUnion {
     if let Some(result_map) = found_generic_parameters.get(&template_name)

@@ -12,7 +12,7 @@ use mago_reporting::Issue;
 use mago_reporting::Level;
 use mago_span::HasSpan;
 use mago_span::Span;
-use mago_syntax::cst::Inline;
+use mago_syntax::cst::Descend;
 use mago_syntax::cst::MixedUseItemList;
 use mago_syntax::cst::Node;
 use mago_syntax::cst::NodeKind;
@@ -262,15 +262,15 @@ mod utils {
     use mago_allocator::collections::HashSet;
     use mago_database::file::FileId;
     use mago_span::Span;
-    use mago_syntax::walker::MutWalker;
     use mago_word::Word;
     use mago_word::concat_word;
     use mago_word::word;
 
+    use super::Descend;
     use super::HasSpan;
-    use super::Inline;
     use super::LintContext;
     use super::MixedUseItemList;
+    use super::Node;
     use super::Program;
     use super::Statement;
     use super::UseItem;
@@ -461,19 +461,16 @@ mod utils {
     }
 
     pub(super) fn get_inline_contents<'arena>(program: &Program<'arena>) -> Vec<&'arena [u8]> {
-        struct InlineWalker<'arena> {
-            contents: Vec<&'arena [u8]>,
-        }
-
-        impl<'arena> MutWalker<'_, 'arena, ()> for InlineWalker<'arena> {
-            fn walk_in_inline(&mut self, inline: &'_ Inline<'arena>, (): &mut ()) {
-                self.contents.push(inline.value);
+        let mut contents = Vec::new();
+        Node::Program(program).for_each_descendant(|node| {
+            if let Node::Inline(inline) = node {
+                contents.push(inline.value);
             }
-        }
 
-        let mut walker = InlineWalker { contents: Vec::new() };
-        walker.walk_program(program, &mut ());
-        walker.contents
+            Descend::Yes
+        });
+
+        contents
     }
 
     pub(super) fn build_used_fqn_set<'arena>(

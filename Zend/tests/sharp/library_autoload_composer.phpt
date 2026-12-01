@@ -19,11 +19,11 @@ Error: This project needs the PHP# engine, and this is plain PHP. Install php-sh
 0 .sharp files included
 == other native bodies
 booted, with no library class declared
-class map handed to Composer: []
-Error: This project's PHP# library is 0.1.0, and the PHP# engine is <engine version>. Install PHP# 0.1.0, or require heyjordanparker/php-sharp-composer <engine version>.
+class map handed to Composer: ["App\\Clock"]
+CompileError: This project's PHP# library was built for another PHP# engine than <engine version>. Require heyjordanparker/php-sharp-composer <engine version>, or install the PHP# engine the library was built for.
 0 .sharp files included
 == a missing native body
 booted, with no library class declared
-class map handed to Composer: []
-Error: This project's PHP# library is 0.1.0, and the PHP# engine is <engine version>. Install PHP# 0.1.0, or require heyjordanparker/php-sharp-composer <engine version>.
+class map handed to Composer: ["App\\Clock"]
+CompileError: This project's PHP# library was built for another PHP# engine than <engine version>. Require heyjordanparker/php-sharp-composer <engine version>, or install the PHP# engine the library was built for.
 0 .sharp files included

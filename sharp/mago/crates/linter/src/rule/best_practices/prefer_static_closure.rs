@@ -198,7 +198,7 @@ fn requires_this_binding(root: Node<'_, '_>) -> bool {
             _ => {}
         }
 
-        node.visit_children(|child| stack.push(child));
+        node.visit_children(&mut |child| stack.push(child));
     }
 
     false

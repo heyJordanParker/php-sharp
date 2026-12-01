@@ -184,7 +184,7 @@ fn compute_new_name(name: &str) -> Cow<'_, str> {
 }
 
 fn get_method_indent<'arena>(ctx: &LintContext<'_, 'arena>, method: &Method<'arena>) -> String {
-    let source: &[u8] = ctx.source_file.contents.as_ref();
+    let source: &[u8] = ctx.source_file.contents();
     let start = method.span().start_offset() as usize;
     let line_start = memchr::memrchr(b'\n', &source[..start]).map_or(0, |pos| pos + 1);
 

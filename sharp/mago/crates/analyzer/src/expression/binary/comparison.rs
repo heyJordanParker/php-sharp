@@ -2329,7 +2329,7 @@ fn written_null_pattern(context: &Context<'_, '_>, binary: &Binary<'_>) -> Optio
         .patterns
         .iter()
         .find_map(|(is, pattern)| written_words(pattern, is.iter().map(|is| is.value).collect(), value))?;
-    let words = leading.into_iter().chain([&context.source_file.contents[value.to_range_usize()]]);
+    let words = leading.into_iter().chain([&context.source_file.contents()[value.to_range_usize()]]);
 
     Some(words.map(String::from_utf8_lossy).collect::<Vec<_>>().join(" "))
 }

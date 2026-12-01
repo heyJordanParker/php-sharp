@@ -246,7 +246,7 @@ impl Translator<'_, '_> {
             let text = format!("protected def {key} : Prop :=\n  {}", parts.join(" ∧\n  "));
             let (_, body_uses, unmodeled) = body.finish();
             uses.extend(body_uses);
-            let source = &self.checked.file().contents;
+            let source = self.checked.file().contents();
             let claim_text = source
                 .get(law.claim.span().start.offset as usize..law.claim.span().end.offset as usize)
                 .map(|claim| String::from_utf8_lossy(claim).into_owned())

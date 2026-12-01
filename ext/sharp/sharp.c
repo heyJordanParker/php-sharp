@@ -13504,18 +13504,20 @@ ZEND_FUNCTION(Sharp_Internal_includeGlobal)
 }
 
 /* Adds the module whose file is at path, if one is, to bindings once: under each namespace and service id, a list of
- * its rows after those of the modules read before it. A module that throws as it loads is read again next time. */
-static void sharp_container_read(const char *path, HashTable *bindings)
+ * its rows after those of the modules read before it. A module that throws as it loads is read again next time.
+ * Returns false when this read found no file at path. */
+static bool sharp_container_read(const char *path, HashTable *bindings)
 {
 	size_t length = strlen(path);
 	if (zend_hash_str_exists(&SHARP_G(container_modules), path, length)) {
-		return;
+		return true;
 	}
 
 	zval rows;
 	ZVAL_UNDEF(&rows);
 	zend_stat_t status = {0};
-	if (VCWD_STAT(path, &status) == 0) {
+	bool found = VCWD_STAT(path, &status) == 0;
+	if (found) {
 		zend_file_handle handle;
 		zend_stream_init_filename(&handle, path);
 		zend_op_array *op_array = zend_compile_file(&handle, ZEND_REQUIRE);
@@ -13543,7 +13545,7 @@ static void sharp_container_read(const char *path, HashTable *bindings)
 	}
 	if (EG(exception) || Z_TYPE(rows) != IS_ARRAY) {
 		zval_ptr_dtor(&rows);
-		return;
+		return found;
 	}
 
 	HashTable module;
@@ -13564,14 +13566,17 @@ static void sharp_container_read(const char *path, HashTable *bindings)
 		zend_hash_next_index_insert_new(Z_ARRVAL_P(modules), list);
 	} ZEND_HASH_FOREACH_END();
 	zend_hash_destroy(&module);
+
+	return found;
 }
 
 /* Reads the standard library's module, once, before any other module and any binding is read, so a request that
- * resolves no service never needs it compiled. */
+ * resolves no service never needs it compiled. Its first read throws when no file is at its path. */
 static void sharp_container_read_library(void)
 {
-	if (SHARP_G(container_library)) {
-		sharp_container_read(ZSTR_VAL(SHARP_G(container_library)), &SHARP_G(container_bindings));
+	zend_string *library = SHARP_G(container_library);
+	if (library && !sharp_container_read(ZSTR_VAL(library), &SHARP_G(container_bindings))) {
+		zend_throw_error(NULL, "Sharp\\Internal\\readModule: no module file at %s", ZSTR_VAL(library));
 	}
 }
 
@@ -14012,7 +14017,8 @@ ZEND_FUNCTION(Sharp_Internal_runScoped)
 }
 
 /* Spec section 32: the standard library's autoloader names the library's module, whose file is at path. The container
- * reads it at its first module lookup, before any other module, so autoload.php loads before anything is compiled. */
+ * reads it at its first module lookup, before any other module, so autoload.php loads before anything is compiled and
+ * touches no file. */
 ZEND_FUNCTION(Sharp_Internal_readModule)
 {
 	zend_string *path;
@@ -14021,11 +14027,6 @@ ZEND_FUNCTION(Sharp_Internal_readModule)
 		Z_PARAM_PATH_STR(path)
 	ZEND_PARSE_PARAMETERS_END();
 
-	zend_stat_t status = {0};
-	if (VCWD_STAT(ZSTR_VAL(path), &status) != 0) {
-		zend_throw_error(NULL, "Sharp\\Internal\\readModule: no module file at %s", ZSTR_VAL(path));
-		RETURN_THROWS();
-	}
 	if (SHARP_G(container_library)) {
 		zend_string_release(SHARP_G(container_library));
 	}

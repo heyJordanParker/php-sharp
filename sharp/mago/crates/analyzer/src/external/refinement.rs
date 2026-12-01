@@ -400,11 +400,11 @@ fn apply_class_like(
                 continue;
             };
 
-            let mut context = function_like.type_resolution_context.clone().unwrap_or_default();
+            let mut context = function_like.type_resolution_context.as_deref().cloned().unwrap_or_default();
             for (template_name, definition) in &class_templates {
                 context = context.with_template_definition(*template_name, vec![definition.clone()]);
             }
-            function_like.type_resolution_context = Some(context);
+            function_like.type_resolution_context = Some(Box::new(context));
         }
     }
 
@@ -446,13 +446,13 @@ fn apply_signature(
         unwritten(host, &part, &template.bound.type_union, template.bound.span, INVALID_TEMPLATE_TAG)
     });
     if !templates.is_empty() {
-        let mut context = function_like.type_resolution_context.clone().unwrap_or_default();
+        let mut context = function_like.type_resolution_context.as_deref().cloned().unwrap_or_default();
         for template in templates {
             let definition = GenericTemplate::new(GenericParent::FunctionLike(key), template.bound.type_union);
             function_like.add_template_type(template.name, definition.clone());
             context = context.with_template_definition(template.name, vec![definition]);
         }
-        function_like.type_resolution_context = Some(context);
+        function_like.type_resolution_context = Some(Box::new(context));
     }
 
     for (name, refined) in signature.parameters {
@@ -503,11 +503,11 @@ fn apply_signature(
             )));
         }
         let span = function_like.name_span.unwrap_or(function_like.span);
-        function_like.return_from_body = Some(
+        function_like.return_from_body = Some(Box::new(
             issue
                 .with_annotation(Annotation::primary(span))
                 .with_help("Declare the relationship with #[Type(of: ...)] when its body cannot be read."),
-        );
+        ));
     }
 
     if let Some(refined) = signature.this {
@@ -520,7 +520,8 @@ fn apply_signature(
         match refused.filter(|_| sharp) {
             Some(issue) => function_like.issues.push(issue),
             None => {
-                function_like.refined_this_type = Some(TypeMetadata::from_docblock(refined.type_union, refined.span))
+                function_like.refined_this_type =
+                    Some(Box::new(TypeMetadata::from_docblock(refined.type_union, refined.span)));
             }
         }
     }

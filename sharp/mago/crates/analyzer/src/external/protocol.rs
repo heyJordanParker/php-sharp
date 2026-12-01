@@ -8,8 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 
-use foldhash::HashSet;
-use foldhash::fast::RandomState;
+use foldhash::fast::FixedState;
 
 use mago_algebra::assertion_set::Conjunction;
 use mago_allocator::LocalArena;
@@ -380,7 +379,7 @@ pub(super) fn decode_initialization_response(
         }
 
         let stub_count = reader.read_count("external stubs", MAXIMUM_STUBS)?;
-        let mut filenames = HashSet::with_capacity_and_hasher(stub_count, RandomState::default());
+        let mut filenames = std::collections::HashSet::with_capacity_and_hasher(stub_count, FixedState::default());
         for _ in 0..stub_count {
             let filename = non_empty(reader.read_bytes("external stub filename")?.to_vec(), "external stub filename")?;
             if filename.contains(&0) {
@@ -796,7 +795,7 @@ where
             return Err(protocol(format!("{description} {index} has unknown requirements {requirements:#04x}")));
         }
         let targets = read_targets(reader, description, index, read_target)?;
-        let mut unique = HashSet::with_capacity_and_hasher(targets.len(), RandomState::default());
+        let mut unique = std::collections::HashSet::with_capacity_and_hasher(targets.len(), FixedState::default());
         if targets.iter().any(|target| !unique.insert(target)) {
             return Err(protocol(format!("{description} {index} contains a duplicate target")));
         }
@@ -1234,7 +1233,7 @@ pub(super) fn encode_issue_filter_request(
     }
 
     writer.write_bytes(&file.name)?;
-    writer.write_bytes(&file.contents)?;
+    writer.write_bytes(file.contents())?;
     writer.write_u32(u32::try_from(issues.len()).map_err(|_| protocol("more than u32::MAX issues to filter"))?);
     for issue in issues {
         write_issue_filter_candidate(&mut writer, issue, file, session)?;
@@ -1399,7 +1398,7 @@ fn encode_invocation<'type_info>(
         let value = argument.value();
         let expression = value
             .map(HasSpan::span)
-            .and_then(|span| source_file.contents.get(span.start.offset as usize..span.end.offset as usize))
+            .and_then(|span| source_file.contents().get(span.start.offset as usize..span.end.offset as usize))
             .unwrap_or_default();
         // Each argument as the target receives it, as a plugin's provider reads it: a `Map` or a `Set` PHP# passes to
         // plain PHP as the PHP array it crosses into, spec section 12, which is plain PHP's type.
@@ -3014,7 +3013,7 @@ where
     let allows_named_arguments = reader.read_bool("allows named arguments flag")?;
     let count = reader.read_count("effective callable parameters", MAXIMUM_TYPE_MEMBERS)?;
     let mut parameters = Vec::with_capacity(count);
-    let mut names = HashSet::with_capacity_and_hasher(count, RandomState::default());
+    let mut names = std::collections::HashSet::with_capacity_and_hasher(count, FixedState::default());
     let mut optional = false;
     for index in 0..count {
         let name = if let Some(name) = reader.read_optional_bytes("effective callable parameter name")? {
@@ -3391,7 +3390,7 @@ fn handle_parse_request(
     let mut writer = message_writer(PARSE_RESPONSE);
     writer.write_u64(generation);
     writer.write_bytes(&file.name)?;
-    writer.write_bytes(&file.contents)?;
+    writer.write_bytes(file.contents())?;
     snapshot.write_values_to(&mut writer).map_err(|error| {
         protocol(format!("failed to encode parsed `{}`: {error}", String::from_utf8_lossy(&file.name)))
     })?;
@@ -4156,6 +4155,7 @@ fn validate_provider_indices(
 pub(super) mod testing {
     use std::sync::LazyLock;
 
+    use foldhash::HashSet;
     use mago_allocator::LocalArena;
     use mago_codex::populator::populate_codebase;
     use mago_codex::scanner::scan_program;
@@ -4519,7 +4519,7 @@ pub(super) mod testing {
     /// The span of the first `call` in the analyzed file, a call as its code writes it.
     fn call_span(analysis: &Analysis<'_, '_>, call: &str) -> Span {
         let file = analysis.file();
-        let start = std::str::from_utf8(&file.contents).unwrap().find(call).unwrap() as u32;
+        let start = std::str::from_utf8(file.contents()).unwrap().find(call).unwrap() as u32;
 
         Span::new(file.id, Position::new(start), Position::new(start + call.len() as u32))
     }

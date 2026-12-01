@@ -161,12 +161,12 @@ pub fn apply_update(
     dry_run: bool,
     color_choice: ColorChoice,
 ) -> Result<bool, Error> {
-    if *file.contents == *modified_contents {
+    if file.contents() == modified_contents {
         return Ok(false);
     }
 
     if dry_run {
-        let original = String::from_utf8_lossy(&file.contents);
+        let original = String::from_utf8_lossy(file.contents());
         let modified = String::from_utf8_lossy(modified_contents);
         let patch = diffy::create_patch(&original, &modified);
         let mut formatter = PatchFormatter::new();

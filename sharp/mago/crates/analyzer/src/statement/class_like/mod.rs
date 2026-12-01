@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use foldhash::HashMap;
 use foldhash::HashSet;
-use foldhash::fast::RandomState;
+use foldhash::fast::FixedState;
 use indexmap::IndexMap;
 use itertools::Itertools;
 
@@ -3097,7 +3097,7 @@ fn check_template_parameters<'ctx>(
         && let Some(extended_parameters) = class_like_metadata.template_extended_parameters.get(&parent_metadata.name)
     {
         let mut i = 0;
-        let mut previous_extended_types: IndexMap<Word, Vec<GenericTemplate>, RandomState> = IndexMap::default();
+        let mut previous_extended_types: IndexMap<Word, Vec<GenericTemplate>, FixedState> = IndexMap::default();
 
         for (template_name, _) in &parent_metadata.template_types {
             if let Some(extended_type) = extended_parameters.get(template_name) {
@@ -3713,28 +3713,32 @@ fn check_abstract_method_signatures<'ctx>(
     class_like_metadata: &'ctx ClassLikeMetadata,
     checked_signatures: &mut HashSet<(Word, Word)>,
 ) {
-    for (method_name_atom, overridden_method_ids) in &class_like_metadata.overridden_method_ids {
-        let method_name_str = method_name_atom.as_ref();
+    let codebase = context.codebase;
+    let mut overrides: Vec<_> = class_like_metadata
+        .overridden_method_ids
+        .iter()
+        .filter_map(|(method_name_atom, overridden_method_ids)| {
+            let method_name = word(method_name_atom.as_ref());
+            let declaring_fqcn = class_like_metadata.declaring_method_ids.get(method_name_atom)?.get_class_name();
+            let (method_fqcn, appearing_method) = match codebase.get_method(declaring_fqcn, method_name) {
+                Some(method) => (declaring_fqcn, method),
+                None => {
+                    let appearing_fqcn =
+                        class_like_metadata.appearing_method_ids.get(method_name_atom)?.get_class_name();
 
-        let Some(declaring_method_id) = class_like_metadata.declaring_method_ids.get(method_name_atom) else {
-            continue;
-        };
-
-        let declaring_fqcn = declaring_method_id.get_class_name();
-        let declaring_method_opt = context.codebase.get_method(declaring_fqcn, word(method_name_str));
-
-        let (method_fqcn, appearing_method) = if let Some(method) = declaring_method_opt {
-            (declaring_fqcn, method)
-        } else if let Some(appearing_method_id) = class_like_metadata.appearing_method_ids.get(method_name_atom) {
-            let appearing_fqcn = appearing_method_id.get_class_name();
-            let Some(method) = context.codebase.get_method(appearing_fqcn, word(method_name_str)) else {
-                continue;
+                    (appearing_fqcn, codebase.get_method(appearing_fqcn, method_name)?)
+                }
             };
 
-            (appearing_fqcn, method)
-        } else {
-            continue;
-        };
+            Some((appearing_method.span, method_name_atom, overridden_method_ids, method_fqcn, appearing_method))
+        })
+        .collect();
+    // A class-like's override issues come in the order its methods are declared, by file and then offset, whatever
+    // order its maps filled in.
+    overrides.sort_by_key(|(span, ..)| *span);
+
+    for (_, method_name_atom, overridden_method_ids, method_fqcn, appearing_method) in overrides {
+        let method_name_str = method_name_atom.as_ref();
 
         let overridden_declaring_classes: Vec<Word> =
             overridden_method_ids.values().map(|id| id.get_class_name()).collect();
@@ -4271,7 +4275,7 @@ fn get_substituted_method(
     codebase: &CodebaseMetadata,
     dialect: Dialect,
 ) -> FunctionLikeMetadata {
-    let parameterizations: Vec<&IndexMap<Word, TUnion, RandomState>> =
+    let parameterizations: Vec<&IndexMap<Word, TUnion, FixedState>> =
         match class_like_metadata.template_extended_parameter_paths.get(&parent_class_name) {
             Some(paths) if !paths.is_empty() => paths.iter().collect(),
             _ => match class_like_metadata.template_extended_parameters.get(&parent_class_name) {

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use foldhash::fast::RandomState;
+use foldhash::fast::FixedState;
 use indexmap::IndexMap;
 
 use mago_word::Word;
@@ -471,7 +471,7 @@ fn handle_template_param_class_substitution(
 }
 
 fn template_types_contains<'tt>(
-    template_types: &'tt IndexMap<Word, Vec<GenericTemplate>, RandomState>,
+    template_types: &'tt IndexMap<Word, Vec<GenericTemplate>, FixedState>,
     parameter_name: Word,
     defining_entity: &GenericParent,
 ) -> Option<&'tt TUnion> {
@@ -486,7 +486,7 @@ fn template_types_contains<'tt>(
 #[must_use]
 pub fn get_extended_templated_types<'ty>(
     atomic_type: &'ty TAtomic,
-    extends: &'ty WordMap<IndexMap<Word, TUnion, RandomState>>,
+    extends: &'ty WordMap<IndexMap<Word, TUnion, FixedState>>,
 ) -> Vec<&'ty TAtomic> {
     let mut extra_added_types = Vec::new();
 

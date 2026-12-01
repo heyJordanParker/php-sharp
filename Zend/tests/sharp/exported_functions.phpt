@@ -8,7 +8,7 @@ $package = sys_get_temp_dir() . '/sharp-test-exports-' . getmypid();
 copy(__DIR__ . '/../../../sharp/composer/src/Plugin.php', "$package/src/Plugin.php");
 copy(__DIR__ . '/../../../sharp/composer/native.php', "$package/native.php");
 file_put_contents("$package/vendor/composer/autoload_psr4.php", '<?php return ' . var_export(['Exports\\' => [__DIR__ . '/Exports']], true) . ';');
-// Composer's classes as dumpClassMap reaches them on a dump without an optimized class map.
+// Composer's classes as dumpClassMap reaches them on a dump.
 file_put_contents("$package/dump.php", <<<'PHP'
     <?php
     namespace Composer\Plugin {
@@ -25,6 +25,11 @@ file_put_contents("$package/dump.php", <<<'PHP'
             public function filePutContentsIfModified(string $path, string $content): void
             {
                 file_put_contents($path, $content);
+            }
+
+            public function findShortestPathCode(string $from, string $to, bool $directories, bool $staticCode): string
+            {
+                return var_export($to, true);
             }
         }
     }

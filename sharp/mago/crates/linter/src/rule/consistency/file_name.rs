@@ -6,15 +6,9 @@ use mago_reporting::Issue;
 use mago_reporting::Level;
 use mago_span::HasSpan;
 use mago_span::Span;
-use mago_syntax::cst::Class;
-use mago_syntax::cst::Enum;
-use mago_syntax::cst::Function;
-use mago_syntax::cst::Interface;
+use mago_syntax::cst::Descend;
 use mago_syntax::cst::Node;
 use mago_syntax::cst::NodeKind;
-use mago_syntax::cst::Trait;
-use mago_syntax::walker::MutWalker;
-use mago_syntax::walker::walk_program_mut;
 
 use crate::category::Category;
 use crate::context::LintContext;
@@ -107,8 +101,22 @@ impl LintRule for FileNameRule {
             return;
         };
 
-        let mut collector = DefinitionCollector { class_likes: Vec::new(), functions: Vec::new() };
-        walk_program_mut(&mut collector, program, &mut ());
+        let mut class_likes: Vec<(&'static str, &[u8], Span)> = Vec::new();
+        let mut functions: Vec<(&[u8], Span)> = Vec::new();
+        Node::Program(program).for_each_descendant(|node| {
+            match node {
+                Node::Class(class) => class_likes.push(("Class", class.name.value, class.name.span())),
+                Node::Interface(interface) => {
+                    class_likes.push(("Interface", interface.name.value, interface.name.span()));
+                }
+                Node::Trait(r#trait) => class_likes.push(("Trait", r#trait.name.value, r#trait.name.span())),
+                Node::Enum(r#enum) => class_likes.push(("Enum", r#enum.name.value, r#enum.name.span())),
+                Node::Function(function) => functions.push((function.name.value, function.name.span())),
+                _ => {}
+            }
+
+            Descend::Yes
+        });
 
         let file_name_bytes: &[u8] = ctx.source_file.name.as_ref();
         let file_stem_bytes = match memchr::memrchr(b'/', file_name_bytes) {
@@ -125,8 +133,8 @@ impl LintRule for FileNameRule {
         };
         let file_stem = BytesDisplay(file_stem_bytes);
 
-        if collector.class_likes.len() == 1 {
-            let (kind, name_bytes, span) = collector.class_likes[0];
+        if class_likes.len() == 1 {
+            let (kind, name_bytes, span) = class_likes[0];
             let name = BytesDisplay(name_bytes);
 
             if name_bytes != file_stem_bytes {
@@ -147,8 +155,8 @@ impl LintRule for FileNameRule {
             return;
         }
 
-        if self.cfg.check_functions && collector.class_likes.is_empty() && collector.functions.len() == 1 {
-            let (name_bytes, span) = collector.functions[0];
+        if self.cfg.check_functions && class_likes.is_empty() && functions.len() == 1 {
+            let (name_bytes, span) = functions[0];
             let name = BytesDisplay(name_bytes);
 
             if name_bytes != file_stem_bytes {
@@ -163,32 +171,5 @@ impl LintRule for FileNameRule {
                 ctx.collector.report(issue);
             }
         }
-    }
-}
-
-struct DefinitionCollector<'ast> {
-    class_likes: Vec<(&'static str, &'ast [u8], Span)>,
-    functions: Vec<(&'ast [u8], Span)>,
-}
-
-impl<'ast, 'arena> MutWalker<'ast, 'arena, ()> for DefinitionCollector<'ast> {
-    fn walk_in_class(&mut self, class: &'ast Class<'arena>, _: &mut ()) {
-        self.class_likes.push(("Class", class.name.value, class.name.span()));
-    }
-
-    fn walk_in_interface(&mut self, interface: &'ast Interface<'arena>, _: &mut ()) {
-        self.class_likes.push(("Interface", interface.name.value, interface.name.span()));
-    }
-
-    fn walk_in_trait(&mut self, r#trait: &'ast Trait<'arena>, _: &mut ()) {
-        self.class_likes.push(("Trait", r#trait.name.value, r#trait.name.span()));
-    }
-
-    fn walk_in_enum(&mut self, r#enum: &'ast Enum<'arena>, _: &mut ()) {
-        self.class_likes.push(("Enum", r#enum.name.value, r#enum.name.span()));
-    }
-
-    fn walk_in_function(&mut self, function: &'ast Function<'arena>, _: &mut ()) {
-        self.functions.push((function.name.value, function.name.span()));
     }
 }

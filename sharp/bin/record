@@ -15,12 +15,11 @@ set -euo pipefail
 # started at the epoch seconds <start> and ends now, and exits 0. An empty <peak_mib> is unknown.
 #
 # A line holds the record's id, its parent's, its name and argv, the CARGO_*, RUSTFLAGS and MAGO_* variables it started
-# with, the checkout, branch and commit it ran on, how dirty the tree was (the count of changed paths and the SHA-256 of
-# `git diff HEAD`), the host, its processor model, cores and load, the start and end in UTC, the wall seconds, the
-# CPU-seconds the command and every process it waited for used, its peak memory, which is the largest resident set of
-# any one process the command ran, as the kernel counted it when that process ended, the count benchmark/speed.php's
-# edit peak uses, its exit status, and the CI run and job when one runs it. A container sharp/docker/run starts under it
-# adds the CPU-seconds and the peak memory its cgroup counted, page cache included.
+# with, the checkout, branch and commit it ran on, the host, its processor model, cores and load, the start and end in
+# UTC, the wall seconds, the CPU-seconds the command and every process it waited for used, its peak memory, which is the
+# largest resident set of any one process the command ran, as the kernel counted it when that process ended, the count
+# benchmark/speed.php's edit peak uses, its exit status, and the CI run and job when one runs it. A container
+# sharp/docker/run starts under it adds the CPU-seconds and the peak memory its cgroup counted, page cache included.
 #
 # The command runs under /usr/bin/time, which reads the kernel's account of the command and every process it waited
 # for, `wait4`'s rusage, as the command ends: BSD time's -l on macOS, in bytes, and GNU time's %M on Linux, in KiB. So
@@ -123,30 +122,14 @@ children_cpu() {
 
 # What the run ran on, read before it starts: each fact a failed read leaves unknown, as git in a container whose user
 # doesn't own the checkout leaves the tree's. SHARP_RECORD_TREE carries the tree the top-level record read as
-# `branch:commit:changed:diff_sha256`, since git refuses `:` in a branch's name, and SHARP_RECORD_MACHINE the processor,
-# cores and load the host's first record read. sharp/docker/run passes the tree into a container, which mounts the same
-# checkout, and not the machine, which is another host.
+# `branch:commit`, its branch and commit, since git refuses `:` in a branch's name, and SHARP_RECORD_MACHINE the
+# processor, cores and load the host's first record read. sharp/docker/run passes the tree into a container, which
+# mounts the same checkout, and not the machine, which is another host.
 if [[ -n ${SHARP_RECORD_TREE:-} ]]; then
-  IFS=: read -r branch commit changed diff_sha256 <<< "$SHARP_RECORD_TREE"
+  IFS=: read -r branch commit <<< "$SHARP_RECORD_TREE"
 else
   branch="$(git -C "$root" branch --show-current 2>/dev/null || true)"
   commit="$(git -C "$root" rev-parse HEAD 2>/dev/null || true)"
-  changed=''
-  diff_sha256=''
-  # With --no-optional-locks, status writes no index, so a record never holds the index lock while a lane beside it
-  # stages or commits.
-  if porcelain="$(git -C "$root" --no-optional-locks status --porcelain 2>/dev/null)" \
-    && diff="$(git -C "$root" diff HEAD 2>/dev/null)"; then
-    changed=0
-    if [[ -n $porcelain ]]; then
-      changed="$(wc -l <<< "$porcelain" | tr -d ' ')"
-    fi
-    if command -v sha256sum > /dev/null; then
-      diff_sha256="$(printf '%s' "$diff" | sha256sum | cut -d' ' -f1)"
-    else
-      diff_sha256="$(printf '%s' "$diff" | shasum -a 256 | cut -d' ' -f1)"
-    fi
-  fi
 fi
 host=${HOSTNAME:-}
 separator=$'\x1f'
@@ -212,7 +195,7 @@ else
   # the record that runs it.
   outer_usage=${SHARP_RECORD_USAGE:-}
   export SHARP_RECORD_PARENT="$id" SHARP_RECORDED="$name" SHARP_RECORD_USAGE="$usage_file"
-  export SHARP_RECORD_TREE="$branch:$commit:$changed:$diff_sha256"
+  export SHARP_RECORD_TREE="$branch:$commit"
   export SHARP_RECORD_MACHINE="$cpu_model$separator$cores$separator$load"
   if "${timed[@]}" "$@"; then
     status=0
@@ -288,8 +271,6 @@ quoted_or_null "$branch"
 line+=",\"branch\":$REPLY"
 quoted_or_null "$commit"
 line+=",\"commit\":$REPLY"
-quoted_or_null "$diff_sha256"
-line+=",\"dirty\":{\"paths\":${changed:-null},\"diff_sha256\":$REPLY}"
 quoted "$host"
 line+=",\"host\":$REPLY"
 quoted_or_null "$cpu_model"

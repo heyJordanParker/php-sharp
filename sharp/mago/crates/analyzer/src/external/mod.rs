@@ -4341,7 +4341,7 @@ mod tests {
         assert_eq!(*transport.broadcasts.lock().unwrap(), 2);
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].name.as_ref(), b"@mago-extension/demo%2Fextension/demo/framework.php");
-        assert_eq!(files[0].contents.as_ref(), b"<?php class FrameworkStub {}");
+        assert_eq!(files[0].contents(), b"<?php class FrameworkStub {}");
         assert!(files[0].file_type.is_external());
         assert!(files[0].path.is_none());
     }

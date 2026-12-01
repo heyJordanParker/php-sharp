@@ -1,5 +1,5 @@
 use foldhash::HashMap;
-use foldhash::fast::RandomState;
+use foldhash::fast::FixedState;
 use indexmap::IndexMap;
 
 use mago_bytes::BytesDisplay;
@@ -500,7 +500,7 @@ fn analyze_attribute_constructor<'ctx, 'arena>(
         span: attribute.span(),
     };
 
-    let mut template_result = TemplateResult::new(IndexMap::with_hasher(RandomState::default()), HashMap::default());
+    let mut template_result = TemplateResult::new(IndexMap::with_hasher(FixedState::default()), HashMap::default());
     let mut argument_types = WordMap::default();
     analyze_invocation(
         context,

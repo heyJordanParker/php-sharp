@@ -179,6 +179,7 @@
             "Publishing\\": "Publishing/",
             "Queued\\": "Queued/",
             "Reach\\": "Reach/",
+            "Repro\\": "Repro/",
             "ReflectedClasses\\": "ReflectedClasses/",
             "ReflectedConstants\\": "ReflectedConstants/",
             "ReflectedMembers\\": "ReflectedMembers/",

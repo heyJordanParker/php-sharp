@@ -857,6 +857,9 @@ jobs:
     needs: CHANGES
     if: github.event_name != 'pull_request'
     runs-on: macos-arm64-local
+    # The last 5 green staging runs' job took 12 to 14 minutes, so a hung step fails the job, and the run ends as any red,
+    # where GitHub's default of 360 minutes held every landing behind it (#1387).
+    timeout-minutes: 30
     # contents: write publishes each library package the engine's build makes, as sharp/bin/build-mago explains.
     permissions:
       actions: write
@@ -904,6 +907,9 @@ jobs:
       # and 119.1 s and 1,943.5 CPU-s at 20, at 10,872 MiB, since a Lean runner's open costs 23.4 µs alone and 101.0 µs
       # at 20 at once. 10 was the cheapest count of the sweep at no longer wall (#1354).
       - name: Test PHP# and mago's workspace
+        # The last 5 green staging runs' test step took 7 to 9 minutes, so a test that waits forever, as a watch test
+        # whose file event FSEvents lost (#1042), fails the step at 20, and cancel-failed-run ends the run (#1387).
+        timeout-minutes: 20
         env:
           MAGO_ENGINE: ${{ github.workspace }}/sharp/build/darwin-arm64/install
           CARGO_BUILD_JOBS: "10"
