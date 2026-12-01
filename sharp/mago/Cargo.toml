@@ -436,9 +436,13 @@ strip = 'none'
 # 437 CPU-seconds where it took 565, at 2 Cargo jobs on the same Mac. It held 6.2 GiB on 2026-11-23, in 740
 # CPU-seconds at 6 jobs, and stayed within 3.3% of that through one-line edits in mago-analyzer, mago-codex,
 # mago-syntax, mago-linter and mago-sharp-lean, since sharp/bin/build-mago deletes every unit no build named (#730).
+#
+# It builds at opt-level 1, which keeps debug assertions and overflow checks on, so the spec and the cargo tests check
+# what they checked at opt-level 0: on the Mac Studio, spec shards 42, 7 and 43 took 29.04 CPU-seconds where they took
+# 63.53 at opt-level 0, medians of three rounds each, with every result the same (#1377).
 [profile.dev]
 debug = 'line-tables-only'
-opt-level = 0
+opt-level = 1
 lto = 'off'
 panic = 'unwind'
 incremental = false
