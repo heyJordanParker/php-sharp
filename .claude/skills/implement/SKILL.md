@@ -71,4 +71,4 @@ The repository is open source, so commits, pull requests and docs never name a c
 
 ## 6. Report
 
-Once pushed, send the report with `cmod sessions send php# "<report>"` to the maintainer, then end with it. Per issue: the commit, each acceptance criterion with the command you ran and its output, then each failure outside the brief this batch hit, with its command and output.
+Once pushed, send the report to the maintainer with `cmod sessions send 345d8519 "<report>"` and end. Per issue: the commit, each acceptance criterion with the command you ran and its output, then each failure outside the brief this batch hit, with its command and output.
