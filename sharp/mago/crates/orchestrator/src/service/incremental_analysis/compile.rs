@@ -925,8 +925,8 @@ impl IncrementalAnalysisService {
         let (errors, unrefused) = self.errors(refusing);
         let errored: HashSet<FileId> = errors.keys().chain(unrefused.keys()).copied().collect();
         // Spec section 27: a type error refuses no file in the hosts' folder, which lowers its code as written, and a
-        // file whose code isn't PHP# doesn't lower, so its language errors alone refuse it.
-        let mut hosts = hosts.map(|hosts| Target::new(hosts, language_errors(&errors)));
+        // file that doesn't lower is refused by the errors that say so alone.
+        let mut hosts = hosts.map(|hosts| Target::new(hosts, lowering_refusals(&errors)));
         let mut first = Target::new(folder, errors);
         let session = self.plugin_registry.has_external_analyzer().then(|| self.external_session());
         let (library, rest): (Vec<_>, Vec<_>) = files.iter().partition(|file| file.is_standard_library);
@@ -2207,9 +2207,9 @@ impl IncrementalAnalysisService {
     }
 
     /// The last analysis's errors, a package's PHP# file's that it reports none of among them, by file: those that
-    /// refuse their file, as `refusing` keeps them, and those of each other file, which refuse nothing. A file's
-    /// language errors refuse it whatever `refusing` keeps, as in the hosts' compile, whose type errors refuse no file,
-    /// since its code isn't PHP# and doesn't lower, spec section 27.
+    /// refuse their file, as `refusing` keeps them, and those of each other file, which refuse nothing. A file's errors
+    /// that say it doesn't lower refuse it whatever `refusing` keeps, as in the hosts' compile, whose type errors refuse
+    /// no file, spec section 27.
     fn errors(
         &self,
         refusing: impl FnOnce(IssueCollection) -> IssueCollection,
@@ -2232,8 +2232,8 @@ impl IncrementalAnalysisService {
             .collect();
         let mut errors = by_file(refusing(reported.clone()));
         let mut unrefused = by_file(reported);
-        for (file_id, language) in language_errors(&unrefused) {
-            errors.entry(file_id).or_insert(language);
+        for (file_id, refusals) in lowering_refusals(&unrefused) {
+            errors.entry(file_id).or_insert(refusals);
         }
         unrefused.retain(|file_id, _| !errors.contains_key(file_id));
 
@@ -2341,22 +2341,26 @@ impl IncrementalAnalysisService {
     }
 }
 
-/// The language errors among `errors`, by file: the parser's and the semantic checks', which say the file's code isn't
-/// PHP#, as `[1, , 2]` and a write to `PHP_INT_MAX` are, so no lowering writes it as written.
-fn language_errors(errors: &HashMap<FileId, IssueCollection>) -> HashMap<FileId, IssueCollection> {
+/// The errors among `errors` that say a file doesn't lower, by file, spec section 27: no lowering writes such a file
+/// as written.
+fn lowering_refusals(errors: &HashMap<FileId, IssueCollection>) -> HashMap<FileId, IssueCollection> {
     errors
         .iter()
         .filter_map(|(file_id, issues)| {
-            let language: Vec<Issue> = issues.iter().filter(|issue| is_language_error(issue)).cloned().collect();
+            let refusals: Vec<Issue> = issues.iter().filter(|issue| refuses_lowering(issue)).cloned().collect();
 
-            (!language.is_empty()).then(|| (*file_id, IssueCollection::from(language)))
+            (!refusals.is_empty()).then(|| (*file_id, IssueCollection::from(refusals)))
         })
         .collect()
 }
 
-/// Whether `issue` is an error of the parser or of the semantic checks, by its code.
-fn is_language_error(issue: &Issue) -> bool {
+/// Whether `issue`, by its code, says its file doesn't lower: an error of the parser or of the semantic checks, which
+/// says the code isn't PHP#, as `[1, , 2]` and a write to `PHP_INT_MAX` are, or an `unevaluated-code` error, after
+/// which the analysis reads no further statement of the block, so it types none of their expressions and PHP#
+/// compiles none, spec section 7.
+fn refuses_lowering(issue: &Issue) -> bool {
     matches!(issue.code.as_deref(), Some(PARSE_ERROR_CODE | SYNTAX_ERROR_CODE | SEMANTICS_ISSUE_CODE))
+        || issue.code.as_deref() == Some(IssueCode::UnevaluatedCode.as_str())
 }
 
 /// The code of the error a panic in the lowering of a file gives, a defect of the compiler.
@@ -3378,6 +3382,24 @@ mod tests {
             [
                 "semantics: A header names classes and interfaces, and `T` is neither: list a class or an interface, as in `: DatabaseEntity, Linkable`."
             ]
+        );
+    }
+
+    /// Spec section 7: the analysis reads no statement after one that ends its block, so it types none of their
+    /// expressions, and the hosts' compile refuses the file by its `unevaluated-code` error, as it refuses a file that
+    /// doesn't parse, where the lowering of the comparison after the `return` panicked on its untyped call.
+    #[test]
+    fn a_statement_that_never_runs_is_refused_by_its_unevaluated_code_error_for_the_hosts() {
+        assert_eq!(
+            refused_for_the_hosts(concat!(
+                "namespace App;\n\npublic class Shape\n{\n    public static int count(string name) => 1;\n\n",
+                "    public void each(List<int> items, Function<void(List<int>)> visit)\n    {\n        visit(items);\n    }\n\n",
+                "    public void run(List<int> items)\n    {\n        this.each(items, (List<int> values) => {\n",
+                "            for (const value of values) {\n                return;\n",
+                "                if (Shape.count(\"a\") == value) {\n                    Shape.count(\"b\");\n                }\n",
+                "            }\n        });\n    }\n}\n",
+            )),
+            ["unevaluated-code: This statement never runs, because line 16 ends the block."]
         );
     }
 

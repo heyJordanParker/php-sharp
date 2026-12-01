@@ -85,6 +85,7 @@ use mago_orchestrator::service::incremental_analysis::compile::ExternAttributes;
 use mago_orchestrator::service::incremental_analysis::compile::ExternEffects;
 use mago_orchestrator::service::incremental_analysis::compile::Family;
 use mago_orchestrator::service::incremental_analysis::compile::Folder;
+use mago_orchestrator::service::incremental_analysis::compile::INTERNAL_COMPILER_ERROR;
 use mago_orchestrator::service::incremental_analysis::compile::Listener;
 use mago_orchestrator::service::incremental_analysis::compile::RecordedModule;
 use mago_orchestrator::service::phase::Phase;
@@ -2788,7 +2789,8 @@ fn compiled(
     let unreadable = read_errors(database);
     let failed = !errors.is_empty() || !refusals.is_empty() || !unreadable.is_empty();
     refused.extend(unreadable);
-    let outcome = Outcome::new(refused, database, errors, summary, failed);
+    let outcome = Outcome::new(refused, database, errors, summary, failed)
+        .with_internal_compiler_errors(hosts_compiled.as_ref().map_or(&[], |(compilations, _)| compilations));
     let record = record.filter(|_| logger::warnings() == warnings && outcomes_kept);
     let listed = inputs.iter().map(|input| recorded(&input.path, Some(input)));
     if let (Some((hosts, outputs, _, record)), Some(compiled), Some(stamped)) = (hosts, hosts_compiled, hosts_stamped) {
@@ -2918,6 +2920,24 @@ impl Outcome {
             " The extension hosts reported {reported} in PHP# files: fix {them} and run vendor/bin/mago compile again."
         ));
         self.failed = true;
+
+        self
+    }
+
+    /// This outcome with each internal compiler error that refused a file of `hosts`, the hosts' compile's
+    /// compilations, beside its issues, once where it holds the same one, as each internal compiler error is reported.
+    /// Each fails the run. The hosts' other refusals are the project's own, which its issues hold.
+    fn with_internal_compiler_errors<Written>(mut self, hosts: &[(FileId, Compilation<Written>)]) -> Self {
+        let panics = hosts.iter().flat_map(|(_, compilation)| match compilation {
+            Compilation::Refused(issues) => issues.iter().collect(),
+            Compilation::Accepted(_) | Compilation::Kept => Vec::new(),
+        });
+        for issue in panics.filter(|issue| issue.code.as_deref() == Some(INTERNAL_COMPILER_ERROR)) {
+            self.failed = true;
+            if !self.issues.iter().any(|held| held == issue) {
+                self.issues.push(issue.clone());
+            }
+        }
 
         self
     }
@@ -4514,6 +4534,37 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         assert!(outcome(&["app/Order.sharp", "app/Gone.sharp"]).report_database(&root).unwrap().is_none());
         let read = outcome(&["app/Order.sharp"]).report_database(&root).unwrap().expect("app/Order.sharp is there");
         assert!(read.get_by_name(b"app/Order.sharp").is_ok());
+    }
+
+    /// An internal compiler error the hosts' compile holds, as a panic in its lowering gives one, is among the issues
+    /// the run prints, once when the project's folder holds it too, and fails the run. The hosts' other refusals stay
+    /// out: the project's own refusals print each.
+    #[test]
+    fn an_internal_compiler_error_in_the_hosts_folder_is_printed_and_fails_the_compile() {
+        let panic = Issue::error("Internal compiler error: the lowering of app/Menu.sharp panicked: boom")
+            .with_code(INTERNAL_COMPILER_ERROR);
+        let unread =
+            Issue::error("This statement never runs, because line 9 ends the block.").with_code("unevaluated-code");
+        let hosts: Vec<(FileId, Compilation)> = vec![
+            (FileId::new(b"app/Menu.sharp"), Compilation::Refused(IssueCollection::from(vec![panic.clone()]))),
+            (FileId::new(b"app/Shape.sharp"), Compilation::Refused(IssueCollection::from(vec![unread]))),
+            (FileId::new(b"app/Order.sharp"), Compilation::Kept),
+        ];
+        let printed = |outcome: Outcome| {
+            let failed = outcome.failed;
+            let messages: Vec<String> = outcome.into_parts().0.iter().map(|issue| issue.message.clone()).collect();
+
+            (failed, messages)
+        };
+
+        assert_eq!(
+            printed(Outcome::default().with_internal_compiler_errors(&hosts)),
+            (true, vec![panic.message.clone()])
+        );
+        let refused =
+            Outcome { issues: IssueCollection::from(vec![panic.clone()]), failed: true, ..Outcome::default() };
+        assert_eq!(printed(refused.with_internal_compiler_errors(&hosts)), (true, vec![panic.message.clone()]));
+        assert_eq!(printed(Outcome::default().with_internal_compiler_errors(&hosts[1..])), (false, Vec::new()));
     }
 
     /// The environment whose mago cache is `mago` in `cache`, and that cache's [`HOSTS`] folder.
