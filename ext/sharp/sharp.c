@@ -6333,9 +6333,10 @@ static zend_class_entry *sharp_library_class(const char *name, size_t length)
 	return ce;
 }
 
-/* What one reflection call builds its values with, see sharp_reflection_open: the class of the values it gives, and
- * `Sharp\Parameter` when they hold parameters, the cases of `Sharp\Visibility` in sharp_visibility_words' order, and
- * the index of each class's declaration lines it reads, see sharp_declared_line, which lives only for the call. */
+/* What one reflection call builds its values with, see sharp_reflection_open: the class of the values it gives,
+ * `Sharp\Parameter` when they hold parameters, the cases of `Sharp\Visibility` in sharp_visibility_words' order when
+ * the call reads them, and the index of each class's declaration lines it reads, see sharp_declared_line, which lives
+ * only for the call. */
 typedef struct {
 	zend_class_entry *value;
 	zend_class_entry *parameter;
@@ -6358,24 +6359,29 @@ static zend_class_entry *sharp_reflection_class(const char *name, size_t length)
 	return ce;
 }
 
-/* Opens `reflection` for a call that gives values of the standard library's class `name`, of `length` bytes, and
- * `Sharp\Parameter`s with them when `parameters` holds, each class found once, as sharp_library_class finds it. False
- * with an exception when one doesn't load. */
-static bool sharp_reflection_open(sharp_reflection *reflection, const char *name, size_t length, bool parameters)
+/* Opens `reflection` for a call that gives values of the standard library's class `name`, of `length` bytes, with
+ * `Sharp\Parameter`s when `parameters` holds and the cases of `Sharp\Visibility` when `visibilities` holds, which only a
+ * call that reads a visibility with sharp_visibility_case asks for, each class found once, as sharp_library_class finds
+ * it. False with an exception when one doesn't load. */
+static bool sharp_reflection_open(
+	sharp_reflection *reflection, const char *name, size_t length, bool parameters, bool visibilities)
 {
 	static const char *const cases[] = {"Public", "Internal", "Protected", "Private"};
 	reflection->value = sharp_reflection_class(name, length);
 	reflection->parameter = parameters && reflection->value
 		? sharp_reflection_class(ZEND_STRL("Sharp\\Parameter"))
 		: NULL;
-	zend_class_entry *visibility = reflection->value && (!parameters || reflection->parameter)
-		? sharp_reflection_class(ZEND_STRL("Sharp\\Visibility"))
-		: NULL;
-	if (!visibility) {
+	if (!reflection->value || (parameters && !reflection->parameter)) {
 		return false;
 	}
-	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-		reflection->visibility[i] = zend_enum_get_case_cstr(visibility, cases[i]);
+	if (visibilities) {
+		zend_class_entry *visibility = sharp_reflection_class(ZEND_STRL("Sharp\\Visibility"));
+		if (!visibility) {
+			return false;
+		}
+		for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+			reflection->visibility[i] = zend_enum_get_case_cstr(visibility, cases[i]);
+		}
 	}
 	zend_hash_init(&reflection->indexes, 8, NULL, sharp_declared_index_free, false);
 
@@ -6909,7 +6915,7 @@ ZEND_FUNCTION(Sharp_Internal_properties)
 	ZEND_PARSE_PARAMETERS_END();
 
 	sharp_reflection reflection;
-	if (!sharp_reflection_open(&reflection, ZEND_STRL("Sharp\\Property"), false)) {
+	if (!sharp_reflection_open(&reflection, ZEND_STRL("Sharp\\Property"), false, true)) {
 		RETURN_THROWS();
 	}
 	bool read = sharp_read_properties(return_value, value, &reflection, sharp_add_property);
@@ -6931,7 +6937,7 @@ ZEND_FUNCTION(Sharp_Internal_fields)
 	ZEND_PARSE_PARAMETERS_END();
 
 	sharp_reflection reflection;
-	if (!sharp_reflection_open(&reflection, ZEND_STRL("Sharp\\Field"), false)) {
+	if (!sharp_reflection_open(&reflection, ZEND_STRL("Sharp\\Field"), false, true)) {
 		RETURN_THROWS();
 	}
 	bool read = sharp_read_properties(return_value, value, &reflection, sharp_add_field);
@@ -7120,7 +7126,7 @@ ZEND_FUNCTION(Sharp_Internal_parameters)
 		RETURN_THROWS();
 	}
 	sharp_reflection reflection;
-	if (!sharp_reflection_open(&reflection, ZEND_STRL("Sharp\\Parameter"), true)) {
+	if (!sharp_reflection_open(&reflection, ZEND_STRL("Sharp\\Parameter"), true, false)) {
 		if (property) {
 			zend_string_release_ex(property, false);
 		}
@@ -7188,7 +7194,7 @@ ZEND_FUNCTION(Sharp_Internal_accessors)
 	const zend_function *get = found.get;
 	const zend_class_entry *declaring = sharp_named_property_declaring(&found);
 	sharp_reflection reflection;
-	if (!sharp_reflection_open(&reflection, ZEND_STRL("Sharp\\Method"), false)) {
+	if (!sharp_reflection_open(&reflection, ZEND_STRL("Sharp\\Method"), false, false)) {
 		RETURN_THROWS();
 	}
 
@@ -7317,7 +7323,7 @@ ZEND_FUNCTION(Sharp_Internal_methodVisibility)
 	size_t length;
 	sharp_reflection reflection;
 	bool read = sharp_method_modifiers(value, name, &words, &modifiers, &visibility, &length)
-		&& sharp_reflection_open(&reflection, ZEND_STRL("Sharp\\Method"), false);
+		&& sharp_reflection_open(&reflection, ZEND_STRL("Sharp\\Method"), false, true);
 	if (read) {
 		read = sharp_visibility_case(&reflection, visibility, length, return_value);
 		sharp_reflection_close(&reflection);
@@ -7347,7 +7353,7 @@ ZEND_FUNCTION(Sharp_Internal_methods)
 	}
 
 	sharp_reflection reflection;
-	if (!sharp_reflection_open(&reflection, ZEND_STRL("Sharp\\Method"), false)) {
+	if (!sharp_reflection_open(&reflection, ZEND_STRL("Sharp\\Method"), false, false)) {
 		RETURN_THROWS();
 	}
 	array_init(return_value);
@@ -7391,7 +7397,7 @@ ZEND_FUNCTION(Sharp_Internal_constructor)
 		RETURN_NULL();
 	}
 	sharp_reflection reflection;
-	if (!sharp_reflection_open(&reflection, ZEND_STRL("Sharp\\Constructor"), true)) {
+	if (!sharp_reflection_open(&reflection, ZEND_STRL("Sharp\\Constructor"), true, true)) {
 		RETURN_THROWS();
 	}
 	zval slots[3];
