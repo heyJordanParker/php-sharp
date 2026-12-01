@@ -191,9 +191,30 @@ def main() -> None:
             deny(f"Head {head[:11]} has no `- [x] diff {head[:11]} (#<pr>): read: <what the diff does against each "
                  "criterion>, outside the brief: <each call it made, and my ruling, or none>` box in intake. Read the "
                  "diff first (SKILL.md section 5).")
+        require_shippable(head)
     for match in re.finditer(r"\bgh issue (create|comment|edit)\b(?:\s+(\d+))?", command):
         invocation = re.split(r"\s(?:&&|\|\||;)\s|\n(?!\s)", command[match.start():], maxsplit=1)[0]
         check(event, match, body_of(invocation))
+
+
+def require_shippable(head: str) -> None:
+    """Refuses REVIEW on a pull request that would land and then fail to ship: a `feat`, `fix` or `perf` change users run
+    with no `## Changelog` section, which queue.yml releases nothing for (0.9.6 held 94 minutes on 12-01, #1414 and
+    #1416), or a closing keyword, which closes its issue on merge however far off its target still is (#903 closed by
+    #1408 and #1414 on 12-01). The retro of 12-01 14:2xZ found both read past in review."""
+    out = subprocess.run(["gh", "api", f"repos/heyJordanParker/php-sharp/commits/{head}/pulls", "--jq",
+                          ".[0].number"], capture_output=True, text=True, timeout=30).stdout.strip()
+    if not out.isdigit():
+        return
+    pr = json.loads(subprocess.run(["gh", "pr", "view", out, "--repo", "heyJordanParker/php-sharp", "--json",
+                                    "title,body,commits"], capture_output=True, text=True, timeout=30).stdout or "{}")
+    texts = [pr.get("body") or ""] + [f"{c.get('messageHeadline', '')}\n{c.get('messageBody', '')}" for c in pr.get("commits", [])]
+    if any(re.search(r"\b(close[sd]?|fix(e[sd])?|resolve[sd]?) #\d+", text, re.IGNORECASE) for text in texts):
+        deny(f"#{out} closes its issue on merge: its description or a commit says `Closes #N`. A lane writes `Refs #N` "
+             "(/implement section 5); send it back with a Brief update before REVIEW.")
+    if re.match(r"(feat|fix|perf)\b", pr.get("title", "")) and not re.search(r"^## Changelog", pr.get("body") or "", re.M):
+        deny(f"#{out} is a change users run ({pr.get('title', '').split(':')[0]}) with no `## Changelog` section, so "
+             "its merge releases nothing. Send it back with a Brief update before REVIEW (AGENT-BRIEF.md's criterion).")
 
 
 def is_update(comment: dict) -> bool:
