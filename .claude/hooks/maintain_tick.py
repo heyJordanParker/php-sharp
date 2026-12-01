@@ -75,6 +75,16 @@ def free_gb():
     return int(float(subprocess.run(["osascript", "-e", script], capture_output=True, text=True).stdout) / 1e9)
 
 
+def studio_gb():
+    """The Studio's free space in decimal GB, which census.py writes every 5 minutes, or None when older than 15."""
+    try:
+        with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/studio-disk.json"), encoding="utf-8") as fh:
+            read = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return read["gb"] if time.time() - read["at"] < 900 else None
+
+
 def unrunnable_steps():
     """Each `sharp/bin/` script a maintain or implement SOP names that does not exist: SHIP.md named sharp/bin/ship
     from 11-24 10:53 while no such script existed, so its blocking-fix and red-stack steps could not run."""
@@ -212,6 +222,9 @@ def lanes():
     free = free_gb()
     if free < 60:
         stalled.append(f"disk {free} GB free on this MacBook: SKILL.md step 3")
+    studio = studio_gb()
+    if studio is not None and studio < 60:
+        stalled.append(f"disk {studio} GB free on the Studio, no build starts: SKILL.md step 3")
     stalled += unrunnable_steps()
     head = "LANES:"
     act = ("ACT FIRST: " + "; ".join(stalled) + ".") if stalled else "Every builder worked in the last 30 minutes."
@@ -381,7 +394,8 @@ def report(measured=None):
     eta = next((re.match(r"\s*release ETA: (\S+) (\d\d-\d\d \d\d:\d\d)", line) for line in lines
                 if line.strip().startswith("release ETA: ")), None)
     box = f"{eta.group(1)} ships {eta.group(2)}" if eta else "No release in flight"
-    block = [f"Disk  {free_gb()} GB free", "", "Progress"]
+    studio = studio_gb()
+    block = [f"Disk  {free_gb()} GB free here, {studio if studio is not None else 'unknown'} GB on the Studio", "", "Progress"]
     for line in lines:
         found = re.match(r"\s+(ALL|\S+) (\[[^\]]+\])\s+(.*)", line)
         if found and not line.strip().startswith("#"):
