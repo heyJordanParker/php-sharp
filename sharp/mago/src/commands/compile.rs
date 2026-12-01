@@ -145,6 +145,14 @@ const LISTENERS: &str = "listeners.php";
 /// loads before it builds its class.
 const AUTOLOAD: &str = "autoload.php";
 
+/// The class map in the `.sharp` folder, which the PHP# package's `autoload.php` reads at its first class lookup: each
+/// class the project's compiled files and the standard library run as, mapped to its `.sharp` source.
+const CLASSES: &str = "classes.php";
+
+/// The script in the `.sharp` folder that declares each global function an `[Export("name")]` method gives, spec
+/// section 23, which the PHP# package's `autoload.php` requires as it loads.
+const EXPORTS: &str = "exports.php";
+
 /// The record of everything the last compile read and wrote, in the `.sharp` folder and in the hosts' folder, which the
 /// next compile checks before any analysis: when every input and output is as it was, the compile has nothing to do. A
 /// compile that warned, was interrupted or had a file refused by the law checker leaves none, and so does one whose
@@ -2471,6 +2479,7 @@ fn compiled(
             }
         };
     let (library, codex) = library;
+    let library_classes = library_classes(&root, &database, codex.as_deref());
     // The library's own package, whose root is the project's, compiles the library once for every platform, as PHP#
     // releases it, so each of its compiled files names the release in place of this checker build.
     let releases_library = database.files().any(|file| {
@@ -2745,13 +2754,18 @@ fn compiled(
             }
             written.insert(codex);
         }
-        let autoload = compiled_folder.join(AUTOLOAD);
-        let bytes = autoload_script(&root)?;
-        write_if_changed(&autoload, &bytes)?;
-        if let Some(record) = record.as_mut() {
-            record.output(&autoload, unit::source_hash(&bytes));
+        for (name, bytes) in [
+            (AUTOLOAD, autoload_script(&root)?),
+            (CLASSES, class_map(&compiled_files, &library_classes)),
+            (EXPORTS, exports_script(&compiled_files)),
+        ] {
+            let path = compiled_folder.join(name);
+            write_if_changed(&path, &bytes)?;
+            if let Some(record) = record.as_mut() {
+                record.output(&path, unit::source_hash(&bytes));
+            }
+            written.insert(path);
         }
-        written.insert(autoload);
         let kept: BTreeSet<PathBuf> = written
             .iter()
             .cloned()
@@ -3639,7 +3653,7 @@ pub(crate) fn library_codex(root: &Path, database: &impl DatabaseReader) -> Resu
         let Ok(relative) = source.strip_prefix(&package) else {
             continue;
         };
-        moved.insert(FileId::new(&File::logical_name(&package, &source)), (file.id, file.name.to_vec()));
+        moved.insert(released_id(root, &package, file), (file.id, file.name.to_vec()));
         let compiled = folder.join(unit::CURRENT_GENERATION).join(relative).with_extension("sharpc");
         let Ok(bytes) = std::fs::read(&compiled) else {
             return Err(format!("{} is missing, so {} can't run. {reinstall}", compiled.display(), source.display()));
@@ -3654,6 +3668,12 @@ pub(crate) fn library_codex(root: &Path, database: &impl DatabaseReader) -> Resu
     codex.relocate(|file_id| moved.get(&file_id).cloned());
 
     Ok(Some(Arc::new(codex)))
+}
+
+/// The ID the release gave `file`, a standard library file of the project at `root`, whose package is the folder
+/// `package`: the release named each library file from the package's folder, and the project names it from its own.
+fn released_id(root: &Path, package: &Path, file: &File) -> FileId {
+    FileId::new(&File::logical_name(package, &source_path(root, file)))
 }
 
 /// The hash of `library`, the standard library's PHP# files of the project at `root`, whose package is the folder
@@ -3888,6 +3908,62 @@ fn autoload_script(root: &Path) -> Result<Vec<u8>, Error> {
     script.extend_from_slice(b";\n");
 
     Ok(script)
+}
+
+/// The PHP source of `classes.php`, in class name order: each class a file of `compiled` runs as, and each class of
+/// `library`, the standard library's, mapped to its `.sharp` source, named from the `.sharp` folder as `autoload_script`
+/// names the vendor folder.
+fn class_map(compiled: &CompiledFiles, library: &[(Word, Vec<u8>)]) -> Vec<u8> {
+    let library = library.iter().map(|(class, file)| (*class, file.as_slice()));
+    let classes: BTreeMap<Vec<u8>, &[u8]> =
+        library.chain(compiled.classes()).map(|(class, file)| (class.as_bytes().to_vec(), file)).collect();
+    let mut script =
+        b"<?php\n\n// mago compile writes this file, the project's class map. It rewrites it on every compile.\n\nreturn [\n"
+            .to_vec();
+    for (class, file) in classes {
+        script.extend_from_slice(b"    ");
+        quoted(&mut script, &class);
+        script.extend_from_slice(b" => ");
+        if file.starts_with(b"/") {
+            quoted(&mut script, file);
+        } else {
+            script.extend_from_slice(b"__DIR__ . ");
+            quoted(&mut script, &[b"/../", file].concat());
+        }
+        script.extend_from_slice(b",\n");
+    }
+    script.extend_from_slice(b"];\n");
+
+    script
+}
+
+/// The PHP source of `exports.php`, spec section 23: each global function a file of `compiled` exports, in name order,
+/// which passes its arguments, named ones included, to its method and returns the method's result. The file is strict,
+/// so an argument crosses into the method's types as PHP# checks them, never PHP's weak mode.
+fn exports_script(compiled: &CompiledFiles) -> Vec<u8> {
+    let exports: BTreeMap<Word, Word> = compiled.exports().collect();
+    let mut script =
+        b"<?php\n\n// mago compile writes this file, the project's exported functions. It rewrites it on every compile.\n\ndeclare(strict_types=1);\n"
+            .to_vec();
+    for (function, method) in exports {
+        script.extend_from_slice(format!("\nfunction {function}(mixed ...$arguments): mixed\n").as_bytes());
+        script.extend_from_slice(format!("{{\n    return \\{method}(...$arguments);\n}}\n").as_bytes());
+    }
+
+    script
+}
+
+/// Each class of the standard library's `codex`, by its PHP name, with the name the project at `root` gives its source.
+fn library_classes(root: &Path, database: &impl DatabaseReader, codex: Option<&LibraryCodex>) -> Vec<(Word, Vec<u8>)> {
+    let library: Vec<Arc<File>> =
+        database.files().filter(|file| file.is_standard_library && file.file_type == FileType::Builtin).collect();
+    let (Some(codex), Some(Ok(package))) = (codex, library.first().map(|first| library_package(root, first))) else {
+        return Vec::new();
+    };
+    let names: HashMap<FileId, &[u8]> =
+        library.iter().map(|file| (released_id(root, &package, file), file.name.as_ref())).collect();
+
+    codex.classes().filter_map(|(class, file_id)| Some((class, names.get(&file_id)?.to_vec()))).collect()
 }
 
 /// Appends `text` to `table` as a PHP single-quoted string.

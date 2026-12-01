@@ -1,5 +1,5 @@
 --TEST--
-mago compile writes no PHP file beside a .sharp file, so an authoritative class map holds no PHP# class: the plugin's optimized dump maps each PHP# class to its .sharp file, and autoload.php loads a class, an interface's Defaults trait and the case class of an enum whose cases carry data by name through that map, while a class missing from it stays not found
+mago compile writes .sharp/classes.php, which maps every class each compiled file runs as, a package's included, and each standard library class, to its .sharp source, so under an authoritative class map autoload.php loads a class, a struct, an interface and its Defaults trait, an enum with data and its case classes, a machine and its case classes, an event, a module's class and a package's machine and its case classes, while a class missing from the map stays not found
 --FILE--
 <?php
 require __DIR__ . '/project.inc';
@@ -11,13 +11,19 @@ $root = compile_project('library-autoload-classmap-authoritative', standard_libr
     "$library/composer.json" => '{"name": "heyjordanparker/php-sharp-composer"}',
     "$library/autoload.php" => file_get_contents("$package/autoload.php"),
     "$library/native.php" => file_get_contents("$package/native.php"),
-    "$library/src/Plugin.php" => file_get_contents("$package/src/Plugin.php"),
     // A dev version names no release, so mago compiles against it.
-    'vendor/composer/installed.json' => '{"packages": [{"name": "heyjordanparker/php-sharp-composer", "version": "9.9.x-dev"}]}',
-    'app/Order.sharp' => "namespace App;\n\npublic class Order\n{\n    public string number() => \"A-12\";\n}\n",
-    'app/Priced.sharp' => "namespace App;\n\npublic interface Priced\n{\n    int price() => 5;\n}\n",
-    'app/Payment.sharp' => "namespace App;\n\npublic enum Payment\n{\n    case Pending;\n    case Paid(int amount);\n}\n",
-    'vendor/composer/autoload_psr4.php' => "<?php\n\nreturn ['App\\\\' => [dirname(__DIR__, 2) . '/app']];\n",
+    'vendor/composer/installed.json' => '{"packages": [{"name": "heyjordanparker/php-sharp-composer", "version": "9.9.x-dev"}, {"name": "probe/pkg", "version": "1.0.0"}]}',
+    'app/Lamp.sharp' => "namespace Probe;\n\npublic class Lamp\n{\n    public int watts() => 60;\n}\n",
+    'app/Point.sharp' => "namespace Probe;\n\npublic struct Point\n{\n    public Point(public int x { get; }, public int y { get; }) { }\n}\n",
+    'app/Shows.sharp' => "namespace Probe;\n\npublic interface Shows\n{\n    string name { get; }\n\n    string label() => `shows \${this.name}`;\n}\n",
+    'app/Light.sharp' => "namespace Probe;\n\npublic enum Light\n{\n    case Off;\n    case On(int lumens);\n}\n",
+    'app/Door.sharp' => "namespace Probe;\n\npublic machine Door : string\n{\n    case Closed = \"closed\"\n    {\n        public Door.Open open() => Door.Open;\n    }\n\n    final case Open = \"open\";\n\n    public static Door.Closed start() => Door.Closed;\n}\n",
+    'app/Switched.sharp' => "namespace Probe;\n\npublic event Switched(int lumens);\n",
+    'app/Module.sharp' => "namespace Probe;\n\nmodule\n{\n    transient Lamp = Lamp;\n}\n",
+    'vendor/probe/pkg/composer.json' => '{"name": "probe/pkg", "type": "library", "autoload": {"psr-4": {"Pkg\\\\": "src/"}}}',
+    'vendor/probe/pkg/src/Dimmer.sharp' => "namespace Pkg;\n\npublic machine Dimmer : string\n{\n    case Low = \"low\"\n    {\n        public Dimmer.High raise() => Dimmer.High;\n    }\n\n    final case High = \"high\";\n\n    public static Dimmer.Low start() => Dimmer.Low;\n}\n",
+    // Composer's record of the root package, whose folder holds the .sharp class map autoload.php reads.
+    'vendor/composer/installed.php' => "<?php\n\nreturn ['root' => ['install_path' => __DIR__ . '/../../']];\n",
     // Composer's loader after `--classmap-authoritative`: it answers only from its class map, which holds no PHP#
     // class, and autoload.php reads no PSR-4 folder of it.
     'vendor/composer/autoload_real.php' => <<<'PHP'
@@ -40,7 +46,7 @@ namespace Composer\Autoload {
 
         public function getPrefixesPsr4(): array
         {
-            return ['App\\' => [dirname(__DIR__, 2) . '/app']];
+            return ['Probe\\' => [dirname(__DIR__, 2) . '/app'], 'Pkg\\' => [dirname(__DIR__) . '/probe/pkg/src']];
         }
 
         public function getFallbackDirsPsr4(): array
@@ -82,77 +88,31 @@ PHP,
 require __DIR__ . '/composer/autoload_real.php';
 require __DIR__ . '/heyjordanparker/php-sharp-composer/autoload.php';
 PHP,
-    // Composer's classes as dumpClassMap reaches them on `composer dump-autoload --optimize`.
-    'dump.php' => <<<'PHP'
-<?php
-
-namespace Composer\Plugin {
-    interface PluginInterface {}
-}
-
-namespace Composer\EventDispatcher {
-    interface EventSubscriberInterface {}
-}
-
-namespace Composer\Util {
-    final class Filesystem
-    {
-        public function filePutContentsIfModified(string $path, string $content): void
-        {
-            file_put_contents($path, $content);
-        }
-
-        public function findShortestPathCode(string $from, string $to, bool $directories, bool $staticCode): string
-        {
-            return var_export($to, true);
-        }
-    }
-}
-
-namespace Composer\Script {
-    final class Event
-    {
-        public function __call(string $method, array $arguments): mixed
-        {
-            return match ($method) {
-                'get' => __DIR__ . '/vendor',
-                'findPackage' => null,
-                'buildPackageMap', 'getCanonicalPackages' => [],
-                'parseAutoloads' => ['exclude-from-classmap' => []],
-                'getFlags' => ['optimize' => true],
-                default => $this,
-            };
-        }
-    }
-}
-
-namespace {
-    require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/src/Plugin.php';
-    (new PhpSharp\Composer\Plugin())->dumpClassMap(new Composer\Script\Event());
-}
-PHP,
     // Each name loads first in its own process, so no earlier load reads its file.
     'load.php' => <<<'PHP'
 <?php
 
 require __DIR__ . '/vendor/autoload.php';
-echo $argv[1], ': ', match ($argv[1]) {
-    'App\Order' => (new App\Order())->number(),
-    'App\Priced\Defaults' => var_export(trait_exists('App\Priced\Defaults'), true),
-    'App\Payment\Paid' => (new App\Payment\Paid(7))->amount,
-    'App\Missing' => var_export(class_exists('App\Missing'), true),
-}, "\n";
+$class = $argv[1];
+echo $class, ': ', class_exists($class) || interface_exists($class) || trait_exists($class) ? 'loads' : 'not found', "\n";
 PHP,
 ]);
 
 // mago compile wrote no PHP file beside a .sharp file.
 var_dump(glob("$root/app/*.php"));
 
-$php = escapeshellarg(getenv('TEST_PHP_EXECUTABLE')) . ' -n ';
-echo shell_exec($php . escapeshellarg("$root/dump.php") . ' 2>&1');
-echo str_replace("$root/", '', file_get_contents("$root/vendor/composer/autoload_sharp.php")), "\n";
+foreach (require "$root/.sharp/classes.php" as $class => $file) {
+    if (!str_starts_with($class, 'Sharp\\') || $class === 'Sharp\Text\StringMembers') {
+        echo $class, ' => ', str_replace("$root/.sharp/../", '', $file), "\n";
+    }
+}
 
-foreach (['App\Order', 'App\Priced\Defaults', 'App\Payment\Paid', 'App\Missing'] as $class) {
+$php = escapeshellarg(getenv('TEST_PHP_EXECUTABLE')) . ' -n ';
+foreach ([
+    'Probe\Lamp', 'Probe\Point', 'Probe\Shows', 'Probe\Shows\Defaults', 'Probe\Light', 'Probe\Light\Off', 'Probe\Light\On',
+    'Probe\Door', 'Probe\Door\Closed', 'Probe\Door\Open', 'Probe\Switched', 'Probe\Module', 'Pkg\Dimmer', 'Pkg\Dimmer\Low',
+    'Pkg\Dimmer\High', 'Sharp\Text\StringMembers', 'Probe\Missing',
+] as $class) {
     echo shell_exec($php . escapeshellarg("$root/load.php") . ' ' . escapeshellarg($class) . ' 2>&1');
 }
 
@@ -161,18 +121,36 @@ remove_project($root);
 --EXPECT--
 array(0) {
 }
-<?php
-
-return [
-    'App\\Order' => 'app/Order.sharp',
-    'App\\Payment' => 'app/Payment.sharp',
-    'App\\Payment\\Paid' => 'app/Payment.sharp',
-    'App\\Payment\\Pending' => 'app/Payment.sharp',
-    'App\\Priced' => 'app/Priced.sharp',
-    'App\\Priced\\Defaults' => 'app/Priced.sharp',
-];
-
-App\Order: A-12
-App\Priced\Defaults: true
-App\Payment\Paid: 7
-App\Missing: false
+Pkg\Dimmer => vendor/probe/pkg/src/Dimmer.sharp
+Pkg\Dimmer\High => vendor/probe/pkg/src/Dimmer.sharp
+Pkg\Dimmer\Low => vendor/probe/pkg/src/Dimmer.sharp
+Probe\Door => app/Door.sharp
+Probe\Door\Closed => app/Door.sharp
+Probe\Door\Open => app/Door.sharp
+Probe\Lamp => app/Lamp.sharp
+Probe\Light => app/Light.sharp
+Probe\Light\Off => app/Light.sharp
+Probe\Light\On => app/Light.sharp
+Probe\Module => app/Module.sharp
+Probe\Point => app/Point.sharp
+Probe\Shows => app/Shows.sharp
+Probe\Shows\Defaults => app/Shows.sharp
+Probe\Switched => app/Switched.sharp
+Sharp\Text\StringMembers => vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text/StringMembers.sharp
+Probe\Lamp: loads
+Probe\Point: loads
+Probe\Shows: loads
+Probe\Shows\Defaults: loads
+Probe\Light: loads
+Probe\Light\Off: loads
+Probe\Light\On: loads
+Probe\Door: loads
+Probe\Door\Closed: loads
+Probe\Door\Open: loads
+Probe\Switched: loads
+Probe\Module: loads
+Pkg\Dimmer: loads
+Pkg\Dimmer\Low: loads
+Pkg\Dimmer\High: loads
+Sharp\Text\StringMembers: loads
+Probe\Missing: not found

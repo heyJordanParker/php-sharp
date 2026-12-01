@@ -6,6 +6,7 @@ use mago_codex::metadata::CodebaseMetadata;
 use mago_database::file::FileId;
 use mago_sharp_bridge::InlineForm;
 use mago_sharp_lean::Translation;
+use mago_word::Word;
 
 use crate::error::OrchestratorError;
 
@@ -40,6 +41,11 @@ pub enum CodexError {
 }
 
 impl LibraryCodex {
+    /// Each class-like of the library, by its PHP name, with the file the release named as its declaring file.
+    pub fn classes(&self) -> impl Iterator<Item = (Word, FileId)> {
+        self.metadata.class_likes.values().map(|class| (class.original_name, class.span.file_id))
+    }
+
     /// Names each file the codex's translations name as `moved` gives it, as [`Translation::relocate`] does: the release
     /// wrote them where the library's package is the workspace, and a project installs the package in its own folder.
     pub fn relocate(&mut self, moved: impl Fn(FileId) -> Option<(FileId, Vec<u8>)>) {

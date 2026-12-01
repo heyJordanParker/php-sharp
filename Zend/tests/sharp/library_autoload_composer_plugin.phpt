@@ -1,11 +1,11 @@
 --TEST--
-The Composer plugin checks the installed library's native fingerprint at each post-autoload-dump, before it returns for a dump with no class map, and prints the refusal as an error line so Composer goes on: composer update runs the new version's plugin, which names the version Composer installed, or only the engine's when Composer does not report the package
+The Composer plugin checks the installed library's native fingerprint at each post-autoload-dump, and prints the refusal as an error line so Composer goes on: composer update runs the new version's plugin, which names the version Composer installed, or only the engine's when Composer does not report the package
 --FILE--
 <?php
 $package = sys_get_temp_dir() . '/sharp-test-composer-plugin-' . getmypid();
 @mkdir("$package/src", 0777, true);
 copy(__DIR__ . '/../../../sharp/composer/src/Plugin.php', "$package/src/Plugin.php");
-// Composer's classes as dumpClassMap reaches them: the event, the package the local repository holds, and the output.
+// Composer's classes as checkEngine reaches them: the event, the package the local repository holds, and the output.
 file_put_contents("$package/dump.php", <<<'PHP'
     <?php
     namespace Composer\Plugin {
@@ -55,17 +55,12 @@ file_put_contents("$package/dump.php", <<<'PHP'
             {
                 echo '  ', str_replace(phpversion('sharp'), '<engine version>', $line), "\n";
             }
-
-            public function getFlags(): array
-            {
-                return [];
-            }
         }
     }
 
     namespace {
         require __DIR__ . '/src/Plugin.php';
-        (new PhpSharp\Composer\Plugin())->dumpClassMap(new Composer\Script\Event($argv[1] === 'absent' ? null : $argv[1]));
+        (new PhpSharp\Composer\Plugin())->checkEngine(new Composer\Script\Event($argv[1] === 'absent' ? null : $argv[1]));
         echo "  returned\n";
     }
     PHP);

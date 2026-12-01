@@ -73,12 +73,14 @@ fn compile_writes_each_accepted_file_into_the_sharp_folder_at_its_source_path() 
         [
             Path::new("analysis"),
             Path::new("autoload.php"),
+            Path::new("classes.php"),
             Path::new("compiled.bin"),
             Path::new("current/app/Order.sharpc"),
             Path::new("current/generation.inputs"),
             Path::new("current/generation.lock"),
             Path::new("current/listeners.php"),
             Path::new("current/vendor/acme/money/src/Money.sharpc"),
+            Path::new("exports.php"),
             Path::new("inputs.json"),
             Path::new("write.lock")
         ]
@@ -3565,11 +3567,13 @@ fn compile_deletes_the_compiled_file_of_a_renamed_or_removed_source() {
         [
             Path::new("analysis"),
             Path::new("autoload.php"),
+            Path::new("classes.php"),
             Path::new("compiled.bin"),
             Path::new("current/generation.inputs"),
             Path::new("current/generation.lock"),
             Path::new("current/listeners.php"),
             Path::new("current/vendor/acme/money/src/Money.sharpc"),
+            Path::new("exports.php"),
             Path::new("inputs.json"),
             Path::new("write.lock")
         ]
@@ -3649,11 +3653,13 @@ fn compile_reports_a_link_to_a_file_outside_the_project_and_writes_no_compiled_f
         [
             Path::new("analysis"),
             Path::new("autoload.php"),
+            Path::new("classes.php"),
             Path::new("compiled.bin"),
             Path::new("current/app/Order.sharpc"),
             Path::new("current/generation.inputs"),
             Path::new("current/generation.lock"),
             Path::new("current/listeners.php"),
+            Path::new("exports.php"),
             Path::new("inputs.json"),
             Path::new("write.lock")
         ]
@@ -5449,11 +5455,13 @@ fn compile_deletes_the_lean_package_once_no_law_remains() {
         sharp_folder_files(root),
         [
             Path::new("autoload.php"),
+            Path::new("classes.php"),
             Path::new("compiled.bin"),
             Path::new("current/app/Order.sharpc"),
             Path::new("current/generation.inputs"),
             Path::new("current/generation.lock"),
             Path::new("current/listeners.php"),
+            Path::new("exports.php"),
             Path::new("write.lock")
         ]
     );
@@ -5903,7 +5911,7 @@ fn compiled_keys(root: &Path) -> Vec<(PathBuf, [u8; 16])> {
 
 /// A compile of the project with `app/Cart.sharp`, then `between` and `edit`, then a compile again, which restores the
 /// analysis the first compile left, prints what a full compile of a fresh copy with `edit` prints, and writes compiled
-/// files of the same keys.
+/// files of the same keys, and the class map and exported functions of each file it keeps as well as of each it lowers.
 fn assert_a_compile_after_an_edit_matches_a_full_compile(between: impl Fn(&Path), edit: impl Fn(&Path)) {
     let seeded = project(ORDER, MONEY);
     write(seeded.path(), "app/Cart.sharp", CART);
@@ -5921,6 +5929,11 @@ fn assert_a_compile_after_an_edit_matches_a_full_compile(between: impl Fn(&Path)
     assert_eq!(after.status.code(), full.status.code(), "{}", printed(&after));
     assert_eq!(issue_lines(&after), issue_lines(&full), "{}", printed(&after));
     assert_eq!(compiled_keys(seeded.path()), compiled_keys(fresh.path()));
+    let money = "'Acme\\\\Money' => __DIR__ . '/../vendor/acme/money/src/Money.sharp',";
+    assert!(read(seeded.path(), ".sharp/classes.php").contains(money));
+    for written in [".sharp/classes.php", ".sharp/exports.php"] {
+        assert_eq!(read(seeded.path(), written), read(fresh.path(), written), "{written}");
+    }
 }
 
 /// After a body edit, a compile restores the analysis the last compile left and gives what a full compile gives.
