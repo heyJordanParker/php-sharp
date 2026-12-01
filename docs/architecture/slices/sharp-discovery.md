@@ -31,10 +31,10 @@ fixture/
 
 **The engine finds the unit from the source, never the other way.** `sharp_compile_file` in `ext/sharp/sharp.c` takes over any file whose name ends in `.sharp`. `sharp_find_root` walks up from the file's real path to the nearest folder that holds a `.sharp/` folder, and `sharp_read_compiled` reads `<root>/.sharp/<relative path>c`. `sharp_check` refuses a unit that is missing, from another engine, or older than its source or any input. With `sharp.compile_command` set, the engine runs it once and checks again. The image leaves it empty.
 
-**The Composer plugin never reads `.sharp/`.** It only finds `.sharp` sources, and the engine does the rest.
+**The Composer package reads only `.sharp/classmap.php` from `.sharp/`, through `vendor/composer/autoload_sharp.php`.** The engine does the rest.
 
-- `Plugin::dumpClassMap` writes `vendor/composer/autoload_sharp.php`, but fills it only on `composer dump-autoload --optimize`. After a plain `composer install` it is `return [];`.
-- `autoload.php`'s loader runs after Composer's, which registers itself first. It tries the class map, then each PSR-4 prefix and fallback folder with the `.sharp` extension, then the enum's file for a case that carries data.
+- `mago compile` writes `.sharp/classmap.php`, the class map of every PHP# class it compiled, the standard library's included, at every compile. `Plugin::dumpClassMap` writes `vendor/composer/autoload_sharp.php`, which reads that file, at every dump.
+- `autoload.php` hands the map to the install's Composer loader with `addClassMap`, so Composer's one class-map lookup finds PHP# classes. On plain PHP it hands Composer nothing, and its own loader stops a mapped class with the engine's error.
 - It includes the `.sharp` file through `$includeFile`, which first runs `$requireEngine`. On plain PHP that throws "This project needs the PHP# engine", so no source reaches the output.
 - Outside Composer's own process, `autoload.php` runs `$requireEngine` eagerly when it loads. That checks the engine's native fingerprint, then calls `Sharp\Internal\readModule` on the library's `Module.sharp`. The second call needs `Module.sharpc`, and is the first-compile failure.
 
@@ -230,7 +230,7 @@ Each one decides what appears in a user's project. The note recommends and decid
 
 ## Found, not fixed
 
-1. **Composer's class map never lists a PHP# class.** After `composer dump-autoload --optimize`, `$loader->getClassMap()` holds `App\Http\Controllers\PlainController` but not `App\Http\Controllers\SharpController`, which only the plugin's `autoload_sharp.php` lists. Discovery that reads the class map instead of the folders misses PHP# classes. Solution A's file now fixes this: the class map generator reads the declaration in its `if (false)`, so `composer dump-autoload --optimize` lists the class at its `.php` file. Probe: [the class map](#the-class-map).
+1. **Composer's class map never lists a PHP# class.** After `composer dump-autoload --optimize`, `$loader->getClassMap()` holds `App\Http\Controllers\PlainController` but not `App\Http\Controllers\SharpController`, which only `.sharp/classmap.php` lists. Discovery that reads the class map instead of the folders misses PHP# classes. Solution A's file now fixes this: the class map generator reads the declaration in its `if (false)`, so `composer dump-autoload --optimize` lists the class at its `.php` file. Probe: [the class map](#the-class-map).
 2. **A `.php` link to a `.sharp` file prints the PHP# source.** Composer's PSR-4 finds the link, the engine compiles it as PHP because of its name, and the source reaches the output. A user who tries a link to fix discovery leaks code. Probe: [the link](#the-link).
 3. **A package's PHP# classes get no `.php` file** (question 3, not now). A package that discovers its own classes by listing its folders, as one that loads its console commands from a folder, misses them. Probe: put a `.sharp` command class in `vendor/acme/tools/src/Commands/`, run `mago compile`, and list that folder's `*.php` files.
 4. **An extension host that runs the project's own PHP# code fails until a first compile without it** (question 4, not now). The library's module no longer stops `vendor/autoload.php`, but a host that boots the app and loads a project class meets "isn't compiled". Probe: the extension-host fixture with a worker that calls `App\Greeting::text()` after it requires `vendor/autoload.php`, on a fresh tree.
