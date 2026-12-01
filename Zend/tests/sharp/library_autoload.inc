@@ -1,8 +1,9 @@
 <?php
-// php library_autoload.inc <engine|changed|missing> <psr4|classmap> <version|absent> <class> [composer]: requires
+// php library_autoload.inc <engine|changed|missing> <psr4|classmap|blocked> <version|absent> <class> [composer]: requires
 // sharp/composer/autoload.php beside the library's composer.json, its Module.sharp and the classes it binds, compiled, and a native.php that is the engine's own, one with another SHARP_NATIVE and the same
 // native bodies, or one that also declares StringMembers.missing, with Sharp\ and a project's App\Clock found by PSR-4 or by an
-// authoritative class map, and Composer reporting the package at that version or not installed, then uses
+// authoritative class map, or by PSR-4 in a vendor folder that holds neither file the plugin writes, as when Composer
+// blocked the plugin, and Composer reporting the package at that version or not installed, then uses
 // Sharp\Text\StringMembers, App\Clock, App\Tick\Now, a case of the enum App/Tick.sharp declares, or the trait App\Timed\Defaults
 // of the interface App/Timed.sharp declares, or App\Ticking\Defaults of an interface without a default body, through a
 // plain PHP class, or App\Stamp, whose type line starts with an attribute. The class map lists the classes the package's
@@ -142,8 +143,10 @@ namespace {
         file_put_contents("$project/vendor/composer/autoload_sharp.php", '<?php return ' . var_export($classMap, true) . ';');
         $loader = new ClassLoader([], true);
     } else {
+        $layout === 'blocked' || file_put_contents("$project/vendor/composer/autoload_sharp.php", '<?php return [];');
         $loader = new ClassLoader(['Sharp\\' => [$library], 'App\\' => ["$project/src/App"]], false);
     }
+    $layout === 'blocked' || file_put_contents("$project/vendor/composer/autoload_sharp_exports.php", "<?php\n\ndeclare(strict_types=1);\n");
     ClassLoader::$loaders = ["$project/vendor" => $loader];
 
     try {
