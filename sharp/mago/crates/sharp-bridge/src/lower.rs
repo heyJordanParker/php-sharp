@@ -5291,12 +5291,15 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
         self.node(kind, 0, line, &[object, method, arguments])
     }
 
-    /// The `__get` call `read` of the `extern` property `access`, read as `r#type`, spec section 14.3:
-    /// `\Sharp\Internal\returned($row->__get('answers'), null, '', 'Map<string, string?>', 'App.Rows.Answers.answers')`.
+    /// The `__get` call `read` of the `extern` property `access`, read as the type the property declares, spec section
+    /// 14.3: `\Sharp\Internal\returned($row->__get('answers'), null, '', 'Map<string, string?>', 'App.Rows.Answers.answers')`.
     /// The value crosses in as the type PHP# reads, each PHP array a `Map` or `Set` it holds becoming the object, and is
-    /// checked against it, as a plain PHP call's result is, so a value of another type throws `TypeError` there.
-    fn extern_read(&mut self, line: u32, access: &Expression, read: u32, r#type: &TUnion) -> u32 {
-        let Some(check) = self.types.extern_read_check(access, r#type) else {
+    /// checked against it, as a plain PHP call's result is, so a value of another type throws `TypeError` there. A read
+    /// through `?.` is checked against the declared type too, since `?.` makes only the read's own result nullable.
+    fn extern_read(&mut self, line: u32, access: &Expression, read: u32) -> u32 {
+        let Some(check) =
+            self.types.extern_property_type(access).and_then(|declared| self.types.extern_read_check(access, declared))
+        else {
             return read;
         };
         let null = self.zval(line, sharp_value::SHARP_NULL, |_| {});
@@ -5316,12 +5319,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
                 let object = self.expression(object);
                 let call = self.extern_call(line, object, key, &[b"__", accessor].concat(), arguments, false);
 
-                let declared = self.types.extern_property_type(access).filter(|_| accessor == b"get");
-
-                return match declared {
-                    Some(declared) => self.extern_read(line, access, call, declared),
-                    None => call,
-                };
+                return if accessor == b"get" { self.extern_read(line, access, call) } else { call };
             }
         };
         let line = self.line(access.object);
@@ -6915,7 +6913,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
                         Some(key) if !is_method => {
                             let read = self.extern_call(line, object, key, b"__get", &[], false);
 
-                            self.extern_read(line, expression, read, self.types.expression_type(expression))
+                            self.extern_read(line, expression, read)
                         }
                         _ => {
                             let member = self.member(&access.property);
@@ -6997,7 +6995,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
                 if !is_method && let Some(key) = self.types.extern_property_key(expression) {
                     let read = self.extern_call(line, object, key, b"__get", &[], !tested);
 
-                    return self.extern_read(line, expression, read, self.types.expression_type(expression));
+                    return self.extern_read(line, expression, read);
                 }
                 let member = self.member(&access.property);
 
@@ -7220,6 +7218,12 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
             Hint::Self_(keyword) => self.string(ZEND_NAME_NOT_FQ, self.line(keyword), b"static"),
             r#type => unreachable!("the analyzer records a tested type for `typeof({type})`"),
         }
+    }
+
+    /// Whether the read `read`, `object.member`, reads an `extern` property, which runs as the `__get` call of
+    /// [`Self::extern_read`], spec section 14.3, and so ends PHP's `?->` chain.
+    fn is_extern_read(&self, read: &Expression, object: &Expression, member: &ClassLikeMemberSelector) -> bool {
+        self.types.extern_property_key(read).is_some() && !self.is_method_value(read, object, member)
     }
 
     /// Whether the read `read`, `object.member`, reads a method, which the read takes as a first-class callable. The
@@ -8118,7 +8122,9 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
 
             link = match link {
                 Expression::Access(Access::Property(access)) => {
-                    below_php_call = below_php_call || self.types.extension(link).is_some();
+                    below_php_call = below_php_call
+                        || self.types.extension(link).is_some()
+                        || self.is_extern_read(link, access.object, &access.property);
 
                     access.object
                 }
@@ -8135,6 +8141,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
                     if !self.tested_links.contains(&link.span())
                         && (below_php_call
                             || self.types.extension(link).is_some()
+                            || self.is_extern_read(link, access.object, &access.property)
                             || self.types.tuple_element_index(access.object, &access.property).is_some()
                             || self.is_method_value(link, access.object, &access.property))
                     {
