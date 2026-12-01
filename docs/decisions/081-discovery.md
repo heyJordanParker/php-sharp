@@ -4,7 +4,7 @@
 
 `mago compile` writes nothing beside a `.sharp` file, so a PHP# project's tree holds only what its authors wrote. Its compiled output lives in `.sharp/` (decision 29).
 
-A PHP# class loads by its name. `mago compile` writes the class map of every PHP# class it compiled to `.sharp/classmap.php`, the plugin's `vendor/composer/autoload_sharp.php` reads it, and the standard library's `autoload.php` hands it to Composer's autoloader, which looks it up before its `.php` folders.
+A PHP# class loads by its name. The standard library's autoloader finds `<Class>.sharp` by Composer's PSR-4 prefixes, and the Composer plugin lists every PHP# class in `vendor/composer/autoload_sharp.php` on an optimized dump.
 
 PHP code that lists a folder's `*.php` files and names each class by its path finds no PHP# class. Laravel's console kernel, Laravel's event discovery and Spatie's route attributes find classes this way. An app names each PHP# class through the framework's own explicit API instead:
 

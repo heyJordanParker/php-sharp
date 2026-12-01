@@ -18,13 +18,13 @@ $files = [
     'vendor/heyjordanparker/php-sharp-composer/native.php' => file_get_contents("$package/native.php"),
     // A dev version names no release, so mago compiles against it, and the engine's refusal names it.
     'vendor/composer/installed.json' => '{"packages": [{"name": "heyjordanparker/php-sharp-composer", "version": "9.9.x-dev"}]}',
-    'vendor/composer/autoload_sharp.php' => "<?php return (@include __DIR__ . '/../../.sharp/classmap.php') ?: [];\n",
+    'vendor/composer/autoload_sharp.php' => '<?php return [];',
     'vendor/composer/autoload_sharp_exports.php' => "<?php\n\ndeclare(strict_types=1);\n",
     'app/Greeting.sharp' => "namespace App;\n\npublic class Greeting\n{\n    public Greeting(private string text) { }\n\n    public string now() => this.text;\n}\n",
     'app/Module.sharp' => "namespace App;\n\nimport Sharp.System.Environment;\n\nmodule\n{\n    singleton Greeting(Environment environment) = new Greeting(environment.variable(\"SHARP_GREETING\") ?? \"no greeting\");\n}\n",
     'app/Clock.sharp' => "namespace App;\n\npublic class Clock\n{\n    public string now() => \"noon\";\n}\n",
     'app/Tick.sharp' => "namespace App;\n\npublic enum Tick\n{\n    case Later;\n    case Now(string at);\n}\n",
-    // Composer's own loader, in short, which registers first and finds a class in its class map, then its PHP file by the PSR-4 rule. With
+    // Composer's own loader, in short, which registers first and finds a class's PHP file by the PSR-4 rule. With
     // --no-plugins, Composer's process runs it alone.
     'vendor/composer/autoload_real.php' => <<<'PHP'
 <?php
@@ -33,7 +33,6 @@ namespace Composer\Autoload {
     final class ClassLoader
     {
         private static array $loaders = [];
-        private array $classMap = [];
 
         public function __construct(private array $prefixes)
         {
@@ -44,20 +43,25 @@ namespace Composer\Autoload {
             return self::$loaders;
         }
 
-        public function addClassMap(array $classMap): void
+        public function isClassMapAuthoritative(): bool
         {
-            $this->classMap += $classMap;
+            return false;
+        }
+
+        public function getPrefixesPsr4(): array
+        {
+            return $this->prefixes;
+        }
+
+        public function getFallbackDirsPsr4(): array
+        {
+            return [];
         }
 
         public function register(string $vendorDir): void
         {
             self::$loaders[$vendorDir] = $this;
             spl_autoload_register(function (string $class): void {
-                if (isset($this->classMap[$class])) {
-                    include $this->classMap[$class];
-
-                    return;
-                }
                 foreach ($this->prefixes as $prefix => $dirs) {
                     foreach (str_starts_with($class, $prefix) ? $dirs : [] as $dir) {
                         if (is_file($file = $dir . '/' . strtr(substr($class, strlen($prefix)), '\\', '/') . '.php')) {

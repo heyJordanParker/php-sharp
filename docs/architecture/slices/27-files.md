@@ -88,7 +88,7 @@ The states are **works**, **refused** (rejected, with the message noted), **sile
 
 | Line | Rule | State on master | Mechanism | Reuses |
 |---|---|---|---|---|
-| 3495 | The extension marks a PHP# file, and the engine, Composer, editors and the checker choose the grammar from the filename | Works for the engine (`sharp_is_sharp_file`, `memcmp` on `.sharp`), the checker (`Dialect::of`, `ends_with(b".sharp")`), the plugin (`getExtension() === 'sharp'`), and the class map `mago compile` writes (`Dialect::of`), each exact and lowercase. No editor support ships | None new. Editors: team-lead question 1 | |
+| 3495 | The extension marks a PHP# file, and the engine, Composer, editors and the checker choose the grammar from the filename | Works for the engine (`sharp_is_sharp_file`, `memcmp` on `.sharp`), the checker (`Dialect::of`, `ends_with(b".sharp")`), and the plugin (`getExtension() === 'sharp'`, `$findFile`'s `'.sharp'`), each exact and lowercase. No editor support ships | None new. Editors: team-lead question 1 | |
 | 3497 | A PHP# file has no opening tag; its first line is code | Works: `file-header` passes. `<?php` first is refused with "Parse error encountered during parsing" at 1:1 and 2:1 | Parser (decision 6) | `ParseError::PhpSyntaxInSharp` |
 | 3506 | The extension is `.sharp` | Works | None new | |
 | 3508 | A `.sharp` file that declares a type declares one | **Silently accepted:** `TwoClasses.sharp`, `WithInterface.sharp`, `WithEnum.sharp`, `WithStruct.sharp`, `WithEvent.sharp`, `TwoEvents.sharp`, `Second.sharp` (`First` then `Second`) and `ExternAndClass.sharp` compile. `App\Rules\Helper`, `TwoClasses.sharp`'s second class, is "no class" through Composer | Semantics (decisions 1, 2) | `check_declarations`, `declarations` |
@@ -98,7 +98,7 @@ The states are **works**, **refused** (rejected, with the message noted), **sile
 | 3508, 3516 | A second type is a compile error | **Silently accepted:** `one-type-per-file` line 3516 | Semantics (decision 2), and `sharp/bin/spec` keeps the example one file (decision 3) | |
 | 3508 | An `extern` file and a `Module.sharp` hold no type, so the rule doesn't cover them | Works: `Externs.sharp` (two `extern` lines), `Module.sharp` and `Module.Production.sharp` compile, and must keep compiling under the rule | None new: the rule counts types only | |
 | 3519 | Plain PHP files keep `.php` and `<?php`, and the two call each other freely | Works: plain PHP's `(new App\Shop\Order())->total()` gives `500` through Composer's PSR-4 loader and its optimized class map, with and without opcache. PHP# calling plain PHP: section 23's probes (#145) and #124 | None new | |
-| 3519 | PHP#'s classes are in the class map `mago compile` writes to `.sharp/classmap.php`, which Composer's autoloader looks up before its `.php` folders | Works: with `Twin.php` and `Twin.sharp` both declaring `App\Shop\Twin`, the class says `php`, and `mago compile` refuses `Twin.sharp`, whose path sorts after `Twin.php`'s, with "Class `Twin` is already defined in `app/Shop/Twin.php`." | None new | `autoload.php` hands the class map to Composer's loader, and the class map lists only the files `mago compile` accepted |
+| 3519 | Composer's autoloader tries `.sharp` after `.php` | Works: with `Twin.php` and `Twin.sharp` both declaring `App\Shop\Twin`, the class says `php`, and `mago compile` refuses `Twin.sharp`, whose path sorts after `Twin.php`'s, with "Class `Twin` is already defined in `app/Shop/Twin.php`." | None new | `autoload.php` registers after Composer's loader |
 
 ## `Position`
 
@@ -185,7 +185,7 @@ docs/
 sharp/
 ├── baseline/spec/§27/one-type-per-file                 deleted
 ├── baseline/spec/§27/position                          deleted
-├── composer/src/Plugin.php                             declaredClass names only the file's own type (decision 7)
+├── composer/src/Plugin.php                             declaredClasses lists only the file's own type (decision 7)
 └── mago/crates/
     ├── syntax/src/error.rs, parser/                    PhpSyntaxInSharp's message for <?php, raised at the file's first token (decision 6)
     ├── semantics/src/internal/checker/sharp.rs         check_declarations: one type, named like its file; the Position.current() default accepted

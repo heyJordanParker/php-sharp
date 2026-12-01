@@ -6,9 +6,7 @@
 //! or renamed source loses its compiled file. It writes nothing outside that folder.
 //!
 //! It writes `autoload.php` in the `.sharp` folder too, which requires the project's Composer autoloader for a program,
-//! and `classmap.php`, the class map of every PHP# class it compiled with its source file, the standard library's
-//! included, which Composer's autoloader looks up through the plugin's `vendor/composer/autoload_sharp.php`, spec
-//! section 27.
+//! spec section 27.
 //!
 //! A compile that warns of nothing beyond what it refused keeps a record of everything it read and wrote, and of what it
 //! printed, in the `.sharp` folder, and the next compile checks it before any analysis: when every input and output is
@@ -42,7 +40,6 @@ use mago_analyzer::error::AnalysisError;
 use mago_analyzer::external::ExternalAnalyzerError;
 use mago_analyzer::external::ExternalAnalyzerHandle;
 use mago_analyzer::plugin::PluginError;
-use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::scanner::scan_program;
 use mago_codex::scanner::var_tag_class_likes;
 use mago_composer::autoload::MAPS;
@@ -146,8 +143,6 @@ const LISTENERS: &str = "listeners.php";
 /// The script in the `.sharp` folder that requires the project's Composer autoloader, spec section 27, which a program
 /// loads before it builds its class.
 const AUTOLOAD: &str = "autoload.php";
-
-const CLASS_MAP: &str = "classmap.php";
 
 /// The record of everything the last compile read and wrote, in the `.sharp` folder and in the hosts' folder, which the
 /// next compile checks before any analysis: when every input and output is as it was, the compile has nothing to do. A
@@ -2749,13 +2744,6 @@ fn compiled(
             record.output(&autoload, unit::source_hash(&bytes));
         }
         written.insert(autoload);
-        let class_map = compiled_folder.join(CLASS_MAP);
-        let bytes = class_map_script(&root, server.codebase(), database, &accepted);
-        write_if_changed(&class_map, &bytes)?;
-        if let Some(record) = record.as_mut() {
-            record.output(&class_map, unit::source_hash(&bytes));
-        }
-        written.insert(class_map);
         let kept: BTreeSet<PathBuf> = written
             .iter()
             .cloned()
@@ -3873,46 +3861,6 @@ fn autoload_script(root: &Path) -> Result<Vec<u8>, Error> {
     script.extend_from_slice(b";\n");
 
     Ok(script)
-}
-
-fn class_map_script(
-    root: &Path,
-    codebase: &CodebaseMetadata,
-    database: &impl DatabaseReader,
-    accepted: &HashSet<FileId>,
-) -> Vec<u8> {
-    let mut files = BTreeMap::new();
-    for class in codebase.class_likes.values() {
-        if class.flags.is_module() || class.original_name.as_bytes().starts_with(b"{") {
-            continue;
-        }
-        let Ok(file) = database.get_ref(&class.span.file_id) else {
-            continue;
-        };
-        if Dialect::of(file).is_sharp() && (accepted.contains(&file.id) || file.is_standard_library) {
-            files.insert(class.original_name.as_bytes().to_vec(), source_path(root, file));
-        }
-    }
-
-    let mut script =
-        b"<?php\n\n// mago compile writes this file, the class map of every PHP# class it compiled. It rewrites it on every compile.\n\nreturn [\n"
-            .to_vec();
-    for (class, path) in files {
-        script.extend_from_slice(b"    ");
-        quoted(&mut script, &class);
-        script.extend_from_slice(b" => ");
-        match path.strip_prefix(root) {
-            Ok(inside) => {
-                script.extend_from_slice(b"__DIR__ . ");
-                quoted(&mut script, &[b"/../", inside.as_os_str().as_encoded_bytes()].concat());
-            }
-            Err(_) => quoted(&mut script, path.as_os_str().as_encoded_bytes()),
-        }
-        script.extend_from_slice(b",\n");
-    }
-    script.extend_from_slice(b"];\n");
-
-    script
 }
 
 /// Appends `text` to `table` as a PHP single-quoted string.
