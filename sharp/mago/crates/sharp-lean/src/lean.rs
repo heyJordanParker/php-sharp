@@ -650,7 +650,7 @@ impl Proofs<'_> {
             .any(|position| self.laws.ordered[position].1.proof.opening.is_none());
         let work = by_law(work.iter().flat_map(|(translation, laws)| laws.iter().map(|law| (*translation, *law))));
         let mut stopped: Vec<(String, Stop)> = Vec::new();
-        let mut spent: HashMap<&str, (Duration, u64)> = HashMap::default();
+        let mut spent: HashMap<&str, (Duration, u64, Form)> = HashMap::default();
         let mut ended = Vec::new();
         if searched {
             ended.extend(self.run(work, Form::StepsThenSearch, &mut stopped, &mut spent)?);
@@ -673,8 +673,8 @@ impl Proofs<'_> {
             ended.extend(self.run(by_law(unproven), Form::Search, &mut stopped, &mut spent)?);
         }
         ended.sort_by_key(|(_, law, _)| order[law.statement.as_str()]);
-        let mut slowest: Vec<(&str, (Duration, u64))> = spent.into_iter().collect();
-        slowest.sort_unstable_by(|(law, (_, heartbeats)), (other, (_, other_heartbeats))| {
+        let mut slowest: Vec<(&str, (Duration, u64, Form))> = spent.into_iter().collect();
+        slowest.sort_unstable_by(|(law, (_, heartbeats, _)), (other, (_, other_heartbeats, _))| {
             other_heartbeats.cmp(heartbeats).then_with(|| law.cmp(other))
         });
         let outcomes: HashMap<&str, &'static str> = ended
@@ -691,12 +691,18 @@ impl Proofs<'_> {
                 (law.statement.as_str(), outcome)
             })
             .collect();
-        for (law, (took, heartbeats)) in slowest {
+        for (law, (took, heartbeats, form)) in slowest {
+            let proof = &self.laws.ordered[self.laws.position[law]].1.proof;
             tracing::debug!(
-                "The law {} ended {} after {:.2} s and {heartbeats} thousand heartbeats of the provers' time.",
+                "The law {} ended {} after {:.2} s and {heartbeats} thousand heartbeats of the provers' time. It was \
+                 judged by {}, with {} cases, {} enum splits and {}.",
                 names::unescaped(law),
                 outcomes.get(law).unwrap_or(&"unjudged"),
                 took.as_secs_f64(),
+                form.steps(),
+                proof.cases.len(),
+                proof.split.matches(" <;> ").count(),
+                if proof.opening.is_none() { "a body" } else { "no body" },
             );
         }
 
@@ -714,7 +720,7 @@ impl Proofs<'_> {
         work: Vec<(&'work Translation, Vec<&'work Law>)>,
         form: Form,
         stopped: &mut Vec<(String, Stop)>,
-        spent: &mut HashMap<&'work str, (Duration, u64)>,
+        spent: &mut HashMap<&'work str, (Duration, u64, Form)>,
     ) -> io::Result<Vec<Proven<'work>>> {
         let mut ended: Vec<Proven<'work>> = Vec::new();
         let mut pending = work;
@@ -745,9 +751,11 @@ impl Proofs<'_> {
                             check.theorems.iter().filter(|theorem| theorem.judged).map(|theorem| theorem.statement);
                         for (statement, judged) in order.zip(answered) {
                             if let Some(&law) = laws.iter().find(|law| law.statement == statement) {
-                                let (took, heartbeats) = spent.entry(law.statement.as_str()).or_default();
+                                let (took, heartbeats, last) =
+                                    spent.entry(law.statement.as_str()).or_insert((Duration::ZERO, 0, form));
                                 *took += judged.took;
                                 *heartbeats += u64::from(judged.heartbeats);
+                                *last = form;
                                 ended.push((translation, law, Ok(judged.judgment)));
                             }
                         }
