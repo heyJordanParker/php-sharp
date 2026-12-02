@@ -391,7 +391,11 @@ impl IssueProcessor {
         let issues =
             if let Some(baseline) = baseline { baseline.filter_issues(issues, &database.read_only()) } else { issues };
 
-        let root = psr4_roots(&self.workspace)?.into_iter().next();
+        let root = if (&issues).into_iter().any(|issue| extern_line_class(issue, true).is_some()) {
+            psr4_roots(&self.workspace)?.into_iter().next()
+        } else {
+            None
+        };
         let unfixable_count = (&issues).into_iter().filter(|issue| !is_fixable(issue, root.is_some())).count();
 
         let dry_run = self.dry_run;
