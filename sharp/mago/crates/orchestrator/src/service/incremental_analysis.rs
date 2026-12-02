@@ -54,6 +54,7 @@ use mago_codex::identifier::method::MethodIdentifier;
 use mago_codex::metadata::CodebaseEntries;
 use mago_codex::metadata::CodebaseEntryKeys;
 use mago_codex::metadata::CodebaseMetadata;
+use mago_codex::metadata::CodebaseParts;
 use mago_codex::metadata::r#extern::ExternMetadata;
 use mago_codex::metadata::r#extern::ExternNamespaceMetadata;
 use mago_codex::metadata::r#extern::extern_namespace_classes;
@@ -587,12 +588,12 @@ struct PlainLayer {
 }
 
 /// What [`IncrementalAnalysisService::hosted_parts`] gives: for each file of the analysis without the extension hosts,
-/// what the hosts gave it apart from its state there; the keys of those files as the hosts' analysis holds them, then of
-/// each file only it holds; the entries each of them owns in the hosts' codebase, then those none owns; and each file
-/// only the hosts' analysis holds, with its state and part.
+/// what the hosts gave it apart from its state there; the parts of the hosts' codebase for the keys of those files as
+/// the hosts' analysis holds them, then of each file only it holds; the entries each of them owns in the hosts'
+/// codebase, then those none owns; and each file only the hosts' analysis holds, with its state and part.
 type HostedParts<'state> = (
     Vec<Option<Shared<HostedFile>>>,
-    Vec<&'state CodebaseEntryKeys>,
+    CodebaseParts<'state>,
     Vec<CodebaseEntries>,
     Vec<(FileId, Shared<FileState>, CodebaseMetadata)>,
 );
@@ -1040,15 +1041,16 @@ impl IncrementalAnalysisService {
         owners.sort_unstable_by_key(|(file_id, _)| **file_id);
         let codebase = plain.map_or(&self.codebase, |plain| &plain.codebase);
         let keys: Vec<&CodebaseEntryKeys> = owners.iter().map(|(_, state)| &state.entry_keys).collect();
-        let mut rest = codebase.file_part(&keys, keys.len());
+        let parts = codebase.parts(&keys);
+        let mut rest = parts.part(keys.len());
         let shared = rest.split_off_shared_entries();
         let mut entries = codebase.file_entries(&keys);
         let left = entries.split_off(keys.len());
-        let (hosted_files, hosted_keys, hosted_entries, only): (_, _, Vec<Option<CodebaseEntries>>, _) = match plain {
+        let (hosted_files, hosted_parts, hosted_entries, only): (_, _, Vec<Option<CodebaseEntries>>, _) = match plain {
             Some(plain) => {
-                let (files, keys, entries, only) = self.hosted_parts(plain, &owners);
+                let (files, parts, entries, only) = self.hosted_parts(plain, &owners);
 
-                (files, Some(keys), entries.into_iter().take(owners.len()).map(Some).collect(), only)
+                (files, Some(parts), entries.into_iter().take(owners.len()).map(Some).collect(), only)
             }
             None => (owners.iter().map(|_| None).collect(), None, owners.iter().map(|_| None).collect(), Vec::new()),
         };
@@ -1089,10 +1091,10 @@ impl IncrementalAnalysisService {
                         (last.id, hosted_entries, false)
                     }
                     _ => {
-                        let part = built.unwrap_or_else(|| codebase.file_part(&keys, index));
-                        let hosted_part = match (&hosted_keys, &hosted_entries) {
-                            (Some(hosted_keys), Some(_)) => {
-                                let hosted_part = self.codebase.file_part(hosted_keys, index);
+                        let part = built.unwrap_or_else(|| parts.part(index));
+                        let hosted_part = match (&hosted_parts, &hosted_entries) {
+                            (Some(hosted_parts), Some(_)) => {
+                                let hosted_part = hosted_parts.part(index);
 
                                 (encode(&hosted_part)? != encode(&part)?).then_some(hosted_part)
                             }
@@ -1235,6 +1237,7 @@ impl IncrementalAnalysisService {
             .chain(only.iter().map(|(_, state)| &state.entry_keys))
             .collect();
         let entries = self.codebase.file_entries(&keys);
+        let parts = self.codebase.parts(&keys);
         let files = owners
             .iter()
             .map(|(file_id, plain_state)| match self.file_states.get(file_id) {
@@ -1248,12 +1251,10 @@ impl IncrementalAnalysisService {
         let only = only
             .into_iter()
             .enumerate()
-            .map(|(place, (file_id, state))| {
-                (*file_id, Shared::clone(state), self.codebase.file_part(&keys, owners.len() + place))
-            })
+            .map(|(place, (file_id, state))| (*file_id, Shared::clone(state), parts.part(owners.len() + place)))
             .collect();
 
-        (files, keys, entries, only)
+        (files, parts, entries, only)
     }
 
     /// Takes the state [`Self::persist`] stored in `objects` as the tree `root` as the state its last analysis left:
@@ -5078,8 +5079,8 @@ mod tests {
 
         for owners in [[&declaring, &duplicate], [&duplicate, &declaring]] {
             let entries = service.codebase.file_entries(&owners);
-            let parts: Vec<CodebaseMetadata> =
-                (0..=2).map(|index| service.codebase.file_part(&owners, index)).collect();
+            let codebase_parts = service.codebase.parts(&owners);
+            let parts: Vec<CodebaseMetadata> = (0..=2).map(|index| codebase_parts.part(index)).collect();
 
             let holding: Vec<bool> = parts.iter().map(|part| part.class_likes.contains_key(&twin)).collect();
             assert_eq!(holding, [true, false, false]);
