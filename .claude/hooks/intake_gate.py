@@ -239,7 +239,13 @@ def require_shippable(head: str) -> None:
     if not out.isdigit():
         return
     pr = json.loads(subprocess.run(["gh", "pr", "view", out, "--repo", "heyJordanParker/php-sharp", "--json",
-                                    "title,body,commits"], capture_output=True, text=True, timeout=30).stdout or "{}")
+                                    "title,body,commits,files"], capture_output=True, text=True, timeout=30).stdout or "{}")
+    # A dropped experiment's line rides in its lane's next change (SKILL.md section 5), since a pull request of its own
+    # costs a whole CI run for one Markdown line: #1463 ran alone three minutes after that rule (retro 12-02 06:3xZ).
+    paths = [f.get("path", "") for f in pr.get("files", [])]
+    if paths and all(p.startswith("benchmark/experiments/") for p in paths):
+        deny(f"#{out} changes only benchmark/experiments/, so it runs CI for a log line. Close it and have the line ride in "
+             "its lane's next change (SKILL.md section 5).")
     texts = [pr.get("body") or ""] + [f"{c.get('messageHeadline', '')}\n{c.get('messageBody', '')}" for c in pr.get("commits", [])]
     if any(re.search(r"\b(close[sd]?|fix(e[sd])?|resolve[sd]?) #\d+", text, re.IGNORECASE) for text in texts):
         deny(f"#{out} closes its issue on merge: its description or a commit says `Closes #N`. A lane writes `Refs #N` "
