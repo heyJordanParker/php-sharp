@@ -1945,6 +1945,24 @@ static size_t zend_sharp_namespace_length(const zend_string *name)
 	return separator ? (size_t) (separator - ZSTR_VAL(name)) : 0;
 }
 
+/* PHP#: the length of the namespace an `internal` member `ce` declares reaches, spec section 5: a machine's case is
+ * the class `<machine>\<case>` that extends its machine, and its members reach the machine's namespace, as the
+ * checker's declared_namespace reads them, where any other class's reach its own. PHP# lets no other class extend a
+ * machine, and a plain PHP subclass declares no `internal` member, so only a case's name continues its parent's. */
+static size_t zend_sharp_member_namespace_length(const zend_class_entry *ce)
+{
+	if (ce->ce_flags & ZEND_ACC_RESOLVED_PARENT) {
+		const zend_string *parent = ce->parent->name;
+		if (ZSTR_LEN(ce->name) > ZSTR_LEN(parent) && ZSTR_VAL(ce->name)[ZSTR_LEN(parent)] == '\\'
+				&& zend_binary_strncasecmp(ZSTR_VAL(ce->name), ZSTR_LEN(parent), ZSTR_VAL(parent), ZSTR_LEN(parent),
+					ZSTR_LEN(parent)) == 0) {
+			return zend_sharp_namespace_length(parent);
+		}
+	}
+
+	return zend_sharp_namespace_length(ce->name);
+}
+
 /* PHP#: the interface whose default body `func` is, when `scope` runs it as a method it takes from the trait
  * `Interface\Defaults` that holds the interface's default bodies, spec section 22, or NULL for any other method. PHP#
  * declares no other trait, so a PHP# method a class takes from a trait is one, and sharp_type_scope follows it to the
@@ -2004,12 +2022,12 @@ ZEND_API const zend_string *zend_sharp_code_name(const zend_class_entry *scope)
 }
 
 /* PHP#: whether the code named `code`, as zend_sharp_frame_code_name names it, reaches a member that `ce` declares
- * `internal`, spec section 5: code of `ce`'s namespace or of one below it, whose name continues the namespace past a
- * backslash. Namespaces compare in any case, spec section 24, and every code reaches a member of PHP's root
- * namespace. */
+ * `internal`, spec section 5: code of the namespace zend_sharp_member_namespace_length gives or of one below it, whose
+ * name continues the namespace past a backslash. Namespaces compare in any case, spec section 24, and every code
+ * reaches a member of PHP's root namespace. */
 ZEND_API bool zend_sharp_code_reaches_internal(const zend_class_entry *ce, const zend_string *code)
 {
-	size_t length = zend_sharp_namespace_length(ce->name);
+	size_t length = zend_sharp_member_namespace_length(ce);
 
 	return length == 0 || (code && ZSTR_LEN(code) > length && ZSTR_VAL(code)[length] == '\\'
 		&& zend_binary_strncasecmp(ZSTR_VAL(code), length, ZSTR_VAL(ce->name), length, length) == 0);
@@ -2036,7 +2054,7 @@ ZEND_API bool zend_sharp_compiled_reaches(uint32_t flags, const zend_class_entry
 ZEND_API ZEND_COLD zend_string *zend_sharp_code_outside_namespace(const zend_class_entry *ce, const zend_string *code)
 {
 	return zend_strpprintf(0, " from %s, outside namespace %.*s", code ? ZSTR_VAL(code) : "global scope",
-		(int) zend_sharp_namespace_length(ce->name), ZSTR_VAL(ce->name));
+		(int) zend_sharp_member_namespace_length(ce), ZSTR_VAL(ce->name));
 }
 
 /* PHP#: as zend_sharp_code_outside_namespace, for code of `scope`. */
