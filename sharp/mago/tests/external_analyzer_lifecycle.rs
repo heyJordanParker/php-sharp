@@ -39,6 +39,9 @@ const FILE_COUNT: usize = AFTER_FILE_ANALYSIS_BATCH_SIZE + 1;
 const NODE_TARGET_COUNT: usize = 12;
 const PLUGINS: [&str; 2] = ["lifecycle-one", "lifecycle-two"];
 
+/// The name and contents of each file the worker's initialization adds.
+type InitializationSources = Vec<(Vec<u8>, Vec<u8>)>;
+
 #[derive(Debug, Deserialize)]
 struct AuditEntry(String, String, Option<String>, u32);
 
@@ -209,22 +212,9 @@ fn assert_initial_audit(entries: &[AuditEntry]) {
     }
 }
 
-#[test]
-fn external_analyzer_lifecycle_is_exact_across_workers_and_incremental_runs() {
-    if std::env::var_os("MAGO_TRACE_PHP_SDK_TESTS").is_some() {
-        let _subscriber = tracing_subscriber::fmt()
-            .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-            .with_test_writer()
-            .try_init();
-    }
-
-    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    common::require_php_sdk(repository);
-
-    let temporary = tempfile::tempdir().expect("temporary lifecycle directory should be created");
-    let audit_log = temporary.path().join("audit.jsonl");
-    std::fs::write(&audit_log, []).expect("lifecycle audit log should be initialized");
-
+/// The incremental analysis of [`make_database`]'s files, each lifecycle constant declared, with the lifecycle worker's
+/// plugins, which log each callback to `audit_log`, and the initialization files the worker gives the analysis.
+fn lifecycle_service(repository: &Path, audit_log: &Path) -> (IncrementalAnalysisService, InitializationSources) {
     let host = common::host(
         &repository.join("composer/tests/Sdk/Fixtures/analyzer-lifecycle-worker.php"),
         common::NO_DEADLINE,
@@ -246,13 +236,33 @@ fn external_analyzer_lifecycle_is_exact_across_workers_and_incremental_runs() {
     let mut settings = Settings::new(PHPVersion::PHP85);
     settings.find_unused_expressions = false;
     settings.find_unused_definitions = true;
-    let mut service = IncrementalAnalysisService::new(
+    let service = IncrementalAnalysisService::new(
         database.read_only(),
         Default::default,
         settings,
         ParserSettings::default(),
         Arc::new(registry),
     );
+
+    (service, initialization_sources)
+}
+
+#[test]
+fn external_analyzer_lifecycle_is_exact_across_workers_and_incremental_runs() {
+    if std::env::var_os("MAGO_TRACE_PHP_SDK_TESTS").is_some() {
+        let _subscriber = tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+            .with_test_writer()
+            .try_init();
+    }
+
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+
+    let temporary = tempfile::tempdir().expect("temporary lifecycle directory should be created");
+    let audit_log = temporary.path().join("audit.jsonl");
+    std::fs::write(&audit_log, []).expect("lifecycle audit log should be initialized");
+    let (mut service, initialization_sources) = lifecycle_service(repository, &audit_log);
 
     let initial = service.analyze().expect("initial lifecycle analysis should succeed");
     let unexpected = initial
@@ -337,12 +347,9 @@ fn external_analyzer_lifecycle_is_exact_across_workers_and_incremental_runs() {
 
     let without_late_reference_audit = read_audit(&audit_log);
     let late_reference_removal_audit = &without_late_reference_audit[second_audit.len()..];
-    // Only `src/file5.php`'s hook reads `ENABLE_LATE_FRAMEWORK_ACTION`, but a host may answer any file from what it read
-    // for `src/file5.php`, so every file of the pass runs again when the constant leaves.
-    assert_eq!(
-        late_reference_removal_audit.iter().filter(|entry| entry.1 == "after-file").count(),
-        FILE_COUNT * PLUGINS.len()
-    );
+    // Only `src/file5.php`'s hook reads `ENABLE_LATE_FRAMEWORK_ACTION`, so only its hooks run again when the constant
+    // leaves.
+    assert_eq!(late_reference_removal_audit.iter().filter(|entry| entry.1 == "after-file").count(), PLUGINS.len());
 
     service.update_database(second_updated_database.read_only());
     let restored_late_reference = service
@@ -352,11 +359,8 @@ fn external_analyzer_lifecycle_is_exact_across_workers_and_incremental_runs() {
 
     let restored_late_reference_audit = read_audit(&audit_log);
     let late_reference_restoration_audit = &restored_late_reference_audit[without_late_reference_audit.len()..];
-    // So does every file when the constant comes back.
-    assert_eq!(
-        late_reference_restoration_audit.iter().filter(|entry| entry.1 == "after-file").count(),
-        FILE_COUNT * PLUGINS.len()
-    );
+    // And when the constant comes back.
+    assert_eq!(late_reference_restoration_audit.iter().filter(|entry| entry.1 == "after-file").count(), PLUGINS.len());
 
     let (without_framework_reference, _) = make_database(Some(6), false, true, &initialization_sources);
     service.update_database(without_framework_reference.read_only());
@@ -378,6 +382,37 @@ fn external_analyzer_lifecycle_is_exact_across_workers_and_incremental_runs() {
     let restored_reference_audit = read_audit(&audit_log);
     let reference_restoration_audit = &restored_reference_audit[without_reference_audit.len()..];
     assert_eq!(reference_restoration_audit.iter().filter(|entry| entry.1 == "after-file").count(), FILE_COUNT * 2);
+}
+
+/// A hook answers a file only from what it asked through the SDK while it analyzed that file, so an edit runs again
+/// only the hooks of the files whose own reads it changed: removing the constant only `src/file5.php`'s hook reads runs
+/// that file's hooks alone.
+#[test]
+fn an_edit_reruns_the_hooks_only_of_the_files_whose_own_reads_changed() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+
+    let temporary = tempfile::tempdir().expect("temporary lifecycle directory should be created");
+    let audit_log = temporary.path().join("audit.jsonl");
+    std::fs::write(&audit_log, []).expect("lifecycle audit log should be initialized");
+    let (mut service, initialization_sources) = lifecycle_service(repository, &audit_log);
+    service.analyze().expect("the analysis should succeed");
+    let analyzed = read_audit(&audit_log).len();
+
+    let (without_late_reference, _) = make_database(None, true, false, &initialization_sources);
+    service.update_database(without_late_reference.read_only());
+    service
+        .analyze_incremental(Some(&[FileId::new(b"src/file5.php")]))
+        .expect("the analysis of the edit should succeed");
+
+    let audit = read_audit(&audit_log);
+    let mut rerun = audit[analyzed..]
+        .iter()
+        .filter(|entry| entry.1 == "after-file")
+        .map(|entry| (entry.0.as_str(), entry.2.as_deref()))
+        .collect::<Vec<_>>();
+    rerun.sort_unstable();
+    assert_eq!(rerun, [("lifecycle-one", Some("src/file5.php")), ("lifecycle-two", Some("src/file5.php"))]);
 }
 
 #[test]
