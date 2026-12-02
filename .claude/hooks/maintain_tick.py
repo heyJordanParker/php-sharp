@@ -507,6 +507,7 @@ def report(measured=None):
                                         f"{'unmeasured':>9}  ({unmeasured.group(3)})"))
     block +=["", f"  {'Targets, worst first':<36} {'now':>12}  {'24 h ago':>12}  {'goal':>8}  {'':>9}", *[row for _, row in sorted(goals, reverse=True)]]
     block += [f"  commit to shipped {line.split('by release: ', 1)[1]}" for line in lines if line.strip().startswith("by release: ")]
+    block += [f"  finished to merged, by stage: {line.split(': ', 1)[1]}" for line in lines if line.strip().startswith("stages of finished->merged: ")]
     block += [f"  {line.strip()}" for line in lines if line.strip().startswith("release ETA: ")]
     block += runtime()
     block += ["", "Lanes"]
