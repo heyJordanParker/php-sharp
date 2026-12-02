@@ -1463,6 +1463,7 @@ dependencies = [
  "tracing-subscriber",
  "unicode-width",
  "ureq",
+ "workspace-hack",
  "zip",
 ]
 
@@ -1476,6 +1477,7 @@ dependencies = [
  "mago-codex",
  "mago-span",
  "mago-word",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -1487,6 +1489,7 @@ dependencies = [
  "hashbrown",
  "rayon",
  "serde_json",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -1525,6 +1528,7 @@ dependencies = [
  "ryu",
  "serde",
  "tracing",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -1532,16 +1536,23 @@ name = "mago-build-id"
 version = "0.0.0"
 dependencies = [
  "tempfile",
+ "workspace-hack",
  "xxhash-rust",
 ]
 
 [[package]]
 name = "mago-bytes"
 version = "0.0.0"
+dependencies = [
+ "workspace-hack",
+]
 
 [[package]]
 name = "mago-casing"
 version = "0.0.0"
+dependencies = [
+ "workspace-hack",
+]
 
 [[package]]
 name = "mago-codex"
@@ -1569,6 +1580,7 @@ dependencies = [
  "serde",
  "strum 0.28.0",
  "tracing",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -1579,6 +1591,7 @@ dependencies = [
  "mago-database",
  "mago-reporting",
  "mago-text-edit",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -1594,6 +1607,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -1617,6 +1631,7 @@ dependencies = [
  "mago-syntax",
  "mago-text-edit",
  "mago-word",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -1636,6 +1651,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "walkdir",
+ "workspace-hack",
  "xxhash-rust",
 ]
 
@@ -1659,6 +1675,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "walkdir",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -1669,6 +1686,7 @@ dependencies = [
  "libc",
  "serde",
  "sharp",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -1685,6 +1703,7 @@ dependencies = [
  "rayon",
  "strum 0.28.0",
  "tracing",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -1701,6 +1720,7 @@ dependencies = [
  "mago-syntax-core",
  "memchr",
  "pretty_assertions",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -1721,6 +1741,7 @@ dependencies = [
  "serde",
  "serde_json",
  "unicode-width",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -1745,6 +1766,7 @@ dependencies = [
  "schemars",
  "serde",
  "toml 1.1.5+spec-1.1.0",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -1776,6 +1798,7 @@ dependencies = [
  "serde_json",
  "strum 0.28.0",
  "tracing",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -1792,6 +1815,7 @@ dependencies = [
  "memchr",
  "serde",
  "strum 0.28.0",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -1800,6 +1824,7 @@ version = "0.0.0"
 dependencies = [
  "blake3",
  "tempfile",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -1832,6 +1857,7 @@ dependencies = [
  "serde",
  "tempfile",
  "tracing",
+ "workspace-hack",
  "xxhash-rust",
 ]
 
@@ -1842,6 +1868,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -1857,6 +1884,7 @@ dependencies = [
  "ordered-float",
  "serde",
  "strum 0.28.0",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -1875,6 +1903,7 @@ dependencies = [
  "rayon",
  "rust-embed",
  "serde",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -1896,6 +1925,7 @@ dependencies = [
  "strum 0.28.0",
  "termcolor",
  "tracing",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -1913,6 +1943,7 @@ dependencies = [
  "mago-syntax",
  "mago-syntax-core",
  "regex",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -1930,6 +1961,7 @@ dependencies = [
  "mago-sharp-lean",
  "mago-syntax",
  "mago-word",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -1956,6 +1988,7 @@ dependencies = [
  "serde",
  "stacker",
  "tempfile",
+ "workspace-hack",
  "xxhash-rust",
 ]
 
@@ -1983,6 +2016,7 @@ dependencies = [
  "tempfile",
  "tracing",
  "ureq",
+ "workspace-hack",
  "zstd",
 ]
 
@@ -1992,6 +2026,7 @@ version = "0.0.0"
 dependencies = [
  "mago-database",
  "serde",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -2013,6 +2048,7 @@ dependencies = [
  "strum 0.28.0",
  "tree-sitter",
  "tree-sitter-php",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -2025,6 +2061,7 @@ dependencies = [
  "memchr",
  "serde",
  "stacker",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -2033,6 +2070,7 @@ version = "0.0.0"
 dependencies = [
  "pretty_assertions",
  "serde",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -2044,6 +2082,7 @@ dependencies = [
  "mago-bytes",
  "ryu",
  "serde",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -4092,6 +4131,55 @@ name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
+
+[[package]]
+name = "workspace-hack"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "allocator-api2",
+ "base64",
+ "bitflags",
+ "cc",
+ "clap",
+ "clap_builder",
+ "console",
+ "crc32fast",
+ "either",
+ "flate2",
+ "foldhash",
+ "getrandom 0.2.17",
+ "hashbrown",
+ "indexmap",
+ "libc",
+ "log",
+ "memchr",
+ "nix",
+ "num-traits",
+ "once_cell",
+ "ordered-float",
+ "phf_shared",
+ "ppv-lite86",
+ "proc-macro2",
+ "quote",
+ "rand 0.8.8",
+ "rand 0.9.5",
+ "rand_chacha 0.9.0",
+ "rand_core 0.6.4",
+ "regex-automata",
+ "regex-syntax",
+ "rustix",
+ "serde",
+ "serde_core",
+ "serde_json",
+ "simd-adler32",
+ "syn 2.0.119",
+ "syn 3.0.5",
+ "tracing-core",
+ "unicode-width",
+ "zerocopy",
+ "zeroize",
+]
 
 [[package]]
 name = "writeable"

@@ -34,3 +34,4 @@ foldhash = { workspace = true }
 itoa = { workspace = true }
 ryu = { workspace = true }
 serde = { workspace = true, optional = true }
+workspace-hack = { version = "0.1", path = "../workspace-hack" }

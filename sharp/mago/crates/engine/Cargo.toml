@@ -21,6 +21,7 @@ test = false
 libc = { workspace = true }
 serde = { workspace = true }
 sharp = { workspace = true }
+workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [build-dependencies]
 cc = { workspace = true }

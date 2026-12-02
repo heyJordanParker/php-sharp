@@ -323,6 +323,7 @@ unicode-width = { workspace = true }
 notify = { workspace = true }
 dhat = { workspace = true, optional = true }
 schemars = { workspace = true }
+workspace-hack = { version = "0.1", path = "crates/workspace-hack" }
 
 # Each crate's integration test takes the crate's name, so `cargo test --workspace --test mago` builds this one alone.
 [[test]]
