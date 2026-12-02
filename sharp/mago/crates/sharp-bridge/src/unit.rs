@@ -585,28 +585,11 @@ impl Header {
     }
 }
 
-/// The size, modification time and hash of the file at `path`, or none when no file of exactly that name is there.
-///
-/// A path is under `root`, or absolute for a file outside it, as one an includes folder that is a symlink reaches, and
-/// the engine reads it the same way.
-///
-/// A path whose last segment is [`SOURCE_LISTING`] gets the stamp of its folder's listing, which a missing folder gives
-/// empty.
-///
-/// # Errors
-///
-/// Returns the error of reading the file or the folder, other than its absence.
-pub fn stamp(root: &Path, path: &[u8]) -> Result<Option<Input>, DatabaseError> {
-    stamp_in(root, path, &|full| {
-        Ok(folder_names(full.parent().unwrap_or(full))?.is_some_and(|names| holds(&names, full)))
-    })
-}
-
 /// The stamps of one run, each input's and each folder's taken once and shared by every compiled file it checks.
 ///
 /// The loader's bytes stamp every file the run loaded, as [`loaded_stamp`] gives it, so the run reads no loaded file
 /// again. Those stamps are fixed before the run checks any file, so they are read with no lock. Each other input's
-/// [`stamp`], the declarations hash each input's compiled file names, and the names in each folder such an input is in,
+/// [`Stamps::stamp`], the declarations hash each input's compiled file names, and the names in each folder such an input is in,
 /// are taken the first time the run asks for them, as salsa reads each input once per revision. A run makes a table of
 /// its own, so it sees each file as it is when the run first reads it, and no table is kept after its run.
 pub struct Stamps {
@@ -645,7 +628,14 @@ impl Stamps {
         &self.root
     }
 
-    /// The [`stamp`] of the input at `path`, taken once in the run.
+    /// The size, modification time and hash of the file at `path`, or none when no file of exactly that name is there,
+    /// taken once in the run.
+    ///
+    /// A path is under the root, or absolute for a file outside it, as one an includes folder that is a symlink
+    /// reaches, and the engine reads it the same way.
+    ///
+    /// A path whose last segment is [`SOURCE_LISTING`] gets the stamp of its folder's listing, which a missing folder
+    /// gives empty.
     ///
     /// # Errors
     ///
@@ -697,7 +687,7 @@ impl Stamps {
     }
 }
 
-/// The [`stamp`] of the input at `path` under `root`, with `folder_holds_name` saying whether the folder of a file
+/// The [`Stamps::stamp`] of the input at `path` under `root`, with `folder_holds_name` saying whether the folder of a file
 /// holds a file of exactly its name.
 fn stamp_in(
     root: &Path,
@@ -738,7 +728,7 @@ fn stamp_in(
     Ok(Some(file_stamp(path, contents.len() as u64, source_hash(&contents), nanos_since_epoch(modified))))
 }
 
-/// The stamp [`stamp`] gives `file` at its name, from the bytes the loader read or the hash it took from a record.
+/// The stamp [`Stamps::stamp`] gives `file` at its name, from the bytes the loader read or the hash it took from a record.
 ///
 /// It takes the modification time the loader took just before the read, so the compile stamps the bytes its analysis
 /// read without reading the file again. None when `file` has no modification time, as a file no walk listed.

@@ -20,7 +20,6 @@ use mago_sharp_bridge::unit::inputs;
 use mago_sharp_bridge::unit::inputs_changed;
 use mago_sharp_bridge::unit::release_checker;
 use mago_sharp_bridge::unit::source_hash;
-use mago_sharp_bridge::unit::stamp;
 use serde_json::json;
 
 use crate::common;
@@ -4551,7 +4550,7 @@ fn registry(root: &Path) -> serde_json::Value {
 
 /// The row of the input at `path` in the registry, stamped as the engine reads it.
 fn input_row(root: &Path, path: &str) -> serde_json::Value {
-    let input = stamp(root, path.as_bytes()).unwrap().unwrap();
+    let input = Stamps::new(root, []).stamp(path.as_bytes()).unwrap().unwrap();
     let hash: String = input.hash.iter().map(|byte| format!("{byte:02x}")).collect();
 
     json!([path, input.size, input.mtime_ns, hash])

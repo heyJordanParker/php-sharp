@@ -52,7 +52,6 @@ use mago_sharp_bridge::unit::restamp;
 use mago_sharp_bridge::unit::sharp_input;
 use mago_sharp_bridge::unit::sharp_unit_header;
 use mago_sharp_bridge::unit::source_hash;
-use mago_sharp_bridge::unit::stamp;
 use mago_word::word;
 use xxhash_rust::xxh3::xxh3_128;
 
@@ -391,6 +390,11 @@ fn write(root: &Path, name: &str, contents: &str) {
     let path = root.join(name);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, contents).unwrap();
+}
+
+/// The stamp a run of its own takes of the input at `path` under `root`.
+fn stamp(root: &Path, path: &[u8]) -> Result<Option<Input>, DatabaseError> {
+    Stamps::new(root, []).stamp(path)
 }
 
 /// A file is there only under its exact name, case included, as on Linux, so a compile on a disk that ignores case
