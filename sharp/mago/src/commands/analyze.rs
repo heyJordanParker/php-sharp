@@ -453,6 +453,7 @@ impl AnalyzeCommand {
             configuration.editor_url.clone(),
             configuration.analyzer.minimum_fail_level,
             self.staged || !self.path.is_empty() || self.stdin_input,
+            &configuration.source.workspace,
         );
 
         let (mut exit_code, changed_file_ids) = processor.process_issues(&orchestrator, database, issues)?;
@@ -629,6 +630,7 @@ impl AnalyzeCommand {
             configuration.editor_url.clone(),
             configuration.analyzer.minimum_fail_level,
             self.staged || !self.path.is_empty() || self.stdin_input,
+            &configuration.source.workspace,
         );
 
         report(&processor, &orchestrator, &mut server, issues);

@@ -71,6 +71,8 @@ pub struct ExpandedIssue {
     pub annotations: Vec<ExpandedAnnotation>,
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))]
     pub edits: Vec<(ExpandedFileId, Vec<TextEdit>)>,
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub data: Option<String>,
 }
 
 /// A collection of expanded issues.
@@ -142,6 +144,7 @@ impl Expandable<ExpandedIssue> for Issue {
             link: self.link.clone(),
             annotations,
             edits,
+            data: self.data.clone(),
         })
     }
 }

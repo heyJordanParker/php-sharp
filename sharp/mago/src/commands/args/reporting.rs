@@ -28,6 +28,8 @@
 //! The `minimum_fail_level` determines when the command exits with failure.
 //! This enables CI integration where certain issue severities should fail builds.
 
+use std::path::Path;
+
 use clap::ColorChoice;
 use clap::Parser;
 
@@ -210,6 +212,7 @@ impl ReportingArgs {
     /// # Arguments
     ///
     /// * `color_choice` - Whether to use colored output
+    /// * `workspace` - The project's folder, whose declarations file a fix writes `extern` lines to
     ///
     /// # Returns
     ///
@@ -221,6 +224,7 @@ impl ReportingArgs {
         editor_url: Option<String>,
         config_minimum_fail_level: Level,
         scoped_analysis: bool,
+        workspace: &Path,
     ) -> IssueProcessor {
         IssueProcessor {
             fixable_only: self.fixable_only,
@@ -239,6 +243,7 @@ impl ReportingArgs {
             color_choice,
             editor_url,
             scoped_analysis,
+            workspace: workspace.to_path_buf(),
         }
     }
 }

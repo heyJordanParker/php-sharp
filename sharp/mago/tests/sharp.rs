@@ -557,6 +557,102 @@ fn analyze_fix_rejects_a_sharp_fix_that_is_no_php_sharp() {
     assert_eq!(std::fs::read_to_string(root.join("app/Shop/Pick.sharp")).unwrap(), ALWAYS_TRUE_FIXED, "{printed}");
 }
 
+/// The parts of psr/log a logger's call reaches: `NullLogger`, whose `info` its parent takes from `LoggerTrait`.
+const PSR_LOG: [(&str, &str); 6] = [
+    ("vendor/psr/log/composer.json", "{\n    \"name\": \"psr/log\"\n}\n"),
+    (
+        "vendor/psr/log/src/LogLevel.php",
+        "<?php\n\nnamespace Psr\\Log;\n\nclass LogLevel\n{\n    const INFO = 'info';\n}\n",
+    ),
+    (
+        "vendor/psr/log/src/LoggerInterface.php",
+        "<?php\n\nnamespace Psr\\Log;\n\ninterface LoggerInterface\n{\n    public function info(string|\\Stringable $message, array $context = []): void;\n\n    public function log($level, string|\\Stringable $message, array $context = []): void;\n}\n",
+    ),
+    (
+        "vendor/psr/log/src/LoggerTrait.php",
+        "<?php\n\nnamespace Psr\\Log;\n\ntrait LoggerTrait\n{\n    public function info(string|\\Stringable $message, array $context = []): void\n    {\n        $this->log(LogLevel::INFO, $message, $context);\n    }\n\n    abstract public function log($level, string|\\Stringable $message, array $context = []): void;\n}\n",
+    ),
+    (
+        "vendor/psr/log/src/AbstractLogger.php",
+        "<?php\n\nnamespace Psr\\Log;\n\nabstract class AbstractLogger implements LoggerInterface\n{\n    use LoggerTrait;\n}\n",
+    ),
+    (
+        "vendor/psr/log/src/NullLogger.php",
+        "<?php\n\nnamespace Psr\\Log;\n\nclass NullLogger extends AbstractLogger\n{\n    public function log($level, string|\\Stringable $message, array $context = []): void\n    {\n    }\n}\n",
+    ),
+];
+
+/// A library whose `App\` PSR-4 folder is `app/`, holding a PHP# class that logs through psr/log's `NullLogger`, which
+/// no `extern` line declares.
+fn logging_workspace() -> tempfile::TempDir {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write(root, "mago.toml", "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n");
+    write(
+        root,
+        "composer.json",
+        "{\n    \"type\": \"library\",\n    \"autoload\": {\n        \"psr-4\": {\n            \"App\\\\\": \"app/\"\n        }\n    }\n}\n",
+    );
+    write(
+        root,
+        "app/Shop/Audit.sharp",
+        "namespace App.Shop;\n\nimport Psr.Log.NullLogger;\n\npublic class Audit\n{\n    public static void record()\n    {\n        const logger = new NullLogger();\n        logger.info(\"recorded\");\n    }\n}\n",
+    );
+    for (name, contents) in PSR_LOG {
+        write(root, name, contents);
+    }
+    directory
+}
+
+/// What `output` printed, standard output then standard error.
+fn printed(output: &Output) -> String {
+    format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
+}
+
+/// `mago fix` on [`logging_workspace`] with `declarations` as its `app/Stubs/Externs.sharp`, or with no such file: the
+/// file's text after the fix, and whether `mago compile` then succeeds, with what the two commands printed.
+fn fix_declarations(declarations: Option<&str>) -> (String, bool, String) {
+    let directory = logging_workspace();
+    let root = directory.path();
+    if let Some(declarations) = declarations {
+        write(root, "app/Stubs/Externs.sharp", declarations);
+    }
+
+    let fixed = run(root, "fix", &[]);
+    let compiled = run(root, "compile", &[]);
+    let text = std::fs::read_to_string(root.join("app/Stubs/Externs.sharp")).unwrap_or_default();
+
+    (text, compiled.status.success(), printed(&fixed) + &printed(&compiled))
+}
+
+/// `mago fix` writes the `extern` line of each class a `missing-extern` refusal names, with its import, into the first
+/// PSR-4 folder's declarations file, which it creates, and the project then compiles.
+#[test]
+fn fix_writes_the_missing_extern_lines_into_a_new_declarations_file() {
+    let (declarations, compiles, printed) = fix_declarations(None);
+
+    assert_eq!(
+        declarations,
+        "namespace App.Stubs;\n\nimport Psr.Log.LoggerTrait;\nimport Psr.Log.NullLogger;\n\nextern LoggerTrait uses any;\nextern NullLogger uses any;\n",
+        "{printed}"
+    );
+    assert!(compiles, "{printed}");
+}
+
+/// `mago fix` adds the missing `extern` lines to a declarations file that exists, among the lines it holds, which stay.
+#[test]
+fn fix_adds_the_missing_extern_lines_to_the_declarations_file() {
+    let (declarations, compiles, printed) =
+        fix_declarations(Some("namespace App.Stubs;\n\nimport Psr.Log.LogLevel;\n\nextern LogLevel uses none;\n"));
+
+    assert_eq!(
+        declarations,
+        "namespace App.Stubs;\n\nimport Psr.Log.LogLevel;\nimport Psr.Log.LoggerTrait;\nimport Psr.Log.NullLogger;\n\nextern LogLevel uses none;\nextern LoggerTrait uses any;\nextern NullLogger uses any;\n",
+        "{printed}"
+    );
+    assert!(compiles, "{printed}");
+}
+
 /// The standard library's `Float` and `Bool`, spec section 24, with the library's signatures. Their names are
 /// reserved, and only the standard library declares them. `Int` is among the effect classes, whose code calls it.
 const TYPE_CLASSES: [(&str, &str); 2] = [

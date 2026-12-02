@@ -703,7 +703,8 @@ fn impure(
 
 /// Spec section 29: every plain PHP class, method and function PHP# code reaches has an `extern` line, which states its
 /// effects, so no effect goes unwritten. A call takes the line of the class that declares the method it calls, so the
-/// refusal names that class, or the function, as "`Mailchimp` has no `extern` line", with the line to write.
+/// refusal names that class, or the function, as "`Mailchimp` has no `extern` line", with the line to write. A class's
+/// refusal carries the class's full name as its data, which `mago fix` declares in the project's declarations file.
 pub(crate) fn plain_php_has_extern_lines(effects: &Effects, codebase: &CodebaseMetadata) -> IssueCollection {
     effects
         .undeclared_uses()
@@ -719,14 +720,18 @@ pub(crate) fn plain_php_has_extern_lines(effects: &Effects, codebase: &CodebaseM
                 (class_name(class), code_class_name(class), missing_import(class))
             };
             let import = import.map(|import| format!(" {import}")).unwrap_or_default();
-
-            Issue::error(format!("`{shown}` has no `extern` line."))
+            let issue = Issue::error(format!("`{shown}` has no `extern` line."))
                 .with_code(IssueCode::MissingExtern.as_str())
                 .with_annotation(Annotation::primary(span).with_message("Plain PHP is reached here."))
                 .with_note("Every plain PHP class and function PHP# code reaches states its effects on an `extern` line.")
                 .with_help(format!(
                     "Declare it in a .sharp file, such as `extern {target} uses any;`, and name its effects in place of `any` when you know them.{import}"
-                ))
+                ));
+            if class.is_empty() {
+                return issue;
+            }
+
+            issue.with_data(codebase.get_class_like(class).map_or(class, |declared| declared.original_name).to_string())
         })
         .collect()
 }

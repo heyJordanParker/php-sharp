@@ -151,7 +151,7 @@ impl CstCommand {
 
             let (exit_code, _) = self
                 .reporting
-                .get_processor(color_choice, editor_url, Level::Error, false)
+                .get_processor(color_choice, editor_url, Level::Error, false, &configuration.source.workspace)
                 .process_issues(&orchestrator, &mut database, issues, None, false)?;
 
             exit_code
@@ -192,7 +192,7 @@ impl CstCommand {
 
                     let (exit_code, _) = self
                         .reporting
-                        .get_processor(color_choice, editor_url, Level::Error, false)
+                        .get_processor(color_choice, editor_url, Level::Error, false, &configuration.source.workspace)
                         .process_issues(&orchestrator, &mut database, IssueCollection::from([issue]), None, false)?;
 
                     return Ok(exit_code);

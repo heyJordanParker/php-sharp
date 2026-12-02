@@ -51,7 +51,9 @@
 //! starting with safe fixes and progressively enabling more aggressive transformations.
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::path::Path;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -60,6 +62,7 @@ use serde::Serialize;
 
 use clap::ColorChoice;
 use mago_allocator::LocalArena;
+use mago_analyzer::code::IssueCode;
 use mago_database::file::FileId;
 use mago_syntax::dialect::Dialect;
 use mago_syntax::parser::parse_file_with_dialect;
@@ -92,6 +95,8 @@ use crate::baseline::unserialize_baseline;
 use crate::consts::ISSUE_URL;
 use crate::consts::VERSION;
 use crate::error::Error;
+use crate::externs::Externs;
+use crate::externs::psr4_roots;
 use crate::utils;
 
 /// Core issue processor for reporting and fixing analysis issues.
@@ -212,6 +217,9 @@ pub struct IssueProcessor {
     pub editor_url: Option<String>,
 
     pub scoped_analysis: bool,
+
+    /// The project's folder, whose first PSR-4 folder holds the declarations file a fix writes `extern` lines to.
+    pub workspace: PathBuf,
 }
 
 #[derive(Serialize)]
@@ -554,11 +562,14 @@ impl IssueProcessor {
             Safety::Safe
         };
 
+        let undeclared: BTreeSet<String> = (&issues)
+            .into_iter()
+            .filter(|issue| issue.code.as_deref() == Some(IssueCode::MissingExtern.as_str()))
+            .filter_map(|issue| issue.data.clone())
+            .collect();
+
         // Collect edit batches by file (each batch = all edits from one issue)
         let batches_by_file = issues.to_edit_batches();
-        if batches_by_file.is_empty() {
-            return Ok((0, 0, 0, 0, Vec::new()));
-        }
 
         let format_after_fix = self.format_after_fix;
         let dry_run = self.dry_run;
@@ -657,7 +668,7 @@ impl IssueProcessor {
             Vec::new()
         };
 
-        let mut applied_fix_count = 0;
+        let mut applied_fix_count = usize::from(self.declare_extern_lines(&undeclared)?);
         let mut total_skipped_unsafe = 0;
         let mut total_skipped_potentially_unsafe = 0;
         let mut total_bugs = 0;
@@ -672,6 +683,32 @@ impl IssueProcessor {
         }
 
         Ok((applied_fix_count, total_skipped_unsafe, total_skipped_potentially_unsafe, total_bugs, changed_file_ids))
+    }
+
+    /// Writes the `uses any` line of each class of `classes`, by its full name as PHP writes it, with the import the
+    /// line needs, into the project's declarations file, as `mago convert` writes it, creating the file and its folder
+    /// when they are missing, or prints the change as a diff in a dry run. A project whose `composer.json` names no
+    /// `autoload` PSR-4 folder has no declarations file, so nothing is written. Whether the file changes.
+    fn declare_extern_lines(&self, classes: &BTreeSet<String>) -> Result<bool, Error> {
+        if classes.is_empty() {
+            return Ok(false);
+        }
+        let Some(root) = psr4_roots(&self.workspace)?.into_iter().next() else {
+            return Ok(false);
+        };
+        let externs = Externs::new(&self.workspace, &root)?;
+        let Some((held, text)) = externs.text_declaring(classes.iter().map(String::as_str)) else {
+            return Ok(false);
+        };
+
+        if self.dry_run {
+            let file = File::ephemeral(Cow::Owned(externs.name), Cow::Owned(held));
+            utils::apply_update(&ChangeLog::new(), &file, &text, true, self.color_choice)?;
+        } else {
+            utils::write_by_rename(&externs.path, &text)?;
+        }
+
+        Ok(true)
     }
 }
 
