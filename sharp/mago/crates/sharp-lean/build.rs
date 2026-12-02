@@ -1,11 +1,15 @@
 #![allow(clippy::expect_used)]
 
 //! Builds the law checker Mago embeds, as a `-sys` crate's build script builds its native library: it writes the Lean
-//! package in `lean/` to `checker/` in `OUT_DIR`, runs `lake build` there with the `lake` of elan's toolchain of the
-//! version `lean-toolchain` pins, and writes the build's `.lake/build/bin` and `.lake/build/lib` as `checker.tar.zst` in
-//! `OUT_DIR`, which `library.rs` embeds and unpacks on the first compile that proves a law. It hands the archive's
-//! SHA-256 to the crate as `SHARP_CHECKER_SHA256`, which names the checker's build, so no compile hashes the archive.
-//! Only a change to a file of `lean/` builds it again, and `lake` builds again only the modules that change touches.
+//! package in `lean/` to `sharp-lean-checker/` in the profile's `build` folder, which holds `OUT_DIR`, runs `lake build`
+//! there with the `lake` of elan's toolchain of the version `lean-toolchain` pins, and writes the build's
+//! `.lake/build/bin` and `.lake/build/lib` as `checker.tar.zst` in `OUT_DIR`, which `library.rs` embeds and unpacks on
+//! the first compile that proves a law. It hands the archive's SHA-256 to the crate as `SHARP_CHECKER_SHA256`, which
+//! names the checker's build, so no compile hashes the archive. Only a change to a file of `lean/` builds it again, and
+//! `lake` builds again only the modules that change touches. Every run in one profile builds in that one folder, as
+//! cargo builds a unit once per target folder: clippy's run, which cargo gives an `OUT_DIR` of its own, finds the
+//! test-run build's `lake build` done. Cargo holds the target folder's lock for the whole build, so no two runs write
+//! the folder at once.
 
 use std::fmt::Write;
 use std::fs;
@@ -20,15 +24,19 @@ fn main() {
     let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
     let source = manifest.join("lean");
-    let package = out.join("checker");
+    let package = out
+        .parent()
+        .and_then(Path::parent)
+        .expect("cargo's OUT_DIR is out/ in the build script's folder under the profile's build folder")
+        .join("sharp-lean-checker");
 
     let mut files = Vec::new();
     package_files(&source, Path::new(""), &mut files);
     for file in &files {
         println!("cargo::rerun-if-changed={}", source.join(file).display());
         let target = package.join(file);
-        fs::create_dir_all(target.parent().unwrap_or(&package)).expect("cargo's OUT_DIR is writable");
-        fs::copy(source.join(file), &target).expect("cargo's OUT_DIR is writable");
+        fs::create_dir_all(target.parent().unwrap_or(&package)).expect("cargo's build folder is writable");
+        fs::copy(source.join(file), &target).expect("cargo's build folder is writable");
     }
 
     let lake = lake(&fs::read_to_string(source.join("lean-toolchain")).expect("lean/ holds lean-toolchain"));
