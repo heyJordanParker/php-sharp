@@ -461,18 +461,100 @@ fn analyze_fix_runs_on_php_files_beside_a_valid_sharp_file() {
     assert_eq!(std::fs::read_to_string(directory.path().join("src/Lib/read.php")).unwrap(), reader);
 }
 
+/// A PHP# class whose ternary's condition is always `true`, so the analyzer's `redundant-condition` fix keeps its
+/// `then` branch, a fix the analyzer marks potentially unsafe.
+const ALWAYS_TRUE: &str = "namespace App.Shop;\n\npublic class Pick\n{\n    public static int first()\n    {\n        const on = true;\n        return on ? 1 : 2;\n    }\n}\n";
+
+/// `ALWAYS_TRUE` once the `redundant-condition` fix keeps the `then` branch.
+const ALWAYS_TRUE_FIXED: &str = "namespace App.Shop;\n\npublic class Pick\n{\n    public static int first()\n    {\n        const on = true;\n        return 1;\n    }\n}\n";
+
+/// A project whose `app/Shop/Pick.sharp` is `ALWAYS_TRUE`, with `mago.toml`'s lines after its source paths.
+fn fix_workspace(settings: &str) -> tempfile::TempDir {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write(root, "mago.toml", &format!("php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\n{settings}"));
+    write(root, "composer.json", LIBRARY);
+    write(root, "app/Shop/Pick.sharp", ALWAYS_TRUE);
+    directory
+}
+
+/// `mago analyze --fix` applies a fix to a PHP# file, parsed as PHP#, and the fixed file compiles.
 #[test]
-fn analyze_fix_refuses_a_fix_that_would_edit_a_sharp_file() {
-    let source = "namespace Demo;\n\nimport Lib.Box;\n\nclass Report\n{\n    public static int total()\n    {\n        const box = Box.maybe();\n        return box.value;\n    }\n}\n";
-    let directory = workspace(source);
-    std::fs::write(directory.path().join("src/Lib/Box.php"), BOX).unwrap();
+fn analyze_fix_applies_a_fix_to_a_sharp_file() {
+    let directory = fix_workspace("");
+    let root = directory.path();
 
-    let output = run(directory.path(), "analyze", &["--fix"]);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let output = run(root, "analyze", &["--fix", "--potentially-unsafe"]);
+    let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
 
-    assert!(!output.status.success(), "{stderr}");
-    assert!(stderr.contains("`mago analyze --fix` does not support PHP# files yet: src/Demo/Report.sharp"), "{stderr}");
-    assert_eq!(report(directory.path()), source);
+    assert_eq!(std::fs::read_to_string(root.join("app/Shop/Pick.sharp")).unwrap(), ALWAYS_TRUE_FIXED, "{printed}");
+
+    let compiled = run(root, "compile", &[]);
+    let printed = format!("{}{}", String::from_utf8_lossy(&compiled.stdout), String::from_utf8_lossy(&compiled.stderr));
+
+    assert!(compiled.status.success(), "{printed}");
+}
+
+/// An extension host whose plugin `closer` reports one issue on `app/Shop/Stays.sharp`, whose fix writes a closing
+/// brace before the file's first line. PHP reads the brace as text outside its tags, and PHP# refuses it.
+const HOST_WITH_A_PHP_FIX: &str = r#"use Mago\Sdk\Analyzer\AfterFileAnalysisContext;
+use Mago\Sdk\Analyzer\AfterFileAnalysisHook;
+use Mago\Sdk\Analyzer\Plugin;
+use Mago\Sdk\Analyzer\PluginDefinition;
+use Mago\Sdk\Analyzer\PluginRegistry;
+use Mago\Sdk\Extension;
+use Mago\Sdk\Reporting\Issue;
+use Mago\Sdk\Reporting\Level;
+use Mago\Sdk\Reporting\TextEdit;
+use Mago\Sdk\Span;
+use Mago\Sdk\Worker;
+
+final class Closer implements Plugin, AfterFileAnalysisHook
+{
+    public function getDefinition(): PluginDefinition
+    {
+        return new PluginDefinition('closer', 'Closer', 'Closes a block before the file starts.');
+    }
+
+    public function register(PluginRegistry $registry): void
+    {
+        $registry->registerAfterFileAnalysisHook($this);
+    }
+
+    public function getRequirements(): array
+    {
+        return [];
+    }
+
+    public function afterFileAnalysis(AfterFileAnalysisContext $context): void
+    {
+        if ($context->analysis->file === 'app/Shop/Stays.sharp') {
+            $context->report(
+                Level::Help,
+                'stray-brace',
+                Issue::new('The file starts inside a block.', new Span(0, 0))->withEdit(TextEdit::insert(0, "}\n")),
+            );
+        }
+    }
+}
+
+(new Worker(new Extension('acme/closer', 'Closer', '1.0.0', analyzerPlugins: [new Closer()])))->run();"#;
+
+/// A fix whose result doesn't parse as PHP# is rejected and leaves its PHP# file as it was, and the run applies the
+/// fixes of every other file.
+#[test]
+fn analyze_fix_rejects_a_sharp_fix_that_is_no_php_sharp() {
+    let directory = fix_workspace("\n[extension-hosts.acme]\nfile = \"tools/host.php\"\n");
+    let root = directory.path();
+    let stays = "namespace App.Shop;\n\npublic class Stays\n{\n    public static int one() => 1;\n}\n";
+    write(root, "app/Shop/Stays.sharp", stays);
+    write(root, "tools/host.php", &format!("<?php\n\n{HOST_WITH_A_PHP_FIX}\n"));
+
+    let output = run(root, "analyze", &["--fix", "--potentially-unsafe"]);
+    let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+
+    assert_eq!(std::fs::read_to_string(root.join("app/Shop/Stays.sharp")).unwrap(), stays, "{printed}");
+    assert_eq!(std::fs::read_to_string(root.join("app/Shop/Pick.sharp")).unwrap(), ALWAYS_TRUE_FIXED, "{printed}");
 }
 
 /// The standard library's `Float` and `Bool`, spec section 24, with the library's signatures. Their names are

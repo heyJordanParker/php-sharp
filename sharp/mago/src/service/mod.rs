@@ -61,7 +61,8 @@ use serde::Serialize;
 use clap::ColorChoice;
 use mago_allocator::LocalArena;
 use mago_database::file::FileId;
-use mago_syntax::parser::parse_file_content_with_settings;
+use mago_syntax::dialect::Dialect;
+use mago_syntax::parser::parse_file_with_dialect;
 use mago_syntax::settings::ParserSettings;
 use rayon::iter::IntoParallelIterator;
 use rayon::iter::ParallelIterator;
@@ -73,7 +74,6 @@ use mago_database::change::ChangeLog;
 use mago_database::file::File;
 use mago_orchestrator::Orchestrator;
 use mago_orchestrator::service::format::FileFormatStatus;
-use mago_orchestrator::service::refuse_sharp_file;
 use mago_reporting::ColorChoice as ReportingColorChoice;
 use mago_reporting::IssueCollection;
 use mago_reporting::Level;
@@ -578,7 +578,7 @@ impl IssueProcessor {
                 // Each batch contains all edits from a single issue - they must be applied together
                 for (rule_code, edits) in batches {
                     let rule_code = rule_code.as_deref().unwrap_or("unknown");
-                    let result = editor.apply_batch(edits, Some(|code: &[u8]| check_php_code(arena, file_id, code, parser_settings)));
+                    let result = editor.apply_batch(edits, Some(|code: &[u8]| parses_in_its_dialect(arena, file, code, parser_settings)));
                     arena.reset();
 
                     match result {
@@ -620,9 +620,6 @@ impl IssueProcessor {
                 if *fixed_content == *file.contents() {
                     return Ok((false, skipped_unsafe, skipped_potentially_unsafe, bugs));
                 }
-
-                // A fix writes PHP syntax, so a run that would edit a PHP# file is refused before anything is written.
-                refuse_sharp_file("analyze --fix", file)?;
 
                 let final_content = if format_after_fix {
                     let ephemeral_file = File::ephemeral(file.name.clone(), Cow::Owned(fixed_content));
@@ -1027,18 +1024,10 @@ impl BaselineIssueProcessor {
     }
 }
 
-/// Checks if the given PHP code snippet is syntactically valid.
-///
-/// # Arguments
-///
-/// * `arena` - The memory arena to use for parsing.
-/// * `file_id` - The identifier for the temporary file.
-/// * `code` - The PHP code snippet to check.
-/// * `parser_settings` - The parser settings to use for parsing.
-///
-/// # Returns
-///
-/// * `true` if the code is syntactically valid, `false` otherwise.
-fn check_php_code(arena: &LocalArena, file_id: FileId, code: &[u8], parser_settings: ParserSettings) -> bool {
-    !parse_file_content_with_settings(arena, file_id, code, parser_settings).has_errors()
+/// Whether `code`, the text of `file` once a fix is applied, parses in the file's own dialect: PHP# for a `.sharp` file,
+/// PHP for every other file.
+fn parses_in_its_dialect(arena: &LocalArena, file: &File, code: &[u8], parser_settings: ParserSettings) -> bool {
+    let fixed = File::ephemeral(file.name.clone(), Cow::Owned(code.to_vec()));
+
+    !parse_file_with_dialect(arena, &fixed, Dialect::of(file), parser_settings).has_errors()
 }
