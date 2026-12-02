@@ -1,4 +1,4 @@
-use foldhash::HashSet;
+use foldhash::fast::FixedState;
 use mago_allocator::prelude::*;
 use mago_syntax::cst::Program;
 use mago_syntax::walker::MutWalker;
@@ -10,6 +10,10 @@ use crate::internal::walker::NameWalker;
 use crate::scope::trim_start_byte;
 use crate::shadows_a_default_class;
 use crate::standard_effect;
+
+/// A set of a project's names. Its hasher's seed is the same in every process, so a set filled the same way iterates in
+/// the same order, and a stored analysis encodes it to the same bytes on every run.
+type HashSet<T> = std::collections::HashSet<T, FixedState>;
 
 /// Orchestrates the process of resolving names within a PHP Concrete Syntax Tree (CST).
 ///
@@ -189,5 +193,47 @@ impl ChangingMembers {
     #[must_use]
     pub fn contains(&self, name: &[u8]) -> bool {
         self.0.contains(&name.to_ascii_lowercase())
+    }
+}
+
+#[cfg(all(test, feature = "serde"))]
+#[allow(clippy::expect_used)]
+mod tests {
+    use std::borrow::Cow;
+
+    use mago_allocator::LocalArena;
+    use mago_database::file::File;
+    use mago_syntax::parser::parse_file;
+
+    use super::*;
+
+    fn encoded(value: &impl serde::Serialize) -> std::vec::Vec<u8> {
+        bincode::serde::encode_to_vec(value, bincode::config::standard()).expect("the value encodes")
+    }
+
+    /// Two resolutions of one program in one process encode to the same bytes, as two runs of `mago compile` must, so a
+    /// stored analysis depends on its sources alone. Each map a resolution builds draws its own seed where its order
+    /// follows one.
+    #[test]
+    fn two_resolutions_of_one_program_encode_to_the_same_bytes() {
+        let code: String = std::iter::once("<?php\n\nnamespace App;\n\n".to_owned())
+            .chain((0..40).map(|index| format!("new Part{index}();\n")))
+            .collect();
+        let file = File::ephemeral(Cow::Borrowed(b"src/Parts.php"), Cow::Owned(code.into_bytes()));
+        let arena = LocalArena::new();
+        let program = parse_file(&arena, &file);
+        let names = || encoded(&NameResolver::new(&arena).resolve(program));
+
+        assert_eq!(names(), names());
+    }
+
+    /// The namespace classes of the same class-likes encode to the same bytes each time they are built, as
+    /// [`two_resolutions_of_one_program_encode_to_the_same_bytes`] needs of the resolved names.
+    #[test]
+    fn the_namespace_classes_of_the_same_class_likes_encode_to_the_same_bytes() {
+        let classes =
+            || encoded(&NamespaceClasses::new((0..40).map(|index| (format!("App{index}\\Exception"), false))));
+
+        assert_eq!(classes(), classes());
     }
 }
