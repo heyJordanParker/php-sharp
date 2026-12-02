@@ -154,6 +154,8 @@ final class FileMetrics implements AfterFileAnalysisHook
 
 The context contains the file's `FileAnalysis` and a file-scoped `ReferenceRegistry`. When a file is reanalyzed, Mago replaces that file's previous extension-contributed references rather than accumulating duplicates. Mago reanalyzes a file when what its hooks [read through `codebase` or compared through `types`](/extensions/analyzer/codebase-metadata/#reads-and-incremental-analysis) changes.
 
+A hook answers a file only from what it asked through `codebase` or `types` while it analyzed that file. Mago records each file's reads apart, so an edit runs again only the hooks of the files whose own reads it changed. A plugin that keeps an answer on its own object or in a static while it analyzes one file, and uses it for another file, gives that other file a stale result after an edit, since the other file never read the answer. Ask `codebase` again for each file instead: its cache answers a repeated read without another request.
+
 For a plain after-file hook, `getRequirements()` currently recognizes one value:
 
 | Requirement | Embedded data |

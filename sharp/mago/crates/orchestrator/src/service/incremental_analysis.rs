@@ -3125,7 +3125,7 @@ impl IncrementalAnalysisService {
             .map(|listing| (listing, listing.answer(&merged_codebase, &session)))
             .collect();
         let answered_apart = |(listing, answer): (&Listing, &u64)| answers.get(listing) != Some(answer);
-        // Every file counts the pass's reads as its own, so a change to one runs every file again.
+        // Every file counts the before-analysis hooks' reads as its own, so a change to one runs every file again.
         let extension_read_changed = extension_symbol_changed || pass_reads.listings.iter().any(answered_apart);
         let in_changed_module_namespace = |name: &mago_word::Word| {
             changed_module_namespaces.contains(&mago_word::empty_word())
@@ -4249,14 +4249,9 @@ impl IncrementalAnalysisService {
         codebase.safe_symbols.clear();
         codebase.safe_symbol_members.clear();
 
-        let SessionReads { files, before_analysis, class_logs } =
+        let SessionReads { files, before_analysis: pass_reads, class_logs } =
             external_session.map(|session| session.take_reads()).unwrap_or_default();
-        // A host can keep what it read for one file in its own memory and answer a later file from it, a read Mago
-        // never sees, so every read of the pass joins the before-analysis hooks' in the one set every file counts as
-        // its own.
-        let mut pass_reads = before_analysis;
         for (file_id, reads) in files {
-            pass_reads.extend(reads.clone());
             reads_by_file.entry(file_id).or_default().extension = reads;
         }
         analysis.end();
@@ -4576,9 +4571,9 @@ fn extensions_in(codebase: &CodebaseMetadata, file_id: FileId) -> Vec<(Word, Met
     extensions
 }
 
-/// What the last analysis's pass read from the codebase, which every file counts as its own: the before-analysis
-/// hooks', which run once, before any file, and every callback's of the hosts' pass, since a host can answer a later
-/// file from what it read for an earlier one. So what the pass read may decide any file's results.
+/// What the last analysis's before-analysis hooks read from the codebase, which every file counts as its own: they
+/// run once, before any file, so what they read may decide any file's results. A file's own hooks answer it only from
+/// what they read for it, which its state keeps.
 fn pass_reads(pass: &ExtensionReads) -> FileReads {
     let mut reads = pass.code.clone();
     reads.extend(pass.issues.clone());
