@@ -723,7 +723,8 @@ impl<'configuration> Session<'configuration> {
         let analysis = self.server.analyze()?;
         let database = self.server.database().read_only();
         let issues = keys(&self.server, prover.hidden.shown(analysis.issues, &database));
-        let stamps = unit::Stamps::new(&prover.root, []);
+        let stamps = unit::Stamps::new(&prover.root);
+        stamps.load(self.server.database().files());
         let ((compilations, _), _) = self.server.compile(
             Folder {
                 last: &CompiledFiles::default(),

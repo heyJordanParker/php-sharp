@@ -616,7 +616,7 @@ impl HostsCompile {
             return Ok(HostsChange::Unchanged);
         }
 
-        let stamps = unit::Stamps::new(&self.root, []);
+        let stamps = unit::Stamps::new(&self.root);
         let (lock, held, exclusive, stale) =
             self.lock(&mut listing, &mut sources, &mut filesystems, &orchestrator, &stamps)?;
         let (configuration, root, folder) = (&self.configuration, &self.root, &self.folder);
@@ -796,7 +796,8 @@ impl HostsCompile {
         last.server.analyze_incremental(&touched)?;
         // A record the compile can't delete is in a folder it then fails to write its compiled files to.
         let _ = std::fs::remove_file(&record_path);
-        let stamps = unit::Stamps::new(&self.root, []);
+        let stamps = unit::Stamps::new(&self.root);
+        stamps.load(last.server.database().files());
         let record = Record::start(
             &self.configuration,
             &self.root,
@@ -867,6 +868,7 @@ fn compile_into(
         outputs,
         analysis.as_ref(),
     )?;
+    stamps.load(last.server.database().files());
     let compiled = write_hosts_folder(configuration, root, folder, &mut last, record, stamps)?;
 
     Ok((compiled, last))
@@ -1017,7 +1019,7 @@ fn write_hosts_folder(
         if let Some(input) = kept.get(path) {
             return Ok(Some(input.clone()));
         }
-        let input = stamp_of(stamps, &held, path)?;
+        let input = stamps.stamp(path)?;
         if let Some(input) = &input
             && (held.get_id(path).is_some() || path.ends_with(unit::SOURCE_LISTING.as_bytes()))
         {
@@ -1417,18 +1419,18 @@ fn declares_extern(file: &File) -> bool {
 
 /// Whether the hosts' `folder` of the project at `root`, whose source files are `sources`, holds for each PHP# file of
 /// `database` among `files` a current compiled file: one this checker build wrote from the file as it is now, none of
-/// whose inputs changed since, each input stamped once for every compiled file that names it, as its header and inputs
-/// say. Whether its tree is intact is the engine's to check as it loads the file.
+/// whose inputs changed since, each input stamped from the run's `stamps`, as its header and inputs say. Whether its
+/// tree is intact is the engine's to check as it loads the file.
 fn holds_compiled(
     root: &Path,
     folder: &Path,
     sources: &BTreeMap<String, Found>,
     database: &Database<'_>,
     files: &HashSet<FileId>,
+    stamps: &unit::Stamps,
 ) -> bool {
-    let loaded: Vec<Arc<File>> = database.files().collect();
-    let stamps = unit::Stamps::new(root, loaded.iter().map(Arc::as_ref));
-    let lowered: Vec<&Arc<File>> = loaded.iter().filter(|file| files.contains(&file.id) && is_lowered(file)).collect();
+    let lowered: Vec<Arc<File>> =
+        database.files().filter(|file| files.contains(&file.id) && is_lowered(file)).collect();
 
     lowered.par_iter().all(|file| {
         let Ok(Some(compiled)) = host_compiled_path(root, folder, sources, file) else {
@@ -1442,7 +1444,7 @@ fn holds_compiled(
 
         header.checker == BUILD_ID
             && header.source_hash == file.source_hash()
-            && unit::inputs_changed(&stamps, &inputs).is_ok_and(|changed| !changed)
+            && unit::inputs_changed(stamps, &inputs).is_ok_and(|changed| !changed)
     })
 }
 
@@ -1471,7 +1473,7 @@ fn write_hosts_reach(
     stamps: &unit::Stamps,
 ) -> Result<HostsReach, Error> {
     let reach = hosts_reach(configuration, root, hosts, database);
-    if holds_compiled(root, &hosts.folder, sources, database, &reach.files) {
+    if holds_compiled(root, &hosts.folder, sources, database, &reach.files, stamps) {
         return Ok(reach);
     }
     let mut alone = database.clone();
@@ -1498,7 +1500,7 @@ fn write_hosts_reach(
     let compilations = server.compile(
         Folder { last: &CompiledFiles::default(), compiled: &compiled, intact: &mut |_: &File| false, write: &write },
         None,
-        |path| stamp_of(stamps, &held, path),
+        |path| stamps.stamp(path),
         |_, _, _| Ok(Default::default()),
         BUILD_ID,
         library,
@@ -1622,7 +1624,7 @@ pub(crate) fn whole_workspace(
 }
 
 /// The stamp of each file of `database` that `autoloader`'s maps served the analysis, which the record keeps as an
-/// input, as [`source_files`] leaves out every file the maps serve, each as [`stamp_of`] gives it from the run's `stamps`.
+/// input, as [`source_files`] leaves out every file the maps serve, each as the run's `stamps` give it.
 ///
 /// # Errors
 ///
@@ -1643,10 +1645,8 @@ fn served_stamps(
         .collect();
 
     // Stamped at once, and the first file in order that can't be read is the one named, as one after another.
-    let stamped: Vec<Result<Stamp, Error>> = served
-        .par_iter()
-        .map(|file| Ok(recorded(&file.name, stamp_of(stamps, database, &file.name)?.as_ref())))
-        .collect();
+    let stamped: Vec<Result<Stamp, Error>> =
+        served.par_iter().map(|file| Ok(recorded(&file.name, stamps.stamp(&file.name)?.as_ref()))).collect();
 
     stamped.into_iter().collect()
 }
@@ -2156,14 +2156,10 @@ pub(crate) fn restored_scan_server(
     let workspace = configuration.source.workspace.as_path();
     let root = workspace.canonicalize().map_err(|error| Error::CanonicalizingPath(workspace.to_path_buf(), error))?;
     let compiled_folder = root.join(unit::COMPILED_FOLDER);
+    let stamps = unit::Stamps::new(&root);
+    stamps.load(server.database().files());
     if let Some(record) = Record::read(&compiled_folder.join(INPUTS))
-        && every_input_but_the_sources_is_current(
-            &record,
-            configuration,
-            &root,
-            &mut Filesystems::new(),
-            &unit::Stamps::new(&root, []),
-        )
+        && every_input_but_the_sources_is_current(&record, configuration, &root, &mut Filesystems::new(), &stamps)
         && let Some(tree) = stored_analysis(&compiled_folder)
     {
         let store = objects(&hosts_folder_of(configuration, &root)?);
@@ -2367,7 +2363,7 @@ fn compiled(
     let record_path = compiled_folder.join(INPUTS);
     let mut filesystems = Filesystems::new();
     // The run's one table of its inputs' stamps, each taken the first time the run asks for it.
-    let stamps = unit::Stamps::new(&root, []);
+    let stamps = unit::Stamps::new(&root);
     let orchestrator = whole_workspace(configuration, color_choice, true)?;
     let autoloader = orchestrator.autoloader();
     // A warning or an error the compile doesn't print in its outcome is printed again by the next compile, which a
@@ -2519,6 +2515,7 @@ fn compiled(
     let database = orchestrator.load_listed(workspace, &listing)?.into_static();
     let loaded_files = (keeping == Keeping::Files).then(|| database.clone());
     let (database, included) = with_packages(database);
+    stamps.load(database.files());
     load.end();
 
     let mut errors = Vec::new();
@@ -2665,7 +2662,7 @@ fn compiled(
     let compilations = server.compile(
         Folder { last: &last, compiled: &compiled, intact: &mut intact, write: &write },
         hosts_folder,
-        recording_stamp(&stamps, &read_database, &stamped),
+        recording_stamp(&stamps, &stamped),
         |translations, reach, errored| {
             lean.check(translations, reach, errored).map(|checked| {
                 outcomes_kept = checked.outcomes_kept;
@@ -2755,7 +2752,7 @@ fn compiled(
     }
 
     let listeners = server.listeners();
-    let inputs = listener_inputs(database, |path| stamp_of(&stamps, database, path))?;
+    let inputs = listener_inputs(database, |path| stamps.stamp(path))?;
     if !inputs.is_empty() {
         let externs = server.extern_attributes();
         let tabled = |file_id: &FileId| in_listener_table(&accepted, server.database(), file_id);
@@ -3448,32 +3445,17 @@ fn is_unchanged(path: &Path, output: Option<&(Status, [u8; 16])>, filesystems: &
 /// An input as [`Record`] holds it: its path, size and hash, both zero when no file is there.
 type Stamp = (String, u64, [u8; 16]);
 
-/// The `stamp` a compile takes, which stamps each input it is given as [`stamp_of`] does from the run's `stamps` and
-/// `database`, and keeps the stamp in `stamped`, from whichever thread stamps it.
+/// The `stamp` a compile takes, which stamps each input it is given from the run's `stamps`, and keeps the stamp in
+/// `stamped`, from whichever thread stamps it.
 fn recording_stamp<'a>(
     stamps: &'a unit::Stamps,
-    database: &'a ReadDatabase,
     stamped: &'a Mutex<Vec<Stamp>>,
 ) -> impl Fn(&[u8]) -> Result<Option<unit::Input>, DatabaseError> + Sync + 'a {
     move |path| {
-        let input = stamp_of(stamps, database, path)?;
+        let input = stamps.stamp(path)?;
         stamped.lock().unwrap_or_else(PoisonError::into_inner).push(recorded(path, input.as_ref()));
 
         Ok(input)
-    }
-}
-
-/// The stamp of the input at `path`: from the bytes the loader read into `database`, as [`unit::loaded_stamp`] gives
-/// it, so a file the analysis read is not read again, and from the run's `stamps` for every other input.
-fn stamp_of(
-    stamps: &unit::Stamps,
-    database: &impl DatabaseReader,
-    path: &[u8],
-) -> Result<Option<unit::Input>, DatabaseError> {
-    let loaded = database.get_id(path).and_then(|id| database.get_ref(&id).ok());
-    match loaded.and_then(unit::loaded_stamp) {
-        Some(input) => Ok(Some(input)),
-        None => stamps.stamp(path),
     }
 }
 
@@ -4525,7 +4507,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
             assert_eq!(folder_files(folder.path()), folder_files(fresh.path()), "after the change of {changed}");
             let mut filesystems = Filesystems::new();
             let sources = source_files(&root, &listing(&configuration), &mut filesystems, None);
-            let stamps = unit::Stamps::new(&root, []);
+            let stamps = unit::Stamps::new(&root);
             assert!(
                 every_compiled_file_is_current(
                     &configuration,
@@ -4633,13 +4615,13 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
             forced.insert(std::fs::metadata(path).unwrap().dev(), false);
         }
         let sources = source_files(&root, &listing(&configuration), &mut forced, None);
-        let stamps = unit::Stamps::new(&root, []);
+        let stamps = unit::Stamps::new(&root);
         let mut record = Record::start(&configuration, &root, &sources, folder, forced.clone(), None, &stamps).unwrap();
         record.output(&output, unit::source_hash(b"compiled"));
         record.write(&folder.join(INPUTS), Outcome::default(), &ReadDatabase::empty(), []).unwrap();
         let mut current = || {
             let sources = source_files(&root, &listing(&configuration), &mut forced, None);
-            let stamps = unit::Stamps::new(&root, []);
+            let stamps = unit::Stamps::new(&root);
             every_compiled_file_is_current(&configuration, &root, folder, &sources, &mut forced, &stamps)
         };
         assert!(current(), "each file hashes as it did");
@@ -4666,7 +4648,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         let folder = folder.path();
         let mut filesystems = Filesystems::new();
         let sources = source_files(&root, &listing(&configuration), &mut filesystems, None);
-        let stamps = unit::Stamps::new(&root, []);
+        let stamps = unit::Stamps::new(&root);
         let record =
             Record::start(&configuration, &root, &sources, folder, filesystems.clone(), None, &stamps).unwrap();
         let name = "app/Order.sharp";
@@ -4705,7 +4687,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         let messages: Vec<&str> = issues.iter().map(|issue| issue.message.as_str()).collect();
         assert_eq!(messages, ["app/Order.sharp couldn't be read: No such file or directory (os error 2)."]);
 
-        let stamps = unit::Stamps::new(&root, []);
+        let stamps = unit::Stamps::new(&root);
         let record =
             Record::start(&configuration, &root, &sources, folder, filesystems.clone(), None, &stamps).unwrap();
         record.write(&folder.join(INPUTS), Outcome::default(), &database, []).unwrap();
