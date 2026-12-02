@@ -39,15 +39,12 @@ use diffy::PatchFormatter;
 use mago_allocator::LocalArena;
 use mago_analyzer::effects::Effects;
 use mago_codex::metadata::CodebaseMetadata;
-use mago_composer::AutoloadPsr4value;
-use mago_composer::ComposerPackage;
 use mago_converter::Converted;
 use mago_converter::Input;
 use mago_converter::Library;
 use mago_converter::Refusal;
 use mago_converter::Undeclared;
 use mago_converter::convert;
-use mago_converter::is_reserved_alias;
 use mago_database::Database;
 use mago_database::DatabaseReader;
 use mago_database::ReadDatabase;
@@ -106,6 +103,11 @@ use crate::commands::outcome::CommandOutcome;
 use crate::config::Configuration;
 use crate::error::Error;
 use crate::extensions::start_external_analyzer;
+use crate::externs::Externs;
+use crate::externs::Line;
+use crate::externs::imported;
+use crate::externs::psr4_roots;
+use crate::externs::put_line;
 use crate::utils::git;
 use crate::utils::should_use_colors;
 use crate::utils::write_by_rename;
@@ -191,19 +193,6 @@ struct Candidate {
     /// The full name of each plain PHP class it reaches whose constructor only stores what it is given, as
     /// [`storing_constructor`] finds it, which takes `extern <Class>.__construct uses none;` (spec section 29).
     storing_constructors: Vec<String>,
-}
-
-/// The project's declarations file the command owns, `Stubs/Externs.sharp` in the first PSR-4 folder, in that folder's
-/// `Stubs` namespace, which holds the `extern namespace` lines of the converted files (spec section 23) and the
-/// `uses any` line of each plain PHP class and function they reach that no line declares (spec section 29).
-struct Externs {
-    /// Its name from the workspace, as `src/Stubs/Externs.sharp`.
-    name: Vec<u8>,
-    path: PathBuf,
-    /// The namespace a new file declares, as `App.Stubs`.
-    namespace: String,
-    /// The text the file held when the run started, empty when it was missing.
-    held: Vec<u8>,
 }
 
 /// What one analysis and in-memory compile of the project found: each issue, and each file `mago compile` refuses,
@@ -1264,43 +1253,7 @@ fn unreached(configuration: &Configuration, root: &Path, path: &Path) -> Result<
     })
 }
 
-/// Each PSR-4 folder of `composer.json`'s `autoload`, relative to the workspace, with its namespace, as `App` for
-/// `App\`, in the order `composer.json` lists them. A test under `autoload-dev` stays out, since a test runner loads a
-/// test only from the file it lists (spec section 27).
-fn psr4_roots(workspace: &Path) -> Result<Vec<(String, PathBuf)>, Error> {
-    let path = workspace.join("composer.json");
-    let Ok(contents) = std::fs::read_to_string(&path) else {
-        return Ok(Vec::new());
-    };
-    let composer: ComposerPackage = contents.parse()?;
-    let mut roots = Vec::new();
-    for (namespace, value) in composer.autoload.map(|autoload| autoload.psr_4).unwrap_or_default() {
-        let folders = match value {
-            AutoloadPsr4value::String(folder) => vec![folder],
-            AutoloadPsr4value::Array(folders) => folders,
-        };
-        let namespace = namespace.trim_matches('\\');
-        roots.extend(folders.iter().map(|folder| (namespace.to_owned(), PathBuf::from(folder.trim_end_matches('/')))));
-    }
-
-    Ok(roots)
-}
-
 impl Externs {
-    /// The declarations file of the PSR-4 folder `root` of the project at `workspace`, with its namespace, and the
-    /// text it holds now, which is none when it is missing.
-    fn new(workspace: &Path, (namespace, folder): &(String, PathBuf)) -> Result<Self, Error> {
-        let name = folder.join("Stubs").join("Externs.sharp").to_string_lossy().into_owned().into_bytes();
-        let path = workspace.join(display(&name));
-        let held = match std::fs::read(&path) {
-            Ok(held) => held,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(error) => return Err(DatabaseError::io(IOAction::ReadFile, &path, error).into()),
-        };
-
-        Ok(Self { name, path, namespace: format!("{}.Stubs", namespace.replace('\\', ".")), held })
-    }
-
     /// The text the file holds now, and its text with each line `candidates` need that it lacks, or `None` when it
     /// holds every one. A new file declares its namespace. Each `import`, `extern namespace` and `extern` line goes
     /// among the lines of its kind, before the first that sorts after it, or after the last one, so lines that are
@@ -1308,12 +1261,7 @@ impl Externs {
     /// namespace's last parts before it, as `import Vendor.Clock as VendorClock;`. A class one of the candidates
     /// declares takes no line.
     fn text(&self, candidates: &[&Candidate]) -> Option<(Vec<u8>, Vec<u8>)> {
-        let held = String::from_utf8_lossy(&self.held);
-        let mut lines: Vec<String> = if held.trim().is_empty() {
-            vec![format!("namespace {};", self.namespace)]
-        } else {
-            held.lines().map(str::to_owned).collect()
-        };
+        let mut lines = self.lines();
         let mut added = false;
         let namespaces: BTreeSet<&str> =
             candidates.iter().flat_map(|candidate| &candidate.extern_namespaces).map(String::as_str).collect();
@@ -1456,92 +1404,6 @@ impl<'ast, 'arena> MutWalker<'ast, 'arena, ()> for ConstructorBody {
             MethodBody::Abstract(_) | MethodBody::Expression(_) => false,
         });
     }
-}
-
-/// The kinds of line a declarations file holds, in the order they stand in it.
-#[derive(Clone, Copy, PartialEq, PartialOrd)]
-enum Line {
-    Namespace,
-    Import,
-    ExternNamespace,
-    Extern,
-}
-
-impl Line {
-    fn of(line: &str) -> Option<Self> {
-        let line = line.trim_start();
-        if line.starts_with("namespace ") {
-            Some(Self::Namespace)
-        } else if line.starts_with("import ") {
-            Some(Self::Import)
-        } else if line.starts_with("extern namespace ") {
-            Some(Self::ExternNamespace)
-        } else {
-            line.starts_with("extern ").then_some(Self::Extern)
-        }
-    }
-}
-
-/// Puts `line`, of the kind `kind`, in `lines` unless it is there: before the first line of its kind that sorts after
-/// it, or after the last one, or, as the first of its kind, after the lines of the kinds before it, past a blank line.
-/// Whether it was put.
-fn put_line(lines: &mut Vec<String>, kind: Line, line: String) -> bool {
-    if lines.iter().any(|held| held.trim() == line) {
-        return false;
-    }
-    let of_kind = |held: &String| Line::of(held) == Some(kind);
-    let at = match lines.iter().position(|held| of_kind(held) && held.trim() > line.as_str()) {
-        Some(at) => at,
-        None => match lines.iter().rposition(of_kind) {
-            Some(last) => last + 1,
-            None => {
-                let after = lines.iter().rposition(|held| Line::of(held).is_some_and(|held| held < kind));
-                let at = after.map_or(lines.len(), |after| after + 1);
-                lines.insert(at, String::new());
-                at + 1
-            }
-        },
-    };
-    lines.insert(at, line);
-
-    true
-}
-
-/// The name the file's lines write for `name`, a class or a namespace as PHP writes it: the alias an `import` line of
-/// it gives, or the one a new `import` line gives, its last part, or its namespace's last parts before it when another
-/// import or PHP# takes that, as `PaymentsError` for `Lib\Payments\Error`.
-fn imported(lines: &mut Vec<String>, name: &str, added: &mut bool) -> String {
-    let dotted = name.trim_start_matches('\\').replace('\\', ".");
-    let imports: Vec<(String, String)> = lines
-        .iter()
-        .filter_map(|line| {
-            let import = line.trim().strip_prefix("import ")?.strip_suffix(';')?;
-            Some(match import.split_once(" as ") {
-                Some((target, alias)) => (target.trim().to_owned(), alias.trim().to_owned()),
-                None => (import.to_owned(), import.rsplit('.').next().unwrap_or(import).to_owned()),
-            })
-        })
-        .collect();
-    if let Some((_, alias)) = imports.iter().find(|(target, _)| target.eq_ignore_ascii_case(&dotted)) {
-        return alias.clone();
-    }
-    let parts: Vec<&str> = dotted.split('.').collect();
-    let mut alias = parts[parts.len() - 1].to_owned();
-    let mut prefix = parts.len() - 1;
-    while prefix > 0
-        && (is_reserved_alias(&alias) || imports.iter().any(|(_, taken)| taken.eq_ignore_ascii_case(&alias)))
-    {
-        prefix -= 1;
-        alias = format!("{}{alias}", parts[prefix]);
-    }
-    let line = if alias == parts[parts.len() - 1] {
-        format!("import {dotted};")
-    } else {
-        format!("import {dotted} as {alias};")
-    };
-    *added |= put_line(lines, Line::Import, line);
-
-    alias
 }
 
 /// `path`, as the command line names it, relative to the workspace.

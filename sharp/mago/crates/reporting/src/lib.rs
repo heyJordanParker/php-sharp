@@ -235,6 +235,9 @@ pub struct Issue {
     pub annotations: Vec<Annotation>,
     /// Text edits that can be applied to fix the issue, grouped by file.
     pub edits: HashMap<FileId, IssueEdits>,
+    /// What a fix the issue's text edits can't make needs, as the full name of the class a `missing-extern` refusal
+    /// names, which `mago fix` declares in the project's declarations file.
+    pub data: Option<String>,
 }
 
 /// The code of [`Issue::unsuppressible_error`].
@@ -490,6 +493,7 @@ impl Issue {
             help: None,
             link: None,
             edits: HashMap::default(),
+            data: None,
         }
     }
 
@@ -676,6 +680,22 @@ impl Issue {
     #[must_use]
     pub fn with_link(mut self, link: impl Into<String>) -> Self {
         self.link = Some(link.into());
+
+        self
+    }
+
+    /// Set what a fix this issue's text edits can't make needs.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use mago_reporting::Issue;
+    ///
+    /// let issue = Issue::error("`NullLogger` has no `extern` line.").with_data("Psr\\Log\\NullLogger");
+    /// ```
+    #[must_use]
+    pub fn with_data(mut self, data: impl Into<String>) -> Self {
+        self.data = Some(data.into());
 
         self
     }

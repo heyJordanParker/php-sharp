@@ -51,7 +51,9 @@
 //! starting with safe fixes and progressively enabling more aggressive transformations.
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::path::Path;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -60,6 +62,7 @@ use serde::Serialize;
 
 use clap::ColorChoice;
 use mago_allocator::LocalArena;
+use mago_analyzer::code::IssueCode;
 use mago_database::file::FileId;
 use mago_syntax::dialect::Dialect;
 use mago_syntax::parser::parse_file_with_dialect;
@@ -75,6 +78,7 @@ use mago_database::file::File;
 use mago_orchestrator::Orchestrator;
 use mago_orchestrator::service::format::FileFormatStatus;
 use mago_reporting::ColorChoice as ReportingColorChoice;
+use mago_reporting::Issue;
 use mago_reporting::IssueCollection;
 use mago_reporting::Level;
 use mago_reporting::ReportingFormat;
@@ -92,6 +96,8 @@ use crate::baseline::unserialize_baseline;
 use crate::consts::ISSUE_URL;
 use crate::consts::VERSION;
 use crate::error::Error;
+use crate::externs::Externs;
+use crate::externs::psr4_roots;
 use crate::utils;
 
 /// Core issue processor for reporting and fixing analysis issues.
@@ -212,6 +218,9 @@ pub struct IssueProcessor {
     pub editor_url: Option<String>,
 
     pub scoped_analysis: bool,
+
+    /// The project's folder, whose first PSR-4 folder holds the declarations file a fix writes `extern` lines to.
+    pub workspace: PathBuf,
 }
 
 #[derive(Serialize)]
@@ -382,11 +391,16 @@ impl IssueProcessor {
         let issues =
             if let Some(baseline) = baseline { baseline.filter_issues(issues, &database.read_only()) } else { issues };
 
-        let unfixable_count = (&issues).into_iter().filter(|i| i.edits.is_empty()).count();
+        let root = if (&issues).into_iter().any(|issue| extern_line_class(issue, true).is_some()) {
+            psr4_roots(&self.workspace)?.into_iter().next()
+        } else {
+            None
+        };
+        let unfixable_count = (&issues).into_iter().filter(|issue| !is_fixable(issue, root.is_some())).count();
 
         let dry_run = self.dry_run;
         let (applied_fixes, skipped_unsafe, skipped_potentially_unsafe, bugs, changed_file_ids) =
-            self.apply_fixes(orchestrator, database, issues)?;
+            self.apply_fixes(orchestrator, database, issues, root.as_ref())?;
 
         if skipped_unsafe > 0 {
             tracing::warn!("Skipped {skipped_unsafe} unsafe fixes. Use `--unsafe` to apply them.");
@@ -541,6 +555,7 @@ impl IssueProcessor {
         orchestrator: &Orchestrator<'_>,
         database: &mut Database<'_>,
         issues: IssueCollection,
+        root: Option<&(String, PathBuf)>,
     ) -> Result<(usize, usize, usize, usize, Vec<FileId>), Error> {
         let read_database = Arc::new(database.read_only());
         let change_log = ChangeLog::new();
@@ -554,11 +569,14 @@ impl IssueProcessor {
             Safety::Safe
         };
 
+        let undeclared: BTreeSet<String> = (&issues)
+            .into_iter()
+            .filter_map(|issue| extern_line_class(issue, root.is_some()))
+            .map(str::to_owned)
+            .collect();
+
         // Collect edit batches by file (each batch = all edits from one issue)
         let batches_by_file = issues.to_edit_batches();
-        if batches_by_file.is_empty() {
-            return Ok((0, 0, 0, 0, Vec::new()));
-        }
 
         let format_after_fix = self.format_after_fix;
         let dry_run = self.dry_run;
@@ -657,7 +675,7 @@ impl IssueProcessor {
             Vec::new()
         };
 
-        let mut applied_fix_count = 0;
+        let mut applied_fix_count = usize::from(self.declare_extern_lines(root, &undeclared)?);
         let mut total_skipped_unsafe = 0;
         let mut total_skipped_potentially_unsafe = 0;
         let mut total_bugs = 0;
@@ -672,6 +690,34 @@ impl IssueProcessor {
         }
 
         Ok((applied_fix_count, total_skipped_unsafe, total_skipped_potentially_unsafe, total_bugs, changed_file_ids))
+    }
+
+    /// Writes the `uses any` line of each class of `classes`, by its full name as PHP writes it, with the import the
+    /// line needs, into the declarations file of `root`, the project's first PSR-4 folder, as `mago convert` writes it,
+    /// creating the file and its folder when they are missing, or prints the change as a diff in a dry run. A project
+    /// whose `composer.json` names no `autoload` PSR-4 folder has no declarations file, so nothing is written. Whether
+    /// the file changes.
+    fn declare_extern_lines(
+        &self,
+        root: Option<&(String, PathBuf)>,
+        classes: &BTreeSet<String>,
+    ) -> Result<bool, Error> {
+        let Some(root) = root.filter(|_| !classes.is_empty()) else {
+            return Ok(false);
+        };
+        let externs = Externs::new(&self.workspace, root)?;
+        let Some((held, text)) = externs.text_declaring(classes.iter().map(String::as_str)) else {
+            return Ok(false);
+        };
+
+        if self.dry_run {
+            let file = File::ephemeral(Cow::Owned(externs.name), Cow::Owned(held));
+            utils::apply_update(&ChangeLog::new(), &file, &text, true, self.color_choice)?;
+        } else {
+            utils::write_by_rename(&externs.path, &text)?;
+        }
+
+        Ok(true)
     }
 }
 
@@ -1030,4 +1076,17 @@ fn parses_in_its_dialect(arena: &LocalArena, file: &File, code: &[u8], parser_se
     let fixed = File::ephemeral(file.name.clone(), Cow::Owned(code.to_vec()));
 
     !parse_file_with_dialect(arena, &fixed, Dialect::of(file), parser_settings).has_errors()
+}
+
+/// Whether a fix resolves `issue`: its text edits do, or the `extern` line [`extern_line_class`] names does.
+fn is_fixable(issue: &Issue, has_declarations: bool) -> bool {
+    !issue.edits.is_empty() || extern_line_class(issue, has_declarations).is_some()
+}
+
+/// The class whose `extern` line resolves `issue`: a `missing-extern` refusal's data, the class's full name, when the
+/// project has a declarations file, which `has_declarations` says, as its `composer.json` maps a PSR-4 folder.
+fn extern_line_class(issue: &Issue, has_declarations: bool) -> Option<&str> {
+    let refuses = issue.code.as_deref() == Some(IssueCode::MissingExtern.as_str());
+
+    issue.data.as_deref().filter(|_| has_declarations && refuses)
 }

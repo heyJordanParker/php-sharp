@@ -120,11 +120,13 @@ impl BaselineReportingArgs {
     /// * `color_choice` - Whether to use colored output
     /// * `baseline` - Optional baseline path from configuration (overridden by CLI arg)
     /// * `baseline_variant` - The variant to use when generating new baselines
+    /// * `workspace` - The project's folder, whose declarations file a fix writes `extern` lines to
     ///
     /// # Returns
     ///
     /// A [`BaselineIssueProcessor`] configured with all the baseline and reporting
     /// options from this argument set.
+    #[allow(clippy::too_many_arguments)]
     pub fn get_processor(
         &self,
         color_choice: ColorChoice,
@@ -133,6 +135,7 @@ impl BaselineReportingArgs {
         editor_url: Option<String>,
         config_minimum_fail_level: Level,
         scoped_analysis: bool,
+        workspace: &Path,
     ) -> BaselineIssueProcessor {
         BaselineIssueProcessor {
             baseline_path: if self.ignore_baseline {
@@ -154,6 +157,7 @@ impl BaselineReportingArgs {
                 editor_url,
                 config_minimum_fail_level,
                 scoped_analysis,
+                workspace,
             ),
         }
     }

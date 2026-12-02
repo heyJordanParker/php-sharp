@@ -361,6 +361,8 @@ A test runner includes each `.sharp` test file it lists itself, past the plugin'
 
 The file cache outlives each run, and `opcache.validate_timestamps=0` skips the check. Then every worker runs the bytecode an earlier run cached, of `.sharp` and `.php` files alike, and a suite can pass against code that no longer exists. So keep `opcache.validate_timestamps=1` wherever tests run with `opcache.file_cache`, or empty the file cache folder after each `mago compile`.
 
+**`mago fix` writes each missing `extern` line.** PHP# code that reaches a plain PHP class no `extern` line declares is refused with "`NullLogger` has no `extern` line." `mago fix` writes the line, `extern NullLogger uses any;`, with the `import` it needs, into `Stubs/Externs.sharp` in the first PSR-4 folder of `composer.json`'s `autoload`, under that folder's `Stubs` namespace, as `mago convert` does. It creates the file and its folder when they are missing, and keeps every line the file holds. A project whose `composer.json` maps no PSR-4 folder gets no file. Name the line's effects in place of `any` when you know them, and a test run names them for you.
+
 **A test run checks the `extern` lines.** An `extern` line's `uses` is a claim about plain PHP that `mago compile` can't check. Start the tests with `sharp.effect_report` set to a file, and each call of a plain PHP method an `extern` line declares records each built-in it runs, then `mago effects` reads the file:
 
 ```sh

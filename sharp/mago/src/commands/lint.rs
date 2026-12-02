@@ -342,6 +342,7 @@ impl LintCommand {
             editor_url,
             configuration.linter.minimum_fail_level,
             self.staged || !self.path.is_empty() || self.stdin_input,
+            &configuration.source.workspace,
         );
 
         let (exit_code, changed_file_ids) = processor.process_issues(&orchestrator, &mut database, issues)?;
