@@ -87,7 +87,7 @@ jobs:
               | jq '[.[].jobs[] | select(.name == "LAND" and .status == "completed")] | length')
             ((ended > 0))
           }
-          # Starts release.yml's run of master's tip once $1 landings since the newest public release are unreleased.
+          # Starts release.yml's run of master's tip once $1 landings since the base below are unreleased.
           # A tip a tag names is released, and a run of it that hasn't ended releases it. Each staging run's commit that
           # master holds past the newest public release's tag is one landing, since only LAND moves master, to its
           # staging run's commit. A tag whose release stayed a draft shipped nothing: counted from the newest tag,
@@ -97,7 +97,7 @@ jobs:
           # that run: of the 162 Queue runs between a merge and its release's dispatch on 12-01, 59 ended on a staging run
           # not yet landed, and 18 of the day's 40 merges waited over 10 minutes for their release (#1454).
           release() {
-            local tags newest commit landings needed
+            local tags newest commit since run head landings needed
             tags=$(git ls-remote --tags origin 'refs/tags/v*')
             if grep -q "^$master" <<< "$tags"; then
               echo "A tag names master's tip $master, so it is released."
@@ -112,6 +112,18 @@ jobs:
               | sed -n 's#^v\([0-9]*\.[0-9]*\.[0-9]*\)$#\1#p' | sort -t . -k 1,1n -k 2,2n -k 3,3n | tail -n 1)
             commit=$(awk -v tag="refs/tags/v$newest" '$2 == tag || $2 == tag "^{}" { commit = $1 } END { print commit }' \
               <<< "$tags")
+            # The base is the newest commit a release ships: the newest public release's, or the head of a release.yml
+            # run not yet ended, which ships every landing up to it. Counted from the public tag alone, v0.9.15 started
+            # while v0.9.14's run built, took in #1448's ## Changelog entry, which v0.9.14 shipped, and released #1450
+            # alone, which changed nothing users see (#1461).
+            since="v$newest"
+            while read -r run head; do
+              if [[ $(gh api "repos/$GITHUB_REPOSITORY/compare/$commit...$head" --jq .status) == ahead ]]; then
+                commit=$head
+                since="release run $run's ${head:0:11}"
+              fi
+            done < <(gh run list --workflow release.yml --limit 20 --json databaseId,headSha,status \
+              --jq '.[] | select(.status != "completed") | "\(.databaseId) \(.headSha)"')
             landings=$(comm -12 \
               <(gh api --paginate "repos/$GITHUB_REPOSITORY/compare/$commit...$master" --jq '.commits[].sha' | sort -u) \
               <(gh run list --workflow sharp.yml --branch staging --event push --limit 100 --json headSha \
@@ -122,10 +134,10 @@ jobs:
             if gh api --paginate "repos/$GITHUB_REPOSITORY/compare/$commit...$master" --jq '.commits[].commit.message' \
               | grep -qE '^Merge pull request #[0-9]+ from [^/[:space:]]+/blocking/'; then
               needed=1
-              echo "master holds a blocking/ pull request since v$newest, so its first landing releases."
+              echo "master holds a blocking/ pull request since $since, so its first landing releases."
             fi
             if ((landings < needed)); then
-              echo "master holds $landings landings since v$newest, fewer than $needed, so its release waits."
+              echo "master holds $landings landings since $since, fewer than $needed, so its release waits."
               return
             fi
             # As release-please releases only when a change since the last release is a feat or a fix, a release
@@ -135,13 +147,13 @@ jobs:
             # The batch above may have left HEAD on its merges, and sharp/bin/check --release reads HEAD's pull
             # requests.
             git checkout --quiet --detach "$master"
-            pulls=$(sharp/bin/check --release | sed -n 's/^pulls=//p')
+            pulls=$(sharp/bin/check --release --since "$commit" | sed -n 's/^pulls=//p')
             # shellcheck disable=SC2086 # pulls is a list of pull request numbers.
             if [[ $(sharp/bin/release-notes $pulls) == "$(sharp/bin/release-notes)" ]]; then
-              echo "No pull request master holds since v$newest has a ## Changelog entry, so no release starts, and they ship with the next release that changes what users see."
+              echo "No pull request master holds since $since has a ## Changelog entry, so no release starts, and they ship with the next release that changes what users see."
               return
             fi
-            echo "master holds $landings landings since v$newest, so release.yml releases its tip $master."
+            echo "master holds $landings landings since $since, so release.yml releases its tip $master."
             gh workflow run release.yml --ref master
           }
           for run in $(gh run list --workflow sharp.yml --branch staging --event push --limit 20 --json databaseId,status \

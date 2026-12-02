@@ -12,12 +12,13 @@ set -euo pipefail
 # it; pulls, the pull requests whose head the commit holds since the newest public release before it, whose
 # ## Changelog sections are the release's notes; missing, each part of the release not published yet; and bump,
 # whether any is. A pull request title after --release counts as one more pull request, which is a dry run of the
-# version.
+# version. --since <commit> starts pulls at that commit in place of the newest public release, as queue.yml's release()
+# counts from the head of a release run not yet ended, whose pull requests that run already ships (#1461).
 #
 # With --speed-baseline, it downloads the speed.json the SPEED gate compares with into the folder it names.
 usage() {
   echo "usage: sharp/bin/check [seconds | workflows | spec-guard | mago-checks | linux | upstream | hosts | generated | mago-tests | plain-php | speed]..." >&2
-  echo "       sharp/bin/check --release [<pull request title>]" >&2
+  echo "       sharp/bin/check --release [--since <commit>] [<pull request title>]" >&2
   echo "       sharp/bin/check --speed-baseline <folder>" >&2
   exit 2
 }
@@ -71,7 +72,7 @@ range_pulls() {
     | awk -F '\t' 'NR == FNR { held[$1] = 1; next } $1 in held { print $2 "\t" $3 }' <(echo "$commits") -
 }
 release() {
-  local title=${1:-} head refs versions newest released previous commit major minor patch version='' tagged='' pulls=()
+  local since=$1 title=$2 head refs versions newest released previous commit major minor patch version='' tagged='' pulls=()
   local titles=() held
   local missing=() published token tag code mirror status
   head="$(git -C "$root" rev-parse HEAD)"
@@ -116,8 +117,11 @@ release() {
     END { print last }
   ' <<< "$released")"
   # The list is read in this shell, so a failed request stops the release rather than leave its notes empty.
-  if [[ -n $previous ]]; then
+  commit=$since
+  if [[ -z $commit && -n $previous ]]; then
     commit="$(awk -v tag="refs/tags/v$previous" '$2 == tag || $2 == tag "^{}" {commit = $1} END {print commit}' <<< "$refs")"
+  fi
+  if [[ -n $commit ]]; then
     held="$(range_pulls "$commit" "$head")"
     if [[ -n $held ]]; then
       mapfile -t pulls < <(cut -f 1 <<< "$held")
@@ -215,10 +219,19 @@ speed_baseline() {
 
 case "${1:-}" in
   --release)
-    if [[ $# -gt 2 ]]; then
+    shift
+    since=
+    if [[ ${1:-} == --since ]]; then
+      if [[ $# -lt 2 || -z $2 ]]; then
+        usage
+      fi
+      since=$2
+      shift 2
+    fi
+    if [[ $# -gt 1 ]]; then
       usage
     fi
-    release "${2:-}"
+    release "$since" "${1:-}"
     exit 0
     ;;
   --speed-baseline)
