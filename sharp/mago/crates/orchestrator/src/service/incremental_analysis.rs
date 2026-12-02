@@ -1319,8 +1319,14 @@ impl IncrementalAnalysisService {
             .into_par_iter()
             .map(|(name, id)| {
                 let bytes = objects.read_blob(id).ok()?;
-                let (blob, _) =
+                let (mut blob, _) =
                     bincode::serde::decode_from_slice::<PartBlob, _>(&bytes, bincode::config::standard()).ok()?;
+                if let Some((_, _, state, hosted)) = &mut blob.0 {
+                    EffectSummary::share_file_context(&mut state.effect_summaries);
+                    if let Some(summaries) = hosted.as_mut().and_then(|hosted| hosted.effect_summaries.as_mut()) {
+                        EffectSummary::share_file_context(summaries);
+                    }
+                }
 
                 Some((name, id, blob))
             })

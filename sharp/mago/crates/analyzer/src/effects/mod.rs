@@ -350,6 +350,33 @@ pub struct EffectSummary {
     pub(crate) scope: Arc<NamespaceScope>,
 }
 
+impl EffectSummary {
+    /// Makes each of `summaries` whose `scope` or `imports` equals an earlier one's hold that one's `Arc`, giving back
+    /// the sharing a cold compile has: its file's bodies hold one copy, and decoding a stored summary gives each its
+    /// own.
+    pub fn share_file_context(summaries: &mut [EffectSummary]) {
+        let mut scopes: Vec<Arc<NamespaceScope>> = Vec::new();
+        let mut imports: Vec<Arc<WordMap<Word>>> = Vec::new();
+        for summary in summaries {
+            summary.scope = first_equal(&mut scopes, &summary.scope);
+            summary.imports = first_equal(&mut imports, &summary.imports);
+        }
+    }
+}
+
+/// The `Arc` among `kept` equal to `value`, or `value` itself, which `kept` then holds.
+fn first_equal<T>(kept: &mut Vec<Arc<T>>, value: &Arc<T>) -> Arc<T>
+where
+    T: Eq,
+{
+    if let Some(found) = kept.iter().find(|candidate| *candidate == value) {
+        return Arc::clone(found);
+    }
+    kept.push(Arc::clone(value));
+
+    Arc::clone(value)
+}
+
 /// Why a body is impure, as the first call or write in it that leads there. Each name is a full class name and a
 /// member, with an empty class for a function or a place written, and an empty member for a constructor.
 #[derive(Clone, Debug, PartialEq, Eq)]
