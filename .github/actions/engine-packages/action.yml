@@ -31,24 +31,37 @@ runs:
         . /etc/os-release
         hash=$(cat "$GITHUB_ACTION_PATH/packages.txt" "$GITHUB_ACTION_PATH/action.yml" | git hash-object --stdin)
         echo "name=ghcr.io/heyjordanparker/php-sharp-engine-packages:$hash-$VERSION_CODENAME-$(dpkg --print-architecture)" >> "$GITHUB_OUTPUT"
-    # apt downloads against an empty package status, and the folder gets the Packages index apt reads a source by, as an
-    # offline apt mirror is built, so the image holds every package the list depends on, not only those this runner image
-    # lacks, which a runner on the next image may lack too.
+    # The registry says whether it holds the tag as the OCI Distribution Spec checks that content exists: a HEAD of the
+    # tag's manifest, answered 200 when it holds it and 404 when it doesn't, so no client's reading of the manifest
+    # decides it. ghcr.io takes the job's token, base64-encoded, as a bearer token. apt downloads against an empty package
+    # status, and the folder gets the Packages index apt reads a source by, as an offline apt mirror is built, so the
+    # image holds every package the list depends on, not only those this runner image lacks, which a runner on the next
+    # image may lack too.
     - name: Make the image, when the registry lacks its tag
       if: inputs.make == 'true'
       shell: bash
       env:
         IMAGE: ${{ steps.image.outputs.name }}
+        TOKEN: ${{ github.token }}
       run: |
-        if missing=$(docker manifest inspect "$IMAGE" 2>&1); then
-          echo "The registry holds $IMAGE."
-          exit 0
-        fi
-        # ghcr.io answers a tag it lacks with the registry error MANIFEST_UNKNOWN, which docker prints as this.
-        if [[ $missing != "manifest unknown" ]]; then
-          echo "$missing" >&2
-          exit 1
-        fi
+        repository=${IMAGE%:*}
+        status=$(curl --silent --head --output /dev/null --write-out '%{http_code}' \
+          --header "Authorization: Bearer $(printf '%s' "$TOKEN" | base64 --wrap=0)" \
+          --header 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' \
+          "https://ghcr.io/v2/${repository#ghcr.io/}/manifests/${IMAGE##*:}")
+        case $status in
+          200)
+            echo "The registry holds $IMAGE."
+            exit 0
+            ;;
+          404)
+            echo "The registry lacks $IMAGE, so this job makes it."
+            ;;
+          *)
+            echo "ghcr.io answered the HEAD of $IMAGE's manifest with HTTP $status." >&2
+            exit 1
+            ;;
+        esac
         mapfile -t packages < "$GITHUB_ACTION_PATH/packages.txt"
         context="$RUNNER_TEMP/engine-packages"
         mkdir -p "$context/debs/partial"
