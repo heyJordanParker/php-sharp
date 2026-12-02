@@ -61,6 +61,18 @@ def entry_for(issue: str) -> str | None:
     return None
 
 
+def require_fresh_ruling(issue: str) -> None:
+    """A dispatch follows its issue's ruling in intake (SKILL.md section 5): twice on 12-02 the ruling's Edit and the
+    dispatch went out in one batch of calls, the gate refused the Edit, and the lane got the dispatch with no ruling."""
+    entry = entry_for(issue) or ""
+    now = datetime.datetime.now(datetime.timezone.utc)
+    minutes = now.hour * 60 + now.minute
+    ages = [(minutes - (int(hour) * 60 + int(tens) * 10)) % 1440 for hour, tens in re.findall(r"\bruling (\d\d):(\d)x\b", entry)]
+    if not any(age < 70 for age in ages):
+        deny(f"#{issue} has no ruling box stamped in the last hour in its intake entry. Write the ruling on what its lane "
+             "returned, in a call of its own, then dispatch.")
+
+
 def in_progress(text: str) -> int:
     return len(re.findall(r"^## .*\(in progress\)", text, re.MULTILINE))
 
@@ -91,13 +103,15 @@ def require_one_in_progress(event: dict) -> None:
         if abs((stamp - now).total_seconds()) > 20 * 60 + 600:
             deny(f"The stamp {day} {hour}:{tens}xZ is not now: `date -u` is {now:%m-%d %H:%M}Z. Read the time from "
                  "`date -u` before you write it.")
-    # A ruling box's `HH:Mx` is the same clock: on 11-29 four boxes carried 00:1x and 00:2x at 23:2xZ (local time).
-    ruling_pattern = r"^- \[x\] ruling (\d\d):(\d)x:"
+    # A ruling box's `HH:Mx` is the same clock, and names the ten minutes it was written in or the ten before: on 11-29
+    # four boxes carried 00:1x and 00:2x at 23:2xZ (local time), and on 12-02 boxes ran up to 50 minutes ahead of
+    # `date -u`, written `ruling HH:Mx (part N):`, which a pattern ending in `x:` never read.
+    ruling_pattern = r"^- \[x\] ruling (\d\d):(\d)x\b"
     kept = set(re.findall(ruling_pattern, given.get("old_string", "") if tool == "Edit" else before, re.MULTILINE))
     for hour, tens in set(re.findall(ruling_pattern, given.get("new_string", "") if tool == "Edit" else after,
                                      re.MULTILINE)) - kept:
-        minutes = (int(hour) * 60 + int(tens) * 10 - (now.hour * 60 + now.minute)) % 1440
-        if min(minutes, 1440 - minutes) > 30:
+        behind = (now.hour * 60 + now.minute - (int(hour) * 60 + int(tens) * 10)) % 1440
+        if behind >= 20:
             deny(f"The ruling stamp {hour}:{tens}x is not now: `date -u` is {now:%H:%M}Z. Read the time from `date -u` "
                  "before you write it.")
     require_ran_reads(event, given.get("new_string", "") if tool == "Edit" else after,
@@ -199,6 +213,9 @@ def main() -> None:
         if match.group(1)[:8] in builders and len(re.findall(r"#\d+@", match.group(2))) < 2:
             deny("A lane's batch holds at least two issues (SKILL.md section 4). Brief the lane's next issue by rank, "
                  "then dispatch both as `/implement #<a>@<HH:MM> #<b>@<HH:MM>`.")
+        if match.group(1)[:8] in builders:
+            for issue in re.findall(r"#(\d+)@", match.group(2)):
+                require_fresh_ruling(issue)
     for match in re.finditer(r"\bgh issue (create|comment|edit)\b(?:\s+(\d+))?", command):
         invocation = re.split(r"\s(?:&&|\|\||;)\s|\n(?!\s)", command[match.start():], maxsplit=1)[0]
         check(event, match, body_of(invocation))
