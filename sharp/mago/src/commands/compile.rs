@@ -58,6 +58,7 @@ use mago_database::filesystem;
 use mago_database::filesystem::Filesystem;
 use mago_database::loader::Listing;
 use mago_database::loader::Manifests;
+use mago_database::loader::STANDARD_LIBRARY_PACKAGE;
 use mago_database::loader::nearest_manifest;
 use mago_database::loader::read_listed;
 use mago_database::membership::CanonicalFolders;
@@ -3537,9 +3538,6 @@ fn source_files(
 fn source_name(root: &Path, path: &Path) -> String {
     String::from_utf8_lossy(&File::logical_name(root, path)).into_owned()
 }
-
-/// The standard library's package name, as its `composer.json` and Composer's `installed.json` give it.
-const STANDARD_LIBRARY_PACKAGE: &str = "heyjordanparker/php-sharp-composer";
 
 /// The standard library the project's files compile against: the native fingerprint its package's `native.php` gives,
 /// which the engine compares with its own, and the version the `installed.json` of the `vendor/` folder that holds the

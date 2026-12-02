@@ -58,6 +58,7 @@ use mago_database::file::FileId;
 use mago_database::file::FileType;
 use mago_database::loader::DatabaseLoader;
 use mago_database::loader::Listing;
+use mago_database::loader::plain_php_package_folders;
 use mago_database::loader::read_listed;
 use mago_database::membership::CanonicalFolders;
 use mago_database::membership::WorkspaceMatcher;
@@ -106,8 +107,8 @@ pub struct Orchestrator<'cfg> {
 /// Composer's autoload maps of the vendor folder `includes` names.
 ///
 /// They serve an analysis each plain PHP file of the folder once it reaches a class the file declares, as PHP's
-/// autoloader reads the file once the code first names the class. The database reads the folder's `.sharp` files and
-/// Composer's own folder whole.
+/// autoloader reads the file once the code first names the class. The database reads Composer's own folder whole, and
+/// the `.sharp` files of each package that is the standard library or requires it.
 #[derive(Debug)]
 pub struct Autoloader {
     autoload: Autoload,
@@ -118,6 +119,8 @@ pub struct Autoloader {
     /// The folders of the vendor folder whose plain PHP files only the maps serve: every folder no other `paths`,
     /// `includes` or `patches` entry and no Composer folder lies in, whose own files the database would read.
     served: Vec<PathBuf>,
+    /// The folder of each package in a served folder that holds no PHP# sources, which the database leaves out whole.
+    plain_packages: Vec<PathBuf>,
 }
 
 impl Autoloader {
@@ -200,27 +203,29 @@ impl Autoloader {
         ))))
     }
 
-    /// The patterns that keep the database from reading the plain PHP files the maps serve: those of the configured
-    /// `extensions` other than `sharp`, in each served folder.
+    /// What keeps the database from reading what the maps serve: the folder of each package that holds no PHP#
+    /// sources, so the walk never opens it, and in each served folder the files of the configured `extensions` other
+    /// than `sharp`.
     fn excludes(&self, extensions: &[&str]) -> Vec<Exclusion<'static>> {
         let extensions: Vec<&str> = if extensions.is_empty() {
             vec!["php"]
         } else {
             extensions.iter().copied().filter(|extension| *extension != "sharp").collect()
         };
+        let mut excludes: Vec<Exclusion<'static>> =
+            self.plain_packages.iter().map(|folder| Exclusion::Path(Cow::Owned(folder.clone()))).collect();
         if extensions.is_empty() {
-            return Vec::new();
+            return excludes;
         }
 
         let extensions = extensions.join(",");
-        self.served
-            .iter()
-            .map(|folder| {
-                let folder = folder.strip_prefix(&self.workspace).unwrap_or(folder).to_string_lossy();
+        excludes.extend(self.served.iter().map(|folder| {
+            let folder = folder.strip_prefix(&self.workspace).unwrap_or(folder).to_string_lossy();
 
-                Exclusion::Pattern(Cow::Owned(format!("{folder}/**/*.{{{extensions}}}")))
-            })
-            .collect()
+            Exclusion::Pattern(Cow::Owned(format!("{folder}/**/*.{{{extensions}}}")))
+        }));
+
+        excludes
     }
 }
 
@@ -271,10 +276,11 @@ impl<'cfg> Orchestrator<'cfg> {
     }
 
     /// Reads Composer's autoload maps of the vendor folder when an `includes` entry names it, so the database of
-    /// `workspace` [`Self::load_database`] reads with `include_externals` holds only the folder's `.sharp` files and
-    /// Composer's own folder, and an analysis reads each of its plain PHP files once it reaches a class the file
-    /// declares. The vendor folder is `composer.json`'s `config.vendor-dir`, else `vendor`. A workspace whose vendor
-    /// folder has no `composer/autoload_psr4.php`, or whose `includes` don't name it, reads the folder whole.
+    /// `workspace` [`Self::load_database`] reads with `include_externals` holds only Composer's own folder and the
+    /// `.sharp` files of each package Composer's `installed.json` gives as the standard library or one that requires
+    /// it, and an analysis reads each of the folder's plain PHP files once it reaches a class the file declares. The
+    /// vendor folder is `composer.json`'s `config.vendor-dir`, else `vendor`. A workspace whose vendor folder has no
+    /// `composer/autoload_psr4.php`, or whose `includes` don't name it, reads the folder whole.
     ///
     /// # Errors
     ///
@@ -304,8 +310,13 @@ impl<'cfg> Orchestrator<'cfg> {
             .chain([vendor.join("composer")])
             .collect();
         let served = served_folders(&vendor, &held, 2)?;
+        let plain_packages = plain_php_package_folders(&vendor)
+            .into_iter()
+            .filter_map(|folder| folder.canonicalize().ok())
+            .filter(|folder| served.iter().any(|served| folder.starts_with(served)))
+            .collect();
         let matcher = WorkspaceMatcher::from_configuration(&self.database_configuration(&workspace, true))?;
-        self.autoloader = Some(Arc::new(Autoloader { autoload, vendor, workspace, matcher, served }));
+        self.autoloader = Some(Arc::new(Autoloader { autoload, vendor, workspace, matcher, served, plain_packages }));
 
         Ok(())
     }
@@ -874,6 +885,39 @@ mod tests {
         assert_eq!(loaded, ["vendor/acme/effects/Clocks.sharp"]);
         assert!(read.contains(&"vendor/acme/money/src/Clock.php".to_owned()), "{read:?} {issues:?}");
         assert!(issues.iter().all(|issue| !issue.contains("Clock")), "{issues:?}");
+    }
+
+    #[test]
+    fn a_vendor_package_lists_its_sharp_files_only_when_it_is_or_requires_the_standard_library() {
+        let root = project();
+        for package in ["heyjordanparker/php-sharp-composer", "acme/orders", "acme/legacy"] {
+            write(root.path(), &format!("vendor/{package}/src/Shared.sharp"), "namespace Acme;\n");
+            write(root.path(), &format!("vendor/{package}/composer.json"), &format!(r#"{{"name": "{package}"}}"#));
+        }
+        write(
+            root.path(),
+            "vendor/composer/installed.json",
+            r#"{"packages": [
+                {"name": "heyjordanparker/php-sharp-composer", "require": {}, "install-path": "../heyjordanparker/php-sharp-composer"},
+                {"name": "acme/orders", "require": {"heyjordanparker/php-sharp-composer": "^0.9"}, "install-path": "../acme/orders"},
+                {"name": "acme/legacy", "require": {"php": "^8.4"}, "install-path": "../acme/legacy"}
+            ]}"#,
+        );
+        let mut orchestrator = orchestrator();
+        orchestrator.autoload_vendor(root.path()).unwrap();
+
+        let database = orchestrator.load_database(root.path(), true, None, None).unwrap();
+
+        let mut sharp: Vec<String> = database
+            .files()
+            .map(|file| String::from_utf8_lossy(&file.name).into_owned())
+            .filter(|name| Path::new(name).extension().is_some_and(|extension| extension.eq_ignore_ascii_case("sharp")))
+            .collect();
+        sharp.sort();
+        assert_eq!(
+            sharp,
+            ["vendor/acme/orders/src/Shared.sharp", "vendor/heyjordanparker/php-sharp-composer/src/Shared.sharp"]
+        );
     }
 
     #[test]
