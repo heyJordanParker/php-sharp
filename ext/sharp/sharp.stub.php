@@ -130,6 +130,8 @@ function resolve(string $host): array {}
 
 function processorCount(): int {}
 
+function directoryEntries(string $directory): ?array {}
+
 function compare(mixed $left, mixed $right): int {}
 
 function readGlobal(string $name, ?string $key = null): mixed {}
