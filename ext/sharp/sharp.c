@@ -1524,15 +1524,51 @@ static void sharp_append_stderr(smart_str *failure, php_stream *stream)
 	}
 }
 
-/* Why the compile command failed, or NULL when it exited 0: it could not start, a signal killed it, or it exited with
- * another status, each with what it wrote to stderr last. Closes errors. */
-static zend_string *sharp_command_failure(pid_t child, int start_error, int status, php_stream *errors)
+/* The calls the compile command's process makes before the command runs, in order, by which it reports the one that
+ * failed. */
+typedef enum {
+	SHARP_START_SETPGID,
+	SHARP_START_SIGPROCMASK,
+	SHARP_START_CHDIR,
+	SHARP_START_OPEN,
+	SHARP_START_DUP2,
+	SHARP_START_EXEC,
+} sharp_start_call;
+
+/* The name a refusal gives each sharp_start_call, with the path the call took. chdir's path, the project root, is
+ * added where the refusal is written. */
+static const char *const sharp_start_calls[] = {
+	[SHARP_START_SETPGID] = "setpgid",
+	[SHARP_START_SIGPROCMASK] = "sigprocmask",
+	[SHARP_START_CHDIR] = "chdir",
+	[SHARP_START_OPEN] = "open(/dev/null)",
+	[SHARP_START_DUP2] = "dup2",
+	[SHARP_START_EXEC] = "execl(/usr/bin/env)",
+};
+
+/* What the compile command's process writes to the engine when it can't start the command: the call that failed, a
+ * sharp_start_call, and its errno. A call of -1 means the command started, since exec closes the pipe unwritten. */
+typedef struct {
+	int call;
+	int error;
+} sharp_start_failure;
+
+/* Why the compile command failed, or NULL when it exited 0: it could not start, a call before it ran failed, a signal
+ * killed it, or it exited with another status, each with what it wrote to stderr last. Closes errors. */
+static zend_string *sharp_command_failure(pid_t child, int start_error, const sharp_start_failure *started,
+	const char *root, int status, php_stream *errors)
 {
 	const char *command = SHARP_G(compile_command);
 	smart_str failure = {0};
 
 	if (child < 0) {
 		smart_str_append_printf(&failure, "`%s` could not start: %s", command, strerror(start_error));
+	} else if (started->call >= 0) {
+		smart_str_append_printf(&failure, "`%s` couldn't start: %s", command, sharp_start_calls[started->call]);
+		if (started->call == SHARP_START_CHDIR) {
+			smart_str_append_printf(&failure, "(%s)", root);
+		}
+		smart_str_append_printf(&failure, " failed: %s", strerror(started->error));
 	} else if (WIFSIGNALED(status)) {
 		smart_str_append_printf(&failure, "`%s` was killed by signal %d", command, WTERMSIG(status));
 	} else if (WIFEXITED(status) && WEXITSTATUS(status) != 0) {
@@ -1647,6 +1683,43 @@ static void sharp_reap(pid_t child, int *status)
 	while (waitpid(child, status, 0) < 0 && errno == EINTR);
 }
 
+/* Makes a pipe whose two ends close on exec, or returns false with errno set. */
+static bool sharp_close_on_exec_pipe(int ends[2])
+{
+	return pipe(ends) == 0 && fcntl(ends[0], F_SETFD, FD_CLOEXEC) == 0 && fcntl(ends[1], F_SETFD, FD_CLOEXEC) == 0;
+}
+
+/* In the compile command's process, writes call and errno to report and exits with 127, as a shell exits when it
+ * can't run a command. It makes only async-signal-safe calls, since the process forked from a threaded engine. */
+static ZEND_NORETURN void sharp_start_failed(int report, sharp_start_call call)
+{
+	sharp_start_failure failure = {call, errno};
+	ssize_t written = write(report, &failure, sizeof(failure));
+
+	(void) written;
+	_exit(127);
+}
+
+/* Reads what the compile command's process wrote to report until it closes: the call that failed before the command
+ * could start, or a call of -1 when the command started. */
+static sharp_start_failure sharp_read_start_failure(int report)
+{
+	sharp_start_failure failure = {-1, 0};
+	size_t got = 0;
+
+	while (got < sizeof(failure)) {
+		ssize_t read_now = read(report, (char *) &failure + got, sizeof(failure) - got);
+
+		if (read_now > 0) {
+			got += (size_t) read_now;
+		} else if (read_now == 0 || errno != EINTR) {
+			break;
+		}
+	}
+
+	return got == sizeof(failure) ? failure : (sharp_start_failure) {-1, 0};
+}
+
 /* Runs sharp.compile_command through /bin/sh in the project root, the first root_length bytes of path, and waits for
  * it however long it takes. The command runs with MAGO_REPORTING_FORMAT=json, and the checker report it prints is
  * decoded for the request's refusals, and with SHARP_COMPILING=1, so nothing it starts compiles again. What it prints
@@ -1663,39 +1736,56 @@ static void sharp_run_compile_command(const char *path, size_t root_length)
 	int output_fd = sharp_temporary_fd(output);
 	int errors_fd = sharp_temporary_fd(errors);
 	int watch[2] = {-1, -1};
+	/* The process reports a call that failed before the command could start here, since the watcher reads watch. */
+	int start[2] = {-1, -1};
+	sharp_start_failure started = {-1, 0};
 	int start_error = 0;
 	int status = 0;
 	pid_t child;
 
 	ZVAL_NULL(&SHARP_G(compile_command_report));
-	if (pipe(watch) != 0 || fcntl(watch[0], F_SETFD, FD_CLOEXEC) != 0 || fcntl(watch[1], F_SETFD, FD_CLOEXEC) != 0) {
+	if (!sharp_close_on_exec_pipe(watch) || !sharp_close_on_exec_pipe(start)) {
 		start_error = errno;
 		child = -1;
 	} else {
 		child = fork();
 	}
 	if (child == 0) {
-		int nowhere = open("/dev/null", O_RDWR);
 		sigset_t none;
+		int nowhere;
 
 		sigemptyset(&none);
-		if (setpgid(0, 0) != 0 || sigprocmask(SIG_SETMASK, &none, NULL) != 0 || chdir(root) != 0 || nowhere < 0
-				|| dup2(nowhere, STDIN_FILENO) < 0
-				|| dup2(output_fd >= 0 ? output_fd : nowhere, STDOUT_FILENO) < 0
+		if (setpgid(0, 0) != 0) {
+			sharp_start_failed(start[1], SHARP_START_SETPGID);
+		}
+		if (sigprocmask(SIG_SETMASK, &none, NULL) != 0) {
+			sharp_start_failed(start[1], SHARP_START_SIGPROCMASK);
+		}
+		if (chdir(root) != 0) {
+			sharp_start_failed(start[1], SHARP_START_CHDIR);
+		}
+		nowhere = open("/dev/null", O_RDWR);
+		if (nowhere < 0) {
+			sharp_start_failed(start[1], SHARP_START_OPEN);
+		}
+		if (dup2(nowhere, STDIN_FILENO) < 0 || dup2(output_fd >= 0 ? output_fd : nowhere, STDOUT_FILENO) < 0
 				|| dup2(errors_fd >= 0 ? errors_fd : nowhere, STDERR_FILENO) < 0) {
-			_exit(127);
+			sharp_start_failed(start[1], SHARP_START_DUP2);
 		}
 		execl("/usr/bin/env", "env", "MAGO_REPORTING_FORMAT=json", SHARP_COMPILING "=1", "/bin/sh", "-c",
 			SHARP_G(compile_command), (char *) NULL);
-		_exit(127);
+		sharp_start_failed(start[1], SHARP_START_EXEC);
 	}
 	if (child < 0) {
 		start_error = start_error ? start_error : errno;
 	} else {
+		close(start[1]);
+		start[1] = -1;
 		/* Also here, so the group exists before the watcher joins it, whichever process runs first. */
 		setpgid(child, child);
 		pid_t watcher = sharp_watch_compile(child, watch[0]);
 
+		started = sharp_read_start_failure(start[0]);
 		if (sharp_wait_for_exit(child) || watcher < 0) {
 			kill(-child, SIGKILL);
 		}
@@ -1712,13 +1802,16 @@ static void sharp_run_compile_command(const char *path, size_t root_length)
 		if (watch[i] >= 0) {
 			close(watch[i]);
 		}
+		if (start[i] >= 0) {
+			close(start[i]);
+		}
 	}
-	efree(root);
 	if (output) {
 		php_stream_rewind(output);
 		sharp_decode_report(output);
 	}
-	SHARP_G(compile_command_failure) = sharp_command_failure(child, start_error, status, errors);
+	SHARP_G(compile_command_failure) = sharp_command_failure(child, start_error, &started, root, status, errors);
+	efree(root);
 	sharp_forget_generation(path, root_length);
 }
 
