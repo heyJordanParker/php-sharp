@@ -296,9 +296,8 @@ mod tests {
     use mago_allocator::LocalArena;
     use std::borrow::Cow;
     use std::collections::BTreeMap;
+    use std::collections::HashSet;
     use std::fmt::Write as _;
-
-    use foldhash::HashSet;
 
     use mago_codex::metadata::CodebaseMetadata;
     use mago_codex::populator::populate_codebase;

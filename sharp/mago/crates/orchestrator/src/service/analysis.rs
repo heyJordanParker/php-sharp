@@ -1,6 +1,5 @@
+use std::collections::HashSet;
 use std::sync::Arc;
-
-use foldhash::HashSet;
 
 use mago_allocator::LocalArena;
 use mago_analyzer::Analyzer;

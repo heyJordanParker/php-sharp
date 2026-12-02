@@ -2,8 +2,7 @@ use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::collections::hash_map::Entry;
 
-use foldhash::HashMap;
-use foldhash::HashSet;
+use foldhash::fast::FixedState;
 use mago_word::StableMap;
 
 use mago_database::file::DevPackage;
@@ -80,6 +79,13 @@ pub mod property_hook;
 pub mod shared;
 pub mod ttype;
 pub mod version_constraint;
+
+/// A map of the codebase. Its hasher's seed is the same in every process, so a map filled the same way iterates in the
+/// same order, and the codebase encodes to the same bytes on every run, as a [`WordMap`] does.
+type HashMap<K, V> = std::collections::HashMap<K, V, FixedState>;
+
+/// A set of the codebase, hashed as [`HashMap`] is.
+type HashSet<T> = std::collections::HashSet<T, FixedState>;
 
 /// Lightweight set of keys extracted from a per-file [`CodebaseMetadata`].
 ///

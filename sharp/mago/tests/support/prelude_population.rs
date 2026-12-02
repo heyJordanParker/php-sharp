@@ -1,7 +1,7 @@
 //! The population of a test's files on top of the prelude, which was populated once, when it was built. The tests that
 //! scan their files into a copy of the prelude's metadata include this module and populate them with it.
 
-use foldhash::HashSet;
+use std::collections::HashSet;
 
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::populator::populate_codebase;

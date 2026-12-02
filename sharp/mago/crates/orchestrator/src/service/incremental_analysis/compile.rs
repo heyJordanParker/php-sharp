@@ -3970,6 +3970,30 @@ mod tests {
         assert!(!compiled.contains_key(name));
     }
 
+    /// Two compiles of the same library sources write the same codex bytes, as two runs of `mago compile` must, so a
+    /// release's codex depends on its sources alone. Each map a compile builds in this one process draws its own seed
+    /// where a map's order follows one.
+    #[test]
+    fn two_compiles_of_the_same_library_write_the_same_codex() {
+        let library: Vec<(String, String)> = (0..12)
+            .map(|index| {
+                (
+                    format!("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Part{index}.sharp"),
+                    format!("namespace Sharp;\n\npublic class Part{index}\n{{\n    public static int value() => {index};\n}}\n"),
+                )
+            })
+            .collect();
+        let files: Vec<(&str, &str)> = library.iter().map(|(name, code)| (name.as_str(), code.as_str())).collect();
+        let codex = || {
+            let mut service = analyzed(&project(&files));
+            let codex = service.library_codex(|issues| issues).expect("the library compiles");
+
+            codex.encode("1.2.3", [0; 16]).expect("the codex encodes")
+        };
+
+        assert_eq!(codex(), codex());
+    }
+
     /// A library file whose lowering panics fails the library's forms with the internal compiler error, where its forms
     /// would leave unseen. Its errors refuse nothing here, as the hosts' compile's don't, and an `emit` in a project with
     /// no dispatcher, which only a project without the standard library is, is code the bridge doesn't survive.
