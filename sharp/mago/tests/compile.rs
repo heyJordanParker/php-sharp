@@ -3896,7 +3896,7 @@ fn every_compiled_file_is_current_after_a_compile() {
     for name in ["app/Environment.sharp", "app/Order.sharp", "app/Report.sharp", MONEY_PATH] {
         let bytes = std::fs::read(compiled(root, name)).unwrap();
         assert!(
-            !inputs_changed(&Stamps::new(&std::fs::canonicalize(root).unwrap(), []), &inputs(&bytes).unwrap()).unwrap(),
+            !inputs_changed(&Stamps::new(&std::fs::canonicalize(root).unwrap()), &inputs(&bytes).unwrap()).unwrap(),
             "{name}"
         );
     }
@@ -3928,8 +3928,7 @@ fn a_compiled_file_goes_stale_only_when_a_file_it_reads_changes() {
     );
     let root = std::fs::canonicalize(root).unwrap();
     let stale = |name: &str| {
-        inputs_changed(&Stamps::new(&root, []), &inputs(&std::fs::read(compiled(&root, name)).unwrap()).unwrap())
-            .unwrap()
+        inputs_changed(&Stamps::new(&root), &inputs(&std::fs::read(compiled(&root, name)).unwrap()).unwrap()).unwrap()
     };
 
     for alias_file in ["public/wp/aliases.php", "public/wp/rapid.php"] {
@@ -4550,7 +4549,7 @@ fn registry(root: &Path) -> serde_json::Value {
 
 /// The row of the input at `path` in the registry, stamped as the engine reads it.
 fn input_row(root: &Path, path: &str) -> serde_json::Value {
-    let input = Stamps::new(root, []).stamp(path.as_bytes()).unwrap().unwrap();
+    let input = Stamps::new(root).stamp(path.as_bytes()).unwrap().unwrap();
     let hash: String = input.hash.iter().map(|byte| format!("{byte:02x}")).collect();
 
     json!([path, input.size, input.mtime_ns, hash])

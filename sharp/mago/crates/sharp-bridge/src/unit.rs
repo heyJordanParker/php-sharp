@@ -6,6 +6,7 @@
 
 #![allow(clippy::big_endian_bytes, clippy::little_endian_bytes)]
 
+use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::ffi::OsString;
@@ -16,6 +17,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::OnceLock;
 use std::sync::PoisonError;
 
 use mago_codex::signature::FileSignature;
@@ -588,15 +590,16 @@ impl Header {
 /// The stamps of one run, each input's and each folder's taken once and shared by every compiled file it checks.
 ///
 /// The loader's bytes stamp every file the run loaded, as [`loaded_stamp`] gives it, so the run reads no loaded file
-/// again. Those stamps are fixed before the run checks any file, so they are read with no lock. Each other input's
-/// [`Stamps::stamp`], the declarations hash each input's compiled file names, and the names in each folder such an input is in,
-/// are taken the first time the run asks for them, as salsa reads each input once per revision. A run makes a table of
-/// its own, so it sees each file as it is when the run first reads it, and no table is kept after its run.
+/// again. [`Stamps::load`] fixes those stamps once the load ends, before the run checks any file in parallel, so they
+/// are read with no lock. Each other input's [`Stamps::stamp`], the declarations hash each input's compiled file names,
+/// and the names in each folder such an input is in, are taken the first time the run asks for them, as salsa reads
+/// each input once per revision. A run makes a table of its own, so it sees each file as it is when the run first reads
+/// it, and no table is kept after its run.
 pub struct Stamps {
     /// The root the inputs' paths are under.
     root: PathBuf,
-    /// The stamp of each file the run loaded, by its path.
-    loaded: HashMap<Vec<u8>, Input>,
+    /// The stamp of each file the run loaded, by its path, once the load ends.
+    loaded: OnceLock<HashMap<Vec<u8>, Input>>,
     /// The stamp of each other input path the run asked for, taken from the disk.
     taken: Mutex<HashMap<Vec<u8>, Option<Input>>>,
     /// The declarations hash the compiled file of each input path the run asked for names.
@@ -606,20 +609,27 @@ pub struct Stamps {
 }
 
 impl Stamps {
-    /// A run's table of the inputs under `root`, which holds the [`loaded_stamp`] of each of the run's `loaded` files
-    /// that has one, under its name.
+    /// A run's table of the inputs under `root`, which holds no loaded file until [`Stamps::load`].
     #[must_use]
-    pub fn new<'files>(root: &Path, loaded: impl IntoIterator<Item = &'files File>) -> Self {
-        let loaded =
-            loaded.into_iter().filter_map(|file| loaded_stamp(file).map(|input| (input.path.clone(), input))).collect();
-
+    pub fn new(root: &Path) -> Self {
         Self {
             root: root.to_path_buf(),
-            loaded,
+            loaded: OnceLock::new(),
             taken: Mutex::default(),
             declarations: Mutex::default(),
             folders: Mutex::default(),
         }
+    }
+
+    /// Takes the [`loaded_stamp`] of each of the run's `files` that has one, under its name, once the run's load ends.
+    /// The table takes the files of its first load, so a run loads it once.
+    pub fn load(&self, files: impl IntoIterator<Item = impl Borrow<File>>) {
+        self.loaded.get_or_init(|| {
+            files
+                .into_iter()
+                .filter_map(|file| loaded_stamp(file.borrow()).map(|input| (input.path.clone(), input)))
+                .collect()
+        });
     }
 
     /// The root the inputs' paths are under.
@@ -641,7 +651,7 @@ impl Stamps {
     ///
     /// Returns the error of reading the file or the folder, other than its absence.
     pub fn stamp(&self, path: &[u8]) -> Result<Option<Input>, DatabaseError> {
-        if let Some(loaded) = self.loaded.get(path) {
+        if let Some(loaded) = self.loaded.get().and_then(|loaded| loaded.get(path)) {
             return Ok(Some(loaded.clone()));
         }
         if let Some(stamped) = self.taken.lock().unwrap_or_else(PoisonError::into_inner).get(path) {
