@@ -8,6 +8,7 @@
 #include <fcntl.h>
 #include <netdb.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -4013,15 +4014,78 @@ static HashTable sharp_type_lists;
 /* Each class with type arguments in sharp_types, keyed by the address of its interned class name, which is its class
  * value, so `new (type)(…)` finds the type arguments back from the very string `typeof` gave. Plain PHP sees the class
  * name, and any other string with that name is no key, so it names the class without type arguments. */
-static HashTable sharp_class_values;
 #ifdef ZTS
+/* A version of sharp_class_values, which no thread changes once it is published, so a thread reads it with no lock. It
+ * keeps the version it replaced, which a reader may still hold, until the module shuts down. */
+typedef struct sharp_class_values_version {
+	HashTable values;
+	struct sharp_class_values_version *replaced;
+} sharp_class_values_version;
+static _Atomic(sharp_class_values_version *) sharp_class_values;
 static MUTEX_T sharp_types_lock;
 # define SHARP_TYPES_LOCK() tsrm_mutex_lock(sharp_types_lock)
 # define SHARP_TYPES_UNLOCK() tsrm_mutex_unlock(sharp_types_lock)
 #else
+static HashTable sharp_class_values;
 # define SHARP_TYPES_LOCK()
 # define SHARP_TYPES_UNLOCK()
 #endif
+
+static void sharp_class_values_start(void)
+{
+#ifdef ZTS
+	sharp_class_values_version *version = pemalloc(sizeof(*version), true);
+	zend_hash_init(&version->values, 8, NULL, NULL, true);
+	version->replaced = NULL;
+	atomic_init(&sharp_class_values, version);
+#else
+	zend_hash_init(&sharp_class_values, 8, NULL, NULL, true);
+#endif
+}
+
+static void sharp_class_values_free(void)
+{
+#ifdef ZTS
+	sharp_class_values_version *version = atomic_load_explicit(&sharp_class_values, memory_order_relaxed);
+	while (version) {
+		sharp_class_values_version *replaced = version->replaced;
+		zend_hash_destroy(&version->values);
+		pefree(version, true);
+		version = replaced;
+	}
+#else
+	zend_hash_destroy(&sharp_class_values);
+#endif
+}
+
+/* The type of the class value at `address` in sharp_class_values, or NULL. */
+static const sharp_type *sharp_class_values_find(zend_ulong address)
+{
+#ifdef ZTS
+	const sharp_class_values_version *version = atomic_load_explicit(&sharp_class_values, memory_order_acquire);
+
+	return zend_hash_index_find_ptr(&version->values, address);
+#else
+	return zend_hash_index_find_ptr(&sharp_class_values, address);
+#endif
+}
+
+/* Adds `type` to sharp_class_values by its class value, under SHARP_TYPES_LOCK: in a new version, which it publishes. */
+static void sharp_class_values_add(sharp_type *type)
+{
+	zend_ulong address = (zend_ulong) (uintptr_t) type->class_name;
+#ifdef ZTS
+	sharp_class_values_version *current = atomic_load_explicit(&sharp_class_values, memory_order_relaxed);
+	sharp_class_values_version *version = pemalloc(sizeof(*version), true);
+	zend_hash_init(&version->values, zend_hash_num_elements(&current->values) + 1, NULL, NULL, true);
+	zend_hash_copy(&version->values, &current->values, NULL);
+	zend_hash_index_add_new_ptr(&version->values, address, type);
+	version->replaced = current;
+	atomic_store_explicit(&sharp_class_values, version, memory_order_release);
+#else
+	zend_hash_index_add_new_ptr(&sharp_class_values, address, type);
+#endif
+}
 
 /* Each built-in type, with the number of type arguments it takes. */
 static const struct {
@@ -4308,7 +4372,7 @@ static const sharp_type *sharp_type_intern(const sharp_type_node *node, sharp_ty
 	if (!found) {
 		zend_hash_add_new_ptr(table, type->text, type);
 		if (is_class_value) {
-			zend_hash_index_add_new_ptr(&sharp_class_values, (zend_ulong) (uintptr_t) type->class_name, type);
+			sharp_class_values_add(type);
 		}
 	}
 	SHARP_TYPES_UNLOCK();
@@ -5500,9 +5564,7 @@ const sharp_type *sharp_class_value_type(const zend_string *value)
 	}
 	zend_ulong address = (zend_ulong) (uintptr_t) value;
 
-	SHARP_TYPES_LOCK();
-	const sharp_type *type = zend_hash_index_find_ptr(&sharp_class_values, address);
-	SHARP_TYPES_UNLOCK();
+	const sharp_type *type = sharp_class_values_find(address);
 	if (!type && SHARP_G(request_class_values)) {
 		type = zend_hash_index_find_ptr(SHARP_G(request_class_values), address);
 	}
@@ -19672,7 +19734,7 @@ static PHP_MINIT_FUNCTION(sharp)
 		"\0<sharp>\0static constructor", sizeof("\0<sharp>\0static constructor") - 1, true);
 	zend_hash_init(&sharp_types, 64, NULL, sharp_type_free, true);
 	zend_hash_init(&sharp_type_lists, 64, NULL, sharp_type_free, true);
-	zend_hash_init(&sharp_class_values, 8, NULL, NULL, true);
+	sharp_class_values_start();
 	zend_hash_init(&sharp_generations, 4, NULL, sharp_generation_free, true);
 #ifdef ZTS
 	sharp_types_lock = tsrm_mutex_alloc();
@@ -19693,7 +19755,7 @@ static PHP_MSHUTDOWN_FUNCTION(sharp)
 		pefree(sharp_effect_report, true);
 		sharp_effect_report = NULL;
 	}
-	zend_hash_destroy(&sharp_class_values);
+	sharp_class_values_free();
 	zend_hash_destroy(&sharp_type_lists);
 	zend_hash_destroy(&sharp_types);
 	zend_hash_destroy(&sharp_generations);
