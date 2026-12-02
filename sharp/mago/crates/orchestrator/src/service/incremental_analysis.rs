@@ -1264,7 +1264,8 @@ impl IncrementalAnalysisService {
     /// it. It takes none, and the service stays as it was, when the tree or one of its blobs is missing or holds no
     /// state, when its state wasn't stored under `key`, and when a vendor file served then is gone. With `hosts`, the key
     /// of the extension hosts, it also takes the analysis with those hosts the tree holds beside that one, when it was
-    /// stored under `key` and `hosts`, for [`Self::analyze_with_hosts`] to lay over it.
+    /// stored under `key` and `hosts`, for [`Self::analyze_with_hosts`] to lay over it. Each vendor file is classified
+    /// with `folders`, the run's real paths.
     ///
     /// # Errors
     ///
@@ -1276,6 +1277,7 @@ impl IncrementalAnalysisService {
         root: ObjectId,
         key: &[u8],
         hosts: Option<&[u8]>,
+        folders: &CanonicalFolders,
     ) -> Result<bool, OrchestratorError> {
         let Ok(tree) = objects.read_tree(root) else {
             return Ok(false);
@@ -1336,12 +1338,11 @@ impl IncrementalAnalysisService {
             return Ok(false);
         };
         let mut autoloaded = Vec::with_capacity(state.autoloaded.len());
-        let folders = CanonicalFolders::default();
         for path in &state.autoloaded {
             let Some(file) = self
                 .autoloader
                 .as_ref()
-                .map(|autoloader| autoloader.read(path, &folders, |id| self.database.get(&id).ok()))
+                .map(|autoloader| autoloader.read(path, folders, |id| self.database.get(&id).ok()))
                 .transpose()?
                 .flatten()
             else {
@@ -1432,7 +1433,8 @@ impl IncrementalAnalysisService {
     /// the rest, as they decide an incremental analysis. With no such analysis, as after a change to a host, or when a
     /// vendor file the autoloader served it is gone, every file is analyzed with the hosts from scratch, from the scans
     /// the last pass kept. The service then holds the analysis with the hosts. One with no analysis without the hosts
-    /// under it analyzes with the hosts alone, and [`Self::persist`] stores none of it.
+    /// under it analyzes with the hosts alone, and [`Self::persist`] stores none of it. The recheck classifies each
+    /// vendor file with `folders`, the run's real paths.
     ///
     /// # Errors
     ///
@@ -1442,6 +1444,7 @@ impl IncrementalAnalysisService {
         &mut self,
         plugin_registry: Arc<PluginRegistry>,
         hosts: Vec<u8>,
+        folders: &CanonicalFolders,
     ) -> Result<AnalysisResult, OrchestratorError> {
         self.plugin_registry = plugin_registry;
         self.keeps_lowering_inputs = false;
@@ -1453,12 +1456,11 @@ impl IncrementalAnalysisService {
         let mut hosted = self.hosted.take();
         let mut served = Vec::new();
         let mut gone = false;
-        let folders = CanonicalFolders::default();
         for path in hosted.iter().flat_map(|hosted| &hosted.project.autoloaded) {
             match self
                 .autoloader
                 .as_ref()
-                .map(|autoloader| autoloader.read(path, &folders, |id| self.database.get(&id).ok()))
+                .map(|autoloader| autoloader.read(path, folders, |id| self.database.get(&id).ok()))
                 .transpose()?
                 .flatten()
             {
@@ -1504,7 +1506,7 @@ impl IncrementalAnalysisService {
                     .map(Arc::new);
                 self.codebase_scan_unsent = true;
 
-                self.recheck(None, &again, Some(change))
+                self.recheck(None, &again, Some(change), folders)
             }
             None => self.analyze(),
         };
@@ -2310,16 +2312,18 @@ impl IncrementalAnalysisService {
         &mut self,
         changed_hint: Option<&[FileId]>,
     ) -> Result<AnalysisResult, OrchestratorError> {
-        self.recheck(changed_hint, &HashSet::default(), None)
+        self.recheck(changed_hint, &HashSet::default(), None, &CanonicalFolders::default())
     }
 
     /// [`Self::analyze_incremental`], which also checks again each file of `again`, whose content may be unchanged, and
-    /// takes the declarations and modules `carried` changed as changed since the last analysis too.
+    /// takes the declarations and modules `carried` changed as changed since the last analysis too. Each vendor file it
+    /// loads is classified with `folders`, the run's real paths.
     fn recheck(
         &mut self,
         changed_hint: Option<&[FileId]>,
         again: &HashSet<FileId>,
         carried: Option<PassChange>,
+        folders: &CanonicalFolders,
     ) -> Result<AnalysisResult, OrchestratorError> {
         if !self.initialized {
             return Err(OrchestratorError::General(
@@ -2631,7 +2635,6 @@ impl IncrementalAnalysisService {
             )?);
         }
         if let Some(autoloader) = self.autoloader.clone() {
-            let folders = CanonicalFolders::default();
             let mut tried = WordSet::default();
             let mut reached: Vec<mago_word::Word> =
                 scans.iter().flat_map(|(_, reached)| reached.iter().copied()).collect();
@@ -2642,7 +2645,7 @@ impl IncrementalAnalysisService {
                         || scans.iter().any(|((_, metadata, _, _), _)| metadata.class_like_exists(name));
                     if !declared
                         && tried.insert(mago_word::ascii_lowercase_word(name.as_bytes()))
-                        && let Some(file) = autoloader.load(name.as_bytes(), &folders, |_| None)?
+                        && let Some(file) = autoloader.load(name.as_bytes(), folders, |_| None)?
                         && self.database.get(&file.id).is_err()
                     {
                         served.push(file);
@@ -4925,7 +4928,12 @@ mod tests {
 
             db.update(FileId::new(b"src/a.php"), Cow::Owned(edit.as_bytes().to_vec()));
             let mut restored = make_service(&db);
-            assert!(restored.restore(&objects, root, b"key", None).expect("the state restores"), "{edit}");
+            assert!(
+                restored
+                    .restore(&objects, root, b"key", None, &CanonicalFolders::default())
+                    .expect("the state restores"),
+                "{edit}"
+            );
             let incremental = restored.analyze_incremental(None).expect("the recheck runs");
             let full = make_service(&db).analyze().expect("the full analysis runs");
 
@@ -4949,7 +4957,11 @@ mod tests {
 
         let mut restored = make_service(&db);
 
-        assert!(!restored.restore(&objects, root, b"another", None).expect("the restore runs"));
+        assert!(
+            !restored
+                .restore(&objects, root, b"another", None, &CanonicalFolders::default())
+                .expect("the restore runs")
+        );
         let path = std::fs::read_dir(store.path().join("pack"))
             .unwrap()
             .map(|entry| entry.unwrap().path())
@@ -4957,7 +4969,9 @@ mod tests {
             .expect("the store holds one pack");
         let bytes = std::fs::read(&path).unwrap();
         std::fs::write(&path, &bytes[..bytes.len() / 2]).unwrap();
-        assert!(!restored.restore(&objects, root, b"key", None).expect("the restore runs"));
+        assert!(
+            !restored.restore(&objects, root, b"key", None, &CanonicalFolders::default()).expect("the restore runs")
+        );
         assert!(!restored.is_initialized());
     }
 
@@ -5022,7 +5036,12 @@ mod tests {
                 }
             }
             let mut service = make_service(&db);
-            assert!(service.restore(&objects, root, b"key", None).expect("the state restores"), "{name}");
+            assert!(
+                service
+                    .restore(&objects, root, b"key", None, &CanonicalFolders::default())
+                    .expect("the state restores"),
+                "{name}"
+            );
             service.analyze_incremental(None).expect("the recheck runs");
 
             let reused = std::mem::take(service.stored.get_mut().unwrap());
@@ -5042,10 +5061,17 @@ mod tests {
             }
             encodings.push((name, parts, encoded));
             let mut restored = make_service(&db);
-            assert!(restored.restore(&objects, root, b"key", None).expect("the state restores"), "{name}");
+            assert!(
+                restored
+                    .restore(&objects, root, b"key", None, &CanonicalFolders::default())
+                    .expect("the state restores"),
+                "{name}"
+            );
             let mut from_whole = make_service(&db);
             assert!(
-                from_whole.restore(&whole_objects, whole, b"key", None).expect("the whole state restores"),
+                from_whole
+                    .restore(&whole_objects, whole, b"key", None, &CanonicalFolders::default())
+                    .expect("the whole state restores"),
                 "{name}"
             );
             assert!(restored.codebase == from_whole.codebase, "{name}: the restored codebases differ");
@@ -5210,7 +5236,7 @@ mod tests {
         db.delete(FileId::new(b"src/Other.php"));
         service.update_database(db.read_only());
         let incremental = service
-            .recheck(None, &HashSet::from_iter([FileId::new(b"src/Words.sharp")]), None)
+            .recheck(None, &HashSet::from_iter([FileId::new(b"src/Words.sharp")]), None, &CanonicalFolders::default())
             .expect("the project analyzes over its saved analysis");
         let full = make_service(&db).analyze().expect("the project analyzes from scratch");
 

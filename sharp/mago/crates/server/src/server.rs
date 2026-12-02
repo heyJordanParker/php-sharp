@@ -18,6 +18,7 @@ use mago_database::DatabaseReader;
 use mago_database::error::DatabaseError;
 use mago_database::file::File;
 use mago_database::file::FileId;
+use mago_database::membership::CanonicalFolders;
 use mago_objects::ObjectId;
 use mago_objects::Objects;
 use mago_orchestrator::error::OrchestratorError;
@@ -206,7 +207,8 @@ impl Server {
     /// took it: it takes none when the tree holds no analysis the service restores, as
     /// [`IncrementalAnalysisService::restore`] says, and the next pass analyzes the whole workspace. With `hosts`, the
     /// key of the extension hosts, it also takes the analysis with those hosts the tree holds, for
-    /// [`Server::analyze_with_hosts`] to recheck from.
+    /// [`Server::analyze_with_hosts`] to recheck from. Each vendor file is classified with `folders`, the run's real
+    /// paths.
     ///
     /// # Errors
     ///
@@ -217,13 +219,15 @@ impl Server {
         root: ObjectId,
         key: &[u8],
         hosts: Option<&[u8]>,
+        folders: &CanonicalFolders,
     ) -> Result<bool, ServerError> {
-        Ok(self.service.restore(objects, root, key, hosts)?)
+        Ok(self.service.restore(objects, root, key, hosts, folders)?)
     }
 
     /// Analyze with the extension hosts of `plugin_registry`, whose key is `hosts`, as their own analysis over the one
     /// the last pass left, as [`IncrementalAnalysisService::analyze_with_hosts`] does, which keeps the last pass's
-    /// analysis for [`Server::persist`] to store beside the hosts'.
+    /// analysis for [`Server::persist`] to store beside the hosts'. Each vendor file is classified with `folders`, the
+    /// run's real paths.
     ///
     /// # Errors
     ///
@@ -233,9 +237,10 @@ impl Server {
         &mut self,
         plugin_registry: Arc<PluginRegistry>,
         hosts: Vec<u8>,
+        folders: &CanonicalFolders,
     ) -> Result<AnalysisResult, ServerError> {
         self.service.update_database(self.database.read_only());
-        self.pass(|service| service.analyze_with_hosts(plugin_registry, hosts))
+        self.pass(|service| service.analyze_with_hosts(plugin_registry, hosts, folders))
     }
 
     /// Stores the last analysis's state in `objects` under `key`, for [`Server::restore`] in a later run, writing only

@@ -964,7 +964,7 @@ impl LastCompile {
             .with_library(codex)
             .keeping_lowering_inputs();
         if let Some((root, key)) = analysis {
-            server.restore(&objects(folder), *root, key, None)?;
+            server.restore(&objects(folder), *root, key, None, &CanonicalFolders::default())?;
         }
         server.analyze_changed()?;
 
@@ -2100,19 +2100,22 @@ fn is_lowered(file: &File) -> bool {
 /// runs over the files it wrote, as [`hosted`] runs it: their rules only report, and each error they report in a PHP#
 /// file fails the run.
 fn compile(configuration: &Configuration, color_choice: ColorChoice) -> Result<CommandOutcome, Error> {
+    // The run's one map of real paths, which every classification of a vendor file in the run reads.
+    let folders = CanonicalFolders::default();
     if !configuration.extension_hosts.values().any(|host| host.enabled) {
-        let (outcome, database, ..) = compiled(configuration, color_choice, None, Keeping::Nothing)?;
+        let (outcome, database, ..) = compiled(configuration, color_choice, None, Keeping::Nothing, &folders)?;
 
         return outcome.print(database, configuration, color_choice);
     }
 
     let hosts = HostsCompile::new(configuration)?;
     let keeping = Keeping::Hosts(hosts_key(configuration));
-    let (outcome, _, loaded, started) = compiled(&without_hosts(configuration), color_choice, Some(&hosts), keeping)?;
+    let (outcome, _, loaded, started) =
+        compiled(&without_hosts(configuration), color_choice, Some(&hosts), keeping, &folders)?;
     if let Some(refused) = outcome.report_library_refusal() {
         return Ok(refused);
     }
-    let (server, issues) = hosted(configuration, color_choice, started, loaded)?;
+    let (server, issues) = hosted(configuration, color_choice, started, loaded, &folders)?;
     let database = server.database().read_only();
     let lowered = |issue: &Issue| reported_file(issue).is_none_or(|file| database.get_ref(&file).is_ok_and(is_lowered));
     let errors = issues.into_iter().filter(|issue| {
@@ -2158,6 +2161,7 @@ pub(crate) fn restored_scan_server(
     let compiled_folder = root.join(unit::COMPILED_FOLDER);
     let stamps = unit::Stamps::new(&root);
     stamps.load(server.database().files());
+    let folders = CanonicalFolders::default();
     if let Some(record) = Record::read(&compiled_folder.join(INPUTS))
         && every_input_but_the_sources_is_current(
             &record,
@@ -2169,7 +2173,7 @@ pub(crate) fn restored_scan_server(
         && let Some(tree) = stored_analysis(&compiled_folder)
     {
         let store = objects(&hosts_folder_of(configuration, &root)?);
-        server.restore(&store, tree, &analysis_key(configuration, record.marker), None)?;
+        server.restore(&store, tree, &analysis_key(configuration, record.marker), None, &folders)?;
     }
 
     Ok(server)
@@ -2179,7 +2183,8 @@ pub(crate) fn restored_scan_server(
 /// reads its files, and its issues in every file but the packages' `.sharp` files, as a whole `mago analyze` reports
 /// them. It rechecks with the hosts over `loaded`, the compile's own analysis, or, when the compile had nothing to do,
 /// over the analysis that compile kept, restored with its hosts' part, as [`Server::analyze_with_hosts`] says. It keeps
-/// the analysis of both for the next compile under the key of the record the compile kept, in one store.
+/// the analysis of both for the next compile under the key of the record the compile kept, in one store. Each vendor
+/// file is classified with `folders`, the run's real paths, which the compile classified with too.
 ///
 /// # Errors
 ///
@@ -2189,6 +2194,7 @@ fn hosted(
     color_choice: ColorChoice,
     started: Started,
     loaded: Loaded,
+    folders: &CanonicalFolders,
 ) -> Result<(Server, IssueCollection), Error> {
     let orchestrator = whole_workspace(configuration, color_choice, true)?;
     if let Some(started) = started {
@@ -2208,13 +2214,14 @@ fn hosted(
                 && let Some(tree) = stored_analysis(&compiled_folder)
             {
                 let key = analysis_key(configuration, record.marker);
-                server.restore(&objects(&hosts_folder), tree, &key, Some(&hosts))?;
+                server.restore(&objects(&hosts_folder), tree, &key, Some(&hosts), folders)?;
             }
             server
         }
     };
     orchestrator.add_external_initialization_files(server.database_mut())?;
-    let issues = server.analyze_with_hosts(orchestrator.get_analyzer_plugin_registry(), hosts.to_vec())?.issues;
+    let issues =
+        server.analyze_with_hosts(orchestrator.get_analyzer_plugin_registry(), hosts.to_vec(), folders)?.issues;
     if let Some(record) = record {
         store_analysis(&server, &hosts_folder, &root, &compiled_folder, &analysis_key(configuration, record.marker))?;
     }
@@ -2317,12 +2324,14 @@ pub(crate) fn compile_with_hosts(
         (true, false) => Keeping::Analysis,
         (false, _) => Keeping::Files,
     };
+    // The run's one map of real paths, which every classification of a vendor file in the run reads.
+    let folders = CanonicalFolders::default();
     let (outcome, _, loaded, started) =
-        compiled(&without_hosts(configuration), color_choice, hosts.enabled.then_some(&hosts), keeping)?;
+        compiled(&without_hosts(configuration), color_choice, hosts.enabled.then_some(&hosts), keeping, &folders)?;
     if !(analysis && hosts.enabled) || outcome.refused_library {
         return Ok((started, outcome, loaded));
     }
-    let (server, issues) = hosted(configuration, color_choice, started.clone(), loaded)?;
+    let (server, issues) = hosted(configuration, color_choice, started.clone(), loaded, &folders)?;
 
     Ok((started, outcome, Loaded::Analysis(Box::new(server), issues)))
 }
@@ -2341,7 +2350,8 @@ pub(crate) fn compile_with_hosts(
 /// leaves the hosts' folder as it is, since a host's code compiles against the library, so the run reports the refusal
 /// alone. Returns the outcome of the compile into
 /// the `.sharp` folder, with the database its issues point into, what `keeping` names, nothing when the compile had
-/// nothing to do or when its analysis reports in no file of the project, and the started hosts.
+/// nothing to do or when its analysis reports in no file of the project, and the started hosts. Each vendor file the
+/// restored analysis reads is classified with `folders`, the run's real paths.
 ///
 /// # Errors
 ///
@@ -2351,6 +2361,7 @@ fn compiled(
     color_choice: ColorChoice,
     hosts: Option<&HostsCompile>,
     keeping: Keeping,
+    folders: &CanonicalFolders,
 ) -> Result<(Outcome, ReadDatabase, Loaded, Started), Error> {
     let start = || {
         hosts.and_then(|hosts| {
@@ -2609,7 +2620,7 @@ fn compiled(
     // server to analyze the whole workspace.
     if let Some((tree, key)) = &analysis {
         let hosts = hosts_key.as_ref().map(<[u8; 16]>::as_slice);
-        server.restore(&objects(&hosts_folder_of(configuration, &root)?), *tree, key, hosts)?;
+        server.restore(&objects(&hosts_folder_of(configuration, &root)?), *tree, key, hosts, folders)?;
     }
     let issues = server.analyze_changed()?.issues;
     let hidden = Hidden::new(configuration)?;
