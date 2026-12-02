@@ -55,7 +55,6 @@
 9	Zend/tests/sharp/container_test_module.phpt
 9	Zend/tests/sharp/library_autoload_classmap_authoritative.phpt
 8	Zend/tests/sharp/interop_matrix.phpt
-8	Zend/tests/sharp/refusal_damaged_opcache.phpt
 7	Zend/tests/sharp/module_imports.phpt
 7	Zend/tests/sharp/symlinked_input.phpt
 7	Zend/tests/sharp/type_parameter_statics.phpt
