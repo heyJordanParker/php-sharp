@@ -59,12 +59,13 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
+      # sharp.yml's login: sharp/bin/network logs in again when the network drops it.
       - name: Log in to ghcr.io
-        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          # shellcheck disable=SC2016 # The login's own shell reads $TOKEN, on each try.
+          sharp/bin/network bash -c 'docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"'
       # Buildx's docker-container driver pulls BuildKit's image again, and starts from the local one when that pull
       # fails, so this pull, which sharp/bin/network runs again when the network drops it, covers both.
       - name: Pull BuildKit's image
