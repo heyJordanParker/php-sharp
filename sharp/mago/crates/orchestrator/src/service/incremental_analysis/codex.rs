@@ -66,7 +66,7 @@ impl LibraryCodex {
         bytes.push(b'\n');
         bytes.extend(sources);
         bytes.extend(
-            bincode::serde::encode_to_vec(self, bincode::config::standard()).map_err(|error| {
+            mago_word::table::encode(self).map_err(|error| {
                 OrchestratorError::General(format!("The library's codex does not encode: {error}."))
             })?,
         );
@@ -90,9 +90,7 @@ impl LibraryCodex {
         }
         let (sources, rest) = rest.split_first_chunk::<16>().ok_or(CodexError::Unreadable)?;
 
-        bincode::serde::decode_from_slice(rest, bincode::config::standard())
-            .map(|(codex, _)| (codex, *sources))
-            .map_err(|_| CodexError::Unreadable)
+        mago_word::table::decode(rest).map(|codex| (codex, *sources)).map_err(|_| CodexError::Unreadable)
     }
 }
 

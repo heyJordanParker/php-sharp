@@ -103,6 +103,7 @@ use mago_syntax::parser::parse_file_with_settings;
 use mago_syntax::settings::ParserSettings;
 use mago_word::Word;
 use mago_word::WordSet;
+use mago_word::table::WordTable;
 
 use self::codex::LibraryCodex;
 use crate::Autoloader;
@@ -222,6 +223,9 @@ const STATE: &[u8] = b"state";
 
 /// The name of the blob of an analysis's tree that holds its [`ReferenceGraphs`].
 const REFERENCES: &[u8] = b"references";
+
+/// The name of the blob of an analysis's tree that holds its [`WordTable`]: each word its other blobs name by its key.
+const WORDS: &[u8] = b"words";
 
 /// The name of the blob of an analysis's tree that holds the class-likes and function-likes no file owns: the prelude's,
 /// the standard library's and those of each vendor file the autoloader served.
@@ -343,24 +347,47 @@ pub fn saved_call_targets(
     let Some((_, id)) = tree.get(&part_name(FileId::new(file.as_bytes()))) else {
         return Ok(None);
     };
+    let Some((_, words)) = tree_words(objects, &tree)? else {
+        return Ok(None);
+    };
     let bytes = objects.read_blob(id).map_err(not_read)?;
-    let (owner, _) = bincode::serde::decode_from_slice::<Option<(FileId, SavedCallTargets, [u8; 16])>, _>(
-        &bytes,
-        bincode::config::standard(),
-    )
-    .map_err(|error| OrchestratorError::General(format!("The analysis's part of {file} does not decode: {error}.")))?;
+    let owner = words.decode::<Option<(FileId, SavedCallTargets, [u8; 16])>>(&bytes).map_err(|error| {
+        OrchestratorError::General(format!("The analysis's part of {file} does not decode: {error}."))
+    })?;
 
     Ok(owner.map(|(_, call_targets, content_hash)| (content_hash, call_targets)))
 }
 
-/// The bytes of `value`, as an analysis's tree stores it.
+/// The bytes of `value`, as an analysis's tree stores it, each of its words written as its key in `words`.
 ///
 /// # Errors
 ///
 /// Returns [`OrchestratorError`] when `value` does not encode.
-fn encode(value: &impl serde::Serialize) -> Result<Vec<u8>, OrchestratorError> {
-    bincode::serde::encode_to_vec(value, bincode::config::standard())
-        .map_err(|error| OrchestratorError::General(format!("The state of the analysis does not encode: {error}.")))
+fn encode(words: &mut WordTable, value: &impl serde::Serialize) -> Result<Vec<u8>, OrchestratorError> {
+    words.encode(value).map_err(not_encoded)
+}
+
+/// The error of the state of an analysis that `error` kept from being encoded.
+fn not_encoded(error: bincode::error::EncodeError) -> OrchestratorError {
+    OrchestratorError::General(format!("The state of the analysis does not encode: {error}."))
+}
+
+/// The [`WORDS`] blob of the analysis tree `tree` and the table it holds, or none when the tree holds no such blob.
+///
+/// # Errors
+///
+/// Returns [`OrchestratorError`] when the blob can't be read or decoded.
+fn tree_words(objects: &Objects, tree: &Tree) -> Result<Option<(ObjectId, WordTable)>, OrchestratorError> {
+    let Some((_, id)) = tree.get(WORDS) else {
+        return Ok(None);
+    };
+    let bytes = objects
+        .read_blob(id)
+        .map_err(|error| OrchestratorError::General(format!("The analysis's words can't be read: {error}.")))?;
+    let (words, _) = bincode::serde::decode_from_slice::<WordTable, _>(&bytes, bincode::config::standard())
+        .map_err(|error| OrchestratorError::General(format!("The analysis's words do not decode: {error}.")))?;
+
+    Ok(Some((id, words)))
 }
 
 /// The error of an object of an analysis's tree that `error` kept from being written.
@@ -416,6 +443,15 @@ impl StoredPart {
 
         same_state && same_hosted && same_hosted_entries && self.entries.shares_entries_with(entries)
     }
+}
+
+/// The analysis tree the service last stored or restored: each codebase part it holds, by its name in the tree, and the
+/// table of the words its blobs name by their keys, with the [`WORDS`] blob that holds that table.
+#[derive(Debug, Default)]
+struct StoredTree {
+    parts: HashMap<Vec<u8>, StoredPart>,
+    words: WordTable,
+    words_id: Option<ObjectId>,
 }
 
 /// What a codebase part's blob holds: the ID of the file that owns the part, the call targets and the state of the file,
@@ -689,9 +725,9 @@ pub struct IncrementalAnalysisService {
     /// Whether this process's extension hosts were never given the codebase scan the service holds, as after
     /// [`Self::restore`], so the next analysis gives it to them.
     codebase_scan_unsent: bool,
-    /// Each codebase part of the analysis tree the service last stored or restored, by its name in the tree, so
-    /// [`Self::persist`] writes again only the parts that changed since.
-    stored: Mutex<HashMap<Vec<u8>, StoredPart>>,
+    /// The analysis tree the service last stored or restored, so [`Self::persist`] writes again only the parts that
+    /// changed since, and their words through that tree's table.
+    stored: Mutex<StoredTree>,
     /// The analysis with the extension hosts that [`Self::restore`] read beside the one without them, until
     /// [`Self::analyze_with_hosts`] lays it over that one.
     hosted: Option<HostedLayer>,
@@ -779,7 +815,7 @@ impl std::fmt::Debug for IncrementalAnalysisService {
             .field("codebase_scan_files", &self.codebase_scan_files.len())
             .field("refinements", &self.refinements.len())
             .field("codebase_scan_unsent", &self.codebase_scan_unsent)
-            .field("stored", &self.stored.lock().unwrap_or_else(PoisonError::into_inner).len())
+            .field("stored", &self.stored.lock().unwrap_or_else(PoisonError::into_inner).parts.len())
             .field("hosted", &self.hosted.as_ref().map(|hosted| hosted.files.len()))
             .field("plain", &self.plain.as_ref().map(|plain| plain.file_states.len()))
             .field("last_change", &self.last_change.as_ref().map(|change| change.deleted.len()))
@@ -999,7 +1035,7 @@ impl IncrementalAnalysisService {
         self.analysis_snapshots.clear();
         self.codebase_scan_plan = None;
         self.codebase_scan_unsent = false;
-        self.stored.get_mut().unwrap_or_else(PoisonError::into_inner).clear();
+        *self.stored.get_mut().unwrap_or_else(PoisonError::into_inner) = StoredTree::default();
         self.hosted = None;
         self.plain = None;
         self.last_change = None;
@@ -1075,9 +1111,9 @@ impl IncrementalAnalysisService {
             )
             .collect();
         let mut last = self.stored.lock().unwrap_or_else(PoisonError::into_inner);
-        let previous = &*last;
+        let StoredTree { parts: previous, words, words_id } = &mut *last;
         let batch = objects.batch().map_err(not_stored)?;
-        let stored: Vec<(Vec<u8>, StoredPart, bool)> = named
+        let stored: Vec<(Vec<u8>, StoredPart, Option<WordTable>)> = named
             .into_par_iter()
             .map(|(name, head, entries, hosted_entries, index, built)| {
                 // The hosts' copy of a part that holds the same copies of its entries is the part itself, and so is one
@@ -1086,23 +1122,30 @@ impl IncrementalAnalysisService {
                     hosted_entries.filter(|hosted_entries| !hosted_entries.shares_entries_with(&entries));
                 let state = head.as_ref().map(|(_, _, state, _)| state);
                 let file = head.as_ref().and_then(|(_, _, _, file)| file.as_ref());
-                let (id, hosted_entries, encoded) = match previous.get(&name) {
+                // A part encoded again writes its words into a table of its own, which joins the tree's table after.
+                let (id, hosted_entries, part_words) = match previous.get(&name) {
                     Some(last) if last.holds(state, &entries, file, hosted_entries.as_ref()) => {
-                        (last.id, hosted_entries, false)
+                        (last.id, hosted_entries, None)
                     }
                     _ => {
+                        let mut part_words = WordTable::default();
                         let part = built.unwrap_or_else(|| parts.part(index));
                         let hosted_part = match (&hosted_parts, &hosted_entries) {
                             (Some(hosted_parts), Some(_)) => {
                                 let hosted_part = hosted_parts.part(index);
 
-                                (encode(&hosted_part)? != encode(&part)?).then_some(hosted_part)
+                                (encode(&mut part_words, &hosted_part)? != encode(&mut part_words, &part)?)
+                                    .then_some(hosted_part)
                             }
                             _ => None,
                         };
-                        let blob = encode(&(&head, &part, &hosted_part))?;
+                        let blob = encode(&mut part_words, &(&head, &part, &hosted_part))?;
 
-                        (batch.write_blob(&blob).map_err(not_stored)?, hosted_part.and(hosted_entries), true)
+                        (
+                            batch.write_blob(&blob).map_err(not_stored)?,
+                            hosted_part.and(hosted_entries),
+                            Some(part_words),
+                        )
                     }
                 };
                 let (state, hosted) = match head {
@@ -1110,9 +1153,19 @@ impl IncrementalAnalysisService {
                     None => (None, None),
                 };
 
-                Ok((name, StoredPart { id, state, entries, hosted, hosted_entries }, encoded))
+                Ok((name, StoredPart { id, state, entries, hosted, hosted_entries }, part_words))
             })
             .collect::<Result<_, OrchestratorError>>()?;
+        let known = words.len();
+        let mut encoded = Vec::new();
+        let mut stored_parts = HashMap::default();
+        for (name, part, part_words) in stored {
+            if let Some(part_words) = part_words {
+                words.append(part_words).map_err(not_encoded)?;
+                encoded.push(name.clone());
+            }
+            stored_parts.insert(name, part);
+        }
 
         let pass_reads = plain.map_or(&self.pass_reads, |plain| &plain.pass_reads);
         let codebase_issues = plain.map_or(&self.codebase_issues, |plain| &plain.codebase_issues);
@@ -1139,7 +1192,7 @@ impl IncrementalAnalysisService {
             autoloaded,
         };
         let mut bytes = key.to_vec();
-        bytes.extend(encode(&state)?);
+        bytes.extend(encode(words, &state)?);
         let graphs = |native, external, late| ReferenceGraphs {
             native: Cow::Borrowed(native),
             external: Cow::Borrowed(external),
@@ -1185,7 +1238,7 @@ impl IncrementalAnalysisService {
                 };
                 let mut hosted = key.to_vec();
                 hosted.extend(&plain.hosts);
-                hosted.extend(encode(&project)?);
+                hosted.extend(encode(words, &project)?);
                 hosted_bytes = hosted.len();
                 tree.insert(HOSTED, Kind::Blob, batch.write_blob(&hosted).map_err(not_stored)?);
 
@@ -1196,23 +1249,33 @@ impl IncrementalAnalysisService {
         tracing::debug!(
             "Stored the analysis, encoding {} of its {} codebase parts again, its state of {} bytes and the extension \
              hosts' state of {hosted_bytes} bytes.",
-            stored.iter().filter(|(.., encoded)| *encoded).count(),
-            stored.len(),
+            encoded.len(),
+            stored_parts.len(),
             bytes.len()
         );
         tree.insert(STATE, Kind::Blob, batch.write_blob(&bytes).map_err(not_stored)?);
-        tree.insert(REFERENCES, Kind::Blob, batch.write_blob(&encode(&references)?).map_err(not_stored)?);
-        for (name, part, _) in &stored {
+        tree.insert(REFERENCES, Kind::Blob, batch.write_blob(&encode(words, &references)?).map_err(not_stored)?);
+        // The table's blob is written again only when it gained a word.
+        let table = match *words_id {
+            Some(id) if words.len() == known => id,
+            _ => {
+                let table = bincode::serde::encode_to_vec(&*words, bincode::config::standard()).map_err(not_encoded)?;
+
+                batch.write_blob(&table).map_err(not_stored)?
+            }
+        };
+        tree.insert(WORDS, Kind::Blob, table);
+        for (name, part) in &stored_parts {
             tree.insert(name.clone(), Kind::Blob, part.id);
         }
         let root = batch.write_tree(&tree).map_err(not_stored)?;
         batch.finish().map_err(not_stored)?;
         #[cfg(test)]
         {
-            *self.encoded_parts.lock().unwrap_or_else(PoisonError::into_inner) =
-                stored.iter().filter(|(.., encoded)| *encoded).map(|(name, ..)| name.clone()).collect();
+            *self.encoded_parts.lock().unwrap_or_else(PoisonError::into_inner) = encoded.into_iter().collect();
         }
-        *last = stored.into_iter().map(|(name, part, _)| (name, part)).collect();
+        *previous = stored_parts;
+        *words_id = Some(table);
 
         Ok(Some(root))
     }
@@ -1282,24 +1345,22 @@ impl IncrementalAnalysisService {
         let Ok(tree) = objects.read_tree(root) else {
             return Ok(false);
         };
+        let Ok(Some((words_id, words))) = tree_words(objects, &tree) else {
+            return Ok(false);
+        };
         let Some(bytes) = tree.get(STATE).and_then(|(_, id)| objects.read_blob(id).ok()) else {
             return Ok(false);
         };
-        let Some(Ok((state, _))) = bytes.strip_prefix(key).map(|encoded| {
-            bincode::serde::decode_from_slice::<Persisted<'static>, _>(encoded, bincode::config::standard())
-        }) else {
+        let Some(Ok(state)) = bytes.strip_prefix(key).map(|encoded| words.decode::<Persisted<'static>>(encoded)) else {
             return Ok(false);
         };
         let references = if self.scan_only {
             None
         } else {
-            let Some(Ok((references, _))) =
-                tree.get(REFERENCES).and_then(|(_, id)| objects.read_blob(id).ok()).map(|bytes| {
-                    bincode::serde::decode_from_slice::<ReferenceGraphs<'static>, _>(
-                        &bytes,
-                        bincode::config::standard(),
-                    )
-                })
+            let Some(Ok(references)) = tree
+                .get(REFERENCES)
+                .and_then(|(_, id)| objects.read_blob(id).ok())
+                .map(|bytes| words.decode::<ReferenceGraphs<'static>>(&bytes))
             else {
                 return Ok(false);
             };
@@ -1308,22 +1369,19 @@ impl IncrementalAnalysisService {
         let project = hosts.and_then(|hosts| {
             let bytes = objects.read_blob(tree.get(HOSTED)?.1).ok()?;
             let encoded = bytes.strip_prefix(key)?.strip_prefix(hosts)?;
-            let config = bincode::config::standard();
-            let (project, _) = bincode::serde::decode_from_slice::<HostedProject<'static>, _>(encoded, config).ok()?;
 
-            Some(project)
+            words.decode::<HostedProject<'static>>(encoded).ok()
         });
         let named: Vec<(Vec<u8>, ObjectId)> = tree
             .iter()
-            .filter(|(name, ..)| *name != STATE && *name != REFERENCES && *name != HOSTED)
+            .filter(|(name, ..)| *name != STATE && *name != REFERENCES && *name != HOSTED && *name != WORDS)
             .map(|(name, _, id)| (name.to_vec(), id))
             .collect();
         let Some(parts) = named
             .into_par_iter()
             .map(|(name, id)| {
                 let bytes = objects.read_blob(id).ok()?;
-                let (mut blob, _) =
-                    bincode::serde::decode_from_slice::<PartBlob, _>(&bytes, bincode::config::standard()).ok()?;
+                let mut blob = words.decode::<PartBlob>(&bytes).ok()?;
                 if let Some((_, _, state, hosted)) = &mut blob.0 {
                     EffectSummary::share_file_context(&mut state.effect_summaries);
                     if let Some(summaries) = hosted.as_mut().and_then(|hosted| hosted.effect_summaries.as_mut()) {
@@ -1385,7 +1443,8 @@ impl IncrementalAnalysisService {
         codebase.join(joined);
         codebase.populate_derived_maps();
         self.codebase = codebase;
-        *self.stored.get_mut().unwrap_or_else(PoisonError::into_inner) = stored;
+        *self.stored.get_mut().unwrap_or_else(PoisonError::into_inner) =
+            StoredTree { parts: stored, words, words_id: Some(words_id) };
         if let Some(references) = references {
             self.native_symbol_references = references.native.into_owned();
             self.external_symbol_references = references.external.into_owned();
@@ -5138,25 +5197,23 @@ mod tests {
         let objects = Objects::at(store.path());
         let root = service.persist(b"key", &objects).expect("the state is stored").expect("the service holds state");
         let tree = objects.read_tree(root).expect("the tree reads");
+        let (_, words) = tree_words(&objects, &tree).expect("the words read").expect("the tree holds its words");
 
         let mut differing = Vec::new();
-        for (name, _, id) in tree.iter().filter(|(name, ..)| *name != STATE && *name != REFERENCES) {
+        for (name, _, id) in tree.iter().filter(|(name, ..)| *name != STATE && *name != REFERENCES && *name != WORDS) {
             let stored = objects.read_blob(id).expect("the part reads");
-            let (part, _) = bincode::serde::decode_from_slice::<PartBlob, _>(&stored, bincode::config::standard())
-                .expect("the part decodes");
-            let once = encode(&part).expect("the part encodes");
-            let twice = encode(&part).expect("the part encodes");
+            let part = words.decode::<PartBlob>(&stored).expect("the part decodes");
+            let once = encode(&mut WordTable::default(), &part).expect("the part encodes");
+            let twice = encode(&mut WordTable::default(), &part).expect("the part encodes");
             if once != stored || twice != stored {
                 differing.push(String::from_utf8_lossy(name).into_owned());
             }
         }
         let (_, id) = tree.get(REFERENCES).expect("the tree holds the reference graphs");
         let stored = objects.read_blob(id).expect("the reference graphs read");
-        let (references, _) =
-            bincode::serde::decode_from_slice::<ReferenceGraphs<'static>, _>(&stored, bincode::config::standard())
-                .expect("the reference graphs decode");
-        let once = encode(&references).expect("the reference graphs encode");
-        let twice = encode(&references).expect("the reference graphs encode");
+        let references = words.decode::<ReferenceGraphs<'static>>(&stored).expect("the reference graphs decode");
+        let once = encode(&mut WordTable::default(), &references).expect("the reference graphs encode");
+        let twice = encode(&mut WordTable::default(), &references).expect("the reference graphs encode");
         if once != stored || twice != stored {
             differing.push(String::from_utf8_lossy(REFERENCES).into_owned());
         }

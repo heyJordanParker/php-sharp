@@ -397,7 +397,7 @@ impl CompiledFiles {
     /// Returns [`OrchestratorError`] when the files do not encode.
     pub fn encode(&self, checker: [u8; 16], configuration: [u8; 16]) -> Result<Vec<u8>, OrchestratorError> {
         let mut bytes = compiled_with(checker, configuration);
-        bytes.extend(bincode::serde::encode_to_vec(self, bincode::config::standard()).map_err(|error| {
+        bytes.extend(mago_word::table::encode(self).map_err(|error| {
             OrchestratorError::General(format!("The record of the compiled files does not encode: {error}."))
         })?);
 
@@ -486,8 +486,7 @@ impl CompiledFiles {
     pub fn decode(bytes: &[u8], checker: [u8; 16], configuration: [u8; 16]) -> Self {
         bytes
             .strip_prefix(compiled_with(checker, configuration).as_slice())
-            .and_then(|record| bincode::serde::decode_from_slice(record, bincode::config::standard()).ok())
-            .map(|(files, _)| files)
+            .and_then(|record| mago_word::table::decode(record).ok())
             .unwrap_or_default()
     }
 }

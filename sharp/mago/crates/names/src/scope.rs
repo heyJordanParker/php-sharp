@@ -415,7 +415,7 @@ mod tests {
             scope.add(NameKind::Default, name, &None::<&str>);
         }
 
-        bincode::serde::encode_to_vec(&scope, bincode::config::standard()).expect("a scope encodes")
+        mago_word::table::encode(&scope).expect("a scope encodes")
     }
 
     #[test]

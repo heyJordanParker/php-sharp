@@ -19,9 +19,6 @@
 //!     - The main application uses `include_bytes!` to embed the `prelude.bin` file.
 //!     - It calls `Prelude::decode()` on the bytes to instantly reconstruct the prelude in memory.
 
-#[cfg(feature = "serde")]
-use bincode::config::standard;
-
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::reference::SymbolReferences;
 use mago_database::Database;
@@ -51,7 +48,7 @@ pub struct Prelude {
 }
 
 impl Prelude {
-    /// Decodes a prelude from a byte slice.
+    /// Decodes a prelude from a byte slice, its words read through the table [`Self::encode`] wrote before it.
     ///
     /// This is the primary runtime function, used to load a pre-compiled prelude
     /// that was embedded in the binary. It is a very fast operation.
@@ -62,15 +59,13 @@ impl Prelude {
     /// incompatible binary data.
     #[cfg(feature = "serde")]
     pub fn decode(bytes: &[u8]) -> Result<Self, PreludeError> {
-        let (prelude, _) = bincode::serde::decode_from_slice(bytes, standard())?;
-
-        Ok(prelude)
+        Ok(mago_word::table::decode(bytes)?)
     }
 
     /// Decodes only the prelude's database from a byte slice, without building its codebase.
     ///
     /// bincode decodes fields in order and `database` is the first field of [`Prelude`],
-    /// so decoding stops after the database.
+    /// so decoding stops after the table of words and the database.
     ///
     /// # Errors
     ///
@@ -78,9 +73,7 @@ impl Prelude {
     /// incompatible binary data.
     #[cfg(feature = "serde")]
     pub fn decode_database(bytes: &[u8]) -> Result<Database<'static>, PreludeError> {
-        let (database, _) = bincode::serde::decode_from_slice(bytes, standard())?;
-
-        Ok(database)
+        Ok(mago_word::table::decode(bytes)?)
     }
 
     /// (Builder-only) Builds the prelude by parsing and analyzing all embedded PHP stub files.
@@ -94,7 +87,8 @@ impl Prelude {
         build::build_prelude_internal()
     }
 
-    /// (Builder-only) Encodes the prelude into a compact byte slice.
+    /// (Builder-only) Encodes the prelude into a compact byte slice, each of its words written once, in the table
+    /// before it.
     ///
     /// The resulting `Vec<u8>` can be saved to a file for later loading.
     /// This is only available when the `build` feature is enabled.
@@ -104,7 +98,7 @@ impl Prelude {
     /// Returns a [`PreludeError`] if serialization fails.
     #[cfg(feature = "build")]
     pub fn encode(&self) -> Result<Vec<u8>, PreludeError> {
-        Ok(bincode::serde::encode_to_vec(self, standard())?)
+        Ok(mago_word::table::encode(self)?)
     }
 
     /// (Builder-only) Builds the prelude, encodes it and writes it to `path`, for a build script whose package embeds

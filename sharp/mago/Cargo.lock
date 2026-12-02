@@ -1900,6 +1900,7 @@ dependencies = [
  "mago-php-version",
  "mago-prelude",
  "mago-syntax",
+ "mago-word",
  "rayon",
  "rust-embed",
  "serde",
@@ -2077,12 +2078,14 @@ dependencies = [
 name = "mago-word"
 version = "0.0.0"
 dependencies = [
+ "bincode",
  "foldhash",
  "itoa",
  "mago-bytes",
  "ryu",
  "serde",
  "workspace-hack",
+ "xxhash-rust",
 ]
 
 [[package]]

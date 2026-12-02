@@ -717,7 +717,7 @@ mod tests {
                 list.record(*operation, 0, name).expect("a known read");
             }
 
-            bincode::serde::encode_to_vec(&list, bincode::config::standard()).expect("reads encode")
+            mago_word::table::encode(&list).expect("reads encode")
         };
         let reads: [(u8, &[u8]); 6] = [
             (metadata::GET_CLASS_LIKES, b"App\\Zeta"),

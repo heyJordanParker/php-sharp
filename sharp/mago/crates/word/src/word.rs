@@ -345,7 +345,11 @@ impl serde::Serialize for Word {
     where
         S: serde::Serializer,
     {
-        ser.serialize_bytes(self.as_bytes())
+        match crate::table::encoded(*self) {
+            Some(Ok(key)) => ser.serialize_u64(key),
+            Some(Err(shared)) => Err(serde::ser::Error::custom(shared)),
+            None => ser.serialize_bytes(self.as_bytes()),
+        }
     }
 }
 
@@ -402,6 +406,13 @@ impl<'de> serde::Deserialize<'de> for Word {
                 }
                 Ok(Word::new(&out))
             }
+        }
+
+        if crate::table::decoding() {
+            let key = <u64 as serde::Deserialize>::deserialize(de)?;
+
+            return crate::table::decoded(key)
+                .ok_or_else(|| serde::de::Error::custom(format!("the word table holds no key {key:016x}")));
         }
 
         de.deserialize_bytes(V)
