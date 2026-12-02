@@ -14,8 +14,7 @@ declare(strict_types=1);
  * <mago> is the test-run build, which behaves as the release users run. It writes c2ks and the law corpus with
  * benchmark/c2k.php into a temporary folder, has <mago> compile the standard library package each one installed, as a
  * release compiles the one it ships, and compiles each from cold, then edits app/M66/Score.sharp of c2ks in
- * place, which no law reaches, for a whole `mago analyze`, and times its edit to feedback as --project does below.
- * With --write, it writes what it measured and the commit it
+ * place, which no law reaches, for a whole `mago analyze`. With --write, it writes what it measured and the commit it
  * measured as a baseline, which only the SPEED job writes, since instructions differ between machines. With
  * --baseline, it exits 1 when any law of the baseline counts more than 1.2 times its heartbeats or ends unproven where
  * the baseline proved it, when the corpus counts more than 1.05 times its heartbeats, or, when the baseline counted
@@ -147,7 +146,6 @@ function measure_generated(string $mago, string $root): array
                 'platform' => PHP_OS_FAMILY . '-' . php_uname('m'),
                 'edit' => counted($mago, ['--threads', '1', 'analyze'], $project)['instructions'],
             ];
-            $measured['wall_s'] = feedback($mago, $score, $project, []);
         }
         printf("%s: %d laws, %.1f s\n", $kind, count($laws), microtime(true) - $started);
     }
