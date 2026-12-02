@@ -45,20 +45,31 @@ pub struct WorkspaceMatcher {
     patch_bases: HashMap<PathBuf, usize>,
 }
 
-/// The real path of each folder one run classifies a file in.
+/// The real path of each file one run classifies, and of each folder it classifies a file in.
 ///
-/// Each is resolved the first time the run asks for it and shared by every file in the folder, as `Stamps` takes each
-/// input once in a run. A run makes a map of its own, so it sees each folder as it is when the run first looks at it,
-/// and no map is kept after its run.
+/// Each is resolved the first time the run asks for it, as `Stamps` takes each input once in a run, and a folder's is
+/// shared by every file in the folder. A run makes a map of its own, so it sees each file and folder as it is when the
+/// run first looks at it, and no map is kept after its run.
 #[derive(Debug, Default)]
 pub struct CanonicalFolders {
     real: Mutex<HashMap<PathBuf, PathBuf>>,
 }
 
 impl CanonicalFolders {
+    /// The real path of `file`, resolved the first time the run asks for it.
+    fn real_path(&self, file: &Path) -> PathBuf {
+        if let Some(real) = self.real.lock().unwrap_or_else(PoisonError::into_inner).get(file) {
+            return real.clone();
+        }
+        let real = self.resolve(file);
+        self.real.lock().unwrap_or_else(PoisonError::into_inner).insert(file.to_path_buf(), real.clone());
+
+        real
+    }
+
     /// The real path of `file`: its folder's real path joined with its name. A file that is itself a link, or one with
     /// no folder in its path, resolves whole.
-    fn real_path(&self, file: &Path) -> PathBuf {
+    fn resolve(&self, file: &Path) -> PathBuf {
         let is_link = file.symlink_metadata().map(|metadata| metadata.file_type().is_symlink());
         let (Ok(false), Some(folder), Some(name)) = (is_link, file.parent(), file.file_name()) else {
             return file.canonicalize().unwrap_or_else(|_| file.to_path_buf());

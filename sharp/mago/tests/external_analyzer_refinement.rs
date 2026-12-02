@@ -14,6 +14,7 @@ use mago_database::Database;
 use mago_database::file::File;
 use mago_database::file::FileId;
 use mago_database::file::FileType;
+use mago_database::membership::CanonicalFolders;
 use mago_objects::Objects;
 use mago_orchestrator::service::incremental_analysis::IncrementalAnalysisService;
 use mago_orchestrator::service::incremental_analysis::compile::Compilation;
@@ -261,7 +262,7 @@ fn a_restored_analysis_with_a_refining_host_rechecks_an_edit_as_a_fresh_analysis
         let (edited, _) = database(after);
         let mut restored = service(&first, registry(repository));
         assert!(
-            restored.restore(&objects, root, KEY, None).expect("the state decodes"),
+            restored.restore(&objects, root, KEY, None, &CanonicalFolders::default()).expect("the state decodes"),
             "the stored state is restored"
         );
         restored.update_database(edited.read_only());
