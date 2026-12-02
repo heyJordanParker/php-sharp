@@ -23,6 +23,7 @@ mago-names = { workspace = true }
 mago-span = { workspace = true }
 foldhash = { workspace = true }
 memchr = { workspace = true }
+workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [features]
 default = []

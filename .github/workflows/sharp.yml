@@ -344,11 +344,12 @@ jobs:
         with:
           php-version: "8.3"
           tools: "composer:v2"
-      # cargo-deny 0.20.2 is the newest this install-action's manifest holds, which checks each download's SHA-256.
-      - name: Install typos and cargo-deny
+      # cargo-deny 0.20.2 is the newest this install-action's manifest holds, which checks each download's SHA-256. Its
+      # manifest holds no cargo-hakari, so it installs cargo-hakari's release binary through its cargo-binstall fallback.
+      - name: Install typos, cargo-deny and cargo-hakari
         uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
         with:
-          tool: typos,cargo-deny@0.20.2
+          tool: typos,cargo-deny@0.20.2,cargo-hakari@0.9.39
       # BUILD_MAGO_ENGINE's, which mago links as it is.
       - name: Download the engine mago links
         timeout-minutes: 1
@@ -361,7 +362,7 @@ jobs:
       - name: Install elan and Lean
         uses: ./.github/actions/setup-lean
       # sharp/bin/check mago-checks runs them, as it does on a machine: typos, cargo deny's advisories of both lockfiles,
-      # the PHP SDK's tests, the fuzz crate's Cargo.lock, no
+      # cargo hakari's check of the workspace-hack crate, the PHP SDK's tests, the fuzz crate's Cargo.lock, no
       # file watcher in the bridge, the PHP SDK's generated NodeKind, rustfmt and clippy, then the test-run mago, which
       # analyzes the standard library and formats, lints and analyzes the Composer code, with the issues as annotations.
       # sharp/bin/build-mago --test-run builds that mago, linking BUILD_MAGO_ENGINE's engine.

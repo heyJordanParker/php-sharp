@@ -539,6 +539,20 @@ advisories() {
     "$deny" deny --manifest-path "$root/$lock/Cargo.toml" --log-level warn check --warn unmaintained advisories
   done
 }
+# cargo-hakari's workspace-hack crate builds each shared crate with the features the whole workspace builds it with, so a
+# check, test or clippy of one package builds the copies the workspace's build holds, where -p mago-orchestrator
+# compiled 63 units again after a whole-workspace check (#303). A dependency or feature change regenerates it with
+# `cargo hakari generate`, and a new crate takes it with `cargo hakari manage-deps`: each prints the change it would
+# make and fails here. cargo-hakari is found as typos is.
+workspace_hack() {
+  local hakari
+  hakari="$(command -v cargo-hakari || echo "${CARGO_HOME:-$HOME/.cargo}/bin/cargo-hakari")"
+  if [[ ! -x $hakari ]]; then
+    echo "MAGO_CHECKS keeps the workspace-hack crate current with cargo-hakari 0.9.39. Install its release binary, or: cargo install --locked cargo-hakari@0.9.39" >&2
+    return 1
+  fi
+  rustup run "$rust" "$hakari" hakari generate --diff && rustup run "$rust" "$hakari" hakari manage-deps --dry-run
+}
 gate_mago_checks() {
   local mago
   mago="$root/sharp/build/$os-$(uname -m)/mago/test-run/mago"
@@ -546,6 +560,7 @@ gate_mago_checks() {
   cd "$root/sharp/mago"
   step misspellings
   step advisories
+  step workspace_hack
   step composer install --no-interaction --no-progress --quiet
   step vendor/bin/phpunit --configuration composer/phpunit.xml
   # heyjordanparker/php-sharp-composer installs mago's binary, so the tests of its download, SHA-256 check and extract
