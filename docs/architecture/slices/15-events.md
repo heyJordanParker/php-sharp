@@ -8,7 +8,7 @@ Spec section 15, finished across the checker, the bridge and the engine in one p
 
 ## The answer first
 
-**The checker and the bridge already do section 15. The engine does none of it.** mago-sharp #162 and #170, now in `sharp/mago/`, parse, check and lower `event`, `extern event`, `emit` and `on`, and write `.sharp/listeners.php`. php-sharp #121 checks that each listener's class can be built from its namespace's modules. But `emit` lowers to `\Sharp\Internal\emit($e)`, which the engine does not define, so the first `emit` that runs throws:
+**The checker and the bridge already do section 15. The engine does none of it.** mago-sharp #162 and #170, now in `sharp/mago/`, parse, check and lower `event`, `extern event`, `emit` and `on`, and write `.sharp/registry.json`. php-sharp #121 checks that each listener's class can be built from its namespace's modules. But `emit` lowers to `\Sharp\Internal\emit($e)`, which the engine does not define, so the first `emit` that runs throws:
 
 ```text
 Error: Call to undefined function Sharp\Internal\emit()
@@ -30,7 +30,7 @@ Error: Call to undefined function Sharp\Internal\emit()
 
 1. **Sequencing.** Build every part that needs neither #102 nor #118 now, on `feat/events-engine`. Merge `origin/master` once both land, then build `Events.on<T>`, and open the one pull request with `Completes: §15`. #118 has merged. Decision 6's correction adds #124, under "Listening for a while". Rejected: merging `feat/slice-generics` and `feat/foreign-classes` into this branch now, because the pull request would carry both diffs until they merge and every conflict would be resolved twice.
 2. **The engine creates each listener's object through #121's container,** `sharp_container_build(ce, &object)`, once per listener per event. That is the `transient` lifetime the spec and `docs/architecture/modules.md` state, with services from the modules of the listener's namespace, an environment module or a running test's module first.
-3. **A missing `.sharp/listeners.php` means no listeners.** #170's `mago compile` wrote the table only while a listener existed and deleted it after. `6970c355a8` threw `CompileError` for a missing table, which would break every project without a listener. A damaged table still throws that `CompileError`. Ruling 5 makes `mago compile` write the table in every project with a PHP# file, so a missing one now means the project has none.
+3. **A missing `.sharp/registry.json` means no listeners.** #170's `mago compile` wrote the table only while a listener existed and deleted it after. `6970c355a8` threw `CompileError` for a missing table, which would break every project without a listener. A damaged table still throws that `CompileError`. Ruling 5 makes `mago compile` write the table in every project with a PHP# file, so a missing one now means the project has none.
 4. **The dispatcher is a standard library service, `Sharp.Dispatcher`, which a module binds,** and the engine hands it every `emit`. The standard library binds `ImmediateDispatcher`. Corrected by team-lead after the review: `dispatch(Any emitted, List<Function<void(Any)>> listeners)` calls each `listener(emitted)`, so one closure kind serves `emit` and PSR-14. The API is drawn under "The dispatcher".
 5. **The dispatcher is one service for the whole app,** as the spec says: "An app replaces the dispatcher once at startup". Corrected by team-lead after the review, which found that resolving it from the emitting class's namespace missed every event a PHP# package in `vendor/` or plain PHP emits. `emit` resolves `Sharp.Dispatcher` from the app's top module that binds it, whoever emits, and a running test's module still replaces it. Drawn with how the top module is found under "The dispatcher".
 6. **`Events.on<T>` lowers to one engine call, and its handle is an engine object.** `Sharp\Internal\listen(string $event, \Closure $listener): \Sharp\Listening`, and `Sharp\Listening` stops the listener in its destructor. The standard library may call a `Sharp\Internal` function, and no other PHP# code may. Corrected by team-lead: `Sharp.Events` is `public static class Events`, with no modifier for effects. The spec says "`Events` is the effect of `emit`. It is the one standard effect that is not an effect class: a method has it when its body emits, and no object carries it", so #118's handling of `Events` as an effect with no class stays. `on` gets the effect `Events` by inference from its body, because `listen` is declared `extern Internal.listen uses Events;`, the way every plain PHP function's effects are declared.
@@ -81,7 +81,7 @@ Known follow-up, approved as its own pull request after this one: `write_project
 | Work | What it holds | Reuse |
 |---|---|---|
 | mago-sharp #162, `feat/slice-events`, merged | `event` and `extern event` at file level, the nested-type refusal, get-only interface properties | In `sharp/mago/` on master. Nothing to do. |
-| mago-sharp #170, `feat/events-emit`, merged | `emit`, `Effect::Emit`, `on`, `check_listener`, `.sharp/listeners.php`, `emit` lowered to `\Sharp\Internal\emit($e)` | In `sharp/mago/` on master. The table's row format is the engine's input. |
+| mago-sharp #170, `feat/events-emit`, merged | `emit`, `Effect::Emit`, `on`, `check_listener`, `.sharp/registry.json`, `emit` lowered to `\Sharp\Internal\emit($e)` | In `sharp/mago/` on master. The table's row format is the engine's input. |
 | mago-sharp #172, `feat/events-on`, closed | the `on` half of #170 | Folded into #170 before it merged. Nothing left. |
 | php-sharp #51, `docs/events`, merged | the spec text of section 15 | The source of truth. |
 | php-sharp #121, `feat/modules`, merged | the container, `check_listener_services` | `sharp_container_build` creates every listener's object. |
@@ -136,43 +136,50 @@ return [
 
 **Found at build time, every `on` in the project.** `mago compile` writes one row per listener of every accepted file, ordered by class name and then by the method's place in its class. The project includes `vendor/`: `mago compile` compiles each vendor PHP# file into the project's own `.sharp/` folder, and refuses a package that holds a `.sharp/` folder of its own ("the engine would read it instead of the project's .sharp folder"). So one table per project lists every listener, across namespaces and packages. A listed type is a full class name, so an `extern event` such as `Illuminate\Queue\Events\JobFailed` is a row like any other.
 
-**Registered at run time, with no scan.** `emit` finds the folder that holds `.sharp/` above the file that declares the event's class, as the engine finds it for a source file. An `extern event` in `vendor/` finds the project's table, because no package may hold its own. It reads the table once per request through `zend_compile_file`, so opcache keeps it in shared memory, and takes the constant array the file returns without running the file. For each event class it keeps, for the request, the rows whose listed types the event is an `instanceof`, in table order. The table read and the per-event filter are `6970c355a8`'s `sharp_listener_table` and `sharp_listeners_of`.
+**Registered at run time, with no scan.** `emit` finds the folder that holds `.sharp/` above the file that declares the event's class, as the engine finds it for a source file. An `extern event` in `vendor/` finds the project's table, because no package may hold its own. The process keeps one store of registries by path, each with the device, inode, size and modification time of the file it decoded: a request's first use stats the file, reads the stored table in place while that stamp holds, and otherwise decodes the JSON with ext/json's parser, checks its shape once, and stores it in the process's memory with every array immutable, as opcache persists a script's literals, so every thread reads it with no reference counting. A replaced table stays until the module shuts down, since a running request may still read it. For each event class it keeps, for the request, the rows whose listed types the event is an `instanceof`, in table order. The table read and the per-event filter are `6970c355a8`'s `sharp_listener_table` and `sharp_listeners_of`.
 
 The table, as `mago compile` writes it:
 
-```php
-<?php
-
-return [
-    'inputs' => [
-        ['*.sharp', 0, 0, '99aa06d3014798d86001c324468d497f'],
-        ['app/*.sharp', 93, 0, 'a18a24ea6fd2f5b3f064ed26f8c4e443'],
-        ['app/AfterCommitDispatcher.sharp', 173, 1792001535371212248, 'b74c2fb0b4a36383e0fb6693b9be7f97'],
-        ['app/Module.sharp', 103, 1792001534314190208, 'e6fca0ed7f19ade42991cb3a0c8099e6'],
-        ['app/OrderEvent.sharp', 73, 1792001532747311544, '402cc7bc63a1c719f9195120bacbc534'],
-        ['app/OrderNotices.sharp', 153, 1792001532051738871, '297e2f94dfdf895b91918498677ba11a'],
-        ['app/OrderPaid.sharp', 66, 1792001533503708796, '7af9e91f1e56d4c22149f01cad7fbaf0'],
-        ['vendor/*.sharp', 0, 0, '99aa06d3014798d86001c324468d497f'],
-        ['vendor/heyjordanparker/*.sharp', 0, 0, '99aa06d3014798d86001c324468d497f'],
-        ['vendor/heyjordanparker/php-sharp-composer/*.sharp', 0, 0, '99aa06d3014798d86001c324468d497f'],
-        ['vendor/heyjordanparker/php-sharp-composer/library/*.sharp', 7, 0, 'dfe8f5ef6d07b54f90316c52f021483a'],
-        ['vendor/heyjordanparker/php-sharp-composer/library/Sharp/*.sharp', 17, 0, '39542a6e047403498ea08c43cf0dfe54'],
-        ['vendor/heyjordanparker/php-sharp-composer/library/Sharp/Dispatcher.sharp', 131, 1792001537678659931, 'afac426e86412dd0e5d96728a5736f45'],
-    ],
-    'listeners' => [
-        ['App\OrderNotices', 'send', ['App\OrderPaid'], true],
-        ['App\OrderNotices', 'refresh', ['App\OrderPaid', 'App\OrderEvent'], false],
-    ],
-    'dispatcher' => ['app/Module.sharp', 'app'],
-];
+```json
+{"inputs": [
+["*.sharp", 0, 0, "99aa06d3014798d86001c324468d497f"],
+["app/*.sharp", 93, 0, "a18a24ea6fd2f5b3f064ed26f8c4e443"],
+["app/AfterCommitDispatcher.sharp", 173, 1792001535371212248, "b74c2fb0b4a36383e0fb6693b9be7f97"],
+["app/Module.sharp", 103, 1792001534314190208, "e6fca0ed7f19ade42991cb3a0c8099e6"],
+["app/OrderEvent.sharp", 73, 1792001532747311544, "402cc7bc63a1c719f9195120bacbc534"],
+["app/OrderNotices.sharp", 153, 1792001532051738871, "297e2f94dfdf895b91918498677ba11a"],
+["app/OrderPaid.sharp", 66, 1792001533503708796, "7af9e91f1e56d4c22149f01cad7fbaf0"],
+["vendor/*.sharp", 0, 0, "99aa06d3014798d86001c324468d497f"],
+["vendor/heyjordanparker/*.sharp", 0, 0, "99aa06d3014798d86001c324468d497f"],
+["vendor/heyjordanparker/php-sharp-composer/*.sharp", 0, 0, "99aa06d3014798d86001c324468d497f"],
+["vendor/heyjordanparker/php-sharp-composer/library/*.sharp", 7, 0, "dfe8f5ef6d07b54f90316c52f021483a"],
+["vendor/heyjordanparker/php-sharp-composer/library/Sharp/*.sharp", 17, 0, "39542a6e047403498ea08c43cf0dfe54"],
+["vendor/heyjordanparker/php-sharp-composer/library/Sharp/Dispatcher.sharp", 131, 1792001537678659931, "afac426e86412dd0e5d96728a5736f45"]
+],
+"listeners": [
+["App\\OrderNotices", "send", ["App\\OrderPaid"], true],
+["App\\OrderNotices", "refresh", ["App\\OrderPaid", "App\\OrderEvent"], false]
+],
+"dispatcher": "app",
+"packages": [
+],
+"attributes": {
+},
+"effects": {
+},
+"tags": {
+},
+"modules": {
+"app": ["app/Module.sharp"]
+}}
 ```
 
 That is the table of a project with five files in `app/` and the library's `Dispatcher.sharp`, where `app/Module.sharp` binds `singleton Dispatcher = AfterCommitDispatcher;`. `library/*.sharp` is 7 bytes, `Sharp/` and its newline, the namespace folder below it.
 
 - **Each input is a workspace-relative path, its size, its modification time in nanoseconds and its xxh3-128 hash,** stamped by the bridge's `unit::stamp`, the stamp a `.sharpc` file's inputs carry. A path ending in `*.sharp` is that folder's listing, as `unit::SOURCE_LISTING` defines it: its `.sharp` files and its namespace folders, the folders whose name starts with an uppercase letter, each written with a `/`. The inputs are every PHP# file and the listing of its folder and of each folder above it, so a new listener anywhere, in a new folder or in a class that had none, changes an input. The engine compares them with `sharp_stamp_current`, the one comparison a `.sharpc` file's inputs use too.
-- **`dispatcher` is the app's module whose binding of `Sharp.Dispatcher` serves every `emit`,** as its path and its namespace, or `null` when no app module binds it. "The dispatcher" says how `mago compile` finds it.
-- **Only with `sharp.compile_command` set,** the table is read past opcache, since this request's compile or an earlier one may have rewritten it, and the first `emit` of a request compares its inputs, and on a change runs the command once, as an out-of-date compiled file does, then reads the table it wrote. Without the setting, the engine reads the table through opcache and nothing else.
-- **A row naming a class or method the code no longer has** throws "`.sharp/listeners.php` is out of date: it lists `App.Demo.Gone`, which no longer exists. Run vendor/bin/mago compile.", as an out-of-date compiled file does.
+- **`dispatcher` is the app's module whose binding of `Sharp.Dispatcher` serves every `emit`,** as its namespace in lowercase, or `null` when no app module binds it. "The dispatcher" says how `mago compile` finds it.
+- **Only with `sharp.compile_command` set,** the first `emit` of a request compares its inputs, and on a change runs the command once, as an out-of-date compiled file does, then reads the table it wrote. Without the setting, the engine reads the table and nothing else.
+- **A row naming a class or method the code no longer has** throws "`.sharp/registry.json` is out of date: it lists `App.Demo.Gone`, which no longer exists. Run vendor/bin/mago compile.", as an out-of-date compiled file does.
 - Precedent: Laravel's `php artisan event:cache` writes `bootstrap/cache/events.php` the same way, and PSR-14's `ListenerProviderInterface::getListenersForEvent` matches by class and interface.
 - **The table is not run, and neither is anything that would give the caller a symbol table.** `6970c355a8` measured why: code run from inside `emit` gives the calling frame a symbol table that a tracing-JIT frame never frees. `emit` reaches the container's `sharp_container_read`, which ran a module file with `zend_execute`. `events_scoped_jit_tracing.phpt` with `sharp/bin/test --repeat` leaked a 56-byte `HashTable` and its 320 bytes. `sharp_container_execute` now runs a module file in a symbol table of its own, for `emit` and `Container::get` alike.
 
@@ -453,7 +460,7 @@ Each test proves one rule and fails on a real bug in it, with its forms as rows.
 
 **mago:**
 
-- `tests/compile.rs`, `compile_writes_every_listener_of_an_accepted_file_in_order`: the table's text with its inputs, every PHP# file and every listing above it, and its rows, a refused file's rows gone, the table kept once no listener is left, and "Compiled 4 PHP# files" for four files. `compile_quotes_each_input_path_of_the_listener_table`: a folder named `it's\here`. Four tests that list `.sharp/` now find `listeners.php` in it.
+- `tests/compile.rs`, `compile_writes_every_listener_of_an_accepted_file_in_order`: the table's text with its inputs, every PHP# file and every listing above it, and its rows, a refused file's rows gone, the table kept once no listener is left, and "Compiled 4 PHP# files" for four files. `compile_quotes_each_input_path_of_the_listener_table`: a folder named `it's\here`. Four tests that list `.sharp/` now find `registry.json` in it.
 - `tests/compile.rs`, `compile_names_the_app_module_that_binds_the_dispatcher`: `app/Shop/Module.sharp` alone binds it and is named. With `app/Module.sharp` added, the compile refuses the `App.Shop` binding with "Only `app/Module.sharp` binds `Dispatcher`" and names `app/Module.sharp`. Without either, `null`. With `dispatcher_module` returning none it failed.
 - `crates/analyzer/tests/sharp.rs`, `only_the_apps_top_module_binds_the_dispatcher`: `App`'s module with `App.Shop`'s beside it, `App.Shop`'s alone, `App`'s environment module, a test module of `App.Shop` and a package's `Acme` module bind it with no error. `App.Shop`'s module under `App`'s is refused, and `App`'s and `Admin`'s are each refused. With `check_app_dispatcher` off, the `App.Shop` row gave no error, and with ties allowed, the `Admin` row gave none.
 - `tests/sharp.rs`, `analyze_never_takes_the_standard_library_module_for_the_app_dispatcher`: the library under `Vendor/` and `app/Module.sharp` binding `Dispatcher` analyze clean. Counting the root namespace, it gave "This module and `Vendor/heyjordanparker/php-sharp-composer/library/Sharp/Module.sharp` each bind `Dispatcher`".
@@ -471,7 +478,7 @@ Each test proves one rule and fails on a real bug in it, with its forms as rows.
 **php-sharp, without opcache, with the opcache file cache, twice in one process, under each of the 16 optimizer passes alone, and under the function and tracing JIT:**
 
 - `events.phpt` and its JIT variants, from `6970c355a8`: every listener runs before `emit` returns, in table order, each once, through the standard library's dispatcher. An interface listener hears every event that implements it. A listener without a parameter, and a `private` one, run. An exception stops the rest. A nested `emit` runs first. Plain PHP's `\Sharp\Internal\emit` and an `extern event` reach PHP# listeners. A non-object is a `TypeError`.
-- `events_table.phpt`: a missing table runs nothing. A table that is not a list, one without its listeners or its dispatcher, a dispatcher that is not a path and a namespace, each damaged row and each damaged input throw "`.sharp/listeners.php` is damaged. Run vendor/bin/mago compile." A class or method the table names but the code lacks throws "`.sharp/listeners.php` is out of date: it lists `App.Demo.Gone`, which no longer exists. Run vendor/bin/mago compile." Before, it threw PHP's `Class "App\Demo\Gone" not found`.
+- `events_table.phpt`: a missing table runs nothing. A table that is not a list, one without its listeners or its dispatcher, a dispatcher that is not a path and a namespace, each damaged row and each damaged input throw "`.sharp/registry.json` is damaged. Run vendor/bin/mago compile." A class or method the table names but the code lacks throws "`.sharp/registry.json` is out of date: it lists `App.Demo.Gone`, which no longer exists. Run vendor/bin/mago compile." Before, it threw PHP's `Class "App\Demo\Gone" not found`.
 - `events_container.phpt`: a listener's object is new for every event, while its `singleton` service is the same object and its `transient` one is new. A class a module binds as a `singleton` is still new for every event. A test module's binding fills the service while its test runs. A listener's constructor exception leaves `emit`.
 - `events_dispatcher.phpt`: the app's top `app/Module.sharp` binds a recorder, which receives every event, one without listeners included, and runs nothing, whether an app class, plain PHP or a PHP# package in `vendor/` emits it. A test module's dispatcher that runs the functions after `emit` returns, and one of another namespace that retries a listener that threw, while each test runs, and the app's again after. With the table's module ignored, every row but the tests' ran the listeners at once.
 - `events_scoped.phpt` and its JIT variants: a scoped listener hears events until its function returns, and stops when an exception leaves it. A handle never stored stops at once. Scoped listeners run after the table's, in the order they started, one through an interface. One started during an `emit` hears only the next. One whose handle is gone runs nothing under a test's dispatcher that runs it later. A type no class has hears nothing. PHP#'s `Events.on<Paid>` and `Events.on<OrderEvent>` hear the events of their type until their method returns. A handle kept in a property of the object its listener uses stops when the collector collects them: "table 14, kept 14, keeper destroyed, table 15". With the function hidden from the collector, the listener kept running and the two leaked. Without `Events.sharp` in the project, the compile fails with "Method `Events.on` does not exist."

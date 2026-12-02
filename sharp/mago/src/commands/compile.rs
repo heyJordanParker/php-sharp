@@ -138,9 +138,10 @@ use crate::utils::write_by_rename;
 /// The folder Composer installs packages into.
 const VENDOR: &[u8] = b"vendor/";
 
-/// The listener table in the `.sharp` folder, which the engine reads to run each PHP# listener, spec section 15. Every
-/// compile of a project with a PHP# file writes it, listeners or none, so the engine can tell when it is out of date.
-const LISTENERS: &str = "listeners.php";
+/// The registry in the `.sharp` folder's generation, which the engine reads to run each PHP# listener, spec section 15.
+/// Every compile of a project with a PHP# file writes it, listeners or none, so the engine can tell when it is out of
+/// date.
+const LISTENERS: &str = "registry.json";
 
 /// The script in the `.sharp` folder that requires the project's Composer autoloader, spec section 27, which a program
 /// loads before it builds its class.
@@ -3727,14 +3728,13 @@ fn in_listener_table(accepted: &HashSet<FileId>, database: &Database<'_>, file_i
     accepted.contains(file_id) || database.get_ref(file_id).is_ok_and(|file| file.is_standard_library)
 }
 
-/// The PHP source of the listener table. Its `inputs` are the files whose change makes the table out of date, each as
-/// its workspace-relative path, size, modification time and hash. Its `listeners` are one row per listener, in the
-/// order the engine runs them, of its class, its method, the events its `on` clause lists, and whether it takes the
-/// event. A full name holds no `'` and never ends in `\`, so each one is a single-quoted string as written. Its
-/// `dispatcher` is the namespace, in lowercase, of the app's modules whose binding of the dispatcher serves the whole
-/// app, or `null`. Its `packages` are the folders Composer installs the project's packages in, as
-/// [`package_folders`] gives them, in which the engine finds a plain PHP method's own package, spec section 29. Its
-/// `attributes` are, for each plain PHP class, method and function an `extern` line gives attributes,
+/// The registry, one JSON object the engine decodes once per process. Its `inputs` are the files whose change makes the
+/// registry out of date, each as its workspace-relative path, size, modification time and hash. Its `listeners` are one
+/// row per listener, in the order the engine runs them, of its class, its method, the events its `on` clause lists, and
+/// whether it takes the event. Its `dispatcher` is the namespace, in lowercase, of the app's modules whose binding of
+/// the dispatcher serves the whole app, or `null`. Its `packages` are the folders Composer installs the project's
+/// packages in, as [`package_folders`] gives them, in which the engine finds a plain PHP method's own package, spec
+/// section 29. Its `attributes` are, for each plain PHP class, method and function an `extern` line gives attributes,
 /// the files whose lines do, which the engine compiles when reflection reads its attributes, spec section 29. A class
 /// is keyed by its full name, a method as `class::method`, and a function as `function()`, each in lowercase. Its
 /// `effects` are, keyed the same way, the effects the first `extern` line of each plain PHP class and method declares,
@@ -3756,42 +3756,35 @@ fn listener_table(
     families: &[&Family],
     modules: &[RecordedModule],
 ) -> Vec<u8> {
-    let mut table = b"<?php\n\nreturn [\n    'inputs' => [\n".to_vec();
-    for input in inputs {
+    let mut table = b"{\"inputs\": [".to_vec();
+    for (index, input) in inputs.iter().enumerate() {
         let hash: String = input.hash.iter().map(|byte| format!("{byte:02x}")).collect();
-        table.extend_from_slice(b"        [");
-        quoted(&mut table, &input.path);
-        table.extend_from_slice(format!(", {}, {}, '{hash}'],\n", input.size, input.mtime_ns).as_bytes());
+        json_entry(&mut table, index);
+        table.push(b'[');
+        json_string(&mut table, &input.path);
+        table.extend_from_slice(format!(", {}, {}, \"{hash}\"]", input.size, input.mtime_ns).as_bytes());
     }
-    table.extend_from_slice(b"    ],\n    'listeners' => [\n");
-    for listener in listeners {
-        let events: Vec<String> = listener.events.iter().map(|event| format!("'{event}'")).collect();
-        table.extend_from_slice(
-            format!(
-                "        ['{}', '{}', [{}], {}],\n",
-                listener.class,
-                listener.method,
-                events.join(", "),
-                listener.takes_event
-            )
-            .as_bytes(),
-        );
+    table.extend_from_slice(b"\n],\n\"listeners\": [");
+    for (index, listener) in listeners.iter().enumerate() {
+        json_entry(&mut table, index);
+        table.push(b'[');
+        json_string(&mut table, listener.class.as_bytes());
+        table.extend_from_slice(b", ");
+        json_string(&mut table, listener.method.as_bytes());
+        table.extend_from_slice(b", ");
+        json_list(&mut table, listener.events.iter().map(String::as_bytes));
+        table.extend_from_slice(format!(", {}]", listener.takes_event).as_bytes());
     }
-    table.extend_from_slice(b"    ],\n    'dispatcher' => ");
+    table.extend_from_slice(b"\n],\n\"dispatcher\": ");
     match dispatcher {
-        Some(namespace) => {
-            quoted(&mut table, namespace.as_bytes());
-            table.extend_from_slice(b",\n");
-        }
-        None => table.extend_from_slice(b"null,\n"),
+        Some(namespace) => json_string(&mut table, namespace.as_bytes()),
+        None => table.extend_from_slice(b"null"),
     }
-    table.extend_from_slice(b"    'packages' => [\n");
-    for folder in packages {
-        table.extend_from_slice(b"        ");
-        quoted(&mut table, folder.as_bytes());
-        table.extend_from_slice(b",\n");
+    table.extend_from_slice(b",\n\"packages\": [");
+    for (index, folder) in packages.iter().enumerate() {
+        json_entry(&mut table, index);
+        json_string(&mut table, folder.as_bytes());
     }
-    table.extend_from_slice(b"    ],\n");
     // `externs` holds each declaration's lines together.
     let mut declarations: Vec<(Word, Vec<Word>)> = Vec::new();
     for line in externs {
@@ -3800,52 +3793,39 @@ fn listener_table(
             _ => declarations.push((line.declaration, vec![line.file])),
         }
     }
-    table.extend_from_slice(b"    'attributes' => [\n");
-    for (declaration, files) in declarations {
-        table.extend_from_slice(b"        ");
-        quoted(&mut table, declaration.as_bytes());
-        table.extend_from_slice(b" => [");
-        for (index, file) in files.iter().enumerate() {
-            if index > 0 {
-                table.extend_from_slice(b", ");
-            }
-            quoted(&mut table, file.as_bytes());
-        }
-        table.extend_from_slice(b"],\n");
+    table.extend_from_slice(b"\n],\n\"attributes\": {");
+    for (index, (declaration, files)) in declarations.iter().enumerate() {
+        json_entry(&mut table, index);
+        json_string(&mut table, declaration.as_bytes());
+        table.extend_from_slice(b": ");
+        json_list(&mut table, files.iter().map(Word::as_bytes));
     }
-    table.extend_from_slice(b"    ],\n    'effects' => [\n");
-    for declared in effects {
-        table.extend_from_slice(b"        ");
-        quoted(&mut table, declared.declaration.as_bytes());
-        let Some(listed) = &declared.effects else {
-            table.extend_from_slice(b" => null,\n");
-            continue;
-        };
-        table.extend_from_slice(b" => [");
-        for (index, effect) in listed.iter().enumerate() {
-            if index > 0 {
-                table.extend_from_slice(b", ");
-            }
-            quoted(&mut table, effect.as_bytes());
+    table.extend_from_slice(b"\n},\n\"effects\": {");
+    for (index, declared) in effects.iter().enumerate() {
+        json_entry(&mut table, index);
+        json_string(&mut table, declared.declaration.as_bytes());
+        table.extend_from_slice(b": ");
+        match &declared.effects {
+            Some(listed) => json_list(&mut table, listed.iter().map(String::as_bytes)),
+            None => table.extend_from_slice(b"null"),
         }
-        table.extend_from_slice(b"],\n");
     }
-    table.extend_from_slice(b"    ],\n    'tags' => [\n");
-    for family in families {
-        table.extend_from_slice(b"        ");
-        quoted(&mut table, family.class.as_bytes());
-        table.extend_from_slice(b" => [");
-        quoted(&mut table, family.key.as_bytes());
-        table.extend_from_slice(b", [");
-        for (index, (name, variant)) in family.variants.iter().enumerate() {
-            if index > 0 {
+    table.extend_from_slice(b"\n},\n\"tags\": {");
+    for (index, family) in families.iter().enumerate() {
+        json_entry(&mut table, index);
+        json_string(&mut table, family.class.as_bytes());
+        table.extend_from_slice(b": [");
+        json_string(&mut table, family.key.as_bytes());
+        table.extend_from_slice(b", {");
+        for (place, (name, variant)) in family.variants.iter().enumerate() {
+            if place > 0 {
                 table.extend_from_slice(b", ");
             }
-            quoted(&mut table, name.as_bytes());
-            table.extend_from_slice(b" => ");
-            quoted(&mut table, variant.as_bytes());
+            json_string(&mut table, name.as_bytes());
+            table.extend_from_slice(b": ");
+            json_string(&mut table, variant.as_bytes());
         }
-        table.extend_from_slice(b"]],\n");
+        table.extend_from_slice(b"}]");
     }
     // `modules` holds each key's modules together.
     let mut keyed: Vec<(String, Vec<Word>)> = Vec::new();
@@ -3859,22 +3839,49 @@ fn listener_table(
             _ => keyed.push((key, vec![module.file])),
         }
     }
-    table.extend_from_slice(b"    ],\n    'modules' => [\n");
-    for (key, files) in keyed {
-        table.extend_from_slice(b"        ");
-        quoted(&mut table, key.as_bytes());
-        table.extend_from_slice(b" => [");
-        for (index, file) in files.iter().enumerate() {
-            if index > 0 {
-                table.extend_from_slice(b", ");
-            }
-            quoted(&mut table, file.as_bytes());
-        }
-        table.extend_from_slice(b"],\n");
+    table.extend_from_slice(b"\n},\n\"modules\": {");
+    for (index, (key, files)) in keyed.iter().enumerate() {
+        json_entry(&mut table, index);
+        json_string(&mut table, key.as_bytes());
+        table.extend_from_slice(b": ");
+        json_list(&mut table, files.iter().map(Word::as_bytes));
     }
-    table.extend_from_slice(b"    ],\n];\n");
+    table.extend_from_slice(b"\n}}\n");
 
     table
+}
+
+/// Starts the entry at `index` of a list or an object of the registry, each on a line of its own.
+fn json_entry(table: &mut Vec<u8>, index: usize) {
+    if index > 0 {
+        table.push(b',');
+    }
+    table.push(b'\n');
+}
+
+/// Appends `text` to `table` as a JSON string.
+fn json_string(table: &mut Vec<u8>, text: &[u8]) {
+    table.push(b'"');
+    for &byte in text {
+        match byte {
+            b'"' | b'\\' => table.extend_from_slice(&[b'\\', byte]),
+            0..0x20 => table.extend_from_slice(format!("\\u{byte:04x}").as_bytes()),
+            _ => table.push(byte),
+        }
+    }
+    table.push(b'"');
+}
+
+/// Appends `texts` to `table` as a JSON list of strings on one line.
+fn json_list<'a>(table: &mut Vec<u8>, texts: impl Iterator<Item = &'a [u8]>) {
+    table.push(b'[');
+    for (index, text) in texts.enumerate() {
+        if index > 0 {
+            table.extend_from_slice(b", ");
+        }
+        json_string(table, text);
+    }
+    table.push(b']');
 }
 
 /// The folder Composer installs each package of the project at `root` in, as its nearest `composer.json` and

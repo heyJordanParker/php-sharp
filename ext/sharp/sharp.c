@@ -68,7 +68,8 @@ extern PHP_JSON_API zend_class_entry *php_json_exception_ce;
 #define SHARP_GENERATION_INPUTS "generation.inputs"
 /* How the path of an input that stands for the .sharp files of its folder ends: the bridge's unit::SOURCE_LISTING. */
 #define SHARP_SOURCE_LISTING "/*.sharp"
-#define SHARP_LISTENERS "listeners.php"
+/* The registry of a generation, one JSON object mago compile writes, which the engine reads once per process. */
+#define SHARP_LISTENERS "registry.json"
 #define SHARP_LISTENER_TABLE SHARP_COMPILED_FOLDER "/" SHARP_LISTENERS
 /* The script mago compile writes that requires the project's Composer autoloader, spec section 27. */
 #define SHARP_AUTOLOAD SHARP_COMPILED_FOLDER "/autoload.php"
@@ -14721,55 +14722,188 @@ static bool sharp_listener_inputs_current(const char *path, size_t root_length, 
 	return true;
 }
 
-/* Reads the table at path as the constant the file returns, without running the file: code run from here would give
- * the caller a symbol table its JIT-compiled frame never frees. Leaves table undefined when no file is there, and
- * anything but an array when the file returns no constant. past_opcache reads the file as it is now, where opcache
- * may keep a table the compile command just replaced. */
-static void sharp_read_listener_table(zend_string *path, bool past_opcache, zval *table)
+/* A registry the process decoded: the device, inode, size and modification time of the file it decoded, and its table,
+ * copied into the process's memory immutable, as opcache persists a script's literals, so every request and thread
+ * reads it in place with no reference counting. */
+typedef struct sharp_registry {
+	zend_ulong device;
+	zend_ulong inode;
+	uint64_t size;
+	int64_t mtime_ns;
+	zval table;
+	/* The registry this one replaced at its path, which a running request may still read. */
+	struct sharp_registry *replaced;
+} sharp_registry;
+
+/* Each registry the process read, by its path, and every one it replaced, kept until the module shuts down. */
+static HashTable sharp_registries;
+#ifdef ZTS
+static MUTEX_T sharp_registries_lock;
+# define SHARP_REGISTRIES_LOCK() tsrm_mutex_lock(sharp_registries_lock)
+# define SHARP_REGISTRIES_UNLOCK() tsrm_mutex_unlock(sharp_registries_lock)
+#else
+# define SHARP_REGISTRIES_LOCK()
+# define SHARP_REGISTRIES_UNLOCK()
+#endif
+
+/* `value`, a part of a registry the request decoded, copied into copy for the process, immutable. An empty array is
+ * PHP's shared empty array. */
+static void sharp_registry_persist(zval *copy, const zval *value)
+{
+	zend_string *key;
+	zend_ulong index;
+	zval *element;
+	HashTable *persisted;
+
+	if (Z_TYPE_P(value) == IS_STRING) {
+		ZVAL_INTERNED_STR(copy, sharp_type_string(zend_string_init(Z_STRVAL_P(value), Z_STRLEN_P(value), true), true));
+		return;
+	}
+	if (Z_TYPE_P(value) != IS_ARRAY) {
+		ZVAL_COPY_VALUE(copy, value);
+		return;
+	}
+	if (zend_hash_num_elements(Z_ARRVAL_P(value)) == 0) {
+		ZVAL_EMPTY_ARRAY(copy);
+		return;
+	}
+	persisted = pemalloc(sizeof(HashTable), true);
+	zend_hash_init(persisted, zend_hash_num_elements(Z_ARRVAL_P(value)), NULL, NULL, true);
+	ZEND_HASH_FOREACH_KEY_VAL(Z_ARRVAL_P(value), index, key, element) {
+		zval owned;
+		sharp_registry_persist(&owned, element);
+		if (key) {
+			zend_hash_add_new(persisted, sharp_type_string(zend_string_init(ZSTR_VAL(key), ZSTR_LEN(key), true), true),
+				&owned);
+		} else {
+			zend_hash_index_add_new(persisted, index, &owned);
+		}
+	} ZEND_HASH_FOREACH_END();
+	GC_SET_REFCOUNT(persisted, 2);
+	GC_ADD_FLAGS(persisted, IS_ARRAY_IMMUTABLE);
+	ZVAL_ARR(copy, persisted);
+	Z_TYPE_FLAGS_P(copy) = 0;
+}
+
+/* Frees value, which sharp_registry_persist copied. */
+static void sharp_registry_free_value(zval *value)
+{
+	zend_string *key;
+	zval *element;
+
+	if (Z_TYPE_P(value) == IS_STRING) {
+		pefree(Z_STR_P(value), true);
+	} else if (Z_TYPE_P(value) == IS_ARRAY && Z_ARR_P(value) != &zend_empty_array) {
+		ZEND_HASH_FOREACH_STR_KEY_VAL(Z_ARRVAL_P(value), key, element) {
+			if (key) {
+				pefree(key, true);
+			}
+			sharp_registry_free_value(element);
+		} ZEND_HASH_FOREACH_END();
+		pefree(HT_GET_DATA_ADDR(Z_ARRVAL_P(value)), true);
+		pefree(Z_ARRVAL_P(value), true);
+	}
+}
+
+static void sharp_registry_free(zval *entry)
+{
+	sharp_registry *registry = Z_PTR_P(entry);
+
+	while (registry) {
+		sharp_registry *replaced = registry->replaced;
+
+		sharp_registry_free_value(&registry->table);
+		pefree(registry, true);
+		registry = replaced;
+	}
+}
+
+/* Leaves the registry at path in table: undefined when no file is there, null when the file isn't a registry mago
+ * compile wrote, and otherwise the process's table, which the process decodes again only once the file's stamp
+ * changes, as a compile that rewrites it in place makes it. */
+static void sharp_read_listener_table(zend_string *path, zval *table)
 {
 	zend_stat_t status;
-	zend_file_handle handle;
-	zend_op_array *op_array;
+	php_stream_statbuf opened;
+	sharp_registry *registry;
+	php_stream *stream;
+	zend_string *bytes;
+	zval decoded, *known;
 
 	ZVAL_UNDEF(table);
-	/* Not sharp_stamp_of, whose stamp the request keeps: the compile command may write the table after it. */
+	/* Not sharp_stamp_of, whose stamp the request keeps: the compile command may write the registry after it. */
 	if (VCWD_STAT(ZSTR_VAL(path), &status) != 0) {
 		return;
 	}
-	ZVAL_NULL(table);
-	zend_stream_init_filename_ex(&handle, path);
-	op_array = (past_opcache ? sharp_next_compile_file : zend_compile_file)(&handle, ZEND_REQUIRE);
-	zend_destroy_file_handle(&handle);
-	if (op_array) {
-		const zend_op *opline = op_array->opcodes;
-
-		while (opline->opcode == ZEND_EXT_STMT || opline->opcode == ZEND_EXT_NOP || opline->opcode == ZEND_NOP) {
-			opline++;
-		}
-		if (opline->opcode == ZEND_RETURN && opline->op1_type == IS_CONST) {
-			sharp_copy_literal(table, RT_CONSTANT(opline, opline->op1));
-		}
-		destroy_op_array(op_array);
-		efree_size(op_array, sizeof(zend_op_array));
+	SHARP_REGISTRIES_LOCK();
+	registry = zend_hash_find_ptr(&sharp_registries, path);
+	if (registry && registry->device == (zend_ulong) status.st_dev && registry->inode == (zend_ulong) status.st_ino
+			&& registry->size == (uint64_t) status.st_size && registry->mtime_ns == sharp_mtime_ns(&status)) {
+		ZVAL_COPY_VALUE(table, &registry->table);
 	}
+	SHARP_REGISTRIES_UNLOCK();
+	if (!Z_ISUNDEF_P(table)) {
+		return;
+	}
+
+	stream = php_stream_open_wrapper(ZSTR_VAL(path), "rb", STREAM_DISABLE_OPEN_BASEDIR, NULL);
+	if (!stream) {
+		return;
+	}
+	ZVAL_NULL(table);
+	/* The stamp of the file it reads, which a compile may have replaced since the stat above. */
+	if (php_stream_stat(stream, &opened) != 0) {
+		php_stream_close(stream);
+		return;
+	}
+	bytes = php_stream_copy_to_mem(stream, PHP_STREAM_COPY_ALL, false);
+	php_stream_close(stream);
+	ZVAL_UNDEF(&decoded);
+	if (bytes) {
+		php_json_parser parser;
+
+		php_json_parser_init(&parser, &decoded, ZSTR_VAL(bytes), ZSTR_LEN(bytes), PHP_JSON_OBJECT_AS_ARRAY,
+			PHP_JSON_PARSER_DEFAULT_DEPTH);
+		if (php_json_parse(&parser) != 0) {
+			zval_ptr_dtor(&decoded);
+			ZVAL_UNDEF(&decoded);
+		}
+		zend_string_release(bytes);
+	}
+	if (Z_ISUNDEF(decoded) || !sharp_listener_table_fits(&decoded)) {
+		zval_ptr_dtor(&decoded);
+		return;
+	}
+
+	registry = pemalloc(sizeof(*registry), true);
+	registry->device = (zend_ulong) opened.sb.st_dev;
+	registry->inode = (zend_ulong) opened.sb.st_ino;
+	registry->size = (uint64_t) opened.sb.st_size;
+	registry->mtime_ns = sharp_mtime_ns(&opened.sb);
+	sharp_registry_persist(&registry->table, &decoded);
+	zval_ptr_dtor(&decoded);
+	SHARP_REGISTRIES_LOCK();
+	known = zend_hash_find(&sharp_registries, path);
+	if (known) {
+		registry->replaced = Z_PTR_P(known);
+		Z_PTR_P(known) = registry;
+	} else {
+		registry->replaced = NULL;
+		zend_hash_str_add_new_ptr(&sharp_registries, ZSTR_VAL(path), ZSTR_LEN(path), registry);
+	}
+	SHARP_REGISTRIES_UNLOCK();
+	ZVAL_COPY_VALUE(table, &registry->table);
 }
 
-/* Whether the request runs the compile command for table, the listener table of the root, the first root_length bytes
- * of path: it compiles on demand, hasn't compiled yet, and the table it read is whole but its inputs changed since. */
+/* Whether the request runs the compile command for table, the registry of the root, the first root_length bytes of
+ * path: it compiles on demand, hasn't compiled yet, and the registry it read is whole but its inputs changed since. */
 static bool sharp_listener_table_stale(const char *path, size_t root_length, const zval *table)
 {
-	return !Z_ISUNDEF_P(table) && sharp_listener_table_fits(table) && !EG(exception) && sharp_compiles_on_demand()
+	return Z_TYPE_P(table) == IS_ARRAY && !EG(exception) && sharp_compiles_on_demand()
 		&& Z_ISUNDEF(SHARP_G(compile_command_report)) && !sharp_listener_inputs_current(path, root_length, table);
 }
 
-/* The listener table in the compiled folder of the root, the first root_length bytes of path, read once per request
- * through zend_compile_file, so opcache serves it. A missing table lists no listener and no dispatcher. With
- * sharp.compile_command set, the table is read past opcache, since this request or an earlier one may have rewritten
- * it, and outside a compile a table whose inputs changed since mago compile wrote it makes the request run the
- * command, as an out-of-date compiled file does, and the table it writes is read instead. Throws and returns NULL when
- * the table is damaged. */
-/* The path of the listener table in the generation the request reads the root, the first root_length bytes of path,
- * from. */
+/* The path of the registry in the generation the request reads the root, the first root_length bytes of path, from. */
 static zend_string *sharp_listener_table_path(const char *path, size_t root_length)
 {
 	zend_string *folder = sharp_compiled_folder(path, strlen(path), root_length, NULL);
@@ -14781,31 +14915,33 @@ static zend_string *sharp_listener_table_path(const char *path, size_t root_leng
 	return table_path;
 }
 
+/* The registry in the compiled folder of the root, the first root_length bytes of path, which the request keeps from
+ * its first use: the process's table, read in place. A missing registry lists no listener and no dispatcher. With
+ * sharp.compile_command set, outside a compile, a registry whose inputs changed since mago compile wrote it makes the
+ * request run the command, as an out-of-date compiled file does, and the registry it writes is read instead. Throws
+ * and returns NULL when the registry is damaged. */
 static HashTable *sharp_listener_table(const char *path, size_t root_length)
 {
 	zend_string *table_path = sharp_listener_table_path(path, root_length);
 	zval *known = zend_hash_find(&SHARP_G(listener_tables), table_path);
-	bool developing = SHARP_G(compile_command) && *SHARP_G(compile_command);
 	zval table;
 
 	if (known) {
 		zend_string_release(table_path);
 		return Z_ARRVAL_P(known);
 	}
-	sharp_read_listener_table(table_path, developing, &table);
-	/* A compile another request ran while this one waited for the lock may have written the table, in a newer
+	sharp_read_listener_table(table_path, &table);
+	/* A compile another request ran while this one waited for the lock may have written the registry, in a newer
 	 * generation, as the compile the request runs does. */
 	if (sharp_listener_table_stale(path, root_length, &table) && sharp_lock_compiles(path, root_length)) {
-		zval_ptr_dtor(&table);
 		zend_string_release(table_path);
 		table_path = sharp_listener_table_path(path, root_length);
-		sharp_read_listener_table(table_path, true, &table);
+		sharp_read_listener_table(table_path, &table);
 		if (sharp_listener_table_stale(path, root_length, &table)) {
-			zval_ptr_dtor(&table);
 			sharp_run_compile_command(path, root_length);
 			zend_string_release(table_path);
 			table_path = sharp_listener_table_path(path, root_length);
-			sharp_read_listener_table(table_path, true, &table);
+			sharp_read_listener_table(table_path, &table);
 		}
 		sharp_unlock_compiles();
 	}
@@ -14816,8 +14952,7 @@ static HashTable *sharp_listener_table(const char *path, size_t root_length)
 		array_init(&table);
 		add_assoc_zval(&table, "listeners", &none);
 		add_assoc_null(&table, "dispatcher");
-	} else if (EG(exception) || !sharp_listener_table_fits(&table)) {
-		zval_ptr_dtor(&table);
+	} else if (Z_TYPE(table) != IS_ARRAY || EG(exception)) {
 		zend_string_release(table_path);
 		if (!EG(exception)) {
 			zend_throw_exception(zend_ce_compile_error, SHARP_LISTENER_TABLE " is damaged. Run vendor/bin/mago compile.", 0);
@@ -19736,9 +19871,11 @@ static PHP_MINIT_FUNCTION(sharp)
 	zend_hash_init(&sharp_type_lists, 64, NULL, sharp_type_free, true);
 	sharp_class_values_start();
 	zend_hash_init(&sharp_generations, 4, NULL, sharp_generation_free, true);
+	zend_hash_init(&sharp_registries, 4, NULL, sharp_registry_free, true);
 #ifdef ZTS
 	sharp_types_lock = tsrm_mutex_alloc();
 	sharp_generations_lock = tsrm_mutex_alloc();
+	sharp_registries_lock = tsrm_mutex_alloc();
 #endif
 
 	sharp_next_compile_file = zend_compile_file;
@@ -19759,9 +19896,11 @@ static PHP_MSHUTDOWN_FUNCTION(sharp)
 	zend_hash_destroy(&sharp_type_lists);
 	zend_hash_destroy(&sharp_types);
 	zend_hash_destroy(&sharp_generations);
+	zend_hash_destroy(&sharp_registries);
 #ifdef ZTS
 	tsrm_mutex_free(sharp_types_lock);
 	tsrm_mutex_free(sharp_generations_lock);
+	tsrm_mutex_free(sharp_registries_lock);
 #endif
 
 	return SUCCESS;

@@ -21,6 +21,7 @@ use mago_sharp_bridge::unit::inputs_changed;
 use mago_sharp_bridge::unit::release_checker;
 use mago_sharp_bridge::unit::source_hash;
 use mago_sharp_bridge::unit::stamp;
+use serde_json::json;
 
 use crate::common;
 use crate::common::Watch;
@@ -78,7 +79,7 @@ fn compile_writes_each_accepted_file_into_the_sharp_folder_at_its_source_path() 
             Path::new("current/app/Order.sharpc"),
             Path::new("current/generation.inputs"),
             Path::new("current/generation.lock"),
-            Path::new("current/listeners.php"),
+            Path::new("current/registry.json"),
             Path::new("current/vendor/acme/money/src/Money.sharpc"),
             Path::new("exports.php"),
             Path::new("inputs.json"),
@@ -3571,7 +3572,7 @@ fn compile_deletes_the_compiled_file_of_a_renamed_or_removed_source() {
             Path::new("compiled.bin"),
             Path::new("current/generation.inputs"),
             Path::new("current/generation.lock"),
-            Path::new("current/listeners.php"),
+            Path::new("current/registry.json"),
             Path::new("current/vendor/acme/money/src/Money.sharpc"),
             Path::new("exports.php"),
             Path::new("inputs.json"),
@@ -3658,7 +3659,7 @@ fn compile_reports_a_link_to_a_file_outside_the_project_and_writes_no_compiled_f
             Path::new("current/app/Order.sharpc"),
             Path::new("current/generation.inputs"),
             Path::new("current/generation.lock"),
-            Path::new("current/listeners.php"),
+            Path::new("current/registry.json"),
             Path::new("exports.php"),
             Path::new("inputs.json"),
             Path::new("write.lock")
@@ -3898,7 +3899,7 @@ fn compile_writes_files_with_the_mode_of_a_new_file() {
 
     let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
     let source = mode(&root.join("app/Order.sharp"));
-    for written in [compiled(root, "app/Order.sharp"), root.join(".sharp/current/listeners.php")] {
+    for written in [compiled(root, "app/Order.sharp"), root.join(".sharp/current/registry.json")] {
         assert_eq!(mode(&written), source, "{}", written.display());
     }
 }
@@ -4572,24 +4573,41 @@ fn compile_names_the_folder_of_the_sharp_folder_it_cannot_create() {
 /// `app/OrderNotices.sharp`, whose two listeners run in their place in the class, not in name order.
 const NOTICES: &str = "namespace App;\n\npublic class OrderNotices\n{\n    public void send(OrderPaid e) on OrderPaid { }\n\n    public void refresh() on OrderPaid, OrderEvent { }\n}\n";
 
-/// The row of the input at `path` in the listener table, stamped as the engine reads it.
-fn input_row(root: &Path, path: &str) -> String {
+/// The registry `mago compile` wrote in the current generation of the project at `root`.
+fn registry(root: &Path) -> serde_json::Value {
+    serde_json::from_str(&read(root, ".sharp/current/registry.json")).unwrap()
+}
+
+/// The row of the input at `path` in the registry, stamped as the engine reads it.
+fn input_row(root: &Path, path: &str) -> serde_json::Value {
     let input = stamp(root, path.as_bytes()).unwrap().unwrap();
     let hash: String = input.hash.iter().map(|byte| format!("{byte:02x}")).collect();
 
-    format!("        ['{path}', {}, {}, '{hash}'],\n", input.size, input.mtime_ns)
+    json!([path, input.size, input.mtime_ns, hash])
 }
 
-/// The listener table of `inputs`, `rows` and `dispatcher`, the PHP literal of its dispatcher module.
-fn listener_table(root: &Path, inputs: &[&str], rows: &str, dispatcher: &str) -> String {
-    let inputs: String = inputs.iter().map(|path| input_row(root, path)).collect();
+/// The registry of `inputs`, `listeners` and `dispatcher`, with no package, attribute, effect, tag or module.
+fn listener_table(
+    root: &Path,
+    inputs: &[&str],
+    listeners: serde_json::Value,
+    dispatcher: Option<&str>,
+) -> serde_json::Value {
+    let inputs: Vec<serde_json::Value> = inputs.iter().map(|path| input_row(root, path)).collect();
 
-    format!(
-        "<?php\n\nreturn [\n    'inputs' => [\n{inputs}    ],\n    'listeners' => [\n{rows}    ],\n    'dispatcher' => {dispatcher},\n    'packages' => [\n    ],\n    'attributes' => [\n    ],\n    'effects' => [\n    ],\n    'tags' => [\n    ],\n    'modules' => [\n    ],\n];\n"
-    )
+    json!({
+        "inputs": inputs,
+        "listeners": listeners,
+        "dispatcher": dispatcher,
+        "packages": [],
+        "attributes": {},
+        "effects": {},
+        "tags": {},
+        "modules": {},
+    })
 }
 
-/// Spec section 15: `mago compile` lists every listener of an accepted file in `.sharp/listeners.php`, the table the
+/// Spec section 15: `mago compile` lists every listener of an accepted file in `.sharp/registry.json`, the table the
 /// engine runs them from, by its class's full name, then by its place in its class. A refused file's listeners leave
 /// the table, and the table stays once no listener is left. Its inputs are every PHP# file, which an `on` clause may
 /// join, and the listing of the folder of each and of each folder above it, which a file or a namespace folder joining
@@ -4618,12 +4636,16 @@ fn compile_writes_every_listener_of_an_accepted_file_in_order() {
         "app/Receipts.sharp",
     ];
     assert_eq!(
-        read(root, ".sharp/current/listeners.php"),
+        registry(root),
         listener_table(
             root,
             &every_file,
-            "        ['App\\OrderNotices', 'send', ['App\\OrderPaid'], true],\n        ['App\\OrderNotices', 'refresh', ['App\\OrderPaid', 'App\\OrderEvent'], false],\n        ['App\\Receipts', 'deliver', ['App\\OrderPaid'], true],\n",
-            "null",
+            json!([
+                ["App\\OrderNotices", "send", ["App\\OrderPaid"], true],
+                ["App\\OrderNotices", "refresh", ["App\\OrderPaid", "App\\OrderEvent"], false],
+                ["App\\Receipts", "deliver", ["App\\OrderPaid"], true],
+            ]),
+            None,
         )
     );
 
@@ -4631,8 +4653,8 @@ fn compile_writes_every_listener_of_an_accepted_file_in_order() {
     let output = compile(root);
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
     assert_eq!(
-        read(root, ".sharp/current/listeners.php"),
-        listener_table(root, &every_file, "        ['App\\Receipts', 'deliver', ['App\\OrderPaid'], true],\n", "null")
+        registry(root),
+        listener_table(root, &every_file, json!([["App\\Receipts", "deliver", ["App\\OrderPaid"], true]]), None)
     );
 
     std::fs::remove_file(root.join("app/OrderNotices.sharp")).unwrap();
@@ -4640,7 +4662,7 @@ fn compile_writes_every_listener_of_an_accepted_file_in_order() {
     write(root, "app/Shop/Cart.sharp", "namespace App.Shop;\n\npublic class Cart\n{\n}\n");
     compile_succeeds(root);
     assert_eq!(
-        read(root, ".sharp/current/listeners.php"),
+        registry(root),
         listener_table(
             root,
             &[
@@ -4651,8 +4673,8 @@ fn compile_writes_every_listener_of_an_accepted_file_in_order() {
                 "app/Shop/*.sharp",
                 "app/Shop/Cart.sharp"
             ],
-            "",
-            "null",
+            json!([]),
+            None,
         )
     );
 }
@@ -4675,12 +4697,12 @@ fn compile_writes_a_generic_event_s_listener_with_its_type_arguments() {
     let root = directory.path();
 
     compile_succeeds(root);
-    let table = read(root, ".sharp/current/listeners.php");
-    assert!(
-        table.contains(
-            "        ['App\\Audit', 'deliver', ['App.Saved<App.Order>'], true],\n        ['App\\Audit', 'record', ['App\\EntityEvent'], true],\n"
-        ),
-        "{table}"
+    assert_eq!(
+        registry(root)["listeners"],
+        json!([
+            ["App\\Audit", "deliver", ["App.Saved<App.Order>"], true],
+            ["App\\Audit", "record", ["App\\EntityEvent"], true],
+        ])
     );
 }
 
@@ -4717,18 +4739,18 @@ fn compile_names_the_app_module_that_binds_the_dispatcher() {
     release_library(&root.join("vendor/heyjordanparker/php-sharp-composer"));
 
     compile_succeeds(root);
-    assert!(read(root, ".sharp/current/listeners.php").contains("    'dispatcher' => 'app\\\\shop',\n"));
+    assert_eq!(registry(root)["dispatcher"], "app\\shop");
 
     write(root, "app/Module.sharp", &dispatcher_module("App"));
     let output = compile(root);
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
     assert!(printed(&output).contains("Only `app/Module.sharp` binds `Dispatcher`"), "{}", printed(&output));
-    assert!(read(root, ".sharp/current/listeners.php").contains("    'dispatcher' => 'app',\n"));
+    assert_eq!(registry(root)["dispatcher"], "app");
 
     std::fs::remove_file(root.join("app/Shop/Module.sharp")).unwrap();
     std::fs::remove_file(root.join("app/Module.sharp")).unwrap();
     compile_succeeds(root);
-    assert!(read(root, ".sharp/current/listeners.php").contains("    'dispatcher' => null,\n"));
+    assert_eq!(registry(root)["dispatcher"], serde_json::Value::Null);
 }
 
 /// Spec section 32: a class's services come from the modules of its namespace and of each namespace above it, wherever
@@ -4744,12 +4766,13 @@ fn compile_records_each_module_under_the_namespace_it_serves() {
     let root = directory.path();
 
     compile_succeeds(root);
-    let table = read(root, ".sharp/current/listeners.php");
-    assert!(
-        table.ends_with(
-            "    'modules' => [\n        'app' => ['app/Module.sharp'],\n        'app\\\\shop' => ['app/Shop/Module.sharp'],\n        'app\\\\shop Production' => ['app/Shop/Module.Production.sharp'],\n    ],\n];\n"
-        ),
-        "{table}"
+    assert_eq!(
+        registry(root)["modules"],
+        json!({
+            "app": ["app/Module.sharp"],
+            "app\\shop": ["app/Shop/Module.sharp"],
+            "app\\shop Production": ["app/Shop/Module.Production.sharp"],
+        })
     );
 }
 
@@ -4766,8 +4789,7 @@ fn compile_records_a_module_of_the_standard_library_s_package_under_its_own_name
     write(root, "src/App/Module.sharp", "namespace App;\n\nmodule\n{\n}\n");
 
     compile_succeeds(root);
-    let table = read(root, ".sharp/current/listeners.php");
-    assert!(table.ends_with("    'modules' => [\n        'app' => ['src/App/Module.sharp'],\n    ],\n];\n"), "{table}");
+    assert_eq!(registry(root)["modules"], json!({"app": ["src/App/Module.sharp"]}));
 }
 
 /// Spec section 32: a program's services come from the modules of its namespace and of each namespace above it,
@@ -4839,12 +4861,13 @@ fn compile_lists_the_files_whose_extern_lines_give_a_declaration_attributes() {
     let root = directory.path();
 
     compile_succeeds(root);
-    assert!(
-        read(root, ".sharp/current/listeners.php").contains(
-            "    'attributes' => [\n        'lib\\\\mailer' => ['app/Stubs/First.sharp'],\n        'lib\\\\mailer::sendlater' => ['app/Stubs/First.sharp'],\n        'lib\\\\sentat()' => ['app/Stubs/First.sharp'],\n    ],\n    'effects' => [\n"
-        ),
-        "{}",
-        read(root, ".sharp/current/listeners.php")
+    assert_eq!(
+        registry(root)["attributes"],
+        json!({
+            "lib\\mailer": ["app/Stubs/First.sharp"],
+            "lib\\mailer::sendlater": ["app/Stubs/First.sharp"],
+            "lib\\sentat()": ["app/Stubs/First.sharp"],
+        })
     );
 }
 
@@ -4867,12 +4890,9 @@ fn compile_lists_the_effects_each_extern_line_declares_for_a_class_and_a_method(
     let root = directory.path();
 
     compile_succeeds(root);
-    assert!(
-        read(root, ".sharp/current/listeners.php").ends_with(
-            "    'effects' => [\n        'lib\\\\mailer' => [],\n        'lib\\\\mailer::count' => null,\n        'lib\\\\mailer::send' => ['App.Mail.Smtp'],\n    ],\n    'tags' => [\n    ],\n    'modules' => [\n    ],\n];\n"
-        ),
-        "{}",
-        read(root, ".sharp/current/listeners.php")
+    assert_eq!(
+        registry(root)["effects"],
+        json!({"lib\\mailer": [], "lib\\mailer::count": null, "lib\\mailer::send": ["App.Mail.Smtp"]})
     );
 }
 
@@ -4892,12 +4912,7 @@ fn compile_lists_the_install_folder_of_each_package_under_the_vendor_dir() {
 
     compile_succeeds(root);
 
-    assert!(
-        read(root, ".sharp/current/listeners.php")
-            .contains("    'dispatcher' => null,\n    'packages' => [\n        'libs/acme/money/',\n        'libs/phpunit/phpunit/',\n    ],\n    'attributes' => [\n"),
-        "{}",
-        read(root, ".sharp/current/listeners.php")
-    );
+    assert_eq!(registry(root)["packages"], json!(["libs/acme/money/", "libs/phpunit/phpunit/"]));
 }
 
 /// Spec sections 20.2 and 25: a machine that stores as its case's value is listed with the families, under no key,
@@ -4910,12 +4925,14 @@ fn compile_lists_a_machine_that_stores_as_its_value_with_each_case_under_its_val
 
     compile_succeeds(root);
 
-    assert!(
-        read(root, ".sharp/current/listeners.php").ends_with(
-            "    'tags' => [\n        'App\\\\Shop\\\\JourneyStatus' => ['', ['completed' => 'App\\\\Shop\\\\JourneyStatus\\\\Completed', 'open' => 'App\\\\Shop\\\\JourneyStatus\\\\Open']],\n    ],\n    'modules' => [\n    ],\n];\n"
-        ),
-        "{}",
-        read(root, ".sharp/current/listeners.php")
+    assert_eq!(
+        registry(root)["tags"],
+        json!({
+            "App\\Shop\\JourneyStatus": [
+                "",
+                {"completed": "App\\Shop\\JourneyStatus\\Completed", "open": "App\\Shop\\JourneyStatus\\Open"},
+            ],
+        })
     );
 }
 
@@ -5026,7 +5043,7 @@ fn an_extern_line_of_a_trait_member_covers_each_class_that_takes_the_member_from
     );
 }
 
-/// A path the listener table quotes keeps a `'` and a `\` in its name. The PSR-4 folder that maps `App` carries both,
+/// A path the registry quotes keeps a `'` and a `\` in its name. The PSR-4 folder that maps `App` carries both,
 /// since a folder below it names a namespace, which can take neither.
 #[test]
 fn compile_quotes_each_input_path_of_the_listener_table() {
@@ -5044,12 +5061,9 @@ fn compile_quotes_each_input_path_of_the_listener_table() {
     );
 
     compile_succeeds(root);
-    let input = input_row(root, "it's\\here/*.sharp").replace("it's\\here", "it\\'s\\\\here");
-    assert!(
-        read(root, ".sharp/current/listeners.php").contains(&input),
-        "{}",
-        read(root, ".sharp/current/listeners.php")
-    );
+    let registry = registry(root);
+    let input = input_row(root, "it's\\here/*.sharp");
+    assert!(registry["inputs"].as_array().unwrap().contains(&input), "{registry}");
 }
 
 /// The folders in `cache`'s `mago/lean/`: the library builds and any staging folder, without `build.lock`.
@@ -5460,7 +5474,7 @@ fn compile_deletes_the_lean_package_once_no_law_remains() {
             Path::new("current/app/Order.sharpc"),
             Path::new("current/generation.inputs"),
             Path::new("current/generation.lock"),
-            Path::new("current/listeners.php"),
+            Path::new("current/registry.json"),
             Path::new("exports.php"),
             Path::new("write.lock")
         ]

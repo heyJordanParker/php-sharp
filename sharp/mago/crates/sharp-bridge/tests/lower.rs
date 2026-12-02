@@ -17432,7 +17432,7 @@ fn an_interface_computed_property_runs_its_default_body_through_a_protected_meth
 }
 
 /// Spec section 15: an `on` clause adds nothing to its class, because `mago compile` lists each listener in
-/// `.sharp/listeners.php`, so a listener lowers to its method alone.
+/// `.sharp/registry.json`, so a listener lowers to its method alone.
 #[test]
 fn a_listener_lowers_to_its_method_alone() {
     let library = [

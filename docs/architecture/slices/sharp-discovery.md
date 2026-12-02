@@ -17,7 +17,7 @@ Every state below was observed on master 754ab7ce08, in the `php-sharp:754ab7ce0
 
 ## Where compiled output lives today
 
-**`mago compile` writes one binary unit per accepted PHP# file into one `.sharp/` folder at the workspace root.** The unit sits at the source's path relative to the root, with `.sharp` replaced by `.sharpc`. Vendor packages mirror into the same folder. `.sharp/listeners.php` holds the listener table, and under `'attributes'` the files whose `extern` lines give a plain PHP class, method or function attributes, which the engine compiles when reflection reads its attributes (spec section 29). `sharp/mago/src/commands/compile.rs` deletes every other file in the folder on each run.
+**`mago compile` writes one binary unit per accepted PHP# file into one `.sharp/` folder at the workspace root.** The unit sits at the source's path relative to the root, with `.sharp` replaced by `.sharpc`. Vendor packages mirror into the same folder. `.sharp/registry.json` holds the listener table, and under `attributes` the files whose `extern` lines give a plain PHP class, method or function attributes, which the engine compiles when reflection reads its attributes (spec section 29). `sharp/mago/src/commands/compile.rs` deletes every other file in the folder on each run.
 
 ```text
 fixture/
@@ -26,7 +26,7 @@ fixture/
 └── .sharp/
     ├── app/Greeting.sharpc                                                 <- starts with the bytes "SHARPC", no PHP
     ├── vendor/heyjordanparker/php-sharp-composer/library/Sharp/Module.sharpc
-    └── listeners.php
+    └── registry.json
 ```
 
 **The engine finds the unit from the source, never the other way.** `sharp_compile_file` in `ext/sharp/sharp.c` takes over any file whose name ends in `.sharp`. `sharp_find_root` walks up from the file's real path to the nearest folder that holds a `.sharp/` folder, and `sharp_read_compiled` reads `<root>/.sharp/<relative path>c`. `sharp_check` refuses a unit that is missing, from another engine, or older than its source or any input. With `sharp.compile_command` set, the engine runs it once and checks again. The image leaves it empty.
