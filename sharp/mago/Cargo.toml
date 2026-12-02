@@ -466,9 +466,17 @@ opt-level = 3
 [profile.dev.package.serde_core]
 opt-level = 3
 
-# zstd's C code builds optimized in the dev build, both for crates/sharp-lean/build.rs, which compresses the law
-# checker archive mago embeds, and for mago, which unpacks it on the first compile that proves a law.
+# zstd's C code builds optimized in every profile, both for crates/sharp-lean/build.rs, which compresses the law
+# checker archive mago embeds, and for mago, which unpacks it on the first compile that proves a law. A build script's
+# dependencies otherwise build at opt-level 0 in test-run and release, where that compression took 84.3 s of a clean
+# test-run build on the Mac Studio (#1478).
 [profile.dev.package.zstd-sys]
+opt-level = 3
+
+[profile.test-run.package.zstd-sys]
+opt-level = 3
+
+[profile.release.package.zstd-sys]
 opt-level = 3
 
 # blake3 builds optimized in the dev build, its SIMD C code included. It hashes each object the analysis store writes,
