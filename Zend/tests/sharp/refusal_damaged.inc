@@ -1,7 +1,7 @@
 <?php
 
-// Each damage refusal_damaged.phpt and refusal_damaged_opcache.phpt give Shop.sharp's compiled file, and the refusal
-// each one gets from an engine that runs with $refusal_settings.
+// Each damage refusal_damaged.phpt gives Shop.sharp's compiled file, and the refusal each one gets from an engine that
+// runs with $refusal_settings.
 require __DIR__ . '/project.inc';
 
 $refusal_settings ??= [];
