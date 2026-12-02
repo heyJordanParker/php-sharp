@@ -468,8 +468,8 @@ opt-level = 3
 
 # zstd's C code builds optimized in every profile, both for crates/sharp-lean/build.rs, which compresses the law
 # checker archive mago embeds, and for mago, which unpacks it on the first compile that proves a law. A build script's
-# dependencies otherwise build at opt-level 0 in test-run and release, where that compression took 84.3 s of a clean
-# test-run build on the Mac Studio (#1478).
+# dependencies otherwise build at opt-level 0 in test-run and release. Of the build script's 84.3 s in a clean test-run
+# build on the Mac Studio, the lake build was the most, and the compression's part was 2.3 CPU-seconds (#1478).
 [profile.dev.package.zstd-sys]
 opt-level = 3
 
