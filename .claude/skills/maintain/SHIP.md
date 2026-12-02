@@ -10,7 +10,7 @@ A fix for a `blocking` issue that is green goes onto `master` in a pull request 
 
 The stack lands whole when its top pull request's run is green. When that run is red, the maintainer names the lane whose commit failed the check, and that lane fixes or reverts it on top of the stack the same tick, so the next run lands every other lane's commits. When `master`'s own CI is red, its fix lands before anything else.
 
-A change to `sharp/bin/spec` goes in a PR that carries nothing else but Markdown, which `SPEC_GUARD` requires. Open it from a branch `spec/<sha>` off `master`, created through the GitHub API, so the shared checkout never switches branch, and merge it first: until it merges, every pull request that carries the change fails `SPEC_GUARD`.
+A change to `sharp/bin/spec` goes in a PR that carries nothing else but Markdown, which `SPEC_GUARD` requires. Open it from a branch `spec/<sha>` off `master`, made and pushed from the lane's own worktree, so the shared checkout never switches branch (rulebook refuses creating a ref through the GitHub API), and merge it first: until it merges, every pull request that carries the change fails `SPEC_GUARD`.
 
 ## 1. Watch the push run
 
