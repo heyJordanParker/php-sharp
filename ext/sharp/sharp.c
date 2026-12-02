@@ -10965,6 +10965,73 @@ ZEND_FUNCTION(Sharp_Internal_processorCount)
 	RETURN_LONG(online > 0 ? online : 1);
 }
 
+/* An entry of a folder Sharp_Internal_directoryEntries reads: its name, and whether it is a folder that is not a link. */
+typedef struct {
+	zend_string *name;
+	bool folder;
+} sharp_directory_entry;
+
+/* Orders two entries by name as scandir orders them, php_stream_dirent_alphasort's strcoll. */
+static int sharp_directory_entry_order(const void *left, const void *right)
+{
+	return strcoll(ZSTR_VAL(((const sharp_directory_entry *) left)->name),
+		ZSTR_VAL(((const sharp_directory_entry *) right)->name));
+}
+
+/* Spec section 29: the entries of the folder `directory` that Sharp.IO.Files.walk lists, in the name order scandir
+ * gives, without . and .., each name mapped to true when it is a folder that is not a link. readdir gives each entry's
+ * kind in d_type, so no entry is stat'ed, and only one whose kind the file system leaves unknown is lstat'ed. A folder
+ * that can't be opened, or that open_basedir keeps out, gives null. */
+ZEND_FUNCTION(Sharp_Internal_directoryEntries)
+{
+	char *directory;
+	size_t directory_length;
+
+	ZEND_PARSE_PARAMETERS_START(1, 1)
+		Z_PARAM_PATH(directory, directory_length)
+	ZEND_PARSE_PARAMETERS_END();
+
+	DIR *folder = php_check_open_basedir(directory) == 0 ? VCWD_OPENDIR(directory) : NULL;
+	if (!folder) {
+		RETURN_NULL();
+	}
+
+	sharp_directory_entry *entries = NULL;
+	size_t count = 0, size = 0;
+	struct dirent *entry;
+	while ((entry = readdir(folder))) {
+		size_t name_length = strlen(entry->d_name);
+		if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) {
+			continue;
+		}
+		bool is_folder = entry->d_type == DT_DIR;
+		if (entry->d_type == DT_UNKNOWN) {
+			zend_string *path = zend_string_concat3(directory, directory_length, "/", 1, entry->d_name, name_length);
+			zend_stat_t status;
+			is_folder = VCWD_LSTAT(ZSTR_VAL(path), &status) == 0 && S_ISDIR(status.st_mode);
+			zend_string_release(path);
+		}
+		if (count == size) {
+			size = size ? size * 2 : 16;
+			entries = safe_erealloc(entries, size, sizeof *entries, 0);
+		}
+		entries[count++] = (sharp_directory_entry) {zend_string_init(entry->d_name, name_length, 0), is_folder};
+	}
+	closedir(folder);
+
+	if (count > 1) {
+		qsort(entries, count, sizeof *entries, sharp_directory_entry_order);
+	}
+	array_init_size(return_value, (uint32_t) count);
+	for (size_t i = 0; i < count; i++) {
+		add_assoc_bool_ex(return_value, ZSTR_VAL(entries[i].name), ZSTR_LEN(entries[i].name), entries[i].folder);
+		zend_string_release(entries[i].name);
+	}
+	if (entries) {
+		efree(entries);
+	}
+}
+
 /* Orders two values as PHP#'s < orders two values of their type, spec section 19, -1, 0 or 1: an object by the
  * operator <=> its class declares, which the bridge writes as the static op_Comparison, two tuples element by element,
  * as Rust orders tuples, two strings by their bytes, and two numbers as numbers. A null sorts before every other value,

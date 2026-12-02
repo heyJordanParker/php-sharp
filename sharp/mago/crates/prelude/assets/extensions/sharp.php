@@ -402,6 +402,15 @@ function resolve(string $host): array {}
 function processorCount(): int {}
 
 /**
+ * The entries of the folder `$directory`, in the name order `scandir` gives, without `.` and `..`, each name mapped to
+ * whether it is a folder that is not a link, or null when the folder can't be opened. It reads each entry's kind from
+ * the folder's listing, so it stats no entry. The standard library's `Files.walk` lists each folder by it.
+ *
+ * @return array<string, bool>|null
+ */
+function directoryEntries(string $directory): ?array {}
+
+/**
  * How `$left` orders against `$right`, -1, 0 or 1, as PHP#'s `<` orders two values of their type: an object by the
  * `operator <=>` its class declares, two tuples element by element, two strings by their bytes, and two numbers as
  * numbers. The standard library's `SortedMap`, `SortedSet` and `PriorityQueue` order by it when they take no comparison.
