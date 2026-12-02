@@ -214,6 +214,12 @@ def main() -> None:
         if match.group(1)[:8] in builders and len(re.findall(r"#\d+@", match.group(2))) < 2:
             deny("A lane's batch holds at least two issues (SKILL.md section 4). Brief the lane's next issue by rank, "
                  "then dispatch both as `/implement #<a>@<HH:MM> #<b>@<HH:MM>`.")
+        # A dispatch names each newest comment's time written out, never a shell variable: twice on 12-02 a brief's post
+        # and its dispatch shared one command, the gate refused it whole, and the next command's `$t` read no new comment,
+        # so a lane got `#1472@` and `#1476@` with no brief behind them.
+        if match.group(1)[:8] in builders and re.search(r"#\d+@(?!\d\d:\d\d\b)", match.group(2)):
+            deny("Write each issue's time out as `#<issue>@<HH:MM>`, read from its newest comment in a command before this "
+                 "one: post a brief in a command of its own, then dispatch.")
         if match.group(1)[:8] in builders:
             for issue in re.findall(r"#(\d+)@", match.group(2)):
                 require_fresh_ruling(issue)
