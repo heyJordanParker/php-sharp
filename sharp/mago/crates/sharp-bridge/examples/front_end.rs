@@ -10,11 +10,10 @@
 #![allow(clippy::print_stdout, clippy::expect_used, clippy::large_include_file)]
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::path::Path;
-
-use foldhash::HashSet;
 
 use mago_allocator::LocalArena;
 use mago_analyzer::Analyzer;

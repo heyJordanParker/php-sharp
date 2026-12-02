@@ -4153,9 +4153,9 @@ fn validate_provider_indices(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 pub(super) mod testing {
+    use std::collections::HashSet;
     use std::sync::LazyLock;
 
-    use foldhash::HashSet;
     use mago_allocator::LocalArena;
     use mago_codex::populator::populate_codebase;
     use mago_codex::scanner::scan_program;

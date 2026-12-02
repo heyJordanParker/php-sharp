@@ -2191,7 +2191,12 @@ impl IncrementalAnalysisService {
             .collect();
         merged_codebase.apply_patches_pass();
 
-        populate_codebase(&mut merged_codebase, &mut symbol_references, WordSet::default(), HashSet::default());
+        populate_codebase(
+            &mut merged_codebase,
+            &mut symbol_references,
+            WordSet::default(),
+            std::collections::HashSet::default(),
+        );
         let merged_aliases =
             merged_codebase.class_like_alias_declarations().map(|(alias, _, span)| (alias, span.file_id)).collect();
         let mut file_states: HashMap<FileId, Shared<FileState>> = HashMap::default();
@@ -2905,7 +2910,7 @@ impl IncrementalAnalysisService {
                 &mut merged_codebase,
                 &mut symbol_references,
                 safe_symbols,
-                HashSet::default(),
+                std::collections::HashSet::default(),
                 declared,
             );
             self.declare_body_returns(&mut merged_codebase, |_| true, &files_to_skip);
@@ -4713,7 +4718,12 @@ mod tests {
         let resolved_names = NameResolver::new(&arena).resolve(program);
         let mut codebase = scan_program(&arena, &file, program, &resolved_names, Settings::default().version);
         let mut symbol_references = SymbolReferences::new();
-        populate_codebase(&mut codebase, &mut symbol_references, WordSet::default(), HashSet::default());
+        populate_codebase(
+            &mut codebase,
+            &mut symbol_references,
+            WordSet::default(),
+            std::collections::HashSet::default(),
+        );
 
         (codebase, symbol_references)
     }

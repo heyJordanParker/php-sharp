@@ -59,7 +59,7 @@ pub fn populate_codebase(
     codebase: &mut CodebaseMetadata,
     symbol_references: &mut SymbolReferences,
     safe_symbols: WordSet,
-    safe_symbol_members: HashSet<SymbolIdentifier>,
+    safe_symbol_members: std::collections::HashSet<SymbolIdentifier, FixedState>,
 ) {
     populate_codebase_inner(codebase, symbol_references, safe_symbols, safe_symbol_members, None)
 }
@@ -74,7 +74,7 @@ pub fn populate_codebase_targeted(
     codebase: &mut CodebaseMetadata,
     symbol_references: &mut SymbolReferences,
     safe_symbols: WordSet,
-    safe_symbol_members: HashSet<SymbolIdentifier>,
+    safe_symbol_members: std::collections::HashSet<SymbolIdentifier, FixedState>,
     dirty_symbols: HashSet<SymbolIdentifier>,
 ) {
     populate_codebase_inner(codebase, symbol_references, safe_symbols, safe_symbol_members, Some(dirty_symbols))
@@ -84,7 +84,7 @@ fn populate_codebase_inner(
     codebase: &mut CodebaseMetadata,
     symbol_references: &mut SymbolReferences,
     safe_symbols: WordSet,
-    safe_symbol_members: HashSet<SymbolIdentifier>,
+    safe_symbol_members: std::collections::HashSet<SymbolIdentifier, FixedState>,
     dirty_symbols: Option<HashSet<SymbolIdentifier>>,
 ) {
     codebase.drop_modules_named_like_plain_classes();
@@ -714,7 +714,7 @@ mod tests {
             ));
         }
         let mut references = SymbolReferences::new();
-        populate_codebase(&mut codebase, &mut references, WordSet::default(), HashSet::default());
+        populate_codebase(&mut codebase, &mut references, WordSet::default(), std::collections::HashSet::default());
 
         (codebase, references)
     }
