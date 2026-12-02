@@ -1,6 +1,6 @@
 use std::sync::LazyLock;
 
-use foldhash::HashMap;
+use foldhash::fast::FixedState;
 use mago_span::Span;
 
 use mago_span::HasPosition;
@@ -44,6 +44,13 @@ mod sharp_classes;
 pub use sharp_classes::EMIT_EFFECT;
 pub use sharp_classes::PROPERTY_BEHAVIOR;
 pub use sharp_classes::STANDARD_ROOT_CLASSES;
+
+/// A map of the resolved names. Its hasher's seed is the same in every process, so a map filled the same way iterates in
+/// the same order, and the names encode to the same bytes on every run, as a [`scope::NamespaceScope`] does.
+type HashMap<K, V> = std::collections::HashMap<K, V, FixedState>;
+
+/// A set of the resolved names, hashed as [`HashMap`] is.
+type HashSet<T> = std::collections::HashSet<T, FixedState>;
 
 /// The attribute that makes a body-less static method the call of the PHP function its argument names, spec section 23,
 /// as `[Import("levenshtein")]`.
@@ -263,8 +270,8 @@ pub struct ResolvedNames<'arena> {
     /// Start offset of every name of `names` that holds the PHP a PHP# form runs as, which the checker, the analyzer
     /// and the bridge read, where the source names nothing, as at `Starter` in the pattern `Plan.Starter` and at the
     /// type parameter `T`. Empty for PHP.
-    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "foldhash::HashSet::is_empty"))]
-    unwritten: foldhash::HashSet<u32>,
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "HashSet::is_empty"))]
+    unwritten: HashSet<u32>,
 
     /// Start offset of every bare PHP# name, and of every PHP# type name that names a type parameter -> what it refers
     /// to. Empty for PHP.
@@ -292,13 +299,13 @@ pub struct ResolvedNames<'arena> {
 
     /// Declaration start offset of every PHP# local that code writes after its declaration, in a lambda or not, with a
     /// write it makes: every write [`Self::is_written`] counts but a call the binder takes as one from its name alone.
-    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "foldhash::HashSet::is_empty"))]
-    assigned_locals: foldhash::HashSet<u32>,
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "HashSet::is_empty"))]
+    assigned_locals: HashSet<u32>,
 
     /// The full name of each class-like of the file's namespace that wins over a default class-like the file names,
     /// whether the namespace holds it or not. Empty for PHP.
-    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "foldhash::HashSet::is_empty"))]
-    namespace_classes: foldhash::HashSet<&'arena [u8]>,
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "HashSet::is_empty"))]
+    namespace_classes: HashSet<&'arena [u8]>,
 }
 
 impl<'arena> ResolvedNames<'arena> {
