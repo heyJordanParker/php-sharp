@@ -1480,38 +1480,52 @@ function measure(string $root, string $work, array $examples): array
                     || (in_array($line['expect']['kind'], RUNTIME, true) && runs($block, $reads[$id][$b], $i));
             }
         }
+        // A run leaves out every error and parse line, so a variant that already leaves out each runs in the project
+        // its checked compile built, whose files a project of the run would repeat: 143 of a staging run's 679 compiles
+        // compiled such second projects, 121.5 CPU-s (#1394). Its run keeps the key `<id>/run<variant>/run`.
         if ($runs_here && $results[$id] === []) {
             foreach (variants($example, $reads[$id]) as $v => $variant) {
+                $blanked = $variant;
                 foreach ($example['blocks'] as $b => $block) {
                     foreach ($reads[$id][$b] as $i => $line) {
                         if (in_array($line['expect']['kind'], ['error', 'parse'], true)) {
-                            $variant[$b][$i] = true;
+                            $blanked[$b][$i] = true;
                         }
                     }
                 }
                 $folder = "$work/$id/run$v";
-                $files = variant_files($example, $reads[$id], $variant);
+                [$checked, $files] = $projects[$id][$v];
+                if ($blanked == $variant && isset($compiled[$checked])) {
+                    mkdir($folder, 0777, true);
+                    file_put_contents("$checked/run.php", runner($checked, $files, $harness));
+                    $runs[$id][] = [$folder, $checked];
+                    continue;
+                }
+                $files = variant_files($example, $reads[$id], $blanked);
                 write_project($root, $folder, $harness, $files);
                 file_put_contents("$folder/run.php", runner($folder, $files, $harness));
-                $runs[$id][] = [$folder, $files];
+                $runs[$id][] = [$folder, $folder];
             }
         }
     }
 
-    $run_compiles = run_all(array_merge(...array_map(static fn (array $list): array => array_combine(
-        array_column($list, 0),
-        array_map(static fn (array $run): array => $compile($run[0]), $list),
-    ), array_values($runs)), ...[[]]), $work);
+    $commands = [];
+    foreach (array_merge(...array_values($runs), ...[[]]) as [$folder, $project]) {
+        if ($folder === $project) {
+            $commands[$folder] = $compile($folder);
+        }
+    }
+    $run_compiles = run_all($commands, $work);
     $run_jobs = [];
     foreach ($runs as $id => $list) {
-        foreach ($list as [$folder, $files]) {
-            [$stdout, $stderr, $status] = $run_compiles[$folder];
+        foreach ($list as [$folder, $project]) {
+            [$stdout, $stderr, $status] = $folder === $project ? $run_compiles[$folder] : $compiled[$project];
             if ($status !== 0) {
                 $results[$id][] = 'the run, with every compile error line left out, does not compile: '
                     . implode(' ', array_column(compile_errors($stdout), 'message')) . trim(substr($stderr, -300));
                 continue;
             }
-            $run_jobs["$folder/run"] = [[PHP_BINARY, '-n', '-d', 'error_reporting=E_ALL', "$folder/run.php"], ['SHARP_SPEC_OUTCOMES' => "$folder/outcomes"]];
+            $run_jobs["$folder/run"] = [[PHP_BINARY, '-n', '-d', 'error_reporting=E_ALL', "$project/run.php"], ['SHARP_SPEC_OUTCOMES' => "$folder/outcomes"]];
         }
     }
     foreach (run_all($run_jobs, $work) as $key => [$stdout, $stderr, $status]) {
