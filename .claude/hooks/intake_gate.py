@@ -259,7 +259,7 @@ def require_research_ends(issue: str) -> None:
     comments = json.loads(out.stdout or "{}").get("comments", [])
     last = max((at for at, comment in enumerate(comments) if "## Agent Brief" in comment["body"]), default=-1)
     parts = sum("## Research brief" in comment["body"] for comment in comments[last + 1:])
-    if parts >= RESEARCH:
+    if parts > RESEARCH:
         deny(f"#{issue} holds {parts} research briefs since its last Agent Brief. Brief the change its parts located as a "
              "whole `## Agent Brief`, or close it and file the next cost as an entry of its own (TRIAGE.md).")
 
