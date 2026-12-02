@@ -199,6 +199,15 @@ def lanes():
         # builder's own claude process names its lane's worktree, so a process search here marked every lane as
         # working, and the CI and speed lanes sat idle 157 and 57 minutes unflagged (retro, 11-29).
         running = waits_on_its_run(logs[0])
+        # A builder whose turn ended on an API error has stopped, whatever background run its transcript still holds
+        # open: from 05:18Z to 06:29Z on 12-02 three lanes read "working, its run is going" through the outage, and the
+        # engine and speed lanes got no batch until 06:43Z (retro 12-02 06:3xZ, finding 1).
+        with open(logs[0], "rb") as fh:
+            fh.seek(max(0, os.path.getsize(logs[0]) - (64 << 10)))
+            tail = [row for row in fh.read().decode("utf-8", errors="replace").splitlines() if '"type":"assistant"' in row]
+        if tail and '"isApiErrorMessage":true' in tail[-1]:
+            running = False
+            stalled.append(f"{lane} stopped on an API error {idle} min ago")
         rows.append(f"  {lane:<9} {agent} {kind:<17} idle {idle} min" + (", done" if done else ", its run is going" if running else ""))
         if idle >= IDLE and not done and not running:
             stalled.append(f"{lane} idle {idle} min")
