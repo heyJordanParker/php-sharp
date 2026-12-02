@@ -128,11 +128,16 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
-      # sharp/docker/run pulls the sharp/docker image from ghcr.io, where base-images.yml pushes it.
-      - name: Log in to ghcr.io
+      # sharp/docker/run pulls the sharp/docker image from ghcr.io, where base-images.yml pushes it. sharp/bin/network
+      # logs in again when the network drops the login, as ghcr.io closed PACKAGES's on run 46834070055, and each try
+      # reads the token from the step's environment. Every job's login is this step.
+      - &log-in-to-ghcr
+        name: Log in to ghcr.io
         env:
           TOKEN: ${{ github.token }}
-        run: echo "$TOKEN" | docker login ghcr.io --username "${{ github.actor }}" --password-stdin
+        run: |
+          # shellcheck disable=SC2016 # The login's own shell reads $TOKEN, on each try.
+          sharp/bin/network bash -c 'docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"'
       # sharp/build/cargo is the CARGO_HOME of cargo in the sharp/docker image, so every build of the job reads this
       # config. Without debug info a Mago test binary holds 142 MB where it held 235, so the test binaries MAGO's slices
       # download are smaller, and a panic still names its file and line. Build scripts' dependencies take the same setting,
@@ -252,12 +257,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
-      - name: Log in to ghcr.io
-        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+      - *log-in-to-ghcr
       - name: Make the image of the engine's packages, when the registry lacks its tag
         uses: ./.github/actions/engine-packages
         with:
@@ -452,10 +452,7 @@ jobs:
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       # sharp/docker/run pulls the sharp/docker image from ghcr.io.
-      - name: Log in to ghcr.io
-        env:
-          TOKEN: ${{ github.token }}
-        run: echo "$TOKEN" | docker login ghcr.io --username "${{ github.actor }}" --password-stdin
+      - *log-in-to-ghcr
       # As PLAIN_PHP downloads it, into the checkout, which the image's container mounts.
       - name: Download the test-run mago MAGO_CHECKS built
         timeout-minutes: 1
@@ -523,10 +520,7 @@ jobs:
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       # sharp/docker/run pulls the image base-images.yml builds from ghcr.io.
-      - name: Log in to ghcr.io
-        env:
-          TOKEN: ${{ github.token }}
-        run: echo "$TOKEN" | docker login ghcr.io --username "${{ github.actor }}" --password-stdin
+      - *log-in-to-ghcr
       # A download that stalls holds its job until the job's timeout: MAGO (2/5) of run 44989865954 waited 28 minutes on
       # one, where a download takes 1 to 38 s. sharp/bin/download-artifact starts a stalled transfer again within
       # seconds, and the step stops at a limit. Of the day's 628 first tries of this 124 MB artifact, the slowest that
@@ -582,10 +576,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
-      - name: Log in to ghcr.io
-        env:
-          TOKEN: ${{ github.token }}
-        run: echo "$TOKEN" | docker login ghcr.io --username "${{ github.actor }}" --password-stdin
+      - *log-in-to-ghcr
       # The download starts a stalled transfer again and stops at a limit, as LINUX's explains. Of the day's 365 first
       # tries of these test binaries, 13 took over 60 s and the slowest 87 s, so it stops after 2 minutes.
       - name: Download BUILD_LINUX's test binaries
@@ -629,10 +620,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
-      - name: Log in to ghcr.io
-        env:
-          TOKEN: ${{ github.token }}
-        run: echo "$TOKEN" | docker login ghcr.io --username "${{ github.actor }}" --password-stdin
+      - *log-in-to-ghcr
       - *download-build-linux
       - name: Unpack BUILD_LINUX's engine and mago
         id: unpack
@@ -681,10 +669,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
-      - name: Log in to ghcr.io
-        env:
-          TOKEN: ${{ github.token }}
-        run: echo "$TOKEN" | docker login ghcr.io --username "${{ github.actor }}" --password-stdin
+      - *log-in-to-ghcr
       - *download-build-linux
       - name: Unpack BUILD_LINUX's engine and mago
         run: tar --zstd -xf "$RUNNER_TEMP/build.tar.zst"
@@ -736,10 +721,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
-      - name: Log in to ghcr.io
-        env:
-          TOKEN: ${{ github.token }}
-        run: echo "$TOKEN" | docker login ghcr.io --username "${{ github.actor }}" --password-stdin
+      - *log-in-to-ghcr
       # Only this step's CFLAGS, so mago builds without ASan.
       - name: Build with AddressSanitizer
         run: sharp/docker/run env CFLAGS="-fsanitize=address -DZEND_TRACK_ARENA_ALLOC" LDFLAGS=-fsanitize=address sharp/bin/build
@@ -782,10 +764,7 @@ jobs:
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       # sharp/docker/run pulls the sharp/docker image from ghcr.io, where base-images.yml pushes it.
-      - name: Log in to ghcr.io
-        env:
-          TOKEN: ${{ github.token }}
-        run: echo "$TOKEN" | docker login ghcr.io --username "${{ github.actor }}" --password-stdin
+      - *log-in-to-ghcr
       - name: The actions are pinned, no Dockerfile names a syntax frontend, and actionlint passes
         run: sharp/docker/run sharp/bin/check workflows
       - *cancel-failed-run

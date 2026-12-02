@@ -356,6 +356,15 @@ network_retries() {
     echo "sharp/bin/network printed '$printed' after $(< "$tries") tries of a command gh's HTTP 502 failed once, not 'try 2' after 2." >&2
     return 1
   fi
+  # The login of PACKAGES on run 46834070055, whose connection ghcr.io closed before it answered.
+  local login='Error response from daemon: Get "https://ghcr.io/v2/": Get "https://ghcr.io/token?account=heyJordanParker&client_id=docker&offline_token=true&service=ghcr.io": EOF'
+  echo 0 > "$tries"
+  status=0
+  "$root/sharp/bin/network" bash -c "$command" _ "$tries" 1 "$login" 1 > /dev/null 2>&1 || status=$?
+  if ((status != 0)) || [[ $(< "$tries") != 2 ]]; then
+    echo "sharp/bin/network exited $status after $(< "$tries") tries of a docker login the network failed once with EOF, not 0 after 2." >&2
+    return 1
+  fi
   echo 0 > "$tries"
   status=0
   "$root/sharp/bin/network" bash -c "$command" _ "$tries" 1 'No such file or directory' 3 > /dev/null 2>&1 || status=$?
