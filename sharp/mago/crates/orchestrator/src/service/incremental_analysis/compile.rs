@@ -2084,8 +2084,8 @@ impl IncrementalAnalysisService {
             self.file_states.iter().map(|(file_id, state)| (file_id, state.effect_summaries.as_slice())).collect();
         summaries.sort_unstable_by_key(|(file_id, _)| **file_id);
         let library = self.library.iter().flat_map(|library| library.effect_summaries.iter());
-        let summaries: Vec<EffectSummary> =
-            library.chain(summaries.into_iter().flat_map(|(_, summaries)| summaries.iter())).cloned().collect();
+        let summaries: Vec<&EffectSummary> =
+            library.chain(summaries.into_iter().flat_map(|(_, summaries)| summaries.iter())).collect();
 
         Effects::solve(&self.codebase, &summaries)
     }

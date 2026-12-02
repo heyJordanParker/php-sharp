@@ -541,7 +541,7 @@ impl Effects {
     /// Combines `summaries` into what each body does through every call: one solve over the strongly connected
     /// parts of the call graph, callees first, each part iterated until nothing grows.
     #[must_use]
-    pub fn solve(codebase: &CodebaseMetadata, summaries: &[EffectSummary]) -> Effects {
+    pub fn solve(codebase: &CodebaseMetadata, summaries: &[&EffectSummary]) -> Effects {
         let mut index = HashMap::default();
         for (position, summary) in summaries.iter().enumerate() {
             index.entry(summary.body).or_insert(position);
@@ -604,7 +604,7 @@ impl Effects {
         // an object is built, so a write of `this` there or in a method it calls on `this` adds no observer, and a
         // call on `this` brings in the callee's quiet items, while any other call brings in its full ones.
         let fixpoint = |full: Option<&[Vec<(Item, Origin)>]>| {
-            let mut solved: Vec<Vec<(Item, Origin)>> = summaries.iter().map(own_items).collect();
+            let mut solved: Vec<Vec<(Item, Origin)>> = summaries.iter().copied().map(own_items).collect();
             for part in strongly_connected_parts(&successors) {
                 loop {
                     let mut grew = false;
@@ -1145,7 +1145,7 @@ fn is_effect(codebase: &CodebaseMetadata, name: Word) -> bool {
 /// the body that makes it: each body's own, then each value of an undeclared plain PHP method or function a body gives
 /// a place whose function type lists effects. A lambda runs inside each call it is passed to, so its uses are each
 /// body's that walks it, and are kept once.
-fn undeclared(summaries: &[EffectSummary]) -> Vec<(Span, (Word, Word), usize)> {
+fn undeclared(summaries: &[&EffectSummary]) -> Vec<(Span, (Word, Word), usize)> {
     let own = summaries
         .iter()
         .enumerate()

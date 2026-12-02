@@ -4137,8 +4137,8 @@ impl IncrementalAnalysisService {
         );
         effect_summaries.sort_unstable_by_key(|(file_id, _)| *file_id);
         let library = self.library.iter().flat_map(|library| library.effect_summaries.iter());
-        let effect_summaries: Vec<EffectSummary> =
-            library.chain(effect_summaries.into_iter().flat_map(|(_, summaries)| summaries.iter())).cloned().collect();
+        let effect_summaries: Vec<&EffectSummary> =
+            library.chain(effect_summaries.into_iter().flat_map(|(_, summaries)| summaries.iter())).collect();
         let mut native_symbol_references = std::mem::take(&mut aggregated_result.symbol_references);
         let references =
             SymbolReferenceParts::new(&native_symbol_references, &external_symbol_references, &late_symbol_references);

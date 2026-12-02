@@ -80,7 +80,7 @@ fn main() {
         let issues: Vec<_> = issues.into_iter().chain(result.issues).collect();
 
         let forms = InlineForms::default();
-        let effects = Effects::solve(&metadata, &artifacts.effect_summaries);
+        let effects = Effects::solve(&metadata, &artifacts.effect_summaries.iter().collect::<Vec<_>>());
         let input = artifacts.into_lowering_input();
         let checked = check(&file, program, names, &input, &metadata, &effects, &forms, &issues)
             .unwrap_or_else(|refusal| panic!("{path} is accepted: {refusal:?}"));
