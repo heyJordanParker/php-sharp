@@ -609,44 +609,63 @@ fn printed(output: &Output) -> String {
     format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
 }
 
-/// `mago fix` on [`logging_workspace`] with `declarations` as its `app/Stubs/Externs.sharp`, or with no such file: the
-/// file's text after the fix, and whether `mago compile` then succeeds, with what the two commands printed.
-fn fix_declarations(declarations: Option<&str>) -> (String, bool, String) {
+/// What `mago fix` did to [`logging_workspace`] with `declarations` as its `app/Stubs/Externs.sharp`, or with no such
+/// file.
+struct FixedDeclarations {
+    /// The declarations file's text after the fix.
+    text: String,
+    /// Whether `mago fix` succeeded.
+    fixed: bool,
+    /// Whether `mago compile` then succeeded.
+    compiles: bool,
+    /// What the two commands printed.
+    printed: String,
+}
+
+/// Runs `mago fix` with `arguments` on [`logging_workspace`] with `declarations` as its declarations file, then
+/// `mago compile`.
+fn fix_declarations(declarations: Option<&str>, arguments: &[&str]) -> FixedDeclarations {
     let directory = logging_workspace();
     let root = directory.path();
     if let Some(declarations) = declarations {
         write(root, "app/Stubs/Externs.sharp", declarations);
     }
 
-    let fixed = run(root, "fix", &[]);
+    let fixed = run(root, "fix", arguments);
     let compiled = run(root, "compile", &[]);
-    let text = std::fs::read_to_string(root.join("app/Stubs/Externs.sharp")).unwrap_or_default();
 
-    (text, compiled.status.success(), printed(&fixed) + &printed(&compiled))
+    FixedDeclarations {
+        text: std::fs::read_to_string(root.join("app/Stubs/Externs.sharp")).unwrap_or_default(),
+        fixed: fixed.status.success(),
+        compiles: compiled.status.success(),
+        printed: printed(&fixed) + &printed(&compiled),
+    }
 }
 
 /// `mago fix` writes the `extern` line of each class a `missing-extern` refusal names, with its import, into the first
-/// PSR-4 folder's declarations file, which it creates, and the project then compiles.
+/// PSR-4 folder's declarations file, which it creates, so no refusal remains for `--fail-on-remaining`, and the project
+/// then compiles.
 #[test]
 fn fix_writes_the_missing_extern_lines_into_a_new_declarations_file() {
-    let (declarations, compiles, printed) = fix_declarations(None);
+    let FixedDeclarations { text, fixed, compiles, printed } = fix_declarations(None, &["--fail-on-remaining"]);
 
     assert_eq!(
-        declarations,
+        text,
         "namespace App.Stubs;\n\nimport Psr.Log.LoggerTrait;\nimport Psr.Log.NullLogger;\n\nextern LoggerTrait uses any;\nextern NullLogger uses any;\n",
         "{printed}"
     );
+    assert!(fixed, "{printed}");
     assert!(compiles, "{printed}");
 }
 
 /// `mago fix` adds the missing `extern` lines to a declarations file that exists, among the lines it holds, which stay.
 #[test]
 fn fix_adds_the_missing_extern_lines_to_the_declarations_file() {
-    let (declarations, compiles, printed) =
-        fix_declarations(Some("namespace App.Stubs;\n\nimport Psr.Log.LogLevel;\n\nextern LogLevel uses none;\n"));
+    let FixedDeclarations { text, compiles, printed, .. } =
+        fix_declarations(Some("namespace App.Stubs;\n\nimport Psr.Log.LogLevel;\n\nextern LogLevel uses none;\n"), &[]);
 
     assert_eq!(
-        declarations,
+        text,
         "namespace App.Stubs;\n\nimport Psr.Log.LogLevel;\nimport Psr.Log.LoggerTrait;\nimport Psr.Log.NullLogger;\n\nextern LogLevel uses none;\nextern LoggerTrait uses any;\nextern NullLogger uses any;\n",
         "{printed}"
     );

@@ -126,6 +126,7 @@ impl BaselineReportingArgs {
     ///
     /// A [`BaselineIssueProcessor`] configured with all the baseline and reporting
     /// options from this argument set.
+    #[allow(clippy::too_many_arguments)]
     pub fn get_processor(
         &self,
         color_choice: ColorChoice,
