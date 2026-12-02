@@ -92,7 +92,10 @@ jobs:
           # master holds past the newest public release's tag is one landing, since only LAND moves master, to its
           # staging run's commit. A tag whose release stayed a draft shipped nothing: counted from the newest tag,
           # v0.8.55's, whose PUBLISH failed (#1111), master held 2 landings where 3 were unreleased, and no release
-          # started. The release group keeps the run in progress, and the newest run waiting replaces an older one.
+          # started. The release group keeps the run in progress, and the newest run waiting replaces an older one. It
+          # also runs while a staging run hasn't landed, so the landings master already holds release without waiting for
+          # that run: of the 162 Queue runs between a merge and its release's dispatch on 12-01, 59 ended on a staging run
+          # not yet landed, and 18 of the day's 40 merges waited over 10 minutes for their release (#1454).
           release() {
             local tags newest commit landings needed
             tags=$(git ls-remote --tags origin 'refs/tags/v*')
@@ -145,6 +148,7 @@ jobs:
             --jq '.[] | select(.status != "completed") | .databaseId'); do
             if ! landed "$run"; then
               echo "Staging run $run hasn't landed, so the next batch waits for it."
+              release 2
               exit 0
             fi
           done
@@ -158,6 +162,7 @@ jobs:
                 --limit 1 --json status,url --jq '.[0] | "\(.status) \(.url)"')
               if [[ $status != completed ]] && ! landed "${run##*/}"; then
                 echo "staging's run of $staging hasn't landed, so the next batch waits for it."
+                release 2
                 exit 0
               fi
               jq -r '.commits[] | select((.parents | length) == 2 and (.commit.message | startswith("Merge pull request #")))
