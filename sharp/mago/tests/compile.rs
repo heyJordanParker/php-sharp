@@ -667,14 +667,12 @@ fn a_body_edit_in_a_project_with_a_host_analyzes_the_edited_file_alone_and_compi
     assert_eq!((reported, compiled), compiled_from_scratch(root));
 }
 
-/// After a signature edit of `app/Word.sharp`, the compile over the saved state analyzes again every file of the pass in
-/// which the host's hook read `App\Word`, for `app/Caller.sharp`, whose code names nothing of it: a host can answer any
-/// later file of its pass from what it read. The hook sees the new declaration. `App\Caller` is lowered again while it
-/// is unchanged, and its members, its own `call` and the generated `parse`, are written as a compile from scratch
-/// writes them.
+/// After a signature edit of `app/Word.sharp`, the compile over the saved state analyzes again the edited file and
+/// `app/Caller.sharp`, whose code names nothing of `App\Word` but whose hook read it, and no other file. The hook sees
+/// the new declaration. `App\Caller` is lowered again while it is unchanged, and its members, its own `call` and the
+/// generated `parse`, are written as a compile from scratch writes them.
 #[test]
-fn a_signature_edit_in_a_project_with_a_host_analyzes_every_file_of_the_pass_that_read_it_and_compiles_as_from_scratch()
-{
+fn a_signature_edit_in_a_project_with_a_host_analyzes_again_only_the_files_that_read_it_and_compiles_as_from_scratch() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
     common::require_php_sdk(repository);
     let one = "namespace App;\n\npublic class Word\n{\n    public static string text() => \"word\";\n}\n";
@@ -691,9 +689,9 @@ fn a_signature_edit_in_a_project_with_a_host_analyzes_every_file_of_the_pass_tha
     let mut seen: Vec<String> = read(root, "host.log").lines().map(str::to_owned).collect();
     seen.sort();
 
-    assert_eq!(seen.len(), 5, "{seen:?}");
+    assert_eq!(seen.len(), 2, "{seen:?}");
     assert!(seen[0].starts_with("app/Caller.sharp reads ") && !before.contains(&seen[0]), "{seen:?} after {before}");
-    assert_eq!(seen[1..], ["app/Legacy.php", "app/Order.sharp", "app/Word.sharp", "vendor/acme/money/src/Money.sharp"]);
+    assert_eq!(seen[1..], ["app/Word.sharp"]);
     assert!(compiled.iter().any(|(name, _)| name == Path::new("app/Caller.sharpc")), "{compiled:?}");
     assert_eq!((reported, compiled), compiled_from_scratch(root));
 }
@@ -959,12 +957,10 @@ fn a_compile_the_refining_hosts_take_over_reports_what_a_compile_with_them_from_
     assert!(reported.iter().any(|line| line.contains("app/Reader.sharp")), "{reported:?}");
 }
 
-/// An extension host whose after-file hook keeps, in a field, the classes that have a method named `owner…`, as a rule
-/// keeps a listing it read for one file and answers each later file of the analysis from it. It reads the listing
-/// again once the codebase's generation changes. In a file whose code holds `owners: <Class>` it reports an error
-/// saying whether `<Class>` is owned. It appends `seen <file>` to `host.log` for each file it sees, and `read <file>`
-/// for the file it read the listing in.
-const HOST_KEEPING_THE_OWNERS: &str = r#"<?php
+/// An extension host whose after-file hook, in a file whose code holds `owners: <Class>`, lists the classes that have a
+/// method named `owner…` for that file and reports an error saying whether `<Class>` is owned. It appends `seen <file>`
+/// to `host.log` for each file it sees, and `read <file>` for each file it lists the owners for.
+const HOST_LISTING_THE_OWNERS: &str = r#"<?php
 
 declare(strict_types=1);
 
@@ -981,16 +977,11 @@ use Mago\Sdk\SourceLocation;
 use Mago\Sdk\Span;
 use Mago\Sdk\Worker;
 
-final class KeepsTheOwners implements Plugin, AfterFileAnalysisHook
+final class ListsTheOwners implements Plugin, AfterFileAnalysisHook
 {
-    /** @var array<string, true> */
-    private array $owned = [];
-
-    private ?int $generation = null;
-
     public function getDefinition(): PluginDefinition
     {
-        return new PluginDefinition('owners', 'Owners', 'Keeps the classes that have an owner method.');
+        return new PluginDefinition('owners', 'Owners', 'Lists the classes that have an owner method.');
     }
 
     public function register(PluginRegistry $registry): void
@@ -1013,18 +1004,15 @@ final class KeepsTheOwners implements Plugin, AfterFileAnalysisHook
             return;
         }
 
-        if ($this->generation !== $context->codebase->generation()) {
-            $this->generation = $context->codebase->generation();
-            $this->owned = [];
-            foreach ($context->codebase->findMethods(name: 'owner*', fields: MethodFields::NAMES) as $method) {
-                $this->owned[strtolower($method->method->class)] = true;
-            }
-            file_put_contents('host.log', "read {$file}\n", FILE_APPEND);
+        $owners = [];
+        foreach ($context->codebase->findMethods(name: 'owner*', fields: MethodFields::NAMES) as $method) {
+            $owners[strtolower($method->method->class)] = true;
         }
+        file_put_contents('host.log', "read {$file}\n", FILE_APPEND);
 
         $start = $marker + strlen('owners: ');
         $class = str_replace('.', '\\', substr($contents, $start, strcspn($contents, '"', $start)));
-        $owned = array_key_exists(strtolower($class), $this->owned) ? 'is' : 'is not';
+        $owned = array_key_exists(strtolower($class), $owners) ? 'is' : 'is not';
         $context->report(Level::Error, 'owned', Issue::at(
             "`{$class}` {$owned} owned.",
             new SourceLocation($file, new Span($marker, $start)),
@@ -1032,7 +1020,7 @@ final class KeepsTheOwners implements Plugin, AfterFileAnalysisHook
     }
 }
 
-(new Worker(new Extension('owners', 'Owners', '0.0.0', analyzerPlugins: [new KeepsTheOwners()])))->run();
+(new Worker(new Extension('owners', 'Owners', '0.0.0', analyzerPlugins: [new ListsTheOwners()])))->run();
 "#;
 
 /// `app/<class>.sharp`, whose one method is named `ownerAccount` when `owned`, else `account`, with `total` after it.
@@ -1047,17 +1035,17 @@ fn report(class: &str, marker: &str) -> String {
     format!("namespace App;\n\npublic class {class}\n{{\n    public static string marker() => \"{marker}\";\n}}\n")
 }
 
-/// A project with the host of [`HOST_KEEPING_THE_OWNERS`], `App\Cart` owned and `App\Invoice` not, and two reports
+/// A project with the host of [`HOST_LISTING_THE_OWNERS`], `App\Cart` owned and `App\Invoice` not, and two reports
 /// whose code names neither: `app/CartReport.sharp` asks whether `App\Cart` is owned, and `app/InvoiceReport.sharp`
 /// asks of `App\Invoice`.
-fn project_with_a_host_keeping_the_owners() -> tempfile::TempDir {
+fn project_with_a_host_listing_the_owners() -> tempfile::TempDir {
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     write(root, "app/Cart.sharp", &owned_model("Cart", true, false));
     write(root, "app/Invoice.sharp", &owned_model("Invoice", false, false));
     write(root, "app/CartReport.sharp", &report("CartReport", "owners: App.Cart"));
     write(root, "app/InvoiceReport.sharp", &report("InvoiceReport", "owners: App.Invoice"));
-    write(root, "tools/host.php", HOST_KEEPING_THE_OWNERS);
+    write(root, "tools/host.php", HOST_LISTING_THE_OWNERS);
     write(
         root,
         "mago.toml",
@@ -1076,14 +1064,13 @@ fn host_log(root: &Path) -> Vec<String> {
     lines
 }
 
-/// The host reads the listing in whichever report the hosts' pass analyzes first, and answers the other from the
-/// listing it kept. An edit that leaves the listing as it was runs neither report again, and one that changes it runs
-/// both, and each compile reports what a compile from scratch reports.
+/// The host lists the owners in each report. An edit that leaves the listing as it was runs neither report again, and
+/// one that changes it runs both, and each compile reports what a compile from scratch reports.
 #[test]
 fn every_file_a_host_listing_answered_runs_again_when_the_listing_changes_and_none_when_it_stays() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
     common::require_php_sdk(repository);
-    let directory = project_with_a_host_keeping_the_owners();
+    let directory = project_with_a_host_listing_the_owners();
     let root = directory.path();
     compile_counting_analyzed(root);
     host_log(root);
@@ -1104,31 +1091,29 @@ fn every_file_a_host_listing_answered_runs_again_when_the_listing_changes_and_no
     assert!(seen.contains(&"seen app/InvoiceReport.sharp".to_owned()), "{seen:?}");
 }
 
-/// The host reads the listing in one report and answers the other from it. `lose` makes the reading report stop
-/// reading it. A later change to the listing then reaches the other report, and the compile reports what a compile
-/// from scratch reports.
+/// The host lists the owners in each report. `lose` makes `app/InvoiceReport.sharp` stop reading the listing. A later
+/// change to the listing then reaches `app/CartReport.sharp`, and the compile reports what a compile from scratch
+/// reports.
 fn a_host_listing_reaches_the_other_file_after_its_reader(lose: fn(&Path, &str)) {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
     common::require_php_sdk(repository);
-    let directory = project_with_a_host_keeping_the_owners();
+    let directory = project_with_a_host_listing_the_owners();
     let root = directory.path();
     compile_counting_analyzed(root);
     let readers: Vec<String> =
         host_log(root).iter().filter_map(|line| line.strip_prefix("read ").map(str::to_owned)).collect();
-    let [reader] = readers.as_slice() else { panic!("one report read the owners: {readers:?}") };
-    let (other, model, owned, answer) = if reader == "app/InvoiceReport.sharp" {
-        ("app/CartReport.sharp", "Cart", false, "`App\\Cart` is not owned.")
-    } else {
-        ("app/InvoiceReport.sharp", "Invoice", true, "`App\\Invoice` is owned.")
-    };
+    assert_eq!(readers, ["app/CartReport.sharp", "app/InvoiceReport.sharp"], "each report reads the owners");
 
-    lose(root, reader);
+    lose(root, "app/InvoiceReport.sharp");
     compile_counting_analyzed(root);
-    write(root, &format!("app/{model}.sharp"), &owned_model(model, owned, false));
+    write(root, "app/Cart.sharp", &owned_model("Cart", false, false));
     let (changed, _) = compile_counting_analyzed(root);
 
-    assert_eq!(changed, compiled_from_scratch(root).0, "{reader} read the listing first");
-    assert!(changed.iter().any(|line| line.contains(other) && line.contains(answer)), "{changed:?}");
+    assert_eq!(changed, compiled_from_scratch(root).0);
+    assert!(
+        changed.iter().any(|line| line.contains("app/CartReport.sharp") && line.contains("`App\\Cart` is not owned.")),
+        "{changed:?}"
+    );
 }
 
 #[test]
@@ -1146,11 +1131,10 @@ fn a_host_listing_reaches_the_other_file_after_its_reader_is_deleted() {
     });
 }
 
-/// An extension host whose after-file hook keeps, in a field, the parents of each class it read, as a rule keeps a
-/// class it read for one file and answers each later file of the analysis from it. It reads them again once the
-/// codebase's generation changes. In a file whose code holds `extends: <Class> <Parent>` it reports an error saying
-/// whether `<Class>` extends `<Parent>`, and it appends `seen <file>` to `host.log` for each file it sees.
-const HOST_KEEPING_THE_PARENTS: &str = r#"<?php
+/// An extension host whose after-file hook, in a file whose code holds `extends: <Class> <Parent>`, reads `<Class>`'s
+/// parents for that file and reports an error saying whether `<Class>` extends `<Parent>`. It appends `seen <file>` to
+/// `host.log` for each file it sees.
+const HOST_READING_THE_PARENTS: &str = r#"<?php
 
 declare(strict_types=1);
 
@@ -1166,16 +1150,11 @@ use Mago\Sdk\SourceLocation;
 use Mago\Sdk\Span;
 use Mago\Sdk\Worker;
 
-final class KeepsTheParents implements Plugin, AfterFileAnalysisHook
+final class ReadsTheParents implements Plugin, AfterFileAnalysisHook
 {
-    /** @var array<string, array<string, true>> */
-    private array $parents = [];
-
-    private ?int $generation = null;
-
     public function getDefinition(): PluginDefinition
     {
-        return new PluginDefinition('parents', 'Parents', 'Keeps the parents of each class it read.');
+        return new PluginDefinition('parents', 'Parents', 'Reads the parents of the class a file names.');
     }
 
     public function register(PluginRegistry $registry): void
@@ -1198,22 +1177,14 @@ final class KeepsTheParents implements Plugin, AfterFileAnalysisHook
             return;
         }
 
-        if ($this->generation !== $context->codebase->generation()) {
-            $this->generation = $context->codebase->generation();
-            $this->parents = [];
-        }
-
         $start = $marker + strlen('extends: ');
         [$class, $parent] = explode(' ', str_replace('.', '\\', substr($contents, $start, strcspn($contents, '"', $start))), 2);
-        $key = strtolower($class);
-        if (!array_key_exists($key, $this->parents)) {
-            $this->parents[$key] = [];
-            foreach ($context->codebase->getClass($class)?->parentClasses ?? [] as $read) {
-                $this->parents[$key][strtolower($read)] = true;
-            }
+        $parents = [];
+        foreach ($context->codebase->getClass($class)?->parentClasses ?? [] as $read) {
+            $parents[strtolower($read)] = true;
         }
 
-        $extends = array_key_exists(strtolower($parent), $this->parents[$key]) ? 'extends' : 'does not extend';
+        $extends = array_key_exists(strtolower($parent), $parents) ? 'extends' : 'does not extend';
         $context->report(Level::Error, 'extends', Issue::at(
             "`{$class}` {$extends} `{$parent}`.",
             new SourceLocation($file, new Span($marker, $start)),
@@ -1221,7 +1192,7 @@ final class KeepsTheParents implements Plugin, AfterFileAnalysisHook
     }
 }
 
-(new Worker(new Extension('parents', 'Parents', '0.0.0', analyzerPlugins: [new KeepsTheParents()])))->run();
+(new Worker(new Extension('parents', 'Parents', '0.0.0', analyzerPlugins: [new ReadsTheParents()])))->run();
 "#;
 
 /// `app/Shipment.sharp`, extending `parent`, with `total` returning `returned`.
@@ -1231,9 +1202,9 @@ fn shipment(parent: &str, returned: &str) -> String {
     )
 }
 
-/// The host reads `App\Shipment`'s parents in whichever of two reports the hosts' pass analyzes first, and answers the
-/// other from the parents it kept. Neither report names `Shipment` in its code. A body edit of `Shipment` runs neither
-/// report again, and a change of its parent runs both, and each compile reports what a compile from scratch reports.
+/// The host reads `App\Shipment`'s parents in each of two reports, neither of which names `Shipment` in its code. A
+/// body edit of `Shipment` runs neither report again, and a change of its parent runs both, and each compile reports
+/// what a compile from scratch reports.
 #[test]
 fn every_file_a_host_class_answer_reached_runs_again_when_the_class_changes_parent_and_none_after_a_body_edit() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -1245,7 +1216,7 @@ fn every_file_a_host_class_answer_reached_runs_again_when_the_class_changes_pare
     write(root, "app/Shipment.sharp", &shipment("Base", "1"));
     write(root, "app/Billing.sharp", &report("Billing", "extends: App.Shipment App.Base"));
     write(root, "app/Packing.sharp", &report("Packing", "extends: App.Shipment App.Base"));
-    write(root, "tools/host.php", HOST_KEEPING_THE_PARENTS);
+    write(root, "tools/host.php", HOST_READING_THE_PARENTS);
     write(
         root,
         "mago.toml",
