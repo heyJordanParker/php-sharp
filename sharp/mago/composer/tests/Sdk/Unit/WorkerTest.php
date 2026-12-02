@@ -16,12 +16,16 @@ use Mago\Sdk\Analyzer\CodebaseScanContext;
 use Mago\Sdk\Analyzer\CodebaseScanHook;
 use Mago\Sdk\Analyzer\InitializationContext;
 use Mago\Sdk\Analyzer\InitializationHook;
+use Mago\Sdk\Analyzer\Metadata\MemberIdentifier;
+use Mago\Sdk\Analyzer\Metadata\MethodMetadataProjection;
 use Mago\Sdk\Analyzer\MethodCallAnalysisHook;
 use Mago\Sdk\Analyzer\MethodTarget;
 use Mago\Sdk\Analyzer\NodeAnalysisContext;
 use Mago\Sdk\Analyzer\Plugin;
 use Mago\Sdk\Analyzer\PluginDefinition;
 use Mago\Sdk\Analyzer\PluginRegistry;
+use Mago\Sdk\Analyzer\Type\FunctionLikeIdentifier;
+use Mago\Sdk\Analyzer\Type\FunctionLikeKind;
 use Mago\Sdk\Exception\InvalidArgumentException;
 use Mago\Sdk\Extension;
 use Mago\Sdk\Internal\Analyzer\Protocol;
@@ -594,14 +598,35 @@ final class WorkerTest extends TestCase
         $message->writeU64(self::GENERATION);
         $message->writeU8(Protocol::FIND_METHODS);
         $message->writeU32(0);
-        $message->writeLength(1);
-        $message->writeBytes(self::ROUTE_CLASS);
-        $message->writeBytes(self::ROUTE_METHOD);
-        // The method's function-like identifier: kind 2, a method, of a plain PHP class, rule 0.
-        $message->writeU8(2);
-        $message->writeBytes(self::ROUTE_CLASS);
-        $message->writeBytes(self::ROUTE_METHOD);
-        $message->writeU8(0);
+        $message->writeValues([[new MethodMetadataProjection(
+            method: new MemberIdentifier(self::ROUTE_CLASS, self::ROUTE_METHOD),
+            identifier: new FunctionLikeIdentifier(FunctionLikeKind::Method, self::ROUTE_METHOD, self::ROUTE_CLASS),
+            fields: 0,
+            name: null,
+            originalName: null,
+            location: null,
+            nameLocation: null,
+            parameters: null,
+            declaredReturnType: null,
+            returnType: null,
+            templates: null,
+            attributes: null,
+            thrownTypes: null,
+            assertions: null,
+            ifTrueAssertions: null,
+            ifFalseAssertions: null,
+            assertionsInferred: null,
+            globalsAccessed: null,
+            hasDocblock: null,
+            flags: null,
+            availableVersions: null,
+            visibility: null,
+            final: null,
+            abstract: null,
+            static: null,
+            constructor: null,
+            whereConstraints: null,
+        )]]);
 
         return $message->finish();
     }

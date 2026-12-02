@@ -1182,7 +1182,7 @@ final class TypeCodec
         };
     }
 
-    public static function readFunctionLikeIdentifier(ValueReader $reader): FunctionLikeIdentifier
+    private static function readFunctionLikeIdentifier(ValueReader $reader): FunctionLikeIdentifier
     {
         return match ($kind = $reader->readU8()) {
             1 => new FunctionLikeIdentifier(FunctionLikeKind::Function_, $reader->readBytes()),
