@@ -355,7 +355,7 @@ fn checked_file_with_effects<R>(
     assert!(leaks.is_empty(), "A `.sharp` message speaks PHP#.\n{}", leaks.join("\n"));
 
     // The library is scanned, not analyzed, so only the file's own bodies have effects.
-    let effects = Effects::solve(&metadata, &artifacts.effect_summaries);
+    let effects = Effects::solve(&metadata, &artifacts.effect_summaries.iter().collect::<Vec<_>>());
     let input = artifacts.into_lowering_input();
     match check(file, program, names, &input, &metadata, &effects, forms, &issues) {
         Ok(checked) => Ok(then(&checked, &metadata, &effects)),

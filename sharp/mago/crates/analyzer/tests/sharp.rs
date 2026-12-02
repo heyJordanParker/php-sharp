@@ -29602,7 +29602,7 @@ fn summarized(files: &[(&'static str, &'static str)]) -> (CodebaseMetadata, Vec<
 /// it has one.
 fn effect_issues(files: &[(&'static str, &'static str)]) -> Vec<String> {
     let (codebase, summaries) = summarized(files);
-    let issues = Effects::solve(&codebase, &summaries).issues(&codebase);
+    let issues = Effects::solve(&codebase, &summaries.iter().collect::<Vec<_>>()).issues(&codebase);
     assert_speaks_sharp(files.iter().map(|(name, _)| *name), issues.iter());
 
     issues
@@ -32900,7 +32900,7 @@ fn a_getter_building_and_changing_a_new_object_passes() {
     let (codebase, summaries) = summarized(&[page, builder]);
     let add = FunctionLikeIdentifier::Method(word(b"App\\Shop\\Builder"), word(b"add"));
     assert_eq!(
-        Effects::solve(&codebase, &summaries).impurity(&codebase, &add).as_deref(),
+        Effects::solve(&codebase, &summaries.iter().collect::<Vec<_>>()).impurity(&codebase, &add).as_deref(),
         Some("changes `this.text`"),
         "the getter calls a method that changes its object, and the object is the getter's own"
     );
@@ -35108,7 +35108,7 @@ fn an_effect_object_is_an_ordinary_parameter_and_return_type() {
 
     assert_eq!(issues(stamp, &[instant]), Vec::<String>::new());
     let (codebase, summaries) = summarized(&[stamp, instant, BUILTINS]);
-    let effects = Effects::solve(&codebase, &summaries);
+    let effects = Effects::solve(&codebase, &summaries.iter().collect::<Vec<_>>());
     let method = |name: &[u8]| FunctionLikeIdentifier::Method(word(b"App\\Shop\\Stamp"), word(name));
     let clock = Some(vec![word("Sharp\\Time\\Clock")]);
     assert_eq!(effects.function_effects(&codebase, &method(b"stampedWith")), clock, "a parameter");
@@ -35262,7 +35262,7 @@ fn a_recursive_pair_of_methods_solves_without_looping() {
         ]
     );
     let (codebase, summaries) = summarized(&files);
-    let effects = Effects::solve(&codebase, &summaries);
+    let effects = Effects::solve(&codebase, &summaries.iter().collect::<Vec<_>>());
     let even = FunctionLikeIdentifier::Method(word(b"App\\Shop\\Tree"), word(b"even"));
     assert_eq!(
         effects.impurity(&codebase, &even).as_deref(),
@@ -35296,7 +35296,7 @@ fn the_files_a_call_reaches_are_its_methods_its_overrides_and_its_accessors() {
         "namespace App.Shop;\n\npublic class Till\n{\n    private int rung = 0;\n\n    public int ring(Base item, Stock stock) => item.price() + stock.count + this.add() + Opened.at;\n\n    public int add()\n    {\n        this.rung += 1;\n        return this.rung;\n    }\n}\n",
     );
     let (codebase, summaries) = summarized(&[base, sale, stock, opened, till, CLOCK_STUB, NOW]);
-    let effects = Effects::solve(&codebase, &summaries);
+    let effects = Effects::solve(&codebase, &summaries.iter().collect::<Vec<_>>());
     let file = |class: &[u8]| codebase.get_class_like(word(class)).expect("the class is declared").span.file_id;
     let method = |name: &[u8]| FunctionLikeIdentifier::Method(word(b"App\\Shop\\Till"), word(name));
 
@@ -36947,7 +36947,7 @@ fn emit_has_the_effect_events() {
     let (codebase, summaries) = summarized(&[checkout, order_event, order_paid]);
     let broadcast = FunctionLikeIdentifier::Method(word(b"App\\Shop\\Checkout"), word(b"broadcast"));
     assert_eq!(
-        Effects::solve(&codebase, &summaries).function_effects(&codebase, &broadcast),
+        Effects::solve(&codebase, &summaries.iter().collect::<Vec<_>>()).function_effects(&codebase, &broadcast),
         Some(vec![word("Sharp\\Events")])
     );
     assert_eq!(
