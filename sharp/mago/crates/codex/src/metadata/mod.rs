@@ -2,7 +2,8 @@ use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::collections::hash_map::Entry;
 
-use foldhash::fast::FixedState;
+use mago_hash::HashMap;
+use mago_hash::HashSet;
 use mago_word::StableMap;
 
 use mago_database::file::DevPackage;
@@ -80,13 +81,6 @@ pub mod shared;
 pub mod ttype;
 pub mod version_constraint;
 
-/// A map of the codebase. Its hasher's seed is the same in every process, so a map filled the same way iterates in the
-/// same order, and the codebase encodes to the same bytes on every run, as a [`WordMap`] does.
-type HashMap<K, V> = std::collections::HashMap<K, V, FixedState>;
-
-/// A set of the codebase, hashed as [`HashMap`] is.
-type HashSet<T> = std::collections::HashSet<T, FixedState>;
-
 /// Lightweight set of keys extracted from a per-file [`CodebaseMetadata`].
 ///
 /// Used by the incremental engine to efficiently remove a file's contributions from the
@@ -149,7 +143,7 @@ pub struct CodebaseMetadata {
     /// Map from a function/method identifier tuple `(scope_id, function_id)` to its metadata (`FunctionLikeMetadata`).
     /// `scope_id` is the FQCN for methods or often `Word::empty()` for global functions. Each copy of the codebase
     /// shares an entry until it changes it.
-    pub function_likes: StableMap<(Word, Word), Shared<FunctionLikeMetadata>, foldhash::fast::FixedState>,
+    pub function_likes: StableMap<(Word, Word), Shared<FunctionLikeMetadata>>,
     /// Stores the kind (Class, Interface, etc.) for every known symbol FQCN.
     pub symbols: Symbols,
     /// Map from global constant FQN (`Word`) to its metadata (`ConstantMetadata`).
@@ -158,12 +152,12 @@ pub struct CodebaseMetadata {
     /// of it in the order [`ExternMetadata`] sorts them. The first one declares the target, and each later one is a
     /// duplicate.
     #[cfg_attr(feature = "serde", serde(default))]
-    pub externs: StableMap<(Word, Word), Vec<ExternMetadata>, foldhash::fast::FixedState>,
+    pub externs: StableMap<(Word, Word), Vec<ExternMetadata>>,
     /// The method or function a PHP# caller sees for each plain PHP method and function whose `extern` line states its
     /// signature, spec section 23: its own, with the line's parameters and return type. Keyed as `function_likes` keys
     /// it, and made again on each population.
     #[cfg_attr(feature = "serde", serde(default))]
-    pub extern_signatures: StableMap<(Word, Word), Shared<FunctionLikeMetadata>, foldhash::fast::FixedState>,
+    pub extern_signatures: StableMap<(Word, Word), Shared<FunctionLikeMetadata>>,
     /// Every PHP# module, spec section 32, in the order [`ModuleMetadata`] sorts them.
     #[cfg_attr(feature = "serde", serde(default))]
     pub modules: Vec<ModuleMetadata>,
@@ -240,7 +234,7 @@ pub struct CodebaseMetadata {
 pub struct CodebaseEntries {
     class_likes: WordMap<Shared<ClassLikeMetadata>>,
     scanned_class_likes: WordMap<Shared<ClassLikeMetadata>>,
-    function_likes: StableMap<(Word, Word), Shared<FunctionLikeMetadata>, foldhash::fast::FixedState>,
+    function_likes: StableMap<(Word, Word), Shared<FunctionLikeMetadata>>,
 }
 
 impl CodebaseEntries {
@@ -2214,8 +2208,8 @@ impl CodebaseMetadata {
         &mut self,
         diff: &CodebaseDiff,
         references: &SymbolReferences,
-        read: &std::collections::HashSet<SymbolIdentifier, foldhash::fast::FixedState>,
-        file_reads: &[(Word, &std::collections::HashSet<SymbolIdentifier, foldhash::fast::FixedState>)],
+        read: &HashSet<SymbolIdentifier>,
+        file_reads: &[(Word, &HashSet<SymbolIdentifier>)],
     ) -> (WordSet, bool) {
         let (invalid_symbols, partially_invalid, invalid_files, read_invalid) =
             references.get_invalid_symbols(self, diff, read, file_reads);
@@ -3300,13 +3294,9 @@ fn template_types<'metadata>(template: &'metadata GenericTemplate, unions: &mut 
 /// entries land in one gap of the others and move only the entries after them, where sorting the whole on each of the
 /// project's files made merging them quadratic.
 /// Whether `a` and `b` hold the same keys, each with the same copy of its entry.
-fn same_copies<K, T, S>(
-    a: &std::collections::HashMap<K, Shared<T>, S>,
-    b: &std::collections::HashMap<K, Shared<T>, S>,
-) -> bool
+fn same_copies<K, T>(a: &HashMap<K, Shared<T>>, b: &HashMap<K, Shared<T>>) -> bool
 where
     K: Eq + std::hash::Hash,
-    S: std::hash::BuildHasher,
 {
     a.len() == b.len() && a.iter().all(|(key, entry)| b.get(key).is_some_and(|other| Shared::ptr_eq(entry, other)))
 }

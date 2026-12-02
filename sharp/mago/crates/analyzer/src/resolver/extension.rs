@@ -2,7 +2,6 @@
 
 use std::borrow::Cow;
 
-use foldhash::HashMap;
 use mago_codex::identifier::method::MethodIdentifier;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::flags::MetadataFlags;
@@ -17,6 +16,7 @@ use mago_codex::ttype::comparator::union_comparator;
 use mago_codex::ttype::template::TemplateResult;
 use mago_codex::ttype::template::inferred_type_replacer;
 use mago_codex::ttype::union::TUnion;
+use mago_hash::HashMap;
 use mago_names::short_name;
 use mago_reporting::Annotation;
 use mago_reporting::Issue;

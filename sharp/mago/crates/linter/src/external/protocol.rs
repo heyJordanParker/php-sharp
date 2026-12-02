@@ -1,7 +1,6 @@
 //! The linter's messages to and from an extension host: each a list of engine values, one per field, that starts with
 //! the protocol's name, `linter`, and the message kind.
 
-use std::collections::HashSet;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -15,6 +14,8 @@ use mago_extension::ValueWriter;
 use mago_extension::source::NO_NODE;
 use mago_extension::source::SourceSnapshot;
 use mago_extension::source::write_node_kind_values;
+use mago_hash::HashSet;
+use mago_hash::HashSetExt;
 use mago_names::ResolvedNames;
 use mago_php_version::PHPVersion;
 use mago_reporting::Annotation;

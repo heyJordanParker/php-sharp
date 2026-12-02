@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
-use foldhash::HashMap;
 use indexmap::IndexMap;
+use mago_hash::HashMap;
 
 use mago_algebra::clause::Clause;
 use mago_codex::ttype::TType;

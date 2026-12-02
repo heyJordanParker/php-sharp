@@ -1,4 +1,5 @@
 use mago_allocator::LocalArena;
+use mago_allocator::collections::FixedState;
 use mago_allocator::collections::HashSet;
 use mago_span::HasSpan;
 use schemars::JsonSchema;
@@ -261,8 +262,8 @@ struct HalsteadMetrics {
 
 #[inline]
 fn gather_and_compute_halstead<'arena>(arena: &'arena LocalArena, node: Node<'_, 'arena>) -> HalsteadMetrics {
-    let mut operators = HashSet::new_in(arena);
-    let mut operands = HashSet::new_in(arena);
+    let mut operators = HashSet::with_hasher_in(FixedState::default(), arena);
+    let mut operands = HashSet::with_hasher_in(FixedState::default(), arena);
     let mut total_operators = 0;
     let mut total_operands = 0;
 

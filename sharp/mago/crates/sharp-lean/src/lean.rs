@@ -12,12 +12,12 @@ use std::path::PathBuf;
 use std::time::Duration;
 use std::time::Instant;
 
-use foldhash::HashMap;
-use foldhash::HashSet;
 use mago_codex::graph::strongly_connected_parts;
 use mago_database::error::DatabaseError;
 use mago_database::error::IOAction;
 use mago_database::file::FileId;
+use mago_hash::HashMap;
+use mago_hash::HashSet;
 use mago_reporting::Issue;
 use mago_reporting::IssueCollection;
 use serde::Deserialize;

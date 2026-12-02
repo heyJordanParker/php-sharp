@@ -7,8 +7,6 @@
 #![allow(clippy::big_endian_bytes, clippy::little_endian_bytes)]
 
 use std::borrow::Borrow;
-use std::collections::HashMap;
-use std::collections::HashSet;
 use std::ffi::OsString;
 use std::io;
 use std::mem::offset_of;
@@ -25,6 +23,9 @@ use mago_database::error::DatabaseError;
 use mago_database::error::IOAction;
 use mago_database::file::File;
 use mago_database::file::nanos_since_epoch;
+use mago_hash::HashMap;
+use mago_hash::HashSet;
+use mago_hash::HashSetExt;
 use mago_word::Word;
 use xxhash_rust::xxh3::Xxh3;
 use xxhash_rust::xxh3::xxh3_128;

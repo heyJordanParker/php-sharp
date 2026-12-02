@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use foldhash::HashMap;
 use indexmap::IndexMap;
 use mago_bytes::trim_start_byte;
 use mago_codex::HASHED_CLASS;
@@ -41,6 +40,7 @@ use mago_codex::ttype::template::inferred_type_replacer;
 use mago_codex::ttype::union::TUnion;
 use mago_codex::ttype::wrap_atomic;
 use mago_codex::visibility::Visibility;
+use mago_hash::HashMap;
 use mago_names::ResolvedNames;
 use mago_names::display_sharp_member;
 use mago_reporting::Annotation;

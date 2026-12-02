@@ -16,6 +16,7 @@ workspace = true
 blink-alloc = { workspace = true, features = ["sync"] }
 allocator-api2 = { workspace = true }
 hashbrown = { workspace = true }
+mago-hash = { workspace = true }
 rayon = { workspace = true, optional = true }
 workspace-hack = { version = "0.1", path = "../workspace-hack" }
 

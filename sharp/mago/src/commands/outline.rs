@@ -7,7 +7,6 @@
 //! nothing, so a tool that indexes or navigates files can run it on each file as it changes.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::fmt::Write;
 use std::path::Path;
 use std::path::PathBuf;
@@ -23,6 +22,8 @@ use mago_allocator::LocalArena;
 use mago_analyzer::artifacts::CallTarget;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_database::file::File;
+use mago_hash::HashMap;
+use mago_hash::HashMapExt;
 use mago_linter::rule::cyclomatic_complexity;
 use mago_names::ResolvedNames;
 use mago_names::binding::Binding;

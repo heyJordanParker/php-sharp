@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::LazyLock;
 
-use foldhash::HashSet;
+use mago_hash::HashSet;
 
 use mago_word::Word;
 use mago_word::WordSet;

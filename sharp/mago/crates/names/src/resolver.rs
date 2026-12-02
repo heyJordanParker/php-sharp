@@ -1,5 +1,5 @@
-use foldhash::fast::FixedState;
 use mago_allocator::prelude::*;
+use mago_hash::HashSet;
 use mago_syntax::cst::Program;
 use mago_syntax::walker::MutWalker;
 
@@ -10,10 +10,6 @@ use crate::internal::walker::NameWalker;
 use crate::scope::trim_start_byte;
 use crate::shadows_a_default_class;
 use crate::standard_effect;
-
-/// A set of a project's names. Its hasher's seed is the same in every process, so a set filled the same way iterates in
-/// the same order, and a stored analysis encodes it to the same bytes on every run.
-type HashSet<T> = std::collections::HashSet<T, FixedState>;
 
 /// Orchestrates the process of resolving names within a PHP Concrete Syntax Tree (CST).
 ///

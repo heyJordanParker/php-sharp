@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use foldhash::HashMap;
+use mago_hash::HashMap;
 
 use mago_codex::metadata::CodebaseMetadata;
 use mago_database::GlobSettings;

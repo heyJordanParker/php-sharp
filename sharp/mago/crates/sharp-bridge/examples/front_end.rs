@@ -10,7 +10,6 @@
 #![allow(clippy::print_stdout, clippy::expect_used, clippy::large_include_file)]
 
 use std::borrow::Cow;
-use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::path::Path;
@@ -24,6 +23,7 @@ use mago_analyzer::settings::Settings;
 use mago_codex::populator::populate_codebase;
 use mago_codex::scanner::scan_program;
 use mago_database::file::File;
+use mago_hash::HashSet;
 use mago_names::resolver::NameResolver;
 use mago_php_version::PHPVersion;
 use mago_prelude::Prelude;

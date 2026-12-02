@@ -2,9 +2,8 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::sync::Arc;
 
-use std::collections::HashSet;
-
-use foldhash::fast::FixedState;
+use mago_hash::FixedState;
+use mago_hash::HashSet;
 use mago_word::Word;
 use mago_word::ascii_lowercase_word;
 
@@ -50,15 +49,15 @@ use crate::ttype::union::TUnion;
 thread_local! {
     /// Thread-local set for tracking currently expanding aliases (cycle detection).
     /// Uses a HashSet for accurate tracking without false positives from hash collisions.
-    pub(crate) static EXPANDING_ALIASES: RefCell<HashSet<(Word, Word), FixedState>> = const { RefCell::new(HashSet::with_hasher(FixedState::with_seed(0))) };
+    pub(crate) static EXPANDING_ALIASES: RefCell<HashSet<(Word, Word)>> = const { RefCell::new(HashSet::with_hasher(FixedState::with_seed(0))) };
 
     /// Thread-local set for tracking objects whose type parameters are being expanded (cycle detection).
-    static EXPANDING_OBJECT_PARAMS: RefCell<HashSet<Word, FixedState>> = const { RefCell::new(HashSet::with_hasher(FixedState::with_seed(0))) };
+    static EXPANDING_OBJECT_PARAMS: RefCell<HashSet<Word>> = const { RefCell::new(HashSet::with_hasher(FixedState::with_seed(0))) };
 
     /// Thread-local set for tracking class constants whose inferred initializer is currently
     /// being expanded. Used to break cycles like `const int b = self::b;` where the inferred
     /// type of a constant is a reference to itself.
-    static EXPANDING_CONSTANTS: RefCell<HashSet<(Word, Word), FixedState>> = const { RefCell::new(HashSet::with_hasher(FixedState::with_seed(0))) };
+    static EXPANDING_CONSTANTS: RefCell<HashSet<(Word, Word)>> = const { RefCell::new(HashSet::with_hasher(FixedState::with_seed(0))) };
 }
 
 /// RAII guard to ensure alias expansion state is properly cleaned up.
@@ -1291,8 +1290,9 @@ mod tests {
     use mago_allocator::LocalArena;
 
     use std::borrow::Cow;
-    use std::collections::HashSet;
     use std::sync::Arc;
+
+    use mago_hash::HashSet;
 
     use mago_database::Database;
     use mago_database::DatabaseReader;

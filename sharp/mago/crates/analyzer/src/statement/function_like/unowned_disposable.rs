@@ -1,7 +1,7 @@
-use foldhash::HashSet;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::object::TObject;
+use mago_hash::HashSet;
 use mago_names::ResolvedNames;
 use mago_reporting::Annotation;
 use mago_reporting::Issue;

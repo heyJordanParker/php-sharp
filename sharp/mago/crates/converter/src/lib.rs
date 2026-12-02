@@ -8,9 +8,9 @@
 //! A file converts whole or not at all. Each construct with no PHP# form yet, or none at all, is a [`Refusal`] that
 //! names its place and the construct, and the file then stays plain PHP.
 
+use mago_hash::HashMap;
 use mago_word::word;
 use std::collections::BTreeSet;
-use std::collections::HashMap;
 
 use mago_analyzer::artifacts::AnalysisArtifacts;
 use mago_analyzer::effects::Effects;

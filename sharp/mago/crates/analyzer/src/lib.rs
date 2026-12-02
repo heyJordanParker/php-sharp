@@ -296,7 +296,6 @@ mod tests {
     use mago_allocator::LocalArena;
     use std::borrow::Cow;
     use std::collections::BTreeMap;
-    use std::collections::HashSet;
     use std::fmt::Write as _;
 
     use mago_codex::metadata::CodebaseMetadata;
@@ -304,6 +303,7 @@ mod tests {
     use mago_codex::reference::SymbolReferences;
     use mago_codex::scanner::scan_program;
     use mago_database::file::File;
+    use mago_hash::HashSet;
     use mago_names::resolver::NameResolver;
     use mago_syntax::parser::parse_file;
     use mago_word::WordSet;

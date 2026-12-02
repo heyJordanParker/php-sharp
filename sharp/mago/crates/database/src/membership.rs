@@ -15,9 +15,9 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::PoisonError;
 
-use foldhash::HashMap;
-use foldhash::HashSet;
 use globset::GlobSet;
+use mago_hash::HashMap;
+use mago_hash::HashSet;
 
 use crate::DatabaseConfiguration;
 use crate::error::DatabaseError;

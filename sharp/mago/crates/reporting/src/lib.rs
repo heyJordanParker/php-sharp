@@ -16,8 +16,8 @@ use std::cmp::Ordering;
 use std::iter::Once;
 use std::str::FromStr;
 
-use foldhash::HashMap;
-use foldhash::HashMapExt;
+use mago_hash::HashMap;
+use mago_hash::HashMapExt;
 use regex::Regex;
 use schemars::JsonSchema;
 use strum::Display;
@@ -972,7 +972,6 @@ impl FromIterator<Issue> for IssueCollection {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
 
     use super::*;
 

@@ -31,6 +31,7 @@ serde = ["dep:serde"]
 [dependencies]
 mago-bytes = { workspace = true }
 foldhash = { workspace = true }
+mago-hash = { workspace = true }
 itoa = { workspace = true }
 ryu = { workspace = true }
 serde = { workspace = true, optional = true }

@@ -1,4 +1,4 @@
-use foldhash::HashSet;
+use mago_hash::HashSet;
 
 use crate::differ::compute_file_diff;
 use crate::metadata::CodebaseMetadata;

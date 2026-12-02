@@ -1,6 +1,3 @@
-use std::collections::HashMap;
-use std::collections::HashSet;
-
 use mago_allocator::LocalArena;
 use mago_analyzer::CollectionKind;
 use mago_analyzer::artifacts::MemberCall;
@@ -40,6 +37,8 @@ use mago_codex::ttype::takes_array;
 use mago_codex::ttype::takes_bytes;
 use mago_codex::ttype::takes_int_key_as_string;
 use mago_codex::ttype::union::TUnion;
+use mago_hash::HashMap;
+use mago_hash::HashSet;
 use mago_names::EXPORT;
 use mago_names::PROGRAM_ENTRY;
 use mago_names::ResolvedNames;

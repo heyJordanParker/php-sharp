@@ -1,6 +1,6 @@
-use foldhash::HashMap;
-use foldhash::HashSet;
 use mago_bytes::BytesDisplay;
+use mago_hash::HashMap;
+use mago_hash::HashSet;
 use mago_names::ResolvedNames;
 use mago_names::binding::Binding;
 use mago_names::binding::Local;

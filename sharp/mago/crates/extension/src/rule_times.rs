@@ -1,10 +1,11 @@
 //! How long each host rule's own calls took in one run of mago's analysis or linter, which the run logs at the DEBUG
 //! level when it ends, so a project finds a slow rule without a profiler.
 
-use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::PoisonError;
 use std::time::Duration;
+
+use mago_hash::HashMap;
 
 use crate::PayloadError;
 use crate::ValueReader;

@@ -8,8 +8,6 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 
-use foldhash::fast::FixedState;
-
 use mago_algebra::assertion_set::Conjunction;
 use mago_allocator::LocalArena;
 use mago_codex::assertion::Assertion;
@@ -95,6 +93,9 @@ use mago_extension::ValueReader;
 use mago_extension::ValueWriter;
 use mago_extension::source::SourceSnapshot;
 use mago_extension::source::write_node_kind_values;
+use mago_hash::HashMap;
+use mago_hash::HashSet;
+use mago_hash::HashSetExt;
 use mago_names::resolver::NameResolver;
 use mago_php_version::PHPVersion;
 use mago_reporting::AnnotationKind;
@@ -334,7 +335,7 @@ pub(super) fn encode_describe_request(php_version: PHPVersion) -> Vec<Value> {
 
 pub(super) fn decode_codebase_scan_response(
     payload: &[Value],
-    files: &foldhash::HashMap<&[u8], &File>,
+    files: &HashMap<&[u8], &File>,
     plugin_of_hook: &dyn Fn(u16) -> Option<String>,
 ) -> Result<Vec<crate::external::DeclarationRefinement>, ExternalAnalyzerError> {
     let mut reader = message_reader(payload, CODEBASE_SCAN_RESPONSE)?;
@@ -380,7 +381,7 @@ pub(super) fn decode_initialization_response(
         }
 
         let stub_count = reader.read_count("external stubs", MAXIMUM_STUBS)?;
-        let mut filenames = std::collections::HashSet::with_capacity_and_hasher(stub_count, FixedState::default());
+        let mut filenames = HashSet::with_capacity(stub_count);
         for _ in 0..stub_count {
             let filename = non_empty(reader.read_bytes("external stub filename")?.to_vec(), "external stub filename")?;
             if filename.contains(&0) {
@@ -796,7 +797,7 @@ where
             return Err(protocol(format!("{description} {index} has unknown requirements {requirements:#04x}")));
         }
         let targets = read_targets(reader, description, index, read_target)?;
-        let mut unique = std::collections::HashSet::with_capacity_and_hasher(targets.len(), FixedState::default());
+        let mut unique = HashSet::with_capacity(targets.len());
         if targets.iter().any(|target| !unique.insert(target)) {
             return Err(protocol(format!("{description} {index} contains a duplicate target")));
         }
@@ -3040,7 +3041,7 @@ where
     let allows_named_arguments = reader.read_bool("allows named arguments flag")?;
     let count = reader.read_count("effective callable parameters", MAXIMUM_TYPE_MEMBERS)?;
     let mut parameters = Vec::with_capacity(count);
-    let mut names = std::collections::HashSet::with_capacity_and_hasher(count, FixedState::default());
+    let mut names = HashSet::with_capacity(count);
     let mut optional = false;
     for index in 0..count {
         let name = if let Some(name) = reader.read_optional_bytes("effective callable parameter name")? {
@@ -4180,7 +4181,6 @@ fn validate_provider_indices(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 pub(super) mod testing {
-    use std::collections::HashSet;
     use std::sync::LazyLock;
 
     use mago_allocator::LocalArena;

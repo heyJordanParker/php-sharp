@@ -173,6 +173,7 @@ mago-formatter = { path = "crates/formatter" }
 mago-fingerprint = { path = "crates/fingerprint" }
 mago-word = { path = "crates/word" }
 mago-bytes = { path = "crates/bytes" }
+mago-hash = { path = "crates/hash" }
 mago-linter = { path = "crates/linter" }
 mago-names = { path = "crates/names", features = ["serde"] }
 mago-reporting = { path = "crates/reporting", default-features = false }
@@ -268,6 +269,7 @@ cc = "1.2"
 [dependencies]
 mago-allocator = { workspace = true }
 mago-word = { workspace = true }
+mago-hash = { workspace = true }
 mago-bytes = { workspace = true }
 mago-syntax = { workspace = true, features = ["serde"] }
 mago-syntax-core = { workspace = true }

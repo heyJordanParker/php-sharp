@@ -1,6 +1,7 @@
 use mago_atom::starts_with_ignore_case;
+use mago_hash::HashMap;
+use mago_hash::HashMapExt;
 use regex::Regex;
-use std::collections::HashMap;
 use std::sync::LazyLock;
 use std::sync::RwLock;
 

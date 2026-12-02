@@ -4,3 +4,10 @@ disallowed-methods = [
     { path = "std::process::Command::status", reason = "start processes through mago_database::process, which holds SPAWNING" },
     { path = "std::thread::sleep", reason = "wait through mago_database::clock: a Clock's sleep, a FakeClock in a test of a deadline, or poll_until for another process's event (#958)" },
 ]
+disallowed-types = [
+    { path = "std::collections::HashMap", reason = "use mago_hash::HashMap, whose fixed seed iterates in the same order on every run (#1497)" },
+    { path = "std::collections::HashSet", reason = "use mago_hash::HashSet, whose fixed seed iterates in the same order on every run (#1497)" },
+    { path = "foldhash::HashMap", reason = "use mago_hash::HashMap, whose fixed seed iterates in the same order on every run (#1497)" },
+    { path = "foldhash::HashSet", reason = "use mago_hash::HashSet, whose fixed seed iterates in the same order on every run (#1497)" },
+    { path = "hashbrown::DefaultHashBuilder", reason = "hash with mago_hash::FixedState, one seed on every run (#1497)" },
+]

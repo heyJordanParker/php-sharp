@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
-use foldhash::HashMap;
 use foldhash::fast::FixedState;
 use indexmap::IndexMap;
+use mago_hash::HashMap;
 
 use mago_codex::reference::ReferenceOrigin;
 use mago_codex::scanner::names_built_in_generic;

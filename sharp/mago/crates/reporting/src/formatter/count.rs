@@ -2,7 +2,7 @@ use std::cmp::Ordering;
 use std::io::IsTerminal;
 use std::io::Write;
 
-use foldhash::HashMap;
+use mago_hash::HashMap;
 
 use mago_database::ReadDatabase;
 

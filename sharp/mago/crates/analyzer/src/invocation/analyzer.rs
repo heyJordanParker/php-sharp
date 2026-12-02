@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 
-use foldhash::HashMap;
-use foldhash::HashSet;
+use mago_hash::HashMap;
+use mago_hash::HashSet;
 
 use mago_bytes::BytesDisplay;
 use mago_bytes::trim_start_byte;

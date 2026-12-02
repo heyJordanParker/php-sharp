@@ -19,12 +19,12 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use foldhash::HashMap;
 use mago_engine::Answer;
 use mago_engine::Engine;
 use mago_engine::EngineError;
 use mago_engine::Frame;
 use mago_engine::Value;
+use mago_hash::HashMap;
 
 use crate::WorkerError;
 use crate::reduction;

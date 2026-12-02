@@ -76,8 +76,8 @@ impl ComparisonResult {
 mod tests {
 
     use mago_allocator::LocalArena;
+    use mago_hash::HashSet;
     use std::borrow::Cow;
-    use std::collections::HashSet;
 
     use mago_database::Database;
     use mago_database::DatabaseReader;

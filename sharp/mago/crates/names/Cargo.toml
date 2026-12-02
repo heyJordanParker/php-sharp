@@ -18,8 +18,8 @@ mago-syntax = { workspace = true }
 mago-word = { workspace = true }
 serde = { workspace = true, optional = true }
 strum = { workspace = true }
-foldhash = { workspace = true }
 mago-allocator = { workspace = true }
+mago-hash = { workspace = true }
 memchr = { workspace = true }
 workspace-hack = { version = "0.1", path = "../workspace-hack" }
 

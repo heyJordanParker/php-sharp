@@ -1,4 +1,4 @@
-use foldhash::HashSet;
+use mago_hash::HashSet;
 
 use mago_bytes::BytesDisplay;
 use mago_span::HasSpan;

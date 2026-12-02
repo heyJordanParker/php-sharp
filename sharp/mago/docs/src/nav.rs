@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
-use std::collections::HashMap;
-use std::collections::HashSet;
 
+use mago_hash::HashMap;
+use mago_hash::HashSet;
 use serde::Serialize;
 
 use crate::config::SiteConfig;

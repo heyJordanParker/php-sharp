@@ -1,7 +1,8 @@
 use std::borrow::Cow;
-use std::collections::HashSet;
 
 use mago_allocator::prelude::*;
+use mago_hash::HashSet;
+use mago_hash::HashSetExt;
 use mago_span::HasSpan;
 use mago_span::Span;
 use mago_syntax::cst::Access;
@@ -157,7 +158,7 @@ pub struct NameWalker<'arena, 'classes> {
     /// list each, innermost last.
     type_parameters: std::vec::Vec<std::vec::Vec<(&'arena [u8], Span)>>,
     /// The names of the class-likes the file declares, compared as PHP compares class names.
-    declared_classes: foldhash::HashSet<&'arena [u8]>,
+    declared_classes: HashSet<&'arena [u8]>,
     /// The class-likes of the project that win over a default class-like in their namespace.
     namespace_classes: &'classes NamespaceClasses,
     /// The members of the project that change the value they are called on.
@@ -180,7 +181,7 @@ struct ExtensionReceiver<'arena> {
 
 /// The member names of one PHP# class-like, each as declared: a PHP# class-like names its methods, properties and
 /// constants exactly, spec section 24, so its `total` binds no bare `Total`.
-type ClassMembers<'arena> = foldhash::HashSet<&'arena [u8]>;
+type ClassMembers<'arena> = HashSet<&'arena [u8]>;
 
 impl<'arena, 'classes> NameWalker<'arena, 'classes> {
     pub fn new(
@@ -190,7 +191,7 @@ impl<'arena, 'classes> NameWalker<'arena, 'classes> {
         extern_namespaces: &'classes ExternNamespaces,
     ) -> Self {
         let sharp = program.dialect.is_sharp();
-        let declared_classes = if sharp { declared_class_names(program) } else { foldhash::HashSet::default() };
+        let declared_classes = if sharp { declared_class_names(program) } else { HashSet::default() };
 
         Self {
             resolved_names: ResolvedNames::default(),
@@ -654,7 +655,7 @@ fn class_member_names<'arena>(members: &Sequence<'arena, ClassLikeMember<'arena>
 
 /// The names of the class-likes declared at the top of the program and in its namespaces, where PHP# declares them,
 /// each as declared: a PHP# class-like is named only as written, spec section 24.
-fn declared_class_names<'arena>(program: &Program<'arena>) -> foldhash::HashSet<&'arena [u8]> {
+fn declared_class_names<'arena>(program: &Program<'arena>) -> HashSet<&'arena [u8]> {
     let namespaced = program
         .statements
         .iter()
