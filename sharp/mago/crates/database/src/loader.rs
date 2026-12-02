@@ -665,7 +665,7 @@ fn bump_spec(slot: &mut Option<usize>, s: usize) {
 }
 
 /// The package name in the standard library's `composer.json`.
-const STANDARD_LIBRARY_PACKAGE: &str = "heyjordanparker/php-sharp-composer";
+pub const STANDARD_LIBRARY_PACKAGE: &str = "heyjordanparker/php-sharp-composer";
 
 /// The nearest `composer.json` of each directory already looked up, so each one is read once.
 pub type Manifests = HashMap<PathBuf, Option<Arc<Manifest>>>;
@@ -884,6 +884,33 @@ fn read_manifest(directory: &Path, package: &serde_json::Value) -> Manifest {
             .map(|(name, is_dev)| InstalledPackage { folder: vendor.join(&name), name, is_dev })
             .collect(),
     }
+}
+
+/// The folder of each package in the vendor folder `vendor` that holds no PHP# sources a compile reads.
+///
+/// Those are the packages `vendor/composer/installed.json` lists that are neither the standard library nor require
+/// it, each in the folder its `install-path` gives. None when that file is missing, or lists no `install-path`.
+#[must_use]
+pub fn plain_php_package_folders(vendor: &Path) -> Vec<PathBuf> {
+    let composer = vendor.join("composer");
+    let Some(installed) = std::fs::read(composer.join("installed.json"))
+        .ok()
+        .and_then(|contents| serde_json::from_slice::<serde_json::Value>(&contents).ok())
+    else {
+        return Vec::new();
+    };
+
+    installed
+        .get("packages")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|package| {
+            package.get("name").and_then(serde_json::Value::as_str) != Some(STANDARD_LIBRARY_PACKAGE)
+                && package.get("require").and_then(|require| require.get(STANDARD_LIBRARY_PACKAGE)).is_none()
+        })
+        .filter_map(|package| Some(composer.join(package.get("install-path")?.as_str()?)))
+        .collect()
 }
 
 /// The name of each package the `composer.json` `package` in `directory` installs, and whether it is dev-only: those its

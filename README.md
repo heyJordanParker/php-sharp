@@ -74,7 +74,7 @@ A long-running host, such as FrankenPHP's worker mode or Octane, runs each unit 
 
 ## Composer plugin
 
-`sharp/composer/` is the Composer plugin `heyjordanparker/php-sharp-composer`. With it, Composer's autoloader finds `.sharp` files by the same PSR-4 rules as `.php` files.
+`sharp/composer/` is the Composer plugin `heyjordanparker/php-sharp-composer`. With it, Composer's autoloader finds `.sharp` files by the same PSR-4 rules as `.php` files. A package in `vendor/` compiles its `.sharp` files when it requires `heyjordanparker/php-sharp-composer`.
 
 ## A fork of php-src
 
