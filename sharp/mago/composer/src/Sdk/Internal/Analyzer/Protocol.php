@@ -21,7 +21,11 @@ use Mago\Sdk\Analyzer\FileAnalysisRequirement;
 use Mago\Sdk\Analyzer\ForwardedCall;
 use Mago\Sdk\Analyzer\FunctionTarget;
 use Mago\Sdk\Analyzer\InvocationAssertions;
+use Mago\Sdk\Analyzer\Metadata\ClassLikeMetadata;
+use Mago\Sdk\Analyzer\Metadata\FunctionLikeMetadata;
 use Mago\Sdk\Analyzer\Metadata\MemberIdentifier;
+use Mago\Sdk\Analyzer\Metadata\MethodMetadataProjection;
+use Mago\Sdk\Analyzer\Metadata\PropertyMetadata;
 use Mago\Sdk\Analyzer\MethodTarget;
 use Mago\Sdk\Analyzer\ProjectAnalysis;
 use Mago\Sdk\Analyzer\PropertyTarget;
@@ -460,25 +464,41 @@ final class Protocol
 
     private static function readCodebaseScanFile(ValueReader $reader, string $path): CodebaseScanFile
     {
-        $classLikes = [];
+        $classLikes = self::readObjects($reader, ClassLikeMetadata::class);
         $properties = [];
-        $classLikeCount = $reader->readCount(1_000_000);
-        for ($classLikeIndex = 0; $classLikeIndex < $classLikeCount; ++$classLikeIndex) {
-            $classLike = MetadataCodec::readClassLike($reader);
-            $classLikes[] = $classLike;
-            $propertyCount = $reader->readCount(65_536);
-            for ($propertyIndex = 0; $propertyIndex < $propertyCount; ++$propertyIndex) {
-                $properties[$classLike->name][] = MetadataCodec::readProperty($reader);
+        foreach ($classLikes as $classLike) {
+            $properties[$classLike->name] = self::readObjects($reader, PropertyMetadata::class);
+        }
+
+        return new CodebaseScanFile(
+            $path,
+            $classLikes,
+            $properties,
+            self::readObjects($reader, FunctionLikeMetadata::class),
+        );
+    }
+
+    /**
+     * Reads a field that holds a list of objects of `$class` mago's engine built.
+     *
+     * @template T of object
+     *
+     * @param class-string<T> $class
+     *
+     * @return list<T>
+     */
+    private static function readObjects(ValueReader $reader, string $class): array
+    {
+        $objects = [];
+        foreach ($reader->readList() as $value) {
+            if (!$value instanceof $class) {
+                throw new ProtocolException("A list mago sent holds a value that is no {$class}.");
             }
+
+            $objects[] = $value;
         }
 
-        $functionLikes = [];
-        $functionLikeCount = $reader->readCount(1_000_000);
-        for ($functionLikeIndex = 0; $functionLikeIndex < $functionLikeCount; ++$functionLikeIndex) {
-            $functionLikes[] = MetadataCodec::readFunctionLike($reader);
-        }
-
-        return new CodebaseScanFile($path, $classLikes, $properties, $functionLikes);
+        return $objects;
     }
 
     /**
@@ -1366,7 +1386,7 @@ final class Protocol
             throw new ProtocolException('A property-initialization request has an empty declaring class.');
         }
 
-        $property = MetadataCodec::readProperty($reader);
+        $property = $reader->readObject(PropertyMetadata::class);
         $reader->finish();
 
         return new PropertyInitializationRequest($generation, $providers, $declaringClass, $property);
@@ -1394,7 +1414,7 @@ final class Protocol
             $providers[] = $reader->readU16();
         }
 
-        $class = MetadataCodec::readClassLike($reader);
+        $class = $reader->readObject(ClassLikeMetadata::class);
         $reader->finish();
 
         return new ClassInitializerRequest($generation, $providers, $class);
@@ -1660,14 +1680,21 @@ final class Protocol
     }
 
     /**
-     * @param list<null|bool|int|float|string|list<mixed>> $payload
+     * The answer of each key a codebase query asked for, in its order: the object of `$class` mago built, or null where
+     * the codebase has nothing.
      *
-     * @return array{ValueReader, int<0, 4294967295>}
+     * @template T of object
+     *
+     * @param list<null|bool|int|float|string|list<mixed>> $payload
+     * @param class-string<T> $class
+     *
+     * @return list<T|null>
      */
     public static function readCodebaseQueryResponse(
         array $payload,
         int $generation,
         int $operation,
+        string $class,
         ?int $classLikeKind = null,
     ): array {
         [$kind, $reader] = self::readRequest($payload);
@@ -1684,7 +1711,17 @@ final class Protocol
             throw new ProtocolException('A codebase query response contains the wrong class-like kind.');
         }
 
-        return [$reader, $reader->readCount(65_536)];
+        $answers = [];
+        foreach ($reader->readList() as $answer) {
+            if ($answer !== null && !$answer instanceof $class) {
+                throw new ProtocolException("A codebase query answers with a value that is no {$class}.");
+            }
+
+            $answers[] = $answer;
+        }
+        $reader->finish();
+
+        return $answers;
     }
 
     /**
@@ -1735,9 +1772,11 @@ final class Protocol
     }
 
     /**
+     * Each method a method search found, as mago built it.
+     *
      * @param list<null|bool|int|float|string|list<mixed>> $payload
      *
-     * @return array{ValueReader, int<0, 4294967295>}
+     * @return list<MethodMetadataProjection>
      */
     public static function readCodebaseFindMethodsResponse(array $payload, int $generation, int $fields): array
     {
@@ -1753,7 +1792,10 @@ final class Protocol
             throw new ProtocolException('A projected method query response does not match its request.');
         }
 
-        return [$reader, $reader->readCount(1_000_000)];
+        $methods = self::readObjects($reader, MethodMetadataProjection::class);
+        $reader->finish();
+
+        return $methods;
     }
 
     /** @return list<null|bool|int|float|string|list<mixed>> */

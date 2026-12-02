@@ -289,6 +289,7 @@ macro_rules! sdk_class {
         concat!("Mago\\Sdk\\", $name)
     };
 }
+pub(super) use sdk_class;
 
 pub(super) struct ReturnTypeRequest<'type_info> {
     pub payload: Vec<Value>,
@@ -1158,7 +1159,7 @@ pub(super) fn encode_property_initialization_request(
     }
 
     writer.write_bytes(declaring_class)?;
-    metadata::write_property(&mut writer, property, codebase, session)?;
+    writer.write_value(metadata::property(property, codebase, session)?);
     Ok(writer.finish())
 }
 
@@ -1184,7 +1185,7 @@ pub(super) fn encode_class_initializer_request(
     for index in provider_indices {
         writer.write_u16(*index);
     }
-    metadata::write_class_like(&mut writer, class, codebase, session)?;
+    writer.write_value(metadata::class_like(class, codebase, session)?);
     Ok(writer.finish())
 }
 
@@ -1521,18 +1522,18 @@ fn encode_union_snapshot_with_offset<'type_info>(
     encode_union_snapshot_inner(writer, union, &mut table, depth)
 }
 
-fn object(class: &'static str, properties: Vec<(&'static str, Value)>) -> Value {
+pub(super) fn object(class: &'static str, properties: Vec<(&'static str, Value)>) -> Value {
     Value::Object {
         class: Cow::Borrowed(class),
         properties: properties.into_iter().map(|(name, value)| (Cow::Borrowed(name), value)).collect(),
     }
 }
 
-fn case(enumeration: &'static str, case: &'static str) -> Value {
+pub(super) fn case(enumeration: &'static str, case: &'static str) -> Value {
     Value::Case { enumeration: Cow::Borrowed(enumeration), case: Cow::Borrowed(case) }
 }
 
-fn span_object(span: mago_span::Span) -> Value {
+pub(super) fn span_object(span: mago_span::Span) -> Value {
     object(
         sdk_class!("Span"),
         vec![("start", Value::Int(i64::from(span.start.offset))), ("end", Value::Int(i64::from(span.end.offset)))],
@@ -1555,22 +1556,47 @@ fn type_object<'type_info>(
 ) -> Result<Value, ExternalAnalyzerError> {
     let mut snapshot = ValueWriter::new();
     encode_union_snapshot_with_offset(&mut snapshot, union, types, codebase, dialect, offset, 0)?;
-    let mut objects = SnapshotObjects { values: snapshot.finish().into_iter() };
+    let mut objects = SnapshotObjects { values: snapshot.finish().into_iter(), references: true };
     let built =
         objects.union(description.map_or(Value::Null, |description| Value::String(description.into_bytes())))?;
     objects.finish()?;
     Ok(built)
 }
 
+/// The SDK's `Type` of `union` as metadata holds it, complete, as the code of `dialect` sees it, with no handle in a
+/// request's type table, so the SDK encodes it whole, and its description left for the SDK to give when it is read.
+pub(super) fn complete_type_object(
+    union: &TUnion,
+    codebase: &CodebaseMetadata,
+    dialect: Dialect,
+) -> Result<Value, ExternalAnalyzerError> {
+    let mut snapshot = ValueWriter::new();
+    encode_union_snapshot(&mut snapshot, union, &mut Vec::new(), codebase, dialect, 0)?;
+    let mut objects = SnapshotObjects { values: snapshot.finish().into_iter(), references: false };
+    let built = objects.nested()?;
+    objects.finish()?;
+    Ok(built)
+}
+
 /// The SDK's `FunctionLikeIdentifier` of `identifier`.
-fn function_like_object(
+pub(super) fn function_like_object(
     identifier: FunctionLikeIdentifier,
     codebase: &CodebaseMetadata,
 ) -> Result<Value, ExternalAnalyzerError> {
     let mut snapshot = ValueWriter::new();
     encode_function_like_identifier(&mut snapshot, identifier, codebase)?;
-    let mut objects = SnapshotObjects { values: snapshot.finish().into_iter() };
+    let mut objects = SnapshotObjects { values: snapshot.finish().into_iter(), references: false };
     let built = objects.function_like()?;
+    objects.finish()?;
+    Ok(built)
+}
+
+/// The SDK's `GenericParent` of `parent`.
+pub(super) fn generic_parent_object(parent: GenericParent) -> Result<Value, ExternalAnalyzerError> {
+    let mut snapshot = ValueWriter::new();
+    encode_generic_parent(&mut snapshot, parent)?;
+    let mut objects = SnapshotObjects { values: snapshot.finish().into_iter(), references: false };
+    let built = objects.generic_parent()?;
     objects.finish()?;
     Ok(built)
 }
@@ -1579,6 +1605,9 @@ fn function_like_object(
 /// them.
 struct SnapshotObjects {
     values: std::vec::IntoIter<Value>,
+    /// Whether each type is a reference to its handle in the request's type table, as a provider request's types are,
+    /// or whole, as metadata's types are.
+    references: bool,
 }
 
 const TYPE_FLAGS: [&str; 11] = [
@@ -1657,10 +1686,11 @@ impl SnapshotObjects {
         }
 
         let atomic_types = self.atomic_list(count)?;
+        let payload = if self.references { vec![Value::Int(0), Value::Int(handle)] } else { Vec::new() };
         Ok(object(
             sdk_class!("Analyzer\\Type"),
             vec![
-                ("payload", Value::List(vec![Value::Int(0), Value::Int(handle)])),
+                ("payload", Value::List(payload)),
                 ("description", description),
                 ("atomicTypes", atomic_types),
                 ("flags", object(sdk_class!("Analyzer\\Type\\TypeFlags"), flags.collect())),
@@ -2879,10 +2909,7 @@ fn encode_optional_variances(
     Ok(())
 }
 
-pub(super) fn encode_generic_parent(
-    writer: &mut ValueWriter,
-    parent: GenericParent,
-) -> Result<(), ExternalAnalyzerError> {
+fn encode_generic_parent(writer: &mut ValueWriter, parent: GenericParent) -> Result<(), ExternalAnalyzerError> {
     match parent {
         GenericParent::ClassLike(name) => {
             writer.write_u8(1);
@@ -2900,7 +2927,7 @@ pub(super) fn encode_generic_parent(
 
 /// Writes `identifier`, a method with its class's rule as `codebase` answers it, so the SDK tells `Box::total` from
 /// `Box::Total` of a class with exact names, spec section 24.
-pub(super) fn encode_function_like_identifier(
+fn encode_function_like_identifier(
     writer: &mut ValueWriter,
     identifier: FunctionLikeIdentifier,
     codebase: &CodebaseMetadata,
@@ -4256,6 +4283,7 @@ pub(super) mod testing {
         payload.iter().any(|value| match value {
             Value::String(bytes) => bytes.windows(class.len()).any(|window| window == class),
             Value::List(values) => names(values, class),
+            Value::Map(entries) => entries.iter().any(|(_, value)| names(std::slice::from_ref(value), class)),
             Value::Object { properties, .. } => {
                 properties.iter().any(|(_, value)| names(std::slice::from_ref(value), class))
             }

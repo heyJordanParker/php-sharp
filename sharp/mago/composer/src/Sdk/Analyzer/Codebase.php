@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Mago\Sdk\Analyzer;
 
-use Closure;
 use Mago\Sdk\Analyzer\Metadata\ClassConstantMetadata;
 use Mago\Sdk\Analyzer\Metadata\ClassLikeMetadata;
 use Mago\Sdk\Analyzer\Metadata\ConstantMetadata;
@@ -20,10 +19,8 @@ use Mago\Sdk\Exception\InvalidArgumentException;
 use Mago\Sdk\Exception\ProtocolException;
 use Mago\Sdk\Internal\Analyzer\CodebaseReads;
 use Mago\Sdk\Internal\Analyzer\MetadataCache;
-use Mago\Sdk\Internal\Analyzer\MetadataCodec;
 use Mago\Sdk\Internal\Analyzer\Protocol;
 use Mago\Sdk\Internal\HostClient;
-use Mago\Sdk\Internal\Protocol\ValueReader;
 use Mago\Sdk\PHPVersion;
 use Mago\Sdk\Syntax\NodeKind;
 use Mago\Sdk\Syntax\SourceFile;
@@ -286,7 +283,7 @@ final class Codebase
             Protocol::GET_CLASS_LIKES,
             $names,
             Protocol::CLASS_LIKE_CLASS,
-            MetadataCodec::readClassLike(...),
+            ClassLikeMetadata::class,
         );
     }
 
@@ -305,7 +302,7 @@ final class Codebase
             Protocol::GET_CLASS_LIKES,
             $names,
             Protocol::CLASS_LIKE_INTERFACE,
-            MetadataCodec::readClassLike(...),
+            ClassLikeMetadata::class,
         );
     }
 
@@ -324,7 +321,7 @@ final class Codebase
             Protocol::GET_CLASS_LIKES,
             $names,
             Protocol::CLASS_LIKE_TRAIT,
-            MetadataCodec::readClassLike(...),
+            ClassLikeMetadata::class,
         );
     }
 
@@ -343,7 +340,7 @@ final class Codebase
             Protocol::GET_CLASS_LIKES,
             $names,
             Protocol::CLASS_LIKE_ENUM,
-            MetadataCodec::readClassLike(...),
+            ClassLikeMetadata::class,
         );
     }
 
@@ -358,12 +355,7 @@ final class Codebase
      */
     public function getMultipleClassLikes(array $names): array
     {
-        return $this->queryNames(
-            Protocol::GET_CLASS_LIKES,
-            $names,
-            Protocol::ANY_CLASS_LIKE,
-            MetadataCodec::readClassLike(...),
-        );
+        return $this->queryNames(Protocol::GET_CLASS_LIKES, $names, Protocol::ANY_CLASS_LIKE, ClassLikeMetadata::class);
     }
 
     public function getFunction(string $name): ?FunctionLikeMetadata
@@ -397,7 +389,7 @@ final class Codebase
      */
     public function getMultipleFunctions(array $names): array
     {
-        return $this->queryNames(Protocol::GET_FUNCTIONS, $names, null, MetadataCodec::readFunctionLike(...));
+        return $this->queryNames(Protocol::GET_FUNCTIONS, $names, null, FunctionLikeMetadata::class);
     }
 
     public function getFunctionLike(FunctionLikeIdentifier $identifier): ?FunctionLikeMetadata
@@ -429,13 +421,7 @@ final class Codebase
             };
         }
 
-        return $this->query(
-            Protocol::GET_FUNCTION_LIKES,
-            null,
-            $identifiers,
-            $keys,
-            MetadataCodec::readFunctionLike(...),
-        );
+        return $this->query(Protocol::GET_FUNCTION_LIKES, null, $identifiers, $keys, FunctionLikeMetadata::class);
     }
 
     public function getMethod(string $class, string $method): ?FunctionLikeMetadata
@@ -468,7 +454,7 @@ final class Codebase
      */
     public function getMultipleDeclaringMethods(array $methods): array
     {
-        return $this->queryMembers(Protocol::GET_DECLARING_METHODS, $methods, MetadataCodec::readFunctionLike(...));
+        return $this->queryMembers(Protocol::GET_DECLARING_METHODS, $methods, FunctionLikeMetadata::class);
     }
 
     /**
@@ -477,7 +463,7 @@ final class Codebase
      */
     public function getMultipleMethods(array $methods): array
     {
-        return $this->queryMembers(Protocol::GET_METHODS, $methods, MetadataCodec::readFunctionLike(...));
+        return $this->queryMembers(Protocol::GET_METHODS, $methods, FunctionLikeMetadata::class);
     }
 
     /**
@@ -540,13 +526,7 @@ final class Codebase
 
         $payload = Protocol::writeCodebaseFindMethodsRequest($this->cache->generation, $search);
         $response = $this->host->request($payload);
-        [$reader, $count] = Protocol::readCodebaseFindMethodsResponse($response, $this->cache->generation, $fields);
-
-        $methods = [];
-        for ($index = 0; $index < $count; ++$index) {
-            $methods[] = MetadataCodec::readMethodProjection($reader, $fields);
-        }
-        $reader->finish();
+        $methods = Protocol::readCodebaseFindMethodsResponse($response, $this->cache->generation, $fields);
         $this->cache->methodProjections[$search] = $methods;
 
         return $methods;
@@ -583,7 +563,7 @@ final class Codebase
      */
     public function getMultipleConstants(array $names): array
     {
-        return $this->queryNames(Protocol::GET_CONSTANTS, $names, null, MetadataCodec::readConstant(...));
+        return $this->queryNames(Protocol::GET_CONSTANTS, $names, null, ConstantMetadata::class);
     }
 
     public function getProperty(string $class, string $property): ?PropertyMetadata
@@ -616,7 +596,7 @@ final class Codebase
      */
     public function getMultipleDeclaringProperties(array $properties): array
     {
-        return $this->queryMembers(Protocol::GET_DECLARING_PROPERTIES, $properties, MetadataCodec::readProperty(...));
+        return $this->queryMembers(Protocol::GET_DECLARING_PROPERTIES, $properties, PropertyMetadata::class);
     }
 
     /**
@@ -625,7 +605,7 @@ final class Codebase
      */
     public function getMultipleProperties(array $properties): array
     {
-        return $this->queryMembers(Protocol::GET_PROPERTIES, $properties, MetadataCodec::readProperty(...));
+        return $this->queryMembers(Protocol::GET_PROPERTIES, $properties, PropertyMetadata::class);
     }
 
     public function getMagicProperty(string $class, string $property): ?PropertyMetadata
@@ -653,7 +633,7 @@ final class Codebase
      */
     public function getMultipleMagicProperties(array $properties): array
     {
-        return $this->queryMembers(Protocol::GET_MAGIC_PROPERTIES, $properties, MetadataCodec::readProperty(...));
+        return $this->queryMembers(Protocol::GET_MAGIC_PROPERTIES, $properties, PropertyMetadata::class);
     }
 
     public function getDeclaringMagicProperty(string $class, string $property): ?PropertyMetadata
@@ -667,11 +647,7 @@ final class Codebase
      */
     public function getMultipleDeclaringMagicProperties(array $properties): array
     {
-        return $this->queryMembers(
-            Protocol::GET_DECLARING_MAGIC_PROPERTIES,
-            $properties,
-            MetadataCodec::readProperty(...),
-        );
+        return $this->queryMembers(Protocol::GET_DECLARING_MAGIC_PROPERTIES, $properties, PropertyMetadata::class);
     }
 
     public function getClassConstant(string $class, string $constant): ?ClassConstantMetadata
@@ -699,7 +675,7 @@ final class Codebase
      */
     public function getMultipleClassConstants(array $constants): array
     {
-        return $this->queryMembers(Protocol::GET_CLASS_CONSTANTS, $constants, MetadataCodec::readClassConstant(...));
+        return $this->queryMembers(Protocol::GET_CLASS_CONSTANTS, $constants, ClassConstantMetadata::class);
     }
 
     public function getEnumCase(string $enum, string $case): ?EnumCaseMetadata
@@ -727,16 +703,16 @@ final class Codebase
      */
     public function getMultipleEnumCases(array $cases): array
     {
-        return $this->queryMembers(Protocol::GET_ENUM_CASES, $cases, MetadataCodec::readEnumCase(...));
+        return $this->queryMembers(Protocol::GET_ENUM_CASES, $cases, EnumCaseMetadata::class);
     }
 
     /**
      * @template T of object
      * @param list<string> $names
-     * @param Closure(ValueReader): T $decode
+     * @param class-string<T> $class
      * @return list<T|null>
      */
-    private function queryNames(int $operation, array $names, ?int $classLikeKind, Closure $decode): array
+    private function queryNames(int $operation, array $names, ?int $classLikeKind, string $class): array
     {
         if (in_array('', $names, true)) {
             throw new InvalidArgumentException('Codebase metadata names cannot be empty.');
@@ -747,16 +723,16 @@ final class Codebase
         // class-like is keyed by its exact name.
         $keys = $operation === Protocol::GET_FUNCTIONS ? array_map(strtolower(...), $names) : $names;
 
-        return $this->query($operation, $classLikeKind, $names, $keys, $decode);
+        return $this->query($operation, $classLikeKind, $names, $keys, $class);
     }
 
     /**
      * @template T of object
      * @param list<MemberIdentifier> $members
-     * @param Closure(ValueReader): T $decode
+     * @param class-string<T> $class
      * @return list<T|null>
      */
-    private function queryMembers(int $operation, array $members, Closure $decode): array
+    private function queryMembers(int $operation, array $members, string $class): array
     {
         $classes = [];
         $keys = [];
@@ -767,17 +743,17 @@ final class Codebase
         }
         $this->reads?->recordAll(Protocol::GET_CLASS_LIKES, 0, $classes);
 
-        return $this->query($operation, null, $members, $keys, $decode);
+        return $this->query($operation, null, $members, $keys, $class);
     }
 
     /**
      * @template T of object
      * @param list<string>|list<MemberIdentifier>|list<FunctionLikeIdentifier> $requests
      * @param list<string> $keys
-     * @param Closure(ValueReader): T $decode
+     * @param class-string<T> $class
      * @return list<T|null>
      */
-    private function query(int $operation, ?int $classLikeKind, array $requests, array $keys, Closure $decode): array
+    private function query(int $operation, ?int $classLikeKind, array $requests, array $keys, string $class): array
     {
         if ($requests === []) {
             return [];
@@ -805,22 +781,22 @@ final class Codebase
             );
 
             $response = $this->host->request($payload);
-            [$reader, $count] = Protocol::readCodebaseQueryResponse(
+            $answers = Protocol::readCodebaseQueryResponse(
                 $response,
                 $this->cache->generation,
                 $operation,
+                $class,
                 $classLikeKind,
             );
 
-            if ($count !== count($missingKeys)) {
+            if (count($answers) !== count($missingKeys)) {
                 throw new ProtocolException('A codebase query response contains the wrong result count.');
             }
 
-            foreach ($missingKeys as $key) {
-                $bucket[$key] = $reader->readBoolean() ? $decode($reader) : null;
+            foreach ($missingKeys as $index => $key) {
+                $bucket[$key] = $answers[$index];
             }
 
-            $reader->finish();
             $this->cache->values[$bucketId] = $bucket;
         }
 

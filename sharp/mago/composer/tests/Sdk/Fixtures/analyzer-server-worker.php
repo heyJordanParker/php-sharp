@@ -27,6 +27,7 @@ use Mago\Sdk\Analyzer\PropertyTypeProviderContext;
 use Mago\Sdk\Analyzer\ReferenceOrigin;
 use Mago\Sdk\Analyzer\ReturnTypeProviderContext;
 use Mago\Sdk\Analyzer\Type;
+use Mago\Sdk\Analyzer\Type\TypeFlags;
 use Mago\Sdk\Extension;
 use Mago\Sdk\Reporting\Issue;
 use Mago\Sdk\Reporting\Level;
@@ -34,13 +35,19 @@ use Mago\Sdk\SourceLocation;
 use Mago\Sdk\Span;
 use Mago\Sdk\Syntax\NodeKind;
 use Mago\Sdk\Worker;
+use ReflectionClass;
 use RuntimeException;
+use UnitEnum;
 
+use function array_filter;
 use function array_key_exists;
 use function array_keys;
 use function dirname;
 use function explode;
+use function get_object_vars;
 use function implode;
+use function is_array;
+use function is_object;
 use function sort;
 use function str_contains;
 use function strcspn;
@@ -49,6 +56,7 @@ use function strpos;
 use function strtolower;
 use function substr;
 use function usort;
+use function var_export;
 
 require_once dirname(__DIR__, 4) . '/vendor/autoload.php';
 
@@ -431,6 +439,104 @@ final class ServerRelationsPlugin implements Plugin, PropertyTypeProvider
 }
 
 /**
+ * An after-file hook that, in a file marked `describes: Class`, reports what the codebase answers for `Class`: the
+ * class-like, each property it declares and each method a search of it finds, one report each, with every field written
+ * out. A type is written as its text, its atomic types and the flags it has.
+ */
+final class ServerMetadataPlugin implements Plugin, AfterFileAnalysisHook
+{
+    public function getDefinition(): PluginDefinition
+    {
+        return new PluginDefinition(
+            'server-metadata',
+            'Server metadata',
+            'An after-file hook that writes out what the codebase answers for a class.',
+        );
+    }
+
+    public function register(PluginRegistry $registry): void
+    {
+        $registry->registerAfterFileAnalysisHook($this);
+    }
+
+    public function getRequirements(): array
+    {
+        return [];
+    }
+
+    public function afterFileAnalysis(AfterFileAnalysisContext $context): void
+    {
+        $contents = $context->analysis->getSourceFile()->contents;
+        $marker = strpos($contents, 'describes: ');
+        if ($marker === false) {
+            return;
+        }
+
+        $start = $marker + strlen('describes: ');
+        $end = $start + strcspn($contents, " \t\n\v\f\r", $start);
+        $class = substr($contents, $start, $end - $start);
+        $classLike = $context->codebase->getMultipleClassLikes([$class])[0];
+        $properties = [];
+        foreach ($classLike->properties ?? [] as $property) {
+            $properties[] = new MemberIdentifier($class, $property);
+        }
+
+        $answers = [
+            $classLike,
+            ...$context->codebase->getMultipleProperties($properties),
+            ...$context->codebase->findMethods(class: $class),
+        ];
+        foreach ($answers as $answer) {
+            $context->report(
+                Level::Warning,
+                'description',
+                Issue::at(
+                    self::describe($answer),
+                    new SourceLocation($context->analysis->file, new Span($start, $end)),
+                ),
+            );
+        }
+    }
+
+    private static function describe(mixed $value): string
+    {
+        if ($value instanceof Type) {
+            return "Type({$value}, " . self::describe($value->atomicTypes) . ', ' . self::describe($value->flags) . ')';
+        }
+
+        if ($value instanceof TypeFlags) {
+            return (
+                '{'
+                . implode(
+                    ', ',
+                    array_keys(array_filter(get_object_vars($value), static fn(mixed $on): bool => $on === true)),
+                )
+                . '}'
+            );
+        }
+
+        if ($value instanceof UnitEnum) {
+            return $value->name;
+        }
+
+        if (is_object($value)) {
+            return (new ReflectionClass($value))->getShortName() . self::describe(get_object_vars($value));
+        }
+
+        if (is_array($value)) {
+            $fields = [];
+            foreach (array_keys($value) as $key) {
+                $fields[] = "{$key}: " . self::describe($value[$key]);
+            }
+
+            return '{' . implode(', ', $fields) . '}';
+        }
+
+        return var_export($value, true);
+    }
+}
+
+/**
  * An after-file hook that reports in another file: in a file marked `audits: path` it reports an error at the start of
  * `path`, as a rule that checks one file reports what it finds in the files it reaches.
  */
@@ -479,6 +585,7 @@ final class ServerAuditPlugin implements Plugin, AfterFileAnalysisHook
         new ServerModelPlugin(),
         new ServerOwnersPlugin(),
         new ServerRelationsPlugin(),
+        new ServerMetadataPlugin(),
         new ServerAuditPlugin(),
     ],
 )))->run();

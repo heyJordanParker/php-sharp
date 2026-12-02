@@ -12,8 +12,10 @@ use mago_codex::metadata::class_like::TemplateTypes;
 use mago_codex::metadata::class_like_constant::ClassLikeConstantMetadata;
 use mago_codex::metadata::constant::ConstantMetadata;
 use mago_codex::metadata::enum_case::EnumCaseMetadata;
+use mago_codex::metadata::flags::MetadataFlags;
 use mago_codex::metadata::function_like::FunctionLikeKind;
 use mago_codex::metadata::function_like::FunctionLikeMetadata;
+use mago_codex::metadata::function_like::MethodMetadata;
 use mago_codex::metadata::parameter::FunctionLikeParameterMetadata;
 use mago_codex::metadata::property::PropertyMetadata;
 use mago_codex::metadata::property_hook::PropertyHookMetadata;
@@ -38,10 +40,14 @@ use mago_word::word;
 use crate::external::ExternalAnalysisSession;
 use crate::external::error::ExternalAnalyzerError;
 use crate::external::error::protocol;
+use crate::external::protocol::case;
+use crate::external::protocol::complete_type_object;
 use crate::external::protocol::decode_function_like_identifier;
-use crate::external::protocol::encode_function_like_identifier;
-use crate::external::protocol::encode_generic_parent;
-use crate::external::protocol::encode_union_snapshot;
+use crate::external::protocol::function_like_object;
+use crate::external::protocol::generic_parent_object;
+use crate::external::protocol::object;
+use crate::external::protocol::sdk_class;
+use crate::external::protocol::span_object;
 use crate::utils::names::declared_method_name;
 use crate::utils::names::is_member_namespace;
 use crate::utils::names::namespace_member;
@@ -138,81 +144,74 @@ pub(super) fn handle_query(
     writer.write_u8(operation);
     match operation {
         GET_CLASS_LIKES => query_class_likes(reader, writer, codebase, session),
-        GET_FUNCTIONS => query_names(reader, writer, |name, writer| {
-            write_optional(writer, codebase.get_function(word(name)), |writer, metadata| {
-                write_function_like(
-                    writer,
-                    FunctionLikeIdentifier::Function(metadata.original_name),
-                    metadata,
-                    codebase,
-                    session,
-                )
-            })
+        GET_FUNCTIONS => answer_names(reader, writer, |name| {
+            codebase
+                .get_function(word(name))
+                .map(|metadata| {
+                    function_like(FunctionLikeIdentifier::Function(metadata.original_name), metadata, codebase, session)
+                })
+                .transpose()
         }),
-        GET_METHODS => query_members(reader, writer, |class, member, writer| {
-            write_optional(writer, codebase.get_method(word(class), word(member)), |writer, metadata| {
-                write_function_like(
-                    writer,
-                    method_identifier(codebase, class, member, metadata),
-                    metadata,
-                    codebase,
-                    session,
-                )
-            })
+        GET_METHODS => answer_members(reader, writer, |class, member| {
+            codebase
+                .get_method(word(class), word(member))
+                .map(|metadata| {
+                    function_like(method_identifier(codebase, class, member, metadata), metadata, codebase, session)
+                })
+                .transpose()
         }),
-        GET_CONSTANTS => query_names(reader, writer, |name, writer| {
-            write_optional(writer, codebase.get_constant(word(name)), |writer, metadata| {
-                write_constant(writer, metadata, codebase, session)
-            })
+        GET_CONSTANTS => answer_names(reader, writer, |name| {
+            codebase.get_constant(word(name)).map(|metadata| constant(metadata, codebase, session)).transpose()
         }),
-        GET_PROPERTIES => query_members(reader, writer, |class, member, writer| {
-            write_optional(writer, codebase.get_property(word(class), word(member)), |writer, metadata| {
-                write_property(writer, metadata, codebase, session)
-            })
+        GET_PROPERTIES => answer_members(reader, writer, |class, member| {
+            codebase
+                .get_property(word(class), word(member))
+                .map(|metadata| property(metadata, codebase, session))
+                .transpose()
         }),
-        GET_CLASS_CONSTANTS => query_members(reader, writer, |class, member, writer| {
-            write_optional(writer, codebase.get_class_constant(word(class), word(member)), |writer, metadata| {
-                write_class_constant(writer, metadata, codebase, session)
-            })
+        GET_CLASS_CONSTANTS => answer_members(reader, writer, |class, member| {
+            codebase
+                .get_class_constant(word(class), word(member))
+                .map(|metadata| class_constant(metadata, codebase, session))
+                .transpose()
         }),
-        GET_ENUM_CASES => query_members(reader, writer, |class, member, writer| {
-            write_optional(writer, codebase.get_enum_case(word(class), word(member)), |writer, metadata| {
-                write_enum_case(writer, metadata, codebase, session)
-            })
+        GET_ENUM_CASES => answer_members(reader, writer, |class, member| {
+            codebase
+                .get_enum_case(word(class), word(member))
+                .map(|metadata| enum_case(metadata, codebase, session))
+                .transpose()
         }),
         LIST_CLASS_LIKES => list_class_likes(reader, writer, codebase),
         LIST_FUNCTIONS => list_functions(reader, writer, codebase),
         LIST_CONSTANTS => list_constants(reader, writer, codebase),
-        GET_DECLARING_METHODS => query_members(reader, writer, |class, member, writer| {
-            write_optional(writer, codebase.get_declaring_method(word(class), word(member)), |writer, metadata| {
-                write_function_like(
-                    writer,
-                    method_identifier(codebase, class, member, metadata),
-                    metadata,
-                    codebase,
-                    session,
-                )
-            })
+        GET_DECLARING_METHODS => answer_members(reader, writer, |class, member| {
+            codebase
+                .get_declaring_method(word(class), word(member))
+                .map(|metadata| {
+                    function_like(method_identifier(codebase, class, member, metadata), metadata, codebase, session)
+                })
+                .transpose()
         }),
-        GET_DECLARING_PROPERTIES => query_members(reader, writer, |class, member, writer| {
-            write_optional(writer, codebase.get_declaring_property(word(class), word(member)), |writer, metadata| {
-                write_property(writer, metadata, codebase, session)
-            })
+        GET_DECLARING_PROPERTIES => answer_members(reader, writer, |class, member| {
+            codebase
+                .get_declaring_property(word(class), word(member))
+                .map(|metadata| property(metadata, codebase, session))
+                .transpose()
         }),
         CHECK_EXISTENCE => check_existence(reader, writer, codebase),
         CHECK_MEMBER_EXISTENCE => check_member_existence(reader, writer, codebase),
         GET_CLASS_LIKE_RELATIONS => get_class_like_relations(reader, writer, codebase),
-        GET_MAGIC_PROPERTIES => query_members(reader, writer, |class, member, writer| {
-            write_optional(writer, codebase.get_magic_property(word(class), word(member)), |writer, metadata| {
-                write_property(writer, metadata, codebase, session)
-            })
+        GET_MAGIC_PROPERTIES => answer_members(reader, writer, |class, member| {
+            codebase
+                .get_magic_property(word(class), word(member))
+                .map(|metadata| property(metadata, codebase, session))
+                .transpose()
         }),
-        GET_DECLARING_MAGIC_PROPERTIES => query_members(reader, writer, |class, member, writer| {
-            write_optional(
-                writer,
-                codebase.get_declaring_magic_property(word(class), word(member)),
-                |writer, metadata| write_property(writer, metadata, codebase, session),
-            )
+        GET_DECLARING_MAGIC_PROPERTIES => answer_members(reader, writer, |class, member| {
+            codebase
+                .get_declaring_magic_property(word(class), word(member))
+                .map(|metadata| property(metadata, codebase, session))
+                .transpose()
         }),
         GET_FUNCTION_LIKES => query_function_likes(reader, writer, codebase, session),
         FIND_METHODS => find_methods(reader, writer, codebase, session),
@@ -337,8 +336,8 @@ fn read_method_search(reader: &mut PayloadReader<'_>) -> Result<MethodSearch, Ex
     Ok(MethodSearch { class_filter, pattern, prefix, declared_only, attributes, fields })
 }
 
-/// Writes the fields `search` projects, then each method it finds in `codebase` with them, ordered by the class it
-/// appears in and its name.
+/// Writes the fields `search` projects, then the list of each method it finds in `codebase` with them, as the SDK's
+/// `MethodMetadataProjection`, ordered by the class it appears in and its name.
 fn write_methods<'codebase>(
     search: &MethodSearch,
     writer: &mut ValueWriter,
@@ -413,10 +412,13 @@ fn write_methods<'codebase>(
             .then_with(|| left_method.as_bytes().cmp(right_method.as_bytes()))
     });
 
-    writer.write_u32(matches.len() as u32);
-    for (_, method_name, (class_like, metadata)) in &matches {
-        write_method_projection(writer, class_like, *method_name, metadata, fields, codebase, session)?;
-    }
+    let methods = matches
+        .iter()
+        .map(|(_, method_name, (class_like, metadata))| {
+            method_projection(class_like, *method_name, metadata, fields, codebase, session)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    writer.write_value(Value::List(methods));
 
     if let Some(started) = started {
         tracing::trace!(
@@ -434,95 +436,158 @@ fn write_methods<'codebase>(
     Ok(())
 }
 
-fn write_method_projection(
-    writer: &mut ValueWriter,
+/// The SDK's `MethodMetadataProjection` of `metadata`, the method `class_like` shows as `method_name`, with the fields
+/// `fields` selects and every other field null.
+fn method_projection(
     class_like: &ClassLikeMetadata,
     method_name: Word,
     metadata: &FunctionLikeMetadata,
     fields: u32,
     codebase: &CodebaseMetadata,
     session: &ExternalAnalysisSession,
-) -> Result<(), ExternalAnalyzerError> {
-    writer.write_bytes(class_like.original_name.as_bytes())?;
-    // The name the class answers to, so a trait's method under an alias is the alias.
-    writer.write_bytes(declared_method_name(codebase, class_like, method_name, metadata).as_bytes())?;
-    encode_function_like_identifier(
-        writer,
-        method_identifier(codebase, class_like.name.as_bytes(), method_name.as_bytes(), metadata),
-        codebase,
-    )?;
-
-    if fields & METHOD_FIELDS_NAMES != 0 {
-        writer.write_bytes(metadata.name.as_bytes())?;
-        writer.write_bytes(metadata.original_name.as_bytes())?;
-    }
-    if fields & METHOD_FIELDS_LOCATIONS != 0 {
-        write_location(writer, metadata.span, session)?;
-        write_optional_location(writer, metadata.name_span, session)?;
-    }
-    if fields & METHOD_FIELDS_PARAMETERS != 0 {
-        writer.write_u32(metadata.parameters.len() as u32);
-        for parameter in &metadata.parameters {
-            write_parameter(writer, parameter, codebase, session)?;
-        }
-    }
-    if fields & METHOD_FIELDS_RETURN_TYPES != 0 {
-        write_optional_type_metadata(writer, metadata.return_type_declaration_metadata.as_ref(), codebase, session)?;
-        write_optional_type_metadata(writer, metadata.return_type_metadata.as_ref(), codebase, session)?;
-    }
+) -> Result<Value, ExternalAnalyzerError> {
+    let selected = |field: u32| fields & field != 0;
     let dialect = session.dialect(metadata.span);
-    if fields & METHOD_FIELDS_TEMPLATES != 0 {
-        write_templates(writer, &metadata.template_types, None, None, codebase, dialect)?;
-    }
-    if fields & METHOD_FIELDS_ATTRIBUTES != 0 {
-        write_attributes(writer, &metadata.attributes, codebase, session)?;
-    }
-    if fields & METHOD_FIELDS_THROWN_TYPES != 0 {
-        writer.write_u32(metadata.thrown_types.len() as u32);
-        for thrown in &metadata.thrown_types {
-            write_type_metadata(writer, thrown, codebase, session)?;
-        }
-    }
-    if fields & METHOD_FIELDS_ASSERTIONS != 0 {
-        write_assertions(writer, &metadata.assertions, codebase, dialect)?;
-        write_assertions(writer, &metadata.if_true_assertions, codebase, dialect)?;
-        write_assertions(writer, &metadata.if_false_assertions, codebase, dialect)?;
-        writer.write_bool(metadata.assertions_inferred);
-    }
-    if fields & METHOD_FIELDS_GLOBALS != 0 {
-        write_words(writer, metadata.globals_accessed.iter().copied())?;
-    }
-    if fields & METHOD_FIELDS_DOCBLOCK != 0 {
-        writer.write_bool(metadata.has_docblock);
-    }
-    if fields & METHOD_FIELDS_FLAGS != 0 {
-        writer.write_u64(metadata.flags.bits());
-    }
-    if fields & METHOD_FIELDS_AVAILABLE_VERSIONS != 0 {
-        write_version_constraint(writer, &metadata.version_constraint);
-    }
-
     let method = metadata.method_metadata.as_ref();
-    if fields & METHOD_FIELDS_METHOD_DETAILS != 0 {
-        let method = method.ok_or_else(|| protocol("method projection targets non-method metadata"))?;
-        write_visibility(writer, method.visibility);
-        writer.write_bool(method.is_final);
-        writer.write_bool(method.is_abstract);
-        writer.write_bool(method.is_static);
-        writer.write_bool(method.is_constructor);
-    }
-    if fields & METHOD_FIELDS_WHERE_CONSTRAINTS != 0 {
-        let mut constraints =
-            method.map(|method| method.where_constraints.iter().collect::<Vec<_>>()).unwrap_or_default();
-        constraints.sort_unstable_by(|(left, _), (right, _)| left.as_bytes().cmp(right.as_bytes()));
-        writer.write_u32(constraints.len() as u32);
-        for (name, constraint) in constraints {
-            writer.write_bytes(name.as_bytes())?;
-            write_type_metadata(writer, constraint, codebase, session)?;
-        }
-    }
+    let details = if selected(METHOD_FIELDS_METHOD_DETAILS) {
+        Some(method.ok_or_else(|| protocol("method projection targets non-method metadata"))?)
+    } else {
+        None
+    };
+    let detail = |read: fn(&MethodMetadata) -> bool| details.map_or(Value::Null, |method| Value::Bool(read(method)));
+    let (name, original_name) = if selected(METHOD_FIELDS_NAMES) {
+        (string(metadata.name.as_bytes()), string(metadata.original_name.as_bytes()))
+    } else {
+        (Value::Null, Value::Null)
+    };
+    let (location, name_location) = if selected(METHOD_FIELDS_LOCATIONS) {
+        (location(metadata.span, session), optional_location(metadata.name_span, session))
+    } else {
+        (Value::Null, Value::Null)
+    };
+    let (declared_return_type, return_type) = if selected(METHOD_FIELDS_RETURN_TYPES) {
+        (
+            optional_type_metadata(metadata.return_type_declaration_metadata.as_ref(), codebase, session)?,
+            optional_type_metadata(metadata.return_type_metadata.as_ref(), codebase, session)?,
+        )
+    } else {
+        (Value::Null, Value::Null)
+    };
+    let (assertions, if_true_assertions, if_false_assertions, assertions_inferred) =
+        if selected(METHOD_FIELDS_ASSERTIONS) {
+            (
+                self::assertions(&metadata.assertions, codebase, dialect)?,
+                self::assertions(&metadata.if_true_assertions, codebase, dialect)?,
+                self::assertions(&metadata.if_false_assertions, codebase, dialect)?,
+                Value::Bool(metadata.assertions_inferred),
+            )
+        } else {
+            (Value::Null, Value::Null, Value::Null, Value::Null)
+        };
 
-    Ok(())
+    Ok(object(
+        sdk_class!("Analyzer\\Metadata\\MethodMetadataProjection"),
+        vec![
+            (
+                "method",
+                object(
+                    sdk_class!("Analyzer\\Metadata\\MemberIdentifier"),
+                    vec![
+                        ("class", string(class_like.original_name.as_bytes())),
+                        // The name the class answers to, so a trait's method under an alias is the alias.
+                        (
+                            "member",
+                            string(declared_method_name(codebase, class_like, method_name, metadata).as_bytes()),
+                        ),
+                    ],
+                ),
+            ),
+            (
+                "identifier",
+                function_like_object(
+                    method_identifier(codebase, class_like.name.as_bytes(), method_name.as_bytes(), metadata),
+                    codebase,
+                )?,
+            ),
+            ("fields", Value::Int(i64::from(fields))),
+            ("name", name),
+            ("originalName", original_name),
+            ("location", location),
+            ("nameLocation", name_location),
+            (
+                "parameters",
+                if selected(METHOD_FIELDS_PARAMETERS) {
+                    parameters(&metadata.parameters, codebase, session)?
+                } else {
+                    Value::Null
+                },
+            ),
+            ("declaredReturnType", declared_return_type),
+            ("returnType", return_type),
+            (
+                "templates",
+                if selected(METHOD_FIELDS_TEMPLATES) {
+                    templates(&metadata.template_types, None, None, codebase, dialect)?
+                } else {
+                    Value::Null
+                },
+            ),
+            (
+                "attributes",
+                if selected(METHOD_FIELDS_ATTRIBUTES) {
+                    attributes(&metadata.attributes, codebase, session)?
+                } else {
+                    Value::Null
+                },
+            ),
+            (
+                "thrownTypes",
+                if selected(METHOD_FIELDS_THROWN_TYPES) {
+                    type_metadata_list(&metadata.thrown_types, codebase, session)?
+                } else {
+                    Value::Null
+                },
+            ),
+            ("assertions", assertions),
+            ("ifTrueAssertions", if_true_assertions),
+            ("ifFalseAssertions", if_false_assertions),
+            ("assertionsInferred", assertions_inferred),
+            (
+                "globalsAccessed",
+                if selected(METHOD_FIELDS_GLOBALS) {
+                    words(metadata.globals_accessed.iter().copied())
+                } else {
+                    Value::Null
+                },
+            ),
+            (
+                "hasDocblock",
+                if selected(METHOD_FIELDS_DOCBLOCK) { Value::Bool(metadata.has_docblock) } else { Value::Null },
+            ),
+            ("flags", if selected(METHOD_FIELDS_FLAGS) { flags(metadata.flags) } else { Value::Null }),
+            (
+                "availableVersions",
+                if selected(METHOD_FIELDS_AVAILABLE_VERSIONS) {
+                    version_ranges(&metadata.version_constraint)
+                } else {
+                    Value::Null
+                },
+            ),
+            ("visibility", details.map_or(Value::Null, |method| visibility(method.visibility))),
+            ("final", detail(|method| method.is_final)),
+            ("abstract", detail(|method| method.is_abstract)),
+            ("static", detail(|method| method.is_static)),
+            ("constructor", detail(|method| method.is_constructor)),
+            (
+                "whereConstraints",
+                if selected(METHOD_FIELDS_WHERE_CONSTRAINTS) {
+                    where_constraints(method, codebase, session)?
+                } else {
+                    Value::Null
+                },
+            ),
+        ],
+    ))
 }
 
 fn query_function_likes(
@@ -532,19 +597,21 @@ fn query_function_likes(
     session: &ExternalAnalysisSession,
 ) -> Result<(), ExternalAnalyzerError> {
     let count = reader.read_count("function-like metadata queries", MAXIMUM_QUERIES)?;
-    writer.write_u32(count as u32);
+    let mut answers = Vec::with_capacity(count);
     for _ in 0..count {
         let identifier = decode_function_like_identifier(reader)?;
-        write_optional(writer, codebase.get_function_like(&identifier), |writer, metadata| {
-            write_function_like(
-                writer,
+        answers.push(match codebase.get_function_like(&identifier) {
+            Some(metadata) => function_like(
                 canonical_function_like_identifier(codebase, identifier, metadata),
                 metadata,
                 codebase,
                 session,
-            )
-        })?;
+            )?,
+            None => Value::Null,
+        });
     }
+
+    writer.write_value(Value::List(answers));
     Ok(())
 }
 
@@ -701,7 +768,7 @@ fn query_class_likes(
     }
 
     writer.write_u8(filter);
-    query_names(reader, writer, |name, writer| {
+    answer_names(reader, writer, |name| {
         let metadata = match filter {
             ANY_CLASS_LIKE => codebase.get_class_like(word(name)),
             CLASS => codebase.get_class(word(name)),
@@ -711,7 +778,7 @@ fn query_class_likes(
             _ => unreachable!(),
         };
 
-        write_optional(writer, metadata, |writer, metadata| write_class_like(writer, metadata, codebase, session))
+        metadata.map(|metadata| class_like(metadata, codebase, session)).transpose()
     })
 }
 
@@ -751,69 +818,117 @@ where
     Ok(())
 }
 
-fn write_optional<T, F>(writer: &mut ValueWriter, value: Option<&T>, encode: F) -> Result<(), ExternalAnalyzerError>
+/// Writes the list of what `find` finds for each name the query asks for, as the SDK's object, or null where the
+/// codebase has nothing.
+fn answer_names<F>(
+    reader: &mut ValueReader<'_>,
+    writer: &mut ValueWriter,
+    mut find: F,
+) -> Result<(), ExternalAnalyzerError>
 where
-    F: FnOnce(&mut ValueWriter, &T) -> Result<(), ExternalAnalyzerError>,
+    F: FnMut(&[u8]) -> Result<Option<Value>, ExternalAnalyzerError>,
 {
-    writer.write_bool(value.is_some());
-    if let Some(value) = value {
-        encode(writer, value)?;
+    let count = reader.read_count("metadata query names", MAXIMUM_QUERIES)?;
+    let mut answers = Vec::with_capacity(count);
+    for _ in 0..count {
+        answers.push(find(reader.read_bytes("metadata query name")?)?.unwrap_or(Value::Null));
     }
 
+    writer.write_value(Value::List(answers));
     Ok(())
 }
 
-pub(super) fn write_class_like(
+/// Writes the list of what `find` finds for each member, a class and its member, the query asks for, as the SDK's
+/// object, or null where the codebase has nothing.
+fn answer_members<F>(
+    reader: &mut ValueReader<'_>,
     writer: &mut ValueWriter,
+    mut find: F,
+) -> Result<(), ExternalAnalyzerError>
+where
+    F: FnMut(&[u8], &[u8]) -> Result<Option<Value>, ExternalAnalyzerError>,
+{
+    let count = reader.read_count("metadata query members", MAXIMUM_QUERIES)?;
+    let mut answers = Vec::with_capacity(count);
+    for _ in 0..count {
+        let class = reader.read_bytes("metadata query class")?;
+        let member = reader.read_bytes("metadata query member")?;
+        answers.push(find(class, member)?.unwrap_or(Value::Null));
+    }
+
+    writer.write_value(Value::List(answers));
+    Ok(())
+}
+
+/// The SDK's `ClassLikeMetadata` of `metadata`.
+pub(super) fn class_like(
     metadata: &ClassLikeMetadata,
     codebase: &CodebaseMetadata,
     session: &ExternalAnalysisSession,
-) -> Result<(), ExternalAnalyzerError> {
-    writer.write_bytes(metadata.name.as_bytes())?;
-    writer.write_bytes(metadata.original_name.as_bytes())?;
-    writer.write_u8(symbol_kind(metadata.kind));
-    write_location(writer, metadata.span, session)?;
-    write_optional_location(writer, metadata.name_span, session)?;
-    writer.write_u64(metadata.flags.bits());
-    write_optional_word(writer, metadata.direct_parent_class)?;
-    write_words(writer, metadata.direct_parent_interfaces.iter().copied())?;
-    write_words(writer, metadata.all_parent_interfaces.iter().copied())?;
-    write_words(writer, metadata.all_parent_classes.iter().copied())?;
-    write_words(writer, metadata.require_extends.iter().copied())?;
-    write_words(writer, metadata.require_implements.iter().copied())?;
-    write_words(writer, metadata.used_traits.iter().copied())?;
-    write_words(writer, metadata.incomplete_hierarchy_dependencies())?;
-    write_words(writer, metadata.methods.iter().copied())?;
-    write_words(writer, metadata.pseudo_methods.iter().copied())?;
-    write_words(writer, metadata.static_pseudo_methods.iter().copied())?;
-    write_words(writer, metadata.properties.keys().copied())?;
-    write_words(writer, metadata.magic_properties.keys().copied())?;
-    write_words(writer, metadata.constants.keys().copied())?;
-    write_words(writer, metadata.enum_cases.keys().copied())?;
-    write_optional_words(writer, metadata.child_class_likes.as_ref().map(|words| words.iter().copied()))?;
-    write_optional_words(writer, metadata.permitted_inheritors.as_ref().map(|words| words.iter().copied()))?;
+) -> Result<Value, ExternalAnalyzerError> {
     let dialect = session.dialect(metadata.span);
-    write_templates(
-        writer,
-        &metadata.template_types,
-        Some(&metadata.template_variance),
-        Some(&metadata.template_readonly),
-        codebase,
-        dialect,
-    )?;
-    write_attributes(writer, &metadata.attributes, codebase, session)?;
-    write_type_aliases(writer, &metadata.type_aliases, codebase, session)?;
-    write_mixins(writer, &metadata.mixins, codebase, dialect)?;
-    write_optional_atomic(writer, metadata.enum_type.as_ref(), codebase, dialect)?;
-    write_optional_bool(writer, metadata.has_sealed_methods);
-    write_optional_bool(writer, metadata.has_sealed_properties);
-    write_version_constraint(writer, &metadata.version_constraint);
-    Ok(())
+    let kind = match metadata.kind {
+        SymbolKind::Class => "Class_",
+        SymbolKind::Enum => "Enum",
+        SymbolKind::Trait => "Trait",
+        SymbolKind::Interface => "Interface",
+    };
+
+    Ok(object(
+        sdk_class!("Analyzer\\Metadata\\ClassLikeMetadata"),
+        vec![
+            ("name", string(metadata.name.as_bytes())),
+            ("originalName", string(metadata.original_name.as_bytes())),
+            ("kind", case(sdk_class!("Analyzer\\Metadata\\ClassLikeKind"), kind)),
+            ("location", location(metadata.span, session)),
+            ("nameLocation", optional_location(metadata.name_span, session)),
+            ("flags", flags(metadata.flags)),
+            ("directParentClass", metadata.direct_parent_class.map_or(Value::Null, |name| string(name.as_bytes()))),
+            ("directParentInterfaces", words(metadata.direct_parent_interfaces.iter().copied())),
+            ("parentInterfaces", words(metadata.all_parent_interfaces.iter().copied())),
+            ("parentClasses", words(metadata.all_parent_classes.iter().copied())),
+            ("requiredExtends", words(metadata.require_extends.iter().copied())),
+            ("requiredImplements", words(metadata.require_implements.iter().copied())),
+            ("usedTraits", words(metadata.used_traits.iter().copied())),
+            ("unresolvedHierarchyDependencies", words(metadata.incomplete_hierarchy_dependencies())),
+            ("methods", words(metadata.methods.iter().copied())),
+            ("pseudoMethods", words(metadata.pseudo_methods.iter().copied())),
+            ("staticPseudoMethods", words(metadata.static_pseudo_methods.iter().copied())),
+            ("properties", words(metadata.properties.keys().copied())),
+            ("magicProperties", words(metadata.magic_properties.keys().copied())),
+            ("constants", words(metadata.constants.keys().copied())),
+            ("enumCases", words(metadata.enum_cases.keys().copied())),
+            ("children", metadata.child_class_likes.as_ref().map_or(Value::Null, |names| words(names.iter().copied()))),
+            (
+                "permittedInheritors",
+                metadata.permitted_inheritors.as_ref().map_or(Value::Null, |names| words(names.iter().copied())),
+            ),
+            (
+                "templates",
+                templates(
+                    &metadata.template_types,
+                    Some(&metadata.template_variance),
+                    Some(&metadata.template_readonly),
+                    codebase,
+                    dialect,
+                )?,
+            ),
+            ("attributes", attributes(&metadata.attributes, codebase, session)?),
+            ("typeAliases", type_aliases(&metadata.type_aliases, codebase, session)?),
+            ("mixins", mixins(&metadata.mixins, codebase, dialect)?),
+            ("enumType", optional_atomic(metadata.enum_type.as_ref(), codebase, dialect)?),
+            ("sealedMethods", metadata.has_sealed_methods.map_or(Value::Null, Value::Bool)),
+            ("sealedProperties", metadata.has_sealed_properties.map_or(Value::Null, Value::Bool)),
+            ("availableVersions", version_ranges(&metadata.version_constraint)),
+        ],
+    ))
 }
 
 /// Writes the declarations of `file`'s scan, `metadata`, with each PHP# member read its attributes hold resolved against
-/// `scan`, the merged scan of every file. Without one, returns whether it met a member read, which it wrote as
-/// unsupported, so the payload must be written again once the merged scan exists.
+/// `scan`, the merged scan of every file: the list of its class-likes in the order they appear, then for each of them
+/// the list of the properties it declares, then the list of its function-likes in the order they appear. Without
+/// `scan`, returns whether it met a member read, which it wrote as unsupported, so the declarations must be written
+/// again once the merged scan exists.
 pub(super) fn write_declarations(
     writer: &mut ValueWriter,
     metadata: &CodebaseMetadata,
@@ -821,98 +936,115 @@ pub(super) fn write_declarations(
     file: &Arc<File>,
 ) -> Result<bool, ExternalAnalyzerError> {
     let session = ExternalAnalysisSession::for_scan(file, scan);
-    let mut class_likes = metadata.class_likes.values().collect::<Vec<_>>();
-    class_likes.sort_unstable_by_key(|class_like| class_like.span.start.offset);
-    writer.write_u32(class_likes.len() as u32);
-    for class_like in class_likes {
-        write_class_like(writer, class_like, metadata, &session)?;
-        let mut properties = class_like.properties.values().collect::<Vec<_>>();
-        properties.sort_unstable_by(|left, right| left.name.0.as_bytes().cmp(right.name.0.as_bytes()));
-        writer.write_u32(properties.len() as u32);
-        for property in properties {
-            write_property(writer, property, metadata, &session)?;
-        }
+    let mut declared = metadata.class_likes.values().collect::<Vec<_>>();
+    declared.sort_unstable_by_key(|declaration| declaration.span.start.offset);
+    let mut class_likes = Vec::with_capacity(declared.len());
+    let mut properties = Vec::with_capacity(declared.len());
+    for declaration in declared {
+        class_likes.push(class_like(declaration, metadata, &session)?);
+        let mut declared_properties = declaration.properties.values().collect::<Vec<_>>();
+        declared_properties.sort_unstable_by(|left, right| left.name.0.as_bytes().cmp(right.name.0.as_bytes()));
+        properties.push(Value::List(
+            declared_properties
+                .into_iter()
+                .map(|declared_property| property(declared_property, metadata, &session))
+                .collect::<Result<_, _>>()?,
+        ));
     }
 
     let mut function_likes = metadata.function_likes.iter().collect::<Vec<_>>();
     function_likes.sort_unstable_by_key(|(_, function_like)| function_like.span.start.offset);
-    writer.write_u32(function_likes.len() as u32);
-    for ((scope, _), function_like) in function_likes {
-        let identifier = match function_like.kind {
-            FunctionLikeKind::Function => FunctionLikeIdentifier::Function(function_like.original_name),
-            FunctionLikeKind::Method => FunctionLikeIdentifier::Method(
-                metadata.class_likes.get(scope).map_or(*scope, |class_like| class_like.original_name),
-                function_like.original_name,
-            ),
-            FunctionLikeKind::Closure | FunctionLikeKind::ArrowFunction => {
-                FunctionLikeIdentifier::Closure(function_like.name)
-            }
-        };
-        write_function_like(writer, identifier, function_like, metadata, &session)?;
-    }
+    let function_likes = function_likes
+        .into_iter()
+        .map(|((scope, _), declaration)| {
+            let identifier = match declaration.kind {
+                FunctionLikeKind::Function => FunctionLikeIdentifier::Function(declaration.original_name),
+                FunctionLikeKind::Method => FunctionLikeIdentifier::Method(
+                    metadata.class_likes.get(scope).map_or(*scope, |class_like| class_like.original_name),
+                    declaration.original_name,
+                ),
+                FunctionLikeKind::Closure | FunctionLikeKind::ArrowFunction => {
+                    FunctionLikeIdentifier::Closure(declaration.name)
+                }
+            };
+            function_like(identifier, declaration, metadata, &session)
+        })
+        .collect::<Result<_, _>>()?;
 
+    writer.write_value(Value::List(class_likes));
+    for declared_properties in properties {
+        writer.write_value(declared_properties);
+    }
+    writer.write_value(Value::List(function_likes));
     Ok(session.left_member_reads())
 }
 
-fn write_function_like(
-    writer: &mut ValueWriter,
+/// The SDK's `FunctionLikeMetadata` of `metadata`, which `identifier` names.
+fn function_like(
     identifier: FunctionLikeIdentifier,
     metadata: &FunctionLikeMetadata,
     codebase: &CodebaseMetadata,
     session: &ExternalAnalysisSession,
-) -> Result<(), ExternalAnalyzerError> {
-    encode_function_like_identifier(writer, identifier, codebase)?;
-    writer.write_u8(match metadata.kind {
-        FunctionLikeKind::Function => 1,
-        FunctionLikeKind::Method => 2,
-        FunctionLikeKind::Closure => 3,
-        FunctionLikeKind::ArrowFunction => 4,
-    });
-
-    writer.write_bytes(metadata.name.as_bytes())?;
-    writer.write_bytes(metadata.original_name.as_bytes())?;
-    write_location(writer, metadata.span, session)?;
-    write_optional_location(writer, metadata.name_span, session)?;
-    writer.write_u32(metadata.parameters.len() as u32);
-    for parameter in &metadata.parameters {
-        write_parameter(writer, parameter, codebase, session)?;
-    }
-
-    write_optional_type_metadata(writer, metadata.return_type_declaration_metadata.as_ref(), codebase, session)?;
-    write_optional_type_metadata(writer, metadata.return_type_metadata.as_ref(), codebase, session)?;
+) -> Result<Value, ExternalAnalyzerError> {
     let dialect = session.dialect(metadata.span);
-    write_templates(writer, &metadata.template_types, None, None, codebase, dialect)?;
-    write_attributes(writer, &metadata.attributes, codebase, session)?;
-    writer.write_u32(metadata.thrown_types.len() as u32);
-    for thrown in &metadata.thrown_types {
-        write_type_metadata(writer, thrown, codebase, session)?;
-    }
+    let method = metadata.method_metadata.as_ref();
+    let kind = match metadata.kind {
+        FunctionLikeKind::Function => "Function_",
+        FunctionLikeKind::Method => "Method",
+        FunctionLikeKind::Closure => "Closure",
+        FunctionLikeKind::ArrowFunction => "ArrowFunction",
+    };
 
-    write_words(writer, metadata.globals_accessed.iter().copied())?;
-    write_assertions(writer, &metadata.assertions, codebase, dialect)?;
-    write_assertions(writer, &metadata.if_true_assertions, codebase, dialect)?;
-    write_assertions(writer, &metadata.if_false_assertions, codebase, dialect)?;
-    writer.write_bool(metadata.assertions_inferred);
-    writer.write_bool(metadata.has_docblock);
-    writer.write_u64(metadata.flags.bits());
-    write_version_constraint(writer, &metadata.version_constraint);
-    writer.write_bool(metadata.method_metadata.is_some());
-    if let Some(method) = &metadata.method_metadata {
-        write_visibility(writer, method.visibility);
-        writer.write_bool(method.is_final);
-        writer.write_bool(method.is_abstract);
-        writer.write_bool(method.is_static);
-        writer.write_bool(method.is_constructor);
-        let mut constraints: Vec<_> = method.where_constraints.iter().collect();
-        constraints.sort_unstable_by(|(left, _), (right, _)| left.as_bytes().cmp(right.as_bytes()));
-        writer.write_u32(constraints.len() as u32);
-        for (name, constraint) in constraints {
-            writer.write_bytes(name.as_bytes())?;
-            write_type_metadata(writer, constraint, codebase, session)?;
-        }
-    }
+    Ok(object(
+        sdk_class!("Analyzer\\Metadata\\FunctionLikeMetadata"),
+        vec![
+            ("identifier", function_like_object(identifier, codebase)?),
+            ("kind", case(sdk_class!("Analyzer\\Metadata\\FunctionLikeKind"), kind)),
+            ("name", string(metadata.name.as_bytes())),
+            ("originalName", string(metadata.original_name.as_bytes())),
+            ("location", location(metadata.span, session)),
+            ("nameLocation", optional_location(metadata.name_span, session)),
+            ("parameters", parameters(&metadata.parameters, codebase, session)?),
+            (
+                "declaredReturnType",
+                optional_type_metadata(metadata.return_type_declaration_metadata.as_ref(), codebase, session)?,
+            ),
+            ("returnType", optional_type_metadata(metadata.return_type_metadata.as_ref(), codebase, session)?),
+            ("templates", templates(&metadata.template_types, None, None, codebase, dialect)?),
+            ("attributes", attributes(&metadata.attributes, codebase, session)?),
+            ("thrownTypes", type_metadata_list(&metadata.thrown_types, codebase, session)?),
+            ("assertions", assertions(&metadata.assertions, codebase, dialect)?),
+            ("ifTrueAssertions", assertions(&metadata.if_true_assertions, codebase, dialect)?),
+            ("ifFalseAssertions", assertions(&metadata.if_false_assertions, codebase, dialect)?),
+            ("assertionsInferred", Value::Bool(metadata.assertions_inferred)),
+            ("globalsAccessed", words(metadata.globals_accessed.iter().copied())),
+            ("hasDocblock", Value::Bool(metadata.has_docblock)),
+            ("flags", flags(metadata.flags)),
+            ("availableVersions", version_ranges(&metadata.version_constraint)),
+            ("visibility", method.map_or(Value::Null, |method| visibility(method.visibility))),
+            ("final", Value::Bool(method.is_some_and(|method| method.is_final))),
+            ("abstract", Value::Bool(method.is_some_and(|method| method.is_abstract))),
+            ("static", Value::Bool(method.is_some_and(|method| method.is_static))),
+            ("constructor", Value::Bool(method.is_some_and(|method| method.is_constructor))),
+            ("whereConstraints", where_constraints(method, codebase, session)?),
+            ("isGenerated", Value::Bool(metadata.flags.contains(MetadataFlags::GENERATED))),
+        ],
+    ))
+}
 
-    Ok(())
+/// The `where` constraints of `method`, by their template's name in byte order, none for a function.
+fn where_constraints(
+    method: Option<&MethodMetadata>,
+    codebase: &CodebaseMetadata,
+    session: &ExternalAnalysisSession,
+) -> Result<Value, ExternalAnalyzerError> {
+    let mut constraints = method.map(|method| method.where_constraints.iter().collect::<Vec<_>>()).unwrap_or_default();
+    constraints.sort_unstable_by(|(left, _), (right, _)| left.as_bytes().cmp(right.as_bytes()));
+    constraints
+        .into_iter()
+        .map(|(name, constraint)| Ok((name.as_bytes().to_vec(), type_metadata(constraint, codebase, session)?)))
+        .collect::<Result<_, _>>()
+        .map(Value::Map)
 }
 
 fn canonical_function_like_identifier(
@@ -943,320 +1075,369 @@ fn method_identifier(
     FunctionLikeIdentifier::Method(class, metadata.original_name)
 }
 
-fn write_assertions(
-    writer: &mut ValueWriter,
+/// Each variable's assertions, as the SDK's assertions, in the order `assertions` holds the variables.
+fn assertions(
     assertions: &BTreeMap<Word, Vec<Assertion>>,
     codebase: &CodebaseMetadata,
     dialect: Dialect,
-) -> Result<(), ExternalAnalyzerError> {
-    writer.write_u32(assertions.len() as u32);
-    for (variable, values) in assertions {
-        writer.write_bytes(variable.as_bytes())?;
-        writer.write_u32(values.len() as u32);
-        for assertion in values {
-            write_assertion(writer, assertion, codebase, dialect)?;
-        }
-    }
-    Ok(())
+) -> Result<Value, ExternalAnalyzerError> {
+    assertions
+        .iter()
+        .map(|(variable, values)| {
+            let values = values
+                .iter()
+                .map(|value| assertion(value, codebase, dialect))
+                .collect::<Result<_, ExternalAnalyzerError>>()?;
+            Ok((variable.as_bytes().to_vec(), Value::List(values)))
+        })
+        .collect::<Result<_, _>>()
+        .map(Value::Map)
 }
 
-#[allow(clippy::too_many_lines)]
-fn write_assertion(
-    writer: &mut ValueWriter,
+/// The SDK's assertion of `assertion`, its type as the code of `dialect` sees it.
+fn assertion(
     assertion: &Assertion,
     codebase: &CodebaseMetadata,
     dialect: Dialect,
-) -> Result<(), ExternalAnalyzerError> {
-    let kind = match assertion {
-        Assertion::Any => 1,
-        Assertion::IsType(_) => 2,
-        Assertion::IsNotType(_) => 3,
-        Assertion::Falsy => 4,
-        Assertion::Truthy => 5,
-        Assertion::IsIdentical(_) => 6,
-        Assertion::IsNotIdentical(_) => 7,
-        Assertion::IsEqual(_) => 8,
-        Assertion::IsNotEqual(_) => 9,
-        Assertion::IsEqualIsset => 10,
-        Assertion::IsIsset => 11,
-        Assertion::IsNotIsset => 12,
-        Assertion::HasStringArrayAccess => 13,
-        Assertion::HasIntOrStringArrayAccess => 14,
-        Assertion::ArrayKeyExists => 15,
-        Assertion::ArrayKeyDoesNotExist => 16,
-        Assertion::InArray(_) => 17,
-        Assertion::NotInArray(_) => 18,
-        Assertion::HasArrayKey(_) => 19,
-        Assertion::DoesNotHaveArrayKey(_) => 20,
-        Assertion::HasNonnullEntryForKey(_) => 21,
-        Assertion::DoesNotHaveNonnullEntryForKey(_) => 22,
-        Assertion::Empty => 23,
-        Assertion::NonEmpty => 24,
-        Assertion::NonEmptyCountable(_) => 25,
-        Assertion::EmptyCountable => 26,
-        Assertion::HasExactCount(_) => 27,
-        Assertion::HasAtLeastCount(_) => 28,
-        Assertion::DoesNotHaveExactCount(_) => 29,
-        Assertion::DoesNotHasAtLeastCount(_) => 30,
-        Assertion::IsLessThan(_) => 31,
-        Assertion::IsLessThanOrEqual(_) => 32,
-        Assertion::IsGreaterThan(_) => 33,
-        Assertion::IsGreaterThanOrEqual(_) => 34,
-        Assertion::IsLessThanFromBound(_) => 35,
-        Assertion::IsLessThanOrEqualFromBound(_) => 36,
-        Assertion::IsGreaterThanFromBound(_) => 37,
-        Assertion::IsGreaterThanOrEqualFromBound(_) => 38,
-        Assertion::IsLessThanVariable(_) => 39,
-        Assertion::IsLessThanOrEqualVariable(_) => 40,
-        Assertion::IsGreaterThanVariable(_) => 41,
-        Assertion::IsGreaterThanOrEqualVariable(_) => 42,
-        Assertion::Countable => 43,
-        Assertion::NotCountable(_) => 44,
-        Assertion::StringLengthLessThan(_) => 45,
-        Assertion::StringLengthGreaterThanOrEqual(_) => 46,
+) -> Result<Value, ExternalAnalyzerError> {
+    let simple = |kind| {
+        object(
+            sdk_class!("Analyzer\\Assertion\\SimpleAssertion"),
+            vec![("kind", case(sdk_class!("Analyzer\\Assertion\\SimpleAssertionKind"), kind))],
+        )
     };
-    writer.write_u8(kind);
+    let typed = |kind, union: &TUnion| -> Result<Value, ExternalAnalyzerError> {
+        Ok(object(
+            sdk_class!("Analyzer\\Assertion\\TypeAssertion"),
+            vec![
+                ("kind", case(sdk_class!("Analyzer\\Assertion\\TypeAssertionKind"), kind)),
+                ("type", complete_type_object(union, codebase, dialect)?),
+            ],
+        ))
+    };
+    let atomic = |kind, atomic: &TAtomic| typed(kind, &TUnion::from_atomic(atomic.clone()));
+    let keyed = |kind, key: &ArrayKey| {
+        object(
+            sdk_class!("Analyzer\\Assertion\\ArrayKeyAssertion"),
+            vec![
+                ("kind", case(sdk_class!("Analyzer\\Assertion\\ArrayKeyAssertionKind"), kind)),
+                ("key", array_key(key)),
+            ],
+        )
+    };
+    let countable = |kind, negatable: bool| {
+        object(
+            sdk_class!("Analyzer\\Assertion\\CountabilityAssertion"),
+            vec![
+                ("kind", case(sdk_class!("Analyzer\\Assertion\\CountabilityAssertionKind"), kind)),
+                ("negatable", Value::Bool(negatable)),
+            ],
+        )
+    };
+    let integer = |kind, value: i64| {
+        object(
+            sdk_class!("Analyzer\\Assertion\\IntegerAssertion"),
+            vec![
+                ("kind", case(sdk_class!("Analyzer\\Assertion\\IntegerAssertionKind"), kind)),
+                ("value", Value::Int(value)),
+            ],
+        )
+    };
+    let count = |kind, count: usize| integer(kind, (count as u64).cast_signed());
+    let variable = |kind, variable: &Word| {
+        object(
+            sdk_class!("Analyzer\\Assertion\\VariableAssertion"),
+            vec![
+                ("kind", case(sdk_class!("Analyzer\\Assertion\\VariableAssertionKind"), kind)),
+                ("variable", string(variable.as_bytes())),
+            ],
+        )
+    };
 
-    match assertion {
-        Assertion::IsType(atomic)
-        | Assertion::IsNotType(atomic)
-        | Assertion::IsIdentical(atomic)
-        | Assertion::IsNotIdentical(atomic)
-        | Assertion::IsEqual(atomic)
-        | Assertion::IsNotEqual(atomic) => write_atomic(writer, atomic, codebase, dialect)?,
-        Assertion::InArray(union) | Assertion::NotInArray(union) => write_union(writer, union, codebase, dialect)?,
-        Assertion::HasArrayKey(key)
-        | Assertion::DoesNotHaveArrayKey(key)
-        | Assertion::HasNonnullEntryForKey(key)
-        | Assertion::DoesNotHaveNonnullEntryForKey(key) => write_array_key(writer, key)?,
-        Assertion::NonEmptyCountable(negatable) | Assertion::NotCountable(negatable) => {
-            writer.write_bool(*negatable);
-        }
-        Assertion::HasExactCount(value)
-        | Assertion::HasAtLeastCount(value)
-        | Assertion::DoesNotHaveExactCount(value)
-        | Assertion::DoesNotHasAtLeastCount(value) => writer.write_u64(*value as u64),
-        Assertion::IsLessThan(value)
-        | Assertion::IsLessThanOrEqual(value)
-        | Assertion::IsGreaterThan(value)
-        | Assertion::IsGreaterThanOrEqual(value)
-        | Assertion::IsLessThanFromBound(value)
-        | Assertion::IsLessThanOrEqualFromBound(value)
-        | Assertion::IsGreaterThanFromBound(value)
-        | Assertion::IsGreaterThanOrEqualFromBound(value)
-        | Assertion::StringLengthLessThan(value)
-        | Assertion::StringLengthGreaterThanOrEqual(value) => writer.write_u64(*value as u64),
-        Assertion::IsLessThanVariable(variable)
-        | Assertion::IsLessThanOrEqualVariable(variable)
-        | Assertion::IsGreaterThanVariable(variable)
-        | Assertion::IsGreaterThanOrEqualVariable(variable) => writer.write_bytes(variable.as_bytes())?,
-        _ => {}
-    }
-
-    Ok(())
+    Ok(match assertion {
+        Assertion::Any => simple("Any"),
+        Assertion::IsType(asserted) => atomic("IsType", asserted)?,
+        Assertion::IsNotType(asserted) => atomic("IsNotType", asserted)?,
+        Assertion::Falsy => simple("Falsy"),
+        Assertion::Truthy => simple("Truthy"),
+        Assertion::IsIdentical(asserted) => atomic("IsIdentical", asserted)?,
+        Assertion::IsNotIdentical(asserted) => atomic("IsNotIdentical", asserted)?,
+        Assertion::IsEqual(asserted) => atomic("IsEqual", asserted)?,
+        Assertion::IsNotEqual(asserted) => atomic("IsNotEqual", asserted)?,
+        Assertion::IsEqualIsset => simple("IsEqualIsset"),
+        Assertion::IsIsset => simple("IsIsset"),
+        Assertion::IsNotIsset => simple("IsNotIsset"),
+        Assertion::HasStringArrayAccess => simple("HasStringArrayAccess"),
+        Assertion::HasIntOrStringArrayAccess => simple("HasIntOrStringArrayAccess"),
+        Assertion::ArrayKeyExists => simple("ArrayKeyExists"),
+        Assertion::ArrayKeyDoesNotExist => simple("ArrayKeyDoesNotExist"),
+        Assertion::InArray(union) => typed("InArray", union)?,
+        Assertion::NotInArray(union) => typed("NotInArray", union)?,
+        Assertion::HasArrayKey(key) => keyed("HasKey", key),
+        Assertion::DoesNotHaveArrayKey(key) => keyed("DoesNotHaveKey", key),
+        Assertion::HasNonnullEntryForKey(key) => keyed("HasNonnullEntryForKey", key),
+        Assertion::DoesNotHaveNonnullEntryForKey(key) => keyed("DoesNotHaveNonnullEntryForKey", key),
+        Assertion::Empty => simple("Empty"),
+        Assertion::NonEmpty => simple("NonEmpty"),
+        Assertion::NonEmptyCountable(negatable) => countable("NonEmpty", *negatable),
+        Assertion::EmptyCountable => simple("EmptyCountable"),
+        Assertion::HasExactCount(value) => count("HasExactCount", *value),
+        Assertion::HasAtLeastCount(value) => count("HasAtLeastCount", *value),
+        Assertion::DoesNotHaveExactCount(value) => count("DoesNotHaveExactCount", *value),
+        Assertion::DoesNotHasAtLeastCount(value) => count("DoesNotHaveAtLeastCount", *value),
+        Assertion::IsLessThan(value) => integer("IsLessThan", *value),
+        Assertion::IsLessThanOrEqual(value) => integer("IsLessThanOrEqual", *value),
+        Assertion::IsGreaterThan(value) => integer("IsGreaterThan", *value),
+        Assertion::IsGreaterThanOrEqual(value) => integer("IsGreaterThanOrEqual", *value),
+        Assertion::IsLessThanFromBound(value) => integer("IsLessThanFromBound", *value),
+        Assertion::IsLessThanOrEqualFromBound(value) => integer("IsLessThanOrEqualFromBound", *value),
+        Assertion::IsGreaterThanFromBound(value) => integer("IsGreaterThanFromBound", *value),
+        Assertion::IsGreaterThanOrEqualFromBound(value) => integer("IsGreaterThanOrEqualFromBound", *value),
+        Assertion::IsLessThanVariable(name) => variable("IsLessThan", name),
+        Assertion::IsLessThanOrEqualVariable(name) => variable("IsLessThanOrEqual", name),
+        Assertion::IsGreaterThanVariable(name) => variable("IsGreaterThan", name),
+        Assertion::IsGreaterThanOrEqualVariable(name) => variable("IsGreaterThanOrEqual", name),
+        Assertion::Countable => simple("Countable"),
+        Assertion::NotCountable(negatable) => countable("NotCountable", *negatable),
+        Assertion::StringLengthLessThan(value) => integer("StringLengthLessThan", *value),
+        Assertion::StringLengthGreaterThanOrEqual(value) => integer("StringLengthGreaterThanOrEqual", *value),
+    })
 }
 
-fn write_atomic(
-    writer: &mut ValueWriter,
-    atomic: &TAtomic,
-    codebase: &CodebaseMetadata,
-    dialect: Dialect,
-) -> Result<(), ExternalAnalyzerError> {
-    write_union(writer, &TUnion::from_atomic(atomic.clone()), codebase, dialect)
-}
-
-fn write_array_key(writer: &mut ValueWriter, key: &ArrayKey) -> Result<(), ExternalAnalyzerError> {
-    match key {
-        ArrayKey::Integer(value) => {
-            writer.write_u8(1);
-            writer.write_u64(*value as u64);
-        }
-        ArrayKey::String(value) => {
-            writer.write_u8(2);
-            writer.write_bytes(value.as_bytes())?;
-        }
+fn array_key(key: &ArrayKey) -> Value {
+    let (kind, value, constant) = match key {
+        ArrayKey::Integer(value) => ("Integer", Value::Int(*value), Value::Null),
+        ArrayKey::String(value) => ("String", string(value.as_bytes()), Value::Null),
         ArrayKey::ClassLikeConstant { class_like_name, constant_name } => {
-            writer.write_u8(3);
-            writer.write_bytes(class_like_name.as_bytes())?;
-            writer.write_bytes(constant_name.as_bytes())?;
+            ("ClassLikeConstant", string(class_like_name.as_bytes()), string(constant_name.as_bytes()))
         }
-    }
-    Ok(())
+    };
+
+    object(
+        sdk_class!("Analyzer\\Type\\ArrayKey"),
+        vec![
+            ("kind", case(sdk_class!("Analyzer\\Type\\ArrayKeyKind"), kind)),
+            ("value", value),
+            ("constant", constant),
+        ],
+    )
 }
 
-fn write_parameter(
-    writer: &mut ValueWriter,
+fn parameters(
+    parameters: &[FunctionLikeParameterMetadata],
+    codebase: &CodebaseMetadata,
+    session: &ExternalAnalysisSession,
+) -> Result<Value, ExternalAnalyzerError> {
+    parameters.iter().map(|metadata| parameter(metadata, codebase, session)).collect::<Result<_, _>>().map(Value::List)
+}
+
+fn parameter(
     metadata: &FunctionLikeParameterMetadata,
     codebase: &CodebaseMetadata,
     session: &ExternalAnalysisSession,
-) -> Result<(), ExternalAnalyzerError> {
-    writer.write_bytes(metadata.name.0.as_bytes())?;
-    write_location(writer, metadata.span, session)?;
-    write_location(writer, metadata.name_span, session)?;
-    write_optional_type_metadata(writer, metadata.type_declaration_metadata.as_ref(), codebase, session)?;
-    write_optional_type_metadata(writer, metadata.type_metadata.as_ref(), codebase, session)?;
-    write_optional_type_metadata(writer, metadata.out_type.as_ref(), codebase, session)?;
-    write_optional_type_metadata(writer, metadata.closure_this_type.as_ref(), codebase, session)?;
-    write_optional_type_metadata(writer, metadata.default_type.as_ref(), codebase, session)?;
-    write_attributes(writer, &metadata.attributes, codebase, session)?;
-    writer.write_u64(metadata.flags.bits());
-    Ok(())
+) -> Result<Value, ExternalAnalyzerError> {
+    Ok(object(
+        sdk_class!("Analyzer\\Metadata\\ParameterMetadata"),
+        vec![
+            ("name", string(metadata.name.0.as_bytes())),
+            ("location", location(metadata.span, session)),
+            ("nameLocation", location(metadata.name_span, session)),
+            ("declaredType", optional_type_metadata(metadata.type_declaration_metadata.as_ref(), codebase, session)?),
+            ("type", optional_type_metadata(metadata.type_metadata.as_ref(), codebase, session)?),
+            ("outType", optional_type_metadata(metadata.out_type.as_ref(), codebase, session)?),
+            ("closureThisType", optional_type_metadata(metadata.closure_this_type.as_ref(), codebase, session)?),
+            ("defaultType", optional_type_metadata(metadata.default_type.as_ref(), codebase, session)?),
+            ("attributes", attributes(&metadata.attributes, codebase, session)?),
+            ("flags", flags(metadata.flags)),
+        ],
+    ))
 }
 
-pub(super) fn write_property(
-    writer: &mut ValueWriter,
+/// The SDK's `PropertyMetadata` of `metadata`.
+pub(super) fn property(
     metadata: &PropertyMetadata,
     codebase: &CodebaseMetadata,
     session: &ExternalAnalysisSession,
-) -> Result<(), ExternalAnalyzerError> {
-    writer.write_bytes(metadata.name.0.as_bytes())?;
-    write_optional_location(writer, metadata.span, session)?;
-    write_optional_location(writer, metadata.name_span, session)?;
-    write_visibility(writer, metadata.read_visibility);
-    write_visibility(writer, metadata.write_visibility);
-    write_optional_type_metadata(writer, metadata.type_declaration_metadata.as_ref(), codebase, session)?;
-    write_optional_type_metadata(writer, metadata.type_metadata.as_ref(), codebase, session)?;
-    write_optional_type_metadata(writer, metadata.write_type_metadata.as_ref(), codebase, session)?;
-    write_optional_type_metadata(writer, metadata.default_type_metadata.as_ref(), codebase, session)?;
-    write_attributes(writer, &metadata.attributes, codebase, session)?;
-    writer.write_u64(metadata.flags.bits());
-    write_property_hooks(writer, &metadata.hooks, codebase, session)?;
-    write_version_constraint(writer, &metadata.version_constraint);
-    Ok(())
+) -> Result<Value, ExternalAnalyzerError> {
+    Ok(object(
+        sdk_class!("Analyzer\\Metadata\\PropertyMetadata"),
+        vec![
+            ("name", string(metadata.name.0.as_bytes())),
+            ("location", optional_location(metadata.span, session)),
+            ("nameLocation", optional_location(metadata.name_span, session)),
+            ("readVisibility", visibility(metadata.read_visibility)),
+            ("writeVisibility", visibility(metadata.write_visibility)),
+            ("declaredType", optional_type_metadata(metadata.type_declaration_metadata.as_ref(), codebase, session)?),
+            ("type", optional_type_metadata(metadata.type_metadata.as_ref(), codebase, session)?),
+            ("writeType", optional_type_metadata(metadata.write_type_metadata.as_ref(), codebase, session)?),
+            ("defaultType", optional_type_metadata(metadata.default_type_metadata.as_ref(), codebase, session)?),
+            ("attributes", attributes(&metadata.attributes, codebase, session)?),
+            ("flags", flags(metadata.flags)),
+            ("hooks", property_hooks(&metadata.hooks, codebase, session)?),
+            ("availableVersions", version_ranges(&metadata.version_constraint)),
+            ("isGenerated", Value::Bool(metadata.flags.contains(MetadataFlags::GENERATED))),
+        ],
+    ))
 }
 
-fn write_property_hooks(
-    writer: &mut ValueWriter,
+/// Each hook of a property, as the SDK's `PropertyHookMetadata`, by its name in byte order.
+fn property_hooks(
     hooks: &mago_word::WordMap<PropertyHookMetadata>,
     codebase: &CodebaseMetadata,
     session: &ExternalAnalysisSession,
-) -> Result<(), ExternalAnalyzerError> {
+) -> Result<Value, ExternalAnalyzerError> {
     let mut hooks: Vec<_> = hooks.values().collect();
     hooks.sort_unstable_by(|left, right| left.name.as_bytes().cmp(right.name.as_bytes()));
-    writer.write_u32(hooks.len() as u32);
-    for hook in hooks {
-        writer.write_bytes(hook.name.as_bytes())?;
-        write_location(writer, hook.span, session)?;
-        writer.write_u64(hook.flags.bits());
-        writer.write_bool(hook.parameter.is_some());
-        if let Some(parameter) = &hook.parameter {
-            write_parameter(writer, parameter, codebase, session)?;
-        }
-
-        writer.write_bool(hook.returns_by_ref);
-        writer.write_bool(hook.is_abstract);
-        write_attributes(writer, &hook.attributes, codebase, session)?;
-        write_optional_type_metadata(writer, hook.return_type_metadata.as_ref(), codebase, session)?;
-        writer.write_bool(hook.has_docblock);
-    }
-
-    Ok(())
+    hooks
+        .into_iter()
+        .map(|hook| {
+            let built = object(
+                sdk_class!("Analyzer\\Metadata\\PropertyHookMetadata"),
+                vec![
+                    ("name", string(hook.name.as_bytes())),
+                    ("location", location(hook.span, session)),
+                    ("flags", flags(hook.flags)),
+                    (
+                        "parameter",
+                        hook.parameter
+                            .as_ref()
+                            .map(|metadata| parameter(metadata, codebase, session))
+                            .transpose()?
+                            .unwrap_or(Value::Null),
+                    ),
+                    ("returnsByReference", Value::Bool(hook.returns_by_ref)),
+                    ("abstract", Value::Bool(hook.is_abstract)),
+                    ("attributes", attributes(&hook.attributes, codebase, session)?),
+                    ("returnType", optional_type_metadata(hook.return_type_metadata.as_ref(), codebase, session)?),
+                    ("hasDocblock", Value::Bool(hook.has_docblock)),
+                ],
+            );
+            Ok((hook.name.as_bytes().to_vec(), built))
+        })
+        .collect::<Result<_, _>>()
+        .map(Value::Map)
 }
 
-fn write_class_constant(
-    writer: &mut ValueWriter,
+fn class_constant(
     metadata: &ClassLikeConstantMetadata,
     codebase: &CodebaseMetadata,
     session: &ExternalAnalysisSession,
-) -> Result<(), ExternalAnalyzerError> {
-    writer.write_bytes(metadata.name.as_bytes())?;
-    write_location(writer, metadata.span, session)?;
-    write_visibility(writer, metadata.visibility);
-    write_optional_type_metadata(writer, metadata.type_declaration.as_ref(), codebase, session)?;
-    write_optional_type_metadata(writer, metadata.type_metadata.as_ref(), codebase, session)?;
-    write_optional_atomic(writer, metadata.inferred_type.as_ref(), codebase, session.dialect(metadata.span))?;
-    write_attributes(writer, &metadata.attributes, codebase, session)?;
-    writer.write_u64(metadata.flags.bits());
-    write_version_constraint(writer, &metadata.version_constraint);
-    Ok(())
+) -> Result<Value, ExternalAnalyzerError> {
+    Ok(object(
+        sdk_class!("Analyzer\\Metadata\\ClassConstantMetadata"),
+        vec![
+            ("name", string(metadata.name.as_bytes())),
+            ("location", location(metadata.span, session)),
+            ("visibility", visibility(metadata.visibility)),
+            ("declaredType", optional_type_metadata(metadata.type_declaration.as_ref(), codebase, session)?),
+            ("type", optional_type_metadata(metadata.type_metadata.as_ref(), codebase, session)?),
+            (
+                "inferredType",
+                optional_atomic(metadata.inferred_type.as_ref(), codebase, session.dialect(metadata.span))?,
+            ),
+            ("attributes", attributes(&metadata.attributes, codebase, session)?),
+            ("flags", flags(metadata.flags)),
+            ("availableVersions", version_ranges(&metadata.version_constraint)),
+        ],
+    ))
 }
 
-fn write_enum_case(
-    writer: &mut ValueWriter,
+fn enum_case(
     metadata: &EnumCaseMetadata,
     codebase: &CodebaseMetadata,
     session: &ExternalAnalysisSession,
-) -> Result<(), ExternalAnalyzerError> {
-    writer.write_bytes(metadata.name.as_bytes())?;
-    write_location(writer, metadata.span, session)?;
-    write_location(writer, metadata.name_span, session)?;
-    write_optional_atomic(writer, metadata.value_type.as_ref(), codebase, session.dialect(metadata.span))?;
-    write_attributes(writer, &metadata.attributes, codebase, session)?;
-    writer.write_u64(metadata.flags.bits());
-    write_version_constraint(writer, &metadata.version_constraint);
-    Ok(())
+) -> Result<Value, ExternalAnalyzerError> {
+    Ok(object(
+        sdk_class!("Analyzer\\Metadata\\EnumCaseMetadata"),
+        vec![
+            ("name", string(metadata.name.as_bytes())),
+            ("location", location(metadata.span, session)),
+            ("nameLocation", location(metadata.name_span, session)),
+            ("valueType", optional_atomic(metadata.value_type.as_ref(), codebase, session.dialect(metadata.span))?),
+            ("attributes", attributes(&metadata.attributes, codebase, session)?),
+            ("flags", flags(metadata.flags)),
+            ("availableVersions", version_ranges(&metadata.version_constraint)),
+        ],
+    ))
 }
 
-fn write_constant(
-    writer: &mut ValueWriter,
+fn constant(
     metadata: &ConstantMetadata,
     codebase: &CodebaseMetadata,
     session: &ExternalAnalysisSession,
-) -> Result<(), ExternalAnalyzerError> {
-    writer.write_bytes(metadata.name.as_bytes())?;
-    write_location(writer, metadata.span, session)?;
-    write_optional_type_metadata(writer, metadata.type_metadata.as_ref(), codebase, session)?;
-    write_optional_union(writer, metadata.inferred_type.as_ref(), codebase, session.dialect(metadata.span))?;
-    write_attributes(writer, &metadata.attributes, codebase, session)?;
-    writer.write_u64(metadata.flags.bits());
-    write_version_constraint(writer, &metadata.version_constraint);
-    Ok(())
+) -> Result<Value, ExternalAnalyzerError> {
+    Ok(object(
+        sdk_class!("Analyzer\\Metadata\\ConstantMetadata"),
+        vec![
+            ("name", string(metadata.name.as_bytes())),
+            ("location", location(metadata.span, session)),
+            ("type", optional_type_metadata(metadata.type_metadata.as_ref(), codebase, session)?),
+            (
+                "inferredType",
+                metadata
+                    .inferred_type
+                    .as_ref()
+                    .map(|union| complete_type_object(union, codebase, session.dialect(metadata.span)))
+                    .transpose()?
+                    .unwrap_or(Value::Null),
+            ),
+            ("attributes", attributes(&metadata.attributes, codebase, session)?),
+            ("flags", flags(metadata.flags)),
+            ("availableVersions", version_ranges(&metadata.version_constraint)),
+        ],
+    ))
 }
 
-fn write_location(
-    writer: &mut ValueWriter,
-    span: Span,
-    session: &ExternalAnalysisSession,
-) -> Result<(), ExternalAnalyzerError> {
-    let source = session.source_name(span.file_id);
-    writer.write_bool(source.is_some());
-    if let Some(source) = source {
-        writer.write_bytes(source)?;
-    }
-
-    writer.write_u32(span.start.offset);
-    writer.write_u32(span.end.offset);
-    Ok(())
+/// The SDK's `SourceLocation` of `span`, its file named as `session` names it.
+fn location(span: Span, session: &ExternalAnalysisSession) -> Value {
+    object(
+        sdk_class!("SourceLocation"),
+        vec![("file", session.source_name(span.file_id).map_or(Value::Null, string)), ("span", span_object(span))],
+    )
 }
 
-fn write_optional_location(
-    writer: &mut ValueWriter,
-    span: Option<Span>,
-    session: &ExternalAnalysisSession,
-) -> Result<(), ExternalAnalyzerError> {
-    write_optional(writer, span.as_ref(), |writer, span| write_location(writer, *span, session))
+fn optional_location(span: Option<Span>, session: &ExternalAnalysisSession) -> Value {
+    span.map_or(Value::Null, |span| location(span, session))
 }
 
-fn write_type_metadata(
-    writer: &mut ValueWriter,
+/// The SDK's `TypeMetadata` of `metadata`, its type as the code of the file it is written in sees it.
+fn type_metadata(
     metadata: &TypeMetadata,
     codebase: &CodebaseMetadata,
     session: &ExternalAnalysisSession,
-) -> Result<(), ExternalAnalyzerError> {
-    write_location(writer, metadata.span, session)?;
-    write_union(writer, &metadata.type_union, codebase, session.dialect(metadata.span))?;
-    writer.write_bool(metadata.from_docblock);
-    writer.write_bool(metadata.inferred);
-    Ok(())
+) -> Result<Value, ExternalAnalyzerError> {
+    Ok(object(
+        sdk_class!("Analyzer\\Metadata\\TypeMetadata"),
+        vec![
+            ("location", location(metadata.span, session)),
+            ("type", complete_type_object(&metadata.type_union, codebase, session.dialect(metadata.span))?),
+            ("fromDocblock", Value::Bool(metadata.from_docblock)),
+            ("inferred", Value::Bool(metadata.inferred)),
+        ],
+    ))
 }
 
-fn write_optional_type_metadata(
-    writer: &mut ValueWriter,
+fn optional_type_metadata(
     metadata: Option<&TypeMetadata>,
     codebase: &CodebaseMetadata,
     session: &ExternalAnalysisSession,
-) -> Result<(), ExternalAnalyzerError> {
-    write_optional(writer, metadata, |writer, metadata| write_type_metadata(writer, metadata, codebase, session))
+) -> Result<Value, ExternalAnalyzerError> {
+    metadata
+        .map(|metadata| type_metadata(metadata, codebase, session))
+        .transpose()
+        .map(|built| built.unwrap_or(Value::Null))
 }
 
-/// Writes `union` as the code of `dialect`, the dialect of the file it is written in, sees it.
-fn write_union(
-    writer: &mut ValueWriter,
-    union: &TUnion,
+fn type_metadata_list(
+    metadata: &[TypeMetadata],
     codebase: &CodebaseMetadata,
-    dialect: Dialect,
-) -> Result<(), ExternalAnalyzerError> {
-    encode_union_snapshot(writer, union, &mut Vec::new(), codebase, dialect, 0)
+    session: &ExternalAnalysisSession,
+) -> Result<Value, ExternalAnalyzerError> {
+    metadata
+        .iter()
+        .map(|metadata| type_metadata(metadata, codebase, session))
+        .collect::<Result<_, _>>()
+        .map(Value::List)
 }
 
 trait MixinType {
@@ -1277,80 +1458,95 @@ impl MixinType for TypeMetadata {
     }
 }
 
-fn write_mixins<T>(
-    writer: &mut ValueWriter,
-    mixins: &[T],
-    codebase: &CodebaseMetadata,
-    dialect: Dialect,
-) -> Result<(), ExternalAnalyzerError>
+fn mixins<T>(mixins: &[T], codebase: &CodebaseMetadata, dialect: Dialect) -> Result<Value, ExternalAnalyzerError>
 where
     T: MixinType,
 {
-    writer.write_u32(mixins.len() as u32);
-    for mixin in mixins {
-        write_union(writer, mixin.type_union(), codebase, dialect)?;
-    }
-
-    Ok(())
+    mixins
+        .iter()
+        .map(|mixin| complete_type_object(mixin.type_union(), codebase, dialect))
+        .collect::<Result<_, _>>()
+        .map(Value::List)
 }
 
-fn write_optional_union(
-    writer: &mut ValueWriter,
-    union: Option<&TUnion>,
-    codebase: &CodebaseMetadata,
-    dialect: Dialect,
-) -> Result<(), ExternalAnalyzerError> {
-    write_optional(writer, union, |writer, union| write_union(writer, union, codebase, dialect))
-}
-
-fn write_optional_atomic(
-    writer: &mut ValueWriter,
+fn optional_atomic(
     atomic: Option<&TAtomic>,
     codebase: &CodebaseMetadata,
     dialect: Dialect,
-) -> Result<(), ExternalAnalyzerError> {
-    write_optional(writer, atomic, |writer, atomic| write_atomic(writer, atomic, codebase, dialect))
+) -> Result<Value, ExternalAnalyzerError> {
+    atomic
+        .map(|atomic| complete_type_object(&TUnion::from_atomic(atomic.clone()), codebase, dialect))
+        .transpose()
+        .map(|built| built.unwrap_or(Value::Null))
 }
 
-fn write_attributes(
-    writer: &mut ValueWriter,
+fn attributes(
     attributes: &[AttributeMetadata],
     codebase: &CodebaseMetadata,
     session: &ExternalAnalysisSession,
-) -> Result<(), ExternalAnalyzerError> {
-    writer.write_u32(attributes.len() as u32);
-    for attribute in attributes {
-        writer.write_bytes(attribute.name.as_bytes())?;
-        write_location(writer, attribute.span, session)?;
-        writer.write_u32(attribute.arguments.len() as u32);
-        for argument in &attribute.arguments {
-            write_optional_word(writer, argument.name)?;
-            write_location(writer, argument.span, session)?;
-            write_optional_location(writer, argument.name_span, session)?;
-            write_optional_location(writer, argument.value_span, session)?;
-            // A member read that is no class member's, as a namespace's constant or a case object, has no type in a
-            // scan, as its PHP twin, a constant or a call, has none.
-            let value_type = match &argument.value {
-                Some(ConstantExpression::MemberRead(class, member, span))
-                    if session.member_reads(codebase).is_some_and(|members| {
-                        !matches!(
-                            member_read(members, *class, *member, *span, false),
-                            ConstantExpression::ClassConstant(..)
-                        )
-                    }) =>
-                {
-                    None
-                }
-                _ => argument.value_type.as_ref(),
-            };
-            write_optional_union(writer, value_type, codebase, session.dialect(argument.span))?;
-            write_optional(writer, argument.value.as_ref(), |writer, value| {
-                write_constant_expression(writer, value, false, codebase, session)
-            })?;
-        }
-    }
+) -> Result<Value, ExternalAnalyzerError> {
+    attributes
+        .iter()
+        .map(|attribute| {
+            let arguments = attribute
+                .arguments
+                .iter()
+                .map(|argument| {
+                    // A member read that is no class member's, as a namespace's constant or a case object, has no type in
+                    // a scan, as its PHP twin, a constant or a call, has none.
+                    let value_type = match &argument.value {
+                        Some(ConstantExpression::MemberRead(class, member, span))
+                            if session.member_reads(codebase).is_some_and(|members| {
+                                !matches!(
+                                    member_read(members, *class, *member, *span, false),
+                                    ConstantExpression::ClassConstant(..)
+                                )
+                            }) =>
+                        {
+                            None
+                        }
+                        _ => argument.value_type.as_ref(),
+                    };
 
-    Ok(())
+                    Ok(object(
+                        sdk_class!("Analyzer\\Metadata\\AttributeArgumentMetadata"),
+                        vec![
+                            ("name", argument.name.map_or(Value::Null, |name| string(name.as_bytes()))),
+                            ("location", location(argument.span, session)),
+                            ("nameLocation", optional_location(argument.name_span, session)),
+                            ("valueLocation", optional_location(argument.value_span, session)),
+                            (
+                                "valueType",
+                                value_type
+                                    .map(|union| complete_type_object(union, codebase, session.dialect(argument.span)))
+                                    .transpose()?
+                                    .unwrap_or(Value::Null),
+                            ),
+                            (
+                                "value",
+                                argument
+                                    .value
+                                    .as_ref()
+                                    .map(|value| constant_expression(value, false, codebase, session))
+                                    .transpose()?
+                                    .unwrap_or(Value::Null),
+                            ),
+                        ],
+                    ))
+                })
+                .collect::<Result<_, ExternalAnalyzerError>>()?;
+
+            Ok(object(
+                sdk_class!("Analyzer\\Metadata\\AttributeMetadata"),
+                vec![
+                    ("name", string(attribute.name.as_bytes())),
+                    ("location", location(attribute.span, session)),
+                    ("arguments", Value::List(arguments)),
+                ],
+            ))
+        })
+        .collect::<Result<_, _>>()
+        .map(Value::List)
 }
 
 /// What a PHP# `class.member` in an attribute argument reads, against `codebase`, the whole codebase, in the order the
@@ -1386,115 +1582,160 @@ fn member_read(codebase: &CodebaseMetadata, class: Word, member: Word, span: Spa
     ConstantExpression::ClassConstant(class, member)
 }
 
-fn write_constant_expression(
-    writer: &mut ValueWriter,
+/// The SDK's `ConstantExpression` of `expression`, a key of an array when `as_key`.
+fn constant_expression(
     expression: &ConstantExpression,
     as_key: bool,
     codebase: &CodebaseMetadata,
     session: &ExternalAnalysisSession,
-) -> Result<(), ExternalAnalyzerError> {
-    match expression {
-        ConstantExpression::Null => writer.write_u8(1),
-        ConstantExpression::Bool(value) => {
-            writer.write_u8(2);
-            writer.write_bool(*value);
-        }
-        ConstantExpression::Int(value) => {
-            writer.write_u8(3);
-            writer.write_u64(*value as u64);
-        }
-        ConstantExpression::Float(value) => {
-            writer.write_u8(4);
-            writer.write_f64(value.into_inner());
-        }
-        ConstantExpression::String(value) => {
-            writer.write_u8(5);
-            writer.write_bytes(value.as_bytes())?;
-        }
+) -> Result<Value, ExternalAnalyzerError> {
+    let built = |kind, value, constant, items, arguments, location| {
+        object(
+            sdk_class!("Analyzer\\Metadata\\ConstantExpression"),
+            vec![
+                ("kind", case(sdk_class!("Analyzer\\Metadata\\ConstantExpressionKind"), kind)),
+                ("value", value),
+                ("constant", constant),
+                ("items", items),
+                ("arguments", arguments),
+                ("location", location),
+            ],
+        )
+    };
+    let named =
+        |kind, value| built(kind, value, Value::Null, Value::List(Vec::new()), Value::List(Vec::new()), Value::Null);
+
+    Ok(match expression {
+        ConstantExpression::Null => named("Literal", Value::Null),
+        ConstantExpression::Bool(value) => named("Literal", Value::Bool(*value)),
+        ConstantExpression::Int(value) => named("Literal", Value::Int(*value)),
+        ConstantExpression::Float(value) => named("Literal", Value::Float(value.into_inner())),
+        ConstantExpression::String(value) => named("Literal", string(value.as_bytes())),
         ConstantExpression::Array(entries) => {
-            writer.write_u8(6);
-            writer.write_u32(entries.len() as u32);
-            for (key, value) in entries {
-                write_optional(writer, key.as_ref(), |writer, key| {
-                    write_constant_expression(writer, key, true, codebase, session)
-                })?;
-                write_constant_expression(writer, value, false, codebase, session)?;
-            }
+            let items = entries
+                .iter()
+                .map(|(key, value)| {
+                    let key = key
+                        .as_ref()
+                        .map(|key| constant_expression(key, true, codebase, session))
+                        .transpose()?
+                        .unwrap_or(Value::Null);
+                    Ok(Value::List(vec![key, constant_expression(value, false, codebase, session)?]))
+                })
+                .collect::<Result<_, ExternalAnalyzerError>>()?;
+            built("Array_", Value::Null, Value::Null, Value::List(items), Value::List(Vec::new()), Value::Null)
         }
-        ConstantExpression::ClassName(class) => {
-            writer.write_u8(7);
-            writer.write_bytes(class.as_bytes())?;
-        }
-        ConstantExpression::ClassConstant(class, constant) => {
-            writer.write_u8(8);
-            writer.write_bytes(class.as_bytes())?;
-            writer.write_bytes(constant.as_bytes())?;
-        }
-        ConstantExpression::Constant(constant) => {
-            writer.write_u8(9);
-            writer.write_bytes(constant.as_bytes())?;
-        }
+        ConstantExpression::ClassName(class) => named("ClassName", string(class.as_bytes())),
+        ConstantExpression::ClassConstant(class, constant) => built(
+            "ClassConstant",
+            string(class.as_bytes()),
+            string(constant.as_bytes()),
+            Value::List(Vec::new()),
+            Value::List(Vec::new()),
+            Value::Null,
+        ),
+        ConstantExpression::Constant(constant) => named("Constant", string(constant.as_bytes())),
         ConstantExpression::New(class, arguments) => {
-            writer.write_u8(10);
-            writer.write_bytes(class.as_bytes())?;
-            writer.write_u32(arguments.len() as u32);
-            for (name, argument) in arguments {
-                write_optional_word(writer, *name)?;
-                write_constant_expression(writer, argument, false, codebase, session)?;
-            }
+            let arguments = arguments
+                .iter()
+                .map(|(name, argument)| {
+                    Ok(Value::List(vec![
+                        name.map_or(Value::Null, |name| string(name.as_bytes())),
+                        constant_expression(argument, false, codebase, session)?,
+                    ]))
+                })
+                .collect::<Result<_, ExternalAnalyzerError>>()?;
+            built(
+                "New_",
+                string(class.as_bytes()),
+                Value::Null,
+                Value::List(Vec::new()),
+                Value::List(arguments),
+                Value::Null,
+            )
         }
         ConstantExpression::MemberRead(class, member, span) => {
             let read = session.member_reads(codebase).map_or(ConstantExpression::Unsupported(*span), |members| {
                 member_read(members, *class, *member, *span, as_key)
             });
-            write_constant_expression(writer, &read, as_key, codebase, session)?;
+            constant_expression(&read, as_key, codebase, session)?
         }
-        ConstantExpression::Unsupported(span) => {
-            writer.write_u8(11);
-            write_location(writer, *span, session)?;
-        }
-    }
-
-    Ok(())
+        ConstantExpression::Unsupported(span) => built(
+            "Unsupported",
+            Value::Null,
+            Value::Null,
+            Value::List(Vec::new()),
+            Value::List(Vec::new()),
+            location(*span, session),
+        ),
+    })
 }
 
-fn write_templates(
-    writer: &mut ValueWriter,
+/// Each template of `templates`, as the SDK's `TemplateMetadata`, with its variance from `variances` and whether it is
+/// in `readonly`, by its place.
+fn templates(
     templates: &TemplateTypes,
     variances: Option<&[Variance]>,
     readonly: Option<&mago_word::WordSet>,
     codebase: &CodebaseMetadata,
     dialect: Dialect,
-) -> Result<(), ExternalAnalyzerError> {
-    writer.write_u32(templates.len() as u32);
-    for (index, (name, template)) in templates.iter().enumerate() {
-        writer.write_bytes(name.as_bytes())?;
-        encode_generic_parent(writer, template.defining_entity)?;
-        write_union(writer, &template.constraint, codebase, dialect)?;
-        write_optional_union(writer, template.default.as_ref(), codebase, dialect)?;
-        writer
-            .write_u8(variance(variances.and_then(|values| values.get(index)).copied().unwrap_or(Variance::Invariant)));
-        writer.write_bool(readonly.is_some_and(|names| names.contains(name)));
-    }
+) -> Result<Value, ExternalAnalyzerError> {
+    templates
+        .iter()
+        .enumerate()
+        .map(|(index, (name, template))| {
+            let variance = match variances.and_then(|values| values.get(index)).copied().unwrap_or(Variance::Invariant)
+            {
+                Variance::Invariant => "Invariant",
+                Variance::Covariant => "Covariant",
+                Variance::Contravariant => "Contravariant",
+                Variance::Bivariant => "Bivariant",
+            };
 
-    Ok(())
+            Ok(object(
+                sdk_class!("Analyzer\\Metadata\\TemplateMetadata"),
+                vec![
+                    ("name", string(name.as_bytes())),
+                    ("definingEntity", generic_parent_object(template.defining_entity)?),
+                    ("constraint", complete_type_object(&template.constraint, codebase, dialect)?),
+                    (
+                        "default",
+                        template
+                            .default
+                            .as_ref()
+                            .map(|union| complete_type_object(union, codebase, dialect))
+                            .transpose()?
+                            .unwrap_or(Value::Null),
+                    ),
+                    ("variance", case(sdk_class!("Analyzer\\Type\\Variance"), variance)),
+                    ("readonly", Value::Bool(readonly.is_some_and(|names| names.contains(name)))),
+                ],
+            ))
+        })
+        .collect::<Result<_, _>>()
+        .map(Value::List)
 }
 
-fn write_type_aliases(
-    writer: &mut ValueWriter,
+/// Each type alias, as the SDK's `TypeMetadata`, by its name in byte order.
+fn type_aliases(
     aliases: &mago_word::WordMap<TypeMetadata>,
     codebase: &CodebaseMetadata,
     session: &ExternalAnalysisSession,
-) -> Result<(), ExternalAnalyzerError> {
+) -> Result<Value, ExternalAnalyzerError> {
     let mut aliases: Vec<_> = aliases.iter().collect();
     aliases.sort_unstable_by(|(left, _), (right, _)| left.as_bytes().cmp(right.as_bytes()));
-    writer.write_u32(aliases.len() as u32);
-    for (name, metadata) in aliases {
-        writer.write_bytes(name.as_bytes())?;
-        write_type_metadata(writer, metadata, codebase, session)?;
-    }
+    aliases
+        .into_iter()
+        .map(|(name, metadata)| Ok((name.as_bytes().to_vec(), type_metadata(metadata, codebase, session)?)))
+        .collect::<Result<_, _>>()
+        .map(Value::Map)
+}
 
-    Ok(())
+/// `words`, in byte order.
+fn words(words: impl IntoIterator<Item = Word>) -> Value {
+    let mut words: Vec<_> = words.into_iter().collect();
+    words.sort_unstable_by(|left, right| left.as_bytes().cmp(right.as_bytes()));
+    Value::List(words.into_iter().map(|word| string(word.as_bytes())).collect())
 }
 
 fn write_words(writer: &mut ValueWriter, words: impl IntoIterator<Item = Word>) -> Result<(), ExternalAnalyzerError> {
@@ -1508,65 +1749,46 @@ fn write_words(writer: &mut ValueWriter, words: impl IntoIterator<Item = Word>) 
     Ok(())
 }
 
-fn write_optional_words<I>(writer: &mut ValueWriter, words: Option<I>) -> Result<(), ExternalAnalyzerError>
-where
-    I: IntoIterator<Item = Word>,
-{
-    writer.write_bool(words.is_some());
-    if let Some(words) = words {
-        write_words(writer, words)?;
-    }
+/// The SDK's `VersionRange`s of `constraint`.
+fn version_ranges(constraint: &VersionConstraint) -> Value {
+    let version = |id: Option<u32>| {
+        id.map_or(Value::Null, |id| object(sdk_class!("PHPVersion"), vec![("id", Value::Int(i64::from(id)))]))
+    };
 
-    Ok(())
+    Value::List(
+        constraint
+            .ranges
+            .iter()
+            .map(|range| {
+                object(
+                    sdk_class!("Analyzer\\Metadata\\VersionRange"),
+                    vec![
+                        ("minimum", version(range.min.map(|minimum| minimum.to_version_id()))),
+                        ("maximum", version(range.max.map(|maximum| maximum.to_version_id()))),
+                    ],
+                )
+            })
+            .collect(),
+    )
 }
 
-fn write_optional_word(writer: &mut ValueWriter, word: Option<Word>) -> Result<(), ExternalAnalyzerError> {
-    match word {
-        Some(word) => writer.write_bytes(word.as_bytes())?,
-        None => writer.write_value(Value::Null),
-    }
-
-    Ok(())
+fn flags(flags: MetadataFlags) -> Value {
+    object(sdk_class!("Analyzer\\Metadata\\MetadataFlags"), vec![("bits", Value::Int(flags.bits().cast_signed()))])
 }
 
-fn write_version_constraint(writer: &mut ValueWriter, constraint: &VersionConstraint) {
-    writer.write_u32(constraint.ranges.len() as u32);
-    for range in &constraint.ranges {
-        writer.write_bool(range.min.is_some());
-        if let Some(minimum) = range.min {
-            writer.write_u32(minimum.to_version_id());
-        }
-
-        writer.write_bool(range.max.is_some());
-        if let Some(maximum) = range.max {
-            writer.write_u32(maximum.to_version_id());
-        }
-    }
+fn visibility(visibility: Visibility) -> Value {
+    case(
+        sdk_class!("Analyzer\\Type\\Visibility"),
+        match visibility {
+            Visibility::Public => "Public",
+            Visibility::Protected => "Protected",
+            Visibility::Private => "Private",
+        },
+    )
 }
 
-fn write_optional_bool(writer: &mut ValueWriter, value: Option<bool>) {
-    writer.write_u8(match value {
-        None => 0,
-        Some(false) => 1,
-        Some(true) => 2,
-    });
-}
-
-fn write_visibility(writer: &mut ValueWriter, visibility: Visibility) {
-    writer.write_u8(match visibility {
-        Visibility::Public => 1,
-        Visibility::Protected => 2,
-        Visibility::Private => 3,
-    });
-}
-
-fn symbol_kind(kind: SymbolKind) -> u8 {
-    match kind {
-        SymbolKind::Class => 1,
-        SymbolKind::Enum => 2,
-        SymbolKind::Trait => 3,
-        SymbolKind::Interface => 4,
-    }
+fn string(bytes: &[u8]) -> Value {
+    Value::String(bytes.to_vec())
 }
 
 fn class_like_matches(kind: SymbolKind, filter: u8) -> bool {
@@ -1577,15 +1799,6 @@ fn class_like_matches(kind: SymbolKind, filter: u8) -> bool {
         TRAIT => kind == SymbolKind::Trait,
         ENUM => kind == SymbolKind::Enum,
         _ => false,
-    }
-}
-
-fn variance(value: Variance) -> u8 {
-    match value {
-        Variance::Invariant => 1,
-        Variance::Covariant => 2,
-        Variance::Contravariant => 3,
-        Variance::Bivariant => 4,
     }
 }
 
@@ -1692,10 +1905,9 @@ mod tests {
         ];
 
         for (assertion, dialect, sends_map) in rows {
-            let mut writer = ValueWriter::new();
-            write_assertion(&mut writer, &assertion, &codebase, dialect).expect("the assertion should encode");
+            let built = super::assertion(&assertion, &codebase, dialect).expect("the assertion should build");
 
-            assert_eq!(names(&writer.finish(), b"Sharp\\Map"), sends_map, "{assertion:?} in {dialect:?}");
+            assert_eq!(names(&[built], b"Sharp\\Map"), sends_map, "{assertion:?} in {dialect:?}");
         }
     }
 
@@ -1807,7 +2019,11 @@ mod tests {
             reader.read_u32("projection fields").expect("projection fields should decode"),
             METHOD_FIELDS_NAMES | METHOD_FIELDS_ATTRIBUTES
         );
-        assert_eq!(reader.read_u32("result count").expect("result count should decode"), 0);
+        assert_eq!(
+            reader.read_value("results").expect("the results should decode"),
+            &Value::List(Vec::new()),
+            "the search finds no method"
+        );
         reader.finish().expect("metadata response should contain no trailing bytes");
     }
 
@@ -1920,7 +2136,11 @@ mod tests {
             reader.read_u8("operation").expect("the operation");
             reader.read_u32("projection fields").expect("the projected fields");
 
-            assert_eq!(reader.read_u32("result count").expect("the count"), 2, "`Child::run` and `Child::stop`");
+            let found = match reader.read_value("results").expect("the results") {
+                Value::List(found) => found.len(),
+                _ => 0,
+            };
+            assert_eq!(found, 2, "`Child::run` and `Child::stop`");
             assert!(names(&answer, b"Child"), "the methods appear in `Child`");
             assert!(!names(&answer, b"Other"), "`Other` is no descendant of `Base`");
         });
