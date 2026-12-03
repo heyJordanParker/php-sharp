@@ -560,7 +560,7 @@ fn refuse_missing_bounds(codebase: &mut CodebaseMetadata) {
                 .type_declaration_metadata
                 .iter_mut()
                 .chain(parameter.type_metadata.iter_mut())
-                .chain(parameter.out_type.iter_mut())
+                .chain(parameter.out_type.as_deref_mut())
                 .chain(parameter.default_type.iter_mut())
         });
         for type_metadata in return_types.chain(parameter_types).chain(function.thrown_types.iter_mut()) {

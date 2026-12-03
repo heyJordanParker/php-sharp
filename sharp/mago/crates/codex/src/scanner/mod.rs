@@ -1482,23 +1482,23 @@ impl<'ctx, 'arena> MutWalker<'arena, 'arena, Context<'ctx, 'arena>> for Scanner 
 
 /// Replaces, in each type `method` declares, the type parameters `reparent` binds with the ones it binds them to.
 fn reparent_types(method: &mut FunctionLikeMetadata, reparent: &TemplateResult, codebase: &CodebaseMetadata) {
-    let replace = |type_metadata: &mut Option<TypeMetadata>| {
+    let replace = |type_metadata: Option<&mut TypeMetadata>| {
         if let Some(type_metadata) = type_metadata {
             type_metadata.type_union = inferred_type_replacer::replace(&type_metadata.type_union, reparent, codebase);
         }
     };
 
-    replace(&mut method.return_type_declaration_metadata);
-    replace(&mut method.return_type_metadata);
+    replace(method.return_type_declaration_metadata.as_mut());
+    replace(method.return_type_metadata.as_mut());
     for parameter in &mut method.parameters {
-        replace(&mut parameter.type_declaration_metadata);
-        replace(&mut parameter.type_metadata);
-        replace(&mut parameter.out_type);
+        replace(parameter.type_declaration_metadata.as_mut());
+        replace(parameter.type_metadata.as_mut());
+        replace(parameter.out_type.as_deref_mut());
     }
     // A bound of the method's own type parameters, as `TBox : Query<T>`, names the interface's too.
     for template in method.template_types.values_mut() {
         template.constraint = inferred_type_replacer::replace(&template.constraint, reparent, codebase);
-        replace(&mut template.written_bound);
+        replace(template.written_bound.as_mut());
     }
 }
 

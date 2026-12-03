@@ -38,13 +38,13 @@ pub struct FunctionLikeParameterMetadata {
     /// The type specified by a `@param-out` docblock tag.
     ///
     /// This indicates the expected type of a pass-by-reference parameter *after* the function executes.
-    pub out_type: Option<TypeMetadata>,
+    pub out_type: Option<Box<TypeMetadata>>,
 
     /// The type specified by a `@param-closure-this` docblock tag.
     ///
     /// When this parameter receives a closure, that closure is invoked with `$this` bound to an
     /// instance of this type. A closure literal passed here is analyzed with `$this` set accordingly.
-    pub closure_this_type: Option<TypeMetadata>,
+    pub closure_this_type: Option<Box<TypeMetadata>>,
 
     /// The inferred type of the parameter's default value, if `has_default` is true and the
     /// type could be determined.
@@ -65,6 +65,9 @@ pub struct FunctionLikeParameterMetadata {
     /// 27. `None` when the default takes the whole position, or is no caller's position, as `flags` says.
     pub caller_position_field: Option<Word>,
 }
+
+// The codebase holds a parameter for each one every function declares, so its size is the codebase's memory.
+const _: () = assert!(size_of::<FunctionLikeParameterMetadata>() == 288, "a parameter is 288 bytes");
 
 /// Contains metadata associated with a single parameter within a function, method, or closure signature.
 ///
