@@ -54,6 +54,7 @@ use mago_codex::ttype::TType;
 use mago_codex::ttype::get_int;
 use mago_codex::ttype::get_null;
 use mago_codex::ttype::union::TUnion;
+use mago_database::Database;
 use mago_database::DatabaseReader;
 use mago_database::file::File;
 use mago_database::file::FileId;
@@ -66,6 +67,7 @@ use mago_names::resolver::ChangingMembers;
 use mago_names::resolver::ExternNamespaces;
 use mago_names::resolver::NameResolver;
 use mago_names::resolver::NamespaceClasses;
+use mago_php_version::PHPVersion;
 use mago_prelude::Prelude;
 use mago_reporting::Annotation;
 use mago_reporting::AnnotationKind;
@@ -195,23 +197,121 @@ fn analyze_with_artifacts(
     analyzed: (&'static str, &'static str),
     others: &[(&'static str, &'static str)],
 ) -> (Vec<Issue>, AnalysisArtifacts) {
-    let (issues, artifacts, _) = analyze_with_references(registry, settings, analyzed, others, &EFFECT_CLASSES);
+    let (issues, artifacts, _) = analyze_with_references(registry, settings, analyzed, others, &LIBRARY);
 
     (issues, artifacts)
 }
 
-/// Analyzes `analyzed` together with `others` and the standard library files `library` under `settings` and the
-/// plugins of `registry`, and returns its issues, the analysis artifacts and the symbol references the analysis
-/// recorded, with the prelude's. The issues are what `mago compile` prints for `analyzed`, with one difference: a
-/// `vendor/` file is analyzed when it is `analyzed`, where `mago compile` analyzes no vendored file.
+/// Analyzes `analyzed` together with `others` and `library` under `settings` and the plugins of `registry`, and returns
+/// its issues, the analysis artifacts and the symbol references the analysis recorded, with the prelude's. The issues
+/// are what `mago compile` prints for `analyzed`, with one difference: a `vendor/` file is analyzed when it is
+/// `analyzed`, where `mago compile` analyzes no vendored file.
 fn analyze_with_references(
     registry: &PluginRegistry,
     settings: Settings,
     analyzed: (&'static str, &'static str),
     others: &[(&'static str, &'static str)],
-    library: &[(&'static str, &'static str)],
+    library: &Library,
 ) -> (Vec<Issue>, AnalysisArtifacts, SymbolReferences) {
     analyze_refined(registry, settings, analyzed, others, library, |_| {})
+}
+
+/// The prelude with the standard library files `files` added as `mago compile` loads them, resolved, scanned and
+/// populated, and each file's first scan, whose class-likes and members a project's names resolve against. A test
+/// clones it and adds only its own files, so a test process builds the standard library once.
+struct Library {
+    files: &'static [(&'static str, &'static str)],
+    prelude: Prelude,
+    scans: Vec<CodebaseMetadata>,
+}
+
+impl Library {
+    fn new(files: &'static [(&'static str, &'static str)]) -> Self {
+        let Prelude { mut database, mut metadata, mut symbol_references } = PRELUDE.clone();
+        let file_ids: Vec<_> = files.iter().map(|(name, code)| database.add(loaded_file(name, code))).collect();
+
+        let arena = LocalArena::new();
+        let parsed: Vec<_> = file_ids
+            .iter()
+            .map(|file_id| {
+                let file = database.get_ref(file_id).expect("file was just added");
+                let program = parse_file(&arena, file);
+                assert!(
+                    !program.has_errors(),
+                    "{} did not parse: {:?}",
+                    String::from_utf8_lossy(&file.name),
+                    program.errors
+                );
+
+                (file, program)
+            })
+            .collect();
+        let scans = first_scans(&arena, &parsed, settings().version);
+        let resolution = Resolution::new(scans.iter());
+        for (file, program) in parsed {
+            let names = resolution.resolve(&arena, program);
+            metadata.extend(scan_program(&arena, file, program, &names, settings().version));
+        }
+        populate_on_prelude(&mut metadata, &mut symbol_references);
+
+        Self { files, prelude: Prelude { database, metadata, symbol_references }, scans }
+    }
+}
+
+/// The standard library every project holds, as [`analyze_refined`] reads it.
+static LIBRARY: LazyLock<Library> = LazyLock::new(|| Library::new(&EFFECT_CLASSES));
+
+/// The prelude alone, for a project without the standard library.
+static NO_LIBRARY: LazyLock<Library> = LazyLock::new(|| Library::new(&[]));
+
+/// What a project's names resolve against beyond each file's own, found by a first scan of every file, as `mago analyze`
+/// finds them: each class-like that wins over a default class-like in its namespace, each member that changes its
+/// receiver, and each namespace an `extern` line gives. A class-like's name never depends on how names resolve, so the
+/// first scan finds them all.
+struct Resolution {
+    namespace_classes: NamespaceClasses,
+    changing_members: ChangingMembers,
+    extern_namespaces: ExternNamespaces,
+}
+
+impl Resolution {
+    fn new<'scan>(scans: impl Iterator<Item = &'scan CodebaseMetadata> + Clone) -> Self {
+        let namespace_classes = NamespaceClasses::new(scans.clone().flat_map(|scan| {
+            scan.class_likes.values().map(|class_like| (class_like.original_name, class_like.flags.is_sharp()))
+        }));
+        let changing_members = ChangingMembers::new(scans.clone().flat_map(|scan| {
+            scan.function_likes
+                .values()
+                .filter(|member| {
+                    member.flags.is_extension_method()
+                        && member.parameters.first().is_some_and(|receiver| receiver.flags.is_by_reference())
+                })
+                .map(|member| member.original_name)
+        }));
+        let extern_namespaces = ExternNamespaces::new(extern_namespace_classes(&scans.collect::<Vec<_>>()));
+
+        Self { namespace_classes, changing_members, extern_namespaces }
+    }
+
+    fn resolve<'arena>(&self, arena: &'arena LocalArena, program: &'arena Program<'arena>) -> ResolvedNames<'arena> {
+        NameResolver::new(arena).resolve_in(
+            program,
+            &self.namespace_classes,
+            &self.changing_members,
+            &self.extern_namespaces,
+        )
+    }
+}
+
+/// The first scan of each file of `parsed`, its names resolved with no other file's.
+fn first_scans(arena: &LocalArena, parsed: &[(&File, &Program<'_>)], version: PHPVersion) -> Vec<CodebaseMetadata> {
+    parsed
+        .iter()
+        .map(|(file, program)| {
+            let names = NameResolver::new(arena).resolve(program);
+            scan_program(arena, file, program, &names, version)
+        })
+        .collect()
 }
 
 /// The file `name` holding `code`, as the loader marks it: the standard library's under its folder, and a test file, one
@@ -226,6 +326,20 @@ fn fixture_file(name: &'static str, code: &'static str) -> File {
     file
 }
 
+/// The file `name` holding `code`, as `mago compile` loads it: [`fixture_file`]'s, vendored under `vendor/`, and an
+/// external analyzer's in-memory source, which no file on disk holds, under `external/`.
+fn loaded_file(name: &'static str, code: &'static str) -> File {
+    let mut file = fixture_file(name, code);
+    if name.starts_with("vendor/") {
+        file.file_type = FileType::Vendored;
+    }
+    if name.starts_with("external/") {
+        file.file_type = FileType::External;
+    }
+
+    file
+}
+
 /// [`analyze_with_references`], with `refine` run on the scanned codebase before population, where an external
 /// analyzer's metadata reaches it, as the PHP SDK's metadata codec sets a flag no source sets, such as `UNCHECKED`.
 fn analyze_refined(
@@ -233,26 +347,14 @@ fn analyze_refined(
     settings: Settings,
     analyzed: (&'static str, &'static str),
     others: &[(&'static str, &'static str)],
-    library: &[(&'static str, &'static str)],
+    library: &Library,
     refine: impl FnOnce(&mut CodebaseMetadata),
 ) -> (Vec<Issue>, AnalysisArtifacts, SymbolReferences) {
-    let Prelude { mut database, mut metadata, mut symbol_references } = PRELUDE.clone();
+    let Prelude { mut database, mut metadata, mut symbol_references } = library.prelude.clone();
 
     let file_ids: Vec<_> = std::iter::once(&analyzed)
         .chain(others)
-        .chain(library)
-        .map(|(name, code)| {
-            let mut file = fixture_file(name, code);
-            if name.starts_with("vendor/") {
-                file.file_type = FileType::Vendored;
-            }
-            // An external analyzer's in-memory source, which no file on disk holds.
-            if name.starts_with("external/") {
-                file.file_type = FileType::External;
-            }
-
-            (*name, database.add(file))
-        })
+        .map(|(name, code)| (*name, database.add(loaded_file(name, code))))
         .collect();
 
     let arena = LocalArena::new();
@@ -264,32 +366,11 @@ fn analyze_refined(
         parsed.push((file, program));
     }
 
-    // A class-like's name never depends on how names resolve, so a first scan finds each class-like that wins over a
-    // default class-like in its namespace, and each member that changes its receiver, as `mago analyze` finds them.
-    let scanned: Vec<_> = parsed
-        .iter()
-        .map(|(file, program)| {
-            let names = NameResolver::new(&arena).resolve(program);
-            scan_program(&arena, file, program, &names, settings.version)
-        })
-        .collect();
-    let namespace_classes = NamespaceClasses::new(scanned.iter().flat_map(|scan| {
-        scan.class_likes.values().map(|class_like| (class_like.original_name, class_like.flags.is_sharp()))
-    }));
-    let changing_members = ChangingMembers::new(scanned.iter().flat_map(|scan| {
-        scan.function_likes
-            .values()
-            .filter(|member| {
-                member.flags.is_extension_method()
-                    && member.parameters.first().is_some_and(|receiver| receiver.flags.is_by_reference())
-            })
-            .map(|member| member.original_name)
-    }));
-    let extern_namespaces = ExternNamespaces::new(extern_namespace_classes(&scanned.iter().collect::<Vec<_>>()));
+    let scanned = first_scans(&arena, &parsed, settings.version);
+    let resolution = Resolution::new(library.scans.iter().chain(&scanned));
     let mut programs = Vec::new();
     for (file, program) in parsed {
-        let names =
-            NameResolver::new(&arena).resolve_in(program, &namespace_classes, &changing_members, &extern_namespaces);
+        let names = resolution.resolve(&arena, program);
         metadata.extend(scan_program(&arena, file, program, &names, settings.version));
         programs.push((file, program, names));
     }
@@ -319,7 +400,8 @@ fn analyze_refined(
         .chain(analyzer_issues)
         .chain(codebase_issues)
         .collect();
-    assert_speaks_sharp(file_ids.iter().map(|(name, _)| *name), &issues);
+    let names = file_ids.iter().map(|(name, _)| *name).chain(library.files.iter().map(|(name, _)| *name));
+    assert_speaks_sharp(names, &issues);
 
     (issues, artifacts, result.symbol_references)
 }
@@ -340,16 +422,56 @@ fn assert_compiles(file: &File, program: &Program<'_>, names: &ResolvedNames<'_>
     assert!(refused.is_empty(), "`mago compile` refuses {}: {refused:?}", String::from_utf8_lossy(&file.name));
 }
 
+/// The prelude with the standard library's files added as a package's files, which [`analyze_package`] and
+/// [`summarized`] clone, scanned and populated once per test process.
+static PACKAGE_LIBRARY: LazyLock<Prelude> = LazyLock::new(|| {
+    let Prelude { mut database, mut metadata, mut symbol_references } = PRELUDE.clone();
+    let file_ids: Vec<_> = EFFECT_CLASSES.iter().map(|(name, code)| database.add(fixture_file(name, code))).collect();
+
+    let arena = LocalArena::new();
+    scan_package(&arena, &database, &file_ids, &mut metadata);
+    populate_on_prelude(&mut metadata, &mut symbol_references);
+
+    Prelude { database, metadata, symbol_references }
+});
+
+/// Parses each file of `file_ids`, resolves its names on their own, checks that `mago compile` accepts it, and scans
+/// it into `metadata`. Returns each file with its program and names.
+fn scan_package<'database, 'arena>(
+    arena: &'arena LocalArena,
+    database: &'database Database<'static>,
+    file_ids: &[FileId],
+    metadata: &mut CodebaseMetadata,
+) -> Vec<(&'database File, &'arena Program<'arena>, ResolvedNames<'arena>)> {
+    file_ids
+        .iter()
+        .map(|file_id| {
+            let file = database.get_ref(file_id).expect("file was just added");
+            let program = parse_file(arena, file);
+            assert!(
+                !program.has_errors(),
+                "{} did not parse: {:?}",
+                String::from_utf8_lossy(&file.name),
+                program.errors
+            );
+            let names = NameResolver::new(arena).resolve(program);
+            assert_compiles(file, program, &names);
+            metadata.extend(scan_program(arena, file, program, &names, settings().version));
+
+            (file, program, names)
+        })
+        .collect()
+}
+
 /// The analysis of a package of `files`, as `mago analyze` gives it once it has analyzed every file: the codebase, the
 /// references of every file, and the issues of each file. A file is the project's, a package whose `composer.json`
 /// says `"type": "project"`, unless it is the standard library's or under `library/`, a package of another type.
 fn analyze_package(
     files: &[(&'static str, &'static str)],
 ) -> (CodebaseMetadata, mago_codex::reference::SymbolReferences, Vec<Issue>) {
-    let Prelude { mut database, mut metadata, mut symbol_references } = PRELUDE.clone();
+    let Prelude { mut database, mut metadata, mut symbol_references } = PACKAGE_LIBRARY.clone();
     let file_ids: Vec<_> = files
         .iter()
-        .chain(&EFFECT_CLASSES)
         .map(|(name, code)| {
             let mut file = fixture_file(name, code);
             file.is_project = !file.is_standard_library && !name.starts_with("library/");
@@ -359,16 +481,7 @@ fn analyze_package(
         .collect();
 
     let arena = LocalArena::new();
-    let mut programs = Vec::new();
-    for file_id in &file_ids {
-        let file = database.get_ref(file_id).expect("file was just added");
-        let program = parse_file(&arena, file);
-        assert!(!program.has_errors(), "{:?} did not parse: {:?}", file.name, program.errors);
-        let names = NameResolver::new(&arena).resolve(program);
-        assert_compiles(file, program, &names);
-        metadata.extend(scan_program(&arena, file, program, &names, settings().version));
-        programs.push((file, program, names));
-    }
+    let programs = scan_package(&arena, &database, &file_ids, &mut metadata);
     populate_on_prelude(&mut metadata, &mut symbol_references);
 
     let mut issues = Vec::new();
@@ -1563,7 +1676,7 @@ fn a_bare_name_of_an_alias_of_the_files_namespace_is_a_reference_to_the_alias() 
         settings(),
         ("src/Demo/Report.sharp", sharp),
         &[("src/Lib/Rate.php", rate), ("src/Lib/aliases.php", aliases)],
-        &EFFECT_CLASSES,
+        &LIBRARY,
     );
 
     assert!(issues.is_empty(), "{issues:#?}");
@@ -15287,7 +15400,7 @@ fn an_index_write_replaces_a_list_element_and_an_append_fails_as_a_typo_does() {
 fn a_list_index_write_without_the_standard_library_is_refused() {
     let sharp = "namespace Demo;\n\nclass Report\n{\n    public static List<int> reset(List<int> given)\n    {\n        let sizes = given;\n        sizes[0] = 1;\n        sizes[1] += 2;\n        ++sizes[2];\n        return sizes;\n    }\n}\n";
     let (issues, _, _) =
-        analyze_with_references(&PLUGIN_REGISTRY, settings(), ("src/Demo/Report.sharp", sharp), &[], &[]);
+        analyze_with_references(&PLUGIN_REGISTRY, settings(), ("src/Demo/Report.sharp", sharp), &[], &NO_LIBRARY);
 
     assert_eq!(
         written(sharp, &issues),
@@ -15315,7 +15428,7 @@ fn a_list_index_write_without_the_standard_library_is_refused() {
 fn a_map_index_write_without_the_standard_library_is_refused() {
     let sharp = "namespace Demo;\n\nclass Report\n{\n    public static Map<string, int> reset(Map<string, int> given)\n    {\n        let sizes = given;\n        sizes[\"a\"] = 1;\n        sizes[\"b\"] ??= 2;\n        return sizes;\n    }\n}\n";
     let (issues, _, _) =
-        analyze_with_references(&PLUGIN_REGISTRY, settings(), ("src/Demo/Report.sharp", sharp), &[], &[]);
+        analyze_with_references(&PLUGIN_REGISTRY, settings(), ("src/Demo/Report.sharp", sharp), &[], &NO_LIBRARY);
 
     assert_eq!(
         written(sharp, &issues),
@@ -15343,8 +15456,13 @@ fn a_method_a_collection_lacks_without_the_standard_library_names_the_library() 
         "namespace Demo;\n\npublic static class Sizes\n{\n    extension(List<int> sizes)\n    {\n        public int largest() => 0;\n    }\n}\n",
     );
     let refusals = |others: &[(&'static str, &'static str)]| {
-        let (issues, _, _) =
-            analyze_with_references(&PLUGIN_REGISTRY, settings(), ("src/Demo/Report.sharp", sharp), others, &[]);
+        let (issues, _, _) = analyze_with_references(
+            &PLUGIN_REGISTRY,
+            settings(),
+            ("src/Demo/Report.sharp", sharp),
+            others,
+            &NO_LIBRARY,
+        );
 
         issues
             .iter()
@@ -23196,20 +23314,14 @@ fn the_analysis_records_whether_a_method_body_runs_past_its_last_statement() {
 #[test]
 fn an_unchecked_method_records_nothing_about_its_end() {
     let shapes = "<?php\n\nnamespace App;\n\nfinal class Shapes\n{\n    public function checked() { $x = 1; }\n\n    public function skipped() { return 1; }\n}\n";
-    let (_, artifacts, _) = analyze_refined(
-        &PLUGIN_REGISTRY,
-        settings(),
-        ("src/App/Shapes.php", shapes),
-        &[],
-        &EFFECT_CLASSES,
-        |codebase| {
+    let (_, artifacts, _) =
+        analyze_refined(&PLUGIN_REGISTRY, settings(), ("src/App/Shapes.php", shapes), &[], &LIBRARY, |codebase| {
             for ((_, method), metadata) in &mut codebase.function_likes {
                 if method.as_bytes() == b"skipped" {
                     metadata.flags |= MetadataFlags::UNCHECKED;
                 }
             }
-        },
-    );
+        });
     let reaches_end: Vec<(String, bool)> = artifacts
         .method_reaches_end_of_body
         .iter()
@@ -29566,27 +29678,15 @@ fn an_extern_namespace_line_gives_its_namespace_to_the_root_names_of_its_folder(
 /// Analyzes every file of `files` against the codebase they declare together with the effect classes, and returns the
 /// codebase and the effect summaries of every body `files` declare.
 fn summarized(files: &[(&'static str, &'static str)]) -> (CodebaseMetadata, Vec<EffectSummary>) {
-    let Prelude { mut database, mut metadata, mut symbol_references } = PRELUDE.clone();
-    let file_ids: Vec<_> =
-        files.iter().chain(&EFFECT_CLASSES).map(|(name, code)| database.add(fixture_file(name, code))).collect();
+    let Prelude { mut database, mut metadata, mut symbol_references } = PACKAGE_LIBRARY.clone();
+    let file_ids: Vec<_> = files.iter().map(|(name, code)| database.add(fixture_file(name, code))).collect();
 
     let arena = LocalArena::new();
-    let mut programs = Vec::new();
-    for file_id in &file_ids {
-        let file = database.get_ref(file_id).expect("file was just added");
-        let program = parse_file(&arena, file);
-        assert!(!program.has_errors(), "{} did not parse: {:?}", String::from_utf8_lossy(&file.name), program.errors);
-
-        let names = NameResolver::new(&arena).resolve(program);
-        assert_compiles(file, program, &names);
-        metadata.extend(scan_program(&arena, file, program, &names, settings().version));
-        programs.push((file, program, names));
-    }
-
+    let programs = scan_package(&arena, &database, &file_ids, &mut metadata);
     populate_on_prelude(&mut metadata, &mut symbol_references);
 
     let mut summaries = Vec::new();
-    for (file, program, names) in &programs[..files.len()] {
+    for (file, program, names) in &programs {
         let mut result = AnalysisResult::new(symbol_references.clone());
         let mut artifacts = Analyzer::new(&arena, file, names, &metadata, &PLUGIN_REGISTRY, settings())
             .analyze_with_artifacts(program, &mut result)
