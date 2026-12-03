@@ -41,7 +41,7 @@ public class Front
         } else if (action == "memory") {
             Php.set("display_errors", "0");
             Php.set("memory_limit", "16M");
-            this.console.write(`${Php.pad("x", 64 * 1024 * 1024).length()}`);
+            this.console.write(`${Php.pad("x", 64 * 1024 * 1024, " ").length()}`);
         } else if (action == "raise") {
             Php.set("memory_limit", "256M");
             this.console.write("raised");
@@ -56,6 +56,13 @@ public class Front
             this.console.write(`field: ${field} file: ${this.upload()}`);
         } else if (action == "input") {
             this.console.write(`input: ${Words.read("php://input") ?? "-"}`);
+        } else if (action == "stream") {
+            this.console.write("first\n");
+            Php.flush();
+            Php.sleep(1);
+            this.console.write("second\n");
+        } else if (action == "large") {
+            this.console.write(Php.pad("", 10000000, "0123456789"));
         } else {
             this.console.write("ok");
         }

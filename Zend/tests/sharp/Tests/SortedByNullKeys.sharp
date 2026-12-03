@@ -1,0 +1,39 @@
+namespace Tests;
+
+import Demo.Deadlines;
+import Sharp.IO.Console;
+
+// PHP# sortedBy puts a null key before every other key, whatever order the keys come in. Each round sorts every list,
+// so the JIT runs compiled code before the last round, whose lines are printed.
+public class SortedByNullKeys
+{
+    public SortedByNullKeys(private Console console) { }
+
+    public void main()
+    {
+        List<string> lines = [];
+        for (int round = 0; round < 100; round++) {
+            lines = [
+                this.numbers(Deadlines.byDay([3, null, -2, 1, 0])),
+                this.numbers(Deadlines.byDay([0, 1, -2, null, 3])),
+                this.numbers(Deadlines.byDay([null, 3, 1, 0, -2])),
+                this.texts(Deadlines.byOwner(["b", null, "", "a", "B"])),
+                this.texts(Deadlines.byOwner(["", "B", "a", null, "b"])),
+                this.numbers(Deadlines.byDue(["ship": 3, "draft": null, "review": -2, "test": 1, "plan": 0])),
+                this.numbers(Deadlines.byDue(["plan": 0, "test": 1, "review": -2, "draft": null, "ship": 3])),
+                this.slots(Deadlines.bySlot([7, 0, 5, 1, -2, 3])),
+                this.slots(Deadlines.bySlot([3, 1, 5, -2, 0, 7])),
+            ];
+        }
+        for (const line of lines) {
+            this.console.writeLine(line);
+        }
+    }
+
+    // Each key as var_export writes it: NULL, or an int's digits, or a string in single quotes.
+    private string numbers(List<int?> keys) => keys.map(key => key == null ? "NULL" : `${key}`).join(" ");
+
+    private string texts(List<string?> keys) => keys.map(key => key == null ? "NULL" : `'${key}'`).join(" ");
+
+    private string slots(List<int> keys) => keys.map(key => `${key}`).join(" ");
+}
