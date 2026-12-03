@@ -24,5 +24,7 @@ export default defineConfig({
     'sharp/block-deletes-from-listings': 'error',
     'sharp/block-builder-deletes': 'error',
     'sharp/block-pushes-after-green': 'error',
+    'sharp/block-builder-trash-empties': 'error',
+    'sharp/block-maintainer-lane-tree-git': 'error',
   },
 })

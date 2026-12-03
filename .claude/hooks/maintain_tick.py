@@ -211,8 +211,11 @@ def lanes():
             stalled.append(f"{lane} idle {idle} min, its run going past {RUN_LIMIT} min")
         # A lane's next batch is briefed before its report returns, so the report gets a dispatch that turn: from 10:20Z
         # to 14:25Z on 12-03 lanes sat 141 minutes between a report and the next dispatch (retro 14:2xZ, finding 2).
-        if not done and not re.search(r"next: #\d+", line):
-            stalled.append(f"{lane} has no next batch briefed: brief it and write `next: #<issue>, …` on its state.md line")
+        # A `next:` that names an issue with no brief stamp passed this check while the brief was unwritten: the engine
+        # lane waited 25 minutes for one at 18:50Z on 12-03 (retro 22:2xZ, finding 1), so each issue carries the stamp of
+        # its posted brief, as a dispatch does.
+        if not done and not re.search(r"next: #\d+@\d\d:\d\d", line):
+            stalled.append(f"{lane} has no next batch briefed: brief it and write `next: #<issue>@<HH:MM>, …` on its state.md line")
         # Builders run as the php-sharp-builder agent, whose definition declares ssh: enabled (SKILL.md section 4).
         if kind != "php-sharp-builder":
             stalled.append(f"{lane} runs {kind}, not php-sharp-builder")
