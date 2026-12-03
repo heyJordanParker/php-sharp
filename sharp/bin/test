@@ -4,6 +4,7 @@ set -euo pipefail
 
 usage() {
   echo "usage: sharp/bin/test [--linux] [--no-build] [--census] [--spec] [--differential] [--phpunit] [--shard <i>/<n> | paths...]" >&2
+  echo "       sharp/bin/test [--linux] [--no-build] --bless paths..." >&2
   echo "       sharp/bin/test [--linux] [--no-build] --upstream" >&2
   echo "       sharp/bin/test [--linux] [--no-build] --mago [--shard <i>/<n>]" >&2
   echo "       sharp/bin/test [--linux] [--no-build] --mago [--census] [--spec] [--differential] [--phpunit]" >&2
@@ -27,6 +28,9 @@ upstream=false
 mago=false
 cargo_built=false
 examples=false
+# --bless writes each PHP# test program's stdout from the run without opcache into its .run.stdout, as a snapshot tool
+# accepts a new snapshot, and the modes after it compare with what it wrote.
+bless=false
 shard=
 tests=()
 container_command=(sharp/bin/test)
@@ -45,6 +49,7 @@ for ((a = 0; a < ${#args[@]}; a++)); do
     --mago) mago=true ;;
     --cargo-built) cargo_built=true ;;
     --examples) examples=true ;;
+    --bless) bless=true ;;
     -*) usage ;;
     *) tests+=("$arg") ;;
   esac
@@ -71,6 +76,9 @@ if $cargo_built && { ! $mago || $suite || ! $build || [[ -n $shard ]]; }; then
 fi
 # --examples runs the code examples alone, the part of the run --spec adds, and --shard slices them.
 if $examples && { $mago || $upstream || $census || $spec || $differential || $phpunit || ((${#tests[@]})); }; then
+  usage
+fi
+if $bless && { ((${#tests[@]} == 0)) || $mago || $upstream || $examples; }; then
   usage
 fi
 named=("${tests[@]}")
@@ -817,6 +825,12 @@ if $upstream && [[ $os != linux ]]; then
   exit 2
 fi
 
+# The PHP# suite's tests under the folders named: its .phpt files, and its test programs, each a .sharp file in
+# Zend/tests/sharp/Tests beside the .run.stdout that holds what it prints.
+suite_tests() {
+  find "$@" \( -name '*.phpt' -o -path '*Zend/tests/sharp/Tests/*.sharp' \)
+}
+
 # The whole-project proof of mago convert runs after the PHP# suite, on this build's engine, with the fixture's
 # refinement worker on the php the PATH holds: in the run of the whole suite, and in the one slice the slices give it.
 run_proof=false
@@ -840,7 +854,7 @@ elif [[ -n $shard ]]; then
   items=()
   while read -r test; do
     items+=("${seconds[$test]:-1} $test")
-  done < <(cd "$root" && find Zend/tests/sharp -name '*.phpt')
+  done < <(cd "$root" && suite_tests Zend/tests/sharp)
   items+=("$((${seconds[$proof]} * jobs)) $proof")
   mapfile -t items < <(printf '%s\n' "${items[@]}" | LC_ALL=C sort -k1,1nr -k2,2)
   loads=()
@@ -868,7 +882,7 @@ elif [[ ${#tests[@]} -eq 0 ]]; then
   run_proof=true
 fi
 # A path the run is given that holds no test fails the run, where run-tests exits 0 on a path it can't find: #760's run
-# of a missing path passed. A folder's tests are its .phpt files.
+# of a missing path passed. A folder's tests are its .phpt files and the PHP# test programs suite_tests finds in it.
 for path in "${tests[@]}"; do
   if ! (cd "$root" && test -e "$path"); then
     echo "$path is no test: no such file or folder." >&2
@@ -877,7 +891,7 @@ for path in "${tests[@]}"; do
 done
 mapfile -t tests < <(cd "$root" && for path in "${tests[@]}"; do
   if [[ -d $path ]]; then
-    find "$path" -name '*.phpt'
+    suite_tests "$path"
   elif [[ -e $path ]]; then
     echo "$path"
   fi
@@ -966,14 +980,82 @@ conflict_keys() {
     END { finish() }
   '
 }
+# Runs each PHP# test program as PHP runs a program, `php <file>.sharp`, with the flags run-tests.php gets in the mode,
+# and compares its standard output with its .run.stdout, as a snapshot test does. Under --repeat <n> the engine runs it
+# n times, the first behind its "Executing for the first time..." line and each later one behind its "Finished
+# execution, repeating..." line, as sapi/cli/php_cli.c prints them, so it expects that many copies behind those lines.
+# A program whose output differs fails with a diff, as run-tests.php prints a .phpt test's, and so does one with no
+# .run.stdout. With --bless, the run without opcache writes what it printed into its .run.stdout instead. It writes a
+# `RESULT<TAB>path` line for each program to the results file, and its time to the JUnit file, as run-tests.php does.
+run_programs() {
+  local m=$1 junit=$2 results=$3 test expected output wanted started took result repeats=1 copy diff
+  local options=() cases=''
+  shift 3
+  read -r -a options <<< "${mode_options[m]}"
+  for ((copy = 0; copy < ${#options[@]}; copy++)); do
+    if [[ ${options[copy]} == --repeat ]]; then
+      repeats=${options[copy + 1]}
+    fi
+  done
+  output="$TMPDIR/program-$m-$BASHPID"
+  wanted="$output.expected"
+  for test; do
+    expected="${test%.sharp}.run.stdout"
+    started="${EPOCHREALTIME/[^0-9]/}"
+    (cd "$root" && "$php" -d opcache.jit=disable -d opcache.protect_memory=1 "${options[@]}" "$test") > "$output" || true
+    took=$((${EPOCHREALTIME/[^0-9]/} - started))
+    result=PASSED
+    diff=''
+    if $bless && ((m == 0)); then
+      cp "$output" "$root/$expected"
+      echo "WROTE $expected"
+    elif [[ ! -f $root/$expected ]]; then
+      diff="$expected is missing: sharp/bin/test --bless $test writes it."
+      result=FAILED
+    else
+      : > "$wanted"
+      for ((copy = 0; copy < repeats; copy++)); do
+        if ((copy)); then
+          echo 'Finished execution, repeating...' >> "$wanted"
+        elif ((repeats > 1)); then
+          echo 'Executing for the first time...' >> "$wanted"
+        fi
+        cat "$root/$expected" >> "$wanted"
+      done
+      if ! diff="$(diff -u --label "$expected" --label "what $test printed" "$wanted" "$output")"; then
+        result=FAILED
+      fi
+    fi
+    printf '%s\t%s\n' "$result" "$test" >> "$results"
+    cases+="<testcase name=\"$(xml_text "$test")\" time=\"$((took / 1000000)).$(printf '%06d' $((took % 1000000)))\">"
+    if [[ $result == FAILED ]]; then
+      printf 'FAIL %s: %s\n%s\n' "${modes[m]}" "$test" "$diff"
+      failed+=("${modes[m]}: $test")
+      cases+="<failure type=\"FAILED\" message=\"$(xml_text "$test") printed other output\">$(xml_text "$diff")</failure>"
+    fi
+    cases+=$'</testcase>\n'
+  done
+  printf '<?xml version="1.0" encoding="UTF-8"?>\n<testsuites>\n<testsuite>\n%s</testsuite>\n</testsuites>\n' "$cases" \
+    > "$junit"
+}
+# The text with &, <, > and " escaped, for an XML attribute in double quotes or a text node.
+xml_text() {
+  local text=$1
+  text=${text//'&'/'&amp;'}
+  text=${text//'<'/'&lt;'}
+  text=${text//'>'/'&gt;'}
+  text=${text//'"'/'&quot;'}
+  printf '%s' "$text"
+}
 # Adds the units of the tests in every mode. A test sharp/baseline/seconds lists runs alone, and the others in lists of
 # 100 that hold the same conflict keys, which the list's units hold, and a list runs in a mode once it ran in the mode
 # before: run-tests.php writes the .php file of each test in the test's own folder, and deletes it before and after the
 # test runs, so one test in two modes at once would delete its other run's. Each unit writes its results, one
 # `RESULT<TAB>path` line for each test it ran, to a file of its mode's, and its tests' times to a JUnit file of its own,
-# which the run's report reads.
+# which the run's report reads. A list holds .phpt tests, which run-tests.php runs, or PHP# test programs, which
+# run_programs runs.
 add_test_units() {
-  local test keys slot m l previous heading lists=() weights=() list_keys=() group=() options=()
+  local test keys kind slot m l previous heading lists=() weights=() list_keys=() list_kinds=() group=() options=()
   local -A held_by=() grouped=() counted=()
   read_seconds
   while IFS=$'\t' read -r test keys; do
@@ -981,31 +1063,34 @@ add_test_units() {
   done < <(conflict_keys "${tests[@]}")
   for test in "${tests[@]}"; do
     keys=${held_by[$test]:-}
+    kind=phpt
+    if [[ $test == *.sharp ]]; then
+      kind=program
+    fi
     if [[ -n ${seconds[$test]:-} ]]; then
       lists+=("$test")
       weights+=("${seconds[$test]}")
       list_keys+=("$keys")
+      list_kinds+=("$kind")
       continue
     fi
-    # A list's slot is its keys, or - for none, since an associative array has no empty key.
-    slot=${keys:--}
+    # A list's slot is its kind of test and its keys.
+    slot="$kind/$keys"
     grouped[$slot]+="$test "
     counted[$slot]=$((${counted[$slot]:-0} + 1))
     if ((counted[$slot] == batch)); then
       lists+=("${grouped[$slot]% }")
       weights+=("$batch")
       list_keys+=("$keys")
+      list_kinds+=("$kind")
       unset "grouped[$slot]" "counted[$slot]"
     fi
   done
   for slot in "${!grouped[@]}"; do
     lists+=("${grouped[$slot]% }")
     weights+=("${counted[$slot]}")
-    if [[ $slot == - ]]; then
-      list_keys+=('')
-    else
-      list_keys+=("$slot")
-    fi
+    list_keys+=("${slot#*/}")
+    list_kinds+=("${slot%%/*}")
   done
   for ((l = 0; l < ${#lists[@]}; l++)); do
     read -r -a group <<< "${lists[l]}"
@@ -1016,18 +1101,23 @@ add_test_units() {
     previous=
     for ((m = 0; m < ${#modes[@]}; m++)); do
       read -r -a options <<< "${mode_options[m]}"
-      add_unit "${weights[l]}" "${modes[m]}: $heading" "${modes[m]}: $heading" "$root" \
-        env TEST_PHP_JUNIT="$TMPDIR/junit-$m-$l" "$php" run-tests.php -P -q -W "$TMPDIR/results-$m-$l" \
-        -d opcache.jit=disable \
-        -d opcache.protect_memory=1 \
-        -j1 \
-        -g FAIL,BORK,LEAK,XLEAK \
-        --no-progress \
-        --offline \
-        --show-diff \
-        --show-slow 1000 \
-        --set-timeout 120 \
-        "${options[@]}" "${group[@]}"
+      if [[ ${list_kinds[l]} == program ]]; then
+        add_unit "${weights[l]}" "${modes[m]}: $heading" '' "$root" \
+          run_programs "$m" "$TMPDIR/junit-$m-$l" "$TMPDIR/results-$m-$l" "${group[@]}"
+      else
+        add_unit "${weights[l]}" "${modes[m]}: $heading" "${modes[m]}: $heading" "$root" \
+          env TEST_PHP_JUNIT="$TMPDIR/junit-$m-$l" "$php" run-tests.php -P -q -W "$TMPDIR/results-$m-$l" \
+          -d opcache.jit=disable \
+          -d opcache.protect_memory=1 \
+          -j1 \
+          -g FAIL,BORK,LEAK,XLEAK \
+          --no-progress \
+          --offline \
+          --show-diff \
+          --show-slow 1000 \
+          --set-timeout 120 \
+          "${options[@]}" "${group[@]}"
+      fi
       unit_junit[unit]="$TMPDIR/junit-$m-$l"
       unit_results[unit]="$TMPDIR/results-$m-$l"
       unit_mode[unit]=${modes[m]}
