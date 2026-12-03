@@ -628,7 +628,8 @@ gate_hosts() {
 # The files the tree generates: php-src's, the native interface from the standard library's extern declarations, the
 # built-in function declarations from php-8-stubs by rules whose every row passes, and ext/sharp/sharp_unit.h with its
 # sharp_kind, SHARP_T_ tokens and SHARP_UNIT_ABI, which sharp/mago generates from Zend/zend_ast.h and
-# Zend/zend_language_parser.h. No committed Cargo.lock names a local source.
+# Zend/zend_language_parser.h. No committed Cargo.lock names a local source, and the fuzz crate's builds the workspace's
+# version of each package the two share.
 php_src_generated() {
   sharp/docker/run scripts/dev/credits
   sharp/docker/run scripts/dev/genfiles
@@ -682,8 +683,37 @@ local_sources() {
     return 1
   fi
 }
+# The fuzz crate's Cargo.lock holds the version sharp/mago/Cargo.lock holds of every package, by name and source, that
+# both hold, so the fuzz targets build the code the workspace builds. Its own resolve of #303's workspace-hack took clap
+# 4.1.13 where the workspace holds 4.6.6, and clap 4.1.13's rustix 0.37.28 failed every nightly fuzz build (#1546).
+fuzz_lock_versions() {
+  awk -v RS= '
+    function field(key, value) {
+      if (!match($0, "\n" key " = \"[^\"]*\"")) {
+        return ""
+      }
+      value = substr($0, RSTART, RLENGTH)
+      sub(/^[^"]*"/, "", value)
+      sub(/"$/, "", value)
+      return value
+    }
+    /^\[\[package\]\]/ {
+      key = field("name") " " field("source")
+      if (FILENAME == ARGV[1]) {
+        held[key] = held[key] " " field("version") " "
+      } else if ((key in held) && index(held[key], " " field("version") " ") == 0) {
+        versions = held[key]
+        gsub(/^ +| +$/, "", versions)
+        gsub(/ +/, ", ", versions)
+        printf "%s %s is in %s, where %s holds %s\n", field("name"), field("version"), FILENAME, ARGV[1], versions
+        differ = 1
+      }
+    }
+    END { exit differ }' sharp/mago/Cargo.lock sharp/mago/crates/syntax/fuzz/Cargo.lock
+}
 gate_generated() {
   step local_sources
+  step fuzz_lock_versions
   step unchanged_by php_src_generated
   # sharp/bin/native is PHP, which can't hand itself to the recorder, so its run is recorded here.
   step unchanged_by sharp/bin/record sharp/bin/native -- sharp/docker/run sharp/bin/native
