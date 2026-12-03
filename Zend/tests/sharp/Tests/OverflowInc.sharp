@@ -1,0 +1,42 @@
+namespace Tests;
+
+import Demo.Overflow;
+import Sharp.IO.Console;
+import Sharp.IO.Path;
+
+// PHP# throws ArithmeticError when ++ overflows.
+public class OverflowInc
+{
+    public OverflowInc(private Console console) { }
+
+    public void main()
+    {
+        this.attempt(() => `int(${Overflow.preInc(Int.MAX - 1)})`);
+        this.attempt(() => `int(${Overflow.preInc(Int.MAX)})`);
+        this.attempt(() => `int(${Overflow.postInc(Int.MAX - 1)})`);
+        this.attempt(() => `int(${Overflow.postInc(Int.MAX)})`);
+        this.attempt(() => `int(${Overflow.postIncValue(Int.MAX - 1)})`);
+        this.attempt(() => `int(${Overflow.postIncValue(Int.MAX)})`);
+        this.attempt(() => `int(${Overflow.selfAddOne(Int.MAX - 1)})`);
+        this.attempt(() => `int(${Overflow.selfAddOne(Int.MAX)})`);
+        this.attempt(() => `int(${Overflow.oneAddSelf(Int.MAX - 1)})`);
+        this.attempt(() => `int(${Overflow.oneAddSelf(Int.MAX)})`);
+        this.attempt(() => `int(${Overflow.addAssignOne(Int.MAX - 1)})`);
+        this.attempt(() => `int(${Overflow.addAssignOne(Int.MAX)})`);
+        this.attempt(() => `int(${Overflow.constInc()})`);
+        this.attempt(() => `int(${Overflow.constantIncrement()})`);
+        this.attempt(() => `int(${Overflow.deadIncrement(Int.MAX - 1)})`);
+        this.attempt(() => `int(${Overflow.deadIncrement(Int.MAX)})`);
+    }
+
+    private void attempt(Function<string()> call)
+    {
+        try {
+            this.console.writeLine(call());
+        } catch (Throwable error) {
+            this.console.writeLine(
+                `${Class.of(error).name()}: ${error.getMessage()} in ${Path.fileName(error.getFile())} on line ${error.getLine()}`,
+            );
+        }
+    }
+}

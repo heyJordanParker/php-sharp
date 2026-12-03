@@ -1,0 +1,32 @@
+namespace Tests;
+
+import Demo.Overflow;
+import Sharp.IO.Console;
+import Sharp.IO.Path;
+
+// PHP# throws ArithmeticError when - overflows.
+public class OverflowSub
+{
+    public OverflowSub(private Console console) { }
+
+    public void main()
+    {
+        this.attempt(() => `int(${Overflow.sub(Int.MIN + 1, 1)})`);
+        this.attempt(() => `int(${Overflow.sub(Int.MIN, 1)})`);
+        this.attempt(() => `int(${Overflow.sub(Int.MAX, -1)})`);
+        this.attempt(() => `int(${Overflow.minMinusOne()})`);
+        this.attempt(() => `int(${Overflow.negate(Int.MAX)})`);
+        this.attempt(() => `int(${Overflow.negate(Int.MIN)})`);
+    }
+
+    private void attempt(Function<string()> call)
+    {
+        try {
+            this.console.writeLine(call());
+        } catch (Throwable error) {
+            this.console.writeLine(
+                `${Class.of(error).name()}: ${error.getMessage()} in ${Path.fileName(error.getFile())} on line ${error.getLine()}`,
+            );
+        }
+    }
+}

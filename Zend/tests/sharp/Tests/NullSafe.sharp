@@ -1,0 +1,32 @@
+namespace Tests;
+
+import Demo.Box;
+import Demo.Nulls;
+import Sharp.IO.Console;
+
+// PHP# `a?.b`, `a?.m()` and `f?.(x)` give null when a or f is null, and skip the rest of the chain.
+public class NullSafe
+{
+    public NullSafe(private Console console) { }
+
+    public void main()
+    {
+        const nulls = new Nulls();
+        const doubled = (int n) => n * 2;
+        for (const value of [
+            nulls.through(null, 1),
+            nulls.through(nulls, 1),
+            nulls.through(nulls, null),
+            nulls.size(null),
+            nulls.size(new Box(3)),
+            nulls.local(null, 4),
+            nulls.local(doubled, 4),
+            nulls.property(null, 5),
+            nulls.property(doubled, 5),
+            nulls.called(null, 6),
+            nulls.called(doubled, 6),
+        ]) {
+            this.console.writeLine(value == null ? "NULL" : `int(${value})`);
+        }
+    }
+}

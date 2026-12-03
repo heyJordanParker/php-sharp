@@ -1,0 +1,36 @@
+namespace Tests;
+
+import Demo.Overflow;
+import Sharp.IO.Console;
+import Sharp.IO.Path;
+
+// PHP# throws ArithmeticError when + overflows.
+public class OverflowAdd
+{
+    public OverflowAdd(private Console console) { }
+
+    public void main()
+    {
+        this.attempt(() => `int(${Overflow.add(Int.MAX - 1, 1)})`);
+        this.attempt(() => `int(${Overflow.add(Int.MAX, 1)})`);
+        this.attempt(() => `int(${Overflow.add(Int.MIN, -1)})`);
+        this.attempt(() => `int(${Overflow.maxPlusOne()})`);
+        this.attempt(() => `int(${Overflow.literalPlusOne()})`);
+        this.attempt(() => `float(${Overflow.narrowed(true, 0.5)})`);
+        this.attempt(() => `float(${Overflow.narrowed(false, 0.5)})`);
+        this.attempt(() => `int(${Overflow.constantLocal()})`);
+        this.attempt(() => `int(${Overflow.deadSum(Int.MAX, 0)})`);
+        this.attempt(() => `int(${Overflow.deadSum(Int.MAX, 1)})`);
+    }
+
+    private void attempt(Function<string()> call)
+    {
+        try {
+            this.console.writeLine(call());
+        } catch (Throwable error) {
+            this.console.writeLine(
+                `${Class.of(error).name()}: ${error.getMessage()} in ${Path.fileName(error.getFile())} on line ${error.getLine()}`,
+            );
+        }
+    }
+}

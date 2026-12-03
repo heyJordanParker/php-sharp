@@ -1,0 +1,48 @@
+namespace Tests;
+
+import ArithmeticError;
+import Demo.Tally;
+import Sharp.IO.Console;
+import Sharp.IO.Path;
+
+// PHP# throws ArithmeticError when ++, -- or += overflows a static property.
+public class OverflowStaticProperty
+{
+    public OverflowStaticProperty(private Console console) { }
+
+    public void main()
+    {
+        this.attempt(() => `int(${Tally.postInc(Int.MAX)})`);
+        this.console.writeLine(`int(${Tally.count})`);
+        this.attempt(() => `int(${Tally.preInc(Int.MAX)})`);
+        this.attempt(() => `int(${Tally.postDec(Int.MIN)})`);
+        this.attempt(() => `int(${Tally.preDec(Int.MIN)})`);
+        this.console.writeLine(`int(${Tally.count})`);
+        this.attempt(() => `int(${Tally.add(Int.MAX, 1)})`);
+        this.attempt(() => `int(${Tally.add(1, 2)})`);
+        this.attempt(() => `int(${Tally.postInc(1)})`);
+        this.attempt(() => `int(${Tally.postDec(1)})`);
+
+        int thrown = 0;
+        for (int i = 0; i < 50; i++) {
+            try {
+                Tally.postInc(i < 25 ? 1 : Int.MAX);
+                Tally.preDec(i < 25 ? 1 : Int.MIN);
+            } catch (ArithmeticError) {
+                thrown++;
+            }
+        }
+        this.console.writeLine(`thrown ${thrown} of 50`);
+    }
+
+    private void attempt(Function<string()> call)
+    {
+        try {
+            this.console.writeLine(call());
+        } catch (Throwable error) {
+            this.console.writeLine(
+                `${Class.of(error).name()}: ${error.getMessage()} in ${Path.fileName(error.getFile())} on line ${error.getLine()}`,
+            );
+        }
+    }
+}

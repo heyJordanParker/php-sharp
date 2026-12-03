@@ -1,0 +1,36 @@
+namespace Tests;
+
+import Demo.Overflow;
+import Sharp.IO.Console;
+import Sharp.IO.Path;
+
+// PHP# throws ArithmeticError when +=, -=, *= or **= overflows, even when its result is never read.
+public class OverflowAssignOp
+{
+    public OverflowAssignOp(private Console console) { }
+
+    public void main()
+    {
+        this.attempt(() => `int(${Overflow.addAssign(Int.MAX - 1, 1)})`);
+        this.attempt(() => `int(${Overflow.addAssign(Int.MAX, 1)})`);
+        this.attempt(() => `int(${Overflow.subAssign(Int.MIN, 1)})`);
+        this.attempt(() => `int(${Overflow.mulAssign(Int.MAX, 2)})`);
+        this.attempt(() => `int(${Overflow.constantAssign()})`);
+        this.attempt(() => `int(${Overflow.deadAddAssign(Int.MAX, 0)})`);
+        this.attempt(() => `int(${Overflow.deadAddAssign(Int.MAX, 1)})`);
+        this.attempt(() => `int(${Overflow.deadSubAssign(Int.MIN, 1)})`);
+        this.attempt(() => `int(${Overflow.deadMulAssign(Int.MAX, 2)})`);
+        this.attempt(() => `int(${Overflow.deadPowAssign(2, 63)})`);
+    }
+
+    private void attempt(Function<string()> call)
+    {
+        try {
+            this.console.writeLine(call());
+        } catch (Throwable error) {
+            this.console.writeLine(
+                `${Class.of(error).name()}: ${error.getMessage()} in ${Path.fileName(error.getFile())} on line ${error.getLine()}`,
+            );
+        }
+    }
+}

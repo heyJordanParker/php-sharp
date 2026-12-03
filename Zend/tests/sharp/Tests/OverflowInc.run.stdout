@@ -1,0 +1,16 @@
+int(9223372036854775807)
+ArithmeticError: Integer overflow in Overflow.sharp on line 69
+int(9223372036854775807)
+ArithmeticError: Integer overflow in Overflow.sharp on line 75
+int(9223372036854775806)
+ArithmeticError: Integer overflow in Overflow.sharp on line 82
+int(9223372036854775807)
+ArithmeticError: Integer overflow in Overflow.sharp on line 172
+int(9223372036854775807)
+ArithmeticError: Integer overflow in Overflow.sharp on line 179
+int(9223372036854775807)
+ArithmeticError: Integer overflow in Overflow.sharp on line 186
+ArithmeticError: Integer overflow in Overflow.sharp on line 205
+ArithmeticError: Integer overflow in Overflow.sharp on line 218
+int(9223372036854775806)
+ArithmeticError: Integer overflow in Overflow.sharp on line 231
