@@ -434,7 +434,8 @@ type DeclaredReturns = StableMap<(Word, Word), Option<TypeMetadata>, FixedState>
 
 /// What the analysis with the extension hosts gave a file apart from what the analysis without them gave it: each field
 /// of its state the hosts' run left otherwise, and none where the two runs agree, so a file the hosts change nothing in
-/// holds none twice.
+/// holds none twice. The project-wide passes' issues are never apart: only the analysis without the hosts runs those
+/// passes, and the hosts' analysis takes their issues from it.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 struct HostedFile {
     content_hash: Option<[u8; 16]>,
@@ -446,7 +447,6 @@ struct HostedFile {
     late_symbol_references: Option<SymbolReferences>,
     reads: Option<AnalysisReads>,
     effect_summaries: Option<Vec<EffectSummary>>,
-    project_issues: Option<IssueCollection>,
     package_errors: Option<IssueCollection>,
     reaches_extension: Option<bool>,
     named_namespace_classes: Option<Vec<Word>>,
@@ -475,7 +475,6 @@ impl HostedFile {
             late_symbol_references: differing(&plain.late_symbol_references, &hosted.late_symbol_references),
             reads: differing(&plain.reads, &hosted.reads),
             effect_summaries: differing(&plain.effect_summaries, &hosted.effect_summaries),
-            project_issues: differing(&plain.project_issues, &hosted.project_issues),
             package_errors: differing(&plain.package_errors, &hosted.package_errors),
             reaches_extension: differing(&plain.reaches_extension, &hosted.reaches_extension),
             named_namespace_classes: differing(&plain.named_namespace_classes, &hosted.named_namespace_classes),
@@ -504,7 +503,6 @@ impl HostedFile {
         set(&mut state.late_symbol_references, self.late_symbol_references.as_ref());
         set(&mut state.reads, self.reads.as_ref());
         set(&mut state.effect_summaries, self.effect_summaries.as_ref());
-        set(&mut state.project_issues, self.project_issues.as_ref());
         set(&mut state.package_errors, self.package_errors.as_ref());
         set(&mut state.reaches_extension, self.reaches_extension.as_ref());
         set(&mut state.named_namespace_classes, self.named_namespace_classes.as_ref());
@@ -621,6 +619,14 @@ struct PassChange {
     modules: WordSet,
 }
 
+/// What a pass of the service found to do, which decides what its caller adds before it gives the pass's result.
+enum Pass {
+    /// It found nothing to analyze, and its result is final.
+    Done(AnalysisResult),
+    /// It analyzed, and its states wait for their project-wide issues, which the result then collects.
+    Analyzed(AnalysisResult),
+}
+
 struct SelectiveAnalysisOutput {
     result: AnalysisResult,
     native_symbol_references: SymbolReferences,
@@ -640,8 +646,6 @@ struct SelectiveAnalysisOutput {
     snapshots: Vec<Arc<FileAnalysisSnapshot>>,
     codebase_issues: IssueCollection,
     per_file_effect_summaries: HashMap<FileId, Vec<EffectSummary>>,
-    /// The project passes' issues of every file, analyzed or skipped.
-    per_file_project_issues: HashMap<FileId, IssueCollection>,
     /// The errors of each package's PHP# file the analysis summarized.
     per_file_package_errors: HashMap<FileId, IssueCollection>,
     /// What the analysis gave the lowering of each PHP# file it analyzed, with whether the file's code reaches a PHP#
@@ -1432,9 +1436,10 @@ impl IncrementalAnalysisService {
     /// again with the hosts, and the declarations, modules and reads that pass's and this one's changes reach decide
     /// the rest, as they decide an incremental analysis. With no such analysis, as after a change to a host, or when a
     /// vendor file the autoloader served it is gone, every file is analyzed with the hosts from scratch, from the scans
-    /// the last pass kept. The service then holds the analysis with the hosts. One with no analysis without the hosts
-    /// under it analyzes with the hosts alone, and [`Self::persist`] stores none of it. The recheck classifies each
-    /// vendor file with `folders`, the run's real paths.
+    /// the last pass kept. The service then holds the analysis with the hosts, whose files take the project-wide passes'
+    /// issues from the analysis without them, which ran those passes, so the hosts' analysis runs none. One with no
+    /// analysis without the hosts under it analyzes with the hosts alone, the passes included, and [`Self::persist`]
+    /// stores none of it. The recheck classifies each vendor file with `folders`, the run's real paths.
     ///
     /// # Errors
     ///
@@ -1492,7 +1497,7 @@ impl IncrementalAnalysisService {
             overlaid: HashMap::default(),
         };
         let change = self.last_change.take();
-        let result = match hosted {
+        let pass = match hosted {
             Some(hosted) => {
                 let change = change.unwrap_or_default();
                 let again = std::mem::take(&mut self.analyzed_files);
@@ -1508,8 +1513,13 @@ impl IncrementalAnalysisService {
 
                 self.recheck(None, &again, Some(change), folders)
             }
-            None => self.analyze(),
+            None => self.analyze_files(),
         };
+        let result = pass.map(|pass| {
+            self.take_project_issues(&plain);
+
+            self.finished(pass)
+        });
         self.plain = Some(Box::new(plain));
 
         result
@@ -1840,22 +1850,92 @@ impl IncrementalAnalysisService {
         issues
     }
 
-    /// Caches each analyzed file's effect summaries, and gives every file the issues of this run's project passes: the
-    /// effect rules' solve and the too-wide warning.
-    fn store_project_passes(
-        &mut self,
-        mut summaries: HashMap<FileId, Vec<EffectSummary>>,
-        mut issues: HashMap<FileId, IssueCollection>,
-    ) {
+    /// Caches each analyzed file's effect summaries, writing each only where it changed.
+    fn store_effect_summaries(&mut self, mut summaries: HashMap<FileId, Vec<EffectSummary>>) {
         for (file_id, state) in &mut self.file_states {
             if let Some(file_summaries) = summaries.remove(file_id)
                 && state.effect_summaries != file_summaries
             {
                 state.effect_summaries = file_summaries;
             }
+        }
+    }
+
+    /// Runs PHP#'s project-wide passes over the analysis the service holds, which read every file, the ones its last
+    /// pass skipped included: the effect rules' solve over every file's summaries, so a body edit reaches the getters of
+    /// the files it skipped, and the too-wide and unused-class errors over every file's uses, which a scan analyzes
+    /// none of. Each file keeps the issues reported in it, and an issue in no file joins the lifecycle issues. Only the
+    /// analysis without the extension hosts runs them: the hosts' analysis takes their issues from it, spec section 27.
+    fn check_project(&mut self) {
+        let mut effect_summaries: Vec<(FileId, &[EffectSummary])> =
+            self.file_states.iter().map(|(file_id, state)| (*file_id, state.effect_summaries.as_slice())).collect();
+        effect_summaries.sort_unstable_by_key(|(file_id, _)| *file_id);
+        let library = self.library.iter().flat_map(|library| library.effect_summaries.iter());
+        let effect_summaries: Vec<&EffectSummary> =
+            library.chain(effect_summaries.into_iter().flat_map(|(_, summaries)| summaries.iter())).collect();
+        let solved = Effects::solve(&self.codebase, &effect_summaries).issues(&self.codebase);
+        let too_wide = if self.scan_only {
+            IssueCollection::default()
+        } else {
+            let test_files: Vec<FileId> = self
+                .database
+                .files()
+                .filter(|file| file.folder_namespace == Some(FolderNamespace::Test))
+                .map(|file| file.id)
+                .collect();
+            let mut issues = too_wide_members(&self.codebase, self.symbol_references(), &test_files);
+            issues.extend(unused_classes(&self.codebase, self.symbol_references(), &test_files));
+
+            issues
+        };
+        let mut issues: HashMap<FileId, IssueCollection> = HashMap::default();
+        let mut in_no_file = IssueCollection::default();
+        for issue in solved.into_iter().chain(too_wide) {
+            match issue.primary_span() {
+                Some(span) => issues.entry(span.file_id).or_default().push(issue),
+                None => in_no_file.push(issue),
+            }
+        }
+        self.lifecycle_issues.extend(in_no_file);
+        for (file_id, state) in &mut self.file_states {
             let file_issues = issues.remove(file_id).unwrap_or_default();
             if state.project_issues != file_issues {
                 state.project_issues = file_issues;
+            }
+        }
+    }
+
+    /// Gives each file of the analysis with the extension hosts the project-wide passes' issues `plain`, the analysis
+    /// without them, holds for it, which [`Self::check_project`] ran.
+    fn take_project_issues(&mut self, plain: &PlainLayer) {
+        for (file_id, state) in &mut self.file_states {
+            if let Some(plain_state) = plain.file_states.get(file_id)
+                && state.project_issues != plain_state.project_issues
+            {
+                state.project_issues = plain_state.project_issues.clone();
+            }
+        }
+    }
+
+    /// What `pass`, a pass of the analysis without the extension hosts, gives its caller: after one that analyzed, the
+    /// project-wide passes run over what it left, as [`Self::finished`] says.
+    fn checked(&mut self, pass: Pass) -> AnalysisResult {
+        if matches!(pass, Pass::Analyzed(_)) {
+            self.check_project();
+        }
+
+        self.finished(pass)
+    }
+
+    /// What `pass` gives its caller once the states hold their project-wide issues: the result of a pass that analyzed,
+    /// with every issue the service holds, or the result of one that found nothing to analyze, as it gave it.
+    fn finished(&self, pass: Pass) -> AnalysisResult {
+        match pass {
+            Pass::Done(result) => result,
+            Pass::Analyzed(mut result) => {
+                result.issues = self.collect_all_issues();
+
+                result
             }
         }
     }
@@ -1971,6 +2051,19 @@ impl IncrementalAnalysisService {
     /// Returns [`OrchestratorError`] when source scanning, codebase population, or per-file
     /// analysis fails.
     pub fn analyze(&mut self) -> Result<AnalysisResult, OrchestratorError> {
+        let pass = self.analyze_files()?;
+        let result = self.checked(pass);
+        tracing::debug!(
+            "Initial analysis: {} total issues ({} codebase-level)",
+            result.issues.len(),
+            self.codebase_issues.len(),
+        );
+
+        Ok(result)
+    }
+
+    /// [`Self::analyze`] but the project-wide passes, which [`Self::check_project`] runs, and the issues it collects.
+    fn analyze_files(&mut self) -> Result<Pass, OrchestratorError> {
         let scan = Phase::start("scan");
         self.codebase_scan_unsent = false;
         self.codebase_scan_plan = self
@@ -2000,7 +2093,7 @@ impl IncrementalAnalysisService {
             self.external_symbol_references = SymbolReferences::new();
             self.late_symbol_references = SymbolReferences::new();
             self.initialized = true;
-            return Ok(AnalysisResult::new(SymbolReferences::new()));
+            return Ok(Pass::Done(AnalysisResult::new(SymbolReferences::new())));
         }
 
         let parser_settings = self.parser_settings;
@@ -2227,7 +2320,7 @@ impl IncrementalAnalysisService {
         populate.end();
 
         let SelectiveAnalysisOutput {
-            result: mut analysis_result,
+            result: analysis_result,
             native_symbol_references,
             external_symbol_references,
             late_symbol_references,
@@ -2241,7 +2334,6 @@ impl IncrementalAnalysisService {
             snapshots,
             codebase_issues: all_codebase_issues,
             per_file_effect_summaries,
-            per_file_project_issues,
             per_file_package_errors,
             lowering_inputs,
         } = self.run_analyzer_selective(
@@ -2282,22 +2374,16 @@ impl IncrementalAnalysisService {
                 state.reaches_extension = reaches_extension;
             }
         }
-        self.store_project_passes(per_file_effect_summaries, per_file_project_issues);
+        self.store_effect_summaries(per_file_effect_summaries);
         self.store_package_errors(per_file_package_errors);
         self.store_parse_issues(per_file_parse_issues);
         self.store_call_targets(per_file_call_targets);
 
         self.codebase = merged_codebase;
         self.refresh_late_reference_issues();
-        analysis_result.issues = self.collect_all_issues();
-        tracing::debug!(
-            "Initial analysis: {} total issues ({} codebase-level)",
-            analysis_result.issues.len(),
-            self.codebase_issues.len(),
-        );
         self.initialized = true;
 
-        Ok(analysis_result)
+        Ok(Pass::Analyzed(analysis_result))
     }
 
     /// Runs incremental analysis optimized for subsequent runs after file changes.
@@ -2317,19 +2403,22 @@ impl IncrementalAnalysisService {
         &mut self,
         changed_hint: Option<&[FileId]>,
     ) -> Result<AnalysisResult, OrchestratorError> {
-        self.recheck(changed_hint, &HashSet::default(), None, &CanonicalFolders::default())
+        let pass = self.recheck(changed_hint, &HashSet::default(), None, &CanonicalFolders::default())?;
+
+        Ok(self.checked(pass))
     }
 
-    /// [`Self::analyze_incremental`], which also checks again each file of `again`, whose content may be unchanged, and
-    /// takes the declarations and modules `carried` changed as changed since the last analysis too. Each vendor file it
-    /// loads is classified with `folders`, the run's real paths.
+    /// [`Self::analyze_incremental`] but the project-wide passes, which [`Self::check_project`] runs, and the issues it
+    /// collects, which also checks again each file of `again`, whose content may be unchanged, and takes the
+    /// declarations and modules `carried` changed as changed since the last analysis too. Each vendor file it loads is
+    /// classified with `folders`, the run's real paths.
     fn recheck(
         &mut self,
         changed_hint: Option<&[FileId]>,
         again: &HashSet<FileId>,
         carried: Option<PassChange>,
         folders: &CanonicalFolders,
-    ) -> Result<AnalysisResult, OrchestratorError> {
+    ) -> Result<Pass, OrchestratorError> {
         if !self.initialized {
             return Err(OrchestratorError::General(
                 "analyze() must be called before analyze_incremental()".to_string(),
@@ -2347,7 +2436,7 @@ impl IncrementalAnalysisService {
 
         if source_files.is_empty() {
             tracing::info!("No source files found for analysis.");
-            return Ok(AnalysisResult::new(SymbolReferences::new()));
+            return Ok(Pass::Done(AnalysisResult::new(SymbolReferences::new())));
         }
 
         let current_file_names: WordSet = source_files.iter().map(|file| mago_word::word(file.name.as_ref())).collect();
@@ -2436,7 +2525,7 @@ impl IncrementalAnalysisService {
             tracing::debug!("No files changed, reconstructing cached issues");
             let mut result = AnalysisResult::new(SymbolReferences::new());
             result.issues = self.collect_all_issues();
-            return Ok(result);
+            return Ok(Pass::Done(result));
         }
 
         // When a vendor file changes, patch files that were unchanged by content must still be
@@ -2930,7 +3019,6 @@ impl IncrementalAnalysisService {
                 snapshots,
                 codebase_issues: new_codebase_issues,
                 per_file_effect_summaries,
-                per_file_project_issues,
                 per_file_package_errors,
                 ..
             } = self.run_analyzer_selective(
@@ -3024,16 +3112,15 @@ impl IncrementalAnalysisService {
                     },
                 );
             }
-            self.store_project_passes(per_file_effect_summaries, per_file_project_issues);
+            self.store_effect_summaries(per_file_effect_summaries);
             self.store_package_errors(per_file_package_errors);
             self.store_parse_issues(per_file_parse_issues);
             self.store_call_targets(per_file_call_targets);
 
             self.codebase = merged_codebase;
             self.refresh_late_reference_issues();
-            analysis_result.issues = self.collect_all_issues();
 
-            return Ok(analysis_result);
+            return Ok(Pass::Analyzed(analysis_result));
         }
 
         let pass_reads = pass_reads(&self.pass_reads);
@@ -3254,7 +3341,6 @@ impl IncrementalAnalysisService {
             snapshots,
             codebase_issues: new_codebase_issues,
             per_file_effect_summaries,
-            per_file_project_issues,
             per_file_package_errors,
             ..
         } = self.run_analyzer_selective(
@@ -3348,16 +3434,15 @@ impl IncrementalAnalysisService {
                 },
             );
         }
-        self.store_project_passes(per_file_effect_summaries, per_file_project_issues);
+        self.store_effect_summaries(per_file_effect_summaries);
         self.store_package_errors(per_file_package_errors);
         self.store_parse_issues(per_file_parse_issues);
         self.store_call_targets(per_file_call_targets);
 
         self.codebase = merged_codebase;
         self.refresh_late_reference_issues();
-        analysis_result.issues = self.collect_all_issues();
 
-        Ok(analysis_result)
+        Ok(Pass::Analyzed(analysis_result))
     }
 
     /// Whether a read of the extension callbacks that some file held before this warm run is held by no file after it,
@@ -4135,45 +4220,9 @@ impl IncrementalAnalysisService {
             late_symbol_references.extend(references.clone());
         }
 
-        // The solve runs over the summaries of every file, so a body edit reaches the getters of the files it skipped.
-        let mut effect_summaries: Vec<(FileId, &[EffectSummary])> =
-            per_file_effect_summaries.iter().map(|(file_id, summaries)| (*file_id, summaries.as_slice())).collect();
-        effect_summaries.extend(
-            effective_skip_files
-                .iter()
-                .filter_map(|file_id| Some((*file_id, self.file_states.get(file_id)?.effect_summaries.as_slice()))),
-        );
-        effect_summaries.sort_unstable_by_key(|(file_id, _)| *file_id);
-        let library = self.library.iter().flat_map(|library| library.effect_summaries.iter());
-        let effect_summaries: Vec<&EffectSummary> =
-            library.chain(effect_summaries.into_iter().flat_map(|(_, summaries)| summaries.iter())).collect();
         let mut native_symbol_references = std::mem::take(&mut aggregated_result.symbol_references);
         let references =
             SymbolReferenceParts::new(&native_symbol_references, &external_symbol_references, &late_symbol_references);
-
-        // The too-wide and unused-class errors read the uses of every file, the skipped ones' included, and a scan
-        // analyzes none.
-        let too_wide = if self.scan_only {
-            IssueCollection::default()
-        } else {
-            let test_files: Vec<FileId> = self
-                .database
-                .files()
-                .filter(|file| file.folder_namespace == Some(FolderNamespace::Test))
-                .map(|file| file.id)
-                .collect();
-            let mut issues = too_wide_members(codebase, references, &test_files);
-            issues.extend(unused_classes(codebase, references, &test_files));
-
-            issues
-        };
-        let mut per_file_project_issues: HashMap<FileId, IssueCollection> = HashMap::default();
-        for issue in Effects::solve(codebase, &effect_summaries).issues(codebase).into_iter().chain(too_wide) {
-            match issue.primary_span() {
-                Some(span) => per_file_project_issues.entry(span.file_id).or_default().push(issue),
-                None => aggregated_result.issues.push(issue),
-            }
-        }
 
         let codebase_issues = if self.scan_only { IssueCollection::default() } else { codebase.take_issues(true) };
 
@@ -4279,7 +4328,6 @@ impl IncrementalAnalysisService {
             snapshots,
             codebase_issues,
             per_file_effect_summaries,
-            per_file_project_issues,
             per_file_package_errors,
             lowering_inputs,
         })
@@ -5245,9 +5293,10 @@ mod tests {
 
         db.delete(FileId::new(b"src/Other.php"));
         service.update_database(db.read_only());
-        let incremental = service
+        let pass = service
             .recheck(None, &HashSet::from_iter([FileId::new(b"src/Words.sharp")]), None, &CanonicalFolders::default())
             .expect("the project analyzes over its saved analysis");
+        let incremental = service.checked(pass);
         let full = make_service(&db).analyze().expect("the project analyzes from scratch");
 
         let refused: Vec<_> = incremental
