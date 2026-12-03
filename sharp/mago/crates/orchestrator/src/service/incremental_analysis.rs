@@ -333,6 +333,8 @@ struct Persisted<'state> {
     autoloaded: Vec<PathBuf>,
     /// The name of the analysis whose effects solve the [`EFFECTS`] blob holds, when the tree holds one.
     effects: Option<[u8; 32]>,
+    /// The name of the analysis whose law reach the [`REACH`] blob holds, when the tree holds one.
+    reach: Option<[u8; 32]>,
 }
 
 /// The reference graphs of the state the last analysis left, which [`IncrementalAnalysisService::persist`] encodes into
@@ -365,6 +367,9 @@ const EFFECT_SUMMARIES: &[u8] = b"effect-summaries";
 /// The name of the blob of an analysis's tree that holds the effects solve over the analysis named by the state's
 /// `effects`.
 const EFFECTS: &[u8] = b"effects";
+
+/// The name of the blob of an analysis's tree that holds the law reach over the analysis named by the state's `reach`.
+const REACH: &[u8] = b"reach";
 
 /// The name of the blob of an analysis's tree that holds the class-likes and function-likes no file owns: the prelude's,
 /// the standard library's and those of each vendor file the autoloader served.
@@ -561,27 +566,39 @@ impl StoredPart {
     }
 }
 
-/// The store an analysis's tree is in, with what of the effects the tree holds, as the service last stored or restored
-/// it.
+/// The store an analysis's tree is in, with the answers of the project-wide queries the tree holds, each by the name of
+/// the analysis it answers, as the service last stored or restored it.
 #[derive(Debug)]
-struct EffectsStore {
+struct StoredQueries {
     objects: Objects,
     /// The [`EFFECTS`] blob, by the name of the analysis whose solve it holds.
     effects: Option<(ObjectId, ObjectId)>,
+    /// The [`REACH`] blob, by the name of the analysis whose law reach it holds.
+    reach: Option<(ObjectId, ObjectId)>,
     /// The [`EFFECT_SUMMARIES`] tree, and the blob of each file's effect summaries it names.
     summaries: (ObjectId, HashSet<ObjectId>),
 }
 
-impl EffectsStore {
-    /// The effects solve the store holds, when it is the solve over the analysis named `name`, and it reads.
-    fn effects(&self, name: ObjectId) -> Option<Effects> {
-        let (_, blob) = self.effects.filter(|(stored, _)| *stored == name)?;
+impl StoredQueries {
+    /// The answer `stored`, one of the store's answers by the name of its analysis and its blob, when it answers the
+    /// analysis named `name`, and it reads.
+    fn answer<T>(&self, stored: Option<(ObjectId, ObjectId)>, name: ObjectId) -> Option<T>
+    where
+        T: serde::de::DeserializeOwned,
+    {
+        let (_, blob) = stored.filter(|(stored, _)| *stored == name)?;
         let bytes = self.objects.read_blob(blob).ok()?;
-        let (effects, _) = bincode::serde::decode_from_slice(&bytes, bincode::config::standard()).ok()?;
-        tracing::debug!("Read the effects solve stored for the analysis, {} bytes.", bytes.len());
+        let (answer, _) = bincode::serde::decode_from_slice(&bytes, bincode::config::standard()).ok()?;
+        tracing::debug!("Read the {} stored for the analysis, {} bytes.", std::any::type_name::<T>(), bytes.len());
 
-        Some(effects)
+        Some(answer)
     }
+}
+
+/// The name of a project-wide query's answer: the hash of `declarations`, the name of every file's declarations, then
+/// of `inputs`, the other objects the query reads, so a stored answer stands for an analysis with the same name.
+fn query_name(declarations: ObjectId, inputs: &[u8]) -> ObjectId {
+    ObjectId::of_blob(&[declarations.as_bytes().as_slice(), inputs].concat())
 }
 
 /// The [`REFERENCES`] blob of an analysis's tree, as the service last stored or restored it.
@@ -951,7 +968,10 @@ pub struct IncrementalAnalysisService {
     effects: OnceLock<(ObjectId, Effects)>,
     /// The store the service last stored its analysis in or restored it from, which holds the effect summaries of
     /// each file, with the effects solve it holds.
-    effects_store: Mutex<Option<EffectsStore>>,
+    queries: Mutex<Option<StoredQueries>>,
+    /// The law reach the last compile walked or read, which [`Self::persist`] stores.
+    #[cfg(not(target_arch = "wasm32"))]
+    reach: Option<compile::HeldReach>,
     /// The ID of the blob of the standard library's effect summaries, which [`Self::effects_name`] names.
     library_summaries: OnceLock<ObjectId>,
     /// The files a compile analyzed again to lower them, which the tests of what the lowering reads count.
@@ -971,12 +991,17 @@ pub struct IncrementalAnalysisService {
     /// count.
     #[cfg(test)]
     summaries_read: std::sync::atomic::AtomicUsize,
+    /// How many times a compile walked the reach of the project's laws, which the tests of what an edit compile does
+    /// count.
+    #[cfg(test)]
+    reach_walks: std::sync::atomic::AtomicUsize,
 }
 
 #[cfg_attr(test, allow(clippy::missing_fields_in_debug))]
 impl std::fmt::Debug for IncrementalAnalysisService {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("IncrementalAnalysisService")
+        let mut debug = f.debug_struct("IncrementalAnalysisService");
+        debug
             .field("database", &"<ReadDatabase>")
             .field("codebase", &"<CodebaseMetadata>")
             .field("symbol_references", &"<SymbolReferences>")
@@ -1025,11 +1050,19 @@ impl std::fmt::Debug for IncrementalAnalysisService {
             .field("library_scan", &"<CodebaseMetadata>")
             .field("effects", &self.effects.get().map(|(name, _)| name))
             .field(
-                "effects_store",
-                &self.effects_store.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|store| store.effects),
+                "queries",
+                &self
+                    .queries
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .as_ref()
+                    .map(|store| (store.effects, store.reach)),
             )
-            .field("library_summaries", &self.library_summaries.get())
-            .finish()
+            .field("library_summaries", &self.library_summaries.get());
+        #[cfg(not(target_arch = "wasm32"))]
+        debug.field("reach", &self.reach.as_ref().map(compile::HeldReach::declarations));
+
+        debug.finish()
     }
 }
 
@@ -1128,7 +1161,9 @@ impl IncrementalAnalysisService {
             library: None,
             library_scan: CodebaseMetadata::new(),
             effects: OnceLock::new(),
-            effects_store: Mutex::default(),
+            queries: Mutex::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            reach: None,
             library_summaries: OnceLock::new(),
             #[cfg(test)]
             analyzed_to_lower: std::sync::Mutex::default(),
@@ -1140,6 +1175,8 @@ impl IncrementalAnalysisService {
             solves: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             summaries_read: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            reach_walks: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -1250,6 +1287,10 @@ impl IncrementalAnalysisService {
         self.autoloaded.clear();
         self.declared_returns.clear();
         self.effects.take();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.reach = None;
+        }
     }
 
     /// Stores the service's state after its last analysis in `objects`, as a tree [`Self::restore`] reads back, and
@@ -1358,13 +1399,13 @@ impl IncrementalAnalysisService {
                 Ok((name, StoredPart { id, state, entries, hosted, hosted_entries }, encoded))
             })
             .collect::<Result<_, OrchestratorError>>()?;
-        let mut effects_store = self.effects_store.lock().unwrap_or_else(PoisonError::into_inner);
-        let same_store = effects_store.as_ref().filter(|store| store.objects.folder() == objects.folder());
+        let mut queries = self.queries.lock().unwrap_or_else(PoisonError::into_inner);
+        let same_store = queries.as_ref().filter(|store| store.objects.folder() == objects.folder());
         let (summaries_tree, summaries_held) = store_summaries(
             summaries,
             &batch,
             same_store.map(|store| &store.summaries),
-            effects_store.as_ref().map(|store| &store.objects),
+            queries.as_ref().map(|store| &store.objects),
         )?;
         let effects = match self.effects.get() {
             Some((name, effects)) => Some((
@@ -1376,6 +1417,20 @@ impl IncrementalAnalysisService {
             )),
             None => same_store.and_then(|store| store.effects).filter(|(stored, _)| *stored == self.effects_name()),
         };
+        let own = [&self.native_symbol_references, &self.external_symbol_references, &self.late_symbol_references];
+        let references = plain.map_or(own, |plain| {
+            [&plain.native_symbol_references, &plain.external_symbol_references, &plain.late_symbol_references]
+        });
+        let mut stored_references = self.stored_references.lock().unwrap_or_else(PoisonError::into_inner);
+        let references_held = stored_references.as_ref().is_some_and(|last| last.holds(references));
+        let references_id = match &*stored_references {
+            Some(last) if references_held => last.id,
+            _ => batch.write_blob(&encode(&ReferenceGraphs::of(references))?).map_err(not_stored)?,
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let reach = self.stored_reach(references, references_id, same_store.and_then(|store| store.reach), &batch)?;
+        #[cfg(target_arch = "wasm32")]
+        let reach: Option<(ObjectId, ObjectId)> = None;
 
         let pass_reads = plain.map_or(&self.pass_reads, |plain| &plain.pass_reads);
         let codebase_issues = plain.map_or(&self.codebase_issues, |plain| &plain.codebase_issues);
@@ -1401,54 +1456,47 @@ impl IncrementalAnalysisService {
             refinements: Cow::Borrowed(refinements),
             autoloaded,
             effects: effects.map(|(name, _)| *name.as_bytes()),
+            reach: reach.map(|(name, _)| *name.as_bytes()),
         };
         let mut bytes = key.to_vec();
         bytes.extend(encode(&state)?);
-        let own = [&self.native_symbol_references, &self.external_symbol_references, &self.late_symbol_references];
         let mut tree = Tree::new();
         let mut hosted_bytes = 0;
-        let references = match plain {
-            Some(plain) => {
-                let Some(hosted_autoloaded) =
-                    self.autoloaded.iter().map(|file| file.path.clone()).collect::<Option<Vec<_>>>()
-                else {
-                    return Ok(None);
-                };
-                let references =
-                    [&plain.native_symbol_references, &plain.external_symbol_references, &plain.late_symbol_references];
-                let project = HostedProject {
-                    autoloaded: hosted_autoloaded,
-                    references: own
-                        .into_iter()
-                        .zip(references)
-                        .any(|(own, plain)| !Shared::ptr_eq(own, plain) && **own != **plain)
-                        .then(|| ReferenceGraphs::of(own)),
-                    pass_reads: apart(&self.pass_reads, pass_reads),
-                    codebase_issues: apart(&self.codebase_issues, codebase_issues),
-                    lifecycle_issues: apart(&self.lifecycle_issues, lifecycle_issues),
-                    namespace_classes: apart(&self.namespace_classes, namespace_classes),
-                    changing_members: apart(&self.changing_members, changing_members),
-                    extern_namespaces: apart(&self.extern_namespaces, extern_namespaces),
-                    declared_returns: apart(&self.declared_returns, declared_returns),
-                    class_logs: apart(&self.class_logs, class_logs),
-                    codebase_scan_files: self
-                        .codebase_scan_files
-                        .iter()
-                        .map(|(file_id, scan)| (*file_id, scan.stored()))
-                        .collect(),
-                    refinements: Cow::Borrowed(&self.refinements),
-                    files: only,
-                };
-                let mut hosted = key.to_vec();
-                hosted.extend(&plain.hosts);
-                hosted.extend(encode(&project)?);
-                hosted_bytes = hosted.len();
-                tree.insert(HOSTED, Kind::Blob, batch.write_blob(&hosted).map_err(not_stored)?);
-
-                references
-            }
-            None => own,
-        };
+        if let Some(plain) = plain {
+            let Some(hosted_autoloaded) =
+                self.autoloaded.iter().map(|file| file.path.clone()).collect::<Option<Vec<_>>>()
+            else {
+                return Ok(None);
+            };
+            let project = HostedProject {
+                autoloaded: hosted_autoloaded,
+                references: own
+                    .into_iter()
+                    .zip(references)
+                    .any(|(own, plain)| !Shared::ptr_eq(own, plain) && **own != **plain)
+                    .then(|| ReferenceGraphs::of(own)),
+                pass_reads: apart(&self.pass_reads, pass_reads),
+                codebase_issues: apart(&self.codebase_issues, codebase_issues),
+                lifecycle_issues: apart(&self.lifecycle_issues, lifecycle_issues),
+                namespace_classes: apart(&self.namespace_classes, namespace_classes),
+                changing_members: apart(&self.changing_members, changing_members),
+                extern_namespaces: apart(&self.extern_namespaces, extern_namespaces),
+                declared_returns: apart(&self.declared_returns, declared_returns),
+                class_logs: apart(&self.class_logs, class_logs),
+                codebase_scan_files: self
+                    .codebase_scan_files
+                    .iter()
+                    .map(|(file_id, scan)| (*file_id, scan.stored()))
+                    .collect(),
+                refinements: Cow::Borrowed(&self.refinements),
+                files: only,
+            };
+            let mut hosted = key.to_vec();
+            hosted.extend(&plain.hosts);
+            hosted.extend(encode(&project)?);
+            hosted_bytes = hosted.len();
+            tree.insert(HOSTED, Kind::Blob, batch.write_blob(&hosted).map_err(not_stored)?);
+        }
         tracing::debug!(
             "Stored the analysis, encoding {} of its {} codebase parts again, its state of {} bytes and the extension \
              hosts' state of {hosted_bytes} bytes.",
@@ -1457,15 +1505,13 @@ impl IncrementalAnalysisService {
             bytes.len()
         );
         tree.insert(STATE, Kind::Blob, batch.write_blob(&bytes).map_err(not_stored)?);
-        let mut stored_references = self.stored_references.lock().unwrap_or_else(PoisonError::into_inner);
-        let references_id = match &*stored_references {
-            Some(last) if last.holds(references) => last.id,
-            _ => batch.write_blob(&encode(&ReferenceGraphs::of(references))?).map_err(not_stored)?,
-        };
         tree.insert(REFERENCES, Kind::Blob, references_id);
         tree.insert(EFFECT_SUMMARIES, Kind::Tree, summaries_tree);
         if let Some((_, blob)) = effects {
             tree.insert(EFFECTS, Kind::Blob, blob);
+        }
+        if let Some((_, blob)) = reach {
+            tree.insert(REACH, Kind::Blob, blob);
         }
         for (name, part, _) in &stored {
             tree.insert(name.clone(), Kind::Blob, part.id);
@@ -1479,18 +1525,16 @@ impl IncrementalAnalysisService {
                 .filter(|(.., encoded)| *encoded)
                 .map(|(name, ..)| name.clone())
                 .chain([STATE.to_vec()])
-                .chain(
-                    (!stored_references.as_ref().is_some_and(|last| last.holds(references)))
-                        .then(|| REFERENCES.to_vec()),
-                )
+                .chain((!references_held).then(|| REFERENCES.to_vec()))
                 .chain((hosted_bytes > 0).then(|| HOSTED.to_vec()))
                 .collect();
         }
         *last = stored.into_iter().map(|(name, part, _)| (name, part)).collect();
         *stored_references = Some(StoredReferences { id: references_id, graphs: references.map(Shared::clone) });
-        *effects_store = Some(EffectsStore {
+        *queries = Some(StoredQueries {
             objects: Objects::at(objects.folder()),
             effects,
+            reach,
             summaries: (summaries_tree, summaries_held),
         });
 
@@ -1604,9 +1648,10 @@ impl IncrementalAnalysisService {
             return Ok(false);
         };
         let effects = state.effects.zip(tree.get(EFFECTS)).map(|(name, (_, blob))| (ObjectId::from_bytes(name), blob));
+        let reach = state.reach.zip(tree.get(REACH)).map(|(name, (_, blob))| (ObjectId::from_bytes(name), blob));
         let named: Vec<(Vec<u8>, ObjectId)> = tree
             .iter()
-            .filter(|(name, ..)| ![STATE, REFERENCES, HOSTED, EFFECT_SUMMARIES, EFFECTS].contains(name))
+            .filter(|(name, ..)| ![STATE, REFERENCES, HOSTED, EFFECT_SUMMARIES, EFFECTS, REACH].contains(name))
             .map(|(name, _, id)| (name.to_vec(), id))
             .collect();
         let Some(parts) = named
@@ -1671,8 +1716,12 @@ impl IncrementalAnalysisService {
         codebase.populate_derived_maps();
         self.codebase = codebase;
         self.effects.take();
-        *self.effects_store.get_mut().unwrap_or_else(PoisonError::into_inner) =
-            Some(EffectsStore { objects: Objects::at(objects.folder()), effects, summaries });
+        *self.queries.get_mut().unwrap_or_else(PoisonError::into_inner) =
+            Some(StoredQueries { objects: Objects::at(objects.folder()), effects, reach, summaries });
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.reach = None;
+        }
         *self.stored.get_mut().unwrap_or_else(PoisonError::into_inner) = stored;
         if let Some((id, references)) = references {
             self.native_symbol_references = Shared::new(references.native.into_owned());
@@ -2166,37 +2215,37 @@ impl IncrementalAnalysisService {
 
     /// The name of the effects solve over the analysis the service holds, from every input [`Effects::solve`] reads:
     /// each file's declarations, which give each class its parents, its flags and its descendants, and each file's
-    /// effect summaries, then the standard library's summaries.
+    /// effect summaries, in file order, then the standard library's summaries.
+    #[allow(clippy::little_endian_bytes)]
     fn effects_name(&self) -> ObjectId {
         let library = *self.library_summaries.get_or_init(|| {
             let summaries = self.library.as_ref().map_or(&[][..], |library| &library.effect_summaries);
 
             ObjectId::of_blob(&summaries_blob(summaries))
         });
-
-        self.query_name(|state| state.effect_summaries.id, library)
-    }
-
-    /// The name of a project-wide query over the analysis the service holds, which a stored answer of the query is
-    /// named by, so it stands for an analysis with the same name: the hash of each file's declarations, in file order,
-    /// then of `input`, the object each file's state gives the query, in file order, then of `library`, what the
-    /// standard library gives it.
-    #[allow(clippy::little_endian_bytes)]
-    fn query_name(&self, input: impl Fn(&FileState) -> ObjectId, library: ObjectId) -> ObjectId {
-        let mut signatures: Vec<(&FileId, &FileSignature)> = self.codebase.file_signatures.iter().collect();
-        signatures.sort_unstable_by_key(|(file_id, _)| **file_id);
         let mut states: Vec<(&FileId, &Shared<FileState>)> = self.file_states.iter().collect();
         states.sort_unstable_by_key(|(file_id, _)| **file_id);
-        let mut bytes = Vec::with_capacity(signatures.len() * 24 + states.len() * 40 + 32);
+        let mut summaries = Vec::with_capacity(states.len() * 40 + 32);
+        for (file_id, state) in states {
+            summaries.extend(file_id.as_u64().to_le_bytes());
+            summaries.extend(state.effect_summaries.id.as_bytes());
+        }
+        summaries.extend(library.as_bytes());
+
+        query_name(self.declarations_name(), &summaries)
+    }
+
+    /// The name of the codebase's declarations: the hash of each file's declarations, in file order, which a
+    /// project-wide query's name starts from.
+    #[allow(clippy::little_endian_bytes)]
+    fn declarations_name(&self) -> ObjectId {
+        let mut signatures: Vec<(&FileId, &FileSignature)> = self.codebase.file_signatures.iter().collect();
+        signatures.sort_unstable_by_key(|(file_id, _)| **file_id);
+        let mut bytes = Vec::with_capacity(signatures.len() * 24);
         for (file_id, signature) in signatures {
             bytes.extend(file_id.as_u64().to_le_bytes());
             bytes.extend(unit::declarations_hash(signature));
         }
-        for (file_id, state) in states {
-            bytes.extend(file_id.as_u64().to_le_bytes());
-            bytes.extend(input(state).as_bytes());
-        }
-        bytes.extend(library.as_bytes());
 
         ObjectId::of_blob(&bytes)
     }

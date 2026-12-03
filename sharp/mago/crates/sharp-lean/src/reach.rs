@@ -16,20 +16,18 @@ use mago_codex::ttype::union::TUnion;
 use mago_database::file::FileId;
 use mago_hash::HashMap;
 use mago_hash::HashSet;
-use mago_span::Span;
 use mago_word::Word;
 use mago_word::ascii_lowercase_word;
 use mago_word::empty_word;
 use mago_word::word;
 
-/// What the analysis knows about a class a law reaches, from outside the class's own file.
-#[derive(Debug, Clone, Copy)]
+/// What the analysis knows about a class a law reaches, from outside the class's own file. It holds no position in a
+/// source, which an edit of a body moves, so a stored reach stands while the declarations and the reference edges do.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ReachedClass {
     /// The class's fully qualified name as its declaration spells it.
     pub(crate) name: Word,
     pub(crate) file: FileId,
-    /// Where its declaration names it.
-    pub(crate) span: Span,
     /// Whether a `.sharp` file declares it, and not plain PHP.
     pub(crate) sharp: bool,
     /// Whether it finds its methods only by their exact names, spec section 24, as a PHP# class and every class below
@@ -45,7 +43,7 @@ pub(crate) struct ReachedClass {
 }
 
 /// What the analysis knows about a method a law reaches, or a computed property, from outside its class's file.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ReachedMethod {
     /// The method's name as its declaration spells it.
     pub(crate) name: Word,
@@ -58,7 +56,7 @@ pub(crate) struct ReachedMethod {
 
 /// Every declaration each law reaches: the law's body, every method it calls, transitively, and every type those
 /// mention, along the codebase's reference edges.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Reach {
     /// Each reached declaration by its class's key and its member as the class keys it, and each reached class with an
     /// empty member.
@@ -295,7 +293,6 @@ impl Reach {
                 reach.classes.entry(class).or_insert(ReachedClass {
                     name: metadata.original_name,
                     file,
-                    span: metadata.name_span.unwrap_or(metadata.span),
                     sharp: metadata.flags.is_sharp(),
                     exact_names: metadata.exact_names,
                     parent: metadata

@@ -4064,6 +4064,37 @@ fn an_implementer_that_breaks_its_interface_s_law_is_refused_naming_the_law() {
     assert!(!compiled(root, "app/Books/MemoryLedger.sharp").exists());
 }
 
+/// An edit above an implementer that breaks its interface's law, a comment line before its class, moves the
+/// implementer's name and changes no declaration or reference edge. The next compile reports the law on the name's new
+/// line, as a clean compile does.
+#[test]
+fn a_body_edit_above_a_class_that_breaks_a_law_reports_it_on_its_own_line() {
+    let directory =
+        lawful_project(&[("app/Books/Ledger.sharp", LEDGER), ("app/Books/MemoryLedger.sharp", &memory_ledger(" + 1"))]);
+    let root = directory.path();
+    let output = compile(root);
+    assert!(
+        printed(&output).contains(
+            "app/Books/MemoryLedger.sharp:3:14: error[law-unproven]: `MemoryLedger.credit` breaks `Ledger.creditAdds`"
+        ),
+        "{}",
+        printed(&output)
+    );
+
+    let commented = memory_ledger(" + 1").replace("\n\npublic class", "\n\n// A ledger kept in memory.\npublic class");
+    write(root, "app/Books/MemoryLedger.sharp", &commented);
+    let output = compile(root);
+
+    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert!(
+        printed(&output).contains(
+            "app/Books/MemoryLedger.sharp:4:14: error[law-unproven]: `MemoryLedger.credit` breaks `Ledger.creditAdds`"
+        ),
+        "{}",
+        printed(&output)
+    );
+}
+
 /// An implementer that keeps its interface's law compiles.
 #[test]
 fn an_implementer_that_keeps_its_interface_s_law_compiles() {
