@@ -1,0 +1,7 @@
+namespace Served;
+
+module
+{
+    scoped Visit = Visit;
+    transient Page = Page;
+}

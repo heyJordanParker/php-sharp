@@ -189,6 +189,7 @@
             "Rush\\": "RushOrders/",
             "SelfMembers\\": "SelfMembers/",
             "SelfResults\\": "SelfResults/",
+            "Served\\": "HttpServer/",
             "SetValues\\": "SetValues/",
             "SharedNames\\": "SharedNames/",
             "Sharp\\Probe\\": "LibraryProbe/",

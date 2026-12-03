@@ -1,0 +1,100 @@
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::Command;
+
+/// Compiles the SAPI, http_sapi.c, against the headers of the installed thread-safe engine `php-config --includes`
+/// names, and links the libphp that engine's build made: the shared libphp.so of Linux's debug engine, or the static
+/// libphp.a `sharp/bin/build-mago` packs, with the libraries its system-libs names. ext/sharp's Rust functions come from
+/// the `sharp` crate, which this binary links as a Rust library, as mago-engine does.
+fn main() {
+    let engine = engine_folder();
+    let library = engine.join("lib");
+    println!("cargo:rerun-if-env-changed=MAGO_ENGINE");
+    println!("cargo:rerun-if-changed=http_sapi.c");
+    println!("cargo:rerun-if-changed={}", library.display());
+
+    let output = Command::new(engine.join("bin/php-config")).arg("--includes").output().unwrap_or_else(|error| {
+        panic!(
+            "{} runs: {error}. sharp/bin/build-mago --engine --debug installs it",
+            engine.join("bin/php-config").display()
+        )
+    });
+    assert!(output.status.success(), "php-config --includes failed: {}", String::from_utf8_lossy(&output.stderr));
+    let includes = String::from_utf8(output.stdout).expect("php-config prints its include folders in UTF-8");
+    let mut build = cc::Build::new();
+    build.file("http_sapi.c").define("ZEND_ENABLE_STATIC_TSRMLS_CACHE", "1").warnings_into_errors(true);
+    for include in includes.split_whitespace() {
+        build.include(include.trim_start_matches("-I"));
+    }
+    // make installs no header of ext/sharp, so php_sharp.h, which declares the engine's calls the SAPI makes, comes from
+    // the source tree the engine built from.
+    let manifest = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
+    build.include(Path::new(&manifest).join("../../ext/sharp"));
+    println!("cargo:rerun-if-changed={}", Path::new(&manifest).join("../../ext/sharp/php_sharp.h").display());
+    build.compile("http_sapi");
+
+    println!("cargo:rustc-link-search=native={}", library.display());
+    if library.join("libphp.so").is_file() {
+        println!("cargo:rustc-link-lib=dylib=php");
+        println!("cargo:rustc-link-arg=-Wl,-rpath,{}", library.display());
+        return;
+    }
+    println!("cargo:rustc-link-lib=static=php");
+    // libphp.a holds every library the engine's extensions need, and system-libs names those the system provides.
+    if let Ok(system) = std::fs::read_to_string(library.join("system-libs")) {
+        for name in system.lines().filter(|line| !line.is_empty()) {
+            println!("cargo:rustc-link-lib={name}");
+        }
+    }
+    // On macOS the engine's C compiles for an older macOS than its SDK, so its availability checks call
+    // `__isPlatformVersionAtLeast`, which clang's runtime holds and clang's own driver links on Darwin (#832). system-libs
+    // leaves out each framework the engine's link names, such as the CoreFoundation curl reads proxy settings with, which
+    // `php-config --libs` lists and a server links as the engine's own link does.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rustc-link-search=native={}", clang_runtime_folder().display());
+        println!("cargo:rustc-link-lib=static=clang_rt.osx");
+        let libs = Command::new(engine.join("bin/php-config")).arg("--libs").output().expect("php-config --libs runs");
+        let libs = String::from_utf8(libs.stdout).expect("php-config prints its libraries in UTF-8");
+        let mut words = libs.split_whitespace();
+        while let Some(word) = words.next() {
+            if word == "-framework"
+                && let Some(framework) = words.next()
+            {
+                println!("cargo:rustc-link-lib=framework={framework}");
+            }
+        }
+    }
+}
+
+/// The folder of clang's runtime libraries for Darwin, `lib/darwin` under the resource folder
+/// `xcrun clang -print-resource-dir` prints.
+fn clang_runtime_folder() -> PathBuf {
+    let output = Command::new("xcrun").args(["clang", "-print-resource-dir"]).output().expect("xcrun runs clang");
+    assert!(
+        output.status.success(),
+        "xcrun clang -print-resource-dir failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let resource = String::from_utf8(output.stdout).expect("clang prints its resource folder in UTF-8");
+
+    PathBuf::from(resource.trim()).join("lib/darwin")
+}
+
+/// The installed engine `MAGO_ENGINE` names, or else the debug engine `sharp/bin/build-mago --engine --debug` installs
+/// for this platform: sharp/build/<os>-<arch>/install, named as `uname -s` and `uname -m` name them.
+fn engine_folder() -> PathBuf {
+    if let Some(folder) = std::env::var_os("MAGO_ENGINE") {
+        return PathBuf::from(folder);
+    }
+
+    let os = std::env::var("CARGO_CFG_TARGET_OS").expect("cargo sets CARGO_CFG_TARGET_OS");
+    let arch = std::env::var("CARGO_CFG_TARGET_ARCH").expect("cargo sets CARGO_CFG_TARGET_ARCH");
+    let platform = match (os.as_str(), arch.as_str()) {
+        ("macos", "aarch64") => "darwin-arm64".to_owned(),
+        ("macos", arch) => format!("darwin-{arch}"),
+        (os, arch) => format!("{os}-{arch}"),
+    };
+    let manifest = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
+
+    Path::new(&manifest).join("../../sharp/build").join(platform).join("install")
+}

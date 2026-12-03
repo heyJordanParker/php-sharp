@@ -1354,6 +1354,19 @@ if $census; then
   ready_unit "$unit"
 fi
 
+# php-http's tests serve the suite's front controller, Zend/tests/sharp/HttpServer/Front.sharp, which the compile above
+# compiled, with the php-http sharp/bin/build-mago --engine --debug builds beside this engine, in every run of the whole
+# suite and in each of its slices (#1533).
+if ((${#named[@]} == 0)); then
+  if [[ ! -x $build_dir/sapi/http/php-http-tests || ! -x $build_dir/install/bin/php-http ]]; then
+    echo "$build_dir holds no php-http or its tests. Run sharp/bin/build-mago --engine --debug first." >&2
+    exit 1
+  fi
+  add_unit 1 "php-http serving the suite's front controller, sapi/http/tests" "php-http's tests" "$root" \
+    env PHP_HTTP="$build_dir/install/bin/php-http" "$build_dir/sapi/http/php-http-tests"
+  ready_unit "$unit"
+fi
+
 # One php -l lints every fixture, each file in a request of its own, and ends each file's output with the line that
 # says whether it compiled. A file passes when that line is all it printed, as when a php -l of its own linted it, where
 # a process per fixture took 44 s on the Mac.

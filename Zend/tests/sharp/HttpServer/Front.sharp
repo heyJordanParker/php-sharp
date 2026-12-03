@@ -1,0 +1,68 @@
+namespace Served;
+
+import Sharp.Interop.PhpGlobals;
+import Sharp.Interop.Superglobal;
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+import Sharp.System.Process;
+
+// php-http's front controller in its tests, sapi/http/tests: the `do` query parameter names what the request does.
+public class Front
+{
+    public Front(private Console console, private PhpGlobals globals, private Process process, private Visit visit, private Page page) { }
+
+    public void main()
+    {
+        const action = this.get("do");
+        if (action == "show") {
+            this.show();
+        } else if (action == "scoped") {
+            this.console.writeLine(`shared: ${this.page.shares(this.visit)}, disposed before: ${this.visit.disposed}`);
+        } else if (action == "respond") {
+            Php.status(201);
+            Php.header("X-One: 1");
+            Php.header("X-Two: 2");
+            Php.headerRemove("X-Two");
+            Php.cookie("flavor", "mint");
+            this.console.write("made");
+        } else if (action == "code") {
+            Php.status(1000);
+            this.console.write("coded");
+        } else if (action == "exit") {
+            this.console.write("bye");
+            this.process.exit(ExitCode.success);
+        } else if (action == "throw") {
+            Php.set("display_errors", "0");
+            throw new RuntimeException("thrown");
+        } else if (action == "fatal") {
+            Php.set("display_errors", "0");
+            Php.fail("stopped", 256);
+        } else if (action == "memory") {
+            Php.set("display_errors", "0");
+            Php.set("memory_limit", "16M");
+            this.console.write(`${Php.pad("x", 64 * 1024 * 1024).length()}`);
+        } else if (action == "raise") {
+            Php.set("memory_limit", "256M");
+            this.console.write("raised");
+        } else if (action == "limit") {
+            this.console.write(`memory_limit ${Php.setting("memory_limit")}`);
+        } else {
+            this.console.write("ok");
+        }
+    }
+
+    private void show()
+    {
+        this.console.writeLine(`name: ${this.get("name")}`);
+        this.console.writeLine(`cookie: ${this.read(Superglobal.Cookie, "flavor")}`);
+        this.console.writeLine(`header: ${this.read(Superglobal.Server, "HTTP_X_TEST")}`);
+        this.console.writeLine(`method: ${this.read(Superglobal.Server, "REQUEST_METHOD")}`);
+        this.console.writeLine(`query: ${this.read(Superglobal.Server, "QUERY_STRING")}`);
+        this.console.writeLine(`software: ${this.read(Superglobal.Server, "SERVER_SOFTWARE")}`);
+        this.console.writeLine(`request: ${this.read(Superglobal.Request, "name")}`);
+    }
+
+    private string get(string key) => this.read(Superglobal.Get, key);
+
+    private string read(Superglobal which, string key) => this.globals.read(which, key) is string value ? value : "-";
+}

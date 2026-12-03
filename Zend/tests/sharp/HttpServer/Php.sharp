@@ -1,0 +1,31 @@
+namespace Served;
+
+import Sharp.Interop.Import;
+
+// The PHP functions of a response and a request's limits the front controller calls.
+public static class Php
+{
+    [Import("http_response_code")]
+    public static int|bool status(int code);
+
+    [Import("header")]
+    public static void header(string line);
+
+    [Import("header_remove")]
+    public static void headerRemove(string name);
+
+    [Import("setcookie")]
+    public static bool cookie(string name, string value);
+
+    [Import("ini_set")]
+    public static string|bool set(string option, string value);
+
+    [Import("ini_get")]
+    public static string|bool setting(string option);
+
+    [Import("trigger_error")]
+    public static bool fail(string message, int level);
+
+    [Import("str_pad")]
+    public static string pad(string text, int length);
+}
