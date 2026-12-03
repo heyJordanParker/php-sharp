@@ -346,7 +346,11 @@ fn write_methods<'codebase>(
 ) -> Result<(), ExternalAnalyzerError> {
     let started = tracing::enabled!(tracing::Level::TRACE).then(std::time::Instant::now);
     let MethodSearch { class_filter, pattern, prefix, declared_only, fields, .. } = *search;
-    let attributes: Vec<Word> = search.attributes.iter().map(|attribute| codebase.class_key(*attribute)).collect();
+    // The methods that carry one of the search's attributes, by the key each class lists its methods under, or None when
+    // the search names no attribute.
+    let carrying: Option<Vec<_>> = (!search.attributes.is_empty()).then(|| {
+        search.attributes.iter().filter_map(|attribute| codebase.methods_with_attribute(*attribute)).collect()
+    });
     writer.write_u32(fields);
 
     let mut scanned_classes = 0usize;
@@ -359,20 +363,16 @@ fn write_methods<'codebase>(
             scanned_methods += 1;
             let matches_name =
                 if prefix { method_name.as_bytes().starts_with(pattern.as_bytes()) } else { *method_name == pattern };
-            if !matches_name || (declared_only && declaring.get_class_name() != class_like.name) {
+            if !matches_name
+                || (declared_only && declaring.get_class_name() != class_like.name)
+                || carrying.as_ref().is_some_and(|carrying| !carrying.iter().any(|methods| methods.contains(declaring)))
+            {
                 continue;
             }
 
             let Some(metadata) = codebase.get_method_by_id(declaring) else {
                 continue;
             };
-            if !attributes.is_empty()
-                && !metadata.attributes.iter().any(|attribute| {
-                    attributes.iter().any(|requested| codebase.class_key(attribute.name) == *requested)
-                })
-            {
-                continue;
-            }
 
             matches.push((class_like.name, *method_name, (class_like, metadata)));
         }
@@ -424,7 +424,7 @@ fn write_methods<'codebase>(
         tracing::trace!(
             fields,
             declared_only,
-            attribute_filters = attributes.len(),
+            attribute_filters = search.attributes.len(),
             scanned_classes,
             scanned_methods,
             matched_methods = matches.len(),
@@ -2143,6 +2143,58 @@ mod tests {
             assert_eq!(found, 2, "`Child::run` and `Child::stop`");
             assert!(names(&answer, b"Child"), "the methods appear in `Child`");
             assert!(!names(&answer, b"Other"), "`Other` is no descendant of `Base`");
+        });
+    }
+
+    /// `Base::account` carries `#[Owner]`, `Child` inherits it, and `Override` declares its own `account` without it.
+    const INHERITED_OWNER: (&str, &str) = (
+        "src/Accounts.php",
+        "<?php\n\n#[Attribute]\nfinal class Owner {}\n\nclass Base\n{\n    #[Owner]\n    public function account(): int { return 1; }\n}\n\nfinal class Child extends Base {}\n\nfinal class Override extends Base\n{\n    public function account(): int { return 2; }\n}\n",
+    );
+
+    /// A search by attribute finds the method that declares it and each class's inherited copy of it, and no override
+    /// that declares the method again without the attribute.
+    #[test]
+    fn a_search_by_attribute_finds_the_methods_that_carry_it_inherited_ones_too_and_no_override_without_it() {
+        analyzed(&[INHERITED_OWNER], |analysis| {
+            let session = ExternalAnalysisSession::from_files(analysis.files.iter().cloned());
+            let mut writer = protocol::message_writer(CODEBASE_QUERY_REQUEST);
+            writer.write_u64(session.generation());
+            writer.write_u8(FIND_METHODS);
+            writer.write_bytes(&owner_search()).expect("the search should fit in a frame");
+
+            let (_, answer) = protocol::handle_nested_request(&writer.finish(), analysis.codebase, &session, |_| None)
+                .expect("the search should succeed");
+            let mut reader = protocol::message_reader(&answer, CODEBASE_QUERY_RESPONSE).expect("a response");
+            reader.read_u64("generation").expect("the generation");
+            reader.read_u8("operation").expect("the operation");
+            reader.read_u32("projection fields").expect("the projected fields");
+            let Value::List(found) = reader.read_value("results").expect("the results") else {
+                panic!("the results are a list");
+            };
+            let found: Vec<(String, String)> = found
+                .iter()
+                .map(|projection| {
+                    let member = |value: &Value, name: &str| match value {
+                        Value::Object { properties, .. } => {
+                            properties.iter().find(|(property, _)| property == name).map(|(_, value)| value.clone())
+                        }
+                        _ => None,
+                    };
+                    let method = member(projection, "method").expect("each projection names its method");
+                    let text = |name| match member(&method, name) {
+                        Some(Value::String(bytes)) => String::from_utf8_lossy(&bytes).into_owned(),
+                        other => panic!("the method's {name} is a string: {other:?}"),
+                    };
+                    (text("class"), text("member"))
+                })
+                .collect();
+
+            assert_eq!(
+                found,
+                [("Base".to_owned(), "account".to_owned()), ("Child".to_owned(), "account".to_owned())],
+                "the declared and the inherited `#[Owner]` method, and not `Override::account`"
+            );
         });
     }
 

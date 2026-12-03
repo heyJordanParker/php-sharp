@@ -134,6 +134,10 @@ pub struct CodebaseMetadata {
     /// ignore case. Made again on each population.
     #[cfg_attr(feature = "serde", serde(skip))]
     interop_names: HashMap<(Word, Word), Vec<(Word, Word)>>,
+    /// The methods that carry each attribute, by their keys in `function_likes`, under the attribute's class key. Made
+    /// again on each population.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    methods_by_attribute: HashMap<Word, HashSet<MethodIdentifier>>,
     #[cfg_attr(feature = "serde", serde(default))]
     pub class_like_aliases: WordMap<Word>,
     #[cfg_attr(feature = "serde", serde(default))]
@@ -350,6 +354,7 @@ impl CodebaseParts<'_> {
             class_likes,
             short_names: _,
             interop_names: _,
+            methods_by_attribute: _,
             class_like_aliases,
             class_like_alias_declarations,
             class_like_aliases_dirty: _,
@@ -657,12 +662,20 @@ impl CodebaseMetadata {
     }
 
     /// Groups the methods each interop attribute gives the same PHP function name, which [`Self::interop_namesakes`]
-    /// reads. A method's first attribute of a mark is the one that names its function.
+    /// reads, and the methods that carry each attribute, which [`Self::methods_with_attribute`] reads. A method's first
+    /// attribute of a mark is the one that names its function.
     pub(crate) fn populate_interop_names(&mut self) {
         let mut interop_names: HashMap<(Word, Word), Vec<(Word, Word)>> = HashMap::default();
+        let mut methods_by_attribute: HashMap<Word, HashSet<MethodIdentifier>> = HashMap::default();
         for (key, function_like) in &self.function_likes {
             if function_like.method_metadata.is_none() {
                 continue;
+            }
+            for attribute in &function_like.attributes {
+                methods_by_attribute
+                    .entry(self.class_key(attribute.name))
+                    .or_default()
+                    .insert(MethodIdentifier::new(key.0, key.1));
             }
             for mark in [IMPORT, EXPORT] {
                 let Some(attribute) =
@@ -679,6 +692,7 @@ impl CodebaseMetadata {
         }
 
         self.interop_names = interop_names;
+        self.methods_by_attribute = methods_by_attribute;
     }
 
     /// Finds each import that closes a cycle of imports between namespaces, spec section 23. The namespaces of one
@@ -899,6 +913,13 @@ impl CodebaseMetadata {
     #[must_use]
     pub fn interop_namesakes(&self, mark: Word, name: Word) -> &[(Word, Word)] {
         self.interop_names.get(&(mark, name.to_ascii_lowercase())).map_or(&[], Vec::as_slice)
+    }
+
+    /// The method of each key in `function_likes` that carries the attribute `attribute`, by any name
+    /// [`Self::class_key`] keys, or `None` when no method carries it.
+    #[must_use]
+    pub fn methods_with_attribute(&self, attribute: Word) -> Option<&HashSet<MethodIdentifier>> {
+        self.methods_by_attribute.get(&self.class_key(attribute))
     }
 
     /// Checks if a class or trait exists in the codebase, by [`Self::class_key`].
@@ -3007,6 +3028,7 @@ impl CodebaseMetadata {
                 class_likes,
                 short_names: _,
                 interop_names: _,
+                methods_by_attribute: _,
                 class_like_aliases: _,
                 class_like_alias_declarations,
                 class_like_aliases_dirty: _,
