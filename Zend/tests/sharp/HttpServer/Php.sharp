@@ -2,7 +2,7 @@ namespace Served;
 
 import Sharp.Interop.Import;
 
-// The PHP functions of a response and a request's limits the front controller calls.
+// The PHP functions of a response, its streaming and a request's limits the front controller calls.
 public static class Php
 {
     [Import("http_response_code")]
@@ -27,5 +27,11 @@ public static class Php
     public static bool fail(string message, int level);
 
     [Import("str_pad")]
-    public static string pad(string text, int length);
+    public static string pad(string text, int length, string with);
+
+    [Import("flush")]
+    public static void flush();
+
+    [Import("sleep")]
+    public static int sleep(int seconds);
 }

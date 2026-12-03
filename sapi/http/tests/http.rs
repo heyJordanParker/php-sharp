@@ -6,7 +6,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A php-http process, stopped when the test ends.
 struct Server {
@@ -96,7 +96,11 @@ fn request(stream: &mut TcpStream, method: &str, target: &str, headers: &[(&str,
     stream.write_all(text.as_bytes()).expect("the request is sent");
     stream.write_all(body).expect("the request's body is sent");
 
-    let mut reader = BufReader::new(stream);
+    read_reply(&mut BufReader::new(stream))
+}
+
+/// The status line and the header lines of one reply.
+fn read_head(reader: &mut impl BufRead) -> (u16, Vec<(String, String)>) {
     let mut line = String::new();
     reader.read_line(&mut line).expect("the status line arrives");
     let status = line
@@ -115,14 +119,65 @@ fn request(stream: &mut TcpStream, method: &str, target: &str, headers: &[(&str,
         let (name, value) = line.split_once(':').expect("a header line holds a colon");
         headers.push((name.to_owned(), value.trim().to_owned()));
     }
-    let length: usize = headers
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-        .map_or(0, |(_, value)| value.parse().expect("Content-Length is a number"));
-    let mut body = vec![0; length];
-    reader.read_exact(&mut body).expect("the body arrives");
+    (status, headers)
+}
 
-    Reply { status, headers, body: String::from_utf8(body).expect("the body is UTF-8") }
+/// One reply: its head, then its body, by its `Content-Length`, by its chunks, or else up to the connection's end. A 1xx,
+/// 204 or 304 reply has no body.
+fn read_reply(reader: &mut impl BufRead) -> Reply {
+    let (status, headers) = read_head(reader);
+    let mut reply = Reply { status, headers, body: String::new() };
+    let mut body = Vec::new();
+    let bodiless = (100..200).contains(&status) || status == 204 || status == 304;
+    if bodiless {
+        return reply;
+    }
+    if reply.header("transfer-encoding") == Some("chunked") {
+        while let Some(chunk) = read_chunk(reader) {
+            body.extend(chunk);
+        }
+    } else if let Some(length) = reply.header("content-length") {
+        body.resize(length.parse().expect("Content-Length is a number"), 0);
+        reader.read_exact(&mut body).expect("the body arrives");
+    } else {
+        reader.read_to_end(&mut body).expect("the body arrives up to the connection's end");
+    }
+    reply.body = String::from_utf8(body).expect("the body is UTF-8");
+    reply
+}
+
+/// The next chunk of a chunked body, none at its last.
+fn read_chunk(reader: &mut impl BufRead) -> Option<Vec<u8>> {
+    let mut line = String::new();
+    reader.read_line(&mut line).expect("a chunk's size line arrives");
+    let size = usize::from_str_radix(line.trim_end(), 16).unwrap_or_else(|_| panic!("a chunk's size, not {line:?}"));
+    if size == 0 {
+        line.clear();
+        reader.read_line(&mut line).expect("the chunked body's last line arrives");
+        assert_eq!(line, "\r\n", "the chunked body ends with no trailer");
+        return None;
+    }
+    let mut chunk = vec![0; size + 2];
+    reader.read_exact(&mut chunk).expect("the chunk arrives");
+    assert_eq!(&chunk[size..], b"\r\n", "a chunk ends its line");
+    chunk.truncate(size);
+    Some(chunk)
+}
+
+/// Writes `bytes` on a new connection, and gives back the connection's reader.
+fn send(server: &Server, bytes: &[u8]) -> BufReader<TcpStream> {
+    let mut stream = server.connection();
+    stream.write_all(bytes).expect("the request is sent");
+    BufReader::new(stream)
+}
+
+/// Whether the server closed the connection: the next read finds its end, or its reset when the server closed it with
+/// bytes of the request still unread.
+fn closed(reader: &mut BufReader<TcpStream>) -> bool {
+    match reader.read(&mut [0; 1]) {
+        Ok(read) => read == 0,
+        Err(error) => error.kind() == std::io::ErrorKind::ConnectionReset,
+    }
 }
 
 #[test]
@@ -267,4 +322,192 @@ fn memory_limit_returns_to_its_configured_value_after_each_request() {
 
     assert_eq!(replies[1].body, "memory_limit 128Mdisposed\n");
     assert_eq!(replies[3].body, "memory_limit 128Mdisposed\n");
+}
+
+/// The front controller writes "first", flushes, sleeps 1 s and writes "second": the flushed text arrives while the
+/// request still sleeps.
+#[test]
+fn a_flush_sends_what_the_app_wrote_before_the_request_ends() {
+    let server = Server::start();
+    let mut reader = send(&server, b"GET /?do=stream HTTP/1.1\r\nHost: localhost\r\n\r\n");
+
+    let (status, headers) = read_head(&mut reader);
+    let reply = Reply { status, headers, body: String::new() };
+    assert_eq!((reply.status, reply.header("transfer-encoding")), (200, Some("chunked")), "{reply:?}");
+    let first = read_chunk(&mut reader).expect("a first chunk");
+    let first_arrived = Instant::now();
+    let mut rest = Vec::new();
+    while let Some(chunk) = read_chunk(&mut reader) {
+        rest.extend(chunk);
+    }
+    let ended = Instant::now();
+
+    assert_eq!(String::from_utf8_lossy(&first), "first\n");
+    assert_eq!(String::from_utf8_lossy(&rest), "second\ndisposed\n");
+    assert!(ended - first_arrived >= Duration::from_millis(900), "{:?} between them", ended - first_arrived);
+}
+
+/// A response far larger than the socket's send buffer, read 64 KiB at a time, arrives whole and in order.
+#[test]
+fn a_response_larger_than_the_socket_buffer_reaches_a_slow_reader_whole() {
+    let server = Server::start();
+    let mut reader = BufReader::with_capacity(
+        64 * 1024,
+        send(&server, b"GET /?do=large HTTP/1.1\r\nHost: localhost\r\n\r\n").into_inner(),
+    );
+
+    let reply = read_reply(&mut SlowReader(&mut reader));
+
+    assert_eq!(reply.status, 200);
+    assert!(reply.body == "0123456789".repeat(1_000_000) + "disposed\n", "{} bytes", reply.body.len());
+}
+
+/// A reader that takes at most 64 KiB a read and pauses 1 ms before each, as a slow client reads.
+struct SlowReader<'a>(&'a mut BufReader<TcpStream>);
+
+impl Read for SlowReader<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        std::thread::sleep(Duration::from_millis(1));
+        let length = buffer.len().min(64 * 1024);
+        self.0.read(&mut buffer[..length])
+    }
+}
+
+impl BufRead for SlowReader<'_> {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        std::thread::sleep(Duration::from_millis(1));
+        self.0.fill_buf()
+    }
+
+    fn consume(&mut self, amount: usize) {
+        self.0.consume(amount);
+    }
+}
+
+#[test]
+fn two_requests_on_one_connection_are_both_answered() {
+    let server = Server::start();
+
+    let replies = server.get_each(&["/?do=show&name=one", "/?do=show&name=two"]);
+
+    assert!(replies[0].body.starts_with("name: one\n"), "{}", replies[0].body);
+    assert!(replies[1].body.starts_with("name: two\n"), "{}", replies[1].body);
+}
+
+#[test]
+fn connection_close_closes_the_connection_after_its_response() {
+    let server = Server::start();
+    let mut reader = send(&server, b"GET /?do=show&name=last HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+
+    let reply = read_reply(&mut reader);
+
+    assert!(reply.body.starts_with("name: last\n"), "{}", reply.body);
+    assert!(closed(&mut reader), "the connection stays open");
+}
+
+#[test]
+fn an_http_1_0_request_closes_the_connection_unless_it_asks_to_keep_it_alive() {
+    let server = Server::start();
+    let mut plain = send(&server, b"GET /?do=show&name=old HTTP/1.0\r\n\r\n");
+    let mut kept = send(&server, b"GET /?do=show&name=kept HTTP/1.0\r\nConnection: keep-alive\r\n\r\n");
+
+    let reply = read_reply(&mut plain);
+    let first = read_reply(&mut kept);
+    kept.get_mut().write_all(b"GET /?do=show&name=again HTTP/1.0\r\nConnection: keep-alive\r\n\r\n").expect("sent");
+    let second = read_reply(&mut kept);
+
+    assert!(reply.body.starts_with("name: old\n"), "{}", reply.body);
+    assert!(closed(&mut plain), "an HTTP/1.0 connection stays open");
+    assert!(first.body.starts_with("name: kept\n"), "{}", first.body);
+    assert!(second.body.starts_with("name: again\n"), "{}", second.body);
+}
+
+#[test]
+fn pipelined_requests_are_answered_in_order() {
+    let server = Server::start();
+    let mut reader = send(
+        &server,
+        b"GET /?do=show&name=one HTTP/1.1\r\nHost: localhost\r\n\r\nGET /?do=show&name=two HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+
+    let first = read_reply(&mut reader);
+    let second = read_reply(&mut reader);
+
+    assert!(first.body.starts_with("name: one\n"), "{}", first.body);
+    assert!(second.body.starts_with("name: two\n"), "{}", second.body);
+}
+
+#[test]
+fn a_chunked_request_body_reaches_php_input_whole() {
+    let server = Server::start();
+    let mut reader = send(
+        &server,
+        b"POST /?do=input HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n\
+          5\r\n{\"raw\r\n8\r\n\": true}\r\n0\r\n\r\n",
+    );
+
+    let reply = read_reply(&mut reader);
+
+    assert_eq!((reply.status, reply.body.as_str()), (200, "input: {\"raw\": true}disposed\n"));
+}
+
+#[test]
+fn expect_100_continue_gets_100_continue_before_the_body_is_read() {
+    let server = Server::start();
+    let mut reader = send(
+        &server,
+        b"POST /?do=input HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 13\r\nExpect: 100-continue\r\n\r\n",
+    );
+
+    let interim = read_reply(&mut reader);
+    reader.get_mut().write_all(br#"{"raw": true}"#).expect("the body is sent");
+    let reply = read_reply(&mut reader);
+
+    assert_eq!(interim.status, 100);
+    assert_eq!((reply.status, reply.body.as_str()), (200, "input: {\"raw\": true}disposed\n"));
+}
+
+#[test]
+fn a_head_of_more_than_100_headers_gets_431_and_the_connection_closes() {
+    let server = Server::start();
+    let headers: String = (0..101).map(|index| format!("X-Field-{index}: {index}\r\n")).collect();
+    let mut reader = send(&server, format!("GET / HTTP/1.1\r\nHost: localhost\r\n{headers}\r\n").as_bytes());
+
+    let reply = read_reply(&mut reader);
+
+    assert_eq!(reply.status, 431);
+    assert!(closed(&mut reader), "the connection stays open");
+}
+
+#[test]
+fn a_head_past_400_kib_gets_431_and_the_connection_closes() {
+    let server = Server::start();
+    let long = "x".repeat(600 * 1024);
+    let mut reader = send(&server, format!("GET / HTTP/1.1\r\nHost: localhost\r\nX-Long: {long}\r\n\r\n").as_bytes());
+
+    let reply = read_reply(&mut reader);
+
+    assert_eq!(reply.status, 431);
+    assert!(closed(&mut reader), "the connection stays open");
+}
+
+#[test]
+fn a_malformed_request_gets_400_and_the_connection_closes() {
+    let server = Server::start();
+    let mut reader = send(&server, b"GET / HTTP/1.1\r\nHost localhost\r\n\r\n");
+
+    let reply = read_reply(&mut reader);
+
+    assert_eq!(reply.status, 400);
+    assert!(closed(&mut reader), "the connection stays open");
+}
+
+#[test]
+fn every_response_carries_a_date() {
+    let server = Server::start();
+
+    let reply = server.get("/?do=show", &[]);
+    let date = reply.header("date").expect("a date header");
+
+    assert!(date.len() == 29 && date.ends_with(" GMT") && date.as_bytes()[3] == b',', "{date:?}");
 }
