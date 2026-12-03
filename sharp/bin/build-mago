@@ -145,19 +145,21 @@ build_engine() {
   # $jobs, which the build's output doesn't depend on, so the key holds none. Each library's file name and key join what
   # the engine's configure is stamped with, below, so a new version or key configures every engine again, and a library
   # built again with the same key leaves the engine as it is (#815).
-  # On a Mac each library is a package once its version builds, as Homebrew's bottles are: a run that finds no .built
-  # key installs the package its name names from the prerelease of the same name on GitHub, and builds the library from
-  # its archive only when no such release exists. The name holds the library, its version, a hash of its archive's
-  # SHA-256, the deployment target and its commands with the install folder taken out, and the platform, so a new
-  # version or recipe is a new name. Every file a package holds names the install folder as @@PREFIX@@, which its
-  # install writes back as this tree's $deps/install, as Homebrew relocates a bottle's @@HOMEBREW_PREFIX@@. A staging
-  # run, whose MAGO_DEPS_PUBLISH is set, publishes each package it built, a prerelease never marked latest, so mago's
-  # self-update never offers it. The Mac job's checkout empties sharp/build, so each run built all seven from source,
-  # 86 to 137 s of its 213 to 289 s engine step (#1023).
+  # Each library is a package once its version builds, as Homebrew's bottles are: a run that finds no .built key
+  # installs the package its name names from the prerelease of the same name on GitHub, and builds the library from its
+  # archive only when no such release exists. The name holds the library, its version, a hash of its archive's SHA-256,
+  # the deployment target and its commands with the install folder taken out, and the platform, with the macOS it
+  # targets on a Mac, so a new version or recipe is a new name. Every file a package holds names the install folder as
+  # @@PREFIX@@, which its install writes back as this tree's $deps/install, as Homebrew relocates a bottle's
+  # @@HOMEBREW_PREFIX@@. A staging run, whose MAGO_DEPS_PUBLISH is set, publishes each package it built, a prerelease
+  # never marked latest, so mago's self-update never offers it. The Mac job's checkout empties sharp/build, so each run
+  # built all seven from source, 86 to 137 s of its 213 to 289 s engine step (#1023), and BUILD_MAGO_ENGINE's three
+  # took 41.7 s of its 204.8 s build step on staging run 47075372745 (#1568).
   dependencies=()
   repository="${GITHUB_REPOSITORY:-$(git -C "$root" remote get-url origin | sed -E 's#[.]git$##; s#^.*github[.]com[:/]##')}"
   # Writes the files of $deps/install whose status changed after the marker into the package file, each naming the
-  # install folder as @@PREFIX@@.
+  # install folder as @@PREFIX@@. perl edits each file in place on both platforms, where BSD sed's -i takes a suffix
+  # argument and GNU sed's reads it as a file name.
   pack_library() {
     local marker=$1 file=$2 stage="$deps/stage" path
     rm -rf "$stage"
@@ -165,7 +167,7 @@ build_engine() {
     (cd "$deps/install" && find . \( -type f -o -type l \) -cnewer "$marker" -print0 | tar --null -T - -cf -) \
       | tar -xf - -C "$stage"
     while IFS= read -r -d '' path; do
-      sed -i '' "s#$deps/install#@@PREFIX@@#g" "$path"
+      INSTALL="$deps/install" perl -pi -e 's#\Q$ENV{INSTALL}\E#\@\@PREFIX\@\@#g' "$path"
     done < <(grep -rlI --null -- "$deps/install" "$stage" || true)
     tar -czf "$file.part.$$" -C "$stage" .
     mv "$file.part.$$" "$file"
@@ -178,7 +180,7 @@ build_engine() {
     tar -xzf "$file" -C "$deps/install"
     while IFS= read -r path; do
       if [[ -f "$deps/install/$path" && ! -L "$deps/install/$path" ]] && grep -qI -- @@PREFIX@@ "$deps/install/$path"; then
-        sed -i '' "s#@@PREFIX@@#$deps/install#g" "$deps/install/$path"
+        INSTALL="$deps/install" perl -pi -e 's#\@\@PREFIX\@\@#$ENV{INSTALL}#g' "$deps/install/$path"
       fi
     done < <(tar -tzf "$file")
   }
@@ -191,31 +193,32 @@ build_engine() {
     if [[ -f "$built" && "$(< "$built")" == "$key" ]]; then
       return
     fi
-    local package='' file='' url='' found=''
+    local recipe target=$platform built_for=$platform found=''
+    recipe="$(printf '%s\n' "$sha256" "${MACOSX_DEPLOYMENT_TARGET:-}" "${*//"$deps/install"/@@PREFIX@@}" \
+      | shasum -a 256 | cut -c1-12)"
     if [[ "$(uname -s)" == Darwin ]]; then
-      local recipe
-      recipe="$(printf '%s\n' "$sha256" "$MACOSX_DEPLOYMENT_TARGET" "${*//"$deps/install"/@@PREFIX@@}" \
-        | shasum -a 256 | cut -c1-12)"
-      package="deps-$name-$version-$recipe-aarch64-apple-darwin-macos$MACOSX_DEPLOYMENT_TARGET"
-      file="$deps/packages/$package.tar.gz"
-      url="https://github.com/$repository/releases/download/$package/$package.tar.gz"
-      if [[ ! -f "$file" ]]; then
-        found="$(curl --silent --location --output /dev/null --write-out '%{http_code}' --retry 3 "$url")"
-        if [[ $found == 200 ]]; then
-          mkdir -p "$deps/packages"
-          curl --fail --silent --show-error --location --retry 3 --output "$file.part.$$" "$url"
-          mv "$file.part.$$" "$file"
-        elif [[ $found != 404 ]]; then
-          echo "$url answered HTTP $found, so $name $version's package can't be read" >&2
-          exit 1
-        fi
+      target="aarch64-apple-darwin-macos$MACOSX_DEPLOYMENT_TARGET"
+      built_for="$platform, macOS $MACOSX_DEPLOYMENT_TARGET"
+    fi
+    local package="deps-$name-$version-$recipe-$target"
+    local file="$deps/packages/$package.tar.gz"
+    local url="https://github.com/$repository/releases/download/$package/$package.tar.gz"
+    if [[ ! -f "$file" ]]; then
+      found="$(curl --silent --location --output /dev/null --write-out '%{http_code}' --retry 3 "$url")"
+      if [[ $found == 200 ]]; then
+        mkdir -p "$deps/packages"
+        curl --fail --silent --show-error --location --retry 3 --output "$file.part.$$" "$url"
+        mv "$file.part.$$" "$file"
+      elif [[ $found != 404 ]]; then
+        echo "$url answered HTTP $found, so $name $version's package can't be read" >&2
+        exit 1
       fi
-      if [[ -f "$file" ]]; then
-        unpack_library "$file"
-        echo "$name $version installed from its package $package"
-        printf '%s\n' "$key" > "$built"
-        return
-      fi
+    fi
+    if [[ -f "$file" ]]; then
+      unpack_library "$file"
+      echo "$name $version installed from its package $package"
+      printf '%s\n' "$key" > "$built"
+      return
     fi
     if [[ "$(shasum -a 256 "$archive" | cut -d' ' -f1)" != "$sha256" ]]; then
       echo "$archive's SHA-256 is not $sha256, so it isn't the release build-mago names" >&2
@@ -228,17 +231,15 @@ build_engine() {
     tar -xf "$archive" -C "$folder" --strip-components 1
     (cd "$folder" && jobs="$("$root/sharp/bin/jobs")" "$@") </dev/null >/dev/null
     rm -rf "$folder"
-    if [[ -n $package ]]; then
-      pack_library "$deps/building.$$" "$file"
-      echo "$name $version built from its archive into its package $package"
-      if [[ -n ${MAGO_DEPS_PUBLISH:-} ]] \
-        && ! gh release create "$package" "$file" --repo "$repository" --prerelease --latest=false --title "$package" \
-          --notes "$name $version, built by sharp/bin/build-mago for aarch64-apple-darwin, macOS $MACOSX_DEPLOYMENT_TARGET." \
-        && ! gh release view "$package" --repo "$repository" --json assets --jq '.assets[].name' | grep -qx "$package.tar.gz"
-      then
-        echo "$package couldn't be published" >&2
-        exit 1
-      fi
+    pack_library "$deps/building.$$" "$file"
+    echo "$name $version built from its archive into its package $package"
+    if [[ -n ${MAGO_DEPS_PUBLISH:-} ]] \
+      && ! gh release create "$package" "$file" --repo "$repository" --prerelease --latest=false --title "$package" \
+        --notes "$name $version, built by sharp/bin/build-mago for $built_for." \
+      && ! gh release view "$package" --repo "$repository" --json assets --jq '.assets[].name' | grep -qx "$package.tar.gz"
+    then
+      echo "$package couldn't be published" >&2
+      exit 1
     fi
     rm -f "$deps/building.$$"
     printf '%s\n' "$key" > "$built"

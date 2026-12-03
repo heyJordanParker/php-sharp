@@ -1,8 +1,9 @@
 name: Install what the PHP# engine builds with
 description: >-
   Installs on a GitHub-hosted Ubuntu runner the packages sharp/bin/build-mago builds the engine mago links with, as
-  sharp/docker/Dockerfile installs them: cmake builds the libzip the engine links from its archive, the engine runs
-  readline on libedit, and it links libxml2's archive, whose static flags name liblzma's. Each job that builds that
+  sharp/docker/Dockerfile installs them: the engine runs readline on libedit, and it links libxml2's archive, whose
+  static flags name liblzma's. curl and libzip install from sharp/bin/build-mago's packages, and a version with no
+  package builds with the runner image's own CMake, so the list holds no cmake (#1568). Each job that builds that
   engine on the runner, sharp.yml's BUILD_MAGO_ENGINE and release.yml's Linux build, installs this one list, since a
   job's own copy drifts: the ASAN job's left out liblzma-dev and libedit-dev, and every link check of its configure
   failed from "checking for curl_easy_perform in -lcurl... no" on.
@@ -95,7 +96,8 @@ runs:
         sudo apt-get update "${source[@]}"
         mapfile -t packages < "$GITHUB_ACTION_PATH/packages.txt"
         # apt fetches a file: source's .deb through its file method, which --no-download refuses, and takes one its
-        # archive cache holds as fetched, so the files are that cache, as make downloaded them into it.
+        # archive cache holds as fetched, so the files are that cache, as make downloaded them into it. needrestart's apt
+        # hook, which runs after every dpkg call, reads NEEDRESTART_SUSPEND and does nothing: a job restarts no service.
         mkdir "$debs/partial"
-        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-upgrade --no-download "${source[@]}" \
-          -o "Dir::Cache::archives=$debs" "${packages[@]}"
+        sudo NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-upgrade \
+          --no-download "${source[@]}" -o "Dir::Cache::archives=$debs" "${packages[@]}"
