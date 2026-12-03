@@ -398,6 +398,49 @@ release_notes() {
     fi
   done
 }
+# A run of sharp/bin/test whose report lacks a part TEST_PARTS names fails, naming the part, so no part of a CI job's
+# tests stops running while its checks pass: the doc and property tests ran in none of MAC_TESTS's three staging runs
+# after #1552, which all passed (#1573). The run is a copy of sharp/bin/test in a folder of its own, whose
+# sharp/bin/build-mago passes at once, so --mago --cargo-built adds the part of the doc and property tests alone.
+test_parts() {
+  local tree="$TMPDIR/test-parts" printed status=0
+  local lacks='The report lacks the PHP# suite, which TEST_PARTS names.'
+  mkdir -p "$tree/sharp/bin" "$tree/sharp/build"
+  cp "$root/sharp/bin/test" "$root/sharp/bin/record" "$root/sharp/bin/jobs" "$tree/sharp/bin/"
+  printf '%s\n' '#!/usr/bin/env bash' > "$tree/sharp/bin/build-mago"
+  chmod +x "$tree/sharp/bin/build-mago"
+  printed="$(TEST_PARTS=$'the doc tests and mago-codex\'s property tests\nthe PHP# suite' \
+    "$tree/sharp/bin/test" --mago --cargo-built 2>&1)" || status=$?
+  if ((status == 0)) || [[ $printed != *"$lacks"* ]]; then
+    echo "sharp/bin/test exited $status with TEST_PARTS naming the PHP# suite, which --mago --cargo-built doesn't add, and didn't print: $lacks" >&2
+    echo "$printed" >&2
+    return 1
+  fi
+}
+# Every job of .github/workflows/sharp.yml that runs sharp/bin/test sets TEST_PARTS, so sharp/bin/test checks each such
+# job's parts: the job named in sharp/bin/fixtures/test-parts/workflow.yml runs it with none, and is refused.
+undeclared_test_parts() {
+  awk '
+    /^  [A-Za-z_][A-Za-z0-9_]*:$/ { job = substr($1, 1, length($1) - 1) }
+    /^[[:space:]]*#/ { next }
+    /sharp\/bin\/test/ { runs[job] = 1 }
+    /^[[:space:]]+TEST_PARTS:/ { declared[job] = 1 }
+    END { for (job in runs) if (!(job in declared)) print job }
+  ' "$1"
+}
+declared_test_parts() {
+  local job refused
+  refused="$(undeclared_test_parts "$root/sharp/bin/fixtures/test-parts/workflow.yml")"
+  if [[ $refused != UNDECLARED ]]; then
+    echo "The check of TEST_PARTS refused '$refused' in sharp/bin/fixtures/test-parts/workflow.yml, where only UNDECLARED runs sharp/bin/test with no TEST_PARTS." >&2
+    return 1
+  fi
+  refused="$(undeclared_test_parts "$root/.github/workflows/sharp.yml")"
+  for job in $refused; do
+    echo "$job runs sharp/bin/test and sets no TEST_PARTS. Set it on the step, one part a line, as its report names each testsuite." >&2
+  done
+  [[ -z $refused ]]
+}
 gate_workflows() {
   step unpinned
   step syntax_frontend
@@ -405,6 +448,8 @@ gate_workflows() {
   step queue_lost_runner
   step network_retries
   step release_notes
+  step test_parts
+  step declared_test_parts
 }
 
 # Every test sharp/baseline/seconds lists exists, since a renamed test's new name weighs 1 s in sharp/bin/test's slices

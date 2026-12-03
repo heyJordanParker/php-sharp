@@ -62,6 +62,7 @@ exec docker run --rm --init \
   --env COMPOSER_HOME=/src/sharp/build/composer-home \
   --env GOPATH=/src/sharp/build/go \
   --env CARGO_BUILD_JOBS \
+  --env TEST_PARTS \
   --env CC \
   --env CXX \
   "${volumes[@]}" \

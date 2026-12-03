@@ -276,7 +276,13 @@ jobs:
       # tests rebuilds no crate that links it: Mago's own build job ran these with no MAGO_ENGINE, and built the engine
       # from nothing first, for 4.5 of its 8.7 minutes on dfa6e7e2941's run. They run after the uploads, which the
       # suites download, and the job ends about a minute after them.
+      # TEST_PARTS names each part the job's sharp/bin/test adds, as its report names the part's suite, and the run fails
+      # on a part it lacks or holds beyond them, as sharp/bin/test's check_parts explains. Each test job sets it, which
+      # sharp/bin/check workflows checks.
       - name: Test the doc tests and the property tests
+        env:
+          TEST_PARTS: |
+            the doc tests and mago-codex's property tests
         run: sharp/docker/run env MAGO_ENGINE=/src/sharp/build/linux-x86_64/install sharp/bin/test --mago --cargo-built
       # sharp/bin/test's report of each suite's and each test's time, which the timeline shows as one step (#855). Its
       # run writes it to sharp/build/test-report.xml, in the checkout the sharp/docker image mounts.
@@ -683,6 +689,11 @@ jobs:
       - name: Unpack BUILD_LINUX's engine and mago
         run: tar --zstd -xf "$RUNNER_TEMP/build.tar.zst"
       - name: Test PHP#
+        env:
+          TEST_PARTS: |
+            composer install in Zend/tests/sharp
+            mago compile, built from sharp/mago
+            the PHP# suite, slice ${{ matrix.shard }} of 2
         run: >-
           sharp/bin/test --linux --no-build --shard ${{ matrix.shard }}/2
           ${{ matrix.shard == 2 && '--census --differential --phpunit' || '' }}
@@ -752,6 +763,11 @@ jobs:
       - name: Unpack BUILD_LINUX's test binaries
         run: tar -I 'zstd -d --long=30' -xf "$RUNNER_TEMP/tests.tar.zst"
       - name: Test a third of the workspace's tests
+        env:
+          TEST_PARTS: |
+            composer install in sharp/mago, and the pinned Lean
+            the list of each test binary's tests
+            mago's workspace tests, slice ${{ matrix.shard }} of 3
         run: sharp/bin/test --linux --mago --no-build --shard ${{ matrix.shard }}/3
       - *upload-shard-test-report
       - *cancel-failed-run
@@ -791,6 +807,9 @@ jobs:
         id: unpack
         run: tar --zstd -xf "$RUNNER_TEMP/build.tar.zst"
       - name: Test upstream
+        env:
+          TEST_PARTS: |
+            the upstream tests
         run: sharp/bin/test --linux --no-build --upstream
       - *upload-test-report
       # sharp/bin/test --spec runs the self-test with every example, which SPEC checks in slices, so this runs the
@@ -892,6 +911,12 @@ jobs:
         run: sharp/docker/run env CFLAGS="-fsanitize=address -DZEND_TRACK_ARENA_ALLOC" LDFLAGS=-fsanitize=address sharp/bin/build
       # sharp/bin/test builds mago, and sharp/bin/build-mago the engine it links first.
       - name: Test PHP# with AddressSanitizer
+        env:
+          TEST_PARTS: |
+            sharp/bin/build-mago --bin
+            composer install in Zend/tests/sharp
+            mago compile, built from sharp/mago
+            the PHP# suite
         run: |
           sharp/docker/run env USE_ZEND_ALLOC=0 USE_TRACKED_ALLOC=1 SKIP_ASAN=1 SKIP_PERF_SENSITIVE=1 \
             LSAN_OPTIONS=suppressions=/src/.github/lsan-suppressions.txt sharp/bin/test
@@ -1017,6 +1042,17 @@ jobs:
         timeout-minutes: 20
         env:
           MAGO_ENGINE: ${{ github.workspace }}/sharp/build/darwin-arm64/install
+          TEST_PARTS: |
+            composer install in sharp/mago, and the pinned Lean
+            the list of each test binary's tests
+            composer install in Zend/tests/sharp
+            mago compile, built from sharp/mago
+            mago's workspace tests, slice 1 of 2
+            mago's workspace tests, slice 2 of 2
+            the PHP# suite
+            the doc tests and mago-codex's property tests
+            the code examples, slice 1 of 2
+            the code examples, slice 2 of 2
         run: |
           status=0
           sharp/bin/test --no-build --mago --cargo-built --census --spec --differential --phpunit || status=$?
