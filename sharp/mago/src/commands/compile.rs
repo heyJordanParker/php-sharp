@@ -52,11 +52,12 @@ use mago_database::file::File;
 use mago_database::file::FileId;
 use mago_database::file::FileType;
 use mago_database::file::FolderNamespace;
-use mago_database::filesystem;
-use mago_database::filesystem::Filesystem;
+use mago_database::loader::Filesystems;
+use mago_database::loader::ListedFolders;
 use mago_database::loader::Listing;
 use mago_database::loader::Manifests;
 use mago_database::loader::STANDARD_LIBRARY_PACKAGE;
+use mago_database::loader::Status;
 use mago_database::loader::nearest_manifest;
 use mago_database::loader::read_listed;
 use mago_database::membership::CanonicalFolders;
@@ -404,6 +405,63 @@ struct Locked {
     recorded: Option<[u8; 16]>,
 }
 
+/// A folder's [`INPUTS`] as the run read it, once: the record it holds, the hash of its bytes, or none when no record
+/// the compile reads is there, and the status its file had then, so a later step of the run reads it again only when
+/// that status changed or can't tell a write, as another run's compile changes it.
+struct RecordFile {
+    path: PathBuf,
+    status: Option<Status>,
+    hash: Option<[u8; 16]>,
+    record: Option<Record>,
+}
+
+impl RecordFile {
+    /// The record at `path`, its file's status read with `filesystems`.
+    fn read(path: PathBuf, filesystems: &mut Filesystems) -> Self {
+        let status = Self::status(&path, filesystems);
+        let bytes = std::fs::read(&path).ok();
+
+        Self {
+            status,
+            hash: bytes.as_deref().map(unit::source_hash),
+            record: bytes.as_deref().and_then(Record::decode),
+            path,
+        }
+    }
+
+    /// The status of the file at `path` now, or none when no file is there.
+    fn status(path: &Path, filesystems: &mut Filesystems) -> Option<Status> {
+        std::fs::metadata(path).ok().map(|metadata| Status::of(path, &metadata, filesystems))
+    }
+
+    /// Reads the file again when its status changed since the run read it, or can't tell a write. Returns whether its
+    /// bytes changed.
+    fn read_again(&mut self, filesystems: &mut Filesystems) -> bool {
+        let status = Self::status(&self.path, filesystems);
+        if self.status.is_none_or(Status::sees_writes) && status == self.status {
+            return false;
+        }
+        let again = Self::read(self.path.clone(), filesystems);
+        let changed = again.hash != self.hash;
+        *self = again;
+
+        changed
+    }
+
+    /// The folders the record holds whose times are older than its marker, which the next walk keeps while their
+    /// status holds. A folder changed in the marker's tick may have changed again since without a change to its status,
+    /// as git's racy-git check finds for a file, so the walk reads it again.
+    fn listed_folders(&self) -> ListedFolders {
+        let Some(record) = &self.record else {
+            return ListedFolders::new();
+        };
+        let mut folders = record.folders.clone();
+        folders.retain(|_, folder| folder.status().is_older_than(record.marker));
+
+        folders
+    }
+}
+
 /// Command that compiles every PHP# file into the `.sharp` folder.
 #[derive(Parser, Debug, Default)]
 #[command(name = "compile")]
@@ -637,7 +695,8 @@ impl HostsCompile {
         self.last = None;
         let mut filesystems = Filesystems::new();
         let orchestrator = whole_workspace(&self.configuration, ColorChoice::Never, false)?;
-        let mut listing = orchestrator.list_database(&self.configuration.source.workspace)?;
+        let file = RecordFile::read(self.folder.join(INPUTS), &mut filesystems);
+        let mut listing = orchestrator.list_database(&self.configuration.source.workspace, &file.listed_folders())?;
         let mut sources = source_files(&self.root, &listing, &mut filesystems, orchestrator.autoloader().as_deref());
         if !sources.keys().any(|name| name.ends_with(".sharp")) {
             return Ok(HostsChange::Unchanged);
@@ -646,7 +705,7 @@ impl HostsCompile {
         let stamps = unit::Stamps::new(&self.root);
         let mut verdicts = Verdicts::new(filesystems.clone());
         let Locked { lock, held, exclusive, stale, record, recorded } =
-            self.lock(&mut listing, &mut sources, &mut filesystems, &orchestrator, &stamps, &mut verdicts)?;
+            self.lock(file, &mut listing, &mut sources, &mut filesystems, &orchestrator, &stamps, &mut verdicts)?;
         let (configuration, root, folder) = (&self.configuration, &self.root, &self.folder);
         let (compiled, last, recorded) = if stale {
             let (compiled, last) = compile_into(
@@ -691,17 +750,19 @@ impl HostsCompile {
 
     /// Takes the lock of the folder's [`COMPILE_LOCK`] for a compile of the whole project, as
     /// [`compile_for_hosts`] says: shared while the folder holds the compile of the project whose source files are
-    /// `sources`, as [`source_files`] found them in `listing` with `filesystems`, and else exclusive. A run that waited
-    /// for another's compile lists the project again with `orchestrator`, finds the sources again and checks the folder
-    /// again, with new `verdicts`, since that compile wrote the folder's outputs. Each check stamps the inputs from the
-    /// run's `stamps`. The run reads the folder's record once, and again after the wait only when its status changed or
-    /// can't tell a write, as another run's compile changes it. Gives the lock, with what the run read of the folder.
+    /// `sources`, as [`source_files`] found them in `listing` with `filesystems`, and else exclusive. `file` is the
+    /// folder's record as the run read it, which the run reads again once it holds a lock only when its status changed.
+    /// A run that waited for another's compile lists the project again with `orchestrator`, finds the sources again and
+    /// checks the folder again, with new `verdicts`, since that compile wrote the folder's outputs. Each check stamps the
+    /// inputs from the run's `stamps`. Gives the lock, with the record the run holds.
     ///
     /// # Errors
     ///
     /// Returns the error of taking the lock or of listing the project again.
+    #[allow(clippy::too_many_arguments)]
     fn lock(
         &self,
+        mut file: RecordFile,
         listing: &mut Listing,
         sources: &mut BTreeMap<String, Found>,
         filesystems: &mut Filesystems,
@@ -712,19 +773,14 @@ impl HostsCompile {
         let Self { configuration, root, folder, .. } = self;
         make_hosts_folder(folder, root);
         let path = folder.join(COMPILE_LOCK);
-        let record_path = folder.join(INPUTS);
-        let status_now = |filesystems: &mut Filesystems| {
-            std::fs::metadata(&record_path).ok().map(|metadata| Status::of(&record_path, &metadata, filesystems))
-        };
         let mut held = HOSTS_FOLDERS.lock().unwrap_or_else(PoisonError::into_inner).remove(folder);
         let lock = match held.as_mut().and_then(|held| held.lock.take()) {
             Some(lock) => lock,
             None => mago_database::lock::shared(&path)?,
         };
-        let status = status_now(filesystems);
-        let mut bytes = std::fs::read(&record_path).ok();
-        let mut record = bytes.as_deref().and_then(Record::decode);
-        let current = every_compiled_file_is_current(configuration, root, record.as_ref(), sources, verdicts, stamps);
+        file.read_again(filesystems);
+        let current =
+            every_compiled_file_is_current(configuration, root, file.record.as_ref(), sources, verdicts, stamps);
         let mut reused = false;
         if !current {
             lock.unlock()
@@ -732,20 +788,22 @@ impl HostsCompile {
                 .map_err(|error| DatabaseError::io(IOAction::WriteFile, &path, error))?;
             // Only a compile writes the record, under the exclusive lock, so a record that changed while this run waited
             // for the lock is another run's compile, whose tree this run checks again and reuses when it is current.
-            let unchanged = status.is_none_or(Status::sees_writes) && status_now(filesystems) == status;
-            let again = if unchanged { None } else { Some(std::fs::read(&record_path).ok()) };
-            if let Some(again) = again.filter(|again| *again != bytes) {
-                bytes = again;
-                record = bytes.as_deref().and_then(Record::decode);
+            if file.read_again(filesystems) {
                 *filesystems = Filesystems::new();
                 *verdicts = Verdicts::new(Filesystems::new());
-                *listing = orchestrator.list_database(&configuration.source.workspace)?;
+                *listing = orchestrator.list_database(&configuration.source.workspace, &file.listed_folders())?;
                 *sources = source_files(root, listing, filesystems, orchestrator.autoloader().as_deref());
-                reused =
-                    every_compiled_file_is_current(configuration, root, record.as_ref(), sources, verdicts, stamps);
+                reused = every_compiled_file_is_current(
+                    configuration,
+                    root,
+                    file.record.as_ref(),
+                    sources,
+                    verdicts,
+                    stamps,
+                );
             }
         }
-        let recorded = bytes.as_deref().map(unit::source_hash);
+        let RecordFile { record, hash: recorded, .. } = file;
 
         Ok(Locked { lock, held, exclusive: !current, stale: !current && !reused, record, recorded })
     }
@@ -841,10 +899,12 @@ impl HostsCompile {
         let stamps = unit::Stamps::new(&self.root);
         stamps.load(last.server.database().files());
         let verdicts = Verdicts::new(last.filesystems.clone());
+        // A watch's round walks no folder, so its record keeps none, and the next whole compile reads each one.
         let record = Record::start(
             &self.configuration,
             &self.root,
             &last.sources,
+            ListedFolders::new(),
             &self.folder,
             last.filesystems.clone(),
             last.autoloader.as_deref(),
@@ -897,6 +957,7 @@ fn compile_into(
         configuration,
         root,
         sources,
+        listing.folders().clone(),
         folder,
         filesystems.clone(),
         orchestrator.autoloader().as_deref(),
@@ -2491,18 +2552,30 @@ fn compiled(
     // record would skip. The walk below logs its own.
     let warnings = logger::warnings();
     let load = Phase::start("load");
-    // The one walk of the project: the record's source files come from it, and the load reads the files it lists.
-    let mut listing = orchestrator.list_database(workspace)?;
+    // The last compile's record, read once, and again under the write lock only when another run's compile changed it.
+    let mut file = RecordFile::read(record_path.clone(), &mut filesystems);
+    // The one walk of the project: the record's source files come from it, and the load reads the files it lists. It
+    // keeps the entries the last compile's walk read of each folder whose status holds.
+    let mut listing = orchestrator.list_database(workspace, &file.listed_folders())?;
     let mut sources = source_files(&root, &listing, &mut filesystems, autoloader.as_deref());
     // The run's one table of its outputs' verdicts, each taken the first time the run checks the output.
     let mut verdicts = Verdicts::new(filesystems.clone());
     // The hosts' folder, locked, while the project has a PHP# file for the hosts to load, with whether it is out of
     // date.
     let hosts = match hosts.filter(|_| sources.keys().any(|name| name.ends_with(".sharp"))) {
-        Some(hosts) => Some((
-            hosts,
-            hosts.lock(&mut listing, &mut sources, &mut filesystems, &orchestrator, &stamps, &mut verdicts)?,
-        )),
+        Some(hosts) => {
+            let hosts_file = RecordFile::read(hosts.folder.join(INPUTS), &mut filesystems);
+            let locked = hosts.lock(
+                hosts_file,
+                &mut listing,
+                &mut sources,
+                &mut filesystems,
+                &orchestrator,
+                &stamps,
+                &mut verdicts,
+            )?;
+            Some((hosts, locked))
+        }
         None => None,
     };
     // A project with no PHP# file gets no `.sharp` folder to lock. The run takes the write lock once it holds the hosts'
@@ -2513,7 +2586,8 @@ fn compiled(
         .any(|name| name.ends_with(".sharp"))
         .then(|| mago_database::lock::exclusive(&compiled_folder.join(WRITE_LOCK)))
         .transpose()?;
-    let mut last = Record::read(&record_path);
+    file.read_again(&mut filesystems);
+    let mut last = file.record;
     // As git takes the hash its index holds for a file whose status matches, the load takes the last compile's hash of
     // each source file whose status that compile recorded, and reads the file only when something needs its bytes.
     if let Some(record) = &last {
@@ -2606,6 +2680,7 @@ fn compiled(
                 configuration,
                 &root,
                 &sources,
+                listing.folders().clone(),
                 &compiled_folder,
                 filesystems.clone(),
                 autoloader.as_deref(),
@@ -2633,6 +2708,7 @@ fn compiled(
             configuration,
             &root,
             &sources,
+            listing.folders().clone(),
             &hosts.folder,
             filesystems.clone(),
             autoloader.as_deref(),
@@ -3316,6 +3392,8 @@ struct Record {
     marker: i64,
     /// Each file [`source_files`] found other than an output, by name.
     files: BTreeMap<String, (Found, [u8; 16])>,
+    /// Each folder the compile's walk read, with its status and entries, which the next compile's walk keeps.
+    folders: ListedFolders,
     /// Each other input, as [`recorded`] holds it.
     inputs: Vec<Stamp>,
     /// Each file the compile wrote or kept, by name.
@@ -3350,12 +3428,15 @@ impl Record {
     /// the `.sharp` folder of each folder that holds a package's PHP# file but the standard library's, whose package
     /// holds the one PHP# compiled it into, absent unless the compile refuses it, and that package's codex, so a codex
     /// that changes makes the next compile check it again, as cargo's fingerprint of a dependency does, each from the
-    /// run's `stamps`. `filesystems` tells which filesystems record every write, for the outputs' statuses. Gives none
-    /// when the temp file can't be created or an input can't be stamped, and the compile then keeps no record.
+    /// run's `stamps`. It keeps `listed`, the folders the compile's walk read. `filesystems` tells which filesystems
+    /// record every write, for the outputs' statuses. Gives none when the temp file can't be created or an input can't
+    /// be stamped, and the compile then keeps no record.
+    #[allow(clippy::too_many_arguments)]
     fn start(
         configuration: &Configuration,
         root: &Path,
         sources: &BTreeMap<String, Found>,
+        listed: ListedFolders,
         folder: &Path,
         mut filesystems: Filesystems,
         autoloader: Option<&Autoloader>,
@@ -3413,6 +3494,7 @@ impl Record {
             outcome: Outcome::default(),
             marker,
             files: sources.iter().map(|(name, found)| (name.clone(), (found.clone(), [0; 16]))).collect(),
+            folders: listed,
             inputs,
             outputs: BTreeMap::new(),
             marker_file: Some(marker_file),
@@ -3694,55 +3776,6 @@ fn recorded(path: &[u8], input: Option<&unit::Input>) -> Stamp {
 /// own, as a file reached through a link has.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Found(Status, Option<String>);
-
-/// A file's size, modification time, status change time, inode and device, each time in nanoseconds since the epoch.
-///
-/// Where the filesystem's status change time records every write, as APFS, ext4 and most others do, a write changes it,
-/// a time `touch` sets back included, so a file whose status is unchanged and whose times are older than a compile's
-/// start holds the bytes the compile read. Where it doesn't, as on FAT and exFAT and on every system but macOS and
-/// Linux, where it is not read, the status change time is `i64::MAX`, so the file's bytes are always hashed.
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-struct Status(u64, i64, i64, u64, u64);
-
-impl Status {
-    /// The status of the file at `path` from its `metadata`, its status change time read only when `filesystems` says
-    /// its filesystem records every write in it.
-    #[cfg(unix)]
-    fn of(path: &Path, metadata: &std::fs::Metadata, filesystems: &mut Filesystems) -> Self {
-        use std::os::unix::fs::MetadataExt;
-
-        let nanoseconds = |seconds: i64, fraction: i64| seconds.saturating_mul(1_000_000_000).saturating_add(fraction);
-        let records_writes =
-            *filesystems.entry(metadata.dev()).or_insert_with(|| filesystem::of(path) == Some(Filesystem::Local));
-
-        Self(
-            metadata.size(),
-            nanoseconds(metadata.mtime(), metadata.mtime_nsec()),
-            if records_writes { nanoseconds(metadata.ctime(), metadata.ctime_nsec()) } else { i64::MAX },
-            metadata.ino(),
-            metadata.dev(),
-        )
-    }
-
-    #[cfg(not(unix))]
-    fn of(_: &Path, metadata: &std::fs::Metadata, _: &mut Filesystems) -> Self {
-        Self(metadata.len(), 0, i64::MAX, 0, 0)
-    }
-
-    /// Whether both the file's times are older than `marker`.
-    fn is_older_than(self, marker: i64) -> bool {
-        self.1 < marker && self.2 < marker
-    }
-
-    /// Whether the file's filesystem records every write in its status change time, so an unchanged status means
-    /// unchanged bytes.
-    fn sees_writes(self) -> bool {
-        self.2 != i64::MAX
-    }
-}
-
-/// Whether each filesystem, by its device, records every write in a file's status change time.
-type Filesystems = HashMap<u64, bool>;
 
 /// The hash of the settings of `configuration` that change what a compile writes: the PHP version, the sources, and the
 /// parser's and the analyzer's settings, from their debug form, which holds every field, the ones serde skips included,
@@ -4815,11 +4848,44 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         assert_eq!(std::fs::read(folder.path().join("app/Paced.sharpc")).unwrap(), paced);
     }
 
-    /// Every file a compile of the project of `configuration` walks to, as [`compiled`] lists them.
+    /// A compile's walk keeps the entries the last compile's walk read of each folder whose status holds, so after an
+    /// edit of a file's bytes it lists the files a compile from scratch lists, and a file added to a folder since is
+    /// compiled, as a compile from scratch compiles it.
+    #[test]
+    fn a_compile_after_an_edit_lists_what_a_compile_from_scratch_lists_and_compiles_an_added_file() {
+        let (_directory, root, configuration) = shelved_project();
+        let compiled_folder = root.join(unit::COMPILED_FOLDER);
+        compile(&configuration, ColorChoice::Never).unwrap();
+        write(&root, "app/Order.sharp", "namespace App;\n\npublic class Order\n{\n    public int total() => 2;\n}\n");
+        let names = |listing: Listing| -> BTreeSet<String> {
+            listing.files().iter().map(|listed| source_name(&root, &listed.path)).collect()
+        };
+        let after_the_edit = whole_workspace(&configuration, ColorChoice::Never, false)
+            .unwrap()
+            .list_database(
+                &configuration.source.workspace,
+                &RecordFile::read(compiled_folder.join(INPUTS), &mut Filesystems::new()).listed_folders(),
+            )
+            .unwrap();
+
+        assert_eq!(names(after_the_edit), names(listing(&configuration)));
+
+        write(&root, "app/Added.sharp", "namespace App;\n\npublic class Added\n{\n    public int count() => 1;\n}\n");
+        compile(&configuration, ColorChoice::Never).unwrap();
+        let added = generation_inputs(&root);
+        std::fs::remove_dir_all(&compiled_folder).unwrap();
+        compile(&configuration, ColorChoice::Never).unwrap();
+
+        let inputs = unit::inputs(&added).unwrap();
+        assert!(inputs.iter().any(|input| input.path == b"app/Added.sharp"), "the added file is compiled: {inputs:?}");
+        assert!(added == generation_inputs(&root), "the compile after the add isn't a compile from scratch");
+    }
+
+    /// Every file a compile from scratch of the project of `configuration` walks to, as [`compiled`] lists them.
     fn listing(configuration: &Configuration) -> Listing {
         whole_workspace(configuration, ColorChoice::Never, false)
             .unwrap()
-            .list_database(&configuration.source.workspace)
+            .list_database(&configuration.source.workspace, &ListedFolders::new())
             .unwrap()
     }
 
@@ -4852,7 +4918,9 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         }
         let sources = source_files(&root, &listing(&configuration), &mut forced, None);
         let stamps = unit::Stamps::new(&root);
-        let mut record = Record::start(&configuration, &root, &sources, folder, forced.clone(), None, &stamps).unwrap();
+        let mut record =
+            Record::start(&configuration, &root, &sources, ListedFolders::new(), folder, forced.clone(), None, &stamps)
+                .unwrap();
         record.output(&output, unit::source_hash(b"compiled"));
         record.write(&folder.join(INPUTS), Outcome::default(), &ReadDatabase::empty(), []).unwrap();
         let mut current = || {
@@ -4892,8 +4960,17 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         let mut filesystems = Filesystems::new();
         let sources = source_files(&root, &listing(&configuration), &mut filesystems, None);
         let stamps = unit::Stamps::new(&root);
-        let record =
-            Record::start(&configuration, &root, &sources, folder, filesystems.clone(), None, &stamps).unwrap();
+        let record = Record::start(
+            &configuration,
+            &root,
+            &sources,
+            ListedFolders::new(),
+            folder,
+            filesystems.clone(),
+            None,
+            &stamps,
+        )
+        .unwrap();
         let name = "app/Order.sharp";
         let hash = unit::source_hash(&std::fs::read(root.join(name)).unwrap());
 
@@ -4931,8 +5008,17 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         assert_eq!(messages, ["app/Order.sharp couldn't be read: No such file or directory (os error 2)."]);
 
         let stamps = unit::Stamps::new(&root);
-        let record =
-            Record::start(&configuration, &root, &sources, folder, filesystems.clone(), None, &stamps).unwrap();
+        let record = Record::start(
+            &configuration,
+            &root,
+            &sources,
+            ListedFolders::new(),
+            folder,
+            filesystems.clone(),
+            None,
+            &stamps,
+        )
+        .unwrap();
         record.write(&folder.join(INPUTS), Outcome::default(), &database, []).unwrap();
         let written = Record::read(&folder.join(INPUTS)).expect("the compile keeps its record");
         assert_eq!(written.source_hash(name, &sources[name]), None, "the next compile reads the file again");
