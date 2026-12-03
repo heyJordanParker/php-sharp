@@ -1,6 +1,6 @@
 [package]
 name = "mago-word"
-description = "A byte-string interning library for the Mago ecosystem, with optional small-string optimization and zero-allocation utilities for case folding, concatenation, and number formatting."
+description = "A byte-string interning library for the Mago ecosystem, with zero-allocation utilities for case folding, concatenation, and number formatting."
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
@@ -25,7 +25,6 @@ test = false
 
 [features]
 default = []
-sso = []
 serde = ["dep:serde"]
 
 [dependencies]

@@ -81,8 +81,8 @@ pub fn populate_function_like_metadata(
             .as_mut()
             .into_iter()
             .chain(parameter_metadata.type_metadata.as_mut())
-            .chain(parameter_metadata.out_type.as_mut())
-            .chain(parameter_metadata.closure_this_type.as_mut())
+            .chain(parameter_metadata.out_type.as_deref_mut())
+            .chain(parameter_metadata.closure_this_type.as_deref_mut())
             .chain(parameter_metadata.default_type.as_mut());
 
         for type_metadata in parameter_types {

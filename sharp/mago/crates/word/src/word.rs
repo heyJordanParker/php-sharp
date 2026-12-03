@@ -10,15 +10,6 @@ use crate::interner::Entry;
 use crate::interner::intern;
 use crate::interner::lowercase;
 
-/// Maximum byte length stored inline in a [`Word`] when the `sso` feature is enabled.
-///
-/// One byte of the 16-byte representation is reserved for the tag, leaving 15 for content.
-#[cfg(feature = "sso")]
-pub const INLINE_CAPACITY: usize = 15;
-
-#[cfg(feature = "sso")]
-const TAG_HEAP: u8 = 0xFF;
-
 /// A globally-interned, byte-string handle.
 ///
 /// `Word` is `Copy` and cheap to compare and hash — equality is bitwise, hashing is
@@ -27,46 +18,14 @@ const TAG_HEAP: u8 = 0xFF;
 ///
 /// # Storage
 ///
-/// - With `sso` enabled (the default), `Word` is 16 bytes. Sequences up to
-///   [`INLINE_CAPACITY`] are stored inline in the handle itself; longer sequences are
-///   stored in a leaked global arena and the handle is a pointer to that arena.
-/// - Without `sso`, every `Word` is an interner pointer. Same size as a `NonNull`.
-///
-/// In both configurations the bit pattern of the handle is canonical: two `Word`s
-/// representing the same content compare equal byte-for-byte.
+/// Every `Word` is a pointer to its bytes in the interner's leaked global arena, the size of a `NonNull`. The pointer
+/// is canonical: two `Word`s with the same content hold the same pointer.
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct Word {
     repr: Repr,
 }
 
-#[cfg(feature = "sso")]
-#[derive(Copy, Clone)]
-#[repr(C)]
-union Repr {
-    inline: Inline,
-    heap: Heap,
-    bytes: [u8; 16],
-}
-
-#[cfg(feature = "sso")]
-#[derive(Copy, Clone)]
-#[repr(C)]
-struct Inline {
-    tag: u8,
-    bytes: [u8; INLINE_CAPACITY],
-}
-
-#[cfg(feature = "sso")]
-#[derive(Copy, Clone)]
-#[repr(C)]
-struct Heap {
-    tag: u8,
-    _pad: [u8; 7],
-    ptr: usize,
-}
-
-#[cfg(not(feature = "sso"))]
 #[derive(Copy, Clone)]
 #[repr(transparent)]
 struct Repr {
@@ -87,21 +46,6 @@ impl Word {
         Word::from_bytes(bytes)
     }
 
-    #[cfg(feature = "sso")]
-    #[inline]
-    fn from_bytes(bytes: &[u8]) -> Word {
-        if bytes.len() <= INLINE_CAPACITY {
-            let mut inline = Inline { tag: bytes.len() as u8, bytes: [0u8; INLINE_CAPACITY] };
-            inline.bytes[..bytes.len()].copy_from_slice(bytes);
-            Word { repr: Repr { inline } }
-        } else {
-            let ptr = intern(bytes).as_ptr() as usize;
-            let heap = Heap { tag: TAG_HEAP, _pad: [0u8; 7], ptr };
-            Word { repr: Repr { heap } }
-        }
-    }
-
-    #[cfg(not(feature = "sso"))]
     #[inline]
     fn from_bytes(bytes: &[u8]) -> Word {
         Word { repr: Repr { ptr: intern(bytes) } }
@@ -110,81 +54,26 @@ impl Word {
     /// Returns the byte content of this `Word`.
     #[inline]
     #[must_use]
-    #[allow(clippy::multiple_unsafe_ops_per_block)]
     pub fn as_bytes(&self) -> &[u8] {
-        #[cfg(feature = "sso")]
-        // SAFETY: the `tag` field aliases the first byte of either union arm, and inline
-        // bytes are always initialized at construction; when `tag == TAG_HEAP`, `heap.ptr`
-        // is the address of an `Entry` written by the interner, so the deref and `Entry::bytes`
-        // (whose contract is documented on `Entry::bytes`) are sound.
-        unsafe {
-            let tag = self.repr.inline.tag;
-            if tag == TAG_HEAP {
-                let entry = self.repr.heap.ptr as *const Entry;
-                Entry::bytes(entry)
-            } else {
-                &self.repr.inline.bytes[..tag as usize]
-            }
-        }
-
-        #[cfg(not(feature = "sso"))]
         // SAFETY: `repr.ptr` is the NonNull written at construction; the entry it points to
         // lives for the lifetime of the process.
-        unsafe {
-            Entry::bytes(self.repr.ptr.as_ptr())
-        }
+        unsafe { Entry::bytes(self.repr.ptr.as_ptr()) }
     }
 
     /// Returns the `Word` of this one's ASCII lowercase form. The interner links each word it holds to that form the
     /// first time it is asked, so later calls neither lowercase nor intern.
     #[inline]
     #[must_use]
-    #[allow(clippy::multiple_unsafe_ops_per_block)]
     pub fn to_ascii_lowercase(self) -> Word {
-        #[cfg(feature = "sso")]
-        // SAFETY: the union discipline of `as_bytes` applies. When `tag == TAG_HEAP`, `heap.ptr` is the address of an
-        // `Entry` the interner wrote, live for the process.
-        unsafe {
-            if self.repr.inline.tag == TAG_HEAP {
-                let entry = NonNull::new_unchecked(self.repr.heap.ptr as *mut Entry);
-                let ptr = lowercase(entry).as_ptr() as usize;
-
-                return Word { repr: Repr { heap: Heap { tag: TAG_HEAP, _pad: [0u8; 7], ptr } } };
-            }
-
-            let mut inline = self.repr.inline;
-            inline.bytes.make_ascii_lowercase();
-            Word { repr: Repr { inline } }
-        }
-
-        #[cfg(not(feature = "sso"))]
-        {
-            Word { repr: Repr { ptr: lowercase(self.repr.ptr) } }
-        }
+        Word { repr: Repr { ptr: lowercase(self.repr.ptr) } }
     }
 
     /// Returns the length, in bytes, of this `Word`.
     #[inline]
     #[must_use]
-    #[allow(clippy::multiple_unsafe_ops_per_block)]
     pub fn len(&self) -> usize {
-        #[cfg(feature = "sso")]
-        // SAFETY: see `as_bytes` — the same union discipline applies.
-        unsafe {
-            let tag = self.repr.inline.tag;
-            if tag == TAG_HEAP {
-                let entry = self.repr.heap.ptr as *const Entry;
-                (*entry).len as usize
-            } else {
-                tag as usize
-            }
-        }
-
-        #[cfg(not(feature = "sso"))]
         // SAFETY: see `as_bytes` — `repr.ptr` is the canonical interner pointer.
-        unsafe {
-            self.repr.ptr.as_ref().len as usize
-        }
+        unsafe { self.repr.ptr.as_ref().len as usize }
     }
 
     /// Returns `true` if this `Word` has zero length.
@@ -208,38 +97,8 @@ impl Word {
     pub fn as_str_lossy(&self) -> Cow<'_, str> {
         String::from_utf8_lossy(self.as_bytes())
     }
-
-    /// Returns `true` if this `Word`'s content is stored inline in the handle.
-    ///
-    /// Always `false` when the `sso` feature is disabled.
-    #[inline]
-    #[must_use]
-    pub fn is_inline(&self) -> bool {
-        #[cfg(feature = "sso")]
-        // SAFETY: `inline.tag` aliases the first byte of the 16-byte representation; reading
-        // it is valid regardless of which arm of the union currently holds data.
-        unsafe {
-            self.repr.inline.tag != TAG_HEAP
-        }
-        #[cfg(not(feature = "sso"))]
-        {
-            false
-        }
-    }
 }
 
-#[cfg(feature = "sso")]
-impl PartialEq for Word {
-    #[inline]
-    #[allow(clippy::multiple_unsafe_ops_per_block)]
-    fn eq(&self, other: &Self) -> bool {
-        // SAFETY: `repr.bytes` is the canonical 16-byte representation of any `Word` regardless
-        // of which union arm is active, so comparing the two byte arrays is well-defined.
-        unsafe { self.repr.bytes == other.repr.bytes }
-    }
-}
-
-#[cfg(not(feature = "sso"))]
 impl PartialEq for Word {
     #[inline]
     fn eq(&self, other: &Self) -> bool {
@@ -249,30 +108,6 @@ impl PartialEq for Word {
 
 impl Eq for Word {}
 
-#[cfg(feature = "sso")]
-impl Hash for Word {
-    #[inline]
-    #[allow(clippy::multiple_unsafe_ops_per_block)]
-    fn hash<H>(&self, state: &mut H)
-    where
-        H: Hasher,
-    {
-        // The hash must be value-determined *and* stable across processes, so it must never
-        // depend on a pointer. An inline word hashes its 16-byte repr (tag + content); a heap
-        // word hashes the interner entry's precomputed content hash rather than its address.
-        // SAFETY: `inline.tag` aliases the first byte of the repr; when it is `TAG_HEAP`,
-        // `heap.ptr` is the `Entry` address written at construction and live for the process.
-        unsafe {
-            if self.repr.inline.tag == TAG_HEAP {
-                state.write_u64((*(self.repr.heap.ptr as *const Entry)).hash);
-            } else {
-                state.write(&self.repr.bytes);
-            }
-        }
-    }
-}
-
-#[cfg(not(feature = "sso"))]
 impl Hash for Word {
     #[inline]
     fn hash<H>(&self, state: &mut H)

@@ -3295,11 +3295,11 @@ fn parameter_types<'metadata>(
     attributes.extend(&parameter.attributes);
     unions.extend(
         [
-            &parameter.type_declaration_metadata,
-            &parameter.type_metadata,
-            &parameter.out_type,
-            &parameter.closure_this_type,
-            &parameter.default_type,
+            parameter.type_declaration_metadata.as_ref(),
+            parameter.type_metadata.as_ref(),
+            parameter.out_type.as_deref(),
+            parameter.closure_this_type.as_deref(),
+            parameter.default_type.as_ref(),
         ]
         .into_iter()
         .flatten()

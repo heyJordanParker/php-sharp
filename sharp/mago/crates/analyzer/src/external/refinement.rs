@@ -482,7 +482,7 @@ fn apply_signature(
                 "a declaration refinement binds `$this` for parameter `{name}` of `{display}`, which is not declared"
             ))
         })?;
-        parameter.closure_this_type = Some(TypeMetadata::from_docblock(refined.type_union, refined.span));
+        parameter.closure_this_type = Some(Box::new(TypeMetadata::from_docblock(refined.type_union, refined.span)));
     }
 
     if let Some(refined) = signature.return_type {

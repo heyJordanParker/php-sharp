@@ -891,7 +891,7 @@ fn scan_function_like_docblock(
 
         match get_type_metadata_from_type(param_out.r#type, classname, &type_context, scope) {
             Ok(parameter_out_type) => {
-                parameter_metadata.out_type = Some(parameter_out_type);
+                parameter_metadata.out_type = Some(Box::new(parameter_out_type));
             }
             Err(typing_error) => {
                 metadata.issues.push(typing_error_issue(
@@ -927,7 +927,7 @@ fn scan_function_like_docblock(
 
         match get_type_metadata_from_type(param_closure_this.r#type, classname, &type_context, scope) {
             Ok(closure_this_type) => {
-                parameter_metadata.closure_this_type = Some(closure_this_type);
+                parameter_metadata.closure_this_type = Some(Box::new(closure_this_type));
             }
             Err(typing_error) => {
                 metadata.issues.push(typing_error_issue(
