@@ -1,0 +1,22 @@
+namespace Served;
+
+import Sharp.IO.Console;
+
+// A request's own service: the module binds it scoped, so each request builds one, which it disposes as it ends.
+public class Visit : Disposable
+{
+    private Console console;
+
+    public bool disposed { get; private set; } = false;
+
+    public Visit(Console console)
+    {
+        this.console = console;
+    }
+
+    public void dispose()
+    {
+        this.disposed = true;
+        this.console.writeLine("disposed");
+    }
+}

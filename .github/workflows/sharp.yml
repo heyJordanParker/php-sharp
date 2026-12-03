@@ -228,15 +228,15 @@ jobs:
           path: sharp/build/linux-x86_64/mago/cargo-timings/cargo-timing.html
           if-no-files-found: warn
       # What the suites run: the CLI, phpdbg, which run-tests.php finds beside it for the tests that need it, the install
-      # sharp/bin/hosts builds FrankenPHP against, mago, and the standard library that mago compiled into
-      # sharp/composer/.sharp, which every project's compile reads. The libphp.a mago linked stays out, since no suite
-      # links it. An artifact keeps no file's mode, so the files travel in a tar, compressed here, since Actions would
-      # compress them on one thread.
+      # sharp/bin/hosts builds FrankenPHP against, with php-http in its bin, php-http's test binary, mago, and the
+      # standard library that mago compiled into sharp/composer/.sharp, which every project's compile reads. The libphp.a
+      # mago linked stays out, since no suite links it. An artifact keeps no file's mode, so the files travel in a tar,
+      # compressed here, since Actions would compress them on one thread.
       - name: Pack the engine and mago for the suites
         run: |
           build="sharp/build/linux-$(uname -m)"
           tar --zstd -cf "$RUNNER_TEMP/build.tar.zst" --exclude="$build/install/lib/libphp.a" \
-            "$build/sapi/cli/php" "$build/sapi/phpdbg/phpdbg" "$build/install" \
+            "$build/sapi/cli/php" "$build/sapi/phpdbg/phpdbg" "$build/install" "$build/sapi/http/php-http-tests" \
             "$build/mago/debug/mago" sharp/composer/.sharp
       - name: Upload the engine and mago for the suites
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -428,7 +428,8 @@ jobs:
       # As CHANGES' checkout explains. The checks read the sharp/mago workspace, whose tests include sharp/composer's
       # library and a benchmark/laws program, and the standard library's analysis reads sharp/composer and sharp/harness.
       # Cargo lists the root package's files through git, which reads each .gitignore above sharp/mago, and mago-engine
-      # depends on ext/sharp's crate, whose rust-toolchain.toml sharp/bin/build-mago builds with.
+      # depends on ext/sharp's crate, whose rust-toolchain.toml sharp/bin/build-mago builds with. sharp/bin/check checks
+      # sapi/http's lockfile and spelling, which read none of its vendored sources.
       - name: git checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -441,6 +442,8 @@ jobs:
             /sharp/.gitignore
             /sharp/.cargo/
             /ext/sharp/
+            /sapi/http/
+            !/sapi/http/vendor/
             /sharp/mago/
             /sharp/composer/
             /sharp/harness/

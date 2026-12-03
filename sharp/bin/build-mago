@@ -468,6 +468,34 @@ build_engine() {
 if [[ $mode == engine || -z ${MAGO_ENGINE:-} ]]; then
   build_engine
 fi
+
+# php-http, sapi/http, serves a PHP# app from inside the engine's process, so it links the debug engine's thread-safe
+# libphp, the one the suites run on, with its own vendored sources and the toolchain sapi/http pins, as make builds
+# ext/sharp's library. The binary goes into the engine's install/bin, and its test binary beside the CLI, as
+# sapi/http/php-http-tests, which sharp/bin/test runs with the suite, here and in each LINUX shard from BUILD_LINUX's
+# artifact (#1533). sapi/http/vendor holds the sources of the platforms PHP# ships alone, each crate those never build
+# a stub, so --locked resolves without the network. Update it in sapi/http with:
+#   cargo vendor-filterer --platform aarch64-apple-darwin --platform x86_64-unknown-linux-gnu \
+#     --platform aarch64-unknown-linux-gnu --versioned-dirs vendor
+build_php_http() {
+  local http_cargo built tests
+  http_cargo="$(cd "$root/sapi/http" && rustup which cargo)"
+  mkdir -p "$engine/sapi/http"
+  built="$(cd "$root/sapi/http" && PATH="$(dirname "$http_cargo"):$PATH" MAGO_ENGINE="$engine/install" \
+    CARGO_BUILD_JOBS="$("$root/sharp/bin/jobs")" "$record" "cargo build of php-http" -- "$http_cargo" test --no-run --locked \
+    --config 'source.crates-io.replace-with="vendored-sources"' --config 'source.vendored-sources.directory="vendor"' \
+    --target-dir "$engine/sapi/http/target" --message-format json-render-diagnostics)"
+  tests="$(grep -o '"executable":"[^"]*/deps/http-[^"]*"' <<< "$built" | sed 's/^"executable":"\(.*\)"$/\1/' | tail -n 1)"
+  if [[ -z $tests ]]; then
+    echo "cargo built no test binary of sapi/http's tests/http.rs" >&2
+    exit 1
+  fi
+  cp "$engine/sapi/http/target/debug/php-http" "$engine/install/bin/php-http"
+  cp "$tests" "$engine/sapi/http/php-http-tests"
+}
+if [[ $mode == engine ]] && $debug; then
+  build_php_http
+fi
 if [[ $mode == engine ]]; then
   exit 0
 fi

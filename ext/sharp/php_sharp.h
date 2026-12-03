@@ -473,4 +473,29 @@ zend_function *sharp_backed_value_method(const zend_class_entry *ce, bool keyed)
 zend_result sharp_read_stored_form(zend_class_entry *ce, zval *stored, const zval *type_arguments,
 	sharp_type_class_resolver resolve, void *context, zval *built);
 
+/* Spec section 32: a scope, which keeps the scoped services built in it. */
+typedef struct sharp_scope sharp_scope;
+
+/* A scope a host opened around one unit of work, such as one HTTP request, and the scope of the running fiber it took
+ * the place of. */
+typedef struct {
+	sharp_scope *outer;
+	sharp_scope *scope;
+} sharp_opened_scope;
+
+/* Opens a new scope on the running fiber, as Sharp\Scope::run does before its body: each scoped service built until
+ * sharp_scope_close is the scope's. A host outside the engine calls it, so libphp exports it. */
+ZEND_API sharp_opened_scope sharp_scope_open(void);
+
+/* Closes `opened`, as Sharp\Scope::run does once its body returns or throws: the fiber runs in the scope it ran in
+ * before, and each Disposable service the scope built disposes, newest first. */
+ZEND_API void sharp_scope_close(sharp_opened_scope opened);
+
+/* Spec section 27: runs the program whose class `name` names, as PHP runs a .sharp file that declares main as its
+ * script: builds the class through the container and calls main. Each way the program ends is what that script's run
+ * ends with: a void main returns, an ExitCode or a Result main sets EG(exit_status) and throws the unwind exit, as does a
+ * throw that escapes main, after PHP reports it, and a fatal error bails out. It runs inside a function's frame, which
+ * the unwind exit marks, as Sharp\Internal\runProgram's is. */
+ZEND_API void sharp_run_program(zend_string *name);
+
 #endif

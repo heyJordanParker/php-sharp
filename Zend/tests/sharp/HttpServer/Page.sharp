@@ -1,0 +1,14 @@
+namespace Served;
+
+// A second class that takes the request's Visit, so a request shows whether both got the same one.
+public class Page
+{
+    private Visit visit;
+
+    public Page(Visit visit)
+    {
+        this.visit = visit;
+    }
+
+    public bool shares(Visit other) => this.visit === other;
+}

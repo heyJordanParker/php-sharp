@@ -526,6 +526,7 @@ misspellings() {
     return 1
   fi
   "$typos"
+  (cd "$root/sapi/http" && "$typos")
 }
 # No crate either Cargo.lock pins has a RustSec vulnerability, unsound or yanked advisory: cargo deny checks each against
 # the advisory database, by the deny.toml beside it, which allows no advisory by its id. mago's downloads and
@@ -539,7 +540,7 @@ advisories() {
     echo "MAGO_CHECKS checks the lockfiles for advisories with cargo-deny 0.20.2. Install its release binary, or: cargo install --locked cargo-deny@0.20.2" >&2
     return 1
   fi
-  for lock in sharp/mago ext/sharp; do
+  for lock in sharp/mago ext/sharp sapi/http; do
     "$deny" deny --manifest-path "$root/$lock/Cargo.toml" --log-level warn check --warn unmaintained advisories
   done
 }

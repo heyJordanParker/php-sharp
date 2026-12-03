@@ -1,0 +1,594 @@
+/* php-http's SAPI: the embed SAPI with the callbacks of FrankenPHP's worker mode in its place, each named after the
+ * frankenphp.c function it copies, so the engine runs a PHP# app's front controller once per HTTP request inside one
+ * PHP request each worker thread keeps open. The Rust server, src/main.rs, hands each request's fields to
+ * http_handle as hyper holds them, and takes the response back from it. */
+#include <php.h>
+#include <SAPI.h>
+#include <Zend/zend_exceptions.h>
+#include <Zend/zend_ini.h>
+#include <Zend/zend_smart_str.h>
+#include <ext/standard/basic_functions.h>
+#include <ext/standard/head.h>
+#include <php_main.h>
+#include <php_output.h>
+#include <php_variables.h>
+#include <sapi/embed/php_embed.h>
+#include <stdbool.h>
+#include <string.h>
+#include <sys/stat.h>
+/* The engine's own header, from the source tree, which build.rs adds: make installs no header of ext/sharp. */
+#include "php_sharp.h"
+
+/* A byte range of the Rust server's request, which it keeps for the request's run. */
+typedef struct {
+  const char *ptr;
+  size_t len;
+} http_bytes;
+
+/* One header field, as hyper holds it. */
+typedef struct {
+  http_bytes name;
+  http_bytes value;
+} http_field;
+
+typedef struct {
+  const char *method;
+  http_bytes request_uri;
+  http_bytes query_string;
+  http_bytes host;
+  const char *server_protocol;
+  const char *remote_addr;
+  const char *remote_port;
+  size_t field_count;
+  const http_field *fields;
+} http_request;
+
+typedef struct {
+  int status;
+  const char *headers;
+  size_t headers_len;
+  const char *body;
+  size_t body_len;
+} http_response;
+
+static __thread const http_request *current_request;
+static __thread smart_str response_headers;
+static __thread smart_str response_body;
+static __thread int response_status;
+static __thread int server_context;
+static __thread zend_string *front_class;
+
+/* The front controller and the project's autoloader, which every worker loads once. */
+static char *script_filename;
+static char *script_name;
+static char *autoload;
+
+static struct {
+  zend_string *request_method, *request_uri, *query_string, *server_protocol, *remote_addr, *remote_port,
+      *server_name, *script_filename, *script_name, *server_software, *php_http, *memory_limit;
+} strings;
+
+/* frankenphp_init_persistent_string */
+static zend_string *persistent_string(const char *string, size_t len) {
+  zend_string *z_string = zend_string_init(string, len, 1);
+  zend_string_hash_val(z_string);
+  GC_ADD_FLAGS(z_string, IS_STR_INTERNED);
+  return z_string;
+}
+
+static void init_strings(void) {
+#define S(name, str) strings.name = persistent_string(str, sizeof(str) - 1)
+  S(request_method, "REQUEST_METHOD");
+  S(request_uri, "REQUEST_URI");
+  S(query_string, "QUERY_STRING");
+  S(server_protocol, "SERVER_PROTOCOL");
+  S(remote_addr, "REMOTE_ADDR");
+  S(remote_port, "REMOTE_PORT");
+  S(server_name, "SERVER_NAME");
+  S(script_filename, "SCRIPT_FILENAME");
+  S(script_name, "SCRIPT_NAME");
+  S(server_software, "SERVER_SOFTWARE");
+  S(php_http, "php-http");
+  S(memory_limit, "memory_limit");
+#undef S
+}
+
+/* frankenphp_ub_write: each write of the request's output joins its body. The response's buffers are persistent, since a
+ * request that ends early ends the worker's PHP request, which frees the request's memory, before the server copies
+ * them out. */
+static size_t http_ub_write(const char *str, size_t str_length) {
+  smart_str_appendl_ex(&response_body, str, str_length, true);
+  return str_length;
+}
+
+static void append_header(sapi_header_struct *h) {
+  smart_str_appendl_ex(&response_headers, h->header, h->header_len, true);
+  smart_str_appendc_ex(&response_headers, '\n', true);
+}
+
+/* frankenphp_send_headers: the status http_response_code() set, and each header header(), header_remove() and
+ * setcookie() left. */
+static int http_send_headers(sapi_headers_struct *sapi_headers) {
+  response_status = SG(sapi_headers).http_response_code ? SG(sapi_headers).http_response_code : 200;
+  zend_llist_apply(&sapi_headers->headers, (llist_apply_func_t)append_header);
+  return SAPI_HEADER_SENT_SUCCESSFULLY;
+}
+
+/* frankenphp_sapi_flush, with nothing to flush to. */
+static void http_sapi_flush(void *context) {
+  (void)context;
+  sapi_send_headers();
+}
+
+/* The cookie string waits for the first superglobal built: see build_request_strings. */
+static char *http_read_cookies(void) { return NULL; }
+
+static __thread bool request_strings_built;
+
+/* On the first superglobal built this request: SG(request_info).query_string, which $_GET parses, and
+ * SG(request_info).cookie_data, which $_COOKIE parses, the Cookie fields joined by "; ". */
+static void build_request_strings(void) {
+  const http_request *r = current_request;
+  if (request_strings_built || r == NULL) {
+    return;
+  }
+  request_strings_built = true;
+  SG(request_info).query_string = estrndup(r->query_string.ptr, r->query_string.len);
+  size_t length = 0;
+  for (size_t i = 0; i < r->field_count; i++) {
+    const http_field *f = &r->fields[i];
+    if (f->name.len == 6 && strncasecmp(f->name.ptr, "cookie", 6) == 0) {
+      length += (length ? 2 : 0) + f->value.len;
+    }
+  }
+  if (length == 0) {
+    return;
+  }
+  char *cookies = malloc(length + 1), *end = cookies;
+  for (size_t i = 0; i < r->field_count; i++) {
+    const http_field *f = &r->fields[i];
+    if (f->name.len == 6 && strncasecmp(f->name.ptr, "cookie", 6) == 0) {
+      if (end != cookies) {
+        memcpy(end, "; ", 2);
+        end += 2;
+      }
+      memcpy(end, f->value.ptr, f->value.len);
+      end += f->value.len;
+    }
+  }
+  *end = '\0';
+  SG(request_info).cookie_data = cookies;
+}
+
+/* Each auto global whose build reads the request's strings, with its own callback. */
+static struct {
+  const char *name;
+  zend_auto_global_callback original;
+} reading[] = {{"_GET", NULL}, {"_COOKIE", NULL}, {"_REQUEST", NULL}, {"_SERVER", NULL}};
+
+static bool build_after_request_strings(zend_string *name) {
+  build_request_strings();
+  for (size_t i = 0; i < sizeof(reading) / sizeof(reading[0]); i++) {
+    if (zend_string_equals_cstr(name, reading[i].name, strlen(reading[i].name))) {
+      return reading[i].original(name);
+    }
+  }
+  return false;
+}
+
+/* frankenphp_register_trusted_var */
+static void register_trusted_var(zend_string *z_key, const char *value, size_t val_len, HashTable *ht) {
+  zval z_value;
+  ZVAL_STRINGL_FAST(&z_value, value, val_len);
+  zend_hash_update_ind(ht, z_key, &z_value);
+}
+
+/* frankenphp_register_variables: $_SERVER holds this request's values alone, each from hyper's bytes, and the header
+ * fields of each name, joined by ", ", under HTTP_ and the name upper-cased with - as _. */
+static void http_register_variables(zval *track_vars_array) {
+  const http_request *r = current_request;
+  if (r == NULL) {
+    return;
+  }
+  build_request_strings();
+  HashTable *ht = Z_ARRVAL_P(track_vars_array);
+  zend_hash_extend(ht, 11 + r->field_count, 0);
+
+  http_bytes server_name = r->host;
+  for (size_t i = r->host.len; i > 0; i--) {
+    if (r->host.ptr[i - 1] == ':') {
+      server_name.len = i - 1;
+      break;
+    }
+  }
+  register_trusted_var(strings.request_method, r->method, strlen(r->method), ht);
+  register_trusted_var(strings.request_uri, r->request_uri.ptr, r->request_uri.len, ht);
+  register_trusted_var(strings.query_string, r->query_string.ptr, r->query_string.len, ht);
+  register_trusted_var(strings.server_protocol, r->server_protocol, strlen(r->server_protocol), ht);
+  register_trusted_var(strings.remote_addr, r->remote_addr, strlen(r->remote_addr), ht);
+  register_trusted_var(strings.remote_port, r->remote_port, strlen(r->remote_port), ht);
+  register_trusted_var(strings.server_name, server_name.ptr, server_name.len, ht);
+  register_trusted_var(strings.script_filename, script_filename, strlen(script_filename), ht);
+  register_trusted_var(strings.script_name, script_name, strlen(script_name), ht);
+  zval software;
+  ZVAL_STR(&software, strings.php_http);
+  zend_hash_update_ind(ht, strings.server_software, &software);
+
+  char key[256];
+  for (size_t i = 0; i < r->field_count; i++) {
+    const http_field *f = &r->fields[i];
+    bool seen = false;
+    for (size_t k = 0; k < i && !seen; k++) {
+      seen = r->fields[k].name.len == f->name.len && strncasecmp(r->fields[k].name.ptr, f->name.ptr, f->name.len) == 0;
+    }
+    if (seen || f->name.len + 6 > sizeof(key)) {
+      continue;
+    }
+    memcpy(key, "HTTP_", 5);
+    for (size_t j = 0; j < f->name.len; j++) {
+      char c = f->name.ptr[j];
+      key[5 + j] = c == '-' ? '_' : (c >= 'a' && c <= 'z' ? c - 32 : c);
+    }
+    key[5 + f->name.len] = '\0';
+    smart_str joined = {0};
+    smart_str_appendl(&joined, f->value.ptr, f->value.len);
+    for (size_t k = i + 1; k < r->field_count; k++) {
+      const http_field *other = &r->fields[k];
+      if (other->name.len == f->name.len && strncasecmp(other->name.ptr, f->name.ptr, f->name.len) == 0) {
+        smart_str_appendl(&joined, ", ", 2);
+        smart_str_appendl(&joined, other->value.ptr, other->value.len);
+      }
+    }
+    smart_str_0(&joined);
+    php_register_variable_safe(key, ZSTR_VAL(joined.s), ZSTR_LEN(joined.s), track_vars_array);
+    smart_str_free(&joined);
+  }
+}
+
+/* frankenphp_update_request_context */
+static void update_request_context(void) {
+  const http_request *r = current_request;
+  SG(server_context) = &server_context;
+  SG(sapi_headers).http_response_code = 200;
+  SG(request_info).path_translated = script_filename;
+  SG(request_info).request_method = r->method;
+  SG(request_info).query_string = NULL;
+  SG(request_info).request_uri = NULL;
+  SG(request_info).content_length = 0;
+  SG(request_info).proto_num = strcmp(r->server_protocol, "HTTP/1.0") == 0 ? 1000 : 1001;
+  php_handle_auth_data(NULL);
+}
+
+/* frankenphp_free_request_context */
+static void free_request_context(void) {
+  if (SG(request_info).cookie_data != NULL) {
+    free(SG(request_info).cookie_data);
+    SG(request_info).cookie_data = NULL;
+  }
+  if (request_strings_built && SG(request_info).query_string != NULL) {
+    efree(SG(request_info).query_string);
+  }
+  request_strings_built = false;
+  SG(request_info).request_method = NULL;
+  SG(request_info).query_string = NULL;
+  SG(request_info).content_type = NULL;
+  SG(request_info).path_translated = NULL;
+  SG(request_info).request_uri = NULL;
+}
+
+/* frankenphp_release_super_globals_once */
+static bool release_super_globals_once(void) {
+  bool released = false;
+  zend_auto_global *auto_global;
+  zend_string *_env = ZSTR_KNOWN(ZEND_STR_AUTOGLOBAL_ENV);
+  ZEND_HASH_MAP_FOREACH_PTR(CG(auto_globals), auto_global) {
+    zval *value;
+    if (auto_global->name == _env || !auto_global->auto_global_callback ||
+        !(value = zend_hash_find(&EG(symbol_table), auto_global->name))) {
+      continue;
+    }
+    zval *array = value;
+    ZVAL_DEREF(array);
+    if (Z_TYPE_P(array) == IS_ARRAY && zend_hash_num_elements(Z_ARRVAL_P(array)) == 0) {
+      continue;
+    }
+    zval garbage;
+    ZVAL_COPY_VALUE(&garbage, value);
+    ZVAL_EMPTY_ARRAY(value);
+    zval_ptr_dtor(&garbage);
+    released = true;
+  }
+  ZEND_HASH_FOREACH_END();
+  return released;
+}
+
+/* frankenphp_reset_super_globals: each auto global with a callback is built again the first time code reads it, as
+ * php_hash_environment leaves $_SERVER under auto_globals_jit. */
+static void reset_super_globals(void) {
+  while (release_super_globals_once()) {
+  }
+  zend_auto_global *auto_global;
+  zend_string *_env = ZSTR_KNOWN(ZEND_STR_AUTOGLOBAL_ENV);
+  ZEND_HASH_MAP_FOREACH_PTR(CG(auto_globals), auto_global) {
+    if (auto_global->name != _env) {
+      auto_global->armed = auto_global->auto_global_callback != NULL;
+    }
+  }
+  ZEND_HASH_FOREACH_END();
+}
+
+/* A user opcode handler on each ZEND_FETCH_* opcode: a fetch of an auto global by its name builds it first while it is
+ * armed, as zend_is_auto_global does when it compiles code that names it, since code compiled once runs every
+ * request. */
+static int fetch_auto_global(zend_execute_data *execute_data) {
+  const zend_op *opline = EX(opline);
+  if ((opline->extended_value & ZEND_FETCH_TYPE_MASK) == ZEND_FETCH_GLOBAL && opline->op1_type == IS_CONST) {
+    zend_auto_global *auto_global = zend_hash_find_ptr(CG(auto_globals), Z_STR_P(RT_CONSTANT(opline, opline->op1)));
+    if (auto_global != NULL && auto_global->armed) {
+      auto_global->armed = auto_global->auto_global_callback(auto_global->name);
+    }
+  }
+  return ZEND_USER_OPCODE_DISPATCH;
+}
+
+/* frankenphp_reset_url_scanner */
+static void reset_url_scanner(url_adapt_state_ex_t *ctx) {
+  smart_str_free(&ctx->result);
+  smart_str_free(&ctx->buf);
+  smart_str_free(&ctx->tag);
+  smart_str_free(&ctx->arg);
+  smart_str_free(&ctx->attr_val);
+  smart_str_free(&ctx->form_app);
+  smart_str_free(&ctx->url_app);
+  ctx->active = 0;
+  ctx->tag_type = 0;
+  ctx->attr_type = 0;
+}
+
+/* frankenphp_worker_request_startup */
+static int worker_request_startup(void) {
+  int retval = SUCCESS;
+  zval orig_user_error_handler;
+  ZVAL_COPY_VALUE(&orig_user_error_handler, &EG(user_error_handler));
+  ZVAL_UNDEF(&EG(user_error_handler));
+
+  update_request_context();
+
+  zend_try {
+    php_output_activate();
+    PG(header_is_being_sent) = 0;
+    PG(connection_status) = PHP_CONNECTION_NORMAL;
+    sapi_activate();
+    if (PG(expose_php)) {
+      sapi_add_header(SAPI_PHP_VERSION_HEADER, sizeof(SAPI_PHP_VERSION_HEADER) - 1, 1);
+    }
+    if (PG(output_handler) && PG(output_handler)[0]) {
+      zval oh;
+      ZVAL_STRING(&oh, PG(output_handler));
+      php_output_start_user(&oh, 0, PHP_OUTPUT_HANDLER_STDFLAGS);
+      zval_ptr_dtor(&oh);
+    } else if (PG(output_buffering)) {
+      php_output_start_user(NULL, PG(output_buffering) > 1 ? PG(output_buffering) : 0, PHP_OUTPUT_HANDLER_STDFLAGS);
+    } else if (PG(implicit_flush)) {
+      php_output_set_implicit_flush(1);
+    }
+    reset_super_globals();
+    zend_module_entry *filter = zend_hash_str_find_ptr(&module_registry, ZEND_STRL("filter"));
+    if (filter && filter->request_startup_func) {
+      filter->request_startup_func(filter->type, filter->module_number);
+    }
+  }
+  zend_catch { retval = FAILURE; }
+  zend_end_try();
+
+  ZVAL_COPY_VALUE(&EG(user_error_handler), &orig_user_error_handler);
+  SG(sapi_started) = 1;
+  return retval;
+}
+
+/* frankenphp_worker_request_shutdown, with memory_limit back at its configured value. */
+static void worker_request_shutdown(void) {
+  zend_try { php_output_end_all(); }
+  zend_end_try();
+  zend_module_entry *filter = zend_hash_str_find_ptr(&module_registry, ZEND_STRL("filter"));
+  if (filter && filter->request_shutdown_func) {
+    filter->request_shutdown_func(filter->type, filter->module_number);
+  }
+  zend_try { php_output_deactivate(); }
+  zend_end_try();
+  reset_url_scanner(&BG(url_adapt_session_ex));
+  reset_url_scanner(&BG(url_adapt_output_ex));
+  zend_try { sapi_deactivate(); }
+  zend_end_try();
+  free_request_context();
+  zend_restore_ini_entry(strings.memory_limit, ZEND_INI_STAGE_RUNTIME);
+  zend_set_memory_limit(PG(memory_limit));
+}
+
+/* The server's INI default, as sapi_cli_ini_defaults sets display_errors, which an INI file can still override. */
+static void http_ini_defaults(HashTable *configuration_hash) {
+  zval value;
+  ZVAL_NEW_STR(&value, zend_string_init("0", 1, 1));
+  zend_hash_str_update(configuration_hash, "expose_php", sizeof("expose_php") - 1, &value);
+}
+
+/* Runs the front controller's program, spec section 27, inside this function's frame, which the unwind exit of a
+ * program that ends with a status marks. */
+static ZEND_FUNCTION(http_front_controller) {
+  ZEND_PARSE_PARAMETERS_NONE();
+  (void)return_value;
+  sharp_run_program(front_class);
+}
+
+static zend_internal_function front_controller = {
+    .type = ZEND_INTERNAL_FUNCTION,
+    .fn_flags = ZEND_ACC_PUBLIC,
+    .handler = ZEND_FN(http_front_controller),
+};
+
+/* Before php_embed_init: the server's SAPI callbacks in the embed SAPI's place, and the front controller of `script`,
+ * whose project's autoloader is the .sharp/autoload.php of the nearest folder above it that holds one, as the engine
+ * finds a program's. Fails when no folder holds one. */
+int http_sapi_init(const char *script) {
+  php_embed_module.ub_write = http_ub_write;
+  php_embed_module.flush = http_sapi_flush;
+  php_embed_module.send_headers = http_send_headers;
+  php_embed_module.read_cookies = http_read_cookies;
+  php_embed_module.register_server_variables = http_register_variables;
+  php_embed_module.ini_defaults = http_ini_defaults;
+  init_strings();
+
+  script_filename = strdup(script);
+  const char *base = strrchr(script, '/');
+  size_t name_length = strlen(base ? base : script) + 2;
+  script_name = malloc(name_length);
+  snprintf(script_name, name_length, "/%s", base ? base + 1 : script);
+  size_t folder = base ? (size_t)(base - script) : 0;
+  while (folder > 0) {
+    size_t length = folder + sizeof("/.sharp/autoload.php");
+    autoload = malloc(length);
+    snprintf(autoload, length, "%.*s/.sharp/autoload.php", (int)folder, script);
+    struct stat status;
+    if (stat(autoload, &status) == 0) {
+      return SUCCESS;
+    }
+    free(autoload);
+    autoload = NULL;
+    while (folder > 0 && script[--folder] != '/') {
+    }
+  }
+  return FAILURE;
+}
+
+/* After php_embed_init: the fetch handler on every opcode that reads or writes a variable by name, and the name a
+ * trace gives the front controller's frame. */
+void http_engine_init(void) {
+  const uint8_t fetches[] = {ZEND_FETCH_R, ZEND_FETCH_W, ZEND_FETCH_RW, ZEND_FETCH_IS, ZEND_FETCH_UNSET, ZEND_FETCH_FUNC_ARG};
+  for (size_t i = 0; i < sizeof(fetches); i++) {
+    zend_set_user_opcode_handler(fetches[i], fetch_auto_global);
+  }
+  front_controller.function_name = persistent_string("main", 4);
+}
+
+/* text as a PHP single-quoted string literal, into `out`. */
+static void quoted(smart_str *out, const char *text) {
+  smart_str_appendc(out, '\'');
+  for (; *text; text++) {
+    if (*text == '\'' || *text == '\\') {
+      smart_str_appendc(out, '\\');
+    }
+    smart_str_appendc(out, *text);
+  }
+  smart_str_appendc(out, '\'');
+}
+
+/* The worker's PHP request: started, the project's autoloader loaded, then the front controller's file, which code
+ * requires, so it declares its class and runs nothing, spec section 27. The class is the one the file declares. */
+static int start_request(void) {
+  if (php_request_startup() == FAILURE) {
+    return FAILURE;
+  }
+  smart_str code = {0};
+  smart_str_appends(&code, "require ");
+  quoted(&code, autoload);
+  smart_str_appends(&code, "; require ");
+  quoted(&code, script_filename);
+  smart_str_appendc(&code, ';');
+  smart_str_0(&code);
+  zend_result loaded = FAILURE;
+  zend_try { loaded = zend_eval_stringl(ZSTR_VAL(code.s), ZSTR_LEN(code.s), NULL, "php-http"); }
+  zend_end_try();
+  smart_str_free(&code);
+  if (loaded == FAILURE || EG(exception)) {
+    return FAILURE;
+  }
+
+  front_class = NULL;
+  zend_class_entry *ce;
+  ZEND_HASH_REVERSE_FOREACH_PTR(EG(class_table), ce) {
+    if (ce->type == ZEND_USER_CLASS && ce->info.user.filename &&
+        strcmp(ZSTR_VAL(ce->info.user.filename), script_filename) == 0) {
+      front_class = ce->name;
+      break;
+    }
+  }
+  ZEND_HASH_FOREACH_END();
+  if (front_class == NULL) {
+    return FAILURE;
+  }
+
+  for (size_t i = 0; i < sizeof(reading) / sizeof(reading[0]); i++) {
+    zend_auto_global *auto_global = zend_hash_str_find_ptr(CG(auto_globals), reading[i].name, strlen(reading[i].name));
+    if (auto_global != NULL && auto_global->auto_global_callback != NULL &&
+        auto_global->auto_global_callback != build_after_request_strings) {
+      reading[i].original = auto_global->auto_global_callback;
+      auto_global->auto_global_callback = build_after_request_strings;
+    }
+  }
+  return SUCCESS;
+}
+
+/* On each worker thread as it starts: its own PHP context, and the PHP request it keeps open. */
+int http_worker_start(void) {
+  ts_resource_ex(0, NULL);
+  return start_request();
+}
+
+/* One HTTP request: the last request's superglobals released, the request's startup, the front controller's main in
+ * a scope of its own, spec section 32, then the request's shutdown. An exit, an uncaught throw, a fatal error or the
+ * memory limit ends the worker's PHP request, after which a new
+ * one starts, so the next request finds clean state. The response is what the request sent, or a 500 when such an end
+ * sent nothing. */
+int http_handle(const http_request *request, http_response *response) {
+  current_request = request;
+  response_status = 200;
+  if (worker_request_startup() == FAILURE) {
+    return FAILURE;
+  }
+
+  bool ended = false;
+  sharp_opened_scope opened = sharp_scope_open();
+  zend_try {
+    zval retval;
+    ZVAL_UNDEF(&retval);
+    zend_fcall_info_cache cache = empty_fcall_info_cache;
+    cache.function_handler = (zend_function *)&front_controller;
+    zend_fcall_info call = empty_fcall_info;
+    call.size = sizeof(call);
+    call.retval = &retval;
+    zend_call_function(&call, &cache);
+    zval_ptr_dtor(&retval);
+    sharp_scope_close(opened);
+    ended = EG(exception) != NULL;
+  }
+  zend_catch { ended = true; }
+  zend_end_try();
+
+  if (ended) {
+    if (EG(exception)) {
+      zend_clear_exception();
+    }
+    free_request_context();
+    php_request_shutdown(NULL);
+  } else {
+    worker_request_shutdown();
+  }
+
+  smart_str_0(&response_headers);
+  smart_str_0(&response_body);
+  bool sent = response_body.s && ZSTR_LEN(response_body.s) > 0;
+  response->status = ended && !sent ? 500 : response_status;
+  response->headers = response_headers.s ? ZSTR_VAL(response_headers.s) : "";
+  response->headers_len = response_headers.s ? ZSTR_LEN(response_headers.s) : 0;
+  response->body = response_body.s ? ZSTR_VAL(response_body.s) : "";
+  response->body_len = response_body.s ? ZSTR_LEN(response_body.s) : 0;
+  current_request = NULL;
+
+  return ended ? start_request() : SUCCESS;
+}
+
+/* After the server copied the response out. */
+void http_response_free(void) {
+  smart_str_free_ex(&response_headers, true);
+  smart_str_free_ex(&response_body, true);
+}

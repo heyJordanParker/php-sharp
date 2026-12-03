@@ -87,11 +87,11 @@ ZEND_STATIC_ASSERT(sizeof(sharp_node) == 56, "a .sharpc node is 56 bytes");
 /* Spec section 32: a scope keeps the scoped services built in it, by binding row. Sharp\Internal\runScoped starts one
  * and ends it when its body returns or throws, so it is empty and ended from then on, and is freed once nothing holds
  * it: each fiber holds the scope it started in. */
-typedef struct {
+struct sharp_scope {
 	uint32_t references;
 	bool ended;
 	HashTable services;
-} sharp_scope;
+};
 
 /* A fiber's scopes, in the reserved slot sharp_fiber_slot of its zend_fiber_context: the scope it started in, the scope
  * it runs in now, the bindings and classes it is building, to refuse a cycle, and, while sharp.effect_report is set,
@@ -13365,6 +13365,22 @@ static sharp_fiber_scopes *sharp_running_fiber_scopes(void)
 	return EG(current_fiber_context)->reserved[sharp_fiber_slot];
 }
 
+ZEND_API sharp_opened_scope sharp_scope_open(void)
+{
+	sharp_fiber_scopes *running = sharp_running_fiber_scopes();
+	sharp_opened_scope opened = {.outer = running->current, .scope = sharp_scope_start()};
+	running->current = opened.scope;
+
+	return opened;
+}
+
+ZEND_API void sharp_scope_close(sharp_opened_scope opened)
+{
+	sharp_running_fiber_scopes()->current = opened.outer;
+	sharp_scope_end(opened.scope, true);
+	sharp_scope_release(opened.scope);
+}
+
 /* Starts scopes in started_in, building nothing. */
 static void sharp_fiber_scopes_start(sharp_fiber_scopes *scopes, sharp_scope *started_in)
 {
@@ -14152,22 +14168,16 @@ ZEND_FUNCTION(Sharp_Internal_runScoped)
 		Z_PARAM_FUNC(fci, fcc)
 	ZEND_PARSE_PARAMETERS_END();
 
-	sharp_fiber_scopes *running = sharp_running_fiber_scopes();
-	sharp_scope *outer = running->current;
-	sharp_scope *scope = sharp_scope_start();
-	running->current = scope;
-
+	sharp_opened_scope opened = sharp_scope_open();
 	fci.retval = return_value;
 	zend_try {
 		zend_call_function(&fci, &fcc);
 	} zend_catch {
-		running->current = outer;
+		sharp_running_fiber_scopes()->current = opened.outer;
 		zend_bailout();
 	} zend_end_try();
 
-	running->current = outer;
-	sharp_scope_end(scope, true);
-	sharp_scope_release(scope);
+	sharp_scope_close(opened);
 }
 
 /* Spec section 32: the standard library's autoloader names the library's module, whose file is at path. The container
@@ -14432,28 +14442,18 @@ static bool sharp_program_status(zval *returned, int *status)
 	return true;
 }
 
-/* Spec section 27: a .sharp file whose class, the one name names, declares main, run as PHP's script, builds the
- * class through the container, as it builds a listener's, and calls main. Each way the program ends exits with its
- * code, after Rust's Termination: a void main returns to PHP, as a front controller or auto_prepend_file does, and an
- * ExitCode or Result main ends the run with the status sharp_program_status reads. A throw that escapes main reaches
- * the exception handler a plain PHP caller installed, or PHP's report of an uncaught throw, and the engine stopping the
- * program ends it too: each exits 101, as Rust's panic does, never 0. A time limit's fatal error bails out through
- * zend_catch, and running out of memory unwinds as an exit once zend_handle_delayed_oom reports it. Process.exit's own
- * exit passes through with its code. */
-ZEND_FUNCTION(Sharp_Internal_runProgram)
+/* Spec section 27: the class name names, which declares main, built through the container, as a listener's is, and its
+ * main called. Each way the program ends exits with its code, after Rust's Termination: a void main returns to PHP, as a
+ * front controller or auto_prepend_file does, and an ExitCode or Result main ends the run with the status
+ * sharp_program_status reads. A throw that escapes main reaches the exception handler a plain PHP caller installed, or
+ * PHP's report of an uncaught throw, and the engine stopping the program ends it too: each exits 101, as Rust's panic
+ * does, never 0. A time limit's fatal error bails out through zend_catch, and running out of memory unwinds as an exit
+ * once zend_handle_delayed_oom reports it. Process.exit's own exit passes through with its code. */
+ZEND_API void sharp_run_program(zend_string *name)
 {
-	zend_string *name;
-
-	ZEND_PARSE_PARAMETERS_START(1, 1)
-		Z_PARAM_STR(name)
-	ZEND_PARSE_PARAMETERS_END();
-
-	if (!sharp_runs_as_program(execute_data)) {
-		return;
-	}
 	zval program, returned;
 	if (!sharp_container_build_named(name, &program)) {
-		RETURN_THROWS();
+		return;
 	}
 	ZVAL_UNDEF(&returned);
 	zend_try {
@@ -14470,20 +14470,20 @@ ZEND_FUNCTION(Sharp_Internal_runProgram)
 			if (ZEND_HAS_OOM()) {
 				EG(exit_status) = 101;
 			}
-			RETURN_THROWS();
+			return;
 		}
 		if (Z_TYPE(EG(user_exception_handler)) != IS_UNDEF) {
 			zend_user_exception_handler();
 		}
 		if (EG(exception) && zend_is_unwind_exit(EG(exception))) {
-			RETURN_THROWS();
+			return;
 		}
 		if (EG(exception)) {
 			zend_exception_error(EG(exception), E_ERROR);
 		}
 		EG(exit_status) = 101;
 		zend_throw_unwind_exit();
-		RETURN_THROWS();
+		return;
 	}
 	int status;
 	bool ends = sharp_program_status(&returned, &status);
@@ -14491,6 +14491,21 @@ ZEND_FUNCTION(Sharp_Internal_runProgram)
 	if (ends && !EG(exception)) {
 		EG(exit_status) = status;
 		zend_throw_unwind_exit();
+	}
+}
+
+/* Spec section 27: a .sharp file whose class, the one name names, declares main, run as PHP's script, runs as a
+ * program, sharp_run_program. */
+ZEND_FUNCTION(Sharp_Internal_runProgram)
+{
+	zend_string *name;
+
+	ZEND_PARSE_PARAMETERS_START(1, 1)
+		Z_PARAM_STR(name)
+	ZEND_PARSE_PARAMETERS_END();
+
+	if (sharp_runs_as_program(execute_data)) {
+		sharp_run_program(name);
 	}
 }
 
