@@ -167,6 +167,10 @@ struct FileState {
     /// codebase keeps its declaration of the name, so an edit finds the class-likes that win over a default one as an
     /// analysis from scratch finds them, spec section 23.
     declared_class_likes: Vec<(Word, bool)>,
+    /// Each class-like a written bound of the file's PHP# class-likes and function-likes names, in lowercase, as the
+    /// file's own scan writes it, so an edit that declares one of them finds the file's refused bounds from this
+    /// state alone, spec section 11.
+    named_in_bounds: Vec<Word>,
 }
 
 impl FileState {
@@ -484,6 +488,7 @@ struct HostedFile {
     reaches_extension: Option<bool>,
     named_namespace_classes: Option<Vec<Word>>,
     declared_class_likes: Option<Vec<(Word, bool)>>,
+    named_in_bounds: Option<Vec<Word>>,
 }
 
 impl HostedFile {
@@ -513,6 +518,7 @@ impl HostedFile {
             reaches_extension: differing(&plain.reaches_extension, &hosted.reaches_extension),
             named_namespace_classes: differing(&plain.named_namespace_classes, &hosted.named_namespace_classes),
             declared_class_likes: differing(&plain.declared_class_likes, &hosted.declared_class_likes),
+            named_in_bounds: differing(&plain.named_in_bounds, &hosted.named_in_bounds),
         };
 
         (file != Self::default()).then_some(file)
@@ -542,6 +548,7 @@ impl HostedFile {
         set(&mut state.reaches_extension, self.reaches_extension.as_ref());
         set(&mut state.named_namespace_classes, self.named_namespace_classes.as_ref());
         set(&mut state.declared_class_likes, self.declared_class_likes.as_ref());
+        set(&mut state.named_in_bounds, self.named_in_bounds.as_ref());
     }
 }
 
@@ -2085,6 +2092,9 @@ impl IncrementalAnalysisService {
         if held.declared_class_likes != state.declared_class_likes {
             held.declared_class_likes = state.declared_class_likes;
         }
+        if held.named_in_bounds != state.named_in_bounds {
+            held.named_in_bounds = state.named_in_bounds;
+        }
     }
 
     /// Caches the errors of each package's PHP# file this run summarized.
@@ -2356,8 +2366,9 @@ impl IncrementalAnalysisService {
             .map(|(file, content_hash, metadata, _, named)| {
                 let declared_keys = metadata.extract_owned_keys(&metadata);
                 let declared = declared_in(&metadata);
+                let bounds = named_in_bounds(&metadata);
                 merged_codebase.extend(metadata);
-                (file.id, content_hash, declared_keys, named, declared)
+                (file.id, content_hash, declared_keys, named, declared, bounds)
             })
             .collect();
         merged_codebase.apply_patches_pass();
@@ -2366,7 +2377,9 @@ impl IncrementalAnalysisService {
         let merged_aliases =
             merged_codebase.class_like_alias_declarations().map(|(alias, _, span)| (alias, span.file_id)).collect();
         let mut file_states: HashMap<FileId, Shared<FileState>> = HashMap::default();
-        for (file_id, content_hash, mut entry_keys, named_namespace_classes, declared_class_likes) in staged {
+        for (file_id, content_hash, mut entry_keys, named_namespace_classes, declared_class_likes, named_in_bounds) in
+            staged
+        {
             retain_owned_keys(&mut entry_keys, file_id, &merged_codebase, &merged_aliases);
             file_states.insert(
                 file_id,
@@ -2387,6 +2400,7 @@ impl IncrementalAnalysisService {
                     reaches_extension: false,
                     named_namespace_classes,
                     declared_class_likes,
+                    named_in_bounds,
                 }),
             );
         }
@@ -2762,7 +2776,11 @@ impl IncrementalAnalysisService {
             .flat_map(|((_, metadata, _, _), _)| metadata.class_likes.keys())
             .map(|name| mago_word::ascii_lowercase_word(name.as_bytes()))
             .collect();
-        let bounding = files_with_a_refused_bound(&self.codebase, &declared_class_likes);
+        let bounding = files_with_a_refused_bound(
+            &self.codebase,
+            unchanged_file_ids.iter().filter_map(|file_id| self.file_states.get(file_id)),
+            &declared_class_likes,
+        );
         naming_removed.extend(unchanged_file_ids.iter().copied().filter(|file_id| bounding.contains(file_id)));
         let rescanned: HashSet<FileId> = scans.iter().map(|((file_id, _, _, _), _)| *file_id).collect();
         let namespace_classes = self.namespace_classes_of(
@@ -3198,6 +3216,7 @@ impl IncrementalAnalysisService {
                         reaches_extension: false,
                         named_namespace_classes: named_by_file.remove(&file_id).unwrap_or_default(),
                         declared_class_likes: declared_in(&metadata),
+                        named_in_bounds: named_in_bounds(&metadata),
                     },
                 );
             }
@@ -3524,6 +3543,7 @@ impl IncrementalAnalysisService {
                     reaches_extension: false,
                     named_namespace_classes: named_by_file.remove(&file_id).unwrap_or_default(),
                     declared_class_likes: declared_in(&metadata),
+                    named_in_bounds: named_in_bounds(&metadata),
                 },
             );
         }
@@ -4434,37 +4454,69 @@ fn scanned_class_likes(new_file_scans: &[(FileId, CodebaseMetadata)]) -> WordSet
 
 /// The file of each populated PHP# declaration in `codebase` whose bound names a type that population left missing and
 /// that `declared`, the lowercase names of the class-likes a scan just declared, now holds: such a bound was refused,
-/// spec section 11, and only a scan of its file reads the bound again. The names compare in lowercase, since the type
-/// is missing from `codebase`, which keys it as a plain PHP class-like.
-fn files_with_a_refused_bound(codebase: &CodebaseMetadata, declared: &WordSet) -> HashSet<FileId> {
+/// spec section 11, and only a scan of its file reads the bound again. Only the declarations of the files of `states`
+/// whose bounds name one of `declared` are read. The names compare in lowercase, since the type is missing from
+/// `codebase`, which keys it as a plain PHP class-like.
+fn files_with_a_refused_bound<'state>(
+    codebase: &CodebaseMetadata,
+    states: impl IntoIterator<Item = &'state Shared<FileState>>,
+    declared: &WordSet,
+) -> HashSet<FileId> {
     // A bound population refused for a missing type is the refused type, and a bound the checker refuses stays refused.
     let names_a_declared_type = |template: &GenericTemplate| {
         !template.bound_refused
             && template.constraint.types.iter().all(|atomic| matches!(atomic, TAtomic::Error))
-            && template.written_bound.as_ref().is_some_and(|bound| {
-                bound.type_union.get_all_child_nodes().into_iter().any(|node| {
-                    matches!(
-                        node,
-                        TypeRef::Atomic(TAtomic::Reference(TReference::Symbol { name, .. }))
-                            if declared.contains(&mago_word::ascii_lowercase_word(name.as_bytes()))
-                    )
-                })
-            })
+            && written_bound_names(template).any(|name| declared.contains(&name))
     };
-    let classes = codebase
-        .class_likes
-        .values()
-        .filter(|class| class.flags.is_sharp() && class.flags.is_populated())
-        .filter(|class| class.template_types.values().any(names_a_declared_type))
-        .map(|class| class.span.file_id);
-    let functions = codebase
-        .function_likes
-        .values()
-        .filter(|function| function.flags.is_sharp() && function.flags.is_populated())
-        .filter(|function| function.template_types.values().any(names_a_declared_type))
-        .map(|function| function.span.file_id);
+    let mut files = HashSet::default();
+    for state in states.into_iter().filter(|state| state.named_in_bounds.iter().any(|name| declared.contains(name))) {
+        let classes = state
+            .entry_keys
+            .class_like_names
+            .iter()
+            .filter_map(|name| codebase.class_likes.get(name))
+            .filter(|class| class.flags.is_sharp() && class.flags.is_populated())
+            .filter(|class| class.template_types.values().any(names_a_declared_type))
+            .map(|class| class.span.file_id);
+        let functions = state
+            .entry_keys
+            .function_like_keys
+            .iter()
+            .filter_map(|key| codebase.function_likes.get(key))
+            .filter(|function| function.flags.is_sharp() && function.flags.is_populated())
+            .filter(|function| function.template_types.values().any(names_a_declared_type))
+            .map(|function| function.span.file_id);
+        files.extend(classes.chain(functions));
+    }
 
-    classes.chain(functions).collect()
+    files
+}
+
+/// Each class-like a written bound of `metadata`'s PHP# class-likes and function-likes names, in lowercase, once each.
+fn named_in_bounds(metadata: &CodebaseMetadata) -> Vec<Word> {
+    let classes = metadata.class_likes.values().filter(|class| class.flags.is_sharp());
+    let functions = metadata.function_likes.values().filter(|function| function.flags.is_sharp());
+    let mut named: Vec<Word> = classes
+        .flat_map(|class| class.template_types.values())
+        .chain(functions.flat_map(|function| function.template_types.values()))
+        .flat_map(written_bound_names)
+        .collect();
+    named.sort_unstable();
+    named.dedup();
+
+    named
+}
+
+/// Each class-like `template`'s written bound names by a reference population left as written, in lowercase.
+fn written_bound_names(template: &GenericTemplate) -> impl Iterator<Item = Word> + '_ {
+    let nodes = template.written_bound.iter().flat_map(|bound| bound.type_union.get_all_child_nodes());
+
+    nodes.filter_map(|node| match node {
+        TypeRef::Atomic(TAtomic::Reference(TReference::Symbol { name, .. })) => {
+            Some(mago_word::ascii_lowercase_word(name.as_bytes()))
+        }
+        _ => None,
+    })
 }
 
 /// A file's scan: the file, the hash of its contents, the metadata it declares, what the codebase scan plan captures of
