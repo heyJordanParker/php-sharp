@@ -150,8 +150,10 @@ jobs:
     steps:
       # As CHANGES' checkout explains. The engine builds from PHP's sources and the archives of the libraries
       # sharp/bin/build-mago builds on Linux, its install runs PEAR's, and ext/sharp reads sharp/mago/Cargo.toml's
-      # version. mago builds with the whole sharp/mago workspace, whose tests include sharp/composer's library and a
-      # benchmark/laws program, and the generators read .gdbinit. sharp/docker/run hashes the two Dockerfiles.
+      # version. build-mago hashes every tracked file configure reads, win32's three templates among them, to decide
+      # whether to configure again. mago builds with the whole sharp/mago workspace, whose tests include sharp/composer's
+      # library and a benchmark/laws program, and the generators read .gdbinit. sharp/docker/run hashes the two
+      # Dockerfiles.
       - name: git checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -174,6 +176,9 @@ jobs:
             /benchmark/laws/
             /buildconf
             /configure.ac
+            /win32/build/config.w32.h.in
+            /win32/build/config.w32.phpize.in
+            /win32/build/phpize.js.in
             /.gdbinit
             /build/
             /scripts/
@@ -361,6 +366,9 @@ jobs:
             /sharp/mago/Cargo.toml
             /buildconf
             /configure.ac
+            /win32/build/config.w32.h.in
+            /win32/build/config.w32.phpize.in
+            /win32/build/phpize.js.in
             /build/
             /scripts/
             /pear/
