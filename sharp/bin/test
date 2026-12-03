@@ -1204,9 +1204,11 @@ if $build && ! $mago; then
   part "sharp/bin/build-mago --bin"
   "$root/sharp/bin/build-mago" --bin --quiet
 fi
-mago="$build_dir/mago/debug/mago"
-if [[ ! -x $mago ]]; then
-  echo "$mago is missing. Run sharp/bin/build-mago first." >&2
+# The binary's path has a name of its own, so $mago stays the --mago flag add_cargo_tests reads after the pool's units
+# are added: staging run 47064426710 ran the path as that flag's test, which failed, and added no cargo-built unit (#1548).
+mago_executable="$build_dir/mago/debug/mago"
+if [[ ! -x $mago_executable ]]; then
+  echo "$mago_executable is missing. Run sharp/bin/build-mago first." >&2
   exit 1
 fi
 
@@ -1277,7 +1279,7 @@ add_examples() {
 
 # The code examples alone need neither the PHP# suite's Composer packages nor its compiled fixtures.
 if $examples; then
-  export TEST_MAGO_EXECUTABLE="$mago"
+  export TEST_MAGO_EXECUTABLE="$mago_executable"
   add_examples
   run_pool
   finish
@@ -1326,12 +1328,12 @@ fi
 # The compile runs alone, before the pool, so it takes every slot of the run: on one thread, as MAGO_THREADS gives each
 # test's mago, 11 of the Mac's 12 slots waited for it.
 part "mago compile, built from sharp/mago"
-if ! "$mago" --no-version-check --colors never --threads "$jobs" --workspace "$root/Zend/tests/sharp" compile; then
+if ! "$mago_executable" --no-version-check --colors never --threads "$jobs" --workspace "$root/Zend/tests/sharp" compile; then
   echo "mago compile refused a PHP# test fixture, and the engine runs only compiled files." >&2
   exit 1
 fi
 
-export TEST_MAGO_EXECUTABLE="$mago"
+export TEST_MAGO_EXECUTABLE="$mago_executable"
 
 # The PHP# suite runs in the four ways production runs the engine: without opcache, in opcache shared memory with each
 # test twice in one process, under the function JIT, which compiles each function of a file as the file loads, and
@@ -1414,7 +1416,7 @@ check_phpunit() {
   rm -rf "$project/vendor" "$project/.sharp"
   if ! composer install --no-interaction --no-progress --quiet --working-dir="$project" \
     || ! composer run-script --no-interaction post-autoload-dump --working-dir="$project" \
-    || ! PATH="$(dirname "$php"):$PATH" "$mago" --no-version-check --colors never --workspace "$project" compile; then
+    || ! PATH="$(dirname "$php"):$PATH" "$mago_executable" --no-version-check --colors never --workspace "$project" compile; then
     failed+=("the PHPUnit fixture's install, post-autoload-dump and compile")
     return
   fi
