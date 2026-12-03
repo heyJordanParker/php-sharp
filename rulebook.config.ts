@@ -14,6 +14,7 @@ export default defineConfig({
     'sharp/block-plumbing-commits': 'error',
     'sharp/block-auto-merge-off': 'error',
     'sharp/block-intake-shell-writes': 'error',
+    'sharp/block-deferred-log-lines': 'error',
     'sharp/require-utility-builds': 'error',
     'sharp/require-bounded-scripts': 'error',
     'sharp/require-one-thread-mago': 'error',

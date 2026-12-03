@@ -118,6 +118,13 @@ def require_one_in_progress(event: dict) -> None:
     for clause in misnamed_precedents(given.get("new_string", "") if tool == "Edit" else after):
         if clause not in (given.get("old_string", "") if tool == "Edit" else before):
             deny(precedent_refusal(clause))
+    # A red check's cause is the failed test its job's log prints: on 12-03 08:4x staging run 47067282589 was blamed on
+    # the batch's one pull request, from the run's CI_PASSED alone, and the log showed a setpgid race no pull request
+    # made (retro 06:2x-10:2x).
+    for ruling in re.findall(r"^- \[x\] ruling [^(\n]*\([^)\n]*red check[^\n]*", given.get("new_string", "") if tool == "Edit" else after, re.M):
+        if ruling not in (given.get("old_string", "") if tool == "Edit" else before) and " log" not in ruling.split("options:")[0]:
+            deny("A red check's ruling reads the failed job's log first: name it in `read:` (`gh run view <run> --log-failed`, "
+                 "or the job's log saved in the scratchpad) with the failed test's own line, before naming a cause.")
     require_ran_reads(event, given.get("new_string", "") if tool == "Edit" else after,
                       given.get("old_string", "") if tool == "Edit" else before)
     if proposed_red_checks(after) > proposed_red_checks(before):
