@@ -327,6 +327,12 @@ dhat = { workspace = true, optional = true }
 schemars = { workspace = true }
 workspace-hack = { version = "0.1", path = "crates/workspace-hack" }
 
+[[bin]]
+name = "mago"
+path = "src/main.rs"
+# No unit test lives in src/main.rs, so no bin test binary builds. A unit test added there removes this line.
+test = false
+
 # Each crate's integration test takes the crate's name, so `cargo test --workspace --test mago` builds this one alone.
 [[test]]
 name = "mago"
