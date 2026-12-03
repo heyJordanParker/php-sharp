@@ -1,0 +1,15 @@
+namespace Tests;
+
+import Demo.Shop;
+import Sharp.IO.Console;
+
+// PHP# creates an object with new.
+public class New
+{
+    public New(private Console console) { }
+
+    public void main()
+    {
+        this.console.writeLine(`${Shop.run(4)}`);
+    }
+}

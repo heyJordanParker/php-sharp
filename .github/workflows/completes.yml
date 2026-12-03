@@ -1,9 +1,11 @@
 name: Spec guard
-# pull_request_target runs this file as the base branch has it, so a pull request can't change or skip these jobs.
 # Each job checks the pull request's merge commit out as data and runs only the base commit's sharp/bin/spec on it,
-# with a read-only token and no secrets. No file of the pull request runs, which is what makes pull_request_target safe.
+# with a read-only token and no secrets. It runs on pull_request, as every other required check runs the pull request's
+# own workflow file: it needs no secret, and GitHub's policy for public repositories blocks the trigger that runs the
+# base branch's copy, which failed every run of this file from 12-02 23:50 at startup (#1521). A pull request that changed these jobs lands only
+# with REVIEW, the reading of its whole diff.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited, synchronize, reopened]
     branches:
       - master

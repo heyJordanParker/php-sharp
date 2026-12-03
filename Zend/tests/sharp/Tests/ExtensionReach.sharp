@@ -1,0 +1,16 @@
+namespace Tests;
+
+import Extended.Ticket;
+import Sharp.IO.Console;
+
+// Any code extends Class<T>, whose own members win, takes an extension's receiver by ref to change it in place, and an
+// extension reaches an internal member of its namespace.
+public class ExtensionReach
+{
+    public ExtensionReach(private Console console) { }
+
+    public void main()
+    {
+        this.console.writeLine(Ticket.run());
+    }
+}
