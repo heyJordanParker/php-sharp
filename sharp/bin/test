@@ -917,6 +917,10 @@ export SKIP_IO_CAPTURE_TESTS=1
 export STACK_LIMIT_DEFAULTS_CHECK=1
 export RUN_RESOURCE_HEAVY_TESTS=1
 
+# The seconds each test runs under: run-tests.php's --set-timeout for a .phpt test, and run_programs' limit for a
+# program.
+test_timeout=120
+
 # The modes the tests run in, each a name and run-tests' options for it.
 modes=()
 mode_options=()
@@ -987,8 +991,12 @@ conflict_keys() {
 # A program whose output differs fails with a diff, as run-tests.php prints a .phpt test's, and so does one with no
 # .run.stdout. With --bless, the run without opcache writes what it printed into its .run.stdout instead. It writes a
 # `RESULT<TAB>path` line for each program to the results file, and its time to the JUnit file, as run-tests.php does.
+# A program runs under the limit run-tests.php's --set-timeout gives a .phpt test, and one still running at it fails,
+# as a .phpt test does. perl runs it as its child, on macOS and in the sharp/docker image's Debian, whose perl-base
+# every install holds, and at the limit sends it SIGKILL and exits 142: the engine takes SIGALRM itself, as its own
+# time limit's signal, and ended the program with "Maximum execution time of 0 seconds exceeded".
 run_programs() {
-  local m=$1 junit=$2 results=$3 test expected output wanted started took result repeats=1 copy diff
+  local m=$1 junit=$2 results=$3 test expected output wanted started took result repeats=1 copy diff status
   local options=() cases=''
   shift 3
   read -r -a options <<< "${mode_options[m]}"
@@ -1002,11 +1010,24 @@ run_programs() {
   for test; do
     expected="${test%.sharp}.run.stdout"
     started="${EPOCHREALTIME/[^0-9]/}"
-    (cd "$root" && "$php" -d opcache.jit=disable -d opcache.protect_memory=1 "${options[@]}" "$test") > "$output" || true
+    status=0
+    # shellcheck disable=SC2016 # The program is perl's, which reads its own arguments.
+    (cd "$root" && exec perl -e '
+      my $limit = shift;
+      my $pid = fork // die "fork: $!\n";
+      if (!$pid) { exec @ARGV or die "$ARGV[0]: $!\n" }
+      $SIG{ALRM} = sub { kill "KILL", $pid; waitpid $pid, 0; exit 142 };
+      alarm $limit;
+      waitpid $pid, 0;
+      exit($? & 127 ? 128 + ($? & 127) : $? >> 8);' "$test_timeout" \
+      "$php" -d opcache.jit=disable -d opcache.protect_memory=1 "${options[@]}" "$test") > "$output" || status=$?
     took=$((${EPOCHREALTIME/[^0-9]/} - started))
     result=PASSED
     diff=''
-    if $bless && ((m == 0)); then
+    if ((status == 142)); then
+      diff="** ERROR: $test was still running after $test_timeout s, the limit each test runs under, and was stopped. **"
+      result=FAILED
+    elif $bless && ((m == 0)); then
       cp "$output" "$root/$expected"
       echo "WROTE $expected"
     elif [[ ! -f $root/$expected ]]; then
@@ -1115,7 +1136,7 @@ add_test_units() {
           --offline \
           --show-diff \
           --show-slow 1000 \
-          --set-timeout 120 \
+          --set-timeout "$test_timeout" \
           "${options[@]}" "${group[@]}"
       fi
       unit_junit[unit]="$TMPDIR/junit-$m-$l"
