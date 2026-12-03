@@ -82,6 +82,11 @@ jobs:
               | jq '[.[].jobs[] | select(.name == "LAND" and .status == "completed")] | length')
             ((ended > 0))
           }
+          # Names a pull request the batch leaves out, and why, in the log and in the run's job summary.
+          leaves_out() {
+            echo "$1"
+            echo "- $1" >> "$GITHUB_STEP_SUMMARY"
+          }
           # The newest version whose GitHub release is public. A tag whose release stayed a draft never shipped.
           public_version() {
             gh release list --limit 1000 --json tagName,isDraft --jq '.[] | select(.isDraft | not) | .tagName' \
@@ -243,15 +248,26 @@ jobs:
           # since the merge commit that lands is never reviewed again: only the queue reads it (#1328).
           gh pr list --base master --state open --limit 200 \
             --json number,headRefOid,headRefName,headRepositoryOwner,title,isDraft,autoMergeRequest,statusCheckRollup \
-            | jq -r --args 'def passed($checks; $name):
-                  [$checks[] | select((.name // .context) == $name) | (.conclusion // .state)] | length > 0 and all(. == "SUCCESS");
-                .[] | select(.autoMergeRequest != null and (.isDraft | not))
-                | .statusCheckRollup as $checks
-                | select(all($ARGS.positional[]; passed($checks; .)))
-                | [.number, .headRefOid, .headRepositoryOwner.login, .headRefName,
-                    (if passed($checks; "REVIEW") then "reviewed" else "unreviewed" end), .title] | @tsv' "${required[@]}" \
-            | sort -n > checked.tsv
-          awk -F '\t' '$5 != "reviewed" { print "#" $1 " waits for its review at " $2 "." }' checked.tsv
+            > pulls.json
+          # A check run not yet completed has an empty conclusion, so its status names its state.
+          # shellcheck disable=SC2016 # checks is a jq program, whose $ names are jq's.
+          checks='def state: if (.conclusion // "") != "" then .conclusion else .state // .status end;
+            def states($checks; $name): [$checks[] | select((.name // .context) == $name) | state];
+            def passed($checks; $name): states($checks; $name) | length > 0 and all(. == "SUCCESS");
+            def unmet($checks): [$ARGS.positional[] as $name | states($checks; $name)
+              | if length == 0 then "\($name) has no run"
+                elif all(. == "SUCCESS") then empty
+                else "\($name) is \(map(select(. != "SUCCESS")) | unique | join(" and "))" end];
+            sort_by(.number) | .[] | select(.autoMergeRequest != null and (.isDraft | not)) | .statusCheckRollup as $checks'
+          jq -r --args "$checks"' | select(unmet($checks) == [])
+            | [.number, .headRefOid, .headRepositoryOwner.login, .headRefName,
+                (if passed($checks; "REVIEW") then "reviewed" else "unreviewed" end), .title] | @tsv' \
+            "${required[@]}" < pulls.json > checked.tsv
+          while IFS= read -r line; do
+            leaves_out "$line"
+          done < <(jq -r --args "$checks"' | unmet($checks) as $unmet | select($unmet != [])
+            | "#\(.number) waits: \($unmet | join(", ")) at \(.headRefOid)."' "${required[@]}" < pulls.json
+            awk -F '\t' '$5 != "reviewed" { print "#" $1 " waits for its review at " $2 "." }' checked.tsv)
           awk -F '\t' -v OFS='\t' '$5 == "reviewed" { print $1, $2, $3, $4, $6 }' checked.tsv > ready.tsv
           if $retry; then
             only=$(awk -F '\t' 'NR == FNR { held[$1] = $2; next } held[$1] == $2 { print $1 }' failed-batch.tsv ready.tsv \
@@ -286,7 +302,7 @@ jobs:
             fi
             if gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" --paginate --jq '.[].body' \
               | grep -qF "<!-- queue: failed alone at $head on $master -->"; then
-              echo "#$number failed alone at $head on $master, so it waits for a new head or a new master."
+              leaves_out "#$number failed alone at $head on $master, so it waits for a new head or a new master."
               continue
             fi
             # The merge runs against the merge base GitHub computes on its servers, with git merge-tree, the merge
@@ -299,7 +315,7 @@ jobs:
             git fetch --quiet --no-tags --depth=1 origin "+$master:refs/remotes/origin/master" \
               "+refs/pull/$number/head:refs/queue/$number" "$base"
             if [[ $(git rev-parse "refs/queue/$number") != "$head" ]]; then
-              echo "#$number's head moved past $head, the commit its checks passed on, so it waits for its new checks."
+              leaves_out "#$number's head moved past $head, the commit its checks passed on, so it waits for its new checks."
               continue
             fi
             if ((${#batch[@]} == 0)); then
@@ -334,6 +350,7 @@ jobs:
               echo "git merge-tree failed on #$number with exit $status." >&2
               exit "$status"
             fi
+            leaves_out "#$number conflicts at $head with master or a pull request merged ahead of it, so this batch leaves it out."
             marker="<!-- queue: conflicts at $head -->"
             if ! gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" --paginate --jq '.[].body' | grep -qF "$marker"; then
               gh pr comment "$number" --body "This pull request conflicts with master or with a pull request merged ahead of it in the queue's batch, so the queue left it out. Make it again on master.
