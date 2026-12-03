@@ -37,9 +37,14 @@ export default defineRule({
       Command(command) {
         // A command ssh runs on the Studio is one string the parser never splits, so a `timeout` over the limit inside
         // it passed: the CI lane's four release builds ran as `timeout 1500 bash -c "… build.sh …"` (12-03 22:3xZ).
+        // A script it starts with no timeout passed the same way: the engine lane's `zsh rounds.sh` ran past 5 minutes on
+        // the Studio (12-03 23:4xZ).
         if (name(command.program) === 'ssh') {
-          const limits = [...command.argv.join(' ').matchAll(/\btimeout\s+(?:-[sk]\s+\S+\s+)*(\d+(?:\.\d+)?[smh]?)\b/g)]
-          if (limits.some(([, value]) => (seconds(value!) ?? 0) > LIMIT)) context.report({ node: command })
+          const remote = command.argv.join(' ')
+          const limits = [...remote.matchAll(/\btimeout\s+(?:-[sk]\s+\S+\s+)*(\d+(?:\.\d+)?[smh]?)\b/g)]
+          const runsScript = /(?:^|[;&|'"]\s*|\b(?:ba|z)?sh\s+)[^\s;&|'"]*\.sh\b/.test(remote)
+          const unbounded = runsScript && limits.length === 0
+          if (unbounded || limits.some(([, value]) => (seconds(value!) ?? 0) > LIMIT)) context.report({ node: command })
         }
         const { rest, bounded } = unbounded(started(command.program, command.args, command.argv).argv)
         const inner = started(rest[0] ?? '', rest.slice(1), rest).argv
