@@ -514,7 +514,9 @@ fn too_wide(files: &[(&'static str, &'static str)]) -> Vec<String> {
 
     project_errors(
         files,
-        |codebase, references| mago_analyzer::too_wide_members(codebase, references.into(), &test_files),
+        |codebase, references| {
+            mago_analyzer::too_wide_members(codebase, references.into(), &test_files).issues(codebase)
+        },
         |issue| format!("{} | {}", issue.message, issue.help.as_deref().unwrap_or_default()),
     )
 }
@@ -526,7 +528,7 @@ fn unused_classes(files: &[(&'static str, &'static str)]) -> Vec<String> {
 
     project_errors(
         files,
-        |codebase, references| mago_analyzer::unused_classes(codebase, references.into(), &test_files),
+        |codebase, references| mago_analyzer::unused_classes(codebase, references.into(), &test_files).issues(codebase),
         |issue| issue.message.clone(),
     )
 }
@@ -1531,6 +1533,7 @@ fn a_framework_reaches_a_public_member_of_an_internal_base_through_the_interface
             files,
             |codebase, references| {
                 mago_analyzer::too_wide_members(codebase, references.into(), &test_files)
+                    .issues(codebase)
                     .into_iter()
                     .filter(|issue| issue.code.as_deref() == Some("internal-access"))
                     .collect()
