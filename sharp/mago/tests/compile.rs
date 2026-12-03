@@ -6170,6 +6170,41 @@ fn a_scan_creates_no_hosts_store() {
     assert_eq!(hosts_stores(cache.path()), 0, "{}", printed(&scanned));
 }
 
+/// A compile with an extension host keeps the `root` file that names its project in the project's hosts store, so once
+/// the project's folder is deleted, the next project's first compile deletes the store, as it deletes the store of a
+/// project compiled without a host.
+#[test]
+fn a_compile_with_a_host_keeps_the_root_its_store_is_collected_by() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let hosted = project(ORDER, MONEY);
+    write(hosted.path(), "tools/host.php", HOST_READING_THE_COMPILED_FILE);
+    write(
+        hosted.path(),
+        "mago.toml",
+        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.reader]\nfile = \"tools/host.php\"\n",
+    );
+    let cache = tempfile::tempdir().unwrap();
+    let compiled = process::output(command(hosted.path(), "never").env("XDG_CACHE_HOME", cache.path())).unwrap();
+    assert!(compiled.status.success(), "{}", printed(&compiled));
+    let stores: Vec<PathBuf> = std::fs::read_dir(cache.path().join("mago/hosts"))
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect();
+    let [store] = stores.as_slice() else { panic!("the compile made one hosts store: {stores:?}") };
+    let named = std::fs::read_to_string(store.join("root")).expect("the hosts store names its project");
+    assert_eq!(Path::new(&named).canonicalize().unwrap(), hosted.path().canonicalize().unwrap());
+    drop(hosted);
+    let next = project(ORDER, MONEY);
+
+    let next_compiled = process::output(command(next.path(), "never").env("XDG_CACHE_HOME", cache.path())).unwrap();
+
+    assert!(next_compiled.status.success(), "{}", printed(&next_compiled));
+    assert!(!store.exists(), "the store of the deleted project is gone");
+}
+
 /// A scan-only run after a compile and a body edit restores the analysis the compile kept and rescans the edited file
 /// alone, and its before-analysis hook reads the codebase a scan from scratch gives, every class's parents included,
 /// and it reports what that scan reports, none of the compile's analysis errors.
