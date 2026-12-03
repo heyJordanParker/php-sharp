@@ -598,6 +598,7 @@ dependencies = [
  "allocator-api2",
  "blink-alloc",
  "hashbrown",
+ "mago-hash",
  "workspace-hack",
 ]
 
@@ -605,10 +606,10 @@ dependencies = [
 name = "mago-database"
 version = "0.0.0"
 dependencies = [
- "foldhash",
  "glob",
  "globset",
  "libc",
+ "mago-hash",
  "memchr",
  "notify",
  "rayon",
@@ -617,6 +618,14 @@ dependencies = [
  "walkdir",
  "workspace-hack",
  "xxhash-rust",
+]
+
+[[package]]
+name = "mago-hash"
+version = "0.0.0"
+dependencies = [
+ "foldhash",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -632,8 +641,8 @@ name = "mago-reporting"
 version = "0.0.0"
 dependencies = [
  "blake3",
- "foldhash",
  "mago-database",
+ "mago-hash",
  "mago-span",
  "mago-text-edit",
  "regex",
