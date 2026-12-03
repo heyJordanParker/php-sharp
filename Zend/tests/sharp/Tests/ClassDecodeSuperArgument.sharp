@@ -1,0 +1,17 @@
+namespace Tests;
+
+import InheritedFields.Uploads;
+import Sharp.IO.Console;
+
+// Json.parse<T> and Json.encode, spec section 10, read a property a parent's constructor sets through the main
+// constructor's `: super(…)` once, by the parameter of its name, so the main constructor builds it.
+public class ClassDecodeSuperArgument
+{
+    public ClassDecodeSuperArgument(private Console console) { }
+
+    public void main()
+    {
+        this.console.writeLine(Uploads.decoded());
+        this.console.writeLine(Uploads.encoded());
+    }
+}

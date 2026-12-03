@@ -1,0 +1,21 @@
+namespace Tests;
+
+import Shown.Labels;
+import Sharp.IO.Console;
+
+// PHP# a template shows a union of int, float, string and bool, each value as its own type shows.
+public class TemplateUnions
+{
+    public TemplateUnions(private Console console) { }
+
+    public void main()
+    {
+        this.console.writeLine(Labels.of(5));
+        this.console.writeLine(Labels.of("five"));
+        this.console.writeLine(Labels.flag(true));
+        this.console.writeLine(Labels.flag(false));
+        this.console.writeLine(Labels.flag(3));
+        this.console.writeLine(Labels.counted(1.5));
+        this.console.writeLine(Labels.counted(2));
+    }
+}

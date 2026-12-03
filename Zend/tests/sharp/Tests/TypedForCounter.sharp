@@ -1,0 +1,17 @@
+namespace Tests;
+
+import Demo.Nulls;
+import Sharp.IO.Console;
+
+// PHP# for loops declare their counter with its type written.
+public class TypedForCounter
+{
+    public TypedForCounter(private Console console) { }
+
+    public void main()
+    {
+        const nulls = new Nulls();
+        this.console.writeLine(`int(${nulls.countTo(4)})`);
+        this.console.writeLine(`int(${nulls.countTo(0)})`);
+    }
+}

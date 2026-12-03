@@ -1,0 +1,6 @@
+Err: customerId: expected int, got string 'abc'; plan_code: missing
+Ok: 7 pro
+Ok: 42
+Err: Int.parse: "x" is not an int
+NULL
+LogicException: Int.parse: "x" is not an int

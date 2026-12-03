@@ -1,0 +1,18 @@
+bool(true)
+array(2) {
+  ["name"]=>
+  string(7) "shipped"
+  ["sequence"]=>
+  int(7)
+}
+bool(true)
+bool(true)
+{} true
+[] true
+{"counts":{},"lines":[]} true
+{"0":"a","1":"b"} true
+{"#red":1} true
+{"id":7,"tags":["new","vip"],"at":{"x":2}} true
+{"shelves":{"7":"top","8":"floor"},"labels":["fragile","dry"],"status":"draft"} true
+1.0 true
+"a/é \u003Cb\u003E" true
