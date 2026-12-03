@@ -5963,6 +5963,98 @@ fn a_compile_with_an_extension_host_after_a_body_edit_gives_what_a_full_compile_
     assert_eq!(compiled_keys(seeded.path()), compiled_keys(fresh.path()));
 }
 
+/// An extension host whose before-analysis hook says `App\Entry` reaches `App\Unused`, as a framework that creates a
+/// class by its configuration does.
+const HOST_REACHING_THE_UNUSED_CLASS: &str = r#"<?php
+
+declare(strict_types=1);
+
+use Mago\Sdk\Analyzer\BeforeAnalysisContext;
+use Mago\Sdk\Analyzer\BeforeAnalysisHook;
+use Mago\Sdk\Analyzer\Plugin;
+use Mago\Sdk\Analyzer\PluginDefinition;
+use Mago\Sdk\Analyzer\PluginRegistry;
+use Mago\Sdk\Extension;
+use Mago\Sdk\Worker;
+
+final class ReachesTheUnusedClass implements Plugin, BeforeAnalysisHook
+{
+    public function getDefinition(): PluginDefinition
+    {
+        return new PluginDefinition('reaches-the-unused-class', 'Reaches the unused class', 'Reaches App\Unused.');
+    }
+
+    public function register(PluginRegistry $registry): void
+    {
+        $registry->registerBeforeAnalysisHook($this);
+    }
+
+    public function beforeAnalysis(BeforeAnalysisContext $context): void
+    {
+        $context->references->add('App\Entry', 'App\Unused');
+    }
+}
+
+(new Worker(new Extension('framework', 'Framework', '0.0.0', analyzerPlugins: [new ReachesTheUnusedClass()])))->run();
+"#;
+
+/// An application, a package whose `composer.json` says `"type": "project"`, whose `app/Unused.sharp` declares a class
+/// nothing uses and whose method returns `value`, with `HOST_REACHING_THE_UNUSED_CLASS` enabled when `hosted`.
+fn project_with_an_unused_class(hosted: bool) -> tempfile::TempDir {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let host = "\n[extension-hosts.framework]\nfile = \"tools/host.php\"\n";
+    write(
+        root,
+        "mago.toml",
+        &format!(
+            "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n{}",
+            if hosted { host } else { "" }
+        ),
+    );
+    write(root, "composer.json", "{\"type\": \"project\", \"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}}\n");
+    write(root, "composer.lock", "{}\n");
+    write(root, "tools/host.php", HOST_REACHING_THE_UNUSED_CLASS);
+    unused_class_returning(root, 1);
+    directory
+}
+
+/// Writes `app/Unused.sharp`, whose class's method returns `value`.
+fn unused_class_returning(root: &Path, value: i32) {
+    write(
+        root,
+        "app/Unused.sharp",
+        &format!("namespace App;\n\npublic class Unused\n{{\n    public static int total() => {value};\n}}\n"),
+    );
+}
+
+/// The hosts' rules only report, spec section 27, so a host whose before-analysis hook reaches a class changes none of
+/// PHP#'s own issues: the class nothing in the application uses is refused with the host as without it, on a fresh tree
+/// and after a body edit, whose compile restores the analysis with the host the first compile kept.
+#[test]
+fn a_host_that_reaches_a_class_nothing_uses_leaves_the_compile_s_own_issues_as_they_are() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let hosted = project_with_an_unused_class(true);
+    let plain = project_with_an_unused_class(false);
+
+    for value in [1, 2] {
+        unused_class_returning(hosted.path(), value);
+        unused_class_returning(plain.path(), value);
+
+        let with_host = compile_lines(hosted.path());
+        let without_host = compile_lines(plain.path());
+
+        assert!(
+            issue_lines(&without_host).iter().any(|line| line.contains("unused-class: Nothing uses `Unused`")),
+            "{}",
+            printed(&without_host)
+        );
+        assert_eq!(issue_lines(&with_host), issue_lines(&without_host), "{}", printed(&with_host));
+        assert_eq!(with_host.status.code(), without_host.status.code(), "{}", printed(&with_host));
+    }
+}
+
 /// An extension host whose before-analysis hook writes, to `parents.log`, each class of `App` with its parent classes,
 /// as a host that writes a manifest from the codebase does.
 const HOST_RECORDING_THE_PARENTS: &str = r#"<?php
