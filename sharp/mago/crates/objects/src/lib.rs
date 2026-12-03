@@ -20,10 +20,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
+use std::sync::RwLock;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
 use mago_hash::HashSet;
+use memmap2::Mmap;
 
 /// The start of the name of a file [`Objects`] writes before it renames it to its object's name.
 const TEMPORARY_PREFIX: &str = "tmp_obj_";
@@ -201,10 +203,12 @@ const PACK_VERSION: u32 = 2;
 /// A pack of a store, as Git's packfile holds a store's objects in one file, with an index of where each one starts.
 ///
 /// It is Git's format without its compression and its deltas, with 32-byte BLAKE3 IDs, 64-bit offsets, and its numbers
-/// little-endian, as the compiled files' headers keep theirs.
+/// little-endian, as the compiled files' headers keep theirs. The pack's file is mapped once it opens, as Git maps its
+/// packs, so a read copies an object's content from the mapping with no call to the system.
 #[derive(Debug)]
 struct Pack {
-    file: fs::File,
+    /// The pack's file, mapped.
+    map: Mmap,
     /// The ID of each object the pack holds, in ID order, with the offset of its entry in the pack.
     entries: Vec<(ObjectId, u64)>,
     /// The pack's file and its index's file.
@@ -233,8 +237,12 @@ impl Pack {
             ));
         }
         let pack = index.with_extension("pack");
+        let file = fs::File::open(&pack)?;
+        // SAFETY: a pack's file is never written or truncated once it is in the store's pack folder: a batch and a repack
+        // each write a new file and rename it in, and a repack's delete of an old one leaves its mapping readable.
+        let map = unsafe { Mmap::map(&file)? };
 
-        Ok(Self { file: fs::File::open(&pack)?, entries, paths: [pack, index.to_path_buf()] })
+        Ok(Self { map, entries, paths: [pack, index.to_path_buf()] })
     }
 
     /// The kind and content of the object `id`, when the pack holds it.
@@ -242,35 +250,14 @@ impl Pack {
         let Ok(found) = self.entries.binary_search_by_key(&id, |(entry, _)| *entry) else {
             return Ok(None);
         };
-        let offset = self.entries[found].1;
-        // Every entry is followed by at least the pack's 32-byte trailer, so its whole header is in the next 16 bytes.
-        let mut header = [0; 16];
-        read_at(&self.file, &mut header, offset)?;
         let invalid = || io::Error::new(io::ErrorKind::InvalidData, format!("object {id} of a pack is damaged"));
-        let (kind, size, header_length) = parse_entry_header(&header).ok_or_else(invalid)?;
-        let mut content = vec![0; usize::try_from(size).map_err(|_| invalid())?];
-        read_at(&self.file, &mut content, offset + to_u64(header_length))?;
+        let offset = usize::try_from(self.entries[found].1).map_err(|_| invalid())?;
+        let entry = self.map.get(offset..).ok_or_else(invalid)?;
+        let (kind, size, header_length) = parse_entry_header(entry).ok_or_else(invalid)?;
+        let size = usize::try_from(size).map_err(|_| invalid())?;
+        let content = entry.get(header_length..header_length + size).ok_or_else(invalid)?;
 
-        Ok(Some((kind, content)))
-    }
-}
-
-/// Fills `buffer` from `file` at `offset`, leaving the file's position as it was, so the readers of a pack share it.
-fn read_at(file: &fs::File, buffer: &mut [u8], offset: u64) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::FileExt::read_exact_at(file, buffer, offset)
-    }
-    #[cfg(windows)]
-    {
-        let mut read = 0;
-        while read < buffer.len() {
-            match std::os::windows::fs::FileExt::seek_read(file, &mut buffer[read..], offset + to_u64(read))? {
-                0 => return Err(io::ErrorKind::UnexpectedEof.into()),
-                count => read += count,
-            }
-        }
-        Ok(())
+        Ok(Some((kind, content.to_vec())))
     }
 }
 
@@ -334,15 +321,15 @@ fn parse_entry_header(bytes: &[u8]) -> Option<(Kind, u64, usize)> {
 #[derive(Debug)]
 pub struct Objects {
     folder: PathBuf,
-    /// The store's packs, read on the first read that needs them.
-    packs: Mutex<Option<Arc<[Pack]>>>,
+    /// The store's packs, read on the first read that needs them, which every read shares under the read lock.
+    packs: RwLock<Option<Arc<[Pack]>>>,
 }
 
 impl Objects {
     /// The store in `folder`, which a first write makes.
     #[must_use]
     pub fn at(folder: impl Into<PathBuf>) -> Self {
-        Self { folder: folder.into(), packs: Mutex::default() }
+        Self { folder: folder.into(), packs: RwLock::default() }
     }
 
     /// The store's folder.
@@ -389,7 +376,10 @@ impl Objects {
 
     /// The store's packs, as their indexes name them.
     fn packs(&self) -> io::Result<Arc<[Pack]>> {
-        let mut packs = self.packs.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(packs) = self.packs.read().unwrap_or_else(PoisonError::into_inner).as_ref() {
+            return Ok(Arc::clone(packs));
+        }
+        let mut packs = self.packs.write().unwrap_or_else(PoisonError::into_inner);
         if let Some(packs) = packs.as_ref() {
             return Ok(Arc::clone(packs));
         }
@@ -561,15 +551,13 @@ impl Objects {
         let mut ids: Vec<ObjectId> = reached.iter().copied().collect();
         ids.sort_unstable();
         let (pack_path, index_path) = self.write_pack(&ids, |id| self.read_any(id))?;
-        let old = self.packs()?;
-        *self.packs.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        let old: Vec<PathBuf> = self.packs()?.iter().flat_map(|pack| pack.paths.clone()).collect();
+        *self.packs.write().unwrap_or_else(PoisonError::into_inner) = None;
         let mut deleted = self.sweep(&HashSet::default())?.0;
-        for pack in old.iter() {
-            for path in &pack.paths {
-                if *path != pack_path && *path != index_path {
-                    fs::remove_file(path)?;
-                    deleted += 1;
-                }
+        for path in old {
+            if path != pack_path && path != index_path {
+                fs::remove_file(path)?;
+                deleted += 1;
             }
         }
 
@@ -760,7 +748,7 @@ impl Batch<'_> {
         drop(file);
         let entries: Vec<(ObjectId, u64)> = pack.entries.into_iter().collect();
         self.objects.install_pack(&self.path, &entries, trailer)?;
-        *self.objects.packs.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        *self.objects.packs.write().unwrap_or_else(PoisonError::into_inner) = None;
 
         Ok(())
     }
