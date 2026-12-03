@@ -3,7 +3,9 @@ set -euo pipefail
 
 # Builds sharp/mago as `cargo test --workspace` builds it, mago and every test binary in the dev profile, into
 # sharp/build/<os>-<arch>/mago, with the toolchain ext/sharp/rust-toolchain.toml pins, and the binary is the mago the
-# tests run, sharp/build/<os>-<arch>/mago/debug/mago. `--bin` builds that mago with one test, mago's tests/suite.rs, for
+# tests run, which build.json names: sharp/build/<os>-<arch>/mago/debug/mago. `--profile test-run` builds them all in
+# the test-run profile instead, as a CI run builds them once, so its mago is test-run/mago, and every test binary and
+# the doc tests run optimized (#1510). `--bin` builds that mago with one test, mago's tests/suite.rs, for
 # a run of no workspace test, as sharp/bin/test runs a .phpt file. A build with a test resolves every feature the
 # workspace's tests do, so each unit it builds is one of the workspace build's: `cargo build --bin mago` resolved
 # features without the tests' dev-dependencies, and compiled 129 of its 393 units apart from it (#847).
@@ -528,11 +530,13 @@ case $mode in
     cargo_in_target build --profile "$mode" --bin mago "$@" > "$messages.part.$$"
     ;;
   cargo-tests)
-    # Both runs run, and the build fails when either did.
+    # Both runs run, and the build fails when either did. Both build in the test-run profile, as CI builds the test
+    # binaries, so a CI run compiles no unit in the dev profile.
     failed=()
-    cargo_in_target test --workspace --doc -- --test-threads "$jobs" | messages_to_file || failed+=("the doc tests")
-    cargo_in_target test -p mago-codex --features property-tests -- --test-threads "$jobs" | messages_to_file \
-      || failed+=("mago-codex's property tests")
+    cargo_in_target test --profile test-run --workspace --doc -- --test-threads "$jobs" | messages_to_file \
+      || failed+=("the doc tests")
+    cargo_in_target test --profile test-run -p mago-codex --features property-tests -- --test-threads "$jobs" \
+      | messages_to_file || failed+=("mago-codex's property tests")
     if ((${#failed[@]})); then
       printf 'Failed: %s\n' "${failed[@]}" >&2
       exit 1
@@ -558,12 +562,10 @@ mv "$messages.part.$$" "$messages"
 # PHP# compiles the standard library once, as a release does: the mago this run built compiles sharp/composer, the
 # library's own package, into sharp/composer/.sharp, with the library's codex, which every project's compile reads in
 # place of the library's sources. The copies of the package sharp/bin/test and the mago tests install carry the folder.
+# The build's messages name the mago it wrote, in the profile the build chose.
 case $mode in
   tests | bin | test-run)
-    built="$target/debug/mago"
-    if [[ $mode == test-run ]]; then
-      built="$target/test-run/mago"
-    fi
+    built="$(sed -n '/"executable":"[^"]*\/mago"/{s/.*"executable":"\([^"]*\/mago\)".*/\1/p;q;}' "$messages")"
     (cd "$root/sharp/composer" \
       && "$record" "mago compile of the standard library" -- "$built" --no-version-check --threads "$jobs" compile)
     ;;

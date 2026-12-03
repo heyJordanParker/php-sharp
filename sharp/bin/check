@@ -471,7 +471,7 @@ gate_spec_guard() {
 }
 
 # MAGO_CHECKS, on this machine with the toolchain sharp/mago/Cargo.toml's rust-version names, as CI runs them on the
-# runner, then the Linux or macOS mago in the test-run profile, which plain-php runs.
+# runner, then the Linux test-run mago in the sharp/docker image, as image_mago runs it.
 no_notify() {
   local output
   if output=$(rustup run "$rust" cargo tree -p mago-sharp-bridge -e normal -i notify --locked 2>&1); then
@@ -563,8 +563,6 @@ workspace_hack() {
   rustup run "$rust" "$hakari" hakari generate --diff && rustup run "$rust" "$hakari" hakari manage-deps --dry-run
 }
 gate_mago_checks() {
-  local mago
-  mago="$root/sharp/build/$os-$(uname -m)/mago/test-run/mago"
   local -x CARGO_TARGET_DIR="$target"
   cd "$root/sharp/mago"
   step misspellings
@@ -596,22 +594,36 @@ gate_mago_checks() {
   # them all again, mago-prelude at opt-level 3 (#1394). No code sits behind #[cfg(debug_assertions)], which test-run
   # compiles out, so clippy lints every line.
   step env CARGO_BUILD_WARNINGS=deny rustup run "$rust" cargo clippy --profile test-run --workspace --all-targets --all-features --keep-going
-  # The test-run binary, which behaves as release's without its fat LTO, where the dev mago logs at DEBUG and reports a
-  # missing code that release never prints, as sharp/mago/Cargo.toml explains. sharp/bin/build-mago --test-run builds
-  # it into the checkout's one build folder.
-  if "$root/sharp/bin/build-mago" --test-run; then
-    # The PHP# standard library, with the sharp/harness interfaces its mago.toml includes, analyzes with no note. mago
-    # writes what it compiles into the workspace's .sharp folder, and sharp/bin/test reinstalls Zend/tests/sharp's copy of
-    # the library when it differs from sharp/composer, so the analysis runs on a copy in the run's folder, beside a copy
-    # of the harness its includes name, and leaves the source tree as it found it.
-    tar -C "$root/sharp" --exclude=.sharp -cf - composer harness | tar -C "$TMPDIR" -xf -
-    step "$mago" --colors never --workspace "$TMPDIR/composer" analyze --minimum-fail-level note
-    step "$mago" format --dry-run
-    step "$mago" lint
-    step "$mago" analyze
-  else
-    gate_passed=false
-  fi
+  # The PHP# standard library, with the sharp/harness interfaces its mago.toml includes, analyzes with no note. mago
+  # writes what it compiles into the workspace's .sharp folder, and sharp/bin/test reinstalls Zend/tests/sharp's copy of
+  # the library when it differs from sharp/composer, so the analysis runs on a copy in a folder of its own in
+  # sharp/build, which the image mounts, beside a copy of the harness its includes name, and leaves the source tree as
+  # it found it.
+  local copy
+  mkdir -p "$root/sharp/build"
+  copy="$(mktemp -d "$root/sharp/build/mago-checks.XXXXXX")"
+  tar -C "$root/sharp" --exclude=.sharp -cf - composer harness | tar -C "$copy" -xf -
+  step image_mago "${copy#"$root/"}/composer" --colors never analyze --minimum-fail-level note
+  rm -rf "$copy"
+  step image_mago sharp/mago format --dry-run
+  step image_mago sharp/mago lint
+  step image_mago sharp/mago analyze
+}
+# Runs the test-run mago, which behaves as release's without its fat LTO, where the dev mago logs at DEBUG and reports
+# a missing code that release never prints, as sharp/mago/Cargo.toml explains, from the checkout's folder $1. It runs
+# in the sharp/docker image, where BUILD_LINUX builds it and every test of a CI run runs it, so mago-checks builds no
+# mago of its own: the image's glibc is newer than an Ubuntu 24.04 runner's (#1510).
+image_mago() {
+  local folder=$1
+  shift
+  # shellcheck disable=SC2016 # The image's shell expands them.
+  "$root/sharp/docker/run" env ${MAGO_REPORTING_FORMAT:+"MAGO_REPORTING_FORMAT=$MAGO_REPORTING_FORMAT"} sh -c '
+    mago="/src/sharp/build/linux-$(uname -m)/mago/test-run/mago"
+    if [ ! -x "$mago" ]; then
+      echo "$mago is missing. Build it with sharp/docker/run sharp/bin/build-mago --profile test-run." >&2
+      exit 1
+    fi
+    cd "/src/$1" && shift && exec "$mago" "$@"' sh "$folder" "$@"
 }
 
 # The PHP# suite on the thread-safe engine, in the sharp/docker image, in the four modes, with the census, the
@@ -665,13 +677,14 @@ sharp_kinds() {
   sharp/docker/run php sharp/mago/scripts/regen-sharp-kinds.php Zend/zend_ast.h Zend/zend_language_parser.h \
     | diff -u sharp/mago/crates/sharp-bridge/src/kind.rs -
 }
-# The build reuses every unit of the mago sharp/bin/test built, and its build.json names the out_dir of the bridge it links.
-# `-p mago-sharp-bridge` resolves other features, so it built a second bridge and its dependencies beside it. A
-# MAGO_ENGINE in the environment names the engine that build linked, as BUILD_LINUX builds it first with --engine, so
-# build-mago links that one, where it would build the engine from nothing in a job that holds only its install.
+# The build reuses every unit of the test-run build BUILD_LINUX makes, as every cargo step of a CI run builds in the
+# test-run profile (#1510), and its build.json names the out_dir of the bridge it links. `-p mago-sharp-bridge`
+# resolves other features, so it built a second bridge and its dependencies beside it. A MAGO_ENGINE in the environment
+# names the engine that build linked, as BUILD_LINUX builds it first with --engine, so build-mago links that one, where
+# it would build the engine from nothing in a job that holds only its install.
 sharp_unit_header() {
   local line
-  sharp/docker/run env ${MAGO_ENGINE:+"MAGO_ENGINE=$MAGO_ENGINE"} sharp/bin/build-mago --quiet
+  sharp/docker/run env ${MAGO_ENGINE:+"MAGO_ENGINE=$MAGO_ENGINE"} sharp/bin/build-mago --profile test-run --quiet
   while read -r line; do
     if [[ $line == *'"reason":"build-script-executed"'* && $line == *mago-sharp-bridge* && $line =~ \"out_dir\":\"/src/([^\"]+)\" ]]; then
       diff -u ext/sharp/sharp_unit.h "${BASH_REMATCH[1]}/sharp_unit.h"
@@ -702,8 +715,8 @@ gate_mago_tests() {
   step sharp/bin/test --linux --mago
 }
 
-# PLAIN_PHP on this machine's own PHP, with the test-run mago mago-checks built, or that CI's PLAIN_PHP downloads
-# there. It installs heyjordanparker/mago-sharp from what git archive ships, the way Packagist ships it, and
+# PLAIN_PHP on this machine's own PHP, with the test-run mago sharp/bin/build-mago --test-run builds, or the one CI's
+# PLAIN_PHP downloads there from BUILD_LINUX. It installs heyjordanparker/mago-sharp from what git archive ships, the way Packagist ships it, and
 # heyjordanparker/php-sharp-composer from sharp/composer. A package that requires upstream's carthage-software/mago at
 # the release this checker left from, as an extension host does, installs no second checker, and one that requires a
 # later release installs nothing. Then mago runs on a one-class .sharp project, and sharp/phpunit's tests stop before a
@@ -712,7 +725,7 @@ composer_install() {
   local mago="$target/test-run/mago" version tree triple package="$TMPDIR/mago-sharp-package" project="$TMPDIR/project"
   local output
   if [[ ! -f $mago ]]; then
-    echo "$mago is missing. Run sharp/bin/check mago-checks first." >&2
+    echo "$mago is missing. Build it with sharp/bin/build-mago --test-run." >&2
     return 1
   fi
   php -v
@@ -830,15 +843,15 @@ gate_plain_php() {
 
 # SPEED: what proving and compiling cost, in counts no load changes, against master's newest green push run's,
 # as speed_baseline finds it: each law's Lean heartbeats, the law corpus's, and the instructions of a one-file edit, as
-# benchmark/speed.php explains. It measures the test-run mago that mago-checks builds, or that CI's SPEED downloads
-# from MAGO_CHECKS there, as plain-php does, which behaves as the release users run without its fat LTO, as
+# benchmark/speed.php explains. It measures the test-run mago that sharp/bin/build-mago --test-run builds, or that CI's
+# SPEED downloads from BUILD_LINUX there, as plain-php does, which behaves as the release users run without its fat LTO, as
 # sharp/mago/Cargo.toml explains. A debug build's counts would move with code the optimizer removes. SPEED_BASELINE
 # names the folder of a baseline already downloaded, as CI's SPEED downloads it outside the sharp/docker image,
 # which has no gh. With SPEED_WRITE, it also writes what it measured there, the run's speed artifact.
 speed() {
   local mago="$target/test-run/mago" baseline="${SPEED_BASELINE:-}"
   if [[ ! -f $mago ]]; then
-    echo "$mago is missing. Run sharp/bin/check mago-checks first." >&2
+    echo "$mago is missing. Build it with sharp/bin/build-mago --test-run." >&2
     return 1
   fi
   if [[ -z $baseline ]]; then

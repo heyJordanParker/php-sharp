@@ -42,9 +42,13 @@ fi
 if $build; then
   "$root/sharp/bin/build-mago" --quiet
 fi
-mago="$build_dir/mago/debug/mago"
-if [[ ! -x $mago ]]; then
-  echo "$mago is missing. Run sharp/bin/build-mago first." >&2
+# The mago the workspace's build wrote, as build.json names it, in the profile the build chose, as sharp/bin/test reads it.
+mago=
+if [[ -f $build_dir/mago/build.json ]]; then
+  mago="$(sed -n '/"executable":"[^"]*\/mago"/{s/.*"executable":"\([^"]*\/mago\)".*/\1/p;q;}' "$build_dir/mago/build.json")"
+fi
+if [[ -z $mago || ! -x $mago ]]; then
+  echo "No build of sharp/mago names a mago in $build_dir/mago. Run sharp/bin/build-mago first." >&2
   exit 1
 fi
 

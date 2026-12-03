@@ -191,7 +191,7 @@ jobs:
   # Apple silicon runners, since GitHub's macos-latest never started on throwaway bump #248: twice its jobs ended "not
   # acquired by Runner of type hosted even after multiple attempts", for macOS arm64's capacity, so a release that waits
   # on it can't publish. And glibc 2.39 or later Linux on arm64 and x86_64, each built on an Ubuntu 24.04 runner of its
-  # own architecture, which builds the PHP# engine mago links from 24.04's static archives, as BUILD_MAGO_ENGINE does.
+  # own architecture, which builds the PHP# engine mago links from 24.04's static archives.
   build:
     name: ${{ matrix.job.target }} (${{ matrix.job.os }})
     runs-on: ${{ matrix.job.os }}

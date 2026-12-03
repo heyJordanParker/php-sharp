@@ -1080,9 +1080,18 @@ if $build && ! $mago; then
   part "sharp/bin/build-mago --bin"
   "$root/sharp/bin/build-mago" --bin --quiet
 fi
-mago="$build_dir/mago/debug/mago"
-if [[ ! -x $mago ]]; then
-  echo "$mago is missing. Run sharp/bin/build-mago first." >&2
+# The mago the build wrote, as its messages name it, in the profile the build chose: the --bin build's above, or the
+# workspace's, which a CI job's --no-build run takes from BUILD_LINUX's test-run build (#1510).
+messages="$build_dir/mago/build.json"
+if { $build && ! $mago; } || [[ ! -f $messages ]]; then
+  messages="$build_dir/mago/bin.json"
+fi
+mago=
+if [[ -f $messages ]]; then
+  mago="$(sed -n '/"executable":"[^"]*\/mago"/{s/.*"executable":"\([^"]*\/mago\)".*/\1/p;q;}' "$messages")"
+fi
+if [[ -z $mago || ! -x $mago ]]; then
+  echo "No build of sharp/mago names a mago in $build_dir/mago. Run sharp/bin/build-mago first." >&2
   exit 1
 fi
 
