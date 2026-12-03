@@ -393,7 +393,7 @@ impl ConvertCommand {
                 outcome.refused.entry(name).or_default().push(reason);
                 continue;
             };
-            match session.convert(file, &library, &effects) {
+            match session.convert(file, &library, effects) {
                 Ok(Converted { text, extern_namespaces, undeclared }) => {
                     let declares = session
                         .server

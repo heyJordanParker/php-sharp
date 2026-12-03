@@ -429,7 +429,7 @@ impl Server {
     /// The effects the last analysis solves over every file's bodies, which give a PHP# method the effects a function
     /// type of it lists, spec section 29, as `mago convert` reads them for the invoker it writes.
     #[must_use]
-    pub fn effects(&self) -> Effects {
+    pub fn effects(&self) -> &Effects {
         self.service.effects()
     }
 
