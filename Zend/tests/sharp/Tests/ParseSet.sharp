@@ -1,0 +1,19 @@
+namespace Tests;
+
+import Demo.SetReads;
+import Sharp.IO.Console;
+
+// A parse that reads a PHP array into a Set returns that Set, each element once in first order, as a List or a Map
+// does: for Set<string> itself and for a struct's Set<string> field, and a Map<int, string> keeps its int keys.
+public class ParseSet
+{
+    public ParseSet(private Console console) { }
+
+    public void main()
+    {
+        this.console.writeLine(SetReads.set(["a", "a", "b"]));
+        this.console.writeLine(SetReads.tagged(["tags": ["x"]]));
+        this.console.writeLine(SetReads.map(["a": 1]));
+        this.console.writeLine(SetReads.intKeyed([4: "a"]));
+    }
+}

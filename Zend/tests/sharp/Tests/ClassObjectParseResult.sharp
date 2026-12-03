@@ -1,0 +1,15 @@
+namespace Tests;
+
+import App.Probe.TaggedParse;
+import Sharp.IO.Console;
+
+// parse through a Class<Object> gives a Result<Object, ParseError>, so a family's variant that withTag finds parses.
+public class ClassObjectParseResult
+{
+    public ClassObjectParseResult(private Console console) { }
+
+    public void main()
+    {
+        this.console.writeLine(`bool(${TaggedParse.run()})`);
+    }
+}

@@ -1,0 +1,4 @@
+int(10)
+NULL
+int(10)
+LogicException: declined: empty cart

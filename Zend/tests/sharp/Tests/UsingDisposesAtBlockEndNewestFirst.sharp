@@ -1,0 +1,18 @@
+namespace Tests;
+
+import Demo.Disposals;
+import Sharp.IO.Console;
+
+// A `using` local's value is disposed when its block ends, by a return, by falling off the end or by a throw, and
+// several are disposed newest first.
+public class UsingDisposesAtBlockEndNewestFirst
+{
+    public UsingDisposesAtBlockEndNewestFirst(private Console console) { }
+
+    public void main()
+    {
+        this.console.writeLine(`returned: ${Disposals.returned()}`);
+        this.console.writeLine(`ended: ${Disposals.ended()}`);
+        this.console.writeLine(`thrown: ${Disposals.thrown()}`);
+    }
+}

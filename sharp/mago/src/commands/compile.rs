@@ -2203,8 +2203,10 @@ fn compile(configuration: &Configuration, color_choice: ColorChoice) -> Result<C
         issue.level == Level::Error && lowered(issue) && !outcome.issues.iter().any(|refused| refused == issue)
     });
     let errors = Hidden::new(configuration)?.shown(IssueCollection::from(errors), &database);
+    let printed = outcome.with_hosts_errors(errors).print(database, configuration, color_choice);
+    server.leak();
 
-    outcome.with_hosts_errors(errors).print(database, configuration, color_choice)
+    printed
 }
 
 /// The server that analyzes the project as a compile does, with the settings and the extension hosts of
@@ -2373,7 +2375,8 @@ struct Kept {
 /// What [`compiled`] keeps for a whole `mago analyze`, as [`Loaded`] gives it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Keeping {
-    /// Nothing, as `mago compile` keeps.
+    /// Nothing, as `mago compile` keeps, whose process exits once it prints the outcome, so the compile ends its server
+    /// with [`Server::leak`].
     Nothing,
     /// Every file it loads, and the first scan of each file when it analyzes from scratch, for the analysis after it to
     /// read and scan as it did. It restores and stores its own analysis as [`Keeping::Nothing`] does.
@@ -3054,6 +3057,10 @@ fn compiled(
         _ if reports => Loaded::Analysis(Box::new(server), issues),
         _ if hosts_key.is_some() => Loaded::Analysis(Box::new(server.unscoped()), issues),
         Some(files) => Loaded::Files(Box::new(files), server.take_scans()),
+        None if keeping == Keeping::Nothing => {
+            server.leak();
+            Loaded::Nothing
+        }
         None => Loaded::Nothing,
     };
     if let Some(error) = unloaded {

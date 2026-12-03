@@ -1,0 +1,16 @@
+namespace Tests;
+
+import Demo.ControlFlow;
+import Sharp.IO.Console;
+
+// PHP# leaves a loop with break and skips to its next pass with continue.
+public class BreakContinue
+{
+    public BreakContinue(private Console console) { }
+
+    public void main()
+    {
+        this.console.writeLine(`${ControlFlow.sumOdd(5)}`);
+        this.console.writeLine(`${ControlFlow.sumOdd(0)}`);
+    }
+}

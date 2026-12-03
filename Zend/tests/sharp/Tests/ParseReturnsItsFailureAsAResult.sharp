@@ -1,0 +1,27 @@
+namespace Tests;
+
+import Demo.Parsing;
+import Sharp.IO.Console;
+
+// A parse returns its failure as a Result: a struct's parse gives an Err whose ParseError lists every bad field,
+// Int.parse gives an Ok or an Err, ok() gives null for an Err and unwrap() throws LogicException with the problem.
+public class ParseReturnsItsFailureAsAResult
+{
+    public ParseReturnsItsFailureAsAResult(private Console console) { }
+
+    public void main()
+    {
+        const parsing = new Parsing();
+        this.console.writeLine(parsing.request(["customerId": "abc"]));
+        this.console.writeLine(parsing.request(["customerId": 7, "plan_code": "pro"]));
+        this.console.writeLine(parsing.number("42"));
+        this.console.writeLine(parsing.number("x"));
+        const maybe = parsing.maybe("x");
+        this.console.writeLine(maybe == null ? "NULL" : `int(${maybe})`);
+        try {
+            parsing.unwrapped("x");
+        } catch (LogicException error) {
+            this.console.writeLine(`${Class.of(error).name()}: ${error.getMessage()}`);
+        }
+    }
+}
