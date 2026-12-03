@@ -65,7 +65,7 @@ Commit each issue the moment its acceptance criteria pass, and push it. Each iss
 2. Check that `git status --short` lists none of your files, and that `git log --oneline origin/master..HEAD` lists only this issue's commits.
 3. Push with `git push origin issue/<issue>`, then `gh pr create --base master --head issue/<issue> --fill` and `gh pr merge issue/<issue> --auto --merge`: the language owner approved each commit, push and pull request this skill names, so none waits on another approval. A fix to your pull request is a new commit on the same branch, pushed, never a rebase or a force-push. Every commit is signed, so never `-c commit.gpgsign=false`. Never open a draft pull request, turn auto-merge off, push while the pull request's batch is on `staging`, push an empty commit, or cancel or rerun a CI run by hand. Then watch your pull request's `PHP#` and `Mago` runs with one `Monitor` while you build the next issue, read every job that fails, and fix each red check your commit caused before you report. An issue is done when its pull request merges.
 
-The pull request's `## Changelog` section, which the release notes are made of, says what a user can do now against the release `gh release view --json tagName` names, never `Cargo.toml`'s version. A change no user runs has no such section, so it cuts no release (#1125).
+The pull request's `## Changelog` section, the release notes, says what a user can do now that the last release couldn't. A change no user runs has none, and a `ci`, `test`, `docs` or `build` title, never `feat`, `fix` or `perf`.
 
 The repository is open source, so commits, pull requests and docs never name a consumer project, the people behind PHP#, or another programming language as precedent.
 
