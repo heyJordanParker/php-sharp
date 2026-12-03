@@ -178,7 +178,7 @@ fn member_uses(
         for (method, parents) in &metadata.overridden_method_ids {
             let is_own =
                 metadata.declaring_method_ids.get(method).is_some_and(|found| found.get_class_name() == *child);
-            if is_own && parents.contains_key(&key) {
+            if is_own && parents.iter().any(|parent| parent.get_class_name() == key) {
                 let found = uses.entry(*method).or_default();
                 found.subclass = true;
                 found.subclass_outside |= outside;

@@ -66,8 +66,7 @@ fn main() {
         }
 
         let Prelude { mut metadata, mut symbol_references, .. } =
-            Prelude::decode(include_bytes!(concat!(env!("OUT_DIR"), "/prelude.bin")))
-                .expect("build.rs writes a prelude that decodes");
+            Prelude::decode(mago_prelude::ENCODED).expect("mago-prelude encodes a prelude that decodes");
         let settings = Settings::default();
         metadata.extend(scan_program(&arena, &file, program, &names, settings.version));
         populate_codebase(&mut metadata, &mut symbol_references, WordSet::default(), HashSet::default());

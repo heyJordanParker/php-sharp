@@ -28,7 +28,7 @@ final class Words
 
     public function digest(string $data): string
     {
-        return md5($data);
+        return hash('sha256', $data);
     }
 
     public function rounded(float $value): float

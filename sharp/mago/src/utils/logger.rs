@@ -1,43 +1,16 @@
 use std::io::Result;
 use std::io::Stderr;
 use std::io::Write;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
 
 use clap::ColorChoice;
-use tracing::Event;
-use tracing::Level;
-use tracing::Subscriber;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::Directive;
 use tracing_subscriber::fmt;
-use tracing_subscriber::layer::Context;
-use tracing_subscriber::layer::Layer;
-use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
 use mago_orchestrator::progress::GLOBAL_PROGRESS_MANAGER;
 
 use super::should_use_colors;
-
-/// How many warnings and errors the logger printed.
-static WARNINGS: AtomicUsize = AtomicUsize::new(0);
-
-/// How many warnings and errors the logger printed so far, so a compile can tell whether it warned.
-pub fn warnings() -> usize {
-    WARNINGS.load(Ordering::Relaxed)
-}
-
-/// Counts each warning and error the logger prints in [`WARNINGS`].
-struct CountWarnings;
-
-impl<S: Subscriber> Layer<S> for CountWarnings {
-    fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
-        if *event.metadata().level() <= Level::WARN {
-            WARNINGS.fetch_add(1, Ordering::Relaxed);
-        }
-    }
-}
 
 /// Initializes the logger with the specified directive and environment variable. Every build prints each line as a
 /// release build does: its level and its message, with no time, target or thread name.
@@ -59,7 +32,6 @@ pub fn initialize_logger(directive: impl Into<Directive>, env_var: impl Into<Str
         .with_thread_names(false)
         .compact()
         .finish()
-        .with(CountWarnings)
         .init();
 }
 

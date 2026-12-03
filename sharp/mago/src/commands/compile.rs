@@ -8,10 +8,9 @@
 //! It writes `autoload.php` in the `.sharp` folder too, which requires the project's Composer autoloader for a program,
 //! spec section 27.
 //!
-//! A compile that warns of nothing beyond what it refused keeps a record of everything it read and wrote, and of what it
-//! printed, in the `.sharp` folder, and the next compile checks it before any analysis: when every input and output is
-//! as it was, it prints the same outcome, a failure's issues and errors included, exits as it did, and does nothing
-//! else. A compile whose law checker refused a file keeps none, since what the checker does depends on no input. A
+//! A compile keeps a record of everything it read and wrote, and of what it printed, in the `.sharp` folder, and the
+//! next compile checks it before any analysis: when every input and output is as it was, it prints the same outcome, a
+//! failure's issues and errors included, exits as it did, and does nothing else. A compile whose law checker refused a file keeps none, since what the checker does depends on no input. A
 //! project with an extension host enabled compiles every time, since a host names none of what it reads.
 
 use std::borrow::Cow;
@@ -128,12 +127,10 @@ use crate::config::Configuration;
 use crate::config::Environment;
 use crate::config::extension::ExtensionHostConfiguration;
 use crate::consts::BUILD_ID;
-use crate::consts::PRELUDE_BYTES;
 use crate::consts::VERSION;
 use crate::error::Error;
 use crate::extensions::start_external_analyzer;
 use crate::utils::create_orchestrator;
-use crate::utils::logger;
 use crate::utils::rename_into;
 use crate::utils::temp_file_in;
 use crate::utils::write_by_rename;
@@ -160,7 +157,7 @@ const EXPORTS: &str = "exports.php";
 
 /// The record of everything the last compile read and wrote, in the `.sharp` folder and in the hosts' folder, which the
 /// next compile checks before any analysis: when every input and output is as it was, the compile has nothing to do. A
-/// compile that warned, was interrupted or had a file refused by the law checker leaves none, and so does one whose
+/// compile that was interrupted or had a file refused by the law checker leaves none, and so does one whose
 /// output changed while it ran.
 const INPUTS: &str = "inputs.json";
 
@@ -1691,7 +1688,7 @@ pub(crate) fn project_database(
 
 /// The project's database, as [`project_database`] gives it, from `database`, every file the analyzer loads.
 fn with_packages(mut database: Database<'static>) -> (Database<'static>, HashSet<FileId>) {
-    database.merge_base(Prelude::decode_database(PRELUDE_BYTES).expect("Failed to decode embedded prelude"));
+    database.merge_base(Prelude::decode_database(mago_prelude::ENCODED).expect("Failed to decode embedded prelude"));
     let packaged: Vec<File> = database
         .files()
         .filter(|file| file.file_type == FileType::Vendored && Dialect::of(file).is_sharp())
@@ -2548,9 +2545,6 @@ fn compiled(
     let stamps = unit::Stamps::new(&root);
     let orchestrator = whole_workspace(configuration, color_choice, true)?;
     let autoloader = orchestrator.autoloader();
-    // A warning or an error the compile doesn't print in its outcome is printed again by the next compile, which a
-    // record would skip. The walk below logs its own.
-    let warnings = logger::warnings();
     let load = Phase::start("load");
     // The last compile's record, read once, and again under the write lock only when another run's compile changed it.
     let mut file = RecordFile::read(record_path.clone(), &mut filesystems);
@@ -2737,7 +2731,6 @@ fn compiled(
             Err(refusal) => {
                 let outcome =
                     Outcome { errors, summary: refusal, failed: true, refused_library: true, ..Outcome::default() };
-                let record = record.filter(|_| logger::warnings() == warnings);
                 let (outcome, database, kept) = finish(record, &record_path, outcome, &database, Vec::new())?;
                 drop(writing);
                 // A stale hosts' folder's record is deleted above, so the folder keeps none, and a current one keeps
@@ -3029,14 +3022,13 @@ fn compiled(
         // The analysis this compile ran, under the key of this compile's record, for the next compile to restore when
         // only source files changed since, written while the compile keeps that record, as it keeps it below. A run
         // that passes its analysis on writes none, and neither does one the hosts' analysis follows, which keeps both.
-        let kept = logger::warnings() == warnings && outcomes_kept;
         let stored = match record.as_ref() {
-            Some(record) if kept && matches!(keeping, Keeping::Nothing | Keeping::Files) => {
+            Some(record) if outcomes_kept && matches!(keeping, Keeping::Nothing | Keeping::Files) => {
                 let key = analysis_key(configuration, record.marker);
                 let hosts_folder = hosts_folder_of(configuration, &root)?;
                 store_analysis(&server, &hosts_folder, &root, &compiled_folder, &key, stored_tree)?
             }
-            Some(_) => kept && hosts_key.is_some(),
+            Some(_) => outcomes_kept && hosts_key.is_some(),
             None => false,
         };
         if stored {
@@ -3103,7 +3095,7 @@ fn compiled(
     refused.extend(unreadable);
     let outcome = Outcome::new(refused, database, errors, summary, failed)
         .with_internal_compiler_errors(hosts_compiled.as_ref().map_or(&[], |(compilations, _)| compilations));
-    let record = record.filter(|_| logger::warnings() == warnings && outcomes_kept);
+    let record = record.filter(|_| outcomes_kept);
     let listed = inputs.iter().map(|input| recorded(&input.path, Some(input)));
     // A current hosts' folder keeps the record the lock read, and a stale one the record this compile writes there.
     let mut hosts_recorded = held.as_ref().and_then(|(.., recorded)| *recorded).filter(|_| hosts.is_none());
@@ -3292,7 +3284,7 @@ impl Outcome {
                 continue;
             }
             let prelude = prelude.get_or_insert_with(|| {
-                Prelude::decode_database(PRELUDE_BYTES).expect("Failed to decode embedded prelude")
+                Prelude::decode_database(mago_prelude::ENCODED).expect("Failed to decode embedded prelude")
             });
             let Ok(file) = prelude.get_by_name(name.as_bytes()) else {
                 return Ok(None);
@@ -3601,8 +3593,8 @@ impl Record {
 }
 
 /// A record that is never written deletes its temp file, and then its folder when that holds nothing else, as the
-/// `.sharp` folder of a project whose first compile refused every file and warned doesn't, so no compile leaves an
-/// empty folder.
+/// `.sharp` folder of a project whose first compile had a file refused by the law checker doesn't, so no compile leaves
+/// an empty folder.
 impl Drop for Record {
     fn drop(&mut self) {
         if let Some(file) = self.marker_file.take() {

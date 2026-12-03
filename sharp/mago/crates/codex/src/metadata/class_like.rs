@@ -9,6 +9,7 @@ use mago_span::Span;
 use mago_word::Word;
 use mago_word::WordMap;
 use mago_word::WordSet;
+use smallvec::SmallVec;
 
 use crate::flags::attribute::AttributeFlags;
 use crate::identifier::method::MethodIdentifier;
@@ -103,7 +104,9 @@ pub struct ClassLikeMetadata {
     /// The names in `declaring_method_ids` a child doesn't inherit: each private method that is not a constructor, a
     /// `__clone` or a trait's, and each private method it took from a trait.
     pub uninheritable_method_names: WordSet,
-    pub overridden_method_ids: WordMap<IndexMap<Word, MethodIdentifier, FixedState>>,
+    /// For each method that overrides or implements a parent's, the parents' methods it does, one per parent class, in
+    /// the order population found them.
+    pub overridden_method_ids: WordMap<SmallVec<[MethodIdentifier; 1]>>,
     /// The PHP# laws the class-like states, spec section 28, by lowercase name: each a static function-like that
     /// returns `bool`. A law is never one of `methods`, so no method rule reaches it.
     #[cfg_attr(feature = "serde", serde(default))]
@@ -634,17 +637,24 @@ impl ClassLikeMetadata {
         self.appearing_method_ids.insert(method, appearing_method_id)
     }
 
-    /// Adds a parent method identifier to the map for an overridden method. Initializes map if needed. Returns the previous value if one existed.
+    /// Adds `parent_method_id` to the parents' methods the method `method` overrides, in place of the one of the same
+    /// class. Returns the one it replaced.
     #[inline]
     pub fn add_overridden_method_parent(
         &mut self,
         method: Word,
         parent_method_id: MethodIdentifier,
     ) -> Option<MethodIdentifier> {
-        self.overridden_method_ids
-            .entry(method)
-            .or_default()
-            .insert(parent_method_id.get_class_name(), parent_method_id)
+        let parents = self.overridden_method_ids.entry(method).or_default();
+        let class = parent_method_id.get_class_name();
+        match parents.iter_mut().find(|parent| parent.get_class_name() == class) {
+            Some(parent) => Some(std::mem::replace(parent, parent_method_id)),
+            None => {
+                parents.push(parent_method_id);
+
+                None
+            }
+        }
     }
 
     /// Adds or updates a property's metadata. Returns the previous metadata if the property existed.

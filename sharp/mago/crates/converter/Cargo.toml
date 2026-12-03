@@ -32,9 +32,6 @@ mago-word = { workspace = true }
 mago-hash = { workspace = true }
 workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
-[build-dependencies]
-mago-prelude = { workspace = true, features = ["build"] }
-
 [dev-dependencies]
 libtest-mimic = { workspace = true }
 mago-prelude = { workspace = true, features = ["serde"] }

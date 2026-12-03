@@ -153,14 +153,14 @@ pub fn check_override_attribute<'ctx, 'arena>(
         // Spec section 22: implementing an abstract interface method replaces no body, so it takes no `override`.
         if is_sharp
             && let Some(override_span) = override_span
-            && !parent_class_names.values().any(replaces_default_body)
-            && let Some(interface_method) = parent_class_names.values().find(|parent_method_id| {
+            && !parent_class_names.iter().any(replaces_default_body)
+            && let Some(interface_method) = parent_class_names.iter().find(|parent_method_id| {
                 context
                     .codebase
                     .get_class_like(parent_method_id.get_class_name())
                     .is_some_and(|parent| parent.kind.is_interface())
             })
-            && parent_class_names.values().all(|parent_method_id| {
+            && parent_class_names.iter().all(|parent_method_id| {
                 context
                     .codebase
                     .get_class_like(parent_method_id.get_class_name())
@@ -208,7 +208,7 @@ pub fn check_override_attribute<'ctx, 'arena>(
                 })
         };
 
-        let has_non_pseudo_parent_method = parent_class_names.values().any(|parent_method_id| {
+        let has_non_pseudo_parent_method = parent_class_names.iter().any(|parent_method_id| {
             let method_name = parent_method_id.get_method_name();
 
             overridden_class(parent_method_id).is_some_and(|parent_metadata| {
@@ -223,7 +223,7 @@ pub fn check_override_attribute<'ctx, 'arena>(
 
         // A closed PHP# method's replacement already reports that no subclass replaces it, which `override` can't fix.
         if is_sharp
-            && parent_class_names.values().any(|parent_method_id| {
+            && parent_class_names.iter().any(|parent_method_id| {
                 overridden_class(parent_method_id).is_some()
                     && context
                         .codebase
@@ -235,7 +235,7 @@ pub fn check_override_attribute<'ctx, 'arena>(
             continue;
         }
 
-        let Some(parents_metadata) = parent_class_names.values().find_map(overridden_class) else {
+        let Some(parents_metadata) = parent_class_names.iter().find_map(overridden_class) else {
             continue;
         };
 

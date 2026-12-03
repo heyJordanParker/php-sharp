@@ -109,8 +109,6 @@ pub static CURRENT_DIR: LazyLock<PathBuf> = LazyLock::new(|| {
     })
 });
 
-pub const PRELUDE_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/prelude.bin"));
-
 #[cfg(test)]
 mod tests {
     use super::*;

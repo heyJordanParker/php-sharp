@@ -790,15 +790,20 @@ impl Converter<'_, '_> {
 
             let is_final = has(&method.modifiers, |modifier| matches!(modifier, Modifier::Final(_)));
             let overrides = metadata.overridden_method_ids.get(&ascii_lowercase_word(name)).is_some_and(|parents| {
-                parents.keys().any(|parent| {
-                    self.input.codebase.get_class_like(*parent).is_some_and(|parent| !parent.kind.is_interface())
+                parents.iter().any(|parent| {
+                    self.input
+                        .codebase
+                        .get_class_like(parent.get_class_name())
+                        .is_some_and(|parent| !parent.kind.is_interface())
                 })
             });
             // An override takes at least what each method it replaces takes (spec section 22). PHP lets it take less,
             // as a typed parameter in place of an untyped one, and a parameter's type here is the one it declares.
             let replaced =
                 metadata.overridden_method_ids.get(&ascii_lowercase_word(name)).into_iter().flat_map(|parents| {
-                    parents.keys().filter_map(|parent| self.input.codebase.get_method(*parent, word(name)))
+                    parents
+                        .iter()
+                        .filter_map(|parent| self.input.codebase.get_method(parent.get_class_name(), word(name)))
                 });
             let type_id = |parameter: Option<&mago_codex::metadata::parameter::FunctionLikeParameterMetadata>| {
                 parameter.map(|parameter| {
@@ -1020,10 +1025,11 @@ impl Converter<'_, '_> {
     ) -> bool {
         let codebase = self.input.codebase;
         let name = ascii_lowercase_word(declared.name.as_bytes());
-        let parents = metadata.overridden_method_ids.get(&name).into_iter().flat_map(|parents| parents.keys());
+        let parents =
+            metadata.overridden_method_ids.get(&name).into_iter().flatten().map(|parent| parent.get_class_name());
         for parent in parents {
             let (Some(class), Some(replaced)) =
-                (codebase.get_class_like(*parent), codebase.get_method(*parent, declared.name))
+                (codebase.get_class_like(parent), codebase.get_method(parent, declared.name))
             else {
                 continue;
             };

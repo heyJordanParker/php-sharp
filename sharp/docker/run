@@ -41,7 +41,8 @@ mkdir -p "$state/php-sharp"
 volumes+=(--volume "$state/php-sharp:$state/php-sharp")
 # The container's processes are no children of the record that runs this, so as the command ends the container appends
 # the CPU microseconds and the peak bytes its cgroup counted to the file SHARP_RECORD_USAGE names, which that record adds
-# to its line.
+# to its line. GH_TOKEN, MAGO_DEPS_PUBLISH and GITHUB_REPOSITORY reach sharp/bin/build-mago, which publishes each library
+# package a staging run builds, as BUILD_LINUX's do (#1568).
 read -r -d '' usage << 'SH' || true
 status=0
 "$@" || status=$?
@@ -62,8 +63,12 @@ exec docker run --rm --init \
   --env COMPOSER_HOME=/src/sharp/build/composer-home \
   --env GOPATH=/src/sharp/build/go \
   --env CARGO_BUILD_JOBS \
+  --env TEST_PARTS \
   --env CC \
   --env CXX \
+  --env GH_TOKEN \
+  --env MAGO_DEPS_PUBLISH \
+  --env GITHUB_REPOSITORY \
   "${volumes[@]}" \
   --workdir /src \
   "$image" sh -c "$usage" sh "$@"

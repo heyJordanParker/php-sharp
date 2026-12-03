@@ -667,6 +667,37 @@ fn a_body_edit_in_a_project_with_a_host_analyzes_the_edited_file_alone_and_compi
     assert_eq!((reported, compiled), compiled_from_scratch(root));
 }
 
+/// A compile that refuses a file which doesn't parse keeps the analysis of every other file: a compile with nothing
+/// changed prints its errors again, and the compile after the file is fixed analyzes the fixed file alone, the host's
+/// hooks with it, and gives the errors and the `.sharp` files a compile from scratch gives.
+#[test]
+fn a_compile_after_one_with_an_unparsable_file_restores_every_other_file() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let word = |text: &str| {
+        format!("namespace App;\n\npublic class Word\n{{\n    public static string text() => \"{text}\";\n}}\n")
+    };
+    let directory = project_with_a_host_counting_word_methods(&word("first"));
+    let root = directory.path();
+    compile_counting_analyzed(root);
+
+    write(
+        root,
+        "app/Word.sharp",
+        "namespace App;\n\npublic class Word\n{\n    public static string text( => \"first\";\n}\n",
+    );
+    let (broken, _) = compile_counting_analyzed(root);
+    let (unchanged, _) = compile_counting_analyzed(root);
+    write(root, "app/Word.sharp", &word("second"));
+    let (reported, analyzed) = compile_counting_analyzed(root);
+    let compiled = compiled_files(root);
+
+    assert!(broken.iter().any(|line| line.contains("app/Word.sharp")), "{broken:?}");
+    assert_eq!(unchanged, broken);
+    assert_eq!(analyzed, vec![1]);
+    assert_eq!((reported, compiled), compiled_from_scratch(root));
+}
+
 /// After a signature edit of `app/Word.sharp`, the compile over the saved state analyzes again the edited file and
 /// `app/Caller.sharp`, whose code names nothing of `App\Word` but whose hook read it, and no other file. The hook sees
 /// the new declaration. `App\Caller` is lowered again while it is unchanged, and its members, its own `call` and the
@@ -5445,6 +5476,7 @@ fn compile_deletes_the_lean_package_once_no_law_remains() {
             Path::new("current/generation.lock"),
             Path::new("current/registry.json"),
             Path::new("exports.php"),
+            Path::new("inputs.json"),
             Path::new("write.lock")
         ]
     );

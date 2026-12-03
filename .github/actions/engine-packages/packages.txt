@@ -1,6 +1,5 @@
 autoconf
 bison
-cmake
 pkg-config
 re2c
 libedit-dev

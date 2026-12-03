@@ -442,7 +442,10 @@ report_part() {
 }
 # Writes the report with the PATH's php, which every run has, since Composer runs on it, and its DOM: the build's engine
 # is missing where a job runs only Mago's test binaries, as MAGO's slices do, and the sharp/docker image's Debian php-cli
-# loads DOM from php-xml's ini, so it runs with its ini.
+# loads DOM from php-xml's ini, so it runs with its ini. A CI job's run, which sets TEST_PARTS, adds its suites to the
+# report an earlier run of the job wrote, so the report the job uploads holds every part it ran: MAC_TESTS's second
+# run wrote its 2 suites over the first's 9 on staging run 47045509096 (#1573). A run without it writes a report of its
+# own, so a local run's report holds no earlier run's suites.
 write_report() {
   local report="$root/sharp/build/test-report.xml"
   if [[ ! -s $TMPDIR/report ]]; then
@@ -454,8 +457,16 @@ declare(strict_types=1);
 
 [, $folder, $report] = $argv;
 $xml = new DOMDocument('1.0', 'UTF-8');
+$xml->preserveWhiteSpace = false;
 $xml->formatOutput = true;
-$root = $xml->appendChild($xml->createElement('testsuites'));
+if ((getenv('TEST_PARTS') ?: '') !== '' && is_file($report)) {
+    if (!$xml->load($report)) {
+        throw new RuntimeException("$report isn't the JUnit XML an earlier run wrote.");
+    }
+    $root = $xml->documentElement;
+} else {
+    $root = $xml->appendChild($xml->createElement('testsuites'));
+}
 
 // Each part's units, in the order their first unit ended.
 $parts = [];
@@ -536,7 +547,7 @@ function unit_cases(string $kept, string $heading, string $part, float $wall): a
         'message' => implode('; ', array_map(fn (array $line): string => "{$line[1]} FAILED", $failing)), 'details' => '']];
 }
 
-$id = 0;
+$id = $root->getElementsByTagName('testsuite')->length;
 foreach ($parts as $name => $part) {
     $counts = array_count_values(array_column($part['cases'], 'result'));
     $suite = $root->appendChild($xml->createElement('testsuite'));
@@ -579,17 +590,53 @@ foreach ($parts as $name => $part) {
 if ($xml->save("$report.part") === false || !rename("$report.part", $report)) {
     throw new RuntimeException("$report couldn't be written.");
 }
-$tests = array_sum(array_map(fn (array $part): int => count($part['cases']), $parts));
-echo "The report, " . substr($report, strlen(dirname($report, 3)) + 1) . ", holds " . count($parts) . " suites and $tests tests.\n";
+$tests = $root->getElementsByTagName('testcase')->length;
+echo "The report, " . substr($report, strlen(dirname($report, 3)) + 1) . ", holds " . $root->getElementsByTagName('testsuite')->length . " suites and $tests tests.\n";
 PHP
   then
     failed+=("the report")
   fi
 }
 
+# A CI job names in TEST_PARTS, one a line, each part its runs of sharp/bin/test add, as the report names its suites,
+# and the run fails, after it writes the report, on each part TEST_PARTS names that the report lacks and each part the
+# report holds that TEST_PARTS doesn't name. A part's run depends on conditions this script reads from its options, and
+# the doc and property tests' part ran in none of MAC_TESTS's three staging runs after #1552 while each passed (#1573).
+# sharp/bin/check refuses a job of .github/workflows/sharp.yml that runs sharp/bin/test with no TEST_PARTS.
+check_parts() {
+  local report="$root/sharp/build/test-report.xml" declared reported part
+  declared="$(sed '/^$/d' <<< "$TEST_PARTS" | LC_ALL=C sort -u)"
+  reported=''
+  # shellcheck disable=SC2016 # The program is PHP's, whose $xml and $argv the shell must not expand.
+  if [[ -f $report ]] && ! reported="$(php -r '
+    $xml = new DOMDocument();
+    if (!$xml->load($argv[1])) {
+        exit(1);
+    }
+    foreach ($xml->getElementsByTagName("testsuite") as $suite) {
+        echo $suite->getAttribute("name"), "\n";
+    }' -- "$report")"; then
+    failed+=("the parts TEST_PARTS names, from the report")
+    return
+  fi
+  reported="$(sed '/^$/d' <<< "$reported" | LC_ALL=C sort -u)"
+  while IFS= read -r part; do
+    echo "The report lacks $part, which TEST_PARTS names." >&2
+  done < <(LC_ALL=C comm -23 <(echo "$declared") <(echo "$reported") | sed '/^$/d')
+  while IFS= read -r part; do
+    echo "The report holds $part, which TEST_PARTS doesn't name." >&2
+  done < <(LC_ALL=C comm -13 <(echo "$declared") <(echo "$reported") | sed '/^$/d')
+  if [[ $declared != "$reported" ]]; then
+    failed+=("the parts TEST_PARTS names")
+  fi
+}
+
 finish() {
   part
   write_report
+  if [[ -n ${TEST_PARTS:-} ]]; then
+    check_parts
+  fi
   if [[ ${#failed[@]} -gt 0 ]]; then
     printf 'Failed: %s\n' "${failed[@]}" >&2
     exit 1

@@ -38,7 +38,26 @@ serde = [
     "dep:bincode",
     "mago-codex/serde",
 ]
+# The analysis the build script runs, for the crate's own test and bench, which its dev-dependency turns on. No other
+# package names it: every reader decodes ENCODED.
 build = ["serde", "mago-allocator", "rust-embed", "mago-syntax", "mago-names", "mago-php-version", "rayon"]
+
+# The build script includes src/build.rs and src/prelude.rs, so it compiles the analysis and the encoder once a build.
+[build-dependencies]
+serde = { workspace = true }
+bincode = { workspace = true }
+mago-codex = { workspace = true, features = ["serde"] }
+mago-allocator = { workspace = true }
+rust-embed = { workspace = true }
+mago-names = { workspace = true }
+mago-php-version = { workspace = true }
+rayon = { workspace = true }
+# A build script's dependencies take their features apart from the normal build's, and cargo builds a crate once for
+# each feature set. These give the crates the build script reaches the features mago's normal build gives them, so a
+# workspace build compiles each once.
+mago-database = { workspace = true, features = ["default"] }
+mago-reporting = { workspace = true, features = ["default"] }
+mago-syntax = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
 criterion = { workspace = true }

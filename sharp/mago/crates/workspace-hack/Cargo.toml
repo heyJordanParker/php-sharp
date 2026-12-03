@@ -50,6 +50,7 @@ serde = { version = "1", features = ["alloc", "derive", "rc"] }
 serde_core = { version = "1", default-features = false, features = ["alloc", "rc", "result", "std"] }
 serde_json = { version = "1", features = ["alloc", "preserve_order"] }
 simd-adler32 = { version = "0.3", default-features = false, features = ["std"] }
+smallvec = { version = "1", default-features = false, features = ["serde"] }
 tracing-core = { version = "0.1" }
 unicode-width = { version = "0.2" }
 zerocopy = { version = "0.8", default-features = false, features = ["derive", "simd"] }
@@ -90,6 +91,7 @@ serde = { version = "1", features = ["alloc", "derive", "rc"] }
 serde_core = { version = "1", default-features = false, features = ["alloc", "rc", "result", "std"] }
 serde_json = { version = "1", features = ["alloc", "preserve_order"] }
 simd-adler32 = { version = "0.3", default-features = false, features = ["std"] }
+smallvec = { version = "1", default-features = false, features = ["serde"] }
 syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", features = ["full"] }
 syn-f595c2ba2a3f28df = { package = "syn", version = "2", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
 tracing-core = { version = "0.1" }

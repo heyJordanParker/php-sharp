@@ -1130,7 +1130,7 @@ impl CodebaseMetadata {
     pub fn get_overridden_php_result(&self, class_like: &ClassLikeMetadata, method: Word) -> Option<&TypeMetadata> {
         class_like.overridden_method_ids.get(&class_like.method_key(method)).and_then(|overridden| {
             overridden
-                .values()
+                .iter()
                 .filter_map(|parent| {
                     Some((self.get_class_like_by_word(parent.get_class_name())?, self.get_method_by_id(parent)?))
                 })
@@ -2013,8 +2013,8 @@ impl CodebaseMetadata {
         }
 
         if class_meta.flags.is_abstract()
-            && let Some(overridden_map) = class_meta.overridden_method_ids.get(&lowercase_method)
-            && let Some((_, first_method_id)) = overridden_map.first()
+            && let Some(overridden) = class_meta.overridden_method_ids.get(&lowercase_method)
+            && let Some(first_method_id) = overridden.first()
         {
             return *first_method_id;
         }
@@ -2108,13 +2108,14 @@ impl CodebaseMetadata {
 
         let method_name = &function_like.name;
 
-        if let Some(overridden_map) = class_like.overridden_method_ids.get(method_name) {
-            for (parent_class_name, parent_method_id) in overridden_map {
-                if class_like.name == *parent_class_name {
+        if let Some(overridden) = class_like.overridden_method_ids.get(method_name) {
+            for parent_method_id in overridden {
+                let parent_class_name = parent_method_id.get_class_name();
+                if class_like.name == parent_class_name {
                     continue; // Skip self-recursion if the method overrides itself
                 }
 
-                let Some(parent_class) = self.class_likes.get(parent_class_name) else {
+                let Some(parent_class) = self.class_likes.get(&parent_class_name) else {
                     continue;
                 };
 

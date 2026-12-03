@@ -1527,15 +1527,17 @@ static void sharp_append_stderr(smart_str *failure, php_stream *stream)
 	}
 }
 
-/* Why the compile command failed, or NULL when it exited 0: the call that starts it failed, a signal killed it, or it
- * exited with another status, each with what it wrote to stderr last. Closes errors. */
-static zend_string *sharp_command_failure(const char *start_call, int start_error, int status, php_stream *errors)
+/* Why the compile command failed, or NULL when it exited 0: the call that starts it in the project root failed, a
+ * signal killed it, or it exited with another status, each with what it wrote to stderr last. Closes errors. */
+static zend_string *sharp_command_failure(const char *root, const char *start_call, int start_error, int status,
+	php_stream *errors)
 {
 	const char *command = SHARP_G(compile_command);
 	smart_str failure = {0};
 
 	if (start_call) {
-		smart_str_append_printf(&failure, "`%s` couldn't start: %s failed: %s", command, start_call, strerror(start_error));
+		smart_str_append_printf(&failure, "`%s` couldn't start in %s: %s failed: %s", command, root, start_call,
+			strerror(start_error));
 	} else if (WIFSIGNALED(status)) {
 		smart_str_append_printf(&failure, "`%s` was killed by signal %d", command, WTERMSIG(status));
 	} else if (WIFEXITED(status) && WEXITSTATUS(status) != 0) {
@@ -1737,7 +1739,7 @@ static void sharp_run_compile_command(const char *path, size_t root_length)
 		php_stream_rewind(output);
 		sharp_decode_report(output);
 	}
-	SHARP_G(compile_command_failure) = sharp_command_failure(start_call, start_error, status, errors);
+	SHARP_G(compile_command_failure) = sharp_command_failure(root, start_call, start_error, status, errors);
 	efree(root);
 	sharp_forget_generation(path, root_length);
 }

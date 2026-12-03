@@ -246,11 +246,12 @@ fn collect_inheritance_work(
     inheritance_work: &mut Vec<(Word, Word, Word, Word)>,
 ) {
     for (method_name, method_ids) in &class_metadata.overridden_method_ids {
+        let overrides = |class: Word| method_ids.iter().any(|method_id| method_id.get_class_name() == class);
         let mut parent_method_id = None;
 
         let mut current_class = class_metadata.direct_parent_class;
         while let Some(parent_name) = current_class {
-            if method_ids.contains_key(&parent_name) {
+            if overrides(parent_name) {
                 parent_method_id = Some((parent_name, *method_name));
                 break;
             }
@@ -259,7 +260,7 @@ fn collect_inheritance_work(
 
         if parent_method_id.is_none() {
             for interface in &class_metadata.all_parent_interfaces {
-                if method_ids.contains_key(interface) {
+                if overrides(*interface) {
                     parent_method_id = Some((*interface, *method_name));
                     break;
                 }
@@ -268,7 +269,7 @@ fn collect_inheritance_work(
 
         if parent_method_id.is_none() {
             for trait_name in &class_metadata.used_traits {
-                if method_ids.contains_key(trait_name) {
+                if overrides(*trait_name) {
                     parent_method_id = Some((*trait_name, *method_name));
                     break;
                 }
@@ -276,9 +277,9 @@ fn collect_inheritance_work(
         }
 
         if parent_method_id.is_none()
-            && let Some((declaring_class, method_id)) = method_ids.first()
+            && let Some(method_id) = method_ids.first()
         {
-            parent_method_id = Some((*declaring_class, method_id.get_method_name()));
+            parent_method_id = Some((method_id.get_class_name(), method_id.get_method_name()));
         }
 
         if let Some((parent_class, parent_method)) = parent_method_id {
