@@ -75,8 +75,6 @@ jobs:
       - name: Merge the ready pull requests onto master and push them to staging
         shell: bash
         run: |
-          master=$(git ls-remote origin refs/heads/master | cut -f 1)
-          staging=$(git ls-remote origin refs/heads/staging | cut -f 1)
           # Whether the run's LAND job ended. A request that fails counts as not landed, so the batch waits.
           landed() {
             local ended
@@ -99,7 +97,8 @@ jobs:
           # that run: of the 162 Queue runs between a merge and its release's dispatch on 12-01, 59 ended on a staging run
           # not yet landed, and 18 of the day's 40 merges waited over 10 minutes for their release (#1454).
           release() {
-            local tags failed newest commit since run head landings needed found
+            local master tags failed newest commit since run head landings needed found
+            master=$(git ls-remote origin refs/heads/master | cut -f 1)
             tags=$(git ls-remote --tags origin 'refs/tags/v*')
             if grep -q "^$master" <<< "$tags"; then
               echo "A tag names master's tip $master, so it is released."
@@ -178,6 +177,13 @@ jobs:
               exit 0
             fi
           done
+          # master and staging are read once every staging run's LAND ended, so the batch builds on the master the last
+          # LAND left, as a merge queue builds each group on the base branch's tip. Read before the loop above, master
+          # missed staging run 47058413596's LAND, which pushed it from 07:50:21 to 07:50:38 while queue run
+          # 47061210527 read it at 07:50:32, so the next batch merged onto the old master, passed, and its LAND's push
+          # was rejected (#1560).
+          master=$(git ls-remote origin refs/heads/master | cut -f 1)
+          staging=$(git ls-remote origin refs/heads/staging | cut -f 1)
           only=
           retry=false
           if [[ -n $staging ]]; then
