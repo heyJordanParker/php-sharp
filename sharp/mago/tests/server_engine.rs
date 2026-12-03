@@ -502,7 +502,7 @@ fn compiled(server: &mut Server) -> (BTreeMap<String, Option<Input>>, Vec<u8>) {
     let ((compiled, _), _) = server
         .compile(
             Folder {
-                last: &CompiledFiles::default(),
+                last: CompiledFiles::default(),
                 compiled: &|_| Ok(None),
                 intact: &mut |_| false,
                 write: &|_, bytes| bytes,

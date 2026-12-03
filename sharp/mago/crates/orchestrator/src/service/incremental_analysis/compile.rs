@@ -115,13 +115,14 @@ pub enum Compilation<Written = Vec<u8>> {
 type Lowered = Result<(LoweredUnit, Translation), IssueCollection>;
 
 /// A file that keeps its compiled file: the compiled file's bytes, none when the compile keeps it unread, and what the
-/// last compile kept of it.
-type KeptFile<'last> = (Option<Vec<u8>>, &'last CompiledFile);
+/// last compile kept of it, taken out of the last record, which the next record holds in its place.
+type KeptFile = (Option<Vec<u8>>, CompiledFile);
 
 /// A folder [`IncrementalAnalysisService::compile`] compiles into.
 pub struct Folder<'folder, Written = Vec<u8>> {
-    /// The [`CompiledFiles`] the last compile into the folder kept.
-    pub last: &'folder CompiledFiles,
+    /// The [`CompiledFiles`] the last compile into the folder kept, which the compile takes the record of each file it
+    /// keeps out of, to carry into the next one.
+    pub last: CompiledFiles,
     /// The compiled file of a file in the folder, or none when no file is there.
     pub compiled: &'folder CompiledReader<'folder>,
     /// Whether a file's compiled file in the folder is the one the last compile wrote, as the caller knows from the
@@ -155,9 +156,9 @@ struct Target<'folder, Written> {
     /// The errors that refuse a file in the folder, by file.
     errors: HashMap<FileId, IssueCollection>,
     /// Each file that keeps its compiled file in the folder.
-    kept: HashMap<FileId, KeptFile<'folder>>,
+    kept: HashMap<FileId, KeptFile>,
     /// Each file that keeps the refusal the last compile into the folder gave it.
-    kept_refusals: HashMap<FileId, &'folder RefusedFile>,
+    kept_refusals: HashMap<FileId, RefusedFile>,
     /// Each file lowered for the folder, by its place in the compile's lowerings.
     lowered: HashMap<FileId, usize>,
 }
@@ -192,14 +193,11 @@ impl<'folder, Written> Target<'folder, Written> {
     /// names, by the path's place there, or none for a path no such file names. Each such path goes in `stamped`, the
     /// paths the compile stamps before it builds any file's inputs.
     fn recorded<'names>(
-        &self,
+        &'names self,
         names: &mut InputNames<'names>,
         stamped: &mut BTreeMap<PathId, &'names [u8]>,
-    ) -> Vec<Option<PathId>>
-    where
-        'folder: 'names,
-    {
-        let last: &'folder CompiledFiles = self.folder.last;
+    ) -> Vec<Option<PathId>> {
+        let last = &self.folder.last;
         let mut in_use = vec![false; last.paths.len()];
         let unread = self.kept.values().filter(|(bytes, _)| bytes.is_none()).flat_map(|(_, record)| &record.inputs);
         for (place, _) in unread {
@@ -222,9 +220,8 @@ impl<'folder, Written> Target<'folder, Written> {
     }
 }
 
-/// What a compile holds of one folder it compiles into once the laws are checked.
-struct Inputs<'folder, Written> {
-    target: Target<'folder, Written>,
+/// What a compile holds of one folder it compiles into once the laws are checked, beside its [`Target`].
+struct Inputs {
     /// The issues of each file whose law is not proved, which refuse it in the folder.
     refused: HashMap<FileId, IssueCollection>,
     /// The hash of the declarations of each file the folder accepts, where it is not all zero.
@@ -233,13 +230,13 @@ struct Inputs<'folder, Written> {
     input_paths: HashMap<FileId, Vec<InputPath>>,
 }
 
-impl<Written> Inputs<'_, Written> {
-    /// Whether the folder accepts `file`: no law refuses it, and it keeps its compiled file or lowered, from
+impl Inputs {
+    /// Whether `target`'s folder accepts `file`: no law refuses it, and it keeps its compiled file or lowered, from
     /// `lowerings`.
-    fn accepted(&self, file: &File, lowerings: &[Lowering]) -> bool {
+    fn accepted<Written>(&self, target: &Target<'_, Written>, file: &File, lowerings: &[Lowering]) -> bool {
         !self.refused.contains_key(&file.id)
-            && (self.target.kept.contains_key(&file.id)
-                || self.target.lowered.get(&file.id).is_some_and(|lowering| lowerings[*lowering].0.is_ok()))
+            && (target.kept.contains_key(&file.id)
+                || target.lowered.get(&file.id).is_some_and(|lowering| lowerings[*lowering].0.is_ok()))
     }
 }
 
@@ -1259,10 +1256,10 @@ impl IncrementalAnalysisService {
                     last.paths.get(*place as usize).is_some_and(|path| path.path == input.path && path.holds(input))
                 })
         };
-        let first_held = every_file_held(first.folder.last);
-        let hosts_held = hosts.as_ref().is_some_and(|hosts| every_file_held(hosts.folder.last));
-        let mut first = self.inputs(
-            first,
+        let first_held = every_file_held(&first.folder.last);
+        let hosts_held = hosts.as_ref().is_some_and(|hosts| every_file_held(&hosts.folder.last));
+        let mut first_inputs = self.inputs(
+            &first,
             refused,
             &files,
             &lowerings,
@@ -1276,7 +1273,7 @@ impl IncrementalAnalysisService {
             &stamps,
             first_held,
         );
-        let mut hosts = hosts.zip(hosts_recorded.as_deref()).map(|(hosts, recorded)| {
+        let mut hosts_inputs = hosts.as_ref().zip(hosts_recorded.as_deref()).map(|(hosts, recorded)| {
             self.inputs(
                 hosts,
                 HashMap::default(),
@@ -1307,13 +1304,13 @@ impl IncrementalAnalysisService {
             in_path_order(paths);
         };
         in_place(&mut every_file_paths);
-        for inputs in std::iter::once(&mut first).chain(hosts.as_mut()) {
+        for inputs in std::iter::once(&mut first_inputs).chain(hosts_inputs.as_mut()) {
             inputs.input_paths.values_mut().for_each(in_place);
         }
         let every_file = EveryFileInputs { paths: every_file_paths, composer_lock: places[composer_lock as usize] };
         let mut counts: Vec<usize> = files
             .iter()
-            .filter_map(|file| Some(every_file.of(file, first.input_paths.get(&file.id)?).count()))
+            .filter_map(|file| Some(every_file.of(file, first_inputs.input_paths.get(&file.id)?).count()))
             .collect();
         counts.sort_unstable();
         tracing::debug!(
@@ -1327,10 +1324,10 @@ impl IncrementalAnalysisService {
         // can't be read fails the compile, as reading them one after another did.
         let read_paths: Vec<(PathId, &[u8])> = {
             let mut seen = vec![false; names.len()];
-            std::iter::once(&first)
-                .chain(hosts.as_ref())
-                .flat_map(|inputs| {
-                    files.iter().filter(|file| inputs.accepted(file, &lowerings)).flat_map(|file| {
+            std::iter::once((&first, &first_inputs))
+                .chain(hosts.as_ref().zip(hosts_inputs.as_ref()))
+                .flat_map(|(target, inputs)| {
+                    files.iter().filter(|file| inputs.accepted(target, file, &lowerings)).flat_map(|file| {
                         every_file.of(file, inputs.input_paths.get(&file.id).map_or(&[][..], Vec::as_slice))
                     })
                 })
@@ -1344,6 +1341,7 @@ impl IncrementalAnalysisService {
         let write = Phase::start("write");
         let compiled = self.compiled(
             first,
+            first_inputs,
             &files,
             &lowerings,
             &reads,
@@ -1353,9 +1351,10 @@ impl IncrementalAnalysisService {
             checker,
             standard_library,
         )?;
-        let hosts = match hosts {
-            Some(hosts) => Some(self.compiled(
+        let hosts = match hosts.zip(hosts_inputs) {
+            Some((hosts, hosts_inputs)) => Some(self.compiled(
                 hosts,
+                hosts_inputs,
                 &files,
                 &lowerings,
                 &reads,
@@ -1388,7 +1387,7 @@ impl IncrementalAnalysisService {
             if let Some(found) = self.kept(
                 file,
                 checker,
-                folder.last,
+                &mut folder.last,
                 folder.compiled,
                 &mut folder.intact,
                 reads,
@@ -1397,7 +1396,9 @@ impl IncrementalAnalysisService {
                 errors,
             )? {
                 kept.insert(file.id, found);
-            } else if let Some(refusal) = self.kept_refusal(file, checker, folder.last, reads, forms, effects, errors) {
+            } else if let Some(refusal) =
+                self.kept_refusal(file, checker, &mut folder.last, reads, forms, effects, errors)
+            {
                 kept_refusals.insert(file.id, refusal);
             }
         }
@@ -1405,22 +1406,23 @@ impl IncrementalAnalysisService {
         Ok(())
     }
 
-    /// The refusal `last` holds of `file`, when it holds for the checker build `checker`: the analysis reports the
+    /// The refusal `last` holds of `file`, taken out of it, when it holds for the checker build `checker`: the analysis
+    /// reports the
     /// errors that refused it, or no error refuses it, it is no standard library file, whose forms the others' lowering
     /// reads first, and its key, as [`Self::kept`] reads it, is the one `last` kept with the law issues. A law refusal
     /// holds only while no law that reaches the file is checked again, which
     /// [`IncrementalAnalysisService::compile`] checks once the files are lowered.
     #[allow(clippy::too_many_arguments)]
-    fn kept_refusal<'last>(
+    fn kept_refusal(
         &self,
         file: &File,
         checker: [u8; 16],
-        last: &'last CompiledFiles,
+        last: &mut CompiledFiles,
         reads: &ProjectReads,
         forms: &HashMap<Vec<u8>, u64>,
         effects: &Effects,
         errors: &HashMap<FileId, IssueCollection>,
-    ) -> Option<&'last RefusedFile> {
+    ) -> Option<RefusedFile> {
         let refusal = last.refused.get(file.name.as_ref())?;
         let holds = match refusal {
             RefusedFile::Errors(issues) => errors.get(&file.id).is_some_and(|errors| same_issues(errors, issues)),
@@ -1431,7 +1433,11 @@ impl IncrementalAnalysisService {
             }
         };
 
-        holds.then_some(refusal)
+        if !holds {
+            return None;
+        }
+
+        last.refused.remove(file.name.as_ref())
     }
 
     /// Lowers for `target` each of `files` its folder keeps no compiled file or refusal of, with `forms` to inline, as
@@ -1489,9 +1495,9 @@ impl IncrementalAnalysisService {
     /// record holds, and every other path whose stamp in `stamps` is the one the record holds, each path by the id
     /// `recorded` gives its place in the record. Its record's inputs are then its inputs.
     #[allow(clippy::too_many_arguments)]
-    fn inputs<'names, 'folder, Written>(
+    fn inputs<'names, Written>(
         &'names self,
-        target: Target<'folder, Written>,
+        target: &Target<'_, Written>,
         refused: HashMap<FileId, IssueCollection>,
         files: &[Arc<File>],
         lowerings: &[Lowering],
@@ -1504,21 +1510,19 @@ impl IncrementalAnalysisService {
         recorded: &[Option<PathId>],
         stamps: &HashMap<PathId, Input>,
         every_file_held: bool,
-    ) -> Inputs<'folder, Written> {
-        let mut inputs =
-            Inputs { target, refused, read_by_declarations: HashMap::default(), input_paths: HashMap::default() };
+    ) -> Inputs {
+        let mut inputs = Inputs { refused, read_by_declarations: HashMap::default(), input_paths: HashMap::default() };
         // Spec section 27: each file this compile writes a compiled file for whose declarations hash is not all zero is
         // read through its declarations, which its compiled file's header names.
         let read_by_declarations: HashMap<FileId, [u8; 16]> = files
             .iter()
-            .filter(|file| inputs.accepted(file, lowerings))
+            .filter(|file| inputs.accepted(target, file, lowerings))
             .map(|file| (file.id, declarations_hash(&self.codebase, file)))
             .filter(|(_, declarations_hash)| *declarations_hash != [0; 16])
             .collect();
         // Whether each path of the folder's last record held, by its place there: its stamp, and the hash of its
         // declarations.
-        let (stamp_held, declarations_held): (Vec<bool>, Vec<bool>) = inputs
-            .target
+        let (stamp_held, declarations_held): (Vec<bool>, Vec<bool>) = target
             .folder
             .last
             .paths
@@ -1537,8 +1541,7 @@ impl IncrementalAnalysisService {
 
             held.get(place as usize).copied().unwrap_or(false)
         };
-        let carried: HashSet<FileId> = inputs
-            .target
+        let carried: HashSet<FileId> = target
             .kept
             .iter()
             .filter(|(_, (bytes, record))| every_file_held && bytes.is_none() && record.inputs.iter().all(held))
@@ -1549,10 +1552,10 @@ impl IncrementalAnalysisService {
             if carried.contains(&file.id) {
                 return None;
             }
-            if let Some((_, record)) = inputs.target.kept.get(&file.id) {
+            if let Some((_, record)) = target.kept.get(&file.id) {
                 return Some((file, &record.namespace_classes, record.reaches_extension));
             }
-            let lowered = lowerings[*inputs.target.lowered.get(&file.id)?].0.as_ref().ok()?;
+            let lowered = lowerings[*target.lowered.get(&file.id)?].0.as_ref().ok()?;
 
             Some((file, &lowered.namespace_classes, lowered.reaches_extension))
         }) {
@@ -1626,19 +1629,20 @@ impl IncrementalAnalysisService {
         inputs
     }
 
-    /// The compilation of each of `files` in `inputs`' folder, in file name order, then of each plain PHP file the
+    /// The compilation of each of `files` in `target`'s folder, with its `inputs`, in file name order, then of each plain PHP file the
     /// folder refuses, as [`Self::unlinkable_plain_php_classes`] finds them, and the [`CompiledFiles`] the next compile
     /// into the folder keeps files by. A file the folder keeps or lowered from `lowerings` compiles with what `reads`
     /// holds it read, its inputs beside `every_file`'s with the stamp `stamps` holds of each, and `standard_library`.
     /// The files compile at once, and the folder's `write` takes each accepted file's bytes as soon as they are made.
     ///
-    /// A file the folder keeps with no inputs built, as [`Self::inputs`] carries it, keeps its record, its inputs each
-    /// by the id `recorded` gives its place in the folder's last record. The next record's paths are each path a file
+    /// A file the folder keeps carries its record into the next one. One kept with no inputs built, as [`Self::inputs`]
+    /// carries it, keeps its inputs, each by the id `recorded` gives its place in the folder's last record. The next record's paths are each path a file
     /// it holds or `every_file` names, with the stamp `stamps` holds, and its library is `standard_library`.
     #[allow(clippy::too_many_arguments)]
     fn compiled<Written>(
         &self,
-        inputs: Inputs<'_, Written>,
+        mut target: Target<'_, Written>,
+        inputs: Inputs,
         files: &[Arc<File>],
         lowerings: &[Lowering],
         reads: &ProjectReads,
@@ -1651,8 +1655,8 @@ impl IncrementalAnalysisService {
     where
         Written: Send,
     {
-        let Inputs { mut target, mut refused, read_by_declarations, mut input_paths } = inputs;
-        let last = target.folder.last;
+        let Inputs { mut refused, read_by_declarations, mut input_paths } = inputs;
+        let last = &target.folder.last;
         let at = |place: PathId| recorded.get(place as usize).copied().flatten();
         // The hash of the declarations a file reads through each path, from the inputs this compile built, then from the
         // record of each file it carries, whose hashes held.
@@ -1692,41 +1696,45 @@ impl IncrementalAnalysisService {
                             let issues = errors[&file.id].clone();
                             refused_with(file, issues.clone(), RefusedFile::Errors(issues))
                         }
-                        RefusedFile::Laws(_, issues) => refused_with(file, issues.clone(), kept_refusal.clone()),
+                        RefusedFile::Laws(record, issues) => {
+                            refused_with(file, issues.clone(), RefusedFile::Laws(record, issues))
+                        }
                     });
                 }
                 let declarations_hash = read_by_declarations.get(&file.id).copied().unwrap_or_default();
-                if let Some((bytes, record)) = kept {
+                if let Some((bytes, mut record)) = kept {
                     if let Some(issues) = issues {
-                        let refusal = CompiledFile { inputs: Vec::new(), ..record.clone() };
+                        let refusal = CompiledFile { inputs: Vec::new(), ..record };
                         return Ok(refused_with(file, issues.clone(), RefusedFile::Laws(Box::new(refusal), issues)));
                     }
                     let Some(paths) = paths else {
-                        let inputs = record
-                            .inputs
-                            .iter()
-                            .filter_map(|(place, by_declarations)| Some((at(*place)?, *by_declarations)))
-                            .collect();
-                        let next = CompiledFile { inputs, ..record.clone() };
+                        record.inputs.retain_mut(|(place, _)| match at(*place) {
+                            Some(id) => {
+                                *place = id;
+                                true
+                            }
+                            None => false,
+                        });
 
-                        return Ok((file, Compilation::Kept, Some(Record::Accepted(next))));
+                        return Ok((file, Compilation::Kept, Some(Record::Accepted(record))));
                     };
                     let inputs = stamped(file, &paths);
                     let stamps = stamps_hash(declarations_hash, &inputs, standard_library);
-                    let next = CompiledFile { stamps, inputs: own_inputs(&paths), ..record.clone() };
+                    let (unchanged, key) = (stamps == record.stamps, record.key);
+                    let next = CompiledFile { stamps, inputs: own_inputs(&paths), ..record };
                     let bytes = match bytes {
-                        None if stamps == record.stamps => {
+                        None if unchanged => {
                             return Ok((file, Compilation::Kept, Some(Record::Accepted(next))));
                         }
                         Some(bytes) => bytes,
-                        None => compiled(file)?
-                            .filter(|bytes| !unit::is_stale(bytes, checker, record.key))
-                            .ok_or_else(|| {
+                        None => {
+                            compiled(file)?.filter(|bytes| !unit::is_stale(bytes, checker, key)).ok_or_else(|| {
                                 OrchestratorError::General(format!(
                                     "The compiled file of {} changed while the compile ran. Compile again.",
                                     String::from_utf8_lossy(&file.name)
                                 ))
-                            })?,
+                            })?
+                        }
                     };
                     let Some(bytes) = unit::restamp(&bytes, declarations_hash, &inputs, checker, standard_library)
                     else {
@@ -1803,25 +1811,26 @@ impl IncrementalAnalysisService {
         Ok((compilations, next))
     }
 
-    /// The compiled file of `file` and what `last` kept of it, when its key for the checker build `checker` holds:
+    /// The compiled file of `file` and what `last` kept of it, taken out of it, when its key for the checker build
+    /// `checker` holds:
     /// `last` keeps it, the analysis
     /// refused nothing in it, and the key of its source and the current fingerprints of the reads `last` kept, as
     /// `reads` holds the declarations, inferred returns and sets of names it reads, `forms` the fingerprint of each
     /// library form by its name and `effects` its function types' effects, is the one `last` kept and its compiled
     /// file, as `compiled` gives it, names. The compiled file is none, unread, when `intact` vouches for it.
     #[allow(clippy::too_many_arguments)]
-    fn kept<'last>(
+    fn kept(
         &self,
         file: &File,
         checker: [u8; 16],
-        last: &'last CompiledFiles,
+        last: &mut CompiledFiles,
         compiled: &CompiledReader<'_>,
         intact: &mut impl FnMut(&File) -> bool,
         reads: &ProjectReads,
         forms: &HashMap<Vec<u8>, u64>,
         effects: &Effects,
         errors: &HashMap<FileId, IssueCollection>,
-    ) -> Result<Option<KeptFile<'last>>, OrchestratorError> {
+    ) -> Result<Option<KeptFile>, OrchestratorError> {
         let Some(record) = last.files.get(file.name.as_ref()).filter(|_| !errors.contains_key(&file.id)) else {
             return Ok(None);
         };
@@ -1829,11 +1838,16 @@ impl IncrementalAnalysisService {
         if key != record.key {
             return Ok(None);
         }
-        if intact(file) {
-            return Ok(Some((None, record)));
-        }
+        let bytes = if intact(file) {
+            None
+        } else {
+            let Some(bytes) = compiled(file)?.filter(|bytes| !unit::is_stale(bytes, checker, key)) else {
+                return Ok(None);
+            };
+            Some(bytes)
+        };
 
-        Ok(compiled(file)?.filter(|bytes| !unit::is_stale(bytes, checker, key)).map(|bytes| (Some(bytes), record)))
+        Ok(last.files.remove(file.name.as_ref()).map(|record| (bytes, record)))
     }
 
     /// The key of `file` for the checker build `checker`: the hash of its source and the current fingerprints of the
@@ -3263,12 +3277,8 @@ mod tests {
         standard_library: &Library,
         refusing: impl FnOnce(IssueCollection) -> IssueCollection,
     ) -> Result<Vec<(FileId, Compilation)>, OrchestratorError> {
-        let folder = Folder {
-            last: &CompiledFiles::default(),
-            compiled: &uncompiled,
-            intact: &mut |_| false,
-            write: &unwritten,
-        };
+        let folder =
+            Folder { last: CompiledFiles::default(), compiled: &uncompiled, intact: &mut |_| false, write: &unwritten };
 
         service
             .compile(folder, None, stamp, check, CHECKER, standard_library, refusing)
@@ -4715,7 +4725,7 @@ mod tests {
     /// compiled file it read. `intact` tells it which compiled files are the ones `previous` holds.
     fn compile_keeping(
         service: &mut IncrementalAnalysisService,
-        last: &CompiledFiles,
+        last: CompiledFiles,
         previous: &BTreeMap<String, Compilation>,
         stamp: impl Fn(&[u8]) -> Result<Option<Input>, DatabaseError> + Sync,
         intact: impl FnMut(&File) -> bool,
@@ -4726,7 +4736,7 @@ mod tests {
     /// What [`compile_keeping`] gives, with `check` checking the laws.
     fn compile_keeping_checked(
         service: &mut IncrementalAnalysisService,
-        last: &CompiledFiles,
+        last: CompiledFiles,
         previous: &BTreeMap<String, Compilation>,
         stamp: impl Fn(&[u8]) -> Result<Option<Input>, DatabaseError> + Sync,
         mut intact: impl FnMut(&File) -> bool,
@@ -4780,7 +4790,7 @@ mod tests {
         let mut service = analyzed(&database);
         let (first, last, _) = compile_keeping_checked(
             &mut service,
-            &CompiledFiles::default(),
+            CompiledFiles::default(),
             &BTreeMap::new(),
             empty_stamp,
             |_| false,
@@ -4789,7 +4799,7 @@ mod tests {
         let last = CompiledFiles::decode(&last.encode(CHECKER, [0; 16]).expect("the record encodes"), CHECKER, [0; 16]);
         service.analyze_incremental(None).expect("the warm path runs");
 
-        let (second, _, _) = compile_keeping_checked(&mut service, &last, &first, empty_stamp, |_| false, check);
+        let (second, _, _) = compile_keeping_checked(&mut service, last, &first, empty_stamp, |_| false, check);
 
         let refused = |compiled: &BTreeMap<String, Compilation>| {
             ["app/Bag.sharp", "app/Shelf.sharp"].map(|name| match compiled.get(name) {
@@ -4835,7 +4845,7 @@ mod tests {
         let mut service = analyzed(&files("\"one\""));
         let (first, last, _) = compile_keeping_checked(
             &mut service,
-            &CompiledFiles::default(),
+            CompiledFiles::default(),
             &BTreeMap::new(),
             empty_stamp,
             |_| false,
@@ -4845,11 +4855,11 @@ mod tests {
         service.update_database(edited.read_only());
         service.analyze_incremental(None).expect("the warm path runs");
 
-        let (second, _, _) = compile_keeping_checked(&mut service, &last, &first, empty_stamp, |_| false, check);
+        let (second, _, _) = compile_keeping_checked(&mut service, last, &first, empty_stamp, |_| false, check);
 
         let (clean, _, _) = compile_keeping_checked(
             &mut analyzed(&edited),
-            &CompiledFiles::default(),
+            CompiledFiles::default(),
             &BTreeMap::new(),
             empty_stamp,
             |_| false,
@@ -4885,13 +4895,13 @@ mod tests {
             let edited = shop_project(&shop(&edit.money, &edit.rate));
             let mut warm = analyzed(&base);
             let (before, last, _) =
-                compile_keeping(&mut warm, &CompiledFiles::default(), &BTreeMap::new(), empty_stamp, |_| false);
+                compile_keeping(&mut warm, CompiledFiles::default(), &BTreeMap::new(), empty_stamp, |_| false);
             let last =
                 CompiledFiles::decode(&last.encode(CHECKER, [0; 16]).expect("the record encodes"), CHECKER, [0; 16]);
             warm.update_database(edited.read_only());
             warm.analyze_incremental(None).expect("the warm path runs");
 
-            let (kept_compiled, _, kept) = compile_keeping(&mut warm, &last, &before, empty_stamp, |_| false);
+            let (kept_compiled, _, kept) = compile_keeping(&mut warm, last, &before, empty_stamp, |_| false);
             let clean = compile(&mut analyzed(&edited), empty_stamp);
 
             assert_eq!(whole(&kept_compiled), whole(&clean), "{}", edit.name);
@@ -4921,11 +4931,11 @@ mod tests {
         let database = project(&[(TEXT_PATH, text), ("app/Title.sharp", title)]);
         let mut warm = analyzed(&database);
         let (first, last, _) =
-            compile_keeping(&mut warm, &CompiledFiles::default(), &BTreeMap::new(), empty_stamp, |_| false);
+            compile_keeping(&mut warm, CompiledFiles::default(), &BTreeMap::new(), empty_stamp, |_| false);
         let last = CompiledFiles::decode(&last.encode(CHECKER, [0; 16]).expect("the record encodes"), CHECKER, [0; 16]);
         warm.analyze_incremental(None).expect("the warm path runs");
 
-        let (_, _, kept) = compile_keeping(&mut warm, &last, &first, empty_stamp, |_| false);
+        let (_, _, kept) = compile_keeping(&mut warm, last, &first, empty_stamp, |_| false);
 
         let compiled = accepted(&first, "app/Title.sharp");
         assert!(compiled.windows(b"ucfirst".len()).any(|window| window == b"ucfirst"), "the form is inlined");
@@ -4938,7 +4948,7 @@ mod tests {
     fn the_record_of_the_compiled_files_keeps_none_under_another_configuration_or_checker_build() {
         let (_, last, _) = compile_keeping(
             &mut analyzed(&shop_project(&shop(MONEY, RATE))),
-            &CompiledFiles::default(),
+            CompiledFiles::default(),
             &BTreeMap::new(),
             empty_stamp,
             |_| false,
@@ -4963,11 +4973,11 @@ mod tests {
         let edited = shop_project(&files);
         let mut warm = analyzed(&base);
         let (before, last, _) =
-            compile_keeping(&mut warm, &CompiledFiles::default(), &BTreeMap::new(), empty_stamp, |_| false);
+            compile_keeping(&mut warm, CompiledFiles::default(), &BTreeMap::new(), empty_stamp, |_| false);
         warm.update_database(edited.read_only());
         warm.analyze_incremental(None).expect("the warm path runs");
 
-        let (after, _, kept) = compile_keeping(&mut warm, &last, &before, empty_stamp, |_| false);
+        let (after, _, kept) = compile_keeping(&mut warm, last, &before, empty_stamp, |_| false);
 
         assert!(!kept.contains("app/Order.sharp"), "{kept:?}");
         assert!(kept.contains("app/Unrelated.sharp"), "{kept:?}");
@@ -4985,7 +4995,7 @@ mod tests {
         let base = files(&test("    public function test(): bool\n    {\n        return true;\n    }\n"));
         let mut warm = analyzed(&base);
         let (before, last, _) =
-            compile_keeping(&mut warm, &CompiledFiles::default(), &BTreeMap::new(), database_stamp(&base), |_| false);
+            compile_keeping(&mut warm, CompiledFiles::default(), &BTreeMap::new(), database_stamp(&base), |_| false);
         let inputs = input_paths(accepted(&before, "app/Order.sharp"));
         assert!(!inputs.iter().any(|input| input.starts_with("tests/")), "{inputs:?}");
 
@@ -4994,7 +5004,7 @@ mod tests {
         ));
         warm.update_database(edited.read_only());
         warm.analyze_incremental(None).expect("the warm path runs");
-        let (after, _, kept) = compile_keeping(&mut warm, &last, &before, database_stamp(&edited), |_| false);
+        let (after, _, kept) = compile_keeping(&mut warm, last, &before, database_stamp(&edited), |_| false);
 
         assert_eq!(kept, BTreeSet::from(["app/Order.sharp".to_owned()]));
         assert_eq!(accepted(&after, "app/Order.sharp"), accepted(&before, "app/Order.sharp"));
@@ -5009,11 +5019,11 @@ mod tests {
         let edited = shop_project(&shop(MONEY, &RATE.replace("return 5;", "return 6;")));
         let mut warm = analyzed(&base);
         let (before, last, _) =
-            compile_keeping(&mut warm, &CompiledFiles::default(), &BTreeMap::new(), database_stamp(&base), |_| false);
+            compile_keeping(&mut warm, CompiledFiles::default(), &BTreeMap::new(), database_stamp(&base), |_| false);
         warm.update_database(edited.read_only());
         warm.analyze_incremental(None).expect("the warm path runs");
 
-        let (after, _, read) = compile_keeping(&mut warm, &last, &before, database_stamp(&edited), |_| true);
+        let (after, _, read) = compile_keeping(&mut warm, last, &before, database_stamp(&edited), |_| true);
 
         assert!(matches!(after.get("app/Unrelated.sharp"), Some(Compilation::Kept)), "{after:?}");
         assert!(!read.contains("app/Unrelated.sharp"), "{read:?}");
@@ -5040,7 +5050,7 @@ mod tests {
         let base = shop_project(&shop(MONEY, RATE));
         let mut warm = analyzed(&base);
         let (before, last, _) =
-            compile_keeping(&mut warm, &CompiledFiles::default(), &BTreeMap::new(), database_stamp(&base), |_| false);
+            compile_keeping(&mut warm, CompiledFiles::default(), &BTreeMap::new(), database_stamp(&base), |_| false);
         let money = |compiled: &BTreeMap<String, Compilation>, name: &str| {
             inputs(accepted(compiled, name)).into_iter().find(|input| input.path == b"app/Money.sharp")
         };
@@ -5052,7 +5062,7 @@ mod tests {
         let edited = shop_project(&shop(&MONEY.replace("return 1;", "return 2;"), RATE));
         warm.update_database(edited.read_only());
         warm.analyze_incremental(None).expect("the warm path runs");
-        let (after, last, read) = compile_keeping(&mut warm, &last, &before, database_stamp(&edited), |_| true);
+        let (after, last, read) = compile_keeping(&mut warm, last, &before, database_stamp(&edited), |_| true);
 
         assert_eq!(header(accepted(&after, "app/Money.sharp")).unwrap().declarations_hash, money_declarations);
         for name in ["app/Order.sharp", "app/Rates.sharp", "app/Cash.sharp", "app/Unrelated.sharp"] {
@@ -5063,7 +5073,7 @@ mod tests {
         let signature = shop_project(&shop(&MONEY.replace("int amount()", "int amount(int scale = 1)"), RATE));
         warm.update_database(signature.read_only());
         warm.analyze_incremental(None).expect("the warm path runs");
-        let (changed, _, _) = compile_keeping(&mut warm, &last, &before, database_stamp(&signature), |_| true);
+        let (changed, _, _) = compile_keeping(&mut warm, last, &before, database_stamp(&signature), |_| true);
 
         let changed_declarations = header(accepted(&changed, "app/Money.sharp")).unwrap().declarations_hash;
         assert_ne!(changed_declarations, money_declarations);
@@ -5090,13 +5100,13 @@ mod tests {
         let base = shop_project(&files("1"));
         let mut warm = analyzed(&base);
         let (before, last, _) =
-            compile_keeping(&mut warm, &CompiledFiles::default(), &BTreeMap::new(), database_stamp(&base), |_| false);
+            compile_keeping(&mut warm, CompiledFiles::default(), &BTreeMap::new(), database_stamp(&base), |_| false);
         let edited = shop_project(&files("2"));
         warm.update_database(edited.read_only());
         warm.analyze_incremental(None).expect("the warm path runs");
         warm.inputs_built.lock().unwrap().clear();
 
-        let (after, _, _) = compile_keeping(&mut warm, &last, &before, database_stamp(&edited), |_| true);
+        let (after, _, _) = compile_keeping(&mut warm, last, &before, database_stamp(&edited), |_| true);
 
         assert!(matches!(after.get("app/Unrelated.sharp"), Some(Compilation::Kept)), "{after:?}");
         assert_eq!(inputs_built(&warm), BTreeSet::from(["app/Bag.sharp".to_owned(), "app/Shelf.sharp".to_owned()]));
@@ -5118,11 +5128,11 @@ mod tests {
         let base = shop_project(base);
         let mut warm = analyzed(&base);
         let (before, last, _) =
-            compile_keeping(&mut warm, &CompiledFiles::default(), &BTreeMap::new(), database_stamp(&base), |_| false);
+            compile_keeping(&mut warm, CompiledFiles::default(), &BTreeMap::new(), database_stamp(&base), |_| false);
         let edited = shop_project(edited);
         warm.update_database(edited.read_only());
         warm.analyze_incremental(None).expect("the warm path runs");
-        let (after, _, read) = compile_keeping(&mut warm, &last, &before, database_stamp(&edited), |_| true);
+        let (after, _, read) = compile_keeping(&mut warm, last, &before, database_stamp(&edited), |_| true);
 
         (before, after, read)
     }
@@ -5156,9 +5166,7 @@ mod tests {
         let base = shop_project(&shop_with_bounds());
         let mut service = analyzed(&base);
         let (before, last, _) =
-            compile_keeping(&mut service, &CompiledFiles::default(), &BTreeMap::new(), database_stamp(&base), |_| {
-                false
-            });
+            compile_keeping(&mut service, CompiledFiles::default(), &BTreeMap::new(), database_stamp(&base), |_| false);
         let store = tempfile::tempdir().unwrap();
         let objects = mago_objects::Objects::at(store.path());
         service.persist(b"key", &objects).expect("the state is stored");
@@ -5169,7 +5177,7 @@ mod tests {
         let edited = shop_project(&files);
         service.update_database(edited.read_only());
         service.analyze_incremental(None).expect("the recheck runs");
-        compile_keeping(&mut service, &last, &before, database_stamp(&edited), |_| true);
+        compile_keeping(&mut service, last, &before, database_stamp(&edited), |_| true);
         service.persist(b"key", &objects).expect("the state is stored");
 
         let encoded = service.encoded_parts.lock().unwrap().clone();
@@ -5823,14 +5831,14 @@ mod tests {
         let base = shop_project(&testing_link("singleton Runtime = LiveRuntime;"));
         let mut warm = analyzed(&base);
         let (before, last, _) =
-            compile_keeping(&mut warm, &CompiledFiles::default(), &BTreeMap::new(), database_stamp(&base), |_| false);
+            compile_keeping(&mut warm, CompiledFiles::default(), &BTreeMap::new(), database_stamp(&base), |_| false);
         let link = input_paths(accepted(&before, "tests/lib/Link.sharp"));
         assert!(link.contains(&"app/Module.sharp".to_owned()), "{link:?}");
 
         let edited = shop_project(&testing_link("singleton Runtime = QuietRuntime;"));
         warm.update_database(edited.read_only());
         warm.analyze_incremental(None).expect("the warm path runs");
-        let (after, last, _) = compile_keeping(&mut warm, &last, &before, database_stamp(&edited), |_| true);
+        let (after, last, _) = compile_keeping(&mut warm, last, &before, database_stamp(&edited), |_| true);
         assert!(!matches!(after.get("tests/lib/Link.sharp"), Some(Compilation::Kept)), "{after:?}");
 
         let mut files = testing_link("singleton Runtime = QuietRuntime;");
@@ -5848,7 +5856,7 @@ mod tests {
                 compilation => (name, compilation),
             })
             .collect();
-        let (grown, _, _) = compile_keeping(&mut warm, &last, &previous, database_stamp(&added), |_| true);
+        let (grown, _, _) = compile_keeping(&mut warm, last, &previous, database_stamp(&added), |_| true);
         let lowered: Vec<&String> = grown
             .iter()
             .filter(|(name, compilation)| *name != "app/Foo.sharp" && !matches!(compilation, Compilation::Kept))

@@ -1128,7 +1128,7 @@ fn compile_with_fixture(
     service.analyze()?;
     let ((compiled, _), _) = service.compile(
         Folder {
-            last: &CompiledFiles::default(),
+            last: CompiledFiles::default(),
             compiled: &|_| Ok(None),
             intact: &mut |_| false,
             write: &|_, bytes| bytes,
