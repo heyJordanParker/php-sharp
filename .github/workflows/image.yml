@@ -1,19 +1,11 @@
 name: Image
 
 # The runtime image, FrankenPHP on the thread-safe engine. sharp.yml's IMAGE calls it in each staging run as a check of
-# the tree that lands, with no version, so its images carry the tree's 0.0.0 and nothing tags them. release.yml's IMAGE
-# calls it with the release's version, and its PUBLISH tags the images that call built, as it publishes the binaries
-# the same run built. A staging run can't build a release's images: it reads the newest tag as it starts, while the
-# release of an earlier landing can still take that version, so its images would name a version the release of its
-# own tree doesn't take (#1023).
+# the tree that lands, at the version that tree releases at: queue.yml writes it into the commit's message as its
+# Version trailer. So the images the staging run built and checked are the ones a release of its commit publishes:
+# release.yml builds none, and its PUBLISH tags the digests this workflow keeps (#1454).
 on:
   workflow_call:
-    inputs:
-      version:
-        description: The release's version, <major>.<minor>.<patch>, which the images' engine names. None for a check.
-        type: string
-        required: false
-        default: ''
 
 permissions:
   contents: read
@@ -49,9 +41,6 @@ jobs:
       # The builds' platform, BuildKit and SBOM scanner.
       PLATFORM: ${{ matrix.platform }}
       BUILDKIT: ghcr.io/heyjordanparker/buildkit:v0.34.1@sha256:99368f3e46177c6405b9740e4461d91cee004128daeecca78d4ceac50ec1da5c
-      # A release's images name its version, which the build passes to the Dockerfile as MAGO_RELEASE, and a check's
-      # leave it unset, so they name the tree's 0.0.0.
-      MAGO_RELEASE: ${{ inputs.version }}
       SBOM: generator=ghcr.io/heyjordanparker/buildkit-syft-scanner:1.12.0@sha256:ae4f3b554449e7e25548e7d8ccc029d17357348e30c6e3df01b92bc93654d6a9
     steps:
       # The builds' context, and .github/actions/boot-image and sharp/bin/php-extensions.
@@ -100,10 +89,13 @@ jobs:
       # 45088111311's amd64 job, where the checkout took 8 s. Each build runs through sharp/bin/network, so a registry or
       # download request the network fails, as a base image's manifest, a git source or a package, runs the build again,
       # and BuildKit keeps the steps that ended in the job's builder. The flags are the ones docker/build-push-action
-      # passed, its builder-id among them.
+      # passed, its builder-id among them. The images name the version of the commit's Version trailer, which the build
+      # passes to the Dockerfile as MAGO_RELEASE, and the checkout's one commit holds. A commit with none, as a
+      # pull request's own head, names the tree's 0.0.0.
       - name: Build and push the image by digest
         id: build
         run: &build-image |
+          MAGO_RELEASE=$(git log -1 --format='%(trailers:key=Version,valueonly)' "$GITHUB_SHA")
           sharp/bin/network docker buildx build \
             --file sharp/docker/runtime/frankenphp.Dockerfile \
             ${TARGET:+--target "$TARGET"} \
@@ -184,10 +176,9 @@ jobs:
         run: |
           # shellcheck disable=SC2086 # EXTENSIONS and DEV_EXTENSIONS are lists of extensions.
           docker run --rm --volume "$PWD:/src" --workdir /src "$IMAGE" frankenphp php-cli sharp/bin/php-extensions $EXTENSIONS $DEV_EXTENSIONS
-      # Each file is named by its image's digest and holds the commit the image was built from. Only a release's
-      # PUBLISH reads them.
+      # Each file is named by its image's digest and holds the commit the image was built from. release.yml's PUBLISH
+      # reads them from the green staging run of the commit it releases.
       - name: Keep the digests for PUBLISH
-        if: inputs.version
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
           DEV: ${{ steps.dev.outputs.digest }}
@@ -198,21 +189,19 @@ jobs:
       # Kept as long as release.yml's assets, as the repository's artifact retention sets. The name keeps the frankenphp
       # of the runs that also built php-fpm's image, so a tag of their commits tags FrankenPHP's alone.
       - name: Upload the digest for PUBLISH
-        if: inputs.version
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: digest-frankenphp-${{ strategy.job-index }}
           path: ${{ runner.temp }}/digests/*
           if-no-files-found: error
       - name: Upload the -dev digest for PUBLISH
-        if: inputs.version
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: digest-dev-${{ strategy.job-index }}
           path: ${{ runner.temp }}/dev-digests/*
           if-no-files-found: error
       # A called workflow's job runs on its caller's event. A staging push's run can no longer land once this fails, so
-      # it cancels, as sharp.yml's jobs do. A release run goes on, so its red_master_issue job opens the issue.
+      # it cancels, as sharp.yml's jobs do.
       - name: Cancel the run, which can no longer pass
         if: failure() && github.event_name == 'push'
         uses: ./.github/actions/cancel-failed-run

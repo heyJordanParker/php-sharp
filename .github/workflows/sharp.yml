@@ -1048,7 +1048,8 @@ jobs:
         run: gh workflow run queue.yml --ref master
       - *red-master-issue
   # The runtime image's check on the tree that lands, as image.yml explains: it builds every extension the image ships
-  # and calls into each one, at the tree's 0.0.0, so nothing tags it, and release.yml builds a release's own images.
+  # and calls into each one, at the version of the commit's Version trailer, and release.yml's PUBLISH tags the images
+  # it built.
   IMAGE:
     needs: CHANGES
     if: github.event_name == 'push'
