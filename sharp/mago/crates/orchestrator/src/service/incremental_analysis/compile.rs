@@ -28,6 +28,7 @@ use mago_codex::metadata::module::ModuleKind;
 use mago_codex::metadata::module::ModuleMetadata;
 use mago_codex::metadata::module::STANDARD_LIBRARY_NAMESPACE;
 use mago_codex::metadata::module::top_dispatcher_namespaces;
+use mago_codex::metadata::shared::Shared;
 use mago_codex::reference::CascadeEdge;
 use mago_codex::reference::ReferenceOrigin;
 use mago_codex::reference::SymbolReferences;
@@ -76,6 +77,9 @@ use mago_syntax::parser::parse_file_with_settings;
 use mago_word::Word;
 use mago_word::empty_word;
 use mago_word::word;
+
+use mago_objects::Batch;
+use mago_objects::ObjectId;
 
 use super::IncrementalAnalysisService;
 use super::codex::LibraryCodex;
@@ -708,7 +712,102 @@ fn extern_key((class, member): (Word, Word)) -> Word {
     }
 }
 
+/// The law reach a compile walked or read, with what it reaches from: the reference graphs, native, external and late,
+/// and the name of the codebase's declarations, [`IncrementalAnalysisService::declarations_name`].
+#[derive(Debug)]
+pub(super) struct HeldReach {
+    reach: Arc<Reach>,
+    graphs: [Shared<SymbolReferences>; 3],
+    declarations: ObjectId,
+}
+
+impl HeldReach {
+    /// The name of the declarations the reach was walked over.
+    pub(super) const fn declarations(&self) -> ObjectId {
+        self.declarations
+    }
+
+    /// Whether the reach was walked along `graphs`, native, external and late, the copies a write left.
+    fn walked(&self, graphs: [&Shared<SymbolReferences>; 3]) -> bool {
+        self.graphs.iter().zip(graphs).all(|(walked, graph)| Shared::ptr_eq(walked, graph))
+    }
+}
+
+/// The name of the law reach over the analysis whose declarations are named `declarations` and whose reference graphs
+/// are the blob `references`: every input [`Reach::new`] reads, the standard library's declarations among the
+/// codebase's.
+fn reach_name(declarations: ObjectId, references: ObjectId) -> ObjectId {
+    super::query_name(declarations, references.as_bytes())
+}
+
 impl IncrementalAnalysisService {
+    /// The law reach of the analysis the service holds: the one the last compile walked or read while the declarations
+    /// and the reference graphs stand, else the one the store holds under the analysis's name, which needs graphs the
+    /// store holds, else a new walk.
+    fn reach(&mut self) -> Arc<Reach> {
+        let declarations = self.declarations_name();
+        let graphs = [
+            Shared::clone(&self.native_symbol_references),
+            Shared::clone(&self.external_symbol_references),
+            Shared::clone(&self.late_symbol_references),
+        ];
+        let [native, external, late] = &graphs;
+        if let Some(held) = &self.reach
+            && held.declarations == declarations
+            && held.walked([native, external, late])
+        {
+            return Arc::clone(&held.reach);
+        }
+        let references = self
+            .stored_references
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .filter(|stored| stored.holds([native, external, late]))
+            .map(|stored| stored.id);
+        let stored = references.and_then(|references| {
+            let queries = self.queries.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let store = queries.as_ref()?;
+
+            store.answer::<Reach>(store.reach, reach_name(declarations, references))
+        });
+        let reach = Arc::new(stored.unwrap_or_else(|| {
+            #[cfg(test)]
+            self.reach_walks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+
+            Reach::new(&self.codebase, &self.native_symbol_references)
+        }));
+        self.reach = Some(HeldReach { reach: Arc::clone(&reach), graphs, declarations });
+
+        reach
+    }
+
+    /// The law reach [`IncrementalAnalysisService::persist`] stores into `batch` beside `references`, the reference
+    /// graphs it stores as the blob `references_id`, by the name of the analysis it reaches over and its blob: the one
+    /// the last compile walked or read along those graphs over the declarations the service holds, written unless it
+    /// is `stored`, the store's, or else `stored` when it reaches over that analysis.
+    pub(super) fn stored_reach(
+        &self,
+        references: [&Shared<SymbolReferences>; 3],
+        references_id: ObjectId,
+        stored: Option<(ObjectId, ObjectId)>,
+        batch: &Batch<'_>,
+    ) -> Result<Option<(ObjectId, ObjectId)>, OrchestratorError> {
+        let declarations = self.declarations_name();
+        let name = reach_name(declarations, references_id);
+        match &self.reach {
+            Some(held) if held.walked(references) && held.declarations == declarations => {
+                let blob = match stored {
+                    Some((stored, blob)) if stored == name => blob,
+                    _ => batch.write_blob(&super::encode(&*held.reach)?).map_err(super::not_stored)?,
+                };
+
+                Ok(Some((name, blob)))
+            }
+            _ => Ok(stored.filter(|(stored, _)| *stored == name)),
+        }
+    }
+
     /// Every `extern` line of the last analysis that gives a class, a method or a function attributes, by what it
     /// declares, then by the file.
     #[must_use]
@@ -991,7 +1090,7 @@ impl IncrementalAnalysisService {
         let mut first = Target::new(folder, errors);
         let session = self.plugin_registry.has_external_analyzer().then(|| self.external_session());
         let (library, rest): (Vec<_>, Vec<_>) = files.iter().partition(|file| file.is_standard_library);
-        let reach = Reach::new(&self.codebase, &self.native_symbol_references);
+        let reach = self.reach();
         let effects = self.effects();
         let reads = self.reads(effects);
         let mut lowerings: Vec<Lowering> = Vec::new();
@@ -1069,7 +1168,7 @@ impl IncrementalAnalysisService {
         let translation = Phase::start("translation");
         let translated =
             self.checked_all(&translated_only, &forms, refusals, effects, session.as_ref(), |checked, _, _| {
-                translate(checked, &reach)
+                translate(checked, &reach, &self.codebase)
             })?;
         translation.end();
         tracing::debug!(
@@ -2086,8 +2185,8 @@ impl IncrementalAnalysisService {
             .effects
             .get_or_init(|| {
                 let name = self.effects_name();
-                let store = self.effects_store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                if let Some(effects) = store.as_ref().and_then(|store| store.effects(name)) {
+                let store = self.queries.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(effects) = store.as_ref().and_then(|store| store.answer(store.effects, name)) {
                     return (name, effects);
                 }
                 let objects = store.as_ref().map(|store| &store.objects);
@@ -2154,7 +2253,7 @@ impl IncrementalAnalysisService {
             }
         }
         let effect_summaries = {
-            let store = self.effects_store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let store = self.queries.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let objects = store.as_ref().map(|store| &store.objects);
             let mut library: Vec<(&FileId, &Arc<[EffectSummary]>)> = self
                 .file_states
@@ -2186,7 +2285,7 @@ impl IncrementalAnalysisService {
             &errors,
             self.effects(),
             session.as_ref(),
-            |checked, _, _| translate(checked, &reach),
+            |checked, _, _| translate(checked, &reach, &self.codebase),
         )?;
 
         Ok(translations.into_iter().filter_map(Result::ok).collect())
@@ -2273,7 +2372,7 @@ impl IncrementalAnalysisService {
             &errors,
             self.effects(),
             session.as_ref(),
-            |checked, _, _| translate(checked, &reach),
+            |checked, _, _| translate(checked, &reach, &self.codebase),
         )?;
         let errored: HashSet<FileId> = errors.keys().copied().collect();
         let translations: Vec<Translation> =
@@ -2358,7 +2457,7 @@ impl IncrementalAnalysisService {
 
             (
                 LoweredUnit { unit: lower(checked), forms, namespace_classes, reaches_extension },
-                translate(checked, reach),
+                translate(checked, reach, &self.codebase),
             )
         })
     }
@@ -4298,6 +4397,94 @@ mod tests {
             ]
         );
         assert_eq!(bodies(&compiled), bodies(&compile(&mut analyzed(&edited), empty_stamp)));
+    }
+
+    /// A lawful project whose `Money.kept` runs `kept`, and whose `Digits` states a law of its own.
+    fn reaching_project(kept: &str) -> Database<'static> {
+        let money = format!(
+            "namespace App.Shared;\n\npublic class Money\n{{\n    public static int kept(int a) => {kept};\n\n    law keeps(int a) => Money.kept(a) == a;\n}}\n"
+        );
+
+        project(&[
+            ("app/Shared/Money.sharp", money.as_str()),
+            (
+                "app/Shared/Digits.sharp",
+                "namespace App.Shared;\n\npublic class Digits\n{\n    public static int keep(int a) => a;\n\n    law keepsAll(int a) => Digits.keep(a) == a;\n}\n",
+            ),
+        ])
+    }
+
+    /// The files the laws of `app/Shared/Money.sharp` reach, by their names, as the compile of `service` gave its law
+    /// check.
+    fn money_law_reach(service: &mut IncrementalAnalysisService) -> Vec<String> {
+        let money = FileId::new(b"app/Shared/Money.sharp");
+        let mut reached = Vec::new();
+        fresh(
+            service,
+            empty_stamp,
+            |_, reach, _| {
+                reached = reach.files(money).to_vec();
+                Ok(HashMap::default())
+            },
+            &Library::default(),
+            |issues| issues,
+        )
+        .expect("the compile runs");
+        let database = service.database();
+        let mut names: Vec<String> = reached
+            .iter()
+            .map(|file_id| String::from_utf8_lossy(&database.get(file_id).expect("a reached file exists").name).into())
+            .collect();
+        names.sort_unstable();
+
+        names
+    }
+
+    /// A body edit in a later run, a newline after `app/Shared/Money.sharp`'s class, changes no declaration and no
+    /// reference edge, so that run's compile reads the law reach the last run stored, and walks no law's reach.
+    #[test]
+    fn a_body_edit_that_adds_no_reference_edge_reads_the_stored_law_reach() {
+        let base = reaching_project("a");
+        let edited = project(&[
+            (
+                "app/Shared/Money.sharp",
+                "namespace App.Shared;\n\npublic class Money\n{\n    public static int kept(int a) => a;\n\n    law keeps(int a) => Money.kept(a) == a;\n}\n\n",
+            ),
+            (
+                "app/Shared/Digits.sharp",
+                "namespace App.Shared;\n\npublic class Digits\n{\n    public static int keep(int a) => a;\n\n    law keepsAll(int a) => Digits.keep(a) == a;\n}\n",
+            ),
+        ]);
+        let mut first = analyzed(&base);
+        compile(&mut first, empty_stamp);
+        let store = tempfile::tempdir().unwrap();
+        let objects = mago_objects::Objects::at(store.path());
+
+        let mut later = restored(&first, &objects, &edited);
+        later.analyze_incremental(None).expect("the recheck runs");
+        let reached = money_law_reach(&mut later);
+
+        assert_eq!(later.reach_walks.load(std::sync::atomic::Ordering::Relaxed), 0, "the compile walked the reach");
+        assert_eq!(reached, money_law_reach(&mut analyzed(&edited)));
+    }
+
+    /// A body edit in a later run that adds a call of `Digits.keep`, whose class states a law, to `Money.kept`, which
+    /// `Money`'s law runs, adds a reference edge, so `Money`'s law reaches `Digits` as a clean compile's does.
+    #[test]
+    fn a_body_edit_that_adds_a_call_reaches_the_new_callee_s_laws() {
+        let base = reaching_project("a");
+        let edited = reaching_project("Digits.keep(a)");
+        let mut first = analyzed(&base);
+        assert_eq!(money_law_reach(&mut first), ["app/Shared/Money.sharp"]);
+        let store = tempfile::tempdir().unwrap();
+        let objects = mago_objects::Objects::at(store.path());
+
+        let mut later = restored(&first, &objects, &edited);
+        later.analyze_incremental(None).expect("the recheck runs");
+        let reached = money_law_reach(&mut later);
+
+        assert_eq!(reached, ["app/Shared/Digits.sharp", "app/Shared/Money.sharp"]);
+        assert_eq!(reached, money_law_reach(&mut analyzed(&edited)));
     }
 
     /// One edit to the shop project, and the files the edit truly reaches.

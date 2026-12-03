@@ -17,6 +17,7 @@ use std::borrow::Cow;
 use mago_analyzer::smaller::Bound;
 use mago_analyzer::smaller::Smaller;
 use mago_analyzer::smaller::Step;
+use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::scanner::get_union_from_hint;
 use mago_codex::ttype::resolution::TypeResolutionContext;
 use mago_database::file::FileId;
@@ -273,12 +274,15 @@ pub(crate) struct Unmodeled {
 }
 
 /// Translates the laws of `checked` and every declaration in it that a law of the project reaches.
+///
+/// A declaration of another file sits where `codebase`, the analysis `checked` was checked against, names it.
 #[must_use]
-pub fn translate(checked: &CheckedProgram<'_>, reach: &Reach) -> Translation {
+pub fn translate(checked: &CheckedProgram<'_>, reach: &Reach, codebase: &CodebaseMetadata) -> Translation {
     let file = checked.file();
     let mut translator = Translator {
         checked,
         reach,
+        codebase,
         translation: Translation {
             file: file.id,
             name: file.name.to_vec(),
@@ -471,6 +475,7 @@ fn decided(decisions: &[String], by: usize) -> Vec<String> {
 struct Translator<'translator, 'program> {
     checked: &'translator CheckedProgram<'program>,
     reach: &'translator Reach,
+    codebase: &'translator CodebaseMetadata,
     translation: Translation,
 }
 
@@ -1546,9 +1551,12 @@ impl Translator<'_, '_> {
     /// `law`'s statement with each value of the interface read as one of `implementer`, as [`Body::reads_as`] says,
     /// named `<implementer>.«creditAdds$Ledger»` and reported on `implementer`'s name.
     fn obligation(&mut self, full: &[u8], short: &str, law: &LawNode, name: &str, implementer: Word) {
-        let Some(reached) = self.reach.class(implementer.as_bytes()) else {
+        let (Some(reached), Some(declared)) =
+            (self.reach.class(implementer.as_bytes()), self.codebase.get_class_like(implementer))
+        else {
             return;
         };
+        let span = declared.name_span.unwrap_or(declared.span);
         let implementer_short = names::short_name(reached.name.as_bytes());
         let key = names::member(&names::full_name(reached.name.as_bytes()), format!("{name}${short}").as_bytes());
         let place = format!("{implementer_short}.{name}");
@@ -1576,12 +1584,12 @@ impl Translator<'_, '_> {
         self.translation.laws.push(Law {
             name: name.to_owned(),
             statement: key.clone(),
-            span: reached.span,
+            span,
             proof,
             breaking: None,
             broken: Some(broken),
         });
-        self.push_statement(key, reached.span, statement);
+        self.push_statement(key, span, statement);
     }
 
     /// The laws a law over a value of an interface takes as facts, spec section 28: each law of the interface a
