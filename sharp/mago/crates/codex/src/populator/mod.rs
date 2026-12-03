@@ -69,6 +69,9 @@ pub fn populate_codebase(
 /// When `dirty_symbols` is provided, function-like, class-type, and constant repopulation
 /// uses targeted `get_mut()` lookups instead of scanning the entire HashMap — O(dirty) instead of O(all).
 /// This is critical for incremental mode where only a few symbols change per cycle.
+///
+/// An entry population writes and leaves equal to what it was keeps the copy it had, as a recomputed value that
+/// compares equal keeps its old revision, so a store that holds that copy still holds the entry.
 #[allow(clippy::implicit_hasher)]
 pub fn populate_codebase_targeted(
     codebase: &mut CodebaseMetadata,
@@ -77,7 +80,37 @@ pub fn populate_codebase_targeted(
     safe_symbol_members: HashSet<SymbolIdentifier>,
     dirty_symbols: HashSet<SymbolIdentifier>,
 ) {
-    populate_codebase_inner(codebase, symbol_references, safe_symbols, safe_symbol_members, Some(dirty_symbols))
+    let class_likes = copies(&codebase.class_likes);
+    let scanned_class_likes = copies(&codebase.scanned_class_likes);
+    let function_likes = copies(&codebase.function_likes);
+    populate_codebase_inner(codebase, symbol_references, safe_symbols, safe_symbol_members, Some(dirty_symbols));
+    keep_unchanged(&mut codebase.class_likes, class_likes);
+    keep_unchanged(&mut codebase.scanned_class_likes, scanned_class_likes);
+    keep_unchanged(&mut codebase.function_likes, function_likes);
+}
+
+/// The copy of each of `entries`, by its key.
+fn copies<K, T>(entries: &HashMap<K, Shared<T>>) -> Vec<(K, Shared<T>)>
+where
+    K: Copy,
+{
+    entries.iter().map(|(key, entry)| (*key, Shared::clone(entry))).collect()
+}
+
+/// Gives each of `entries` back the copy `before` holds for its key when it is another copy now with an equal value.
+fn keep_unchanged<K, T>(entries: &mut HashMap<K, Shared<T>>, before: Vec<(K, Shared<T>)>)
+where
+    K: Eq + std::hash::Hash,
+    T: PartialEq,
+{
+    for (key, copy) in before {
+        if let Some(entry) = entries.get_mut(&key)
+            && !Shared::ptr_eq(entry, &copy)
+            && **entry == *copy
+        {
+            *entry = copy;
+        }
+    }
 }
 
 fn populate_codebase_inner(

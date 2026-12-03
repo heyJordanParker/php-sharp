@@ -221,6 +221,13 @@ struct ReferenceGraphs<'state> {
     late: Cow<'state, SymbolReferences>,
 }
 
+impl<'state> ReferenceGraphs<'state> {
+    /// The graphs `[native, external, late]` a service holds, borrowed.
+    fn of([native, external, late]: [&'state Shared<SymbolReferences>; 3]) -> Self {
+        Self { native: Cow::Borrowed(native), external: Cow::Borrowed(external), late: Cow::Borrowed(late) }
+    }
+}
+
 /// The name of the blob of an analysis's tree that holds its [`Persisted`] state, after the key it was stored under.
 const STATE: &[u8] = b"state";
 
@@ -422,6 +429,28 @@ impl StoredPart {
     }
 }
 
+/// The [`REFERENCES`] blob of an analysis's tree, as the service last stored or restored it.
+#[derive(Debug)]
+struct StoredReferences {
+    /// The blob.
+    id: ObjectId,
+    /// The native, external and late reference graphs, each the copy the blob holds.
+    graphs: [Shared<SymbolReferences>; 3],
+}
+
+impl StoredReferences {
+    /// Whether the blob holds `graphs`, the native, external and late graphs, as no write replaced a copy it holds.
+    fn holds(&self, graphs: [&Shared<SymbolReferences>; 3]) -> bool {
+        self.graphs.iter().zip(graphs).all(|(stored, graph)| Shared::ptr_eq(stored, graph))
+    }
+}
+
+/// `references`, a pass's graph, as the copy `previous` when it equals that, so a store that holds the copy still holds
+/// the graph.
+fn kept_when_equal(previous: Shared<SymbolReferences>, references: SymbolReferences) -> Shared<SymbolReferences> {
+    if *previous == references { previous } else { Shared::new(references) }
+}
+
 /// What a codebase part's blob holds: the ID of the file that owns the part, the call targets and the state of the file,
 /// with what the analysis with the extension hosts gave the file apart from that state, or none for the [`SHARED`]
 /// part, then the part itself, and the part as the analysis with the hosts holds it, where it holds anything else. The
@@ -573,9 +602,9 @@ struct PlainLayer {
     hosts: Vec<u8>,
     file_states: HashMap<FileId, Shared<FileState>>,
     codebase: CodebaseMetadata,
-    native_symbol_references: SymbolReferences,
-    external_symbol_references: SymbolReferences,
-    late_symbol_references: SymbolReferences,
+    native_symbol_references: Shared<SymbolReferences>,
+    external_symbol_references: Shared<SymbolReferences>,
+    late_symbol_references: Shared<SymbolReferences>,
     pass_reads: ExtensionReads,
     codebase_issues: IssueCollection,
     lifecycle_issues: IssueCollection,
@@ -677,9 +706,10 @@ struct SelectiveAnalysisOutput {
 pub struct IncrementalAnalysisService {
     database: ReadDatabase,
     codebase: CodebaseMetadata,
-    native_symbol_references: SymbolReferences,
-    external_symbol_references: SymbolReferences,
-    late_symbol_references: SymbolReferences,
+    /// The reference graphs, each a copy a store that holds it shares until a pass gives a graph that differs.
+    native_symbol_references: Shared<SymbolReferences>,
+    external_symbol_references: Shared<SymbolReferences>,
+    late_symbol_references: Shared<SymbolReferences>,
     prelude: fn() -> (CodebaseMetadata, SymbolReferences),
     settings: Settings,
     parser_settings: ParserSettings,
@@ -703,6 +733,9 @@ pub struct IncrementalAnalysisService {
     /// Each codebase part of the analysis tree the service last stored or restored, by its name in the tree, so
     /// [`Self::persist`] writes again only the parts that changed since.
     stored: Mutex<HashMap<Vec<u8>, StoredPart>>,
+    /// The reference graphs' blob of the analysis tree the service last stored or restored, so [`Self::persist`] writes
+    /// it again only when a graph changed since.
+    stored_references: Mutex<Option<StoredReferences>>,
     /// The analysis with the extension hosts that [`Self::restore`] read beside the one without them, until
     /// [`Self::analyze_with_hosts`] lays it over that one.
     hosted: Option<HostedLayer>,
@@ -797,6 +830,10 @@ impl std::fmt::Debug for IncrementalAnalysisService {
             .field("refinements", &self.refinements.len())
             .field("codebase_scan_unsent", &self.codebase_scan_unsent)
             .field("stored", &self.stored.lock().unwrap_or_else(PoisonError::into_inner).len())
+            .field(
+                "stored_references",
+                &self.stored_references.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|stored| stored.id),
+            )
             .field("hosted", &self.hosted.as_ref().map(|hosted| hosted.files.len()))
             .field("plain", &self.plain.as_ref().map(|plain| plain.file_states.len()))
             .field("last_change", &self.last_change.as_ref().map(|change| change.deleted.len()))
@@ -877,9 +914,9 @@ impl IncrementalAnalysisService {
         Self {
             database,
             codebase: CodebaseMetadata::new(),
-            native_symbol_references: SymbolReferences::new(),
-            external_symbol_references: SymbolReferences::new(),
-            late_symbol_references: SymbolReferences::new(),
+            native_symbol_references: Shared::default(),
+            external_symbol_references: Shared::default(),
+            late_symbol_references: Shared::default(),
             prelude,
             settings,
             parser_settings,
@@ -895,6 +932,7 @@ impl IncrementalAnalysisService {
             refinements: StableMap::default(),
             codebase_scan_unsent: false,
             stored: Mutex::default(),
+            stored_references: Mutex::default(),
             hosted: None,
             plain: None,
             last_change: None,
@@ -1011,9 +1049,9 @@ impl IncrementalAnalysisService {
     /// Call this after an analysis fails: a failed analysis leaves its state half updated.
     pub fn reset(&mut self) {
         self.codebase = CodebaseMetadata::new();
-        self.native_symbol_references = SymbolReferences::new();
-        self.external_symbol_references = SymbolReferences::new();
-        self.late_symbol_references = SymbolReferences::new();
+        self.native_symbol_references = Shared::default();
+        self.external_symbol_references = Shared::default();
+        self.late_symbol_references = Shared::default();
         self.file_states.clear();
         self.initialized = false;
         self.codebase_issues = IssueCollection::default();
@@ -1163,13 +1201,7 @@ impl IncrementalAnalysisService {
         };
         let mut bytes = key.to_vec();
         bytes.extend(encode(&state)?);
-        let graphs = |native, external, late| ReferenceGraphs {
-            native: Cow::Borrowed(native),
-            external: Cow::Borrowed(external),
-            late: Cow::Borrowed(late),
-        };
-        let own =
-            graphs(&self.native_symbol_references, &self.external_symbol_references, &self.late_symbol_references);
+        let own = [&self.native_symbol_references, &self.external_symbol_references, &self.late_symbol_references];
         let mut tree = Tree::new();
         let mut hosted_bytes = 0;
         let references = match plain {
@@ -1179,17 +1211,15 @@ impl IncrementalAnalysisService {
                 else {
                     return Ok(None);
                 };
-                let references = graphs(
-                    &plain.native_symbol_references,
-                    &plain.external_symbol_references,
-                    &plain.late_symbol_references,
-                );
+                let references =
+                    [&plain.native_symbol_references, &plain.external_symbol_references, &plain.late_symbol_references];
                 let project = HostedProject {
                     autoloaded: hosted_autoloaded,
-                    references: (own.native != references.native
-                        || own.external != references.external
-                        || own.late != references.late)
-                        .then_some(own),
+                    references: own
+                        .into_iter()
+                        .zip(references)
+                        .any(|(own, plain)| !Shared::ptr_eq(own, plain) && **own != **plain)
+                        .then(|| ReferenceGraphs::of(own)),
                     pass_reads: apart(&self.pass_reads, pass_reads),
                     codebase_issues: apart(&self.codebase_issues, codebase_issues),
                     lifecycle_issues: apart(&self.lifecycle_issues, lifecycle_issues),
@@ -1224,7 +1254,12 @@ impl IncrementalAnalysisService {
             bytes.len()
         );
         tree.insert(STATE, Kind::Blob, batch.write_blob(&bytes).map_err(not_stored)?);
-        tree.insert(REFERENCES, Kind::Blob, batch.write_blob(&encode(&references)?).map_err(not_stored)?);
+        let mut stored_references = self.stored_references.lock().unwrap_or_else(PoisonError::into_inner);
+        let references_id = match &*stored_references {
+            Some(last) if last.holds(references) => last.id,
+            _ => batch.write_blob(&encode(&ReferenceGraphs::of(references))?).map_err(not_stored)?,
+        };
+        tree.insert(REFERENCES, Kind::Blob, references_id);
         for (name, part, _) in &stored {
             tree.insert(name.clone(), Kind::Blob, part.id);
         }
@@ -1232,10 +1267,20 @@ impl IncrementalAnalysisService {
         batch.finish().map_err(not_stored)?;
         #[cfg(test)]
         {
-            *self.encoded_parts.lock().unwrap_or_else(PoisonError::into_inner) =
-                stored.iter().filter(|(.., encoded)| *encoded).map(|(name, ..)| name.clone()).collect();
+            *self.encoded_parts.lock().unwrap_or_else(PoisonError::into_inner) = stored
+                .iter()
+                .filter(|(.., encoded)| *encoded)
+                .map(|(name, ..)| name.clone())
+                .chain([STATE.to_vec()])
+                .chain(
+                    (!stored_references.as_ref().is_some_and(|last| last.holds(references)))
+                        .then(|| REFERENCES.to_vec()),
+                )
+                .chain((hosted_bytes > 0).then(|| HOSTED.to_vec()))
+                .collect();
         }
         *last = stored.into_iter().map(|(name, part, _)| (name, part)).collect();
+        *stored_references = Some(StoredReferences { id: references_id, graphs: references.map(Shared::clone) });
 
         Ok(Some(root))
     }
@@ -1316,17 +1361,20 @@ impl IncrementalAnalysisService {
         let references = if self.scan_only {
             None
         } else {
-            let Some(Ok((references, _))) =
-                tree.get(REFERENCES).and_then(|(_, id)| objects.read_blob(id).ok()).map(|bytes| {
-                    bincode::serde::decode_from_slice::<ReferenceGraphs<'static>, _>(
-                        &bytes,
-                        bincode::config::standard(),
+            let Some((id, Ok((references, _)))) =
+                tree.get(REFERENCES).and_then(|(_, id)| Some((id, objects.read_blob(id).ok()?))).map(|(id, bytes)| {
+                    (
+                        id,
+                        bincode::serde::decode_from_slice::<ReferenceGraphs<'static>, _>(
+                            &bytes,
+                            bincode::config::standard(),
+                        ),
                     )
                 })
             else {
                 return Ok(false);
             };
-            Some(references)
+            Some((id, references))
         };
         let project = hosts.and_then(|hosts| {
             let bytes = objects.read_blob(tree.get(HOSTED)?.1).ok()?;
@@ -1410,10 +1458,18 @@ impl IncrementalAnalysisService {
         self.codebase = codebase;
         self.effects.take();
         *self.stored.get_mut().unwrap_or_else(PoisonError::into_inner) = stored;
-        if let Some(references) = references {
-            self.native_symbol_references = references.native.into_owned();
-            self.external_symbol_references = references.external.into_owned();
-            self.late_symbol_references = references.late.into_owned();
+        if let Some((id, references)) = references {
+            self.native_symbol_references = Shared::new(references.native.into_owned());
+            self.external_symbol_references = Shared::new(references.external.into_owned());
+            self.late_symbol_references = Shared::new(references.late.into_owned());
+            *self.stored_references.get_mut().unwrap_or_else(PoisonError::into_inner) = Some(StoredReferences {
+                id,
+                graphs: [
+                    Shared::clone(&self.native_symbol_references),
+                    Shared::clone(&self.external_symbol_references),
+                    Shared::clone(&self.late_symbol_references),
+                ],
+            });
         }
         self.pass_reads = state.pass_reads.into_owned();
         self.codebase_issues = state.codebase_issues.into_owned();
@@ -1603,14 +1659,14 @@ impl IncrementalAnalysisService {
         }
         match references {
             Some(references) => {
-                self.native_symbol_references = references.native.into_owned();
-                self.external_symbol_references = references.external.into_owned();
-                self.late_symbol_references = references.late.into_owned();
+                self.native_symbol_references = Shared::new(references.native.into_owned());
+                self.external_symbol_references = Shared::new(references.external.into_owned());
+                self.late_symbol_references = Shared::new(references.late.into_owned());
             }
             None => {
-                self.native_symbol_references = plain.native_symbol_references.clone();
-                self.external_symbol_references = plain.external_symbol_references.clone();
-                self.late_symbol_references = plain.late_symbol_references.clone();
+                self.native_symbol_references = Shared::clone(&plain.native_symbol_references);
+                self.external_symbol_references = Shared::clone(&plain.external_symbol_references);
+                self.late_symbol_references = Shared::clone(&plain.late_symbol_references);
             }
         }
         self.pass_reads = or_plain(pass_reads, &plain.pass_reads);
@@ -2109,9 +2165,11 @@ impl IncrementalAnalysisService {
             self.plugin_registry
                 .run_external_codebase_scan(Vec::new())
                 .map_err(mago_analyzer::error::AnalysisError::from)?;
-            (self.codebase, self.native_symbol_references) = (self.prelude)();
-            self.external_symbol_references = SymbolReferences::new();
-            self.late_symbol_references = SymbolReferences::new();
+            let (codebase, native_symbol_references) = (self.prelude)();
+            self.codebase = codebase;
+            self.native_symbol_references = Shared::new(native_symbol_references);
+            self.external_symbol_references = Shared::default();
+            self.late_symbol_references = Shared::default();
             self.initialized = true;
             return Ok(Pass::Done(AnalysisResult::new(SymbolReferences::new())));
         }
@@ -2363,9 +2421,12 @@ impl IncrementalAnalysisService {
         self.last_change = None;
         self.take_pass_reads(pass_reads, true);
         self.class_logs.extend(class_logs);
-        self.external_symbol_references = external_symbol_references;
-        self.late_symbol_references = late_symbol_references;
-        self.native_symbol_references = native_symbol_references;
+        self.external_symbol_references =
+            kept_when_equal(std::mem::take(&mut self.external_symbol_references), external_symbol_references);
+        self.late_symbol_references =
+            kept_when_equal(std::mem::take(&mut self.late_symbol_references), late_symbol_references);
+        self.native_symbol_references =
+            kept_when_equal(std::mem::take(&mut self.native_symbol_references), native_symbol_references);
         self.lifecycle_issues = analysis_result.issues.clone();
         self.analysis_snapshots = snapshots.into_iter().map(|snapshot| (snapshot.file_id(), snapshot)).collect();
 
@@ -3003,7 +3064,8 @@ impl IncrementalAnalysisService {
             self.apply_scan_results(&mut merged_codebase, &new_file_scans);
 
             let files_to_skip: HashSet<FileId> = unchanged_file_ids.iter().copied().collect();
-            let mut symbol_references = std::mem::take(&mut self.native_symbol_references);
+            let previous_native_symbol_references = std::mem::take(&mut self.native_symbol_references);
+            let mut symbol_references = SymbolReferences::clone(&previous_native_symbol_references);
             symbol_references.retain_references_from_files(&current_file_names);
 
             // Collect file names for file-level reference cleanup
@@ -3055,9 +3117,12 @@ impl IncrementalAnalysisService {
             self.class_logs.extend(class_logs);
             self.analyzed_files = per_file_issues.keys().copied().collect();
             self.last_change = Some(PassChange { deleted, diff: changed, modules: changed_modules });
-            self.external_symbol_references = external_symbol_references;
-            self.late_symbol_references = late_symbol_references;
-            self.native_symbol_references = native_symbol_references;
+            self.external_symbol_references =
+                kept_when_equal(std::mem::take(&mut self.external_symbol_references), external_symbol_references);
+            self.late_symbol_references =
+                kept_when_equal(std::mem::take(&mut self.late_symbol_references), late_symbol_references);
+            self.native_symbol_references =
+                kept_when_equal(previous_native_symbol_references, native_symbol_references);
             self.lifecycle_issues = std::mem::take(&mut analysis_result.issues);
             self.analysis_snapshots.retain(|file_id, _| current_file_ids.contains(file_id));
             for snapshot in snapshots {
@@ -3213,7 +3278,8 @@ impl IncrementalAnalysisService {
         let mut dirty_symbols: HashSet<(mago_word::Word, mago_word::Word)> = diff.get_changed().clone();
         dirty_symbols.extend(declared);
 
-        let mut symbol_references = std::mem::take(&mut self.native_symbol_references);
+        let previous_native_symbol_references = std::mem::take(&mut self.native_symbol_references);
+        let mut symbol_references = SymbolReferences::clone(&previous_native_symbol_references);
         symbol_references.retain_references_from_files(&current_file_names);
         symbol_references.remove_dirty_symbol_references(&dirty_symbols);
 
@@ -3378,9 +3444,11 @@ impl IncrementalAnalysisService {
         self.last_change = Some(PassChange { deleted, diff: changed, modules: changed_modules });
         self.take_pass_reads(pass_reads, files_to_skip.is_empty());
         self.class_logs.extend(class_logs);
-        self.external_symbol_references = external_symbol_references;
-        self.late_symbol_references = late_symbol_references;
-        self.native_symbol_references = native_symbol_references;
+        self.external_symbol_references =
+            kept_when_equal(std::mem::take(&mut self.external_symbol_references), external_symbol_references);
+        self.late_symbol_references =
+            kept_when_equal(std::mem::take(&mut self.late_symbol_references), late_symbol_references);
+        self.native_symbol_references = kept_when_equal(previous_native_symbol_references, native_symbol_references);
         self.lifecycle_issues = std::mem::take(&mut analysis_result.issues);
         self.analysis_snapshots.retain(|file_id, _| current_file_ids.contains(file_id));
         for snapshot in snapshots {
@@ -3900,7 +3968,7 @@ impl IncrementalAnalysisService {
                     && self.database.get_ref(&span.file_id).is_ok_and(|file| file.file_type == FileType::Host)
             })
         };
-        let references_changed = before.references != self.external_symbol_references;
+        let references_changed = before.references != *self.external_symbol_references;
         let external_symbol_references = before.references;
         let effective_skip_files = if references_changed { HashSet::default() } else { skip_files.clone() };
         if external_session.is_some() {
@@ -5120,10 +5188,12 @@ mod tests {
             service.analyze_incremental(None).expect("the recheck runs");
 
             let reused = std::mem::take(service.stored.get_mut().unwrap());
+            let reused_references = service.stored_references.get_mut().unwrap().take();
             let whole_store = tempfile::tempdir().unwrap();
             let whole_objects = Objects::at(whole_store.path());
             let whole = service.persist(b"key", &whole_objects).expect("the whole state is stored").unwrap();
             *service.stored.get_mut().unwrap() = reused;
+            *service.stored_references.get_mut().unwrap() = reused_references;
             root = service.persist(b"key", &objects).expect("the state is stored").unwrap();
 
             let files = ["src/parent.php", "src/child.php", "src/a.php", "src/b.php", "src/new.php", package];

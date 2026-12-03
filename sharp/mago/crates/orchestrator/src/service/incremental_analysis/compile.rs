@@ -4776,10 +4776,32 @@ mod tests {
     }
 
     /// A compile leaves the state of each file the recheck before it did not analyze again as the last store holds it,
-    /// so the store after a compile of a body edit of `app/Unrelated.sharp` encodes that file's part alone again.
+    /// and so does the population of each entry that comes out of it as it was, as a bounded class's and a sealed
+    /// interface's implementer's do on every population, and of the reference graphs. So the store after a compile of a
+    /// body edit of `app/Unrelated.sharp` encodes that file's part and the service's state alone again.
     #[test]
     fn a_store_after_the_compile_of_a_body_edit_encodes_again_only_the_edited_file_s_part() {
-        let base = shop_project(&shop(MONEY, RATE));
+        let shop_with_bounds = || {
+            let mut files = shop(MONEY, RATE);
+            files.extend([
+                (
+                    "app/Box.sharp",
+                    "namespace App;\n\npublic class Box<T : Money>\n{\n    public Box(public T item { get; })\n    {\n    }\n}\n"
+                        .to_string(),
+                ),
+                (
+                    "app/Interaction.sharp",
+                    "namespace App;\n\npublic sealed interface Interaction\n{\n    string name();\n}\n".to_string(),
+                ),
+                (
+                    "app/PopupInteraction.sharp",
+                    "namespace App;\n\npublic class PopupInteraction : Interaction\n{\n    public string name() => \"Popup\";\n}\n"
+                        .to_string(),
+                ),
+            ]);
+            files
+        };
+        let base = shop_project(&shop_with_bounds());
         let mut service = analyzed(&base);
         let (before, last, _) =
             compile_keeping(&mut service, &CompiledFiles::default(), &BTreeMap::new(), database_stamp(&base), |_| {
@@ -4789,7 +4811,7 @@ mod tests {
         let objects = mago_objects::Objects::at(store.path());
         service.persist(b"key", &objects).expect("the state is stored");
 
-        let mut files = shop(MONEY, RATE);
+        let mut files = shop_with_bounds();
         files.retain(|(name, _)| *name != "app/Unrelated.sharp");
         files.push(("app/Unrelated.sharp", UNRELATED.replace("return 1;", "return 2;")));
         let edited = shop_project(&files);
@@ -4804,10 +4826,16 @@ mod tests {
             .map(|(name, _)| *name)
             .filter(|name| encoded.contains(&super::super::part_name(FileId::new(name.as_bytes()))))
             .collect();
-        if encoded.contains(super::super::SHARED) {
-            names.push("the shared part");
+        for (blob, label) in [
+            (super::super::SHARED, "the shared part"),
+            (super::super::STATE, "the state"),
+            (super::super::REFERENCES, "the reference graphs"),
+        ] {
+            if encoded.contains(blob) {
+                names.push(label);
+            }
         }
-        assert_eq!((names, encoded.len()), (vec!["app/Unrelated.sharp"], 1));
+        assert_eq!((names, encoded.len()), (vec!["app/Unrelated.sharp", "the state"], 2));
     }
 
     /// Spec sections 27 and 32: a file reads the modules of its namespaces only through their `imports` lines and
