@@ -19,6 +19,8 @@ mod effect_classes;
 
 use effect_classes::EFFECT_CLASSES;
 
+use crate::common::compiling::install_standard_library;
+
 const REPORT: &str = include_str!("fixtures/sharp/Report.sharp");
 
 /// A PHP class whose property read on a possibly `null` value gets the analyzer's `?->` fix.
@@ -308,7 +310,7 @@ fn analyze_refuses_a_public_member_nothing_outside_its_namespace_uses() {
 #[test]
 fn analyze_skips_a_member_whose_vendored_attribute_is_dynamically_accessed() {
     let hooks = "namespace App.Payments;\n\nimport Acme.Events.Listen;\n\npublic class Hooks\n{\n    [Listen]\n    public void paid() { }\n\n    public void settled() { }\n}\n";
-    let directory = library_workspace("namespace App;\n\nclass Page\n{\n}\n");
+    let directory = compiled_library_workspace("namespace App;\n\nclass Page\n{\n}\n");
     write(directory.path(), "composer.json", "{\n    \"name\": \"acme/shop\",\n    \"type\": \"project\"\n}\n");
     write(
         directory.path(),
@@ -735,7 +737,7 @@ fn effects_workspace(report: &str) -> tempfile::TempDir {
     let root = directory.path();
     write(root, "mago.toml", "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n");
     write(root, "composer.json", LIBRARY);
-    install_library(root);
+    install_standard_library(root);
     write(
         root,
         "app/Stubs/Libraries.sharp",
@@ -889,6 +891,18 @@ fn every_library_file_an_effect_class_imports_is_an_effect_class_too() {
 
 /// A library whose `vendor/` holds the standard library's package, beside its `src/App/Page.sharp`.
 fn library_workspace(page: &str) -> tempfile::TempDir {
+    workspace_with_library(page, install_standard_library)
+}
+
+/// [`library_workspace`], with the package [`install_library`] compiles in place, for a test of the package's own
+/// compile.
+fn compiled_library_workspace(page: &str) -> tempfile::TempDir {
+    workspace_with_library(page, install_library)
+}
+
+/// A library whose `vendor/` holds the standard library's package as `install` puts it there, beside its
+/// `src/App/Page.sharp`.
+fn workspace_with_library(page: &str, install: fn(&Path)) -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
     write(
         directory.path(),
@@ -896,7 +910,7 @@ fn library_workspace(page: &str) -> tempfile::TempDir {
         "php-version = \"8.4\"\n\n[source]\npaths = [\"src\"]\nincludes = [\"vendor\"]\n",
     );
     write(directory.path(), "composer.json", "{\n    \"name\": \"acme/app\",\n    \"type\": \"library\"\n}\n");
-    install_library(directory.path());
+    install(directory.path());
     write(directory.path(), "src/App/Page.sharp", page);
     directory
 }
@@ -930,8 +944,9 @@ fn analyze_finds_no_issues_in_a_call_of_an_extern_method_of_the_standard_library
 /// and a project's code calls it: the project's compile writes the project's file alone.
 #[test]
 fn compile_accepts_a_project_call_of_an_extern_method_its_library_package_compiled() {
-    let directory =
-        library_workspace("namespace App;\n\npublic class Page\n{\n    public string slug() => \"Hello\".slug();\n}\n");
+    let directory = compiled_library_workspace(
+        "namespace App;\n\npublic class Page\n{\n    public string slug() => \"Hello\".slug();\n}\n",
+    );
     let root = directory.path();
 
     let output = run(root, "compile", &[]);
@@ -1952,7 +1967,7 @@ fn extern_workspace(stripe: &str) -> tempfile::TempDir {
     let root = directory.path();
     write(root, "mago.toml", "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n");
     write(root, "composer.json", "{\n    \"name\": \"acme/app\"\n}\n");
-    install_library(root);
+    install_standard_library(root);
     write(root, "app/Stubs/Stripe.sharp", stripe);
     write(
         root,
@@ -2007,7 +2022,7 @@ fn compile_takes_a_function_value_for_an_extern_callable_parameter_and_refuses_c
     let root = directory.path();
     write(root, "mago.toml", "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n");
     write(root, "composer.json", "{\n    \"name\": \"acme/hooks\",\n    \"type\": \"library\"\n}\n");
-    install_library(root);
+    install_standard_library(root);
     write(
         root,
         "app/Lib/Hooks/functions.php",
@@ -2291,7 +2306,7 @@ fn compile_writes_a_list_property_whose_set_empties_and_refills_it() {
     let root = directory.path();
     write(root, "mago.toml", "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n");
     write(root, "composer.json", LIBRARY);
-    install_library(root);
+    install_standard_library(root);
     write(
         root,
         "app/Store/Product.sharp",

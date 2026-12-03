@@ -145,35 +145,34 @@ pub fn lawful_project(files: &[(&str, &str)]) -> tempfile::TempDir {
 }
 
 /// A project that installs the whole standard library, as every project does, holding `files`.
-///
-/// The library comes with its sources, and its compiled files and codex, which `sharp/bin/build-mago` compiles into
-/// `sharp/composer/.sharp` as a release does.
 pub fn library_project(files: &[(&str, &str)]) -> tempfile::TempDir {
     let directory = lawful_project(files);
+    install_standard_library(directory.path());
+
+    directory
+}
+
+/// Installs the whole standard library in `vendor/` of the project at `root`: its sources, and its compiled files and
+/// codex, which `sharp/bin/build-mago` compiles into `sharp/composer/.sharp` as a release does.
+pub fn install_standard_library(root: &Path) {
     let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../composer");
     write(
-        directory.path(),
+        root,
         "vendor/heyjordanparker/php-sharp-composer/composer.json",
         "{\"name\": \"heyjordanparker/php-sharp-composer\", \"autoload\": {\"psr-4\": {\"Sharp\\\\\": \"library/Sharp/\"}}}\n",
     );
     for file in files_under(&package.join("library")) {
         let source = std::fs::read_to_string(package.join("library").join(&file)).unwrap();
-        write(
-            directory.path(),
-            &format!("vendor/heyjordanparker/php-sharp-composer/library/{}", file.display()),
-            &source,
-        );
+        write(root, &format!("vendor/heyjordanparker/php-sharp-composer/library/{}", file.display()), &source);
     }
     let compiled = package.join(".sharp");
     for file in files_under(&compiled) {
         if file.extension().is_some_and(|extension| extension == "sharpc") || file.ends_with("library.codex") {
-            let target = directory.path().join("vendor/heyjordanparker/php-sharp-composer/.sharp").join(&file);
+            let target = root.join("vendor/heyjordanparker/php-sharp-composer/.sharp").join(&file);
             std::fs::create_dir_all(target.parent().unwrap()).unwrap();
             std::fs::copy(compiled.join(&file), target).unwrap();
         }
     }
-
-    directory
 }
 
 /// `Money` with a second class `Wallet` of the same shape, each with its law in its own file.
