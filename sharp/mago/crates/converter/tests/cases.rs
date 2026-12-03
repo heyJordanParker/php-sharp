@@ -242,7 +242,8 @@ fn checked(shared: &mut Shared, folder: &Path, converted: &Converted) -> String 
     let input = FileId::new(format!("{}.sharp", declared(folder)).as_bytes());
     let file = server.database().get(&input).unwrap();
     let (mut issues, _) = server.analyze_file_with_artifacts(input).expect("the analysis holds the converted file");
-    let too_wide = too_wide_members(server.codebase(), server.symbol_references(), &test_files(server));
+    let too_wide =
+        too_wide_members(server.codebase(), server.symbol_references(), &test_files(server)).issues(server.codebase());
     issues.extend(too_wide.into_iter().filter(|issue| issue.primary_span().is_some_and(|span| span.file_id == input)));
     let mut lines: Vec<String> = Vec::new();
     for issue in issues.iter().filter(|issue| issue.level >= Level::Warning) {

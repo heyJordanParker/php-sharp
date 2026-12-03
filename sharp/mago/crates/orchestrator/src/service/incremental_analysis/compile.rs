@@ -29,7 +29,6 @@ use mago_codex::metadata::module::ModuleKind;
 use mago_codex::metadata::module::ModuleMetadata;
 use mago_codex::metadata::module::STANDARD_LIBRARY_NAMESPACE;
 use mago_codex::metadata::module::top_dispatcher_namespaces;
-use mago_codex::metadata::shared::Shared;
 use mago_codex::reference::CascadeEdge;
 use mago_codex::reference::ReferenceOrigin;
 use mago_codex::reference::SymbolReferences;
@@ -78,9 +77,6 @@ use mago_syntax::parser::parse_file_with_settings;
 use mago_word::Word;
 use mago_word::empty_word;
 use mago_word::word;
-
-use mago_objects::Batch;
-use mago_objects::ObjectId;
 
 use super::IncrementalAnalysisService;
 use super::codex::LibraryCodex;
@@ -713,100 +709,25 @@ fn extern_key((class, member): (Word, Word)) -> Word {
     }
 }
 
-/// The law reach a compile walked or read, with what it reaches from: the reference graphs, native, external and late,
-/// and the name of the codebase's declarations, [`IncrementalAnalysisService::declarations_name`].
-#[derive(Debug)]
-pub(super) struct HeldReach {
-    reach: Arc<Reach>,
-    graphs: [Shared<SymbolReferences>; 3],
-    declarations: ObjectId,
-}
-
-impl HeldReach {
-    /// The name of the declarations the reach was walked over.
-    pub(super) const fn declarations(&self) -> ObjectId {
-        self.declarations
-    }
-
-    /// Whether the reach was walked along `graphs`, native, external and late, the copies a write left.
-    fn walked(&self, graphs: [&Shared<SymbolReferences>; 3]) -> bool {
-        self.graphs.iter().zip(graphs).all(|(walked, graph)| Shared::ptr_eq(walked, graph))
-    }
-}
-
-/// The name of the law reach over the analysis whose declarations are named `declarations` and whose reference graphs
-/// are the blob `references`: every input [`Reach::new`] reads, the standard library's declarations among the
-/// codebase's.
-fn reach_name(declarations: ObjectId, references: ObjectId) -> ObjectId {
-    super::query_name(declarations, references.as_bytes())
-}
-
 impl IncrementalAnalysisService {
-    /// The law reach of the analysis the service holds: the one the last compile walked or read while the declarations
-    /// and the reference graphs stand, else the one the store holds under the analysis's name, which needs graphs the
-    /// store holds, else a new walk.
+    /// The law reach of the analysis the service holds, as [`IncrementalAnalysisService::answered`] gives it: a walk
+    /// of [`Reach::new`] reads the declarations and the native references alone.
     fn reach(&mut self) -> Arc<Reach> {
-        let declarations = self.declarations_name();
-        let graphs = [
-            Shared::clone(&self.native_symbol_references),
-            Shared::clone(&self.external_symbol_references),
-            Shared::clone(&self.late_symbol_references),
-        ];
-        let [native, external, late] = &graphs;
-        if let Some(held) = &self.reach
-            && held.declarations == declarations
-            && held.walked([native, external, late])
-        {
-            return Arc::clone(&held.reach);
-        }
-        let references = self
-            .stored_references
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .filter(|stored| stored.holds([native, external, late]))
-            .map(|stored| stored.id);
-        let stored = references.and_then(|references| {
-            let queries = self.queries.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let store = queries.as_ref()?;
+        let held = self.answered(
+            self.reach.as_ref(),
+            |store| store.reach,
+            Vec::new(),
+            || {
+                #[cfg(test)]
+                self.reach_walks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
-            store.answer::<Reach>(store.reach, reach_name(declarations, references))
-        });
-        let reach = Arc::new(stored.unwrap_or_else(|| {
-            #[cfg(test)]
-            self.reach_walks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-
-            Reach::new(&self.codebase, &self.native_symbol_references)
-        }));
-        self.reach = Some(HeldReach { reach: Arc::clone(&reach), graphs, declarations });
+                Reach::new(&self.codebase, &self.native_symbol_references)
+            },
+        );
+        let reach = Arc::clone(&held.answer);
+        self.reach = Some(held);
 
         reach
-    }
-
-    /// The law reach [`IncrementalAnalysisService::persist`] stores into `batch` beside `references`, the reference
-    /// graphs it stores as the blob `references_id`, by the name of the analysis it reaches over and its blob: the one
-    /// the last compile walked or read along those graphs over the declarations the service holds, written unless it
-    /// is `stored`, the store's, or else `stored` when it reaches over that analysis.
-    pub(super) fn stored_reach(
-        &self,
-        references: [&Shared<SymbolReferences>; 3],
-        references_id: ObjectId,
-        stored: Option<(ObjectId, ObjectId)>,
-        batch: &Batch<'_>,
-    ) -> Result<Option<(ObjectId, ObjectId)>, OrchestratorError> {
-        let declarations = self.declarations_name();
-        let name = reach_name(declarations, references_id);
-        match &self.reach {
-            Some(held) if held.walked(references) && held.declarations == declarations => {
-                let blob = match stored {
-                    Some((stored, blob)) if stored == name => blob,
-                    _ => batch.write_blob(&super::encode(&*held.reach)?).map_err(super::not_stored)?,
-                };
-
-                Ok(Some((name, blob)))
-            }
-            _ => Ok(stored.filter(|(stored, _)| *stored == name)),
-        }
     }
 
     /// Every `extern` line of the last analysis that gives a class, a method or a function attributes, by what it
@@ -4494,6 +4415,85 @@ mod tests {
 
         assert_eq!(reached, ["app/Shared/Digits.sharp", "app/Shared/Money.sharp"]);
         assert_eq!(reached, money_law_reach(&mut analyzed(&edited)));
+    }
+
+    /// A project, as its composer.json marks its files, whose `app/Shop/Cart.sharp` is `cart` and whose `Cart.total`,
+    /// which nothing uses, is too wide.
+    fn wide_project(cart: &str) -> Database<'static> {
+        let mut database =
+            Database::new(DatabaseConfiguration::new(Path::new("/project"), vec![], vec![], vec![], vec![]));
+        let mut file = File::new(
+            Cow::Borrowed(b"app/Shop/Cart.sharp"),
+            FileType::Host,
+            Some(Path::new("/project").join("app/Shop/Cart.sharp")),
+            Cow::Owned(cart.as_bytes().to_vec()),
+        );
+        file.is_project = true;
+        database.add(file);
+
+        database
+    }
+
+    /// `app/Shop/Cart.sharp` before a later run's edit.
+    const CART: &str = "namespace App.Shop;\n\npublic class Cart\n{\n    public int total() => 1;\n}\n";
+
+    /// The too-wide errors the analysis `service` holds, each by its message and the line its member's name is on.
+    fn too_wide_lines(service: &IncrementalAnalysisService) -> Vec<(String, u32)> {
+        service
+            .collect_all_issues()
+            .iter()
+            .filter(|issue| issue.code.as_deref() == Some("too-wide-member"))
+            .map(|issue| {
+                let span = issue.primary_span().expect("a too-wide error names its member");
+                let file = service.database().get(&span.file_id).expect("the member's file exists");
+
+                (issue.message.clone(), file.line_number(span.start.offset) + 1)
+            })
+            .collect()
+    }
+
+    /// The too-wide errors of `Cart` on line `cart` and of `Cart.total` on line `total`, which nothing uses.
+    fn too_wide_at(cart: u32, total: u32) -> Vec<(String, u32)> {
+        vec![
+            ("`Cart` is public, and nothing outside `App.Shop` uses it.".to_owned(), cart),
+            ("`Cart.total` is public, and nothing outside `Cart` uses it.".to_owned(), total),
+        ]
+    }
+
+    /// A body edit in a later run, `Cart.total` returning 2, changes no declaration and no reference edge, so that
+    /// run's project-wide pass reads the too-wide and unused-class findings the last run stored, and looks for none.
+    #[test]
+    fn a_body_edit_that_adds_no_reference_edge_reads_the_stored_too_wide_findings() {
+        let base = wide_project(CART);
+        let edited = wide_project(&CART.replace("=> 1", "=> 2"));
+        let first = analyzed(&base);
+        let store = tempfile::tempdir().unwrap();
+        let objects = mago_objects::Objects::at(store.path());
+
+        let mut later = restored(&first, &objects, &edited);
+        later.analyze_incremental(None).expect("the recheck runs");
+
+        assert_eq!(later.use_checks.load(std::sync::atomic::Ordering::Relaxed), 0, "the pass looked for the findings");
+        assert_eq!(too_wide_lines(&later), too_wide_at(3, 5));
+        assert_eq!(too_wide_lines(&later), too_wide_lines(&analyzed(&edited)));
+    }
+
+    /// A comment line a later run adds above `Cart`'s class moves `Cart.total` a line down, and the too-wide error the
+    /// stored findings give reports it on its new line, as a clean analysis does.
+    #[test]
+    fn a_body_edit_above_a_too_wide_member_reports_it_on_its_own_line() {
+        let base = wide_project(CART);
+        let edited = wide_project(&CART.replace("\n\npublic class", "\n\n// A cart of the shop.\npublic class"));
+        let first = analyzed(&base);
+        assert_eq!(too_wide_lines(&first), too_wide_at(3, 5));
+        let store = tempfile::tempdir().unwrap();
+        let objects = mago_objects::Objects::at(store.path());
+
+        let mut later = restored(&first, &objects, &edited);
+        later.analyze_incremental(None).expect("the recheck runs");
+
+        assert_eq!(too_wide_lines(&later), too_wide_at(4, 6));
+        assert_eq!(too_wide_lines(&later), too_wide_lines(&analyzed(&edited)));
     }
 
     /// One edit to the shop project, and the files the edit truly reaches.

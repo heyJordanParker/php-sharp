@@ -238,8 +238,8 @@ impl AnalysisService {
             .map(|file| file.id)
             .collect();
         let references = (&analysis_result.symbol_references).into();
-        analysis_result.issues.extend(too_wide_members(&self.codebase, references, &test_files));
-        analysis_result.issues.extend(unused_classes(&self.codebase, references, &test_files));
+        analysis_result.issues.extend(too_wide_members(&self.codebase, references, &test_files).issues(&self.codebase));
+        analysis_result.issues.extend(unused_classes(&self.codebase, references, &test_files).issues(&self.codebase));
         analysis_result.issues.extend(self.codebase.take_issues(true));
         issues.extend(analysis_result.issues.iter().cloned());
         if after_analysis {

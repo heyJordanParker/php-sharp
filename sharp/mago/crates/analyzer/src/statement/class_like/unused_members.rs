@@ -581,7 +581,7 @@ fn report_unused_method(context: &mut Context<'_, '_>, class_span: Span, method_
 
 /// The access levels of spec section 5 narrower than `public`, narrowest first, which [`too_wide_members`] tries in
 /// that order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Access {
     /// The class's own code.
     Private,
@@ -617,7 +617,7 @@ pub fn too_wide_members(
     codebase: &CodebaseMetadata,
     references: SymbolReferenceParts<'_>,
     test_files: &[FileId],
-) -> IssueCollection {
+) -> UseFindings {
     let reaches = unseen_reaches(codebase, test_files);
     let uses_on = uses_on(codebase, references, &reaches);
     let namespace_types = namespace_types(codebase, &uses_on);
@@ -635,16 +635,14 @@ pub fn too_wide_members(
         }
     }
 
-    let mut issues = IssueCollection::default();
+    let mut findings = Vec::new();
     for (class_name, class) in &codebase.class_likes {
         if !class.flags.is_user_defined() || !class.flags.is_project() || class.flags.is_internal_reach() {
             continue;
         }
 
         let namespace = namespace_of(class.original_name.as_bytes());
-        let dotted_namespace = String::from_utf8_lossy(namespace).replace('\\', ".");
         let class_key = codebase.class_key(*class_name);
-        let class_label = sharp_class_like_name(codebase, &WordMap::default(), *class_name);
         // Whether `access` reaches the code a use is in, spec section 5's table.
         let reaches = |access: Access, code_in: Option<Word>| {
             code_in.is_some_and(|symbol| match access {
@@ -655,69 +653,32 @@ pub fn too_wide_members(
         };
 
         if namespace_types.contains(&class_key) {
-            issues.push(
-                Issue::error(format!("`{class_label}` is public, and nothing outside `{dotted_namespace}` uses it."))
-                    .with_code(IssueCode::TooWideMember)
-                    .with_annotation(
-                        Annotation::primary(class.name_span.unwrap_or(class.span))
-                            .with_message("Declared `public` here."),
-                    )
-                    .with_note("A type is as wide as its uses, so one that only its namespace uses is `internal`.")
-                    .with_help("Declare it `internal`, or, when a framework reaches it by name or by reflection, put an attribute whose class is marked `[DynamicallyAccessed]` on it."),
-            );
+            findings.push(Finding::WideType(*class_name));
         }
 
         if class.kind.is_interface() {
             continue;
         }
 
-        for (member, label, span, is_open) in public_members(codebase, *class_name, class) {
+        for (member, _, _, is_open) in public_members(codebase, *class_name, class) {
             let uses: Vec<Option<Word>> = member_uses
                 .get(&(member, class_key))
                 .into_iter()
                 .flatten()
                 .flat_map(|uses| uses.iter().copied())
                 .collect();
-            let Some(access) = [Access::Private, Access::Protected, Access::Internal]
+            if let Some(access) = [Access::Private, Access::Protected, Access::Internal]
                 .into_iter()
                 .filter(|access| *access != Access::Private || !is_open)
                 .find(|access| uses.iter().all(|code_in| reaches(*access, *code_in)))
-            else {
-                continue;
-            };
-
-            let (keyword, reach, note) = match access {
-                Access::Private => (
-                    "private",
-                    format!("`{class_label}`"),
-                    "A member is as wide as its uses, so one that only its class uses is `private`.",
-                ),
-                Access::Protected => (
-                    "protected",
-                    format!("`{class_label}` and its subclasses"),
-                    "A member is as wide as its uses, so one that only its class and its subclasses use is `protected`, and a `virtual` or `abstract` one is never `private`.",
-                ),
-                Access::Internal => (
-                    "internal",
-                    format!("`{dotted_namespace}`"),
-                    "A member is as wide as its uses, so one that only its namespace uses is `internal`.",
-                ),
-            };
-            issues.push(
-                Issue::error(format!(
-                    "`{}` is public, and nothing outside {reach} uses it.",
-                    display_sharp_member(&class_label, label)
-                ))
-                .with_code(IssueCode::TooWideMember)
-                .with_annotation(Annotation::primary(span).with_message("Declared `public` here."))
-                .with_note(note)
-                .with_help(format!("Declare it `{keyword}`, or, when a framework reaches it by name or by reflection, put an attribute whose class is marked `[DynamicallyAccessed]` on its class.")),
-            );
+            {
+                findings.push(Finding::WideMember { class: *class_name, member, access });
+            }
         }
     }
-    issues.extend(too_narrow_reaches(codebase, &reaches, &member_uses));
+    findings.extend(too_narrow_reaches(codebase, &reaches, &member_uses));
 
-    issues
+    UseFindings(findings)
 }
 
 /// Refuses each class or member a reach the checker can't see reaches, as [`unseen_reaches`] gives them, where the
@@ -732,9 +693,9 @@ fn too_narrow_reaches(
     codebase: &CodebaseMetadata,
     reaches: &[Reach],
     member_uses: &HashMap<(Word, Word), Vec<&[Option<Word>]>>,
-) -> IssueCollection {
-    let mut issues = IssueCollection::default();
-    let mut refused = HashSet::<Span>::default();
+) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    let mut refused = HashSet::<(Word, Word)>::default();
     let project_class = |name: Word| {
         codebase.get_class_like(name).filter(|class| class.flags.is_user_defined() && class.flags.is_project())
     };
@@ -742,22 +703,18 @@ fn too_narrow_reaches(
         let Some(class) = project_class(reach.on) else {
             continue;
         };
-        let class_label = sharp_class_like_name(codebase, &WordMap::default(), class.name);
-        let class_span = class.name_span.unwrap_or(class.span);
-        let (member, label, span) = if reach.member == empty_word() {
-            (None, class_label.clone(), class_span)
-        } else if let Some(method) = codebase.function_likes.get(&(reach.on, reach.member)) {
-            (
-                Some(Member::Method(reach.member)),
-                display_sharp_member(&class_label, method.original_name),
-                method.name_span.unwrap_or(method.span),
-            )
-        } else if let Some(property) = class.properties.get(&reach.member)
-            && let Some(span) = property.name_span.or(property.span)
+        let member = if reach.member == empty_word() {
+            None
+        } else if codebase.function_likes.contains_key(&(reach.on, reach.member)) {
+            Some(Member::Method(reach.member))
+        } else if class
+            .properties
+            .get(&reach.member)
+            .is_some_and(|property| property.name_span.or(property.span).is_some())
         {
-            (Some(Member::Property(reach.member)), display_sharp_member(&class_label, reach.member), span)
-        } else if let Some(constant) = class.constants.get(&reach.member) {
-            (Some(Member::Constant(reach.member)), display_sharp_member(&class_label, reach.member), constant.span)
+            Some(Member::Property(reach.member))
+        } else if class.constants.contains_key(&reach.member) {
+            Some(Member::Constant(reach.member))
         } else {
             continue;
         };
@@ -766,20 +723,10 @@ fn too_narrow_reaches(
         if !member.map_or(class.flags.is_internal_reach(), |member| codebase.is_held_to_namespace(reach.on, member)) {
             continue;
         }
-        let (label, span) = if class.flags.is_internal_reach() { (class_label, class_span) } else { (label, span) };
-        if !refused.insert(span) {
-            continue;
+        let member = if class.flags.is_internal_reach() { empty_word() } else { reach.member };
+        if refused.insert((class.name, member)) {
+            findings.push(Finding::NarrowReach { class: reach.on, member, by: reach.by });
         }
-        let namespace = String::from_utf8_lossy(namespace_of(class.original_name.as_bytes())).replace('\\', ".");
-        issues.push(
-            Issue::error(format!(
-                "`{label}` is internal, and {} reaches it from outside `{namespace}`, so it throws when it runs.",
-                reach.by.subject(codebase)
-            ))
-            .with_code(IssueCode::InternalAccess)
-            .with_annotation(Annotation::primary(span).with_message("Declared `internal` here."))
-            .with_help("Declare it public."),
-        );
     }
 
     for (class_name, class) in &codebase.class_likes {
@@ -787,7 +734,6 @@ fn too_narrow_reaches(
             continue;
         };
         let class_key = codebase.class_key(*class_name);
-        let class_label = sharp_class_like_name(codebase, &WordMap::default(), *class_name);
         for name in &class.methods {
             let Some(method) = codebase.function_likes.get(&(*class_name, *name)) else {
                 continue;
@@ -800,21 +746,11 @@ fn too_narrow_reaches(
             {
                 continue;
             }
-            let span = method.name_span.unwrap_or(method.span);
-            issues.push(
-                Issue::error(format!(
-                    "`{}` is private, and {} reaches it from outside `{class_label}`, so it throws when it runs.",
-                    display_sharp_member(&class_label, method.original_name),
-                    ReachedBy::BaseClass(base).subject(codebase)
-                ))
-                .with_code(IssueCode::InvalidMethodAccess)
-                .with_annotation(Annotation::primary(span).with_message("Declared `private` here."))
-                .with_help("Declare it protected."),
-            );
+            findings.push(Finding::PrivateReached { class: *class_name, method: *name, base });
         }
     }
 
-    issues
+    findings
 }
 
 /// Each type nothing outside its namespace uses, by its class key, which spec section 5 makes `internal`.
@@ -877,7 +813,7 @@ fn uses_on(
 }
 
 /// Who reaches a class or a member where the checker can't see it, spec section 5.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum ReachedBy {
     /// The test runner, which creates a test class and calls its test methods, as PHPUnit does.
     TestRunner,
@@ -1092,7 +1028,7 @@ pub fn unused_classes(
     codebase: &CodebaseMetadata,
     references: SymbolReferenceParts<'_>,
     test_files: &[FileId],
-) -> IssueCollection {
+) -> UseFindings {
     let mut used: HashSet<Word> = unseen_reaches(codebase, test_files).into_iter().map(|reach| reach.on).collect();
     references.for_each_reference(|origin, (class, _), _| {
         let from_inside = match origin {
@@ -1109,7 +1045,7 @@ pub fn unused_classes(
         }
     });
 
-    let mut issues = IssueCollection::default();
+    let mut findings = Vec::new();
     for (class_name, class) in &codebase.class_likes {
         if !class.flags.is_user_defined()
             || !class.flags.is_project()
@@ -1129,17 +1065,153 @@ pub fn unused_classes(
         {
             continue;
         }
-        let class_label = sharp_class_like_name(codebase, &WordMap::default(), *class_name);
-        issues.push(
-            Issue::error(format!("Nothing uses `{class_label}`, so it never runs."))
-                .with_code(IssueCode::UnusedClass)
-                .with_annotation(Annotation::primary(class.name_span.unwrap_or(class.span)).with_message("Declared here."))
-                .with_note("No code creates it, binds it in a module, names it as a type, extends or implements it, or names it in `typeof` or an attribute.")
-                .with_help("Use it where the application runs, bind it in a module, or remove it. A framework that reaches it by reflection reads an attribute whose class is marked `[DynamicallyAccessed]`."),
-        );
+        findings.push(Finding::UnusedClass(*class_name));
     }
 
-    issues
+    UseFindings(findings)
+}
+
+/// What [`too_wide_members`] or [`unused_classes`] found over a project's uses.
+///
+/// Each finding holds the names the codebase keys its class and member by, and no position in a source, so the findings
+/// of one analysis stand for another whose declarations and uses are the same, whatever lines an edit moved.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct UseFindings(Vec<Finding>);
+
+/// One finding of [`UseFindings`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+enum Finding {
+    /// A `public` type nothing outside its namespace uses.
+    WideType(Word),
+    /// A `public` member of `class`, by its key in the references, every use of which `access` reaches.
+    WideMember { class: Word, member: Word, access: Access },
+    /// An `internal` class, as the reach names it, or a member of it, an empty member for the class, that `by` reaches
+    /// from outside its namespace.
+    NarrowReach { class: Word, member: Word, by: ReachedBy },
+    /// A `private` method of `class` that the framework of the marked base class `base` calls.
+    PrivateReached { class: Word, method: Word, base: Word },
+    /// A class nothing uses.
+    UnusedClass(Word),
+}
+
+impl UseFindings {
+    /// The errors of the findings, each at the place `codebase`, the analysis the findings are of, names its class or
+    /// member, in the order they were found.
+    #[must_use]
+    pub fn issues(&self, codebase: &CodebaseMetadata) -> IssueCollection {
+        let mut issues = IssueCollection::default();
+        for finding in &self.0 {
+            issues.extend(finding.issue(codebase));
+        }
+
+        issues
+    }
+}
+
+impl Finding {
+    /// The error of the finding, at the place `codebase` names its class or member, or none when `codebase` holds no
+    /// such class or member.
+    fn issue(self, codebase: &CodebaseMetadata) -> Option<Issue> {
+        let class_of = |name: Word| {
+            let class = codebase.get_class_like(name)?;
+
+            Some((
+                class,
+                sharp_class_like_name(codebase, &WordMap::default(), name),
+                class.name_span.unwrap_or(class.span),
+            ))
+        };
+        let dotted_namespace = |class: &ClassLikeMetadata| {
+            String::from_utf8_lossy(namespace_of(class.original_name.as_bytes())).replace('\\', ".")
+        };
+
+        Some(match self {
+            Self::WideType(name) => {
+                let (class, class_label, span) = class_of(name)?;
+                Issue::error(format!("`{class_label}` is public, and nothing outside `{}` uses it.", dotted_namespace(class)))
+                    .with_code(IssueCode::TooWideMember)
+                    .with_annotation(Annotation::primary(span).with_message("Declared `public` here."))
+                    .with_note("A type is as wide as its uses, so one that only its namespace uses is `internal`.")
+                    .with_help("Declare it `internal`, or, when a framework reaches it by name or by reflection, put an attribute whose class is marked `[DynamicallyAccessed]` on it.")
+            }
+            Self::WideMember { class: name, member, access } => {
+                let (class, class_label, _) = class_of(name)?;
+                let (_, label, span, _) =
+                    public_members(codebase, name, class).into_iter().find(|(public, ..)| *public == member)?;
+                let (keyword, reach, note) = match access {
+                    Access::Private => (
+                        "private",
+                        format!("`{class_label}`"),
+                        "A member is as wide as its uses, so one that only its class uses is `private`.",
+                    ),
+                    Access::Protected => (
+                        "protected",
+                        format!("`{class_label}` and its subclasses"),
+                        "A member is as wide as its uses, so one that only its class and its subclasses use is `protected`, and a `virtual` or `abstract` one is never `private`.",
+                    ),
+                    Access::Internal => (
+                        "internal",
+                        format!("`{}`", dotted_namespace(class)),
+                        "A member is as wide as its uses, so one that only its namespace uses is `internal`.",
+                    ),
+                };
+                Issue::error(format!(
+                    "`{}` is public, and nothing outside {reach} uses it.",
+                    display_sharp_member(&class_label, label)
+                ))
+                .with_code(IssueCode::TooWideMember)
+                .with_annotation(Annotation::primary(span).with_message("Declared `public` here."))
+                .with_note(note)
+                .with_help(format!("Declare it `{keyword}`, or, when a framework reaches it by name or by reflection, put an attribute whose class is marked `[DynamicallyAccessed]` on its class."))
+            }
+            Self::NarrowReach { class: name, member, by } => {
+                let (class, _, class_span) = class_of(name)?;
+                let class_label = sharp_class_like_name(codebase, &WordMap::default(), class.name);
+                let (label, span) = if member == empty_word() {
+                    (class_label, class_span)
+                } else if let Some(method) = codebase.function_likes.get(&(name, member)) {
+                    (display_sharp_member(&class_label, method.original_name), method.name_span.unwrap_or(method.span))
+                } else if let Some(span) =
+                    class.properties.get(&member).and_then(|property| property.name_span.or(property.span))
+                {
+                    (display_sharp_member(&class_label, member), span)
+                } else {
+                    (display_sharp_member(&class_label, member), class.constants.get(&member)?.span)
+                };
+                Issue::error(format!(
+                    "`{label}` is internal, and {} reaches it from outside `{}`, so it throws when it runs.",
+                    by.subject(codebase),
+                    dotted_namespace(class)
+                ))
+                .with_code(IssueCode::InternalAccess)
+                .with_annotation(Annotation::primary(span).with_message("Declared `internal` here."))
+                .with_help("Declare it public.")
+            }
+            Self::PrivateReached { class: name, method, base } => {
+                let (_, class_label, _) = class_of(name)?;
+                let method = codebase.function_likes.get(&(name, method))?;
+                Issue::error(format!(
+                    "`{}` is private, and {} reaches it from outside `{class_label}`, so it throws when it runs.",
+                    display_sharp_member(&class_label, method.original_name),
+                    ReachedBy::BaseClass(base).subject(codebase)
+                ))
+                .with_code(IssueCode::InvalidMethodAccess)
+                .with_annotation(
+                    Annotation::primary(method.name_span.unwrap_or(method.span))
+                        .with_message("Declared `private` here."),
+                )
+                .with_help("Declare it protected.")
+            }
+            Self::UnusedClass(name) => {
+                let (_, class_label, span) = class_of(name)?;
+                Issue::error(format!("Nothing uses `{class_label}`, so it never runs."))
+                    .with_code(IssueCode::UnusedClass)
+                    .with_annotation(Annotation::primary(span).with_message("Declared here."))
+                    .with_note("No code creates it, binds it in a module, names it as a type, extends or implements it, or names it in `typeof` or an attribute.")
+                    .with_help("Use it where the application runs, bind it in a module, or remove it. A framework that reaches it by reflection reads an attribute whose class is marked `[DynamicallyAccessed]`.")
+            }
+        })
+    }
 }
 
 /// Whether `method` of `class` is the entry of a program, spec section 27: a class's `main`, which the engine calls
