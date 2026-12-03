@@ -431,15 +431,18 @@ impl<'values> ValueReader<'values> {
         Self { values, position: 0 }
     }
 
-    /// Reads the next field as it is.
+    /// Reads the next field as it is, a shared node as the value it holds.
     ///
     /// # Errors
     ///
     /// Returns an error when every field was read.
     #[inline]
     pub fn read_value(&mut self, field: &'static str) -> Result<&'values Value, PayloadError> {
-        let value = self.values.get(self.position).ok_or(PayloadError::MissingValue { field })?;
+        let mut value = self.values.get(self.position).ok_or(PayloadError::MissingValue { field })?;
         self.position += 1;
+        while let Value::Shared(shared) = value {
+            value = shared;
+        }
         Ok(value)
     }
 

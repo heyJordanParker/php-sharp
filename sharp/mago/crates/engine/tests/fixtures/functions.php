@@ -141,3 +141,18 @@ function class_count_around_a_declaration(): array
 
     return [$before, \Mago\Engine\class_count()];
 }
+
+final class Shipment
+{
+    public function __construct(
+        public readonly Parcel $first,
+        public readonly Parcel $second,
+    ) {
+        throw new RuntimeException('a shipment Mago builds runs no constructor');
+    }
+}
+
+function open_shipment(Shipment $shipment): array
+{
+    return [$shipment->first === $shipment->second, $shipment->first->grams, $shipment->second->grams];
+}

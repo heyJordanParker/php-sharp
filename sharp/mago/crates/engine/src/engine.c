@@ -517,6 +517,13 @@ bool engine_value_case(zval *value, const char *enumeration, size_t length, cons
 	return true;
 }
 
+/* Writes `written`, a value written before, into `value` as the same engine value, by its refcount: one object, array
+ * or string in both places, as every place of an enum's case holds one object. */
+void engine_value_copy(zval *value, const zval *written)
+{
+	ZVAL_COPY(value, written);
+}
+
 void engine_value_release(zval *value)
 {
 	zval_ptr_dtor(value);

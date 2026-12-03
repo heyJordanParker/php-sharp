@@ -1,5 +1,7 @@
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::ffi::c_char;
+use std::sync::Arc;
 
 use crate::EngineError;
 
@@ -28,7 +30,15 @@ pub enum Value {
         enumeration: Cow<'static, str>,
         case: Cow<'static, str>,
     },
+    /// The value the `Arc` holds, which one write writes the first time it meets that `Arc`, and gives each later place
+    /// it appears as that same PHP value, by its refcount, as every place of an enum's case holds one object. Only a
+    /// write reads it, so nothing stores it.
+    #[serde(skip)]
+    Shared(Arc<Value>),
 }
+
+/// The engine value one write gave each shared node it met, by the node's address, each holding a reference of its own.
+type Written = BTreeMap<usize, Zval>;
 
 /// The storage of one engine value, a `zval`, which the engine reads and writes through its own API.
 #[repr(C, align(8))]
@@ -68,6 +78,7 @@ unsafe extern "C" {
         name_length: usize,
     ) -> bool;
     pub(crate) fn engine_value_release(value: *mut Zval);
+    fn engine_value_copy(value: *mut Zval, written: *const Zval);
     fn engine_value_type(value: *const Zval) -> u8;
     fn engine_value_long(value: *const Zval) -> i64;
     fn engine_value_double(value: *const Zval) -> f64;
@@ -95,11 +106,29 @@ impl Value {
     /// # Safety
     ///
     /// `slot` holds no value, and the calling thread runs an interpreter.
+    pub(crate) unsafe fn write(&self, slot: *mut Zval) -> Result<(), EngineError> {
+        let mut written = Written::new();
+        // SAFETY: the caller's slot and thread, as this write's.
+        let result = unsafe { self.write_once(slot, &mut written) };
+        for mut value in written.into_values() {
+            // SAFETY: each value holds the reference the write took, which this releases.
+            unsafe { engine_value_release(&raw mut value) };
+        }
+
+        result
+    }
+
+    /// Writes this value into `slot` as [`Self::write`] does, with `written`, the engine value of each shared node
+    /// this write wrote, each holding a reference of its own.
+    ///
+    /// # Safety
+    ///
+    /// `slot` holds no value, and the calling thread runs an interpreter.
     #[allow(
         clippy::multiple_unsafe_ops_per_block,
         reason = "each operation is one step of the same engine API call sequence, which the block's SAFETY note covers"
     )]
-    pub(crate) unsafe fn write(&self, slot: *mut Zval) -> Result<(), EngineError> {
+    unsafe fn write_once(&self, slot: *mut Zval, written: &mut Written) -> Result<(), EngineError> {
         // SAFETY: the caller gives an empty slot on a thread that runs an interpreter, and every pointer and length
         // passed here comes from a live Rust slice.
         unsafe {
@@ -112,13 +141,13 @@ impl Value {
                 Self::List(items) => {
                     engine_value_array(slot, items.len() as u32);
                     for item in items {
-                        item.write(engine_array_push(slot))?;
+                        item.write_once(engine_array_push(slot), written)?;
                     }
                 }
                 Self::Map(entries) => {
                     engine_value_array(slot, entries.len() as u32);
                     for (key, item) in entries {
-                        item.write(engine_array_insert(slot, key.as_ptr().cast(), key.len()))?;
+                        item.write_once(engine_array_insert(slot, key.as_ptr().cast(), key.len()), written)?;
                     }
                 }
                 Self::Object { class, properties } => {
@@ -129,8 +158,8 @@ impl Value {
 
                     for (name, property) in properties {
                         let mut value = Zval::new();
-                        let written = property.write(&raw mut value);
-                        if let Err(error) = written {
+                        let set = property.write_once(&raw mut value, written);
+                        if let Err(error) = set {
                             engine_value_release(&raw mut value);
                             return Err(error);
                         }
@@ -161,6 +190,17 @@ impl Value {
                         return Err(EngineError::Build(format!(
                             "no loaded enum `{enumeration}` has the case `{case}`"
                         )));
+                    }
+                }
+                Self::Shared(value) => {
+                    let node = Arc::as_ptr(value) as usize;
+                    if let Some(first) = written.get(&node) {
+                        engine_value_copy(slot, first);
+                    } else {
+                        value.write_once(slot, written)?;
+                        let mut kept = Zval::new();
+                        engine_value_copy(&raw mut kept, slot);
+                        written.insert(node, kept);
                     }
                 }
             }
