@@ -427,7 +427,8 @@ jobs:
     steps:
       # As CHANGES' checkout explains. The checks read the sharp/mago workspace, whose tests include sharp/composer's
       # library and a benchmark/laws program, and the standard library's analysis reads sharp/composer and sharp/harness.
-      # Cargo lists the root package's files through git, which reads each .gitignore above sharp/mago.
+      # Cargo lists the root package's files through git, which reads each .gitignore above sharp/mago, and mago-engine
+      # depends on ext/sharp's crate, whose rust-toolchain.toml sharp/bin/build-mago builds with.
       - name: git checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -439,6 +440,7 @@ jobs:
             /.gitignore
             /sharp/.gitignore
             /sharp/.cargo/
+            /ext/sharp/
             /sharp/mago/
             /sharp/composer/
             /sharp/harness/
