@@ -3,9 +3,10 @@
 //! parameter names what the front controller does, and its scoped Visit writes "disposed" as the request's scope ends.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::sync::mpsc;
+use std::time::Duration;
 
 /// A php-http process, stopped when the test ends.
 struct Server {
@@ -28,27 +29,28 @@ impl Reply {
 }
 
 impl Server {
-    /// php-http on the front controller, on a port no other process holds, once it accepts a connection. A refused
-    /// connection returns at once, so the poll retries it with 30 s at most, the time a debug engine takes to start.
+    /// php-http on the front controller, on a free port it binds itself, once it accepts connections: the address of
+    /// the `Now listening on:` line it prints first, within 30 s, the time a debug engine takes to start.
     fn start() -> Self {
         let binary = std::env::var("PHP_HTTP").expect("PHP_HTTP names the php-http binary under test");
         let front = concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/Front.sharp");
-        let port = TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("its address").port();
-        let address = format!("127.0.0.1:{port}");
         let child = Command::new(binary)
-            .args([front, "--listen", &address])
-            .stdout(Stdio::null())
+            .args([front, "--listen", "127.0.0.1:0"])
+            .stdout(Stdio::piped())
             .spawn()
             .expect("php-http starts");
-        let mut server = Self { child, address };
-        let started = Instant::now();
-        while TcpStream::connect(&server.address).is_err() {
-            assert!(
-                server.child.try_wait().expect("php-http's status").is_none(),
-                "php-http exited before it accepted a connection"
-            );
-            assert!(started.elapsed() < Duration::from_secs(30), "php-http accepted no connection within 30 s");
-        }
+        let mut server = Self { child, address: String::new() };
+        let mut output = BufReader::new(server.child.stdout.take().expect("php-http's standard output"));
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            let _ = sender.send(output.read_line(&mut line).map(|_| line));
+        });
+        let line = receiver.recv_timeout(Duration::from_secs(30)).expect("php-http printed its address within 30 s");
+        let line = line.expect("php-http's standard output");
+        let address = line.trim_end().strip_prefix("Now listening on: http://");
+        server.address =
+            address.unwrap_or_else(|| panic!("php-http's first line names its address: {line:?}")).to_owned();
         server
     }
 

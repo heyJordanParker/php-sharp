@@ -1,6 +1,8 @@
 //! php-http serves a PHP# app over HTTP/1.1 from inside the engine's process: `php-http <front controller> [--listen
 //! <address>]`. Each of the runtime's worker threads, one per CPU, keeps one PHP request open, and runs each HTTP request
-//! it polls inline, through http_sapi.c, which runs the front controller's `main` in a scope of its own.
+//! it polls inline, through http_sapi.c, which runs the front controller's `main` in a scope of its own. Once it accepts
+//! connections, its first line of standard output is `Now listening on: http://<address>`, so `--listen 127.0.0.1:0`
+//! serves on a free port the kernel picks and says which.
 
 use std::convert::Infallible;
 use std::ffi::{CStr, CString, c_char, c_int};
@@ -261,6 +263,7 @@ fn main() -> ExitCode {
     };
     let served = runtime.block_on(async move {
         let listener = tokio::net::TcpListener::from_std(listener)?;
+        println!("Now listening on: http://{}", listener.local_addr()?);
         serve(listener).await;
         Ok::<(), std::io::Error>(())
     });
