@@ -594,7 +594,10 @@ def main():
             maintainer = re.search(r"^- maintainer: session ([0-9a-f]{8})", fh.read(), re.M)
         if event.get("stop_hook_active") or not maintainer or not event.get("session_id", "").startswith(maintainer.group(1)):
             return 0
-        idle = re.findall(r"(\w+) idle (\d+) min(?![^;.]*run going)", lanes().split("ACT FIRST:")[-1])
+        # Only the ACT FIRST list names stalled lanes: with none stalled, the table's rows, as "php-sharp-builder idle 0
+        # min", blocked every turn end as four idle lanes named "builder" (12-03 19:2xZ).
+        _, _, stalled = lanes().partition("ACT FIRST:")
+        idle = re.findall(r"(\w+) idle (\d+) min(?![^;.]*run going)", stalled)
         if idle:
             print(json.dumps({"decision": "block", "reason": ", ".join(f"{lane} idle {minutes} min" for lane, minutes in idle)
                               + ": brief each idle lane's next batch, a research brief where its design lacks a fact, and "
