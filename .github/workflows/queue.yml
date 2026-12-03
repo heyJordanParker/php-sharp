@@ -11,15 +11,9 @@ name: Queue
 # auto-merge is on, its head passed every check master merge gate requires, which are the Linux checks of its own run,
 # and its head carries the commit status REVIEW at success (#1328). The gate also requires QUEUE, a check no run
 # reports, so GitHub never merges a pull request itself, and LAND, pushing with the deploy key the gate lets past, is the
-# only way onto master. A pull request's auto-merge turned on, a pull request's or staging's run ending, LAND's dispatch
-# and a reviewer's REVIEW at success each start the queue.
+# only way onto master. A pull request's or staging's run ending, LAND's dispatch and a reviewer's REVIEW at success
+# each start the queue.
 on:
-  # pull_request_target runs this file as master has it, with the deploy key, and runs no file of the pull request: the
-  # job only merges its commits.
-  pull_request_target:
-    types: [auto_merge_enabled]
-    branches:
-      - master
   # A pull request's own runs ending can make it ready, and a staging run ending frees staging.
   workflow_run:
     workflows: [PHP#, Spec guard]
