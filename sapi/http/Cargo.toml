@@ -6,10 +6,10 @@ publish = false
 description = "Serves a PHP# app over HTTP/1.1 from inside the engine's process, one PHP request per worker thread."
 
 [dependencies]
-bytes = "1"
-http-body-util = "0.1"
-hyper = { version = "1", features = ["http1", "server"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
+# The status codes and their reasons a response's head writes.
+http = "1"
+# The HTTP/1.1 request parser hyper uses, which the connection loop runs itself.
+httparse = "1"
 socket2 = "0.6"
 tokio = { version = "1", features = ["rt-multi-thread", "net"] }
 # The engine's ext/sharp calls Rust functions this rlib holds, so the binary links one Rust standard library, its own,

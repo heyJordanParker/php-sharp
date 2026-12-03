@@ -1,7 +1,7 @@
 /* php-http's SAPI: the embed SAPI with the callbacks of FrankenPHP's worker mode in its place, each named after the
  * frankenphp.c function it copies, so the engine runs a PHP# app's front controller once per HTTP request inside one
  * PHP request each worker thread keeps open. The Rust server, src/main.rs, hands each request's fields to
- * http_handle as hyper holds them, and takes the response back from it. */
+ * http_handle as its connection's buffer holds them, and writes the response the request flushes and leaves. */
 #include <php.h>
 #include <SAPI.h>
 #include <Zend/zend_exceptions.h>
@@ -25,7 +25,7 @@ typedef struct {
   size_t len;
 } http_bytes;
 
-/* One header field, as hyper holds it. */
+/* One header field, as the request's head holds it. */
 typedef struct {
   http_bytes name;
   http_bytes value;
@@ -98,11 +98,35 @@ static void init_strings(void) {
 #undef S
 }
 
-/* frankenphp_ub_write: each write of the request's output joins its body. The response's buffers are persistent, since a
- * request that ends early ends the worker's PHP request, which frees the request's memory, before the server copies
- * them out. */
+/* main.rs's write of a flush: the response's head on the first, then what the request wrote since as one chunk. */
+extern void http_connection_flush(int status, const char *headers, size_t headers_len, const char *body,
+                                  size_t body_len);
+/* Whether the request flushed, so its response started before it ended. */
+static __thread bool response_flushed;
+
+/* Sends what the request wrote since its last flush to its connection, and empties the buffer. */
+static void flush_to_connection(void) {
+  if (!current_request) {
+    return;
+  }
+  smart_str_0(&response_headers);
+  http_connection_flush(response_status, response_headers.s ? ZSTR_VAL(response_headers.s) : "",
+                        response_headers.s ? ZSTR_LEN(response_headers.s) : 0,
+                        response_body.s ? ZSTR_VAL(response_body.s) : "", response_body.s ? ZSTR_LEN(response_body.s) : 0);
+  if (response_body.s) {
+    ZSTR_LEN(response_body.s) = 0;
+  }
+  response_flushed = true;
+}
+
+/* frankenphp_ub_write: each write of the request's output joins its body, the cork buffer, which goes out once it holds
+ * more than 16 KiB. The response's buffers are persistent, since a request that ends early ends the worker's PHP
+ * request, which frees the request's memory, before the server writes them out. */
 static size_t http_ub_write(const char *str, size_t str_length) {
   smart_str_appendl_ex(&response_body, str, str_length, true);
+  if (ZSTR_LEN(response_body.s) > 16 * 1024) {
+    flush_to_connection();
+  }
   return str_length;
 }
 
@@ -119,10 +143,11 @@ static int http_send_headers(sapi_headers_struct *sapi_headers) {
   return SAPI_HEADER_SENT_SUCCESSFULLY;
 }
 
-/* frankenphp_sapi_flush, with nothing to flush to. */
+/* frankenphp_sapi_flush: PHP's flush() sends the response's head and what the request wrote so far. */
 static void http_sapi_flush(void *context) {
   (void)context;
   sapi_send_headers();
+  flush_to_connection();
 }
 
 /* The cookie string waits for the first superglobal built: see build_request_strings. */
@@ -211,7 +236,7 @@ static void register_trusted_var(zend_string *z_key, const char *value, size_t v
   zend_hash_update_ind(ht, z_key, &z_value);
 }
 
-/* frankenphp_register_variables: $_SERVER holds this request's values alone, each from hyper's bytes, and the header
+/* frankenphp_register_variables: $_SERVER holds this request's values alone, each from the request's bytes, and the header
  * fields of each name, joined by ", ", under HTTP_ and the name upper-cased with - as _. */
 static void http_register_variables(zval *track_vars_array) {
   const http_request *r = current_request;
@@ -408,9 +433,9 @@ static int worker_request_startup(void) {
       zval_ptr_dtor(&oh);
     } else if (PG(output_buffering)) {
       php_output_start_user(NULL, PG(output_buffering) > 1 ? PG(output_buffering) : 0, PHP_OUTPUT_HANDLER_STDFLAGS);
-    } else if (PG(implicit_flush)) {
-      php_output_set_implicit_flush(1);
     }
+    /* No implicit flush, which the embed SAPI's implicit_flush=1 asks for: it flushes after every write, so the buffer
+     * would never hold more than one write. */
     reset_super_globals();
     zend_module_entry *filter = zend_hash_str_find_ptr(&module_registry, ZEND_STRL("filter"));
     if (filter && filter->request_startup_func) {
@@ -591,6 +616,7 @@ int http_worker_start(void) {
 int http_handle(const http_request *request, http_response *response) {
   current_request = request;
   response_status = 200;
+  response_flushed = false;
   if (worker_request_startup() == FAILURE) {
     return FAILURE;
   }
@@ -625,7 +651,7 @@ int http_handle(const http_request *request, http_response *response) {
 
   smart_str_0(&response_headers);
   smart_str_0(&response_body);
-  bool sent = response_body.s && ZSTR_LEN(response_body.s) > 0;
+  bool sent = response_flushed || (response_body.s && ZSTR_LEN(response_body.s) > 0);
   response->status = ended && !sent ? 500 : response_status;
   response->headers = response_headers.s ? ZSTR_VAL(response_headers.s) : "";
   response->headers_len = response_headers.s ? ZSTR_LEN(response_headers.s) : 0;

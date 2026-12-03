@@ -3,23 +3,27 @@
 //! it polls inline, through http_sapi.c, which runs the front controller's `main` in a scope of its own. Once it accepts
 //! connections, its first line of standard output is `Now listening on: http://<address>`, so `--listen 127.0.0.1:0`
 //! serves on a free port the kernel picks and says which.
+//!
+//! The write path is uWebSockets': the thread that polls a connection owns it, parses its HTTP/1.1 with httparse, and
+//! runs its requests. A request's writes join its buffer, which goes out as one non-blocking socket write when the app
+//! flushes, when the buffer passes 16 KiB, and when the request ends. A response that never flushed goes out whole with
+//! its length, and one whose first write went out early goes out in chunks. What the socket doesn't take waits for the
+//! socket to be writable before the connection reads its next request.
 
+use std::borrow::Cow;
+use std::cell::RefCell;
 use std::ffi::{CStr, CString, c_char, c_int};
+use std::io::Write;
+use std::mem::ManuallyDrop;
 use std::net::SocketAddr;
+use std::ops::Range;
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::process::ExitCode;
 use std::ptr::null_mut;
-use std::sync::Arc;
 
-use bytes::Bytes;
-use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
-use hyper::body::Incoming;
-use hyper::header::{HeaderName, HeaderValue};
-use hyper::http::request::Parts;
-use hyper::server::conn::http1;
-use hyper::service::service_fn;
-use hyper::{Method, Request, Response, StatusCode, Version};
-use hyper_util::rt::TokioIo;
+use http::StatusCode;
 use socket2::{Domain, Socket, Type};
+use tokio::net::TcpStream;
 
 // libphp calls ext/sharp's Rust functions, which this rlib holds.
 use sharp as _;
@@ -30,6 +34,10 @@ const DEFAULT_LISTEN: &str = "127.0.0.1:8080";
 /// The largest request body the server takes, in bytes. It is the one limit on a body, as http_sapi.c's INI defaults
 /// turn off `post_max_size`.
 const MAX_BODY: usize = 30_000_000;
+
+/// The most header fields a request's head holds, and the most bytes, hyper's limits: past either, 431.
+const MAX_HEADERS: usize = 100;
+const MAX_HEAD: usize = 400 * 1024;
 
 /// A byte range of the request, as http_sapi.c's `http_bytes`.
 #[repr(C)]
@@ -44,7 +52,7 @@ impl Slice {
     }
 }
 
-/// One header field as hyper holds it, as http_sapi.c's `http_field`.
+/// One header field of the request's head, as http_sapi.c's `http_field`.
 #[repr(C)]
 struct Field {
     name: Slice,
@@ -90,9 +98,41 @@ struct Peer {
     remote_port: CString,
 }
 
+/// The response the worker's current request writes: the connection's socket, how its head frames it, and the bytes its
+/// socket hasn't taken yet, which the connection writes once the request ends.
+struct Writing {
+    /// The connection's socket, or -1 while no request runs.
+    socket: RawFd,
+    /// An HTTP/1.0 request, whose response goes out with no chunks, as HTTP/1.0 has none.
+    old: bool,
+    /// A HEAD request, whose response sends its head alone.
+    head_only: bool,
+    /// Whether the connection serves another request after this one.
+    keep_alive: bool,
+    /// Whether a flush sent the response's head before the request ended.
+    head_sent: bool,
+    /// The bytes the next write sends.
+    out: Vec<u8>,
+    /// The bytes an earlier write left unsent, which every later write goes behind.
+    queued: Vec<u8>,
+}
+
 thread_local! {
     /// The worker's field array, cleared and refilled for each request it runs.
-    static FIELDS: std::cell::RefCell<Vec<Field>> = const { std::cell::RefCell::new(Vec::new()) };
+    static FIELDS: RefCell<Vec<Field>> = const { RefCell::new(Vec::new()) };
+    static WRITING: RefCell<Writing> = const {
+        RefCell::new(Writing {
+            socket: -1,
+            old: false,
+            head_only: false,
+            keep_alive: true,
+            head_sent: false,
+            out: Vec::new(),
+            queued: Vec::new(),
+        })
+    };
+    /// The second the worker last wrote a `date` header in, and its text.
+    static DATE: RefCell<(u64, [u8; 29])> = const { RefCell::new((0, [b' '; 29])) };
 }
 
 fn text(value: &str) -> CString {
@@ -100,69 +140,498 @@ fn text(value: &str) -> CString {
 }
 
 /// The request's method as a C string: a static one for each standard method, an owned one for any other.
-fn method(method: &Method) -> std::borrow::Cow<'static, CStr> {
-    std::borrow::Cow::Borrowed(match *method {
-        Method::GET => c"GET",
-        Method::POST => c"POST",
-        Method::HEAD => c"HEAD",
-        Method::PUT => c"PUT",
-        Method::DELETE => c"DELETE",
-        Method::PATCH => c"PATCH",
-        Method::OPTIONS => c"OPTIONS",
-        Method::CONNECT => c"CONNECT",
-        Method::TRACE => c"TRACE",
-        _ => return std::borrow::Cow::Owned(text(method.as_str())),
+fn method(method: &[u8]) -> Cow<'static, CStr> {
+    Cow::Borrowed(match method {
+        b"GET" => c"GET",
+        b"POST" => c"POST",
+        b"HEAD" => c"HEAD",
+        b"PUT" => c"PUT",
+        b"DELETE" => c"DELETE",
+        b"PATCH" => c"PATCH",
+        b"OPTIONS" => c"OPTIONS",
+        b"CONNECT" => c"CONNECT",
+        b"TRACE" => c"TRACE",
+        _ => return Cow::Owned(text(&String::from_utf8_lossy(method))),
     })
 }
 
-/// The response `http_handle` left: its status, 500 for one outside 100 to 999, each header line, and its body.
-fn response(result: &HttpResponse) -> Response<Full<Bytes>> {
-    // SAFETY: http_handle points both at its response buffers, which hold their lengths until http_response_free.
-    let (headers, body) = unsafe {
-        (
-            std::slice::from_raw_parts(result.headers, result.headers_len),
-            Bytes::copy_from_slice(std::slice::from_raw_parts(result.body, result.body_len)),
-        )
-    };
-    let mut response = Response::new(Full::new(body));
-    *response.status_mut() = u16::try_from(result.status)
+/// The status `http_handle` gives, 500 for one outside 100 to 999.
+fn status(status: c_int) -> StatusCode {
+    u16::try_from(status)
         .ok()
         .and_then(|status| StatusCode::from_u16(status).ok())
-        .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    for line in headers.split(|byte| *byte == b'\n') {
-        let Some(colon) = line.iter().position(|byte| *byte == b':') else { continue };
-        if let (Ok(name), Ok(value)) =
-            (HeaderName::from_bytes(&line[..colon]), HeaderValue::from_bytes(line[colon + 1..].trim_ascii_start()))
-        {
-            response.headers_mut().append(name, value);
-        }
-    }
-    response
+        .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
 }
 
-/// One request with its collected body, run on the worker that polls its connection, inline.
-fn respond(peer: &Peer, request: &Parts, body: &[u8]) -> Response<Full<Bytes>> {
+/// Whether a response of `status` has no body: a 1xx, 204 or 304 one.
+fn bodiless(status: StatusCode) -> bool {
+    status.is_informational() || status == StatusCode::NO_CONTENT || status == StatusCode::NOT_MODIFIED
+}
+
+/// Writes the `date` header's value for the current second, as `Sun, 06 Nov 1994 08:49:37 GMT`.
+fn date(out: &mut Vec<u8>) {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs());
+    DATE.with(|cell| {
+        let mut cell = cell.borrow_mut();
+        if cell.0 != now {
+            let days = now / 86_400;
+            let seconds = now % 86_400;
+            // The civil date of a count of days since 1970-01-01, by Howard Hinnant's days_from_civil inverse.
+            let shifted = days + 719_468;
+            let era = shifted / 146_097;
+            let day_of_era = shifted - era * 146_097;
+            let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+            let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+            let month_index = (5 * day_of_year + 2) / 153;
+            let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+            let month = if month_index < 10 { month_index + 3 } else { month_index - 9 };
+            let year = year_of_era + era * 400 + u64::from(month <= 2);
+            let weekday = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][usize::try_from(days % 7).unwrap_or(0)];
+            let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+            let month = months[usize::try_from(month - 1).unwrap_or(0)];
+            let formatted = format!(
+                "{weekday}, {day:02} {month} {year:04} {:02}:{:02}:{:02} GMT",
+                seconds / 3600,
+                seconds % 3600 / 60,
+                seconds % 60
+            );
+            cell.1.copy_from_slice(&formatted.as_bytes()[..29]);
+            cell.0 = now;
+        }
+        out.extend_from_slice(&cell.1);
+    });
+}
+
+/// How a response's head frames its body.
+enum Framing {
+    /// `content-length`, the body's whole length, known as the request ends.
+    Length(usize),
+    /// `transfer-encoding: chunked`, for a body that starts before the request ends.
+    Chunked,
+    /// No framing header: a bodiless status, or an HTTP/1.0 body the connection's end ends.
+    None,
+}
+
+/// The response's head: its status line, each header line `http_handle` gave whose name and value a header can hold, as
+/// hyper sent them, lower-cased, a `date` unless the app sent one, its framing, and `connection` when it differs from
+/// the version's default. The server owns the framing and the connection, so the app's own such headers are dropped,
+/// and an app's `connection: close` ends the connection after the response.
+fn head(writing: &mut Writing, status: StatusCode, headers: &[u8], framing: Framing) {
+    let out = &mut writing.out;
+    out.extend_from_slice(if writing.old { b"HTTP/1.0 " } else { b"HTTP/1.1 " });
+    out.extend_from_slice(status.as_str().as_bytes());
+    out.push(b' ');
+    out.extend_from_slice(status.canonical_reason().unwrap_or("").as_bytes());
+    out.extend_from_slice(b"\r\n");
+    let mut dated = false;
+    for line in headers.split(|byte| *byte == b'\n') {
+        let Some(colon) = line.iter().position(|byte| *byte == b':') else { continue };
+        let (name, value) = (&line[..colon], line[colon + 1..].trim_ascii_start());
+        let token = |byte: &u8| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(byte);
+        let visible = |byte: &u8| *byte == b'\t' || (*byte >= b' ' && *byte != 0x7f);
+        if name.is_empty() || !name.iter().all(token) || !value.iter().all(visible) {
+            continue;
+        }
+        if name.eq_ignore_ascii_case(b"content-length") || name.eq_ignore_ascii_case(b"transfer-encoding") {
+            continue;
+        }
+        if name.eq_ignore_ascii_case(b"connection") {
+            if has_token(value, b"close") {
+                writing.keep_alive = false;
+            }
+            continue;
+        }
+        dated |= name.eq_ignore_ascii_case(b"date");
+        out.extend(name.iter().map(u8::to_ascii_lowercase));
+        out.extend_from_slice(b": ");
+        out.extend_from_slice(value);
+        out.extend_from_slice(b"\r\n");
+    }
+    if !dated {
+        out.extend_from_slice(b"date: ");
+        date(out);
+        out.extend_from_slice(b"\r\n");
+    }
+    match framing {
+        Framing::Length(length) => {
+            out.extend_from_slice(b"content-length: ");
+            out.extend_from_slice(length.to_string().as_bytes());
+            out.extend_from_slice(b"\r\n");
+        }
+        Framing::Chunked => out.extend_from_slice(b"transfer-encoding: chunked\r\n"),
+        Framing::None => {}
+    }
+    if !writing.keep_alive {
+        out.extend_from_slice(b"connection: close\r\n");
+    } else if writing.old {
+        out.extend_from_slice(b"connection: keep-alive\r\n");
+    }
+    out.extend_from_slice(b"\r\n");
+}
+
+/// One chunk of a chunked body, none for no bytes, which would end it.
+fn chunk(out: &mut Vec<u8>, data: &[u8]) {
+    if !data.is_empty() {
+        out.extend_from_slice(format!("{:x}\r\n", data.len()).as_bytes());
+        out.extend_from_slice(data);
+        out.extend_from_slice(b"\r\n");
+    }
+}
+
+/// Writes `writing.out`, then `extra`, to the connection's socket with non-blocking writes, behind any queued bytes.
+/// What the socket doesn't take joins the queue, which the connection writes once the request ends.
+fn send(writing: &mut Writing, extra: &[u8]) {
+    let Writing { socket, out, queued, .. } = writing;
+    for bytes in [&out[..], extra] {
+        let mut written = 0;
+        if queued.is_empty() {
+            // SAFETY: the connection holds the socket open while its request runs, and ManuallyDrop never closes it.
+            let mut stream = ManuallyDrop::new(unsafe { std::net::TcpStream::from_raw_fd(*socket) });
+            while written < bytes.len() {
+                match stream.write(&bytes[written..]) {
+                    Ok(0) => break,
+                    Ok(count) => written += count,
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
+            }
+        }
+        queued.extend_from_slice(&bytes[written..]);
+    }
+    out.clear();
+}
+
+/// http_sapi.c's flush, with the response's status, header lines and what the request wrote since its last flush: the
+/// head on the first flush, framed for a body that goes on, then those bytes as one chunk, written to the socket at once.
+#[unsafe(no_mangle)]
+extern "C" fn http_connection_flush(
+    status_code: c_int,
+    headers: *const u8,
+    headers_len: usize,
+    body: *const u8,
+    body_len: usize,
+) {
+    // SAFETY: http_sapi.c passes its buffers with their lengths, for the call alone.
+    let (headers, body) =
+        unsafe { (std::slice::from_raw_parts(headers, headers_len), std::slice::from_raw_parts(body, body_len)) };
+    WRITING.with(|writing| {
+        let mut writing = writing.borrow_mut();
+        if writing.socket < 0 {
+            return;
+        }
+        let status = status(status_code);
+        let without_body = writing.head_only || bodiless(status);
+        if !writing.head_sent {
+            writing.head_sent = true;
+            let framing = if without_body {
+                Framing::None
+            } else if writing.old {
+                writing.keep_alive = false;
+                Framing::None
+            } else {
+                Framing::Chunked
+            };
+            head(&mut writing, status, headers, framing);
+        }
+        if without_body {
+            send(&mut writing, &[]);
+        } else if writing.old {
+            send(&mut writing, body);
+        } else {
+            chunk(&mut writing.out, body);
+            send(&mut writing, &[]);
+        }
+    });
+}
+
+/// The end of a response: after a flush, its last chunk and the chunked body's end; else the whole response with its
+/// length, in one write, or two for a body past 64 KiB, which goes out from `http_handle`'s buffer uncopied.
+fn finish(status_code: c_int, headers: &[u8], rest: &[u8]) {
+    WRITING.with(|writing| {
+        let mut writing = writing.borrow_mut();
+        let status = status(status_code);
+        let without_body = writing.head_only || bodiless(status);
+        if writing.head_sent {
+            if !without_body && writing.old {
+                writing.out.extend_from_slice(rest);
+            } else if !without_body {
+                chunk(&mut writing.out, rest);
+                writing.out.extend_from_slice(b"0\r\n\r\n");
+            }
+            send(&mut writing, &[]);
+        } else {
+            let framing = if bodiless(status) { Framing::None } else { Framing::Length(rest.len()) };
+            head(&mut writing, status, headers, framing);
+            if without_body {
+                send(&mut writing, &[]);
+            } else if rest.len() > 64 * 1024 {
+                send(&mut writing, rest);
+            } else {
+                writing.out.extend_from_slice(rest);
+                send(&mut writing, &[]);
+            }
+        }
+        writing.socket = -1;
+    });
+}
+
+/// A request's head, as offsets into the connection's buffer, which stays put while its body arrives after it.
+struct Head {
+    method: Range<usize>,
+    target: Range<usize>,
+    /// Each header field's name and value.
+    fields: Vec<(Range<usize>, Range<usize>)>,
+    /// The head's length, with its blank line.
+    length: usize,
+    old: bool,
+    body: Body,
+    keep_alive: bool,
+    continues: bool,
+}
+
+/// How a request frames its body.
+enum Body {
+    Length(usize),
+    Chunked,
+}
+
+/// What the bytes read so far hold.
+enum Parsed {
+    Complete,
+    Partial,
+    /// A head past MAX_HEADERS fields or MAX_HEAD bytes: 431.
+    TooLarge,
+    /// A head httparse refuses, or one whose framing hyper refused: 400.
+    Malformed,
+}
+
+/// Whether a comma-separated header value holds `token`, in any case.
+fn has_token(value: &[u8], token: &[u8]) -> bool {
+    value.split(|byte| *byte == b',').any(|part| part.trim_ascii().eq_ignore_ascii_case(token))
+}
+
+/// Parses the head at the start of `buffer` into `head`, with hyper's limits and framing rules: a `Transfer-Encoding`
+/// whose last coding isn't `chunked`, or one on HTTP/1.0, and two different `Content-Length`s are malformed, and a
+/// `Transfer-Encoding` beside a `Content-Length` frames the body and ends the connection after it.
+fn parse(buffer: &[u8], head: &mut Head) -> Parsed {
+    let mut headers = [httparse::EMPTY_HEADER; MAX_HEADERS];
+    let mut request = httparse::Request::new(&mut headers);
+    let length = match request.parse(buffer) {
+        Ok(httparse::Status::Complete(length)) => length,
+        Ok(httparse::Status::Partial) => {
+            return if buffer.len() > MAX_HEAD { Parsed::TooLarge } else { Parsed::Partial };
+        }
+        Err(httparse::Error::TooManyHeaders) => return Parsed::TooLarge,
+        Err(_) => return Parsed::Malformed,
+    };
+    if length > MAX_HEAD {
+        return Parsed::TooLarge;
+    }
+    let base = buffer.as_ptr() as usize;
+    let range = |part: &[u8]| {
+        let start = part.as_ptr() as usize - base;
+        start..start + part.len()
+    };
+    let (Some(method), Some(target), Some(version)) = (request.method, request.path, request.version) else {
+        return Parsed::Malformed;
+    };
+    head.method = range(method.as_bytes());
+    head.target = range(target.as_bytes());
+    head.length = length;
+    head.old = version == 0;
+    head.fields.clear();
+    let mut length = None;
+    let mut chunked = None;
+    let mut close = false;
+    let mut keep_alive = false;
+    head.continues = false;
+    for header in request.headers.iter() {
+        head.fields.push((range(header.name.as_bytes()), range(header.value)));
+        let name = header.name.as_bytes();
+        if name.eq_ignore_ascii_case(b"content-length") {
+            let Some(value) =
+                std::str::from_utf8(header.value).ok().and_then(|value| value.trim().parse::<usize>().ok())
+            else {
+                return Parsed::Malformed;
+            };
+            if length.is_some_and(|known| known != value) {
+                return Parsed::Malformed;
+            }
+            length = Some(value);
+        } else if name.eq_ignore_ascii_case(b"transfer-encoding") {
+            if head.old {
+                return Parsed::Malformed;
+            }
+            let last = header.value.rsplit(|byte| *byte == b',').next().unwrap_or_default();
+            chunked = Some(last.trim_ascii().eq_ignore_ascii_case(b"chunked"));
+        } else if name.eq_ignore_ascii_case(b"connection") {
+            close |= has_token(header.value, b"close");
+            keep_alive |= has_token(header.value, b"keep-alive");
+        } else if name.eq_ignore_ascii_case(b"expect") {
+            head.continues = header.value.eq_ignore_ascii_case(b"100-continue");
+        }
+    }
+    head.body = match (chunked, length) {
+        (Some(false), _) => return Parsed::Malformed,
+        (Some(true), length) => {
+            close |= length.is_some();
+            Body::Chunked
+        }
+        (None, length) => Body::Length(length.unwrap_or(0)),
+    };
+    head.keep_alive = !close && (!head.old || keep_alive);
+    Parsed::Complete
+}
+
+/// Where a chunked body's decoding stands: the offset of the next chunk's size line in the buffer, the body so far,
+/// its length, which goes on counting past MAX_BODY once the body is dropped, and whether it ended.
+struct Chunks {
+    position: usize,
+    body: Vec<u8>,
+    length: usize,
+    ended: bool,
+}
+
+/// Decodes the chunks `buffer` holds from `chunks.position`: false for a malformed chunk.
+fn decode(buffer: &[u8], chunks: &mut Chunks) -> bool {
+    loop {
+        let rest = &buffer[chunks.position..];
+        let Some(line) = rest.windows(2).position(|pair| pair == b"\r\n") else {
+            return rest.len() <= 1024;
+        };
+        let size_text = rest[..line].split(|byte| *byte == b';').next().unwrap_or_default().trim_ascii();
+        let Some(size) = std::str::from_utf8(size_text).ok().and_then(|size| usize::from_str_radix(size, 16).ok())
+        else {
+            return false;
+        };
+        if size == 0 {
+            // The trailer's lines, which the body drops, then the blank line that ends it.
+            let trailer = &rest[line + 2..];
+            if trailer.starts_with(b"\r\n") {
+                chunks.position += line + 4;
+                chunks.ended = true;
+                return true;
+            }
+            return match trailer.windows(4).position(|four| four == b"\r\n\r\n") {
+                Some(end) => {
+                    chunks.position += line + 2 + end + 4;
+                    chunks.ended = true;
+                    true
+                }
+                None => true,
+            };
+        }
+        let data = line + 2;
+        if rest.len() < data + size + 2 {
+            return true;
+        }
+        if &rest[data + size..data + size + 2] != b"\r\n" {
+            return false;
+        }
+        chunks.length += size;
+        if chunks.length <= MAX_BODY {
+            chunks.body.extend_from_slice(&rest[data..data + size]);
+        }
+        chunks.position += data + size + 2;
+    }
+}
+
+/// Reads what the socket holds into `buffer`, once it holds anything: 0 when the peer closed it.
+async fn read_more(stream: &TcpStream, buffer: &mut Vec<u8>) -> std::io::Result<usize> {
+    loop {
+        stream.readable().await?;
+        let filled = buffer.len();
+        buffer.resize(filled + 16 * 1024, 0);
+        let read = stream.try_read(&mut buffer[filled..]);
+        buffer.truncate(filled + *read.as_ref().unwrap_or(&0));
+        match read {
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            read => return read,
+        }
+    }
+}
+
+/// Writes all of `bytes`, waiting for the socket to take more.
+async fn write_all(stream: &TcpStream, mut bytes: &[u8]) -> std::io::Result<()> {
+    while !bytes.is_empty() {
+        stream.writable().await?;
+        match stream.try_write(bytes) {
+            Ok(written) => bytes = &bytes[written..],
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+/// The answer to a request the server refuses before the app runs: `status`, no body, and the connection's end.
+fn refusal(status: StatusCode) -> Vec<u8> {
+    let mut writing = Writing {
+        socket: -1,
+        old: false,
+        head_only: false,
+        keep_alive: false,
+        head_sent: false,
+        out: Vec::new(),
+        queued: Vec::new(),
+    };
+    head(&mut writing, status, b"", Framing::Length(0));
+    writing.out
+}
+
+/// Refuses the connection's request with `status`, then reads what the peer already sent, without waiting, so the
+/// close doesn't reset the connection before the peer reads the refusal.
+async fn refuse(stream: &TcpStream, status: StatusCode) {
+    if write_all(stream, &refusal(status)).await.is_ok() {
+        let mut drained = [0; 16 * 1024];
+        while matches!(stream.try_read(&mut drained), Ok(read) if read > 0) {}
+    }
+}
+
+/// One request, run inline on the worker that polls its connection, its response written to `socket` as the app
+/// flushes and as it ends.
+fn respond(socket: RawFd, peer: &Peer, buffer: &[u8], head: &Head, body: &[u8]) {
+    WRITING.with(|writing| {
+        let mut writing = writing.borrow_mut();
+        writing.socket = socket;
+        writing.old = head.old;
+        writing.head_only = &buffer[head.method.clone()] == b"HEAD";
+        writing.keep_alive = head.keep_alive;
+        writing.head_sent = false;
+    });
     FIELDS.with(|cell| {
         let mut fields = cell.borrow_mut();
         fields.clear();
-        fields.extend(request.headers.iter().map(|(name, value)| Field {
-            name: Slice::of(name.as_str().as_bytes()),
-            value: Slice::of(value.as_bytes()),
-        }));
-        let method = method(&request.method);
-        let uri = &request.uri;
-        let host = request.headers.get(hyper::header::HOST).map_or(&b""[..], HeaderValue::as_bytes);
-        let content_type = request.headers.get(hyper::header::CONTENT_TYPE).map_or(&b""[..], HeaderValue::as_bytes);
+        let mut host: &[u8] = b"";
+        let mut content_type: &[u8] = b"";
+        for (name, value) in &head.fields {
+            let (name, value) = (&buffer[name.clone()], &buffer[value.clone()]);
+            if name.eq_ignore_ascii_case(b"host") {
+                host = value;
+            } else if name.eq_ignore_ascii_case(b"content-type") {
+                content_type = value;
+            }
+            fields.push(Field { name: Slice::of(name), value: Slice::of(value) });
+        }
+        // The path and query of an origin-form target, or of an absolute-form one's, `/` for any other.
+        let target = &buffer[head.target.clone()];
+        let target = if target.starts_with(b"/") {
+            target
+        } else {
+            let after_scheme = target.windows(3).position(|three| three == b"://").map_or(target.len(), |at| at + 3);
+            target[after_scheme..]
+                .iter()
+                .position(|byte| *byte == b'/')
+                .map_or(&b"/"[..], |at| &target[after_scheme + at..])
+        };
+        let query = target.iter().position(|byte| *byte == b'?').map_or(&b""[..], |at| &target[at + 1..]);
+        let method = method(&buffer[head.method.clone()]);
         let call = HttpRequest {
             method: method.as_ptr(),
-            request_uri: Slice::of(uri.path_and_query().map_or("/", |path| path.as_str()).as_bytes()),
-            query_string: Slice::of(uri.query().unwrap_or("").as_bytes()),
+            request_uri: Slice::of(target),
+            query_string: Slice::of(query),
             host: Slice::of(host),
-            server_protocol: if request.version == Version::HTTP_10 {
-                c"HTTP/1.0".as_ptr()
-            } else {
-                c"HTTP/1.1".as_ptr()
-            },
+            server_protocol: if head.old { c"HTTP/1.0".as_ptr() } else { c"HTTP/1.1".as_ptr() },
             remote_addr: peer.remote_addr.as_ptr(),
             remote_port: peer.remote_port.as_ptr(),
             field_count: fields.len(),
@@ -175,20 +644,19 @@ fn respond(peer: &Peer, request: &Parts, body: &[u8]) -> Response<Full<Bytes>> {
         // SAFETY: `call`, the fields and the body it points into live until http_handle returns, on this worker's PHP
         // context.
         let handled = unsafe { http_handle(&raw const call, &raw mut result) };
-        let built = response(&result);
-        // SAFETY: the response is copied out above.
+        // SAFETY: http_handle points both at its response buffers, which hold their lengths until http_response_free.
+        let (headers, rest) = unsafe {
+            (
+                std::slice::from_raw_parts(result.headers, result.headers_len),
+                std::slice::from_raw_parts(result.body, result.body_len),
+            )
+        };
+        finish(result.status, headers, rest);
+        // SAFETY: the response is written or queued above.
         unsafe { http_response_free() };
         fields.clear();
         assert_eq!(handled, 0, "the worker's PHP request failed to start again");
-        built
-    })
-}
-
-/// The answer to a request whose body is past MAX_BODY: 413 Payload Too Large, with no body.
-fn too_large() -> Response<Full<Bytes>> {
-    let mut response = Response::new(Full::new(Bytes::new()));
-    *response.status_mut() = StatusCode::PAYLOAD_TOO_LARGE;
-    response
+    });
 }
 
 /// The socket the server accepts connections on, which it binds before any worker starts.
@@ -205,25 +673,117 @@ async fn serve(listener: tokio::net::TcpListener) {
     loop {
         let Ok((stream, peer)) = listener.accept().await else { continue };
         let _ = stream.set_nodelay(true);
-        let peer =
-            Arc::new(Peer { remote_addr: text(&peer.ip().to_string()), remote_port: text(&peer.port().to_string()) });
+        let peer = Peer { remote_addr: text(&peer.ip().to_string()), remote_port: text(&peer.port().to_string()) };
         tokio::spawn(async move {
-            // Each request's body is collected whole before it runs, since the engine reads a form body whole as the
-            // request starts. Past MAX_BODY it gets 413 and the app never runs. A body that fails to arrive ends the
-            // connection with no response.
-            let service = service_fn(move |request: Request<Incoming>| {
-                let peer = Arc::clone(&peer);
-                async move {
-                    let (parts, body) = request.into_parts();
-                    match Limited::new(body, MAX_BODY).collect().await {
-                        Ok(collected) => Ok(respond(&peer, &parts, &collected.to_bytes())),
-                        Err(error) if error.is::<LengthLimitError>() => Ok(too_large()),
-                        Err(error) => Err(std::io::Error::other(error)),
+            let _ = connection(stream, &peer).await;
+        });
+    }
+}
+
+/// Each HTTP/1.1 request of one connection, in order. Each request's body is collected whole before it runs, since the
+/// engine reads a form body whole as the request starts: past MAX_BODY it gets 413 and the app never runs. The bytes a
+/// response's writes left unsent go out before the next request is read.
+async fn connection(stream: TcpStream, peer: &Peer) -> std::io::Result<()> {
+    let mut buffer = Vec::with_capacity(16 * 1024);
+    let mut head = Head {
+        method: 0..0,
+        target: 0..0,
+        fields: Vec::new(),
+        length: 0,
+        old: false,
+        body: Body::Length(0),
+        keep_alive: true,
+        continues: false,
+    };
+    let mut chunks = Chunks { position: 0, body: Vec::new(), length: 0, ended: false };
+    loop {
+        loop {
+            match parse(&buffer, &mut head) {
+                Parsed::Complete => break,
+                Parsed::Partial => {}
+                Parsed::TooLarge => {
+                    refuse(&stream, StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE).await;
+                    return Ok(());
+                }
+                Parsed::Malformed => {
+                    refuse(&stream, StatusCode::BAD_REQUEST).await;
+                    return Ok(());
+                }
+            }
+            if read_more(&stream, &mut buffer).await? == 0 {
+                return Ok(());
+            }
+        }
+        let too_large = matches!(head.body, Body::Length(length) if length > MAX_BODY);
+        if too_large {
+            write_all(&stream, &refusal(StatusCode::PAYLOAD_TOO_LARGE)).await?;
+            if head.continues {
+                return Ok(());
+            }
+            // The body the peer is still sending, read and dropped, so the close doesn't reset the connection before
+            // the peer reads the refusal.
+            let Body::Length(length) = head.body else { return Ok(()) };
+            let mut left = (head.length + length).saturating_sub(buffer.len());
+            buffer.clear();
+            while left > 0 && read_more(&stream, &mut buffer).await? > 0 {
+                left = left.saturating_sub(buffer.len());
+                buffer.clear();
+            }
+            return Ok(());
+        }
+        let has_body = matches!(head.body, Body::Chunked) || matches!(head.body, Body::Length(length) if length > 0);
+        if head.continues && has_body && !head.old {
+            write_all(&stream, b"HTTP/1.1 100 Continue\r\n\r\n").await?;
+        }
+        let consumed = match head.body {
+            Body::Length(length) => {
+                while buffer.len() < head.length + length {
+                    if read_more(&stream, &mut buffer).await? == 0 {
+                        return Ok(());
                     }
                 }
-            });
-            let _ = http1::Builder::new().serve_connection(TokioIo::new(stream), service).await;
+                head.length + length
+            }
+            Body::Chunked => {
+                chunks.position = head.length;
+                chunks.body.clear();
+                chunks.length = 0;
+                chunks.ended = false;
+                loop {
+                    if !decode(&buffer, &mut chunks) {
+                        refuse(&stream, StatusCode::BAD_REQUEST).await;
+                        return Ok(());
+                    }
+                    if chunks.ended {
+                        break;
+                    }
+                    if read_more(&stream, &mut buffer).await? == 0 {
+                        return Ok(());
+                    }
+                }
+                if chunks.length > MAX_BODY {
+                    write_all(&stream, &refusal(StatusCode::PAYLOAD_TOO_LARGE)).await?;
+                    return Ok(());
+                }
+                chunks.position
+            }
+        };
+        let body = match head.body {
+            Body::Length(_) => &buffer[head.length..consumed],
+            Body::Chunked => &chunks.body[..],
+        };
+        respond(stream.as_raw_fd(), peer, &buffer, &head, body);
+        let (queued, keep_alive) = WRITING.with(|writing| {
+            let mut writing = writing.borrow_mut();
+            (std::mem::take(&mut writing.queued), writing.keep_alive)
         });
+        if !queued.is_empty() {
+            write_all(&stream, &queued).await?;
+        }
+        if !keep_alive {
+            return Ok(());
+        }
+        buffer.drain(..consumed);
     }
 }
 
