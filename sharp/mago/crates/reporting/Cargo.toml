@@ -16,7 +16,7 @@ workspace = true
 mago-span = { workspace = true }
 mago-database = { workspace = true }
 mago-text-edit = { workspace = true }
-foldhash = { workspace = true }
+mago-hash = { workspace = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 codespan-reporting = { workspace = true, optional = true }

@@ -3,8 +3,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use foldhash::HashMap;
-use foldhash::HashSet;
+use mago_hash::HashMap;
+use mago_hash::HashSet;
 use mago_word::Word;
 use mago_word::WordMap;
 use mago_word::WordSet;

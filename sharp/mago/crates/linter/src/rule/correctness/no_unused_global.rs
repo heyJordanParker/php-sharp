@@ -1,5 +1,5 @@
-use foldhash::HashSet;
 use indoc::indoc;
+use mago_hash::HashSet;
 use schemars::JsonSchema;
 
 use mago_reporting::Annotation;

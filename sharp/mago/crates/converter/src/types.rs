@@ -9,7 +9,7 @@
 use mago_word::word;
 use std::collections::BTreeMap;
 
-use foldhash::HashMap;
+use mago_hash::HashMap;
 
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::ttype::SharpType;

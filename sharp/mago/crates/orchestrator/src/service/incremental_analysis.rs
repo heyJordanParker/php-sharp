@@ -12,9 +12,8 @@ use std::time::Duration;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
 
-use foldhash::HashMap;
-use foldhash::HashSet;
-use foldhash::fast::FixedState;
+use mago_hash::HashMap;
+use mago_hash::HashSet;
 use mago_word::StableMap;
 use rayon::prelude::*;
 
@@ -178,7 +177,7 @@ impl FileState {
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct AnalysisReads {
     /// The sets the file's own analysis read whole, each with the answer it got from the codebase that analysis read.
-    listings: StableMap<Listing, u64, FixedState>,
+    listings: StableMap<Listing, u64>,
     /// What the extension callbacks read while Mago analyzed it.
     extension: ExtensionReads,
 }
@@ -202,7 +201,7 @@ struct Persisted<'state> {
     class_logs: Cow<'state, ClassLogs>,
     /// Each selected file's codebase scan, by its file, which the decoded state takes from the database.
     codebase_scan_files: Vec<(FileId, StoredCodebaseScanFile)>,
-    refinements: Cow<'state, StableMap<FileId, Vec<DeclarationRefinement>, FixedState>>,
+    refinements: Cow<'state, StableMap<FileId, Vec<DeclarationRefinement>>>,
     /// The path of each vendor file the autoloader served, which the decoded state reads again.
     autoloaded: Vec<PathBuf>,
 }
@@ -430,7 +429,7 @@ type PartBlob = (
 
 /// The return each method that takes its return from its body declares, by its class's name and its own, as its file's
 /// last scan gave it.
-type DeclaredReturns = StableMap<(Word, Word), Option<TypeMetadata>, FixedState>;
+type DeclaredReturns = StableMap<(Word, Word), Option<TypeMetadata>>;
 
 /// What the analysis with the extension hosts gave a file apart from what the analysis without them gave it: each field
 /// of its state the hosts' run left otherwise, and none where the two runs agree, so a file the hosts change nothing in
@@ -527,7 +526,7 @@ struct HostedProject<'state> {
     declared_returns: Option<Cow<'state, DeclaredReturns>>,
     class_logs: Option<Cow<'state, ClassLogs>>,
     codebase_scan_files: Vec<(FileId, StoredCodebaseScanFile)>,
-    refinements: Cow<'state, StableMap<FileId, Vec<DeclarationRefinement>, FixedState>>,
+    refinements: Cow<'state, StableMap<FileId, Vec<DeclarationRefinement>>>,
     files: Vec<(FileId, Shared<FileState>, CodebaseMetadata)>,
 }
 
@@ -578,7 +577,7 @@ struct PlainLayer {
     declared_returns: DeclaredReturns,
     class_logs: ClassLogs,
     codebase_scan_files: HashMap<FileId, CodebaseScanFile>,
-    refinements: StableMap<FileId, Vec<DeclarationRefinement>, FixedState>,
+    refinements: StableMap<FileId, Vec<DeclarationRefinement>>,
     autoloaded: Vec<Arc<File>>,
     /// Each file the hosts' layer was laid over, by the state the laying left and what the hosts' layer held, so a file
     /// the hosts' analysis then left alone keeps what its blob holds.
@@ -689,7 +688,7 @@ pub struct IncrementalAnalysisService {
     codebase_scan_files: HashMap<FileId, CodebaseScanFile>,
     /// Each file's declaration refinements, as the last codebase scan that scanned the file gave them. A file whose
     /// refinements change changes every declaration it holds, though its code stays as it was.
-    refinements: StableMap<FileId, Vec<DeclarationRefinement>, FixedState>,
+    refinements: StableMap<FileId, Vec<DeclarationRefinement>>,
     /// Whether this process's extension hosts were never given the codebase scan the service holds, as after
     /// [`Self::restore`], so the next analysis gives it to them.
     codebase_scan_unsent: bool,
@@ -2284,12 +2283,7 @@ impl IncrementalAnalysisService {
             .collect();
         merged_codebase.apply_patches_pass();
 
-        populate_codebase(
-            &mut merged_codebase,
-            &mut symbol_references,
-            WordSet::default(),
-            std::collections::HashSet::default(),
-        );
+        populate_codebase(&mut merged_codebase, &mut symbol_references, WordSet::default(), HashSet::default());
         let merged_aliases =
             merged_codebase.class_like_alias_declarations().map(|(alias, _, span)| (alias, span.file_id)).collect();
         let mut file_states: HashMap<FileId, Shared<FileState>> = HashMap::default();
@@ -2999,7 +2993,7 @@ impl IncrementalAnalysisService {
                 &mut merged_codebase,
                 &mut symbol_references,
                 safe_symbols,
-                std::collections::HashSet::default(),
+                HashSet::default(),
                 declared,
             );
             self.declare_body_returns(&mut merged_codebase, |_| true, &files_to_skip);
@@ -3173,7 +3167,7 @@ impl IncrementalAnalysisService {
             .iter()
             .filter_map(|file_id| Some((*file_id, mago_word::word(self.database.get(file_id).ok()?.name.as_ref()))))
             .collect();
-        let file_reads: Vec<(mago_word::Word, &std::collections::HashSet<SymbolIdentifier, FixedState>)> = names
+        let file_reads: Vec<(mago_word::Word, &HashSet<SymbolIdentifier>)> = names
             .iter()
             .filter_map(|(file_id, name)| Some((*name, &self.file_states.get(file_id)?.reads.extension)))
             .flat_map(|(name, reads)| [(name, &*reads.issues.symbols), (name, &*reads.code.symbols)])
@@ -4556,8 +4550,8 @@ pub(crate) fn resolve_member_reads<'files>(
 }
 
 /// The refinements of each file among `refinements`, in the order the codebase scan gave them.
-fn by_file(refinements: &[DeclarationRefinement]) -> StableMap<FileId, Vec<DeclarationRefinement>, FixedState> {
-    let mut files: StableMap<FileId, Vec<DeclarationRefinement>, FixedState> = StableMap::default();
+fn by_file(refinements: &[DeclarationRefinement]) -> StableMap<FileId, Vec<DeclarationRefinement>> {
+    let mut files: StableMap<FileId, Vec<DeclarationRefinement>> = StableMap::default();
     for refinement in refinements {
         files.entry(refinement.file_id()).or_default().push(refinement.clone());
     }
@@ -4766,12 +4760,7 @@ mod tests {
         let resolved_names = NameResolver::new(&arena).resolve(program);
         let mut codebase = scan_program(&arena, &file, program, &resolved_names, Settings::default().version);
         let mut symbol_references = SymbolReferences::new();
-        populate_codebase(
-            &mut codebase,
-            &mut symbol_references,
-            WordSet::default(),
-            std::collections::HashSet::default(),
-        );
+        populate_codebase(&mut codebase, &mut symbol_references, WordSet::default(), HashSet::default());
 
         (codebase, symbol_references)
     }
@@ -4809,8 +4798,8 @@ mod tests {
             format!("{}:{}:{}", i.code.as_deref().unwrap_or("?"), span_info, i.message)
         };
 
-        let sigs_a: std::collections::HashSet<String> = a.iter().map(sig).collect();
-        let sigs_b: std::collections::HashSet<String> = b.iter().map(sig).collect();
+        let sigs_a: HashSet<String> = a.iter().map(sig).collect();
+        let sigs_b: HashSet<String> = b.iter().map(sig).collect();
 
         let only_a: Vec<_> = sigs_a.difference(&sigs_b).cloned().collect();
         let only_b: Vec<_> = sigs_b.difference(&sigs_a).cloned().collect();

@@ -1,4 +1,4 @@
-use foldhash::HashMap;
+use mago_hash::HashMap;
 
 use mago_word::Word;
 use mago_word::word;

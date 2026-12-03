@@ -3,8 +3,8 @@
 
 use std::sync::Arc;
 
-use foldhash::HashMap;
-use foldhash::HashSet;
+use mago_hash::HashMap;
+use mago_hash::HashSet;
 
 use mago_analyzer::analysis_result::AnalysisResult;
 use mago_analyzer::artifacts::AnalysisArtifacts;

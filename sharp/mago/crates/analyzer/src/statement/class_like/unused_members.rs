@@ -15,8 +15,8 @@
 //! member whose every use a narrower access level reaches, and a `public` type that nothing
 //! outside its namespace uses, which spec section 5 calls too wide.
 
-use foldhash::HashMap;
-use foldhash::HashSet;
+use mago_hash::HashMap;
+use mago_hash::HashSet;
 
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::Member;

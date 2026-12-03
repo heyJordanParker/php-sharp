@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::collections::HashSet;
 use std::hash::DefaultHasher;
 use std::hash::Hash;
 use std::hash::Hasher;
@@ -8,6 +7,8 @@ use std::process::ExitCode;
 
 use clap::ColorChoice;
 use clap::Parser;
+use mago_hash::HashSet;
+use mago_hash::HashSetExt;
 use strum::Display;
 
 use crate::commands::analyze::AnalyzeCommand;

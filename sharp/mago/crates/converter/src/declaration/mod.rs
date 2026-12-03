@@ -12,8 +12,6 @@ mod members;
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
-use std::collections::HashMap;
-use std::collections::HashSet;
 
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::attribute::AttributeMetadata;
@@ -22,6 +20,9 @@ use mago_codex::metadata::ttype::TypeMetadata;
 use mago_codex::reference::ReferenceOrigin;
 use mago_codex::reference::SymbolReferenceKind;
 use mago_codex::reference::SymbolReferenceParts;
+use mago_hash::HashMap;
+use mago_hash::HashMapExt;
+use mago_hash::HashSet;
 use mago_names::DYNAMICALLY_ACCESSED;
 use mago_span::HasSpan;
 use mago_span::Span;

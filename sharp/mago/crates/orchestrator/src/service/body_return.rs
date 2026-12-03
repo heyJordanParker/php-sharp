@@ -10,8 +10,8 @@
 
 use std::sync::Arc;
 
-use foldhash::HashMap;
-use foldhash::HashSet;
+use mago_hash::HashMap;
+use mago_hash::HashSet;
 use rayon::prelude::*;
 
 use mago_allocator::LocalArena;

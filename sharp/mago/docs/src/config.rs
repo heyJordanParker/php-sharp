@@ -1,9 +1,9 @@
-use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
 use anyhow::Context;
 use anyhow::Result;
+use mago_hash::HashMap;
 use serde::Deserialize;
 
 #[derive(Debug, Clone, Deserialize)]

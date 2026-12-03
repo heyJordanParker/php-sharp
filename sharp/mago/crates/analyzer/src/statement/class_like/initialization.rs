@@ -1,6 +1,5 @@
-use std::collections::HashSet;
-
 use itertools::Itertools;
+use mago_hash::HashSet;
 use mago_word::WordSet;
 
 use mago_codex::metadata::class_like::ClassLikeMetadata;

@@ -112,7 +112,7 @@ fn report_parameter<'arena>(
 }
 
 pub mod utils {
-    use foldhash::HashSet;
+    use mago_hash::HashSet;
     use mago_syntax::cst::Expression;
     use mago_syntax::cst::Statement;
     use mago_syntax::walker::Walker;

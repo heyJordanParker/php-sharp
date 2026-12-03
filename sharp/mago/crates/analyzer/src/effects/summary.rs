@@ -3,8 +3,6 @@
 use std::collections::hash_map::Entry;
 use std::sync::Arc;
 
-use foldhash::HashMap;
-use foldhash::HashSet;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
@@ -23,6 +21,8 @@ use mago_codex::ttype::atomic::scalar::TScalar;
 use mago_codex::ttype::atomic::scalar::class_like_string::TClassLikeString;
 use mago_codex::ttype::get_array_parameters;
 use mago_codex::ttype::union::TUnion;
+use mago_hash::HashMap;
+use mago_hash::HashSet;
 use mago_names::CREATES_ATTRIBUTES;
 use mago_names::PARSES_TYPE_ARGUMENT;
 use mago_names::RUNS_INITIAL_VALUES;

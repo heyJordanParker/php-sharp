@@ -1,9 +1,9 @@
 use std::ops::Deref;
 use std::rc::Rc;
 
-use foldhash::HashSet;
 use indexmap::IndexMap;
 use itertools::Itertools;
+use mago_hash::HashSet;
 use mago_word::Word;
 use mago_word::WordMap;
 use mago_word::WordSet;

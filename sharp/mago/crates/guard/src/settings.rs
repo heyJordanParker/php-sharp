@@ -1,6 +1,6 @@
 use std::fmt;
 
-use foldhash::HashMap;
+use mago_hash::HashMap;
 use schemars::JsonSchema;
 #[cfg(feature = "serde")]
 use serde::de;

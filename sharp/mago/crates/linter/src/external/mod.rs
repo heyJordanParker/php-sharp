@@ -5,7 +5,6 @@
 //! stable flat syntax tree, comments, and resolved names. Node callbacks are
 //! dispatched inside the worker rather than crossing into PHP one node at a time.
 
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
@@ -17,6 +16,8 @@ use mago_extension::Host;
 use mago_extension::RuleTimes;
 use mago_extension::Value;
 use mago_extension::WorkerError;
+use mago_hash::HashSet;
+use mago_hash::HashSetExt;
 use mago_names::ResolvedNames;
 use mago_php_version::PHPVersion;
 use mago_reporting::IssueCollection;

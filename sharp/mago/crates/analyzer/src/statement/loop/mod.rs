@@ -5,8 +5,8 @@ use std::rc::Rc;
 use std::str::FromStr;
 use std::sync::Arc;
 
-use foldhash::HashSet;
 use indexmap::IndexMap;
+use mago_hash::HashSet;
 
 use mago_algebra::clause::Clause;
 use mago_algebra::find_satisfying_assignments;

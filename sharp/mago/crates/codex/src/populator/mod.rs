@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
-use foldhash::HashSet;
-use foldhash::fast::FixedState;
 use indexmap::IndexMap;
+use mago_hash::HashMap;
+use mago_hash::HashSet;
 
 use mago_word::Word;
 use mago_word::WordMap;
@@ -59,7 +59,7 @@ pub fn populate_codebase(
     codebase: &mut CodebaseMetadata,
     symbol_references: &mut SymbolReferences,
     safe_symbols: WordSet,
-    safe_symbol_members: std::collections::HashSet<SymbolIdentifier, FixedState>,
+    safe_symbol_members: HashSet<SymbolIdentifier>,
 ) {
     populate_codebase_inner(codebase, symbol_references, safe_symbols, safe_symbol_members, None)
 }
@@ -74,7 +74,7 @@ pub fn populate_codebase_targeted(
     codebase: &mut CodebaseMetadata,
     symbol_references: &mut SymbolReferences,
     safe_symbols: WordSet,
-    safe_symbol_members: std::collections::HashSet<SymbolIdentifier, FixedState>,
+    safe_symbol_members: HashSet<SymbolIdentifier>,
     dirty_symbols: HashSet<SymbolIdentifier>,
 ) {
     populate_codebase_inner(codebase, symbol_references, safe_symbols, safe_symbol_members, Some(dirty_symbols))
@@ -84,7 +84,7 @@ fn populate_codebase_inner(
     codebase: &mut CodebaseMetadata,
     symbol_references: &mut SymbolReferences,
     safe_symbols: WordSet,
-    safe_symbol_members: std::collections::HashSet<SymbolIdentifier, FixedState>,
+    safe_symbol_members: HashSet<SymbolIdentifier>,
     dirty_symbols: Option<HashSet<SymbolIdentifier>>,
 ) {
     codebase.drop_modules_named_like_plain_classes();
@@ -319,7 +319,7 @@ fn populate_codebase_inner(
 /// section 23: the declaration with the line's parameters and return type. A caller passes its arguments by the line's
 /// names only when each is the declaration's at its place, since PHP reads a named argument by its own name.
 fn populate_extern_signatures(codebase: &mut CodebaseMetadata, symbol_references: &mut SymbolReferences) {
-    let mut signatures = std::collections::HashMap::with_hasher(FixedState::default());
+    let mut signatures = HashMap::default();
     for declaration in codebase.externs.values().filter_map(|declarations| declarations.first()) {
         let (Some(parameters), Some(key)) = (&declaration.parameters, codebase.extern_declaration(declaration)) else {
             continue;
@@ -714,7 +714,7 @@ mod tests {
             ));
         }
         let mut references = SymbolReferences::new();
-        populate_codebase(&mut codebase, &mut references, WordSet::default(), std::collections::HashSet::default());
+        populate_codebase(&mut codebase, &mut references, WordSet::default(), HashSet::default());
 
         (codebase, references)
     }

@@ -7,8 +7,6 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use foldhash::HashMap;
-use foldhash::HashSet;
 use mago_codex::graph::strongly_connected_parts;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::metadata::CodebaseMetadata;
@@ -19,6 +17,8 @@ use mago_codex::ttype::atomic::generic::TGenericParameter;
 use mago_codex::ttype::get_sharp_type;
 use mago_codex::ttype::union::TUnion;
 use mago_database::file::FileId;
+use mago_hash::HashMap;
+use mago_hash::HashSet;
 use mago_names::ACCEPTS_ANY_EFFECT;
 use mago_names::EMIT_EFFECT;
 use mago_names::binding::php_variable_name;

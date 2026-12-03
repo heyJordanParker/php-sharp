@@ -5,9 +5,8 @@ use std::hash::DefaultHasher;
 use std::hash::Hash;
 use std::hash::Hasher;
 
-use foldhash::HashMap;
-use foldhash::HashSet;
-use foldhash::fast::FixedState;
+use mago_hash::HashMap;
+use mago_hash::HashSet;
 
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::symbol::SymbolIdentifier;
@@ -56,7 +55,7 @@ pub struct ExtensionReads {
     pub code: FileReads,
     /// How many entries of each worker's class log the callbacks read, by the id the worker drew at its start: a
     /// callback may keep what any class its worker loaded before it ran left behind.
-    pub classes: StableMap<u64, u32, FixedState>,
+    pub classes: StableMap<u64, u32>,
 }
 
 impl ExtensionReads {
@@ -75,7 +74,7 @@ impl ExtensionReads {
 }
 
 /// Notes that callbacks read `worker`'s class log up to `end`, the furthest end any of them read.
-fn read_to(classes: &mut StableMap<u64, u32, FixedState>, worker: u64, end: u32) {
+fn read_to(classes: &mut StableMap<u64, u32>, worker: u64, end: u32) {
     let read = classes.entry(worker).or_default();
     *read = (*read).max(end);
 }
@@ -139,7 +138,7 @@ pub(super) struct RecordedReads {
 struct ReadLists {
     issues: HashSet<(u64, u32)>,
     code: HashSet<(u64, u32)>,
-    classes: StableMap<u64, u32, FixedState>,
+    classes: StableMap<u64, u32>,
 }
 
 impl RecordedReads {
@@ -256,7 +255,7 @@ impl ClassLoads {
 /// Each worker's class log, as far as responses reported it, by the id the worker drew at its start, which encodes in
 /// the order of the ids.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ClassLogs(StableMap<u64, Vec<Word>, FixedState>);
+pub struct ClassLogs(StableMap<u64, Vec<Word>>);
 
 impl ClassLogs {
     /// Places the entries `loads` reports in their worker's log.
@@ -301,11 +300,11 @@ pub struct FileReads {
     /// The class-likes, functions, and constants they read, keyed as the reference graph keys
     /// top-level symbols. A class-like stands for its members too: the invalidation cascade marks a
     /// class-like invalid when any of its members or ancestors changes signature.
-    pub symbols: StableSet<SymbolIdentifier, FixedState>,
+    pub symbols: StableSet<SymbolIdentifier>,
     /// The sets of names they read whole, each with the answer the read got, as [`Listing::answer`] hashes it against
     /// the codebase the read was made on. A later analysis compares that answer, never one taken after an edit, since
     /// a host can keep what it read in its own memory.
-    pub listings: StableMap<Listing, u64, FixedState>,
+    pub listings: StableMap<Listing, u64>,
 }
 
 /// A set of names a hook or provider read whole, which changes when a name joins or leaves it.

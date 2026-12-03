@@ -6,7 +6,7 @@
 //! is still diagnosed. Refinements are installed into each file's partial metadata before the
 //! codebase is merged and populated, so inheritance, body analysis, and call sites all see them.
 
-use foldhash::HashMap;
+use mago_hash::HashMap;
 
 use mago_codex::build_synthetic_name;
 use mago_codex::get_anonymous_class_name;

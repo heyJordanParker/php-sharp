@@ -4,8 +4,6 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::sync::OnceLock;
 
-use foldhash::HashMap;
-use foldhash::HashSet;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
 use mago_codex::reference::ReferenceOrigin;
@@ -21,6 +19,9 @@ use mago_extension::Value;
 use mago_extension::ValueReader;
 use mago_extension::ValueWriter;
 use mago_extension::source::SourceSnapshot;
+use mago_hash::HashMap;
+use mago_hash::HashMapExt;
+use mago_hash::HashSet;
 use mago_names::ResolvedNames;
 use mago_reporting::Annotation;
 use mago_reporting::AnnotationKind;
@@ -165,7 +166,7 @@ pub struct FileAnalysisSnapshot {
     encoded_target_source: Box<[Value]>,
     encoded_target_analysis: Box<[Value]>,
     encoded_types: Box<[Value]>,
-    expression_types: std::collections::HashMap<(u32, u32), Range<usize>, foldhash::fast::FixedState>,
+    expression_types: HashMap<(u32, u32), Range<usize>>,
     inferred_return_types: Vec<Range<usize>>,
     inferred_yield_key_types: Vec<Range<usize>>,
     inferred_yield_value_types: Vec<Range<usize>>,
@@ -529,10 +530,7 @@ impl FileAnalysisSnapshot {
 
         let mut writer = ValueWriter::new();
         let mut type_handles = Vec::new();
-        let mut expression_types = std::collections::HashMap::with_capacity_and_hasher(
-            artifacts.expression_types.len(),
-            foldhash::fast::FixedState::default(),
-        );
+        let mut expression_types = HashMap::with_capacity(artifacts.expression_types.len());
         for (span, union) in &artifacts.expression_types {
             expression_types.insert(
                 *span,
@@ -1919,7 +1917,7 @@ mod tests {
     use std::rc::Rc;
     use std::sync::Arc;
 
-    use foldhash::HashSet;
+    use mago_hash::HashSet;
 
     use mago_codex::metadata::CodebaseMetadata;
     use mago_codex::metadata::class_like::ClassLikeMetadata;

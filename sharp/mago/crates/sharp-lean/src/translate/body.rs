@@ -8,7 +8,6 @@ use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::Arc;
 
-use foldhash::HashSet;
 use mago_analyzer::smaller::Path;
 use mago_analyzer::smaller::Smaller;
 use mago_analyzer::smaller::Step;
@@ -22,6 +21,7 @@ use mago_codex::ttype::atomic::reference::TReference;
 use mago_codex::ttype::atomic::scalar::TScalar;
 use mago_codex::ttype::atomic::scalar::class_like_string::TClassLikeString;
 use mago_codex::ttype::union::TUnion;
+use mago_hash::HashSet;
 use mago_names::binding::Binding;
 use mago_names::binding::php_operator_name;
 use mago_sharp_bridge::CheckedProgram;

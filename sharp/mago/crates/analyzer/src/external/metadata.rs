@@ -1945,7 +1945,7 @@ mod tests {
     fn session(generation: u64) -> ExternalAnalysisSession {
         ExternalAnalysisSession {
             generation,
-            sources: foldhash::HashMap::default(),
+            sources: mago_hash::HashMap::default(),
             reads: std::sync::Mutex::default(),
             member_reads: crate::external::MemberReads::Codebase,
             rule_times: mago_extension::RuleTimes::new(),

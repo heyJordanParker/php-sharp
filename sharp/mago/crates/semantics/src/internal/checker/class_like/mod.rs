@@ -1,6 +1,6 @@
-use std::collections::HashMap;
-
 use mago_bytes::BytesDisplay;
+use mago_hash::HashMap;
+use mago_hash::HashMapExt;
 use mago_php_version::feature::Feature;
 use mago_reporting::Annotation;
 use mago_reporting::Issue;

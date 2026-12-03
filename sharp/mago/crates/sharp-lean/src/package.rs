@@ -7,12 +7,12 @@ use std::io;
 use std::path::Path;
 use std::path::PathBuf;
 
-use foldhash::HashMap;
-use foldhash::HashSet;
 use mago_codex::graph::strongly_connected_parts;
 use mago_database::error::DatabaseError;
 use mago_database::error::IOAction;
 use mago_database::file::FileId;
+use mago_hash::HashMap;
+use mago_hash::HashSet;
 use mago_sharp_bridge::unit::COMPILED_FOLDER;
 
 use crate::issues;

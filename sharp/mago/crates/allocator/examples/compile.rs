@@ -55,7 +55,8 @@ fn link<'defs, 'arena, A: Arena>(
     arena: &'arena A,
     definitions: &'defs [DefinitionTable<'defs>],
 ) -> SymbolTable<'arena, A> {
-    let mut symbols: HashMap<'arena, u32, DefinitionTable<'arena>, A> = HashMap::new_in(arena);
+    let mut symbols: HashMap<'arena, u32, DefinitionTable<'arena>, A> =
+        HashMap::with_hasher_in(FixedState::default(), arena);
     for (index, definition) in definitions.iter().enumerate() {
         symbols.insert(index as u32, definition.copy_into(arena));
     }

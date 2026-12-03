@@ -11,9 +11,11 @@
 //! A plain PHP library's function, constant or class of PHP's root namespace is reached through the namespace an
 //! `extern namespace` line gives its folder (spec section 23), and the library also says which namespace that is.
 
+use mago_hash::HashMap;
+use mago_hash::HashMapExt;
+use mago_hash::HashSet;
+use mago_hash::HashSetExt;
 use mago_word::word;
-use std::collections::HashMap;
-use std::collections::HashSet;
 use std::path::Path;
 
 use mago_casing::to_pascal_case;

@@ -1,9 +1,10 @@
-use std::collections::HashMap;
 use std::io::Write;
 
 use mago_database::DatabaseReader;
 use mago_database::ReadDatabase;
 use mago_database::file::HasFileId;
+use mago_hash::HashMap;
+use mago_hash::HashMapExt;
 
 use crate::IssueCollection;
 use crate::Level;

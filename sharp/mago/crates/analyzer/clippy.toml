@@ -5,3 +5,10 @@ disallowed-methods = [
     { path = "std::process::Command::status", reason = "start processes through mago_database::process, which holds SPAWNING" },
     { path = "mago_codex::ttype::comparator::ComparisonResult::new", reason = "compare under the file's rules with ComparisonResult::for_dialect(context.dialect), or under PHP's on purpose with ComparisonResult::for_dialect(Dialect::Php)" },
 ]
+disallowed-types = [
+    { path = "std::collections::HashMap", reason = "use mago_hash::HashMap, whose fixed seed iterates in the same order on every run (#1497)" },
+    { path = "std::collections::HashSet", reason = "use mago_hash::HashSet, whose fixed seed iterates in the same order on every run (#1497)" },
+    { path = "foldhash::HashMap", reason = "use mago_hash::HashMap, whose fixed seed iterates in the same order on every run (#1497)" },
+    { path = "foldhash::HashSet", reason = "use mago_hash::HashSet, whose fixed seed iterates in the same order on every run (#1497)" },
+    { path = "hashbrown::DefaultHashBuilder", reason = "hash with mago_hash::FixedState, one seed on every run (#1497)" },
+]

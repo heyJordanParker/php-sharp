@@ -2,7 +2,7 @@ use std::ops::Deref;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use foldhash::HashMap;
+use mago_hash::HashMap;
 
 use mago_algebra::find_satisfying_assignments;
 use mago_algebra::saturate_clauses;
@@ -2886,13 +2886,14 @@ pub(crate) fn collection_key_error(
 #[cfg(test)]
 mod tests {
     use std::borrow::Cow;
-    use std::collections::HashSet;
 
     use mago_allocator::LocalArena;
     use mago_codex::reference::ReferenceOrigin;
     use mago_codex::reference::SymbolReferenceKind;
     use mago_codex::scanner::scan_program;
     use mago_database::file::File;
+    use mago_hash::HashSet;
+    use mago_hash::HashSetExt;
     use mago_names::resolver::NameResolver;
     use mago_syntax::parser::parse_file;
     use mago_word::empty_word;
@@ -2939,11 +2940,13 @@ mod tests {
         let run = ReferenceOrigin::Symbol((word(b"run"), empty_word()));
         assert_eq!(
             references,
-            HashSet::from([
+            [
                 (run, (word(b"shop\\format"), empty_word()), SymbolReferenceKind::Signature),
                 (run, (word(b"Shop\\Order"), word(b"totalDue")), SymbolReferenceKind::Signature),
                 (run, (word(b"Shop\\Order"), empty_word()), SymbolReferenceKind::Body),
-            ])
+            ]
+            .into_iter()
+            .collect::<HashSet<_>>()
         );
     }
 }

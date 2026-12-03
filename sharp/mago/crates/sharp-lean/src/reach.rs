@@ -1,7 +1,5 @@
 //! Every declaration a law reaches, across files.
 
-use foldhash::HashMap;
-use foldhash::HashSet;
 use mago_codex::identifier::method::MethodIdentifier;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
@@ -16,6 +14,8 @@ use mago_codex::ttype::get_array_parameters;
 use mago_codex::ttype::is_equatable_interface;
 use mago_codex::ttype::union::TUnion;
 use mago_database::file::FileId;
+use mago_hash::HashMap;
+use mago_hash::HashSet;
 use mago_span::Span;
 use mago_word::Word;
 use mago_word::ascii_lowercase_word;

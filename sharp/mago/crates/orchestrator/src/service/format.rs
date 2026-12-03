@@ -1,5 +1,5 @@
-use foldhash::HashMap;
-use foldhash::HashMapExt;
+use mago_hash::HashMap;
+use mago_hash::HashMapExt;
 
 use mago_allocator::LocalArena;
 use mago_database::ReadDatabase;

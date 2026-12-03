@@ -1,7 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::missing_panics_doc)]
 
 use std::borrow::Cow;
-use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use indoc::indoc;
@@ -28,6 +27,7 @@ use mago_guard::settings::Settings;
 use mago_guard::settings::StructuralRule;
 use mago_guard::settings::StructuralSettings;
 use mago_guard::settings::StructuralSymbolKind;
+use mago_hash::HashSet;
 use mago_names::resolver::NameResolver;
 use mago_prelude::Prelude;
 use mago_syntax::parser::parse_file;

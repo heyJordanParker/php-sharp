@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::path::Path;
 use std::path::PathBuf;
 
-use foldhash::HashMap;
+use mago_hash::HashMap;
 
 use mago_allocator::LocalArena;
 use mago_database::file::File;

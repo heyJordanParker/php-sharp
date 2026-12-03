@@ -1,8 +1,8 @@
 use schemars::JsonSchema;
 use std::sync::LazyLock;
 
-use foldhash::HashMap;
 use indoc::indoc;
+use mago_hash::HashMap;
 
 use mago_reporting::Annotation;
 use mago_reporting::Issue;

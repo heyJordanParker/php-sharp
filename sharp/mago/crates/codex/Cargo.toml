@@ -43,6 +43,7 @@ mago-database = { workspace = true }
 mago-fingerprint = { workspace = true }
 mago-php-version = { workspace = true }
 foldhash = { workspace = true }
+mago-hash = { workspace = true }
 serde = { workspace = true, optional = true }
 tracing = { workspace = true }
 strum = { workspace = true }

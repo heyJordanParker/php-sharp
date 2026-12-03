@@ -17,8 +17,6 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
-use std::collections::HashMap;
-use std::collections::HashSet;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -64,6 +62,10 @@ use mago_database::loader::read_listed;
 use mago_database::membership::CanonicalFolders;
 use mago_database::membership::WorkspaceMatcher;
 use mago_extension::WorkerError;
+use mago_hash::HashMap;
+use mago_hash::HashMapExt;
+use mago_hash::HashSet;
+use mago_hash::HashSetExt;
 use mago_names::resolver::ChangingMembers;
 use mago_names::resolver::ExternNamespaces;
 use mago_names::resolver::NameResolver;
@@ -4579,7 +4581,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         let HostsChange::Recompiled(Recompiled { files, .. }) = round(&mut hosts, "app/Order.sharp") else {
             panic!("the body edit compiles again");
         };
-        assert_eq!(files, HashSet::from([FileId::new(b"app/Order.sharp")]));
+        assert_eq!(files, std::iter::once(FileId::new(b"app/Order.sharp")).collect::<HashSet<_>>());
         assert_eq!(written("app/Paced.sharpc"), paced, "the compiled file of Paced is not written again");
 
         write(&root, "vendor/acme/rate/src/Rate.php", &rate("string"));
@@ -4626,7 +4628,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
             panic!("the body edit compiles again");
         };
 
-        assert_eq!(files, HashSet::from([FileId::new(b"app/Order.sharp")]));
+        assert_eq!(files, std::iter::once(FileId::new(b"app/Order.sharp")).collect::<HashSet<_>>());
         assert_eq!(std::fs::read(folder.path().join("app/Paced.sharpc")).unwrap(), paced);
     }
 

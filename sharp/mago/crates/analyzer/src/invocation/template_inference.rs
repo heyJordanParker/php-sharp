@@ -2,9 +2,9 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use foldhash::HashMap;
+use mago_hash::HashMap;
 
-use foldhash::HashSet;
+use mago_hash::HashSet;
 use mago_word::Word;
 use mago_word::WordSet;
 use mago_word::word;

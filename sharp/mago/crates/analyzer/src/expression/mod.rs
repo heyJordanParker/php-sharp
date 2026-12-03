@@ -1,8 +1,8 @@
 use mago_allocator::LocalArena;
 use std::rc::Rc;
 
-use foldhash::HashMap;
 use indexmap::IndexMap;
+use mago_hash::HashMap;
 
 use mago_algebra::clause::Clause;
 use mago_algebra::find_satisfying_assignments;

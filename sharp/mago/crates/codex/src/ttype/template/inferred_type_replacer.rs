@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use foldhash::HashMap;
-use foldhash::HashSet;
+use mago_hash::HashMap;
+use mago_hash::HashSet;
 
 use mago_syntax::dialect::Dialect;
 use mago_word::Word;
