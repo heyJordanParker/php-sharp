@@ -78,7 +78,7 @@ A return that says a report or research was posted on an issue is read that turn
 A miss becomes a `Brief update:` naming the root cause, first in that builder's next batch. A miss in code or commands that static analysis can catch becomes a rule through `/rulebook:write-rule` the same tick. A rule never classifies speech or messages, and an agentic rule needs the language owner's approval.
 
 ### Builders take their own commits to green
-A builder commits only its lane's files, pushes, watches its commit's run, and fixes every red check it caused before it reports. The maintainer verifies the outcome: the commit green, landed and released.
+A builder commits only its lane's files, pushes, reports, and fixes each red check its `Monitor` wakes it for. The maintainer verifies the outcome: the commit green, landed and released.
 Never: committing a builder's files, finishing a builder's change, or reading a builder's failed job for it.
 
 ## 6. Ship with SHIP.md
