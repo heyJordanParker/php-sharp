@@ -1,0 +1,36 @@
+namespace Tests;
+
+import Demo.Overflow;
+import Sharp.IO.Console;
+import Sharp.IO.Path;
+
+// PHP# throws ArithmeticError when -- overflows.
+public class OverflowDec
+{
+    public OverflowDec(private Console console) { }
+
+    public void main()
+    {
+        this.attempt(() => `int(${Overflow.preDec(Int.MIN + 1)})`);
+        this.attempt(() => `int(${Overflow.preDec(Int.MIN)})`);
+        this.attempt(() => `int(${Overflow.postDec(Int.MIN + 1)})`);
+        this.attempt(() => `int(${Overflow.postDec(Int.MIN)})`);
+        this.attempt(() => `int(${Overflow.postDecValue(Int.MIN + 1)})`);
+        this.attempt(() => `int(${Overflow.postDecValue(Int.MIN)})`);
+        this.attempt(() => `int(${Overflow.selfSubOne(Int.MIN + 1)})`);
+        this.attempt(() => `int(${Overflow.selfSubOne(Int.MIN)})`);
+        this.attempt(() => `int(${Overflow.deadDecrement(Int.MIN + 1)})`);
+        this.attempt(() => `int(${Overflow.deadDecrement(Int.MIN)})`);
+    }
+
+    private void attempt(Function<string()> call)
+    {
+        try {
+            this.console.writeLine(call());
+        } catch (Throwable error) {
+            this.console.writeLine(
+                `${Class.of(error).name()}: ${error.getMessage()} in ${Path.fileName(error.getFile())} on line ${error.getLine()}`,
+            );
+        }
+    }
+}

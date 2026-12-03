@@ -1,0 +1,31 @@
+namespace Tests;
+
+import Repro.Email;
+import Repro.Inner;
+import Repro.Outer;
+import Sharp.IO.Console;
+import TypeError;
+
+// A null-safe chain through extern properties skips its rest when its receiver is null, spec section 14.4, and a
+// non-null extern property that __get gives null for throws TypeError where it enters PHP#, spec section 14.3.
+public class NullSafeChainExtern
+{
+    public NullSafeChainExtern(private Console console) { }
+
+    public void main()
+    {
+        this.write(new Outer(null).address);
+        try {
+            this.write(new Outer(new Inner(null)).address);
+        } catch (TypeError error) {
+            this.console.writeLine(`${Class.of(error).name()}: ${error.getMessage()}`);
+        }
+        this.write(new Outer(new Inner(new Email("ada@example.com"))).address);
+    }
+
+    // As var_export writes a string or null.
+    private void write(string? address)
+    {
+        this.console.writeLine(address == null ? "NULL" : `'${address}'`);
+    }
+}

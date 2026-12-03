@@ -1,0 +1,34 @@
+namespace Tests;
+
+import Demo.Overflow;
+import Sharp.IO.Console;
+import Sharp.IO.Path;
+
+// PHP# throws ArithmeticError when * overflows.
+public class OverflowMul
+{
+    public OverflowMul(private Console console) { }
+
+    public void main()
+    {
+        this.attempt(() => `int(${Overflow.mul(Int.MAX, 1)})`);
+        this.attempt(() => `int(${Overflow.mul(Int.MAX, 2)})`);
+        this.attempt(() => `int(${Overflow.mul(Int.MIN, -1)})`);
+        this.attempt(() => `int(${Overflow.maxTimesTwo()})`);
+        this.attempt(() => `int(${Overflow.timesTwo(Int.MAX >> 1)})`);
+        this.attempt(() => `int(${Overflow.timesTwo(Int.MAX)})`);
+        this.attempt(() => `int(${Overflow.deadProduct(Int.MAX, 1)})`);
+        this.attempt(() => `int(${Overflow.deadProduct(Int.MAX, 2)})`);
+    }
+
+    private void attempt(Function<string()> call)
+    {
+        try {
+            this.console.writeLine(call());
+        } catch (Throwable error) {
+            this.console.writeLine(
+                `${Class.of(error).name()}: ${error.getMessage()} in ${Path.fileName(error.getFile())} on line ${error.getLine()}`,
+            );
+        }
+    }
+}

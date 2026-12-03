@@ -1,0 +1,26 @@
+namespace Tests;
+
+import Demo.NullableTuples;
+import Sharp.IO.Console;
+
+// `?.` reads a nullable named tuple's element by its name when the tuple is present, as `.` does, spec sections 14.4
+// and 30: from a parameter, a field, a method's result, a local after `??=` and a nested `a?.b?.c`, and it calls the
+// function an element holds, and gives null for an absent tuple.
+public class NullSafeTupleElement
+{
+    public NullSafeTupleElement(private Console console) { }
+
+    public void main()
+    {
+        this.console.writeLine(`repro: ${NullableTuples.repro()}`);
+        this.console.writeLine(`parameter: ${NullableTuples.parameter([8, "close"])}`);
+        this.console.writeLine(`absent: ${NullableTuples.parameter(null)}`);
+        this.console.writeLine(`field: ${new NullableTuples().field()}`);
+        this.console.writeLine(`returned: ${NullableTuples.returned()}`);
+        this.console.writeLine(`assigned: ${NullableTuples.assigned()}`);
+        this.console.writeLine(`nested: ${NullableTuples.nested()}`);
+        this.console.writeLine(`narrowed: ${NullableTuples.narrowed([9, "close"])}`);
+        this.console.writeLine(`called: ${NullableTuples.called([1, (int n) => n * 2])}`);
+        this.console.writeLine(`called absent: ${NullableTuples.called(null)}`);
+    }
+}

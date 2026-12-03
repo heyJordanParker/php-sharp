@@ -1,0 +1,37 @@
+namespace Tests;
+
+import App.Casts.Invoice;
+import App.Casts.Order;
+import Sharp.IO.Console;
+
+// A PHP# class overrides the method or the field of Eloquent's Model, which declares both with one name as $casts and
+// casts(), and a call runs the method and a read reads the field, from the parent's code and from PHP# code.
+public class PlainFieldAndMethodOverride
+{
+    public PlainFieldAndMethodOverride(private Console console) { }
+
+    public void main()
+    {
+        const order = new Order();
+        this.dump(order.getCasts());
+        this.dump(order.called());
+        this.dump(order.read());
+
+        const invoice = new Invoice();
+        this.dump(invoice.getCasts());
+        this.dump(invoice.called());
+        this.dump(invoice.read());
+    }
+
+    // As var_dump writes an array of strings by string keys, which an empty array is no Map of.
+    private void dump(Any? casts)
+    {
+        const entries = casts is Map<string, string> map ? map : new Map<string, string>();
+        this.console.writeLine(`array(${entries.count()}) {`);
+        for (const [key, cast] of entries) {
+            this.console.writeLine(`  ["${key}"]=>`);
+            this.console.writeLine(`  string(${cast.toBytes().length()}) "${cast}"`);
+        }
+        this.console.writeLine("}");
+    }
+}
