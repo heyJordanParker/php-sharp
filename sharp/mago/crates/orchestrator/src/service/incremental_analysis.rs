@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::OnceLock;
 use std::sync::PoisonError;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::AtomicU64;
@@ -753,6 +754,9 @@ pub struct IncrementalAnalysisService {
     /// The scan of the standard library's own files the last analysis from scratch made, of the library's package, which
     /// [`Self::library_codex`] writes its codex from.
     library_scan: CodebaseMetadata,
+    /// The effects solve over the analysis the service holds, made the first time [`Self::effects`] is asked after
+    /// that analysis changed, which the project-wide passes and the compile read.
+    effects: OnceLock<Effects>,
     /// The files a compile analyzed again to lower them, which the tests of what the lowering reads count.
     #[cfg(test)]
     analyzed_to_lower: std::sync::Mutex<HashSet<FileId>>,
@@ -763,6 +767,9 @@ pub struct IncrementalAnalysisService {
     /// with the files an edit changed.
     #[cfg(test)]
     encoded_parts: Mutex<HashSet<Vec<u8>>>,
+    /// How many times the service solved the project's effects, which the tests of what an edit compile does count.
+    #[cfg(test)]
+    solves: std::sync::atomic::AtomicUsize,
 }
 
 #[cfg_attr(test, allow(clippy::missing_fields_in_debug))]
@@ -811,6 +818,7 @@ impl std::fmt::Debug for IncrementalAnalysisService {
             .field("class_logs", &self.class_logs)
             .field("library", &self.library.is_some())
             .field("library_scan", &"<CodebaseMetadata>")
+            .field("effects", &self.effects.get().is_some())
             .finish()
     }
 }
@@ -908,12 +916,15 @@ impl IncrementalAnalysisService {
             class_logs: ClassLogs::default(),
             library: None,
             library_scan: CodebaseMetadata::new(),
+            effects: OnceLock::new(),
             #[cfg(test)]
             analyzed_to_lower: std::sync::Mutex::default(),
             #[cfg(test)]
             inputs_built: std::sync::Mutex::default(),
             #[cfg(test)]
             encoded_parts: Mutex::default(),
+            #[cfg(test)]
+            solves: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -975,6 +986,7 @@ impl IncrementalAnalysisService {
     #[must_use]
     pub fn with_library(mut self, library: Option<Arc<LibraryCodex>>) -> Self {
         self.library = library;
+        self.effects.take();
         self
     }
 
@@ -1021,6 +1033,7 @@ impl IncrementalAnalysisService {
         self.extern_namespaces = ExternNamespaces::default();
         self.autoloaded.clear();
         self.declared_returns.clear();
+        self.effects.take();
     }
 
     /// Stores the service's state after its last analysis in `objects`, as a tree [`Self::restore`] reads back, and
@@ -1395,6 +1408,7 @@ impl IncrementalAnalysisService {
         codebase.join(joined);
         codebase.populate_derived_maps();
         self.codebase = codebase;
+        self.effects.take();
         *self.stored.get_mut().unwrap_or_else(PoisonError::into_inner) = stored;
         if let Some(references) = references {
             self.native_symbol_references = references.native.into_owned();
@@ -1543,6 +1557,7 @@ impl IncrementalAnalysisService {
         analyzed: &HashSet<FileId>,
     ) {
         let HostedLayer { files, parts, project } = hosted;
+        self.effects.take();
         for (file_id, state) in &change.deleted {
             self.file_states.insert(*file_id, Shared::clone(state));
         }
@@ -1856,8 +1871,10 @@ impl IncrementalAnalysisService {
         issues
     }
 
-    /// Caches each analyzed file's effect summaries, writing each only where it changed.
+    /// Caches each analyzed file's effect summaries, writing each only where it changed, after a pass that analyzed,
+    /// which every such pass calls, so the effects solve of the analysis before it is gone.
     fn store_effect_summaries(&mut self, mut summaries: HashMap<FileId, Vec<EffectSummary>>) {
+        self.effects.take();
         for (file_id, state) in &mut self.file_states {
             if let Some(file_summaries) = summaries.remove(file_id)
                 && state.effect_summaries != file_summaries
@@ -1873,13 +1890,7 @@ impl IncrementalAnalysisService {
     /// none of. Each file keeps the issues reported in it, and an issue in no file joins the lifecycle issues. Only the
     /// analysis without the extension hosts runs them: the hosts' analysis takes their issues from it, spec section 27.
     fn check_project(&mut self) {
-        let mut effect_summaries: Vec<(FileId, &[EffectSummary])> =
-            self.file_states.iter().map(|(file_id, state)| (*file_id, state.effect_summaries.as_slice())).collect();
-        effect_summaries.sort_unstable_by_key(|(file_id, _)| *file_id);
-        let library = self.library.iter().flat_map(|library| library.effect_summaries.iter());
-        let effect_summaries: Vec<&EffectSummary> =
-            library.chain(effect_summaries.into_iter().flat_map(|(_, summaries)| summaries.iter())).collect();
-        let solved = Effects::solve(&self.codebase, &effect_summaries).issues(&self.codebase);
+        let solved = self.effects().issues(&self.codebase);
         let too_wide = if self.scan_only {
             IssueCollection::default()
         } else {

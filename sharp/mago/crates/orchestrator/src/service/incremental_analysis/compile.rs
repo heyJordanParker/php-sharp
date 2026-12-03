@@ -993,35 +993,35 @@ impl IncrementalAnalysisService {
         let (library, rest): (Vec<_>, Vec<_>) = files.iter().partition(|file| file.is_standard_library);
         let reach = Reach::new(&self.codebase, &self.native_symbol_references);
         let effects = self.effects();
-        let reads = self.reads(&effects);
+        let reads = self.reads(effects);
         let mut lowerings: Vec<Lowering> = Vec::new();
 
         // A library file inlines no form, so whether it keeps its compiled file needs none, and the files that keep
         // theirs give the forms the others' lowering and keys read.
         let no_forms = InlineForms::default();
         for target in std::iter::once(&mut first).chain(hosts.as_mut()) {
-            self.keep(target, checker, &library, &reads, &HashMap::default(), &effects)?;
+            self.keep(target, checker, &library, &reads, &HashMap::default(), effects)?;
         }
-        self.lower_into(&mut first, &library, None, &no_forms, &reach, &effects, session.as_ref(), &mut lowerings)?;
+        self.lower_into(&mut first, &library, None, &no_forms, &reach, effects, session.as_ref(), &mut lowerings)?;
         if let Some(hosts) = hosts.as_mut() {
             let lowered = Some(&first);
-            self.lower_into(hosts, &library, lowered, &no_forms, &reach, &effects, session.as_ref(), &mut lowerings)?;
+            self.lower_into(hosts, &library, lowered, &no_forms, &reach, effects, session.as_ref(), &mut lowerings)?;
         }
         let forms = self.and_codex_forms(first.library_forms(&library, &lowerings));
         let fingerprints = fingerprints_of(&forms);
         let hosts_forms = hosts.as_ref().map(|hosts| self.and_codex_forms(hosts.library_forms(&library, &lowerings)));
         let hosts_fingerprints = hosts_forms.as_deref().map(fingerprints_of);
         let forms: InlineForms = forms.into_iter().collect();
-        self.keep(&mut first, checker, &rest, &reads, &fingerprints, &effects)?;
-        self.lower_into(&mut first, &rest, None, &forms, &reach, &effects, session.as_ref(), &mut lowerings)?;
+        self.keep(&mut first, checker, &rest, &reads, &fingerprints, effects)?;
+        self.lower_into(&mut first, &rest, None, &forms, &reach, effects, session.as_ref(), &mut lowerings)?;
         if let (Some(hosts), Some(hosts_forms), Some(hosts_fingerprints)) =
             (hosts.as_mut(), hosts_forms, hosts_fingerprints)
         {
-            self.keep(hosts, checker, &rest, &reads, &hosts_fingerprints, &effects)?;
+            self.keep(hosts, checker, &rest, &reads, &hosts_fingerprints, effects)?;
             // A file lowers the same for both folders when it inlines the same forms in both.
             let lowered = (hosts_fingerprints == fingerprints).then_some(&first);
             let hosts_forms: InlineForms = hosts_forms.into_iter().collect();
-            self.lower_into(hosts, &rest, lowered, &hosts_forms, &reach, &effects, session.as_ref(), &mut lowerings)?;
+            self.lower_into(hosts, &rest, lowered, &hosts_forms, &reach, effects, session.as_ref(), &mut lowerings)?;
         }
         // The laws of a file are checked again when it or a file they reach was lowered again, with each file they reach
         // that kept its compiled file translated beside them. A file that kept the refusal of a law checked again is
@@ -1055,7 +1055,7 @@ impl IncrementalAnalysisService {
                 None,
                 &forms,
                 &reach,
-                &effects,
+                effects,
                 session.as_ref(),
                 &mut lowerings,
             )?;
@@ -1068,7 +1068,7 @@ impl IncrementalAnalysisService {
         let refusals = &first.errors;
         let translation = Phase::start("translation");
         let translated =
-            self.checked_all(&translated_only, &forms, refusals, &effects, session.as_ref(), |checked, _, _| {
+            self.checked_all(&translated_only, &forms, refusals, effects, session.as_ref(), |checked, _, _| {
                 translate(checked, &reach)
             })?;
         translation.end();
@@ -2077,17 +2077,22 @@ impl IncrementalAnalysisService {
     }
 
     /// The effects solve over every file's bodies, as the analysis ran it, which a PHP# function's type lists, spec
-    /// section 29.
+    /// section 29. It is solved the first time it is asked after the analysis the service holds changed, and every
+    /// later ask reads that solve.
     #[must_use]
-    pub fn effects(&self) -> Effects {
-        let mut summaries: Vec<(&FileId, &[EffectSummary])> =
-            self.file_states.iter().map(|(file_id, state)| (file_id, state.effect_summaries.as_slice())).collect();
-        summaries.sort_unstable_by_key(|(file_id, _)| **file_id);
-        let library = self.library.iter().flat_map(|library| library.effect_summaries.iter());
-        let summaries: Vec<&EffectSummary> =
-            library.chain(summaries.into_iter().flat_map(|(_, summaries)| summaries.iter())).collect();
+    pub fn effects(&self) -> &Effects {
+        self.effects.get_or_init(|| {
+            let mut summaries: Vec<(&FileId, &[EffectSummary])> =
+                self.file_states.iter().map(|(file_id, state)| (file_id, state.effect_summaries.as_slice())).collect();
+            summaries.sort_unstable_by_key(|(file_id, _)| **file_id);
+            let library = self.library.iter().flat_map(|library| library.effect_summaries.iter());
+            let summaries: Vec<&EffectSummary> =
+                library.chain(summaries.into_iter().flat_map(|(_, summaries)| summaries.iter())).collect();
+            #[cfg(test)]
+            self.solves.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
-        Effects::solve(&self.codebase, &summaries)
+            Effects::solve(&self.codebase, &summaries)
+        })
     }
 
     /// The standard library's inline forms, as [`Self::compile`] lowers every other PHP# file with them, which `mago
@@ -2156,7 +2161,7 @@ impl IncrementalAnalysisService {
             &library,
             &InlineForms::default(),
             &errors,
-            &self.effects(),
+            self.effects(),
             session.as_ref(),
             |checked, _, _| translate(checked, &reach),
         )?;
@@ -2191,8 +2196,8 @@ impl IncrementalAnalysisService {
         let (errors, _) = self.errors(refusing);
         let session = self.plugin_registry.has_external_analyzer().then(|| self.external_session());
         let reach = Reach::new(&self.codebase, &self.native_symbol_references);
-        let effects = self.effects();
-        let lowered = self.lower_all(&library, &InlineForms::default(), &errors, &reach, &effects, session.as_ref())?;
+        let lowered =
+            self.lower_all(&library, &InlineForms::default(), &errors, &reach, self.effects(), session.as_ref())?;
         // A library file whose lowering panicked gives no forms, so a defect of the compiler never leaves a caller
         // without them unseen: it fails the call with the internal compiler error.
         let panics: Vec<&str> = lowered
@@ -2243,7 +2248,7 @@ impl IncrementalAnalysisService {
             &reached_files,
             &InlineForms::default(),
             &errors,
-            &self.effects(),
+            self.effects(),
             session.as_ref(),
             |checked, _, _| translate(checked, &reach),
         )?;
@@ -4099,6 +4104,44 @@ mod tests {
             compiled_key(accepted(&kept, "app/Desk.sharp")),
             "an edit that keeps the effects keeps the key"
         );
+    }
+
+    /// Spec section 6.1: a getter reaches no effect. An edit that gives one an effect, after an earlier compile of the
+    /// same service, refuses the getter's file with the error and compiles what a clean compile of the edit compiles,
+    /// and the edit's analysis and its compile solve the project's effects once between them.
+    #[test]
+    fn an_edit_that_gives_a_getter_an_effect_refuses_it_as_a_clean_compile_does_solving_the_effects_once() {
+        let meter = "namespace App;\n\npublic effect abstract class Meter\n{\n    public abstract int now();\n}\n";
+        let order = "namespace App;\n\npublic class Order\n{\n    public int price(Meter meter) => meter.now();\n}\n";
+        let files = |total: &str| {
+            let cart = format!(
+                "namespace App;\n\npublic class Cart\n{{\n    public Cart(private Order order, private Meter meter) {{ }}\n\n    public int total => {total};\n}}\n"
+            );
+
+            project(&[("app/Meter.sharp", meter), ("app/Order.sharp", order), ("app/Cart.sharp", cart.as_str())])
+        };
+        let (quiet, metered) = (files("1"), files("this.order.price(this.meter)"));
+
+        let mut warm = analyzed(&quiet);
+        let quiet_compiled = compile(&mut warm, empty_stamp);
+        assert!(matches!(quiet_compiled.get("app/Cart.sharp"), Some(Compilation::Accepted(_))), "{quiet_compiled:?}");
+        warm.update_database(metered.read_only());
+        let before_edit = warm.solves.load(std::sync::atomic::Ordering::Relaxed);
+        warm.analyze_incremental(None).expect("the warm path runs");
+        let warm_compiled = compile(&mut warm, empty_stamp);
+        let solves = warm.solves.load(std::sync::atomic::Ordering::Relaxed) - before_edit;
+
+        let Some(Compilation::Refused(errors)) = warm_compiled.get("app/Cart.sharp") else {
+            panic!("the getter's file is refused: {warm_compiled:?}");
+        };
+        assert_eq!(
+            messages(errors),
+            [
+                "`Cart.total`'s `get` reaches `Order.price`, which calls `Meter.now` with the effect `Meter`, and a property's read has no effects."
+            ]
+        );
+        assert_eq!(bodies(&warm_compiled), bodies(&compile(&mut analyzed(&metered), empty_stamp)));
+        assert_eq!(solves, 1, "the edit's analysis and compile solve the effects once");
     }
 
     /// One edit to the shop project, and the files the edit truly reaches.

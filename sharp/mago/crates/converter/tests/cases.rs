@@ -291,7 +291,7 @@ fn converted(shared: &mut Shared, folder: &Path) -> Result<Converted, String> {
         names: &names,
         codebase: server.codebase(),
         artifacts: &artifacts,
-        effects: &effects,
+        effects,
         references: server.symbol_references(),
         test_files: &test_files,
         library: &library,
