@@ -56,6 +56,7 @@ use mago_database::file::File;
 use mago_database::file::FileId;
 use mago_database::file::FileType;
 use mago_database::loader::DatabaseLoader;
+use mago_database::loader::ListedFolders;
 use mago_database::loader::Listing;
 use mago_database::loader::plain_php_package_folders;
 use mago_database::loader::read_listed;
@@ -444,13 +445,16 @@ impl<'cfg> Orchestrator<'cfg> {
     }
 
     /// Lists every file [`Self::load_database`] reads from `workspace` with the `includes` list, each with its
-    /// metadata, and reads none of them, as [`DatabaseLoader::list`] lists them.
+    /// metadata, and reads none of them, as [`DatabaseLoader::list`] lists them, keeping the entries `last` holds for
+    /// each folder whose status is unchanged.
     ///
     /// # Errors
     ///
     /// Returns [`OrchestratorError`] when an `excludes` or a `paths` glob pattern is invalid.
-    pub fn list_database(&self, workspace: &Path) -> Result<Listing, OrchestratorError> {
-        DatabaseLoader::new(self.database_configuration(workspace, true)).list().map_err(OrchestratorError::Database)
+    pub fn list_database(&self, workspace: &Path, last: &ListedFolders) -> Result<Listing, OrchestratorError> {
+        DatabaseLoader::new(self.database_configuration(workspace, true))
+            .list(last)
+            .map_err(OrchestratorError::Database)
     }
 
     /// Reads the files `listing` names, as [`Self::list_database`] listed them in `workspace`, into the database
