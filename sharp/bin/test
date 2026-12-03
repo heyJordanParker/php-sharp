@@ -8,6 +8,7 @@ usage() {
   echo "       sharp/bin/test [--linux] [--no-build] --upstream" >&2
   echo "       sharp/bin/test [--linux] [--no-build] --mago [--shard <i>/<n>]" >&2
   echo "       sharp/bin/test [--linux] [--no-build] --mago [--census] [--spec] [--differential] [--phpunit]" >&2
+  echo "       sharp/bin/test [--linux] --no-build --mago --cargo-built [--census] [--spec] [--differential] [--phpunit]" >&2
   echo "       sharp/bin/test [--linux] --mago --cargo-built" >&2
   echo "       sharp/bin/test [--linux] [--no-build] --examples [--shard <i>/<n>]" >&2
   exit 2
@@ -18,7 +19,7 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 [[ ${SHARP_RECORDED:-} == sharp/bin/test ]] || exec "$root/sharp/bin/record" sharp/bin/test -- "$0" "$@"
 linux=false
 # --no-build runs on the mago and the test binaries an earlier sharp/bin/build-mago made, as CI's suites run on their
-# build job's, and builds nothing.
+# build job's, and builds nothing but the tests --cargo-built adds, which cargo compiles as they run.
 build=true
 census=false
 spec=false
@@ -71,7 +72,7 @@ fi
 if $mago && $suite && [[ -n $shard ]]; then
   usage
 fi
-if $cargo_built && { ! $mago || $suite || ! $build || [[ -n $shard ]]; }; then
+if $cargo_built && { ! $mago || [[ -n $shard ]] || { $suite && $build; }; }; then
   usage
 fi
 # --examples runs the code examples alone, the part of the run --spec adds, and --shard slices them.
@@ -602,10 +603,11 @@ finish() {
 # their own. With --shard, the i-th of n slices of all the binaries' tests,
 # which balance by the seconds sharp/baseline/seconds lists, as the split below explains. A test binary runs the tests
 # of its slice by skipping the others by exact name, which both libtest and libtest-mimic's harnesses take as often as
-# needed. --cargo-built runs only those that compile as they run, which need neither the test binaries nor the Composer packages
-# and the Lean they run, so CI's build job runs them on its own target while other jobs run the binaries' slices. With
-# --no-build or --shard, cargo runs nothing, so those tests are left to a run with --cargo-built, or with neither.
-if $mago && ! $cargo_built; then
+# needed. --cargo-built alone runs only those that compile as they run, which need neither the test binaries nor the
+# Composer packages and the Lean they run, so CI's build job runs them on its own target while other jobs run the
+# binaries' slices. With --no-build, --cargo-built adds them to the pool beside the binaries' tests. With --shard, or
+# --no-build alone, cargo runs nothing, so those tests are left to a run with --cargo-built, or with neither.
+if $mago && ! { $cargo_built && $build; }; then
   # The tests run a PHP SDK worker from sharp/mago's vendor folder, and lake, which mago compile proves laws with:
   # installing the pinned Lean first keeps the tests that run lake at once from each installing it. On Linux the tests
   # run in the sharp/docker image, which carries it in its ELAN_HOME, as sharp/docker/Dockerfile explains, so no run
@@ -802,20 +804,31 @@ if $mago && ! $cargo_built; then
     failed+=("mago's workspace tests")
   fi
 fi
-# The doc tests and the property tests build with cargo as they run, on the run's jobs, so they run alone, after the
-# pool.
-run_cargo_tests() {
-  if $mago && $build && [[ -z $shard ]]; then
-    adding_part "the doc tests and mago-codex's property tests" --mago --cargo-built
-    add_unit 1 "the doc tests and mago-codex's property tests" "the doc tests and mago-codex's property tests" "$root" \
-      "$root/sharp/bin/build-mago" --cargo-tests
+# The doc tests and the property tests, which cargo builds as they run, are a unit of the run's one pool, added last
+# and heavier than every other unit, so it starts first. Beside other units it holds one slot, with cargo and the tests
+# on one job, and alone it takes the run's jobs. Run alone after the pool, they kept 7 of the Mac's 8 slots empty for
+# 36.1 s of staging run 47045509096's 486 s test step (#1548). Its part runs alone with --cargo-built and without
+# --no-build, whatever this run's options.
+add_cargo_tests() {
+  local u heaviest=0 one_job=()
+  if $mago && [[ -z $shard ]] && { $build || $cargo_built; }; then
+    for ((u = 0; u < unit_count; u++)); do
+      if ((unit_weight[u] > heaviest)); then
+        heaviest=${unit_weight[u]}
+      fi
+    done
+    if ((unit_count)); then
+      one_job=(env CARGO_BUILD_JOBS=1)
+    fi
+    adding="the doc tests and mago-codex's property tests"$'\t'"sharp/bin/test --mago --cargo-built"
+    add_unit $((heaviest + 1)) "the doc tests and mago-codex's property tests" \
+      "the doc tests and mago-codex's property tests" "$root" "${one_job[@]}" "$root/sharp/bin/build-mago" --cargo-tests
     ready_unit "$unit"
-    run_pool
   fi
 }
 if $mago && ! $suite; then
+  add_cargo_tests
   run_pool
-  run_cargo_tests
   finish
 fi
 
@@ -1429,9 +1442,9 @@ if $spec; then
   add_examples
 fi
 
+add_cargo_tests
 run_pool
 for ((m = 0; m < ${#modes[@]}; m++)); do
   mode_results "$m"
 done
-run_cargo_tests
 finish
