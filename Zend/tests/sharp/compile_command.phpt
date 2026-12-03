@@ -167,6 +167,6 @@ CompileError: Torn.sharp isn't compiled. Run vendor/bin/mago compile. `./no-such
 CompileError: Torn.sharp isn't compiled. Run vendor/bin/mago compile. `kill -9 $$` was killed by signal 9
 CompileError: Torn.sharp isn't compiled. Run vendor/bin/mago compile. `printf %3000s | tr -c x x >&2; echo >&2; echo end >&2; exit 1` failed with exit 1: x * 1019
   end
-CompileError: Torn.sharp isn't compiled. Run vendor/bin/mago compile. `echo run` couldn't start: chdir(%s/sharp-test-compile-command-%d) failed: No such file or directory
+CompileError: Torn.sharp isn't compiled. Run vendor/bin/mago compile. `echo run` couldn't start: posix_spawn failed: No such file or directory
 CompileError: /%s/sharp-test-compile-command-unrooted-%d/Shop.sharp isn't compiled. Run vendor/bin/mago compile.
 bool(false)
