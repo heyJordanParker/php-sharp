@@ -163,6 +163,10 @@ struct FileState {
     /// Whether the code of the file `lowering_input` holds the analysis of reaches a PHP# extension member.
     reaches_extension: bool,
     named_namespace_classes: Vec<mago_word::Word>,
+    /// Each class-like the file's own scan declares, by its name as written and whether it is PHP#, whether or not the
+    /// codebase keeps its declaration of the name, so an edit finds the class-likes that win over a default one as an
+    /// analysis from scratch finds them, spec section 23.
+    declared_class_likes: Vec<(Word, bool)>,
 }
 
 impl FileState {
@@ -450,6 +454,7 @@ struct HostedFile {
     package_errors: Option<IssueCollection>,
     reaches_extension: Option<bool>,
     named_namespace_classes: Option<Vec<Word>>,
+    declared_class_likes: Option<Vec<(Word, bool)>>,
 }
 
 impl HostedFile {
@@ -479,6 +484,7 @@ impl HostedFile {
             package_errors: differing(&plain.package_errors, &hosted.package_errors),
             reaches_extension: differing(&plain.reaches_extension, &hosted.reaches_extension),
             named_namespace_classes: differing(&plain.named_namespace_classes, &hosted.named_namespace_classes),
+            declared_class_likes: differing(&plain.declared_class_likes, &hosted.declared_class_likes),
         };
 
         (file != Self::default()).then_some(file)
@@ -508,6 +514,7 @@ impl HostedFile {
         set(&mut state.package_errors, self.package_errors.as_ref());
         set(&mut state.reaches_extension, self.reaches_extension.as_ref());
         set(&mut state.named_namespace_classes, self.named_namespace_classes.as_ref());
+        set(&mut state.declared_class_likes, self.declared_class_likes.as_ref());
     }
 }
 
@@ -1929,6 +1936,9 @@ impl IncrementalAnalysisService {
         if held.named_namespace_classes != state.named_namespace_classes {
             held.named_namespace_classes = state.named_namespace_classes;
         }
+        if held.declared_class_likes != state.declared_class_likes {
+            held.declared_class_likes = state.declared_class_likes;
+        }
     }
 
     /// Caches the errors of each package's PHP# file this run summarized.
@@ -2119,9 +2129,8 @@ impl IncrementalAnalysisService {
         let scanned = || per_file_results.iter().map(|(_, _, metadata, _, _)| metadata).chain(library);
         // A class-like's name never depends on how names resolve, so the first scan finds every class-like that wins
         // over a default class-like, and the files that name one are scanned again against them.
-        self.namespace_classes = NamespaceClasses::new(scanned().flat_map(|metadata| {
-            metadata.class_likes.values().map(|class_like| (class_like.original_name, class_like.flags.is_sharp()))
-        }));
+        self.namespace_classes =
+            self.namespace_classes_of(per_file_results.iter().flat_map(|(_, _, metadata, _, _)| declared_in(metadata)));
         // An extension changes only as a whole analysis runs again, so the members that change their receiver stay.
         self.changing_members = ChangingMembers::new(scanned().flat_map(receiver_changing_members));
         // A namespace a `.sharp` file gives a library's classes, spec section 23, changes what a class name means in
@@ -2181,12 +2190,13 @@ impl IncrementalAnalysisService {
         for (_, _, metadata, _, _) in per_file_results.iter().filter(|(file, ..)| file.is_standard_library) {
             self.library_scan.extend(metadata.clone());
         }
-        let staged: Vec<(FileId, [u8; 16], CodebaseEntryKeys, Vec<mago_word::Word>)> = per_file_results
+        let staged: Vec<_> = per_file_results
             .into_iter()
             .map(|(file, content_hash, metadata, _, named)| {
                 let declared_keys = metadata.extract_owned_keys(&metadata);
+                let declared = declared_in(&metadata);
                 merged_codebase.extend(metadata);
-                (file.id, content_hash, declared_keys, named)
+                (file.id, content_hash, declared_keys, named, declared)
             })
             .collect();
         merged_codebase.apply_patches_pass();
@@ -2200,7 +2210,7 @@ impl IncrementalAnalysisService {
         let merged_aliases =
             merged_codebase.class_like_alias_declarations().map(|(alias, _, span)| (alias, span.file_id)).collect();
         let mut file_states: HashMap<FileId, Shared<FileState>> = HashMap::default();
-        for (file_id, content_hash, mut entry_keys, named_namespace_classes) in staged {
+        for (file_id, content_hash, mut entry_keys, named_namespace_classes, declared_class_likes) in staged {
             retain_owned_keys(&mut entry_keys, file_id, &merged_codebase, &merged_aliases);
             file_states.insert(
                 file_id,
@@ -2220,6 +2230,7 @@ impl IncrementalAnalysisService {
                     lowering_input: None,
                     reaches_extension: false,
                     named_namespace_classes,
+                    declared_class_likes,
                 }),
             );
         }
@@ -2598,7 +2609,14 @@ impl IncrementalAnalysisService {
             .collect();
         let bounding = files_with_a_refused_bound(&self.codebase, &declared_class_likes);
         naming_removed.extend(unchanged_file_ids.iter().copied().filter(|file_id| bounding.contains(file_id)));
-        let namespace_classes = self.namespace_classes_after(&scans, &current_file_ids);
+        let rescanned: HashSet<FileId> = scans.iter().map(|((file_id, _, _, _), _)| *file_id).collect();
+        let namespace_classes = self.namespace_classes_of(
+            self.file_states
+                .iter()
+                .filter(|(file_id, _)| !rescanned.contains(file_id) && current_file_ids.contains(file_id))
+                .flat_map(|(_, state)| state.declared_class_likes.iter().copied())
+                .chain(scans.iter().flat_map(|((_, metadata, _, _), _)| declared_in(metadata))),
+        );
         if namespace_classes != self.namespace_classes {
             let resolves_otherwise = |named: &[mago_word::Word]| {
                 named.iter().any(|name| {
@@ -3021,6 +3039,7 @@ impl IncrementalAnalysisService {
                         lowering_input: None,
                         reaches_extension: false,
                         named_namespace_classes: named_by_file.remove(&file_id).unwrap_or_default(),
+                        declared_class_likes: declared_in(&metadata),
                     },
                 );
             }
@@ -3345,6 +3364,7 @@ impl IncrementalAnalysisService {
                     lowering_input: None,
                     reaches_extension: false,
                     named_namespace_classes: named_by_file.remove(&file_id).unwrap_or_default(),
+                    declared_class_likes: declared_in(&metadata),
                 },
             );
         }
@@ -3360,27 +3380,12 @@ impl IncrementalAnalysisService {
         Ok(analysis_result)
     }
 
-    /// Whether a read of the extension callbacks that some file held before this warm run is held by no file after it,
-    /// as when the file a rule read for stops reading. The rule may have answered other files from what it kept, with
-    /// no read of their own, so only an analysis of every file finds what each file read again, as a cold run does.
-    fn namespace_classes_after<Snapshot>(
-        &self,
-        scans: &[IncrementalScan<Snapshot>],
-        current_file_ids: &HashSet<FileId>,
-    ) -> NamespaceClasses {
-        let scanned: HashSet<FileId> = scans.iter().map(|((file_id, _, _, _), _)| *file_id).collect();
-        let kept = |file_id: &FileId| {
-            !scanned.contains(file_id) && current_file_ids.contains(file_id) && self.file_states.contains_key(file_id)
-        };
+    /// The class-likes that win over a default one, spec section 23: the ones the project's files declare, `declared`,
+    /// each by its name as written and whether it is PHP#, and the standard library's, from its codex.
+    fn namespace_classes_of(&self, declared: impl IntoIterator<Item = (Word, bool)>) -> NamespaceClasses {
+        let library = self.library.iter().flat_map(|library| declared_in(&library.metadata));
 
-        NamespaceClasses::new(
-            self.codebase
-                .class_likes
-                .values()
-                .filter(|class_like| kept(&class_like.span.file_id))
-                .chain(scans.iter().flat_map(|((_, metadata, _, _), _)| metadata.class_likes.values()))
-                .map(|class_like| (class_like.original_name, class_like.flags.is_sharp())),
-        )
+        NamespaceClasses::new(declared.into_iter().chain(library))
     }
 
     fn extern_namespaces_changed<Snapshot>(
@@ -4489,6 +4494,18 @@ fn scan_file(
     }
 
     Ok((metadata, codebase_scan, resolved_names.namespace_classes().map(mago_word::word).collect(), reached))
+}
+
+/// Each class-like `metadata` declares, by its name as written and whether it is PHP#, in order.
+fn declared_in(metadata: &CodebaseMetadata) -> Vec<(Word, bool)> {
+    let mut declared: Vec<(Word, bool)> = metadata
+        .class_likes
+        .values()
+        .map(|class_like| (class_like.original_name, class_like.flags.is_sharp()))
+        .collect();
+    declared.sort_unstable();
+
+    declared
 }
 
 /// Writes again the payload of each selected file whose attributes hold a PHP# member read, against the merged scan of
@@ -7067,6 +7084,32 @@ mod tests {
         assert_eq!(errors(&service), 1, "`Math` names no class again");
         assert_eq!(service.analyzed_files, HashSet::from_iter([page_id]), "App.Math is deleted");
         assert_matches_full(&service, &db, "App.Math is deleted");
+    }
+
+    /// An edit keeps the class-likes that win over a default one as an analysis of the edited tree from scratch finds
+    /// them: the standard library's, from its codex, and a project's polyfill of a built-in class, whose name the
+    /// built-in keeps in the codebase.
+    #[test]
+    fn an_edit_keeps_the_namespace_classes_an_analysis_from_scratch_finds() {
+        let mut library = make_library_watch_service(&make_library_database(vec![]));
+        library.analyze().expect("The library's analysis failed.");
+        let codex = Arc::new(library.library_codex(|issues| issues).expect("The library's codex failed."));
+        let analyzed = |db: &Database<'_>| {
+            let mut service = make_library_watch_service(db).with_library(Some(Arc::clone(&codex)));
+            service.analyze().expect("Full analysis failed.");
+
+            service
+        };
+        let page = "namespace App;\n\npublic class Page\n{\n    public int top() => 1;\n}\n";
+        let polyfill = "<?php\n\nif (!class_exists('ValueError')) {\n    class ValueError extends Error {}\n}\n";
+        let mut db = make_database(vec![("src/Page.sharp", page), ("src/polyfill.php", polyfill)]);
+        let mut service = analyzed(&db);
+
+        db.update(FileId::new(b"src/Page.sharp"), Cow::Owned(page.replace("=> 1", "=> 2").into_bytes()));
+        service.update_database(db.read_only());
+        service.analyze_incremental(None).expect("Incremental analysis failed.");
+
+        assert_eq!(service.namespace_classes, analyzed(&db).namespace_classes);
     }
 
     /// An extension member changes what a call of a member of its name means in any file, so adding or deleting one
