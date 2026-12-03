@@ -54,6 +54,7 @@ use crate::error::AnalysisError;
 use crate::expression::call::static_method_call::analyze_static_method_call;
 use crate::expression::composite_string::TextMethodFault;
 use crate::expression::composite_string::text_method_fault;
+use crate::external::Listing;
 use crate::plugin::hook::StaticCall;
 use crate::resolver::extension::collection_member_hiding;
 use crate::statement::attributes::AttributeTarget;
@@ -386,8 +387,8 @@ fn analyze_method<'ctx, 'ast, 'arena>(
     }
 
     if context.dialect.is_sharp() {
-        check_interop_name(context, class_like_metadata.name, method_metadata, IMPORT, "Import");
-        check_interop_name(context, class_like_metadata.name, method_metadata, EXPORT, "Export");
+        check_interop_name(context, artifacts, class_like_metadata.name, method_metadata, IMPORT, "Import");
+        check_interop_name(context, artifacts, class_like_metadata.name, method_metadata, EXPORT, "Export");
     }
 
     if context.dialect.is_sharp() && matches!(method.body, MethodBody::Abstract(_)) {
@@ -896,9 +897,11 @@ fn interop_name<'method>(
 
 /// Refuses `[{label}]`, the interop attribute `mark`, spec section 23, on `method` when its argument is no string literal,
 /// or when another method of the project carries it with the same name, which PHP, whose function names ignore case,
-/// reads as the same function. The refusal names every such method.
+/// reads as the same function. The refusal names every such method. The file reads the methods that carry the name, so
+/// it is analyzed again when one joins or leaves them.
 fn check_interop_name(
     context: &mut Context<'_, '_>,
+    artifacts: &mut AnalysisArtifacts,
     class: Word,
     method: &FunctionLikeMetadata,
     mark: &str,
@@ -919,6 +922,7 @@ fn check_interop_name(
 
         return;
     };
+    artifacts.listings.insert(Listing::InteropNamesakes(attribute.name, name));
     let mut others: Vec<String> = context
         .codebase
         .interop_namesakes(attribute.name, name)

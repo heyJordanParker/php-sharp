@@ -2472,6 +2472,7 @@ fn listing_name(listing: &Listing) -> Vec<u8> {
         Listing::Namespace(namespace) => [b"namespace ", namespace.as_bytes()].concat(),
         Listing::Methods(search) => [b"methods ", search.as_bytes()].concat(),
         Listing::InitialValues => b"initial values".to_vec(),
+        Listing::InteropNamesakes(mark, name) => [b"namesakes of ", mark.as_bytes(), b" ", name.as_bytes()].concat(),
     }
 }
 
