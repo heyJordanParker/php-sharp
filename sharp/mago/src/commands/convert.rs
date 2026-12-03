@@ -718,7 +718,7 @@ impl<'configuration> Session<'configuration> {
         stamps.load(self.server.database().files());
         let ((compilations, _), _) = self.server.compile(
             Folder {
-                last: &CompiledFiles::default(),
+                last: CompiledFiles::default(),
                 compiled: &|_| Ok(None),
                 intact: &mut |_| false,
                 write: &|_, _| (),

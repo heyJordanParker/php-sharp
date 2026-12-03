@@ -650,7 +650,7 @@ fn compiled_consumer(
     let ((compiled, _), _) = incremental
         .compile(
             Folder {
-                last: &CompiledFiles::default(),
+                last: CompiledFiles::default(),
                 compiled: &|_| Ok(None),
                 intact: &mut |_| false,
                 write: &|_, bytes| bytes,

@@ -1141,7 +1141,7 @@ fn write_hosts_folder(
             host_write(root, folder, sources),
         );
         server.compile(
-            Folder { last: last_compiled, compiled: &compiled, intact: &mut intact, write: &write },
+            Folder { last: std::mem::take(last_compiled), compiled: &compiled, intact: &mut intact, write: &write },
             None,
             |path| {
                 let input = remembered(path)?;
@@ -1625,7 +1625,7 @@ fn write_hosts_reach(
     let printing = std::panic::take_hook();
     std::panic::set_hook(Box::new(|panic| tracing::debug!("{panic}")));
     let compilations = server.compile(
-        Folder { last: &CompiledFiles::default(), compiled: &compiled, intact: &mut |_: &File| false, write: &write },
+        Folder { last: CompiledFiles::default(), compiled: &compiled, intact: &mut |_: &File| false, write: &write },
         None,
         |path| stamps.stamp(path),
         |_, _, _| Ok(Default::default()),
@@ -2716,8 +2716,9 @@ fn compiled(
             hosts_record
         });
 
-        (hosts, previous, last, record, hashes)
+        ((hosts, previous, record, hashes), last)
     });
+    let (hosts, hosts_last) = hosts.unzip();
 
     let database = orchestrator.load_listed(workspace, &listing)?.into_static();
     let loaded_files = (keeping == Keeping::Files).then(|| database.clone());
@@ -2875,10 +2876,12 @@ fn compiled(
             host_write(&root, &hosts.folder, &sources),
         )
     });
-    let hosts_folder = hosts
-        .as_ref()
-        .zip(hosts_files.as_mut())
-        .map(|((_, _, last, ..), (compiled, intact, write))| Folder { last, compiled, intact, write });
+    let hosts_folder = hosts_last.zip(hosts_files.as_mut()).map(|(last, (compiled, intact, write))| Folder {
+        last,
+        compiled,
+        intact,
+        write,
+    });
     // A file whose errors the lowering does not survive is refused in the hosts' folder, whatever panic message its
     // lowering printed.
     let printing = hosts_folder.is_some().then(|| {
@@ -2887,7 +2890,7 @@ fn compiled(
         printing
     });
     let compilations = server.compile(
-        Folder { last: &last, compiled: &compiled, intact: &mut intact, write: &write },
+        Folder { last, compiled: &compiled, intact: &mut intact, write: &write },
         hosts_folder,
         recording_stamp(&stamps, &stamped),
         |translations, reach, errored| {
@@ -3100,7 +3103,7 @@ fn compiled(
     let listed = inputs.iter().map(|input| recorded(&input.path, Some(input)));
     // A current hosts' folder keeps the record the lock read, and a stale one the record this compile writes there.
     let mut hosts_recorded = held.as_ref().and_then(|(.., recorded)| *recorded).filter(|_| hosts.is_none());
-    if let (Some((hosts, previous, _, record, mut hashes)), Some(compiled), Some(stamped)) =
+    if let (Some((hosts, previous, record, mut hashes)), Some(compiled), Some(stamped)) =
         (hosts, hosts_compiled, hosts_stamped)
     {
         let folder = &hosts.folder;
