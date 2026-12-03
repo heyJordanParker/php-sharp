@@ -1,0 +1,5 @@
+a: [1]
+b: []
+[1] is Map<string, Any?>: false
+[1] is Map<int, Any?>: true
+['42' => true] is Map<string, bool>: true

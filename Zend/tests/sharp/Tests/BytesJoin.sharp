@@ -1,0 +1,23 @@
+namespace Tests;
+
+import Demo.JoinedBytes;
+import Sharp.IO.Console;
+
+// a + b joins two Bytes, spec section 18: the bytes of a followed by those of b.
+public class BytesJoin
+{
+    public BytesJoin(private Console console) { }
+
+    public void main()
+    {
+        const joined = JoinedBytes.joined();
+        this.console.writeLine(`array(${joined.count()}) {`);
+        int index = 0;
+        for (const value of joined) {
+            this.console.writeLine(`  [${index}]=>`);
+            this.console.writeLine(`  int(${value})`);
+            index++;
+        }
+        this.console.writeLine("}");
+    }
+}

@@ -1,0 +1,7 @@
+list is List: true
+map is Map: true
+map is List: false
+list loop: 1
+map loop: ["a",1]
+parameter: a Map: a=1, b=2
+decoded is Map: true

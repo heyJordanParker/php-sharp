@@ -1,0 +1,18 @@
+namespace Tests;
+
+import FixedStrings.Weights;
+import Sharp.IO.Console;
+
+// A constant written as a template or a + join of literals and constants holds the text it joins, spec section 24, as
+// a template of constants written in a body does.
+public class FixedStrings
+{
+    public FixedStrings(private Console console) { }
+
+    public void main()
+    {
+        for (const text of Weights.texts()) {
+            this.console.writeLine(text);
+        }
+    }
+}

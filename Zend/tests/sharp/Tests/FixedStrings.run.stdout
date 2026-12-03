@@ -1,0 +1,4 @@
+1.0 / 3 as weight
+0.5 / COUNT(*) OVER (PARTITION BY order_id)
+1.0 / COUNT(*) OVER (PARTITION BY order_id)
+3 rows

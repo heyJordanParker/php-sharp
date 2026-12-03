@@ -1,0 +1,18 @@
+namespace Tests;
+
+import Demo.Backing;
+import Sharp.IO.Console;
+
+// A struct backed by a built-in type is stored as its value, and reading it back runs its constructor, which may refuse
+// it.
+public class BackedStructStoredValue
+{
+    public BackedStructStoredValue(private Console console) { }
+
+    public void main()
+    {
+        for (const answer of Backing.answers()) {
+            this.console.writeLine(answer);
+        }
+    }
+}
