@@ -454,7 +454,7 @@ def runtime():
     return ["", f"Runtime, CPU per request and total RAM, goal {read['goal']['server']}'s {goal} µs and {ram_goal}", *rows]
 
 
-def report(measured=None):
+def report(measured=None, lane_rows=None):
     """The status box and block every reply opens with, whole: disk, both bars, each target and each lane, from
     `measured`, the tick's own targets() output, so a tick counts its targets once: counting them twice took the
     tick's hook to 24 s and wrote two history rows a tick (11-30)."""
@@ -462,11 +462,11 @@ def report(measured=None):
     # on 12-01 the lanes moved about 20 GB to the Studio's Trash every 10 minutes, faster than a report's run emptied it.
     began = time.time()
     archive_finished()
-    # targets.py waits on GitHub and git, and lanes() on the disk, so they run at once.
+    # targets.py waits on GitHub and git, and lanes() on the disk, so they run at once; a tick passes both in.
     with concurrent.futures.ThreadPoolExecutor(2) as pool:
-        lanes_f = pool.submit(lanes)
+        lanes_f = pool.submit(lanes) if lane_rows is None else None
         out = measured if measured is not None else targets()
-        lane_rows = lanes_f.result()
+        lane_rows = lanes_f.result() if lanes_f else lane_rows
     if out.startswith("TICK INPUT MISSING"):
         return out
     lines = out.splitlines()
@@ -597,16 +597,27 @@ def main():
                 bench = fh.read().strip()
         except OSError as error:
             bench = f"SPEED NUMBERS: ~/.claude/orchestrate/php-sharp/bench.md could not be read: {error}."
-        measured = targets()
-        project = os.environ.get("CLAUDE_PROJECT_DIR") or event.get("cwd", "")
-        stale = ("" if prompt == TICK else
-                 "TICK INPUT STALE: this tick's prompt is more than its name. Recreate the tick: `CronList`, "
-                 "`CronDelete` the job, then `CronCreate` at `7,37 * * * *` with exactly what "
-                 "`python3 .claude/hooks/maintain_tick.py cron-prompt` prints.\n\n")
-        context = f"{stale}{mods_off(event.get('session_id', ''))}{reviews()}{unread()}{retro()}{unworked(measured)}{lanes()}\n\n{measured}\n\n{speed_entries(measured)}\n{backlog()}\n{upstream_engine()}\n\n{bench}"
-        # The language owner, 11-29: the status and its bars reach him on every tick by themselves, so the report goes
-        # to him as the hook's systemMessage, which Claude Code shows the person, besides the maintainer's context.
-        json.dump({"systemMessage": report(measured), "hookSpecificOutput": {"hookEventName": hook, "additionalContext": context}},
+        # Each part waits on GitHub, git, cmod or the disk on its own, so they run at once: one after another they took
+        # 44 to 49 s at 16:3xZ on 12-03, past Claude Code's 60 s hook limit under load, and ticks ran with no status (the
+        # language owner: "your maintain ticks are timing out. not acceptable."). backlog() and archive_finished() rewrite
+        # intake.md, so they run before anything that reads it.
+        with concurrent.futures.ThreadPoolExecutor(8) as pool:
+            measured_f = pool.submit(targets)
+            reviews_f, unread_f, lanes_f = pool.submit(reviews), pool.submit(unread), pool.submit(lanes)
+            mods_f = pool.submit(mods_off, event.get("session_id", ""))
+            archive_finished()
+            kept = backlog()
+            upstream_f = pool.submit(upstream_engine)
+            measured, lane_rows = measured_f.result(), lanes_f.result()
+            stale = ("" if prompt == TICK else
+                     "TICK INPUT STALE: this tick's prompt is more than its name. Recreate the tick: `CronList`, "
+                     "`CronDelete` the job, then `CronCreate` at `7,37 * * * *` with exactly what "
+                     "`python3 .claude/hooks/maintain_tick.py cron-prompt` prints.\n\n")
+            # The language owner, 11-29: the status and its bars reach him on every tick by themselves, so the report goes
+            # to him as the hook's systemMessage, which Claude Code shows the person, besides the maintainer's context.
+            shown = report(measured, lane_rows)
+            context = f"{stale}{mods_f.result()}{reviews_f.result()}{unread_f.result()}{retro()}{unworked(measured)}{lane_rows}\n\n{measured}\n\n{speed_entries(measured)}\n{kept}\n{upstream_f.result()}\n\n{bench}"
+        json.dump({"systemMessage": shown, "hookSpecificOutput": {"hookEventName": hook, "additionalContext": context}},
                   sys.stdout)
         return 0
     else:
