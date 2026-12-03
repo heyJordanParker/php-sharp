@@ -31,9 +31,9 @@ declare(strict_types=1);
  * interleaving decides which check elaborates a theorem first and the heartbeats are exact: a cold `compile` gives each
  * law's heartbeats and their sum, a no-change `compile` and an `analyze` after a newline is appended to the first
  * .sharp file under app/, by sorted path, give the instructions they retire. The edit's run also gives its user plus
- * system CPU-seconds and its peak memory, from the same `/usr/bin/time -l` on macOS, which --write writes as cpu_s and
- * peak_mib, and the edit targets of the speed loop read. --baseline compares with what the same project wrote, by the
- * thresholds above, the no-change compile's instructions as the edit's. Each run's wall time prints beside the counts,
+ * system CPU-seconds and its peak memory footprint, from the same `/usr/bin/time -l` on macOS, which --write writes as
+ * cpu_s and peak_mib, and the edit targets of the speed loop read. --baseline compares with what the same project
+ * wrote, by the thresholds above, the no-change compile's instructions as the edit's. Each run's wall time prints beside the counts,
  * and nothing compares it. Then it appends a newline to the same file five times more, and after each runs
  * `mago compile` as a user does, on every thread with every extension host and its laws, on the warm cache: the median
  * of their wall times prints as the edit to feedback, which --write writes as wall_s.
@@ -190,7 +190,7 @@ function measure_project(string $mago, string $folder, string $root): array
     file_put_contents($sharp, "\n", FILE_APPEND);
     $started = microtime(true);
     $edit = counted($mago, ['--threads', '1', 'analyze'], $project, $environment);
-    printf("edit of %s: %s instructions, %s CPU-s, %s MiB peak, %.1f s\n", substr($sharp, strlen($project) + 1),
+    printf("edit of %s: %s instructions, %s CPU-s, %s MiB peak footprint, %.1f s\n", substr($sharp, strlen($project) + 1),
         number_format($edit['instructions']), $edit['cpu_s'] ?? 'no', $edit['peak_mib'] ?? 'no', microtime(true) - $started);
 
     /** @var list<float> $rounds */
@@ -324,8 +324,10 @@ function run_mago(string $mago, array $arguments, string $folder, array $environ
 /**
  * Runs `mago $arguments` in `$folder` under the platform's instruction counter, and gives the instructions mago's own
  * process retired: cachegrind's "I refs" on Linux, and `/usr/bin/time -l`'s "instructions retired" on macOS. On macOS
- * the same report gives the run's user plus system CPU-seconds and its peak memory in MiB, which cachegrind's emulation
- * would distort, so on Linux both are null.
+ * the same report gives the run's user plus system CPU-seconds and its peak memory footprint in MiB, the memory macOS
+ * charges the process. The maximum resident set also counts the clean pages mimalloc gave back, which macOS leaves
+ * resident until it needs them, and the footprint doesn't. Cachegrind's emulation would distort both, so on Linux both
+ * are null.
  *
  * @return array{instructions: int, cpu_s: ?float, peak_mib: ?float}
  */
@@ -343,9 +345,9 @@ function counted(string $mago, array $arguments, string $folder, array $environm
     }
     $measured = ['instructions' => (int) str_replace(',', '', $match[1]), 'cpu_s' => null, 'peak_mib' => null];
     if (!$linux && preg_match('/([\d.]+)\s+user\s+([\d.]+)\s+sys/', $log, $times) === 1
-        && preg_match('/^\s*(\d+)\s+maximum resident set size/m', $log, $resident) === 1) {
+        && preg_match('/^\s*(\d+)\s+peak memory footprint/m', $log, $footprint) === 1) {
         $measured['cpu_s'] = round((float) $times[1] + (float) $times[2], 2);
-        $measured['peak_mib'] = round((int) $resident[1] / 1048576, 1);
+        $measured['peak_mib'] = round((int) $footprint[1] / 1048576, 1);
     }
 
     return $measured;
