@@ -1306,6 +1306,7 @@ fn write_hosts(
     written.extend(record.as_ref().and_then(Record::marker_path));
     written.insert(folder.join(COMPILE_LOCK));
     written.insert(folder.join(OBJECTS));
+    written.insert(folder.join(ROOT));
     let deleted = delete_all_but(folder, &written, &folder.join(PACKAGE_FOLDER))?;
     hashes.record = match record {
         Some(record) => {
