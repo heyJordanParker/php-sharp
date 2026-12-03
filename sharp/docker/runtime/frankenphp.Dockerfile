@@ -335,7 +335,7 @@ WORKDIR /usr/local/src/watcher
 RUN set -eux; \
 	# -Wno-error=use-after-free: GCC 12 on Bookworm i386 emits a spurious warning in libstdc++ basic_string.h
 	cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-Wno-error=use-after-free"; \
-	cmake --build build; \
+	cmake --build build --parallel "$(nproc)"; \
 	cmake --install build; \
 	ldconfig
 
