@@ -717,7 +717,8 @@ jobs:
       GOLANG_IMAGE: ghcr.io/heyjordanparker/golang:1.27-trixie
     steps:
       # As CHANGES' checkout explains. The test binaries read their fixtures under sharp/mago and sharp/composer's
-      # library, sharp/bin/test slices them by sharp/baseline/seconds, and they run in the sharp/docker image.
+      # library, and mago's outline test outlines one file of the PHP# suite. sharp/bin/test slices them by
+      # sharp/baseline/seconds, and they run in the sharp/docker image.
       - name: git checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -732,6 +733,7 @@ jobs:
             /sharp/docker/tools/Dockerfile
             /sharp/mago/
             /sharp/composer/
+            /Zend/tests/sharp/Generics/Catalog.sharp
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       - *log-in-to-ghcr
