@@ -1,0 +1,3 @@
+# typos, which sharp/bin/check mago-checks runs on php-http's own sources, never on the crates it vendors.
+[files]
+extend-exclude = ["vendor/"]
