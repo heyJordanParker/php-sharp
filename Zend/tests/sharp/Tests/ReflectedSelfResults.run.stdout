@@ -1,0 +1,12 @@
+copy(): SelfResults.Base
+maybe(): SelfResults.Base?
+all(): List<SelfResults.Base>
+copy(): SelfResults.Sub
+maybe(): SelfResults.Sub?
+all(): List<SelfResults.Sub>
+array(2) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(true)
+}

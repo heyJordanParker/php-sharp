@@ -1,0 +1,21 @@
+namespace Tests;
+
+import Matched.Checks;
+import Sharp.IO.Console;
+
+// x is int? matches an int or null, not binds tighter than or, and a match statement takes expression arms.
+public class PatternRulings
+{
+    public PatternRulings(private Console console) { }
+
+    public void main()
+    {
+        for (const matched of [Checks.maybe(1), Checks.maybe(null), Checks.maybe("1")]) {
+            this.console.writeLine(`bool(${matched})`);
+        }
+        for (const matched of [Checks.other("a"), Checks.other(5), Checks.other(6)]) {
+            this.console.writeLine(`bool(${matched})`);
+        }
+        this.console.writeLine(`${Checks.noted(0)} ${Checks.noted(1)}`);
+    }
+}

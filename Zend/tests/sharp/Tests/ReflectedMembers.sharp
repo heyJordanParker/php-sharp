@@ -1,0 +1,49 @@
+namespace Tests;
+
+import ReflectedMembers.Report;
+import Sharp.IO.Console;
+
+// Reflection reads and writes a static through its Property and invokes a static method with no receiver, creates an
+// object from a class value and refuses arguments its constructor does not take, reads whether a late property holds a
+// value, gives a computed and an observed property's accessors, which invoke as a read and a write, and none for a
+// stored one, and each reflection member value keys a Map and joins a Set as the member it reflects, whenever
+// reflection read it, a static that runs accessors is listed, read and written through them as a direct use reaches
+// it, and a non-constant initial value is a default each read evaluates anew.
+public class ReflectedMembers
+{
+    public ReflectedMembers(private Console console) { }
+
+    public void main()
+    {
+        this.dump(Report.statics(), "");
+        this.dump(Report.created(), "");
+        this.dump(Report.initialized(), "");
+        this.dump(Report.accessors(), "");
+        this.dump(Report.keys(), "");
+        this.dump(Report.staticAccessors(), "");
+        this.dump(Report.defaults(), "");
+    }
+
+    // Prints `value` as PHP's var_dump does, each line after `indent`.
+    private void dump(Any? value, string indent)
+    {
+        if (value is List<Any?> items) {
+            this.console.writeLine(`${indent}array(${items.count()}) {`);
+            int index = 0;
+            for (const item of items) {
+                this.console.writeLine(`${indent}  [${index}]=>`);
+                this.dump(item, `${indent}  `);
+                index++;
+            }
+            this.console.writeLine(`${indent}}`);
+        } else if (value is bool flag) {
+            this.console.writeLine(`${indent}bool(${flag})`);
+        } else if (value is int number) {
+            this.console.writeLine(`${indent}int(${number})`);
+        } else if (value is string text) {
+            this.console.writeLine(`${indent}string(${text.length()}) "${text}"`);
+        } else if (value == null) {
+            this.console.writeLine(`${indent}NULL`);
+        }
+    }
+}

@@ -1,0 +1,24 @@
+namespace Tests;
+
+import App.Probe.TypeParameterTests;
+import Sharp.IO.Console;
+
+// `value is T` on a type parameter tests the value against the call's type argument: an int is an int and no string, a
+// List<int> is no List<string>, and null is an int? but no int.
+public class TypeTestIsTypeParameter
+{
+    public TypeTestIsTypeParameter(private Console console) { }
+
+    public void main()
+    {
+        const results = TypeParameterTests.run();
+        this.console.writeLine(`array(${results.count()}) {`);
+        int index = 0;
+        for (const result of results) {
+            this.console.writeLine(`  [${index}]=>`);
+            this.console.writeLine(`  bool(${result})`);
+            index++;
+        }
+        this.console.writeLine("}");
+    }
+}

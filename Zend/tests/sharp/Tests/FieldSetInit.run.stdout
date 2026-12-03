@@ -1,0 +1,4 @@
+before: false
+x
+Error: `set` writes the storage of Fields\Notice::$key, which `init` lets the object's creation write once, and it holds a value
+TypeError: Cannot assign int to property Fields\Notice::$key of type string

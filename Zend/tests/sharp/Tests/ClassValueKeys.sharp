@@ -1,0 +1,17 @@
+namespace Tests;
+
+import ClassKeys.Registry;
+import Sharp.IO.Console;
+
+// A class value keys a Map and joins a Set by its whole type, so two type arguments of one class are two keys.
+public class ClassValueKeys
+{
+    public ClassValueKeys(private Console console) { }
+
+    public void main()
+    {
+        this.console.writeLine(Registry.handlers());
+        this.console.writeLine(`${Registry.kinds()}`);
+        this.console.writeLine(`bool(${Registry.found()})`);
+    }
+}

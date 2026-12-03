@@ -1,0 +1,44 @@
+namespace Tests;
+
+import Fields.Report;
+import Sharp.IO.Console;
+
+// Class<T>.fields() lists each field and each closed accessor-less auto-property's storage, and no other property,
+// properties() lists no field, and a Field reads and writes the storage as a direct use from the calling code would,
+// and refuses an `init` storage that holds a value.
+public class FieldReflection
+{
+    public FieldReflection(private Console console) { }
+
+    public void main()
+    {
+        this.dump(Report.listed(), "");
+        this.dump(Report.facts(), "");
+        this.dump(Report.own(), "");
+        this.dump(Report.autoProperty(), "");
+        this.dump(Report.refused(), "");
+    }
+
+    // Prints `value` as PHP's var_dump does, each line after `indent`.
+    private void dump(Any? value, string indent)
+    {
+        if (value is List<Any?> items) {
+            this.console.writeLine(`${indent}array(${items.count()}) {`);
+            int index = 0;
+            for (const item of items) {
+                this.console.writeLine(`${indent}  [${index}]=>`);
+                this.dump(item, `${indent}  `);
+                index++;
+            }
+            this.console.writeLine(`${indent}}`);
+        } else if (value is bool flag) {
+            this.console.writeLine(`${indent}bool(${flag})`);
+        } else if (value is int number) {
+            this.console.writeLine(`${indent}int(${number})`);
+        } else if (value is string text) {
+            this.console.writeLine(`${indent}string(${text.length()}) "${text}"`);
+        } else if (value == null) {
+            this.console.writeLine(`${indent}NULL`);
+        }
+    }
+}

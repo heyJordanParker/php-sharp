@@ -1,0 +1,7 @@
+direct: a,b
+generic: a,b
+as: a,b, empty:not a map and a list
+bool(true)
+bool(true)
+int(2)
+int(2)

@@ -1,0 +1,28 @@
+namespace Tests;
+
+import App.Probe.Printer;
+import App.Probe.Shapes;
+import Sharp.IO.Console;
+
+// Class<T>.properties() gives every property a class declares, one of a union of scalars and of a nullable union
+// included, with the class value of its type, and a generic type keeps its type arguments.
+public class ClassPropertiesShapes
+{
+    public ClassPropertiesShapes(private Console console) { }
+
+    public void main()
+    {
+        for (const line of Printer.describe(typeof(Shapes))) {
+            this.console.writeLine(line);
+        }
+        const compared = Printer.compare();
+        this.console.writeLine(`array(${compared.count()}) {`);
+        int index = 0;
+        for (const same of compared) {
+            this.console.writeLine(`  [${index}]=>`);
+            this.console.writeLine(`  bool(${same})`);
+            index++;
+        }
+        this.console.writeLine("}");
+    }
+}

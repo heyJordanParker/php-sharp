@@ -1,0 +1,18 @@
+namespace Tests;
+
+import Sharp.IO.Console;
+import Titles.Report;
+
+// nameof gives a method's name and a class's own name, and Class<T>.name() gives a type's full name as PHP# writes it,
+// with dots.
+public class NamesOfMembersAndClasses
+{
+    public NamesOfMembersAndClasses(private Console console) { }
+
+    public void main()
+    {
+        for (const name of new Report().names()) {
+            this.console.writeLine(name);
+        }
+    }
+}

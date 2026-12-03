@@ -1,0 +1,24 @@
+namespace Tests;
+
+import Sharp.IO.Console;
+import TypeTests.TypeTests as Tested;
+
+// `is`, `as` and `match` test a tuple's count and element types, a class value's class and an object, alone or in a
+// union. The tests run 100 rounds, so the engine's optimized code gives the same results as the first round.
+public class TypeTests
+{
+    public TypeTests(private Console console) { }
+
+    public void main()
+    {
+        List<bool> results = [];
+        for (int round = 0; round < 100; round++) {
+            results = Tested.tested();
+        }
+        int index = 0;
+        for (const result of results) {
+            this.console.writeLine(`${index}: ${result}`);
+            index++;
+        }
+    }
+}
