@@ -1,6 +1,7 @@
 //! Database loader for scanning and loading project files.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::collections::hash_map::Entry;
 use std::ffi::OsString;
 use std::path::Component;
@@ -12,7 +13,6 @@ use foldhash::HashMap;
 use foldhash::HashSet;
 use globset::GlobSet;
 use rayon::prelude::*;
-use walkdir::WalkDir;
 
 use crate::Database;
 use crate::DatabaseConfiguration;
@@ -25,6 +25,8 @@ use crate::file::FileId;
 use crate::file::FileType;
 use crate::file::FolderNamespace;
 use crate::file::nanos_since_epoch;
+use crate::filesystem;
+use crate::filesystem::Filesystem;
 use crate::matcher::build_glob_set;
 use crate::utils::bytes_to_os_str;
 use crate::utils::bytes_to_path;
@@ -92,7 +94,7 @@ impl<'config> DatabaseLoader<'config> {
     /// - A file exceeds the maximum supported size
     #[inline]
     pub fn load(self) -> Result<Database<'config>, DatabaseError> {
-        let listing = self.list()?;
+        let listing = self.list(&ListedFolders::default())?;
 
         self.load_listed(&listing)
     }
@@ -101,30 +103,37 @@ impl<'config> DatabaseLoader<'config> {
     /// file is read, and reads none of them. A caller that keeps a record of each file's status, as `mago compile`
     /// does, reads it from the listing, so the walk that finds the files is the one the load reads them from.
     ///
+    /// Each folder the walk reaches whose status is the one `last` holds for it keeps the entries `last` holds, as an
+    /// edit of a file's bytes changes no folder's entries, and every other folder is read. The listing holds each
+    /// folder the walk read or kept, for the next walk's `last`.
+    ///
     /// # Errors
     ///
     /// Returns a [`DatabaseError`] if an `excludes` or a `paths` glob pattern is invalid.
-    pub fn list(&self) -> Result<Listing, DatabaseError> {
+    pub fn list(&self, last: &ListedFolders) -> Result<Listing, DatabaseError> {
         let extensions_set: HashSet<OsString> =
             self.configuration.extensions.iter().map(|s| bytes_to_os_str(s.as_ref()).into_owned()).collect();
         let glob_excludes = self.glob_excludes()?;
         let excluded_folders = ExcludedFolders::from_configuration(&self.configuration)?;
-        let list =
-            |roots, file_type| self.list_paths(roots, file_type, &extensions_set, &glob_excludes, &excluded_folders);
+        let list_tier = |roots, file_type| {
+            self.list_paths(roots, file_type, &extensions_set, &glob_excludes, &excluded_folders, last)
+        };
         let (host, (vendored, patch)) = rayon::join(
-            || list(&self.configuration.paths, FileType::Host),
+            || list_tier(&self.configuration.paths, FileType::Host),
             || {
                 rayon::join(
-                    || list(&self.configuration.includes, FileType::Vendored),
-                    || list(&self.configuration.patches, FileType::Patch),
+                    || list_tier(&self.configuration.includes, FileType::Vendored),
+                    || list_tier(&self.configuration.patches, FileType::Patch),
                 )
             },
         );
-        let mut files = host?;
-        files.extend(vendored?);
-        files.extend(patch?);
+        let (mut files, mut folders) = host?;
+        for (more_files, more_folders) in [vendored?, patch?] {
+            files.extend(more_files);
+            folders.extend(more_folders);
+        }
 
-        Ok(Listing { workspace: excluded_folders.workspace, files })
+        Ok(Listing { workspace: excluded_folders.workspace, files, folders })
     }
 
     /// Reads the files `listing` names, as [`Self::list`] gave it, into the database, with the files in memory.
@@ -280,7 +289,8 @@ impl<'config> DatabaseLoader<'config> {
     /// root that names a file, whatever its extension, each file of one of `extensions` a root folder holds below a
     /// folder `excluded_folders` doesn't hold, and each file a glob pattern matches. A file `glob_excludes` matches or
     /// an `excludes` path holds is left out. Each listed file carries the specificity of its root, for conflict
-    /// resolution, and its metadata, read before any file is.
+    /// resolution, and its metadata, read before any file is. The walk follows links, and gives each folder it reached
+    /// with its entries, kept from `last` while the folder's status is the one `last` holds, as [`Self::list`] says.
     fn list_paths(
         &self,
         roots: &[Cow<'config, [u8]>],
@@ -288,10 +298,10 @@ impl<'config> DatabaseLoader<'config> {
         extensions: &HashSet<OsString>,
         glob_excludes: &GlobSet,
         excluded_folders: &ExcludedFolders,
-    ) -> Result<Vec<Listed>, DatabaseError> {
-        // Canonicalize the workspace once.  All WalkDir roots are canonicalized
-        // before traversal so their paths inherit the canonical prefix without
-        // any per-file syscalls.
+        last: &ListedFolders,
+    ) -> Result<(Vec<Listed>, ListedFolders), DatabaseError> {
+        // Canonicalize the workspace once. Every walked root is canonicalized before the walk, so the paths below it
+        // inherit the canonical prefix without any per-file syscalls.
         let canonical_workspace = &excluded_folders.workspace;
         let canonical_excludes = &excluded_folders.paths;
 
@@ -299,6 +309,7 @@ impl<'config> DatabaseLoader<'config> {
         // discovered by walking a configured directory. Such paths bypass the extension filter.
         let mut paths_to_process: Vec<(PathBuf, PathBuf, usize, bool)> = Vec::new();
         let mut directory_roots: Vec<(PathBuf, PathBuf, usize)> = Vec::new();
+        let mut roots_reader = FolderReader::new(last);
 
         for root in roots {
             // Check if this is a glob pattern (contains glob metacharacters).
@@ -359,23 +370,27 @@ impl<'config> DatabaseLoader<'config> {
                     continue;
                 }
 
-                for entry in WalkDir::new(&canonical_root).follow_links(true).max_depth(1) {
-                    match entry {
-                        Ok(entry) => {
-                            if entry.depth() == 0 {
-                                continue;
-                            }
-
-                            let real = real_path(&entry, &[]);
-                            if entry.file_type().is_dir() {
-                                if !excluded_folders.contains(entry.path()) {
-                                    directory_roots.push((entry.into_path(), real, specificity));
-                                }
-                            } else {
-                                paths_to_process.push((entry.into_path(), real, specificity, false));
-                            }
+                let entries = match roots_reader.entries(&canonical_root) {
+                    Ok(entries) => entries,
+                    Err(error) => {
+                        warn_walk_error(&canonical_root, &error);
+                        continue;
+                    }
+                };
+                for (path, kind) in entries {
+                    let Some(is_folder) = followed_is_folder(&path, kind) else {
+                        continue;
+                    };
+                    let is_link = kind == EntryKind::Link;
+                    let real = real_path(&path, is_link, &[]);
+                    if is_folder {
+                        if is_link && real == canonical_root {
+                            warn_link_loop(&path, &canonical_root);
+                        } else if !excluded_folders.contains(&path) {
+                            directory_roots.push((path, real, specificity));
                         }
-                        Err(err) => warn_walk_error(&err, canonical_root.as_path()),
+                    } else {
+                        paths_to_process.push((path, real, specificity, false));
                     }
                 }
             }
@@ -425,57 +440,43 @@ impl<'config> DatabaseLoader<'config> {
                 directory_roots
                     .into_par_iter()
                     .map(|(root, real_root, specificity)| {
-                        let walker = WalkDir::new(&root).follow_links(true).into_iter().filter_entry(|entry| {
-                            entry.depth() == 0
-                                || !entry.file_type().is_dir()
-                                || !excluded_folders.contains(entry.path())
-                        });
-                        // Each linked folder of the walk with its real path, so a file below one names its real path.
-                        let mut links: Vec<(PathBuf, PathBuf)> = Vec::new();
-                        if real_root != root {
-                            links.push((root.clone(), real_root));
-                        }
-
+                        let mut reader = FolderReader::new(last);
                         let mut files = Vec::new();
-                        for entry in walker {
-                            match entry {
-                                Ok(entry) if entry.file_type().is_dir() => {
-                                    if entry.depth() > 0 && entry.path_is_symlink() {
-                                        links.push((entry.path().to_path_buf(), real_path(&entry, &links)));
-                                    }
-                                }
-                                Ok(entry) if is_listed(entry.path(), false) => {
-                                    let real = real_path(&entry, &links);
-                                    let metadata = entry.metadata().ok();
-                                    if let Some(listed) =
-                                        list_path((entry.into_path(), real, specificity, false), metadata)
-                                    {
-                                        files.push(listed);
-                                    }
-                                }
-                                Ok(_) => {}
-                                Err(err) => warn_walk_error(&err, root.as_path()),
+                        reader.walk(&root, real_root, excluded_folders, &mut |path, real, is_link| {
+                            if !is_listed(path, false) {
+                                return;
                             }
-                        }
+                            // A link's metadata is its target's, and any other file's is its own, as a walk that
+                            // follows links reads it.
+                            let metadata =
+                                if is_link { std::fs::metadata(path) } else { std::fs::symlink_metadata(path) }.ok();
+                            if let Some(listed) = list_path((path.to_path_buf(), real, specificity, false), metadata) {
+                                files.push(listed);
+                            }
+                        });
 
-                        files
+                        (files, reader.read)
                     })
-                    .collect::<Vec<Vec<Listed>>>()
+                    .collect::<Vec<(Vec<Listed>, ListedFolders)>>()
             },
         );
 
         let mut files = direct_files;
-        files.extend(directory_files.into_iter().flatten());
+        let mut folders = roots_reader.read;
+        for (walked, read) in directory_files {
+            files.extend(walked);
+            folders.extend(read);
+        }
 
-        Ok(files)
+        Ok((files, folders))
     }
 }
 
-/// The real path of the file or folder `entry` names, from the real path of the deepest of `links`, each linked folder
-/// above it with its real path, that holds it: the entry's own target when it is a link, as the disk resolves it.
-fn real_path(entry: &walkdir::DirEntry, links: &[(PathBuf, PathBuf)]) -> PathBuf {
-    let path = entry.path();
-    if entry.path_is_symlink() {
+/// The real path of the file or folder at `path`, which a walk reached: its own target when it is a link, as the disk
+/// resolves it, or else its path below the real path of the deepest of `links`, each linked folder above it with its
+/// real path, that holds it.
+fn real_path(path: &Path, is_link: bool, links: &[(PathBuf, PathBuf)]) -> PathBuf {
+    if is_link {
         return path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     }
 
@@ -486,6 +487,140 @@ fn real_path(entry: &walkdir::DirEntry, links: &[(PathBuf, PathBuf)]) -> PathBuf
         .unwrap_or_else(|| path.to_path_buf())
 }
 
+/// Whether the entry at `path` of `kind` is a folder once its link is followed, or none when it is a link whose target
+/// can't be read, which is warned about and left out, as a walk that follows links leaves it out.
+fn followed_is_folder(path: &Path, kind: EntryKind) -> Option<bool> {
+    match kind {
+        EntryKind::Folder => Some(true),
+        EntryKind::File => Some(false),
+        EntryKind::Link => match std::fs::metadata(path) {
+            Ok(metadata) => Some(metadata.is_dir()),
+            Err(error) => {
+                warn_walk_error(path, &error);
+                None
+            }
+        },
+    }
+}
+
+/// Reads the folders of a walk: each folder `last` holds whose status is unchanged keeps the entries it holds, and any
+/// other is read from disk. `read` gathers each folder the walk read or kept, with its status before it was read.
+struct FolderReader<'last> {
+    last: &'last ListedFolders,
+    read: ListedFolders,
+    filesystems: Filesystems,
+}
+
+impl<'last> FolderReader<'last> {
+    fn new(last: &'last ListedFolders) -> Self {
+        Self { last, read: ListedFolders::new(), filesystems: Filesystems::new() }
+    }
+
+    /// The path and kind of each entry of the folder at `path`, a link followed. Its status is taken before it is
+    /// read, so a folder that changes as it is read differs from the status it keeps, and the next walk reads it again.
+    /// A folder whose path or an entry's name is not UTF-8 is read and kept by no record.
+    fn entries(&mut self, path: &Path) -> std::io::Result<Vec<(PathBuf, EntryKind)>> {
+        let status = Status::of(path, &std::fs::metadata(path)?, &mut self.filesystems);
+        let key = path.to_str();
+        if let Some(key) = key
+            && let Some(recorded) = self.last.get(key)
+            && recorded.status == status
+        {
+            self.read.insert(key.to_owned(), recorded.clone());
+
+            return Ok(recorded.entries.iter().map(|(name, kind)| (path.join(name), *kind)).collect());
+        }
+
+        let mut entries = Vec::new();
+        let mut names = Some(Vec::new());
+        for entry in std::fs::read_dir(path)? {
+            let entry = entry?;
+            let file_type = entry.file_type()?;
+            let kind = if file_type.is_symlink() {
+                EntryKind::Link
+            } else if file_type.is_dir() {
+                EntryKind::Folder
+            } else {
+                EntryKind::File
+            };
+            names = names.and_then(|mut names| {
+                names.push((entry.file_name().into_string().ok()?, kind));
+                Some(names)
+            });
+            entries.push((entry.path(), kind));
+        }
+        if let (Some(key), Some(entries)) = (key, names) {
+            self.read.insert(key.to_owned(), ListedFolder { status, entries });
+        }
+
+        Ok(entries)
+    }
+
+    /// Walks the folder `root`, whose real path is `real_root`, and each folder below it but those `excluded_folders`
+    /// holds, links followed, depth first in the order each folder gives its entries, and calls `found` with each file:
+    /// its path, its real path, and whether it is a link. A folder a link reaches that is one of the folders above it
+    /// is warned about and left out, as a link that loops back would walk forever.
+    fn walk(
+        &mut self,
+        root: &Path,
+        real_root: PathBuf,
+        excluded_folders: &ExcludedFolders,
+        found: &mut impl FnMut(&Path, PathBuf, bool),
+    ) {
+        // Each linked folder above the folder walked, with its real path, so a file below one names its real path.
+        let mut links: Vec<(PathBuf, PathBuf)> = Vec::new();
+        if real_root != root {
+            links.push((root.to_path_buf(), real_root.clone()));
+        }
+        let mut above = vec![(root.to_path_buf(), real_root)];
+        self.walk_below(root, excluded_folders, &mut links, &mut above, found);
+    }
+
+    fn walk_below(
+        &mut self,
+        folder: &Path,
+        excluded_folders: &ExcludedFolders,
+        links: &mut Vec<(PathBuf, PathBuf)>,
+        above: &mut Vec<(PathBuf, PathBuf)>,
+        found: &mut impl FnMut(&Path, PathBuf, bool),
+    ) {
+        let entries = match self.entries(folder) {
+            Ok(entries) => entries,
+            Err(error) => {
+                warn_walk_error(folder, &error);
+                return;
+            }
+        };
+        for (path, kind) in entries {
+            let Some(is_folder) = followed_is_folder(&path, kind) else {
+                continue;
+            };
+            let is_link = kind == EntryKind::Link;
+            let real = real_path(&path, is_link, links);
+            if !is_folder {
+                found(&path, real, is_link);
+                continue;
+            }
+            if excluded_folders.contains(&path) {
+                continue;
+            }
+            if is_link {
+                if let Some((ancestor, _)) = above.iter().find(|(_, above)| *above == real) {
+                    warn_link_loop(&path, ancestor);
+                    continue;
+                }
+                links.push((path.clone(), real.clone()));
+            }
+            above.push((path.clone(), real));
+            self.walk_below(&path, excluded_folders, links, above, found);
+            above.pop();
+            if is_link {
+                links.pop();
+            }
+        }
+    }
+}
+
 /// Every file a walk of a [`DatabaseConfiguration`]'s roots found, as [`DatabaseLoader::list`] gives them, which
 /// [`DatabaseLoader::load_listed`] reads.
 #[derive(Debug, Clone, Default)]
@@ -493,6 +628,7 @@ pub struct Listing {
     /// The canonical workspace the files are named relative to.
     workspace: PathBuf,
     files: Vec<Listed>,
+    folders: ListedFolders,
 }
 
 impl Listing {
@@ -500,6 +636,12 @@ impl Listing {
     #[must_use]
     pub fn files(&self) -> &[Listed] {
         &self.files
+    }
+
+    /// Each folder the walk read or kept from the last walk's, which the next walk keeps while its status holds.
+    #[must_use]
+    pub fn folders(&self) -> &ListedFolders {
+        &self.folders
     }
 
     /// Gives each listed file the hash `recorded` gives it, which a record of an earlier run holds for the file while
@@ -530,6 +672,91 @@ pub struct Listed {
     /// The hash of the file's bytes a record of an earlier run holds, which the load takes in place of reading them.
     source_hash: Option<[u8; 16]>,
 }
+
+/// Each folder a walk read, by its path as the walk reached it.
+pub type ListedFolders = BTreeMap<String, ListedFolder>;
+
+/// A folder a walk read: its status before the walk read it, and the name and kind of each entry it held, in the order
+/// the folder gave them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ListedFolder {
+    status: Status,
+    entries: Vec<(String, EntryKind)>,
+}
+
+impl ListedFolder {
+    /// The folder's status before the walk read it.
+    #[must_use]
+    pub fn status(&self) -> Status {
+        self.status
+    }
+}
+
+/// What an entry of a folder is, as the folder lists it: a link is a link, whatever it points to, so a walk that keeps
+/// the entry follows it again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum EntryKind {
+    Folder,
+    File,
+    Link,
+}
+
+/// A file's or a folder's size, modification time, status change time, inode and device, each time in nanoseconds
+/// since the epoch.
+///
+/// Where the filesystem's status change time records every write, as APFS, ext4 and most others do, a write changes it,
+/// a time `touch` sets back included, so a file whose status is unchanged and whose times are older than a moment holds
+/// the bytes it held then, and a folder the entries. Where it doesn't, as on FAT and exFAT and on every system but
+/// macOS and Linux, where it is not read, the status change time is `i64::MAX`, so no time is older than any moment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Status(pub u64, pub i64, pub i64, pub u64, pub u64);
+
+impl Status {
+    /// The status of the file at `path` from its `metadata`, its status change time read only when `filesystems` says
+    /// its filesystem records every write in it.
+    #[cfg(unix)]
+    #[must_use]
+    pub fn of(path: &Path, metadata: &std::fs::Metadata, filesystems: &mut Filesystems) -> Self {
+        use std::os::unix::fs::MetadataExt;
+
+        let nanoseconds = |seconds: i64, fraction: i64| seconds.saturating_mul(1_000_000_000).saturating_add(fraction);
+        let records_writes =
+            *filesystems.entry(metadata.dev()).or_insert_with(|| filesystem::of(path) == Some(Filesystem::Local));
+
+        Self(
+            metadata.size(),
+            nanoseconds(metadata.mtime(), metadata.mtime_nsec()),
+            if records_writes { nanoseconds(metadata.ctime(), metadata.ctime_nsec()) } else { i64::MAX },
+            metadata.ino(),
+            metadata.dev(),
+        )
+    }
+
+    #[cfg(not(unix))]
+    #[must_use]
+    pub fn of(_: &Path, metadata: &std::fs::Metadata, _: &mut Filesystems) -> Self {
+        Self(metadata.len(), 0, i64::MAX, 0, 0)
+    }
+
+    /// Whether both the file's times are older than `marker`.
+    #[must_use]
+    pub fn is_older_than(self, marker: i64) -> bool {
+        self.1 < marker && self.2 < marker
+    }
+
+    /// Whether the file's filesystem records every write in its status change time, so an unchanged status means
+    /// unchanged bytes.
+    #[must_use]
+    pub fn sees_writes(self) -> bool {
+        self.2 != i64::MAX
+    }
+}
+
+/// Whether each filesystem, by its device, records every write in a file's status change time.
+pub type Filesystems = std::collections::HashMap<u64, bool>;
 
 fn workspace_relative_string(path: &Path, workspace: &Path) -> String {
     let relative = path.strip_prefix(workspace).unwrap_or(path).to_string_lossy();
@@ -651,13 +878,14 @@ impl ExcludedFolders {
     }
 }
 
-fn warn_walk_error(error: &walkdir::Error, fallback: &Path) {
-    let path = error.path().unwrap_or(fallback).display();
-    if let Some(ancestor) = error.loop_ancestor() {
-        tracing::warn!("Skipping symlink loop at `{path}`: link cycles back to `{}`.", ancestor.display());
-    } else {
-        tracing::warn!("Failed to walk `{path}`: {error}. Entry will be skipped.");
-    }
+/// Warns that the link at `path` reaches `ancestor`, a folder above it, which a walk leaves out, as it would walk forever.
+fn warn_link_loop(path: &Path, ancestor: &Path) {
+    tracing::warn!("Skipping symlink loop at `{}`: link cycles back to `{}`.", path.display(), ancestor.display());
+}
+
+fn warn_walk_error(path: &Path, error: &std::io::Error) {
+    let path = path.display();
+    tracing::warn!("Failed to walk `{path}`: IO error for operation on {path}: {error}. Entry will be skipped.");
 }
 
 fn bump_spec(slot: &mut Option<usize>, s: usize) {
@@ -1499,7 +1727,7 @@ mod tests {
         create_test_file(&temp_dir, "src/a.php", "<?php");
         let path = temp_dir.path().canonicalize().unwrap().join("src/a.php");
         let loader = DatabaseLoader::new(create_test_config(&temp_dir, vec!["src"], vec![]));
-        let mut listing = loader.list().unwrap();
+        let mut listing = loader.list(&ListedFolders::default()).unwrap();
         let recorded = xxhash_rust::xxh3::xxh3_128(b"<?php").to_be_bytes();
         listing.reuse_source_hashes(|_| Some(recorded));
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
@@ -1515,6 +1743,36 @@ mod tests {
         let file = database.get(&FileId::new(b"src/a.php")).unwrap();
         assert_eq!(file.source_hash(), recorded);
         assert_eq!(file.contents(), b"<?php");
+    }
+
+    /// A walk given the last listing's folders keeps the entries of each folder whose status is the one recorded, so it
+    /// reads none of them, and reads each folder whose status changed again, so a file added there is listed. Here the
+    /// recorded status of `src/kept` is set to its status after a file was added to it, so the walk keeps its entries
+    /// from before the file was added and lists no `hidden.php`.
+    #[test]
+    fn a_listing_keeps_the_entries_of_each_unchanged_folder_and_reads_a_changed_one_again() {
+        let temp_dir = TempDir::new().unwrap();
+        create_test_file(&temp_dir, "src/kept/a.php", "<?php");
+        create_test_file(&temp_dir, "src/changed/b.php", "<?php");
+        let loader = DatabaseLoader::new(create_test_config(&temp_dir, vec!["src"], vec![]));
+        let mut last = loader.list(&ListedFolders::default()).unwrap().folders().clone();
+
+        create_test_file(&temp_dir, "src/kept/hidden.php", "<?php");
+        let kept = temp_dir.path().canonicalize().unwrap().join("src/kept");
+        let status = Status::of(&kept, &std::fs::metadata(&kept).unwrap(), &mut Filesystems::new());
+        last.get_mut(kept.to_str().unwrap()).expect("the first walk read src/kept").status = status;
+        create_test_file(&temp_dir, "src/changed/added.php", "<?php");
+
+        let listing = loader.list(&last).unwrap();
+        let workspace = temp_dir.path().canonicalize().unwrap();
+        let mut names: Vec<String> = listing
+            .files()
+            .iter()
+            .map(|listed| listed.path.strip_prefix(&workspace).unwrap().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+
+        assert_eq!(names, ["src/changed/added.php", "src/changed/b.php", "src/kept/a.php"]);
     }
 
     #[cfg(unix)]
