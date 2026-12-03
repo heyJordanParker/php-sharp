@@ -326,6 +326,9 @@ pub enum Listing {
     /// The initial values a read of a property's initial value can run, spec section 29: every PHP# property that
     /// declares one.
     InitialValues,
+    /// The methods an interop attribute, by its mark, gives a PHP function name, by that name in any case, spec section
+    /// 23.
+    InteropNamesakes(Word, Word),
 }
 
 impl FileReads {
@@ -443,6 +446,15 @@ impl Listing {
                 });
                 for (class, property) in properties {
                     (class.as_bytes(), property.as_bytes()).hash(&mut hasher);
+                }
+            }
+            Self::InteropNamesakes(mark, name) => {
+                let mut methods = codebase.interop_namesakes(*mark, *name).to_vec();
+                methods.sort_unstable_by(|left, right| {
+                    (left.0.as_bytes(), left.1.as_bytes()).cmp(&(right.0.as_bytes(), right.1.as_bytes()))
+                });
+                for (class, method) in methods {
+                    (class.as_bytes(), method.as_bytes()).hash(&mut hasher);
                 }
             }
         }

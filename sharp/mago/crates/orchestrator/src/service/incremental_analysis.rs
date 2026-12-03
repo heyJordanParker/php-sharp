@@ -7257,6 +7257,38 @@ mod tests {
         assert_matches_full(&service, &db, "App.Math is deleted");
     }
 
+    /// Spec section 23: a project holds one `[Import]` of a PHP function, so two are refused in both files, and an edit
+    /// that removes one drops the refusal from the other file too, as an analysis from scratch does, though that file
+    /// is unchanged.
+    #[test]
+    fn test_watch_an_import_namesake_removed_from_another_file_drops_the_duplicate_error() {
+        let words = "namespace App;\n\nimport Sharp.Interop.Import;\n\npublic static class Words\n{\n    [Import(\"strtoupper\")]\n    public static string upper(string text);\n}\n";
+        let other = |contents: &str| {
+            format!(
+                "namespace App;\n\nimport Sharp.Interop.Import;\n\npublic static class Other\n{{\n    [Import(\"strlen\")]\n    public static int length(string text);\n{contents}}}\n"
+            )
+        };
+        let imported = "\n    [Import(\"strtoupper\")]\n    public static string shout(string text);\n";
+        let other_id = FileId::new(b"src/Other.sharp");
+        let mut db = make_database(vec![("src/Words.sharp", words), ("src/Other.sharp", &other(imported))]);
+        let duplicates = |service: &IncrementalAnalysisService| {
+            service
+                .collect_all_issues()
+                .iter()
+                .filter(|issue| issue.code.as_deref() == Some("duplicate-definition"))
+                .count()
+        };
+
+        let mut service = make_library_watch_service(&db);
+        service.analyze().expect("Initial analysis failed.");
+        assert_eq!(duplicates(&service), 2, "both imports are refused");
+
+        db.update(other_id, Cow::Owned(other("").into_bytes()));
+        service.update_database(db.read_only());
+        service.analyze_incremental(None).expect("Incremental analysis failed.");
+        assert_matches_full_with(&service, &db, "the second import is removed", make_library_watch_service);
+    }
+
     /// An edit keeps the class-likes that win over a default one as an analysis of the edited tree from scratch finds
     /// them: the standard library's, from its codex, and a project's polyfill of a built-in class, whose name the
     /// built-in keeps in the codebase.
