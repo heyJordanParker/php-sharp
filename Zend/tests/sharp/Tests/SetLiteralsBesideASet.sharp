@@ -1,0 +1,17 @@
+namespace Tests;
+
+import SetValues.Owners;
+import Sharp.Encoding.Json;
+import Sharp.IO.Console;
+
+// A list literal beside a Set in `??`, `? :` or a `match` is that Set, so adding an element twice keeps it once.
+public class SetLiteralsBesideASet
+{
+    public SetLiteralsBesideASet(private Console console) { }
+
+    public void main()
+    {
+        this.console.writeLine(Json.encode(Owners.grouped(["a", "b", "a"])));
+        this.console.writeLine(Json.encode(Owners.branches([], false, 0)));
+    }
+}
