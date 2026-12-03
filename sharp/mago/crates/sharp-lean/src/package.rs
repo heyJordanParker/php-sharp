@@ -447,13 +447,20 @@ impl Package {
     }
 }
 
-/// Writes `bytes` to `path` by rename unless the file already holds them, so a reader never sees a file half written,
-/// and an unchanged file keeps its modification time. Returns whether it wrote.
+/// Writes `bytes` to `path` by rename unless the file already holds them, so an unchanged file keeps its modification
+/// time. Returns whether it wrote.
 pub(crate) fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<bool, DatabaseError> {
     if fs::read(path).is_ok_and(|current| current == bytes) {
         return Ok(false);
     }
+    write_by_rename(path, bytes)?;
 
+    Ok(true)
+}
+
+/// Writes `bytes` to a temp file in `path`'s folder and renames it over `path`, so a reader never sees a file half
+/// written.
+pub(crate) fn write_by_rename(path: &Path, bytes: &[u8]) -> Result<(), DatabaseError> {
     let folder = path.parent().unwrap_or(path);
     fs::create_dir_all(folder).map_err(|error| DatabaseError::io(IOAction::CreateFolder, folder, error))?;
     let failed = |error: io::Error| DatabaseError::io(IOAction::WriteFile, path, error);
@@ -465,9 +472,7 @@ pub(crate) fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<bool, Databa
         .inspect_err(|_| {
             let _ = fs::remove_file(&written);
         })
-        .map_err(failed)?;
-
-    Ok(true)
+        .map_err(failed)
 }
 
 /// `path` without the `\\?\` prefix `canonicalize` gives a Windows path, which neither `cmd` nor Lake reads.

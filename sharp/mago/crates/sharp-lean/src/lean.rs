@@ -36,7 +36,7 @@ use crate::package::Package;
 use crate::package::Program;
 use crate::package::Refusal;
 use crate::package::place_of;
-use crate::package::write_if_changed;
+use crate::package::write_by_rename;
 use crate::reach::Reach;
 use crate::runner;
 use crate::runner::Answer;
@@ -213,6 +213,9 @@ type Ended = Result<Judgment, (String, Refusal)>;
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Record {
     proofs: BTreeMap<String, Recorded>,
+    /// The bytes [`Record::read`] found, or none when no file was there.
+    #[serde(skip)]
+    found: Option<Vec<u8>>,
 }
 
 /// One law's judgment in [`Record`].
@@ -225,9 +228,16 @@ struct Recorded {
 }
 
 impl Record {
-    /// The record at `path`, or an empty one when none is there.
+    /// The record at `path`, or an empty one when none is there or it does not decode.
     fn read(path: &Path) -> Self {
-        fs::read(path).ok().and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok()).unwrap_or_default()
+        let found = fs::read(path).ok();
+        let proofs = found
+            .as_deref()
+            .and_then(|bytes| serde_json::from_slice::<Record>(bytes).ok())
+            .map(|record| record.proofs)
+            .unwrap_or_default();
+
+        Record { proofs, found }
     }
 
     /// Keeps each proof of a law that a file of `law_files` states and whose key `keys` doesn't replace, as it holds
@@ -239,10 +249,12 @@ impl Record {
         });
     }
 
-    /// Writes the record to `path`, unless it holds the same bytes.
+    /// Writes the record to `path`, unless its bytes are the ones [`Record::read`] found there.
     fn write(self, path: &Path) -> io::Result<()> {
         let bytes = serde_json::to_vec(&self).map_err(io::Error::other)?;
-        write_if_changed(path, &bytes)?;
+        if self.found.is_none_or(|found| found != bytes) {
+            write_by_rename(path, &bytes)?;
+        }
 
         Ok(())
     }
@@ -1041,6 +1053,7 @@ fn imports_reach(mut from: Vec<String>, modules: &HashMap<&str, &package::Module
 }
 
 #[cfg(test)]
+#[allow(clippy::panic_in_result_fn)]
 mod tests {
     use mago_span::Span;
 
@@ -1160,6 +1173,38 @@ mod tests {
         record.keep(&law_files, &keys);
 
         assert_eq!(record.proofs.keys().collect::<Vec<_>>(), ["kept"]);
+    }
+
+    /// A check that keeps the proofs the record holds leaves the record's file as it was, and one that adds a proof
+    /// writes it.
+    #[test]
+    fn the_record_is_written_only_when_its_proofs_change() -> io::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let path = folder.path().join(PROOFS);
+        let recorded = |statement: &str| Recorded {
+            file: "app/Money.sharp".to_owned(),
+            statement: statement.to_owned(),
+            judgment: Judgment::Proved,
+        };
+        let mut first = Record::default();
+        first.proofs.insert("kept".to_owned(), recorded("App.Money.kept"));
+        first.write(&path)?;
+        let written = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        fs::File::options().write(true).open(&path)?.set_modified(written)?;
+        let modified = || fs::metadata(&path)?.modified();
+
+        Record::read(&path).write(&path)?;
+
+        assert_eq!(modified()?, written, "a record with the same proofs");
+
+        let mut added = Record::read(&path);
+        added.proofs.insert("added".to_owned(), recorded("App.Money.added"));
+        added.write(&path)?;
+
+        assert_ne!(modified()?, written, "a record with a proof added");
+        assert_eq!(Record::read(&path).proofs.keys().collect::<Vec<_>>(), ["added", "kept"]);
+
+        Ok(())
     }
 
     /// A law's key names the library's sources, the heartbeats each theorem may use and the law's fixed steps beside its
