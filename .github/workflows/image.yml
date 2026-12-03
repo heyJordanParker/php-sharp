@@ -80,6 +80,7 @@ jobs:
             sharp/bin/network docker buildx build \
               --platform "$PLATFORM" \
               --build-arg BASE_IMAGE=ghcr.io/heyjordanparker/debian:trixie \
+              --build-arg GOLANG_IMAGE=ghcr.io/heyjordanparker/golang:1.27-trixie \
               --output "type=oci,dest=$RUNNER_TEMP/tools,tar=false,compression=zstd,force-compression=true" \
               sharp/docker/tools
             echo "TOOLS=oci-layout://$RUNNER_TEMP/tools" >> "$GITHUB_ENV"

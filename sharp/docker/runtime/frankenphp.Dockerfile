@@ -341,20 +341,6 @@ RUN set -eux; \
 
 WORKDIR /go/src/app
 COPY --link --from=tools /runtime/frankenphp/ ./
-# A fetch from proxy.golang.org can fail on the network alone, as a release's arm64 build failed with "stream error:
-# stream ID 1; INTERNAL_ERROR; received from peer", so the download retries, as .github/actions/setup-lean retries
-# Lean's. go.sum checks every module it fetched, and a retry fetches only the modules still missing.
-RUN for attempt in 1 2 3; do \
-		if go mod download && (cd caddy && go mod download); then \
-			exit 0; \
-		fi; \
-		if [[ $attempt != 3 ]]; then \
-			echo "Retrying the Go module download in $((attempt * 15)) seconds (retry $attempt of 2)" >&2; \
-			sleep $((attempt * 15)); \
-		fi; \
-	done; \
-	echo "The Go module download failed 3 times. The output above names the cause." >&2; \
-	exit 1
 
 # See https://github.com/docker-library/php/blob/master/8.5/trixie/zts/Dockerfile#L57-L59 for PHP values
 ENV CGO_CFLAGS="-DFRANKENPHP_VERSION=$FRANKENPHP_VERSION $PHP_CFLAGS"
@@ -362,7 +348,11 @@ ENV CGO_CPPFLAGS=$PHP_CPPFLAGS
 ENV CGO_LDFLAGS="-L/usr/local/lib -lssl -lcrypto -lreadline -largon2 -lcurl -lonig -lz $PHP_LDFLAGS"
 
 WORKDIR /go/src/app/caddy/frankenphp
-RUN GOBIN=/usr/local/bin \
+# The build reads FrankenPHP's Go modules from the tools image's module cache, which go.sum checked when the tools image
+# downloaded them, with no proxy and no network, so no image job downloads a module.
+RUN --network=none \
+	--mount=type=bind,from=tools,source=/runtime/gomodcache,target=/go/pkg/mod,rw \
+	GOMODCACHE=/go/pkg/mod GOPROXY=off GOFLAGS=-mod=mod GOBIN=/usr/local/bin \
 	../../go.sh install -ldflags "-w -s -X 'github.com/caddyserver/caddy/v2.CustomVersion=FrankenPHP $FRANKENPHP_VERSION PHP $PHP_VERSION Caddy' -X 'github.com/caddyserver/caddy/v2.CustomBinaryName=frankenphp' -X 'github.com/caddyserver/caddy/v2/modules/caddyhttp.ServerHeader=FrankenPHP Caddy'" -buildvcs=false && \
 	setcap cap_net_bind_service=+ep /usr/local/bin/frankenphp && \
 	cp Caddyfile /etc/frankenphp/Caddyfile && \
