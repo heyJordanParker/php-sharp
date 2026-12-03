@@ -140,9 +140,10 @@ jobs:
     needs: CHANGES
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    # contents: write publishes each library package the engine's build makes, as sharp/bin/build-mago explains.
     permissions:
       actions: write
-      contents: read
+      contents: write
       packages: read
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
@@ -214,7 +215,12 @@ jobs:
         run: |
           mkdir -p sharp/build/cargo
           printf '[profile.dev]\ndebug = false\n\n[profile.dev.build-override]\ndebug = false\n' > sharp/build/cargo/config.toml
+      # Each library installs from its package, and a staging run publishes the package of each one it built, as
+      # BUILD_MAGO_ENGINE's engine step does (#1568).
       - name: Build the engine the suites run on and mago links
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAGO_DEPS_PUBLISH: ${{ github.event_name == 'push' && '1' || '' }}
         run: sharp/docker/run sharp/bin/build-mago --engine --debug
       # cargo's --timings report of the build, uploaded below, so every run carries the split of its mago build by unit,
       # as a build profile is written on every build (#1249).
@@ -356,9 +362,10 @@ jobs:
     needs: [CHANGES, PACKAGES]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    # contents: write publishes each library package the engine's build makes, as sharp/bin/build-mago explains.
     permissions:
       actions: write
-      contents: read
+      contents: write
     steps:
       # As BUILD_LINUX's checkout explains, for the engine alone.
       - name: git checkout
@@ -394,10 +401,13 @@ jobs:
       - name: Install what the PHP# engine builds with
         uses: ./.github/actions/engine-packages
       # The engine compiles at autoconf's -O2 without its -g, since no job reads the debug info of mago's engine:
-      # configure.ac's non-debug build adds only -DNDEBUG to the CFLAGS it finds (#911).
+      # configure.ac's non-debug build adds only -DNDEBUG to the CFLAGS it finds (#911). Each library installs from its
+      # package, and a staging run publishes the package of each one it built, as MAC_TESTS's engine step does (#1568).
       - name: Build the engine mago links
         env:
           CFLAGS: -O2
+          GH_TOKEN: ${{ github.token }}
+          MAGO_DEPS_PUBLISH: ${{ github.event_name == 'push' && '1' || '' }}
         run: sharp/bin/build-mago --engine
       # An artifact keeps no file's mode, so the engine travels in a tar.
       - name: Pack the engine mago links
