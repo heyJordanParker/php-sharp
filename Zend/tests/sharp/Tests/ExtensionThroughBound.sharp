@@ -1,0 +1,18 @@
+namespace Tests;
+
+import BoundExtensions.Report;
+import Sharp.IO.Console;
+
+// A value of a type parameter has the extensions of its bound: size() on a THeap : Heap<string> runs the extension of
+// Heap<TItem>, as it does on a Heap<string>.
+public class ExtensionThroughBound
+{
+    public ExtensionThroughBound(private Console console) { }
+
+    public void main()
+    {
+        const heap = Report.made();
+        this.console.writeLine(`int(${Report.bounded(heap)})`);
+        this.console.writeLine(`int(${Report.direct(heap)})`);
+    }
+}

@@ -1,0 +1,31 @@
+namespace Tests;
+
+import Demo.EncodingQueries;
+import Sharp.Encoding.Json;
+import Sharp.IO.Console;
+
+// List<string>.toCsv writes one CSV record of RFC 4180, the write side of string.parseCsv: a field that holds a comma, a
+// quote, a carriage return or a line feed is quoted with each quote doubled, every other field is written as it is, and
+// parseCsv reads each record back to its fields.
+public class LibraryCsvWrite
+{
+    public LibraryCsvWrite(private Console console) { }
+
+    public void main()
+    {
+        List<List<string>> records = [
+            ["sku", "name", "price"],
+            ["A-1", "Mug, large", "12.50"],
+            ["B-2", "The \"best\" pen", ""],
+            ["C-3", "two\nlines", "carriage\rreturn"],
+            [" padded ", "\"", ","],
+            [""],
+        ];
+        for (const fields of records) {
+            const written = EncodingQueries.toCsv(fields);
+            const read = EncodingQueries.parseCsv(written);
+            const verdict = read == fields ? "reads back" : `differs: ${Json.encode(read, escapeHtml: false)}`;
+            this.console.writeLine(`${Json.encode(written, escapeHtml: false)} ${verdict}`);
+        }
+    }
+}

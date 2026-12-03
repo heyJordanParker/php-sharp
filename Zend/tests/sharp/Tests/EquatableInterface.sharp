@@ -1,0 +1,29 @@
+namespace Tests;
+
+import Equatables.Failures;
+import Sharp.IO.Console;
+
+// Two values of an interface that extends Equatable are equal when they are the same type and that type's == holds:
+// one enum's cases by case, two enums never, a struct by value, so a List compares them element by element, a Set
+// holds one of equal values and a Map keys them.
+public class EquatableInterface
+{
+    public EquatableInterface(private Console console) { }
+
+    public void main()
+    {
+        for (const same of [
+            Failures.cardIsCard(),
+            Failures.cardIsFraud(),
+            Failures.cardIsGone(),
+            Failures.cardIsNotGone(),
+            Failures.codes(4, 4),
+            Failures.codes(4, 5),
+            Failures.lists(4),
+        ]) {
+            this.console.writeLine(`bool(${same})`);
+        }
+        this.console.writeLine(`int(${Failures.held(4)})`);
+        this.console.writeLine(`int(${Failures.keyed(4)})`);
+    }
+}

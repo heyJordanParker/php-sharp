@@ -1,0 +1,19 @@
+namespace Tests;
+
+import NameOf.Order;
+import Sharp.IO.Console;
+
+// nameof(X.y) runs as the string "y": an instance property, an inherited one, a static one, in an initial value, and
+// as a Map's key and a Set's element.
+public class NameOf
+{
+    public NameOf(private Console console) { }
+
+    public void main()
+    {
+        const order = new Order();
+        this.console.writeLine(order.sortColumn());
+        this.console.writeLine(order.columns().join(","));
+        this.console.writeLine(`${order.width()}`);
+    }
+}

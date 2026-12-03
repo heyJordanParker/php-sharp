@@ -1,0 +1,22 @@
+namespace Tests;
+
+import Demo.HtmlCalls;
+import Sharp.IO.Console;
+
+// A PHP# class calls every method of Sharp.Text.Html, none of which can fail.
+public class LibraryHtml
+{
+    public LibraryHtml(private Console console) { }
+
+    public void main()
+    {
+        for (const text of [
+            HtmlCalls.escape("<a href=\"x\">Tom & 'Jo'</a>"),
+            HtmlCalls.unescape("&lt;b&gt; &amp;amp; &#039;"),
+            HtmlCalls.decodeEntities("caf&eacute; &euro;5 &lt;"),
+            HtmlCalls.stripTags("<p>Hi <b>there</b></p>"),
+        ]) {
+            this.console.writeLine(`string(${text.toBytes().length()}) "${text}"`);
+        }
+    }
+}

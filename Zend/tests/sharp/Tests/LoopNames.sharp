@@ -1,0 +1,21 @@
+namespace Tests;
+
+import LoopNames.Walks;
+import Sharp.Encoding.Json;
+import Sharp.IO.Console;
+
+// `break name` and `continue name` leave or continue the loop of that name from a loop inside it, from `for`,
+// `for`-`of`, `while` and `do` loops, and a plain `break` leaves the innermost loop.
+public class LoopNames
+{
+    public LoopNames(private Console console) { }
+
+    public void main()
+    {
+        this.console.writeLine(`from for-of: ${Json.encode(Walks.orders([[1, 2], [3, 0, 4], [5, -1, 6], [7, 99, 8], [9]], 50))}`);
+        this.console.writeLine(`from for: ${Json.encode(Walks.counters(5))}`);
+        this.console.writeLine(`from while: ${Json.encode(Walks.whiles(5))}`);
+        this.console.writeLine(`from do: ${Json.encode(Walks.dos(5))}`);
+        this.console.writeLine(`to a for whose counter each pass keeps: ${Json.encode(Walks.fresh(5))}`);
+    }
+}
