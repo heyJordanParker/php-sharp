@@ -1110,6 +1110,7 @@ fn write_hosts_folder(
         compilations,
         hashes,
         outputs,
+        verdicts,
         in_path_order(stamped),
         &inputs,
         record,
@@ -1132,9 +1133,10 @@ fn write_hosts_folder(
 /// compile took, those of the files `autoloader` serves, from the run's `stamps`, and `inputs`, the listeners' inputs
 /// [`listener_inputs`] gave from `server`'s database. A compiled file
 /// the compile kept keeps the status and hash `outputs` holds for it. The folder's [`COMPILED_FILES`] is written only
-/// when its bytes' hash isn't the one `hashes` holds, which then holds the hashes of the bytes the folder keeps. Returns,
-/// when a file in `folder` changed, the files whose compiled file changed, then the status and hash of each file the
-/// compile wrote or kept, and what the next compile keeps files by.
+/// when its bytes' hash isn't the one `hashes` holds, which then holds the hashes of the bytes the folder keeps, and its
+/// [`LISTENERS`] only when its bytes' hash isn't the one `outputs` holds, while the run's `verdicts` find the file is
+/// the one recorded. Returns, when a file in `folder` changed, the files whose compiled file changed, then the status
+/// and hash of each file the compile wrote or kept, and what the next compile keeps files by.
 #[allow(clippy::too_many_arguments)]
 fn write_hosts(
     configuration: &Configuration,
@@ -1146,6 +1148,7 @@ fn write_hosts(
     (compilations, compiled_files): Compiled<Result<Written, DatabaseError>>,
     hashes: &mut FolderHashes,
     outputs: &Outputs,
+    verdicts: &Verdicts,
     mut stamped: Vec<Stamp>,
     inputs: &[unit::Input],
     mut record: Option<Record>,
@@ -1224,7 +1227,8 @@ fn write_hosts(
         let modules = server.modules();
         let packages = package_folders(root);
         let bytes = listener_table(inputs, &accepted, dispatcher, &packages, &externs, &effects, &families, &modules);
-        keep(&table, unit::source_hash(&bytes), write_if_changed(&table, &bytes)?);
+        let hash = unit::source_hash(&bytes);
+        keep(&table, hash, write_unless_held(&table, &bytes, hash, recorded_hash(root, outputs, &table, verdicts))?);
         written.insert(table);
     }
 
@@ -1754,20 +1758,27 @@ fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<bool, DatabaseError> {
     Ok(true)
 }
 
-/// Writes `bytes`, whose hash is `hash`, to `path` by renaming a file written beside it over it, as
-/// [`write_if_changed`] does, unless `held`, the hash of the bytes the run read at `path`, is `hash`, so the run reads
-/// the file once. Returns whether it wrote.
+/// Writes `bytes`, whose hash is `hash`, to `path` as [`write_if_changed`] does, but compares them with `held`, the hash
+/// of the bytes the run knows the file holds, in place of reading it, when the run knows them. Returns whether it wrote.
 ///
 /// # Errors
 ///
 /// Returns the error of writing the file.
 fn write_unless_held(path: &Path, bytes: &[u8], hash: [u8; 16], held: Option<[u8; 16]>) -> Result<bool, DatabaseError> {
-    if held == Some(hash) {
-        return Ok(false);
+    match held {
+        Some(held) if held == hash => Ok(false),
+        Some(_) => write_by_rename(path, bytes).map(|()| true),
+        None => write_if_changed(path, bytes),
     }
-    write_by_rename(path, bytes)?;
+}
 
-    Ok(true)
+/// The hash of the bytes of the file at `path`, an output of a compile of the project at `root`, as `outputs`, the
+/// last compile's, record it, while [`is_unchanged`] finds the file is the one recorded with the run's `verdicts`, or
+/// none.
+fn recorded_hash(root: &Path, outputs: &Outputs, path: &Path, verdicts: &Verdicts) -> Option<[u8; 16]> {
+    let output = outputs.get(&source_name(root, path));
+
+    output.filter(|_| is_unchanged(path, output, verdicts)).map(|(_, hash)| *hash)
 }
 
 /// What a compile did with the bytes of an accepted file's compiled file, as [`write_compiled`] wrote them.
@@ -2956,23 +2967,17 @@ fn compiled(
             written.insert(compiled_folder.join(ANALYSIS));
         }
         written.insert(compiled_folder.join(PROOFS));
-        if let Some(bytes) = &codex_bytes {
-            let codex = compiled_folder.join(LIBRARY_CODEX);
-            write_if_changed(&codex, bytes)?;
-            if let Some(record) = record.as_mut() {
-                record.output(&codex, unit::source_hash(bytes));
-            }
-            written.insert(codex);
-        }
-        for (name, bytes) in [
+        // The last compile's record holds each of these files' hash, which the write compares in place of their bytes.
+        for (name, bytes) in codex_bytes.map(|bytes| (LIBRARY_CODEX, bytes)).into_iter().chain([
             (AUTOLOAD, autoload_script(&root)?),
             (CLASSES, class_map(&compiled_files, &library_classes)),
             (EXPORTS, exports_script(&compiled_files)),
-        ] {
+        ]) {
             let path = compiled_folder.join(name);
-            write_if_changed(&path, &bytes)?;
+            let hash = unit::source_hash(&bytes);
+            write_unless_held(&path, &bytes, hash, recorded_hash(&root, &outputs, &path, &verdicts))?;
             if let Some(record) = record.as_mut() {
-                record.output(&path, unit::source_hash(&bytes));
+                record.output(&path, hash);
             }
             written.insert(path);
         }
@@ -3040,6 +3045,7 @@ fn compiled(
             compiled,
             &mut hashes,
             previous.as_ref().map_or(&no_outputs, |record| &record.outputs),
+            &verdicts,
             stamped,
             &inputs,
             record,
