@@ -1,0 +1,24 @@
+# A workflow whose job UNDECLARED runs sharp/bin/test with no TEST_PARTS, which sharp/bin/check refuses, beside
+# DECLARED, which sets it, and OTHER, which only names sharp/bin/test in a comment.
+name: test-parts
+on: push
+jobs:
+  DECLARED:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Test
+        env:
+          TEST_PARTS: |
+            the upstream tests
+        run: sharp/bin/test --linux --no-build --upstream
+  UNDECLARED:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Test
+        run: sharp/bin/test --linux --mago --no-build --shard 1/3
+  OTHER:
+    runs-on: ubuntu-24.04
+    steps:
+      # sharp/bin/test isn't run here.
+      - name: Check
+        run: sharp/bin/check workflows
