@@ -227,13 +227,13 @@ sharp/baseline/spec/
 
 `CHANGES` treats `docs/spec.md`, `README.md` and `sharp/spec-self-test.md` as code, so a pull request that changes only one of them still runs `LINUX`.
 
-**The base branch runs the guard.** A `pull_request` workflow runs the pull request's own copy of its file, so a pull request could change or delete a step that judges it. `.github/workflows/completes.yml` runs on `pull_request_target` instead, which runs the file as the base branch has it. It has two jobs, `SPEC_GUARD` and `COMPLETES`. Each one:
+**The base branch's checker runs the guard.** `.github/workflows/completes.yml` runs on `pull_request`, as every other required check runs the pull request's own workflow file: it needs no secret, and GitHub's policy for public repositories blocks the trigger that runs the base branch's copy, which failed every run of the guard from 12-02 23:50 at startup (#1521). A pull request that changes the guard's steps lands only with `REVIEW`, the reading of its whole diff. It has two jobs, `SPEC_GUARD` and `COMPLETES`. Each one:
 
 - checks out the pull request's merge commit only as data, with `persist-credentials: false`;
 - fetches the base commit and writes the base's `sharp/bin/spec` to `$RUNNER_TEMP`, outside the checkout;
 - runs only that copy, on the runner's own PHP, with `permissions: contents: read` and no secrets.
 
-No file of the pull request runs, which is what makes `pull_request_target` safe here: GitHub's warning is about running a pull request's code with the base's permissions. Neither job builds anything. A base with no `sharp/bin/spec` prints a "nothing to compare" line and passes.
+No checker of the pull request judges it. Neither job builds anything. A base with no `sharp/bin/spec` prints a "nothing to compare" line and passes.
 
 ```yaml
           git fetch --depth=1 origin "$BASE"
@@ -253,7 +253,7 @@ No file of the pull request runs, which is what makes `pull_request_target` safe
 
 **A law needs Lean.** mago proves a law (section 28) with Lean 4.34.1, so the `sharp/docker/` image installs Debian's `elan` beside `rustup`, and `sharp/docker/run` sets `ELAN_HOME=/src/sharp/build/elan`, as it sets `CARGO_HOME`. It also sets `XDG_CACHE_HOME=/src/sharp/build/cache`, because mago builds its Lean runtime library in its cache folder, and the container's user has no writable home. The first law example a run compiles downloads the toolchain, which took 31 seconds and 3.0 GB in `debian:trixie`. CI caches none of it, because restoring 3 GB is no faster than the download. When mago installs elan into its own cache folder, the §28 Slice removes `elan` from the image.
 
-**`Completes:` runs in the same workflow,** on the `pull_request_target` types `opened`, `edited`, `synchronize` and `reopened`. Its job, `COMPLETES`, runs the base's `sharp/bin/spec --completes` with the messages of the pull request's commits on its standard input, which it reads through the API, on the merge commit's checkout. They go through a pipe because Linux takes no single argument or environment variable over 128 KiB, which `next`'s pull request #576 passed with 109 commits. A claim sits in the message of the commit that completes the section, so the pull request that lands the commit checks it, whichever commits of `next` it lands with. It builds nothing, so it reruns in seconds. Messages with no claim pass. A line is a claim when the word `completes`, in any case, starts it after only non-letters, such as `-`, `1.`, `*`, `>` or backticks, and only non-letters follow it before a section start: `§`, a digit or `README`. Prose that names the `COMPLETES` job goes on with a letter, so it stays prose. `COMPLETES` fails:
+**`Completes:` runs in the same workflow,** on the `pull_request` types `opened`, `edited`, `synchronize` and `reopened`. Its job, `COMPLETES`, runs the base's `sharp/bin/spec --completes` with the messages of the pull request's commits on its standard input, which it reads through the API, on the merge commit's checkout. They go through a pipe because Linux takes no single argument or environment variable over 128 KiB, which `next`'s pull request #576 passed with 109 commits. A claim sits in the message of the commit that completes the section, so the pull request that lands the commit checks it, whichever commits of `next` it lands with. It builds nothing, so it reruns in seconds. Messages with no claim pass. A line is a claim when the word `completes`, in any case, starts it after only non-letters, such as `-`, `1.`, `*`, `>` or backticks, and only non-letters follow it before a section start: `§`, a digit or `README`. Prose that names the `COMPLETES` job goes on with a letter, so it stays prose. `COMPLETES` fails:
 
 - on a claim that is not exactly `Completes: §6.1, §9` on its own line;
 - on a named section with no checked example, such as `§99`;
@@ -327,7 +327,7 @@ docs/how-we-work.md       # a PR that completes a section says Completes: §N
 .github/
 └── workflows/
     ├── sharp.yml         # CHANGES counts the spec and the self-test as code, LINUX runs --spec
-    └── completes.yml     # new: Spec guard, on pull_request_target: the base's --base (SPEC_GUARD) and --completes (COMPLETES)
+    └── completes.yml     # new: Spec guard, on pull_request: the base's --base (SPEC_GUARD) and --completes (COMPLETES)
 ```
 
 `SPEC_GUARD` and `COMPLETES` join the `master merge gate` ruleset after this lands.
