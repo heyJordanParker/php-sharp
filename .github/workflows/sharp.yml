@@ -576,8 +576,9 @@ jobs:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
       GOLANG_IMAGE: ghcr.io/heyjordanparker/golang:1.27-trixie
     steps:
-      # As CHANGES' checkout explains. benchmark/speed.php generates its project with benchmark/c2k.php, installs
-      # sharp/composer in it, and runs in the sharp/docker image, which sharp/docker/run names by its two Dockerfiles.
+      # As CHANGES' checkout explains. benchmark/speed.php generates its projects with benchmark/c2k.php, the law
+      # corpus's from benchmark/laws, installs sharp/composer in them, and runs in the sharp/docker image, which
+      # sharp/docker/run names by its two Dockerfiles.
       - name: git checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -593,6 +594,7 @@ jobs:
             /sharp/composer/
             /benchmark/speed.php
             /benchmark/c2k.php
+            /benchmark/laws/
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       # sharp/docker/run pulls the sharp/docker image from ghcr.io.
