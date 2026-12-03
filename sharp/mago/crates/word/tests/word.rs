@@ -61,21 +61,6 @@ fn distinct_content_produces_distinct_handles() {
 }
 
 #[test]
-fn inline_boundary_at_fifteen_bytes_stays_inline_when_sso_is_on() {
-    // 15 bytes is the boundary: still inline when sso is enabled.
-    let fifteen = Word::new(b"012345678901234");
-    assert_eq!(fifteen.len(), 15);
-    #[cfg(feature = "sso")]
-    assert!(fifteen.is_inline(), "15-byte word should be inline with sso");
-
-    // 16 bytes spills to heap when sso is on.
-    let sixteen = Word::new(b"0123456789012345");
-    assert_eq!(sixteen.len(), 16);
-    #[cfg(feature = "sso")]
-    assert!(!sixteen.is_inline(), "16-byte word should be heap with sso");
-}
-
-#[test]
 fn non_utf8_bytes_round_trip() {
     let bytes: &[u8] = &[0xFF, 0xFE, 0xFD, b'a', b'b', 0xC3, 0x28];
     let w = Word::new(bytes);

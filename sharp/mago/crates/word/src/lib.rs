@@ -9,13 +9,6 @@
 //! lowercasing, SIMD-accelerated case-insensitive prefix matching, integer/float
 //! formatting, and a [`concat_word!`] macro for stack-allocated concatenation.
 //!
-//! # Features
-//!
-//! - `sso` *(default)* — enables small-string optimization. With this on, sequences
-//!   up to [`INLINE_CAPACITY`] are stored inline in the 16-byte handle and never
-//!   touch the global arena. Disabling this feature falls back to pure interning,
-//!   where every `Word` is a pointer.
-//!
 //! # Example
 //!
 //! ```
@@ -45,8 +38,6 @@ use mago_hash::HashSet;
 use mago_hash::HashSetExt;
 
 pub use crate::util::*;
-#[cfg(feature = "sso")]
-pub use crate::word::INLINE_CAPACITY;
 pub use crate::word::Word;
 
 /// A `HashMap` that encodes in the `Ord` order of its keys.
