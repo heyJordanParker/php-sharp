@@ -1,0 +1,20 @@
+namespace Tests;
+
+import Sharp.IO.Console;
+import Tallies.Report;
+import Tallies.Tally;
+
+// A PHP# override's Map comes back as the Map itself through a call on its plain parent, by a camel-case name and a
+// lowercase one.
+public class ReturnedCamelCaseMethod
+{
+    public ReturnedCamelCaseMethod(private Console console) { }
+
+    public void main()
+    {
+        const report = new Report();
+        const tally = new Tally();
+        this.console.writeLine(`bool(${report.camel(tally) ? "true" : "false"})`);
+        this.console.writeLine(`bool(${report.lower(tally) ? "true" : "false"})`);
+    }
+}
