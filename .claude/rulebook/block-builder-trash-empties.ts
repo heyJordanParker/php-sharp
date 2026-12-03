@@ -8,7 +8,7 @@ export default defineRule({
   message: 'Leave the Trash to the maintainer, as /implement step 2 says.',
   files: ['@command'],
   create(context) {
-    if (context.call?.agentType !== 'php-sharp-builder') return {}
+    if (context.call?.agentType !== 'php-sharp-builder' && process.env.CLAUDE_CODE_AGENT !== 'php-sharp-builder') return {}
     return {
       Command(command) {
         const text = command.argv.join(' ').toLowerCase()

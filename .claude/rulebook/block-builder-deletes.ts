@@ -8,7 +8,7 @@ export default defineRule({
   message: 'Move it to the Trash with `trash <path>`, as /implement step 4 says.',
   files: ['@command'],
   create(context) {
-    if (context.call?.agentType !== 'php-sharp-builder') return {}
+    if (context.call?.agentType !== 'php-sharp-builder' && process.env.CLAUDE_CODE_AGENT !== 'php-sharp-builder') return {}
     return {
       Command(command) {
         if (command.program.split('/').pop() === 'rm') context.report({ node: command })
