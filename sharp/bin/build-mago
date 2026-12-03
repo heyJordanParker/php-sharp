@@ -149,7 +149,7 @@ build_engine() {
   # installs the package its name names from the prerelease of the same name on GitHub, and builds the library from its
   # archive only when no such release exists. The name holds the library, its version, a hash of its archive's SHA-256,
   # the deployment target and its commands with the install folder taken out, and the platform, with the macOS it
-  # targets on a Mac, so a new version or recipe is a new name. Every file a package holds names the install folder as
+  # targets on a Mac and the system it was built on on Linux, as debian13, so a new version or recipe is a new name. Every file a package holds names the install folder as
   # @@PREFIX@@, which its install writes back as this tree's $deps/install, as Homebrew relocates a bottle's
   # @@HOMEBREW_PREFIX@@. A staging run, whose MAGO_DEPS_PUBLISH is set, publishes each package it built, a prerelease
   # never marked latest, so mago's self-update never offers it. The Mac job's checkout empties sharp/build, so each run
@@ -193,12 +193,19 @@ build_engine() {
     if [[ -f "$built" && "$(< "$built")" == "$key" ]]; then
       return
     fi
-    local recipe target=$platform built_for=$platform found=''
+    local recipe target built_for found=''
     recipe="$(printf '%s\n' "$sha256" "${MACOSX_DEPLOYMENT_TARGET:-}" "${*//"$deps/install"/@@PREFIX@@}" \
       | shasum -a 256 | cut -c1-12)"
     if [[ "$(uname -s)" == Darwin ]]; then
       target="aarch64-apple-darwin-macos$MACOSX_DEPLOYMENT_TARGET"
       built_for="$platform, macOS $MACOSX_DEPLOYMENT_TARGET"
+    else
+      # A Linux library links the system's own libraries, OpenSSL among them, so its package names that system.
+      local system
+      # shellcheck source=/dev/null # The system's own os-release, which names its distribution and release.
+      system="$(. /etc/os-release && printf '%s%s' "$ID" "$VERSION_ID")"
+      target="$platform-$system"
+      built_for="$platform, $system"
     fi
     local package="deps-$name-$version-$recipe-$target"
     local file="$deps/packages/$package.tar.gz"
