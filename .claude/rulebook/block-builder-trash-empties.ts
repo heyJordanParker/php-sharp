@@ -1,4 +1,5 @@
 import { defineRule } from '@cmodjs/rulebook'
+import { fromBuilder } from '../rulebook-lib/lanes.ts'
 
 // /implement step 2: the maintainer empties the Trash, since Finder's empty-trash event times out over ssh. On 12-03 the
 // laws builder sent Finder that event at 20:28Z, 22:20Z and 22:21Z, each failing or hanging its turn (retro 22:2xZ,
@@ -8,7 +9,7 @@ export default defineRule({
   message: 'Leave the Trash to the maintainer, as /implement step 2 says.',
   files: ['@command'],
   create(context) {
-    if (context.call?.agentType !== 'php-sharp-builder' && process.env.CLAUDE_CODE_AGENT !== 'php-sharp-builder') return {}
+    if (!fromBuilder(context.call)) return {}
     return {
       Command(command) {
         const text = command.argv.join(' ').toLowerCase()
