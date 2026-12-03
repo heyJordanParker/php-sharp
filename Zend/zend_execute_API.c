@@ -58,6 +58,14 @@ ZEND_API zend_class_entry *(*zend_autoload)(zend_string *name, zend_string *lc_n
 ZEND_TLS HANDLE tq_timer = NULL;
 #endif
 
+/* macOS has no per-thread signal timer, so a thread-safe build times each thread's limit as Windows does: a dispatch
+ * timer source per thread, whose handler marks the executor globals of the thread that armed it. */
+#if defined(ZTS) && defined(__APPLE__) && !defined(ZEND_MAX_EXECUTION_TIMERS)
+# define ZEND_TIMEOUT_DISPATCH
+# include <dispatch/dispatch.h>
+ZEND_TLS dispatch_source_t zend_timeout_source = NULL;
+#endif
+
 #if 0&&ZEND_DEBUG
 static void (*original_sigsegv_handler)(int);
 static void zend_handle_sigsegv(void) /* {{{ */
@@ -1539,7 +1547,7 @@ ZEND_API ZEND_NORETURN void ZEND_FASTCALL zend_timeout(void) /* {{{ */
 }
 /* }}} */
 
-#ifndef ZEND_WIN32
+#if !defined(ZEND_WIN32) && !defined(ZEND_TIMEOUT_DISPATCH)
 # ifdef ZEND_MAX_EXECUTION_TIMERS
 static void zend_timeout_handler(int dummy, siginfo_t *si, void *uc) /* {{{ */
 {
@@ -1641,6 +1649,43 @@ VOID CALLBACK tq_timer_cb(PVOID arg, BOOLEAN timed_out)
 }
 #endif
 
+#ifdef ZEND_TIMEOUT_DISPATCH
+/* The one queue every thread's timer source runs its handler on. */
+static dispatch_queue_t zend_timeout_queue;
+
+static void zend_timeout_queue_create(void *unused)
+{
+	(void) unused;
+	zend_timeout_queue = dispatch_queue_create("php.timeout", DISPATCH_QUEUE_SERIAL);
+}
+
+static void zend_timeout_source_fired(void *arg)
+{
+	zend_executor_globals *eg = (zend_executor_globals *) arg;
+
+	zend_atomic_bool_store_ex(&eg->timed_out, true);
+	zend_atomic_bool_store_ex(&eg->vm_interrupt, true);
+}
+
+static void zend_timeout_queue_drained(void *unused)
+{
+	(void) unused;
+}
+
+/* Cancels the thread's timer source and waits until no handler of it runs, as DeleteTimerQueueTimer waits with
+ * INVALID_HANDLE_VALUE, so a timer cancelled at the end of a request never marks the next one. */
+static void zend_timeout_source_delete(void)
+{
+	if (zend_timeout_source == NULL) {
+		return;
+	}
+	dispatch_source_cancel(zend_timeout_source);
+	dispatch_sync_f(zend_timeout_queue, NULL, zend_timeout_queue_drained);
+	dispatch_release(zend_timeout_source);
+	zend_timeout_source = NULL;
+}
+#endif
+
 /* This one doesn't exists on QNX */
 #ifndef SIGPROF
 #define SIGPROF 27
@@ -1674,6 +1719,23 @@ static void zend_set_timeout_ex(zend_long seconds, bool reset_signals) /* {{{ */
 		zend_error_noreturn(E_ERROR, "Could not queue new timer");
 		return;
 	}
+#elif defined(ZEND_TIMEOUT_DISPATCH)
+	static dispatch_once_t queue_created;
+
+	zend_timeout_source_delete();
+	if (seconds <= 0 || seconds > 999999999) {
+		return;
+	}
+	dispatch_once_f(&queue_created, NULL, zend_timeout_queue_create);
+	zend_timeout_source = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, zend_timeout_queue);
+	if (zend_timeout_source == NULL) {
+		zend_error_noreturn(E_ERROR, "Could not queue new timer");
+		return;
+	}
+	dispatch_set_context(zend_timeout_source, ZEND_MODULE_GLOBALS_BULK(executor));
+	dispatch_source_set_event_handler_f(zend_timeout_source, zend_timeout_source_fired);
+	dispatch_source_set_timer(zend_timeout_source, dispatch_walltime(NULL, seconds * NSEC_PER_SEC), DISPATCH_TIME_FOREVER, 0);
+	dispatch_resume(zend_timeout_source);
 #elif defined(ZEND_MAX_EXECUTION_TIMERS)
 	if (seconds > 0) {
 		zend_max_execution_timer_settime(seconds);
@@ -1763,6 +1825,8 @@ void zend_unset_timeout(void) /* {{{ */
 		}
 		tq_timer = NULL;
 	}
+#elif defined(ZEND_TIMEOUT_DISPATCH)
+	zend_timeout_source_delete();
 #elif defined(ZEND_MAX_EXECUTION_TIMERS)
 	if (EG(timeout_seconds)) {
 		zend_max_execution_timer_settime(0);
