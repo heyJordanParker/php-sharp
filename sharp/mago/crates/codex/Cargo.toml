@@ -48,6 +48,7 @@ serde = { workspace = true, optional = true }
 tracing = { workspace = true }
 strum = { workspace = true }
 indexmap = { workspace = true }
+smallvec = { workspace = true }
 ordered-float = { workspace = true }
 mago-allocator = { workspace = true }
 memchr = { workspace = true }

@@ -855,7 +855,7 @@ fn uses_on(
     for (class_name, class) in &codebase.class_likes {
         for (method, replaced) in &class.overridden_method_ids {
             if class.methods.contains(method) {
-                for replaced in replaced.values() {
+                for replaced in replaced {
                     let (on, member) = replaced.get_key();
                     uses_on.entry((member, on)).or_default().push(Some(*class_name));
                 }

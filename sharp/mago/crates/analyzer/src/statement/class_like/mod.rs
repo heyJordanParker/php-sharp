@@ -3741,12 +3741,11 @@ fn check_abstract_method_signatures<'ctx>(
         let method_name_str = method_name_atom.as_ref();
 
         let overridden_declaring_classes: Vec<Word> =
-            overridden_method_ids.values().map(|id| id.get_class_name()).collect();
+            overridden_method_ids.iter().map(|id| id.get_class_name()).collect();
 
-        for (parent_fqcn, parent_declaring_method_id) in overridden_method_ids {
-            let parent_fqcn_str = parent_fqcn.as_ref();
-
+        for parent_declaring_method_id in overridden_method_ids {
             let declaring_class_name = parent_declaring_method_id.get_class_name();
+            let parent_fqcn_str = declaring_class_name.as_ref();
             let declaring_class_name_str = declaring_class_name.as_ref();
 
             if should_skip_same_method(context.codebase, method_fqcn, word(parent_fqcn_str)) {
