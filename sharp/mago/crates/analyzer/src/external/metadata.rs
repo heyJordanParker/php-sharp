@@ -1,4 +1,6 @@
 use std::collections::BTreeMap;
+use std::hash::DefaultHasher;
+use std::hash::Hasher;
 use std::sync::Arc;
 
 use mago_codex::assertion::Assertion;
@@ -32,6 +34,7 @@ use mago_extension::PayloadReader;
 use mago_extension::Value;
 use mago_extension::ValueReader;
 use mago_extension::ValueWriter;
+use mago_hash::HashMap;
 use mago_span::Span;
 use mago_syntax::dialect::Dialect;
 use mago_word::Word;
@@ -42,12 +45,15 @@ use crate::external::error::ExternalAnalyzerError;
 use crate::external::error::protocol;
 use crate::external::protocol::case;
 use crate::external::protocol::complete_type_object;
+use crate::external::protocol::complete_type_snapshot;
 use crate::external::protocol::decode_function_like_identifier;
 use crate::external::protocol::function_like_object;
 use crate::external::protocol::generic_parent_object;
 use crate::external::protocol::object;
 use crate::external::protocol::sdk_class;
+use crate::external::protocol::snapshot_type_object;
 use crate::external::protocol::span_object;
+use crate::external::reads::hash_values;
 use crate::utils::names::declared_method_name;
 use crate::utils::names::is_member_namespace;
 use crate::utils::names::namespace_member;
@@ -163,12 +169,15 @@ pub(super) fn handle_query(
         GET_CONSTANTS => answer_names(reader, writer, |name| {
             codebase.get_constant(word(name)).map(|metadata| constant(metadata, codebase, session)).transpose()
         }),
-        GET_PROPERTIES => answer_members(reader, writer, |class, member| {
-            codebase
-                .get_property(word(class), word(member))
-                .map(|metadata| property(metadata, codebase, session))
-                .transpose()
-        }),
+        GET_PROPERTIES => {
+            let mut types = TypeObjects::default();
+            answer_members(reader, writer, |class, member| {
+                codebase
+                    .get_property(word(class), word(member))
+                    .map(|metadata| property(metadata, codebase, session, Some(&mut types)))
+                    .transpose()
+            })
+        }
         GET_CLASS_CONSTANTS => answer_members(reader, writer, |class, member| {
             codebase
                 .get_class_constant(word(class), word(member))
@@ -192,27 +201,36 @@ pub(super) fn handle_query(
                 })
                 .transpose()
         }),
-        GET_DECLARING_PROPERTIES => answer_members(reader, writer, |class, member| {
-            codebase
-                .get_declaring_property(word(class), word(member))
-                .map(|metadata| property(metadata, codebase, session))
-                .transpose()
-        }),
+        GET_DECLARING_PROPERTIES => {
+            let mut types = TypeObjects::default();
+            answer_members(reader, writer, |class, member| {
+                codebase
+                    .get_declaring_property(word(class), word(member))
+                    .map(|metadata| property(metadata, codebase, session, Some(&mut types)))
+                    .transpose()
+            })
+        }
         CHECK_EXISTENCE => check_existence(reader, writer, codebase),
         CHECK_MEMBER_EXISTENCE => check_member_existence(reader, writer, codebase),
         GET_CLASS_LIKE_RELATIONS => get_class_like_relations(reader, writer, codebase),
-        GET_MAGIC_PROPERTIES => answer_members(reader, writer, |class, member| {
-            codebase
-                .get_magic_property(word(class), word(member))
-                .map(|metadata| property(metadata, codebase, session))
-                .transpose()
-        }),
-        GET_DECLARING_MAGIC_PROPERTIES => answer_members(reader, writer, |class, member| {
-            codebase
-                .get_declaring_magic_property(word(class), word(member))
-                .map(|metadata| property(metadata, codebase, session))
-                .transpose()
-        }),
+        GET_MAGIC_PROPERTIES => {
+            let mut types = TypeObjects::default();
+            answer_members(reader, writer, |class, member| {
+                codebase
+                    .get_magic_property(word(class), word(member))
+                    .map(|metadata| property(metadata, codebase, session, Some(&mut types)))
+                    .transpose()
+            })
+        }
+        GET_DECLARING_MAGIC_PROPERTIES => {
+            let mut types = TypeObjects::default();
+            answer_members(reader, writer, |class, member| {
+                codebase
+                    .get_declaring_magic_property(word(class), word(member))
+                    .map(|metadata| property(metadata, codebase, session, Some(&mut types)))
+                    .transpose()
+            })
+        }
         GET_FUNCTION_LIKES => query_function_likes(reader, writer, codebase, session),
         FIND_METHODS => find_methods(reader, writer, codebase, session),
         unknown => Err(protocol(format!("unknown codebase query operation {unknown}"))),
@@ -947,7 +965,7 @@ pub(super) fn write_declarations(
         properties.push(Value::List(
             declared_properties
                 .into_iter()
-                .map(|declared_property| property(declared_property, metadata, &session))
+                .map(|declared_property| property(declared_property, metadata, &session, None))
                 .collect::<Result<_, _>>()?,
         ));
     }
@@ -1253,12 +1271,29 @@ fn parameter(
     ))
 }
 
-/// The SDK's `PropertyMetadata` of `metadata`.
+/// The SDK's `PropertyMetadata` of `metadata`, each of its types the shared one `types` holds, when it is given, so an
+/// answer holds each distinct type once.
 pub(super) fn property(
     metadata: &PropertyMetadata,
     codebase: &CodebaseMetadata,
     session: &ExternalAnalysisSession,
+    mut types: Option<&mut TypeObjects>,
 ) -> Result<Value, ExternalAnalyzerError> {
+    let mut property_type = |metadata: Option<&TypeMetadata>| -> Result<Value, ExternalAnalyzerError> {
+        metadata
+            .map(|metadata| {
+                let dialect = session.dialect(metadata.span);
+                let type_object = match types.as_deref_mut() {
+                    Some(types) => types.object(&metadata.type_union, codebase, dialect)?,
+                    None => complete_type_object(&metadata.type_union, codebase, dialect)?,
+                };
+
+                Ok(type_metadata_of(metadata, type_object, session))
+            })
+            .transpose()
+            .map(|built| built.unwrap_or(Value::Null))
+    };
+
     Ok(object(
         sdk_class!("Analyzer\\Metadata\\PropertyMetadata"),
         vec![
@@ -1267,10 +1302,10 @@ pub(super) fn property(
             ("nameLocation", optional_location(metadata.name_span, session)),
             ("readVisibility", visibility(metadata.read_visibility)),
             ("writeVisibility", visibility(metadata.write_visibility)),
-            ("declaredType", optional_type_metadata(metadata.type_declaration_metadata.as_ref(), codebase, session)?),
-            ("type", optional_type_metadata(metadata.type_metadata.as_ref(), codebase, session)?),
-            ("writeType", optional_type_metadata(metadata.write_type_metadata.as_ref(), codebase, session)?),
-            ("defaultType", optional_type_metadata(metadata.default_type_metadata.as_ref(), codebase, session)?),
+            ("declaredType", property_type(metadata.type_declaration_metadata.as_ref())?),
+            ("type", property_type(metadata.type_metadata.as_ref())?),
+            ("writeType", property_type(metadata.write_type_metadata.as_ref())?),
+            ("defaultType", property_type(metadata.default_type_metadata.as_ref())?),
             ("attributes", attributes(&metadata.attributes, codebase, session)?),
             ("flags", flags(metadata.flags)),
             ("hooks", property_hooks(&metadata.hooks, codebase, session)?),
@@ -1406,15 +1441,53 @@ fn type_metadata(
     codebase: &CodebaseMetadata,
     session: &ExternalAnalysisSession,
 ) -> Result<Value, ExternalAnalyzerError> {
-    Ok(object(
+    let type_object = complete_type_object(&metadata.type_union, codebase, session.dialect(metadata.span))?;
+
+    Ok(type_metadata_of(metadata, type_object, session))
+}
+
+/// The SDK's `TypeMetadata` of `metadata`, whose type is `type_object`.
+fn type_metadata_of(metadata: &TypeMetadata, type_object: Value, session: &ExternalAnalysisSession) -> Value {
+    object(
         sdk_class!("Analyzer\\Metadata\\TypeMetadata"),
         vec![
             ("location", location(metadata.span, session)),
-            ("type", complete_type_object(&metadata.type_union, codebase, session.dialect(metadata.span))?),
+            ("type", type_object),
             ("fromDocblock", Value::Bool(metadata.from_docblock)),
             ("inferred", Value::Bool(metadata.inferred)),
         ],
-    ))
+    )
+}
+
+/// The SDK's `Type` of each distinct type one answer holds, compared by the snapshot it encodes to, each a shared node,
+/// so the answer builds it once and the engine writes it once.
+#[derive(Default)]
+pub(super) struct TypeObjects {
+    by_hash: HashMap<u64, Vec<(Vec<Value>, Value)>>,
+}
+
+impl TypeObjects {
+    /// The SDK's `Type` of `union` as the code of `dialect` sees it: the shared node of the first type of this answer
+    /// that encodes to the same snapshot.
+    fn object(
+        &mut self,
+        union: &TUnion,
+        codebase: &CodebaseMetadata,
+        dialect: Dialect,
+    ) -> Result<Value, ExternalAnalyzerError> {
+        let snapshot = complete_type_snapshot(union, codebase, dialect)?;
+        let mut hasher = DefaultHasher::new();
+        hash_values(&mut hasher, &snapshot);
+        let seen = self.by_hash.entry(hasher.finish()).or_default();
+        if let Some((_, object)) = seen.iter().find(|(encoded, _)| *encoded == snapshot) {
+            return Ok(object.clone());
+        }
+
+        let object = Value::Shared(Arc::new(snapshot_type_object(snapshot.clone())?));
+        seen.push((snapshot, object.clone()));
+
+        Ok(object)
+    }
 }
 
 fn optional_type_metadata(
@@ -2195,6 +2268,55 @@ mod tests {
                 [("Base".to_owned(), "account".to_owned()), ("Child".to_owned(), "account".to_owned())],
                 "the declared and the inherited `#[Owner]` method, and not `Override::account`"
             );
+        });
+    }
+
+    const COUNTERS: (&str, &str) = (
+        "src/Counters.php",
+        "<?php\n\nfinal class Counters\n{\n    public int $first = 0;\n    public int $second = 1;\n}\n",
+    );
+
+    /// A property answer holds each distinct type once, so two properties of one type give PHP the same type object.
+    #[test]
+    fn a_property_answer_holds_a_type_two_properties_share_once() {
+        analyzed(&[COUNTERS], |analysis| {
+            let session = ExternalAnalysisSession::from_files(analysis.files.iter().cloned());
+            let mut writer = protocol::message_writer(CODEBASE_QUERY_REQUEST);
+            writer.write_u64(session.generation());
+            writer.write_u8(GET_PROPERTIES);
+            writer.write_u32(2);
+            for member in [b"$first".as_slice(), b"$second"] {
+                writer.write_bytes(b"Counters").expect("the class should fit in a frame");
+                writer.write_bytes(member).expect("the member should fit in a frame");
+            }
+
+            let (_, answer) = protocol::handle_nested_request(&writer.finish(), analysis.codebase, &session, |_| None)
+                .expect("the property query should succeed");
+            let mut reader = protocol::message_reader(&answer, CODEBASE_QUERY_RESPONSE).expect("a response");
+            reader.read_u64("generation").expect("the generation");
+            reader.read_u8("operation").expect("the operation");
+            let Value::List(properties) = reader.read_value("properties").expect("the properties") else {
+                panic!("the properties are a list");
+            };
+            let member = |value: &Value, name: &str| match value {
+                Value::Object { properties, .. } => {
+                    properties.iter().find(|(property, _)| property == name).map(|(_, value)| value.clone())
+                }
+                other => panic!("`{name}` is read from an object: {other:?}"),
+            };
+            let declared_types: Vec<Arc<Value>> = properties
+                .iter()
+                .map(|property| {
+                    let declared = member(property, "declaredType").expect("each property declares its type");
+                    match member(&declared, "type") {
+                        Some(Value::Shared(type_object)) => type_object,
+                        other => panic!("the declared type is a shared node: {other:?}"),
+                    }
+                })
+                .collect();
+
+            assert_eq!(declared_types.len(), 2);
+            assert!(Arc::ptr_eq(&declared_types[0], &declared_types[1]), "both properties hold the one `int` it built");
         });
     }
 

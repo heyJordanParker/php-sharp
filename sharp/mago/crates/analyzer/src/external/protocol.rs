@@ -1160,7 +1160,7 @@ pub(super) fn encode_property_initialization_request(
     }
 
     writer.write_bytes(declaring_class)?;
-    writer.write_value(metadata::property(property, codebase, session)?);
+    writer.write_value(metadata::property(property, codebase, session, None)?);
     Ok(writer.finish())
 }
 
@@ -1571,9 +1571,24 @@ pub(super) fn complete_type_object(
     codebase: &CodebaseMetadata,
     dialect: Dialect,
 ) -> Result<Value, ExternalAnalyzerError> {
+    snapshot_type_object(complete_type_snapshot(union, codebase, dialect)?)
+}
+
+/// The snapshot of `union` that [`complete_type_object`] builds its `Type` from, equal for two types exactly when their
+/// `Type`s are.
+pub(super) fn complete_type_snapshot(
+    union: &TUnion,
+    codebase: &CodebaseMetadata,
+    dialect: Dialect,
+) -> Result<Vec<Value>, ExternalAnalyzerError> {
     let mut snapshot = ValueWriter::new();
     encode_union_snapshot(&mut snapshot, union, &mut Vec::new(), codebase, dialect, 0)?;
-    let mut objects = SnapshotObjects { values: snapshot.finish().into_iter(), references: false };
+    Ok(snapshot.finish())
+}
+
+/// The SDK's `Type` that `snapshot`, a [`complete_type_snapshot`], encodes.
+pub(super) fn snapshot_type_object(snapshot: Vec<Value>) -> Result<Value, ExternalAnalyzerError> {
+    let mut objects = SnapshotObjects { values: snapshot.into_iter(), references: false };
     let built = objects.nested()?;
     objects.finish()?;
     Ok(built)
@@ -4287,6 +4302,7 @@ pub(super) mod testing {
             Value::Object { properties, .. } => {
                 properties.iter().any(|(_, value)| names(std::slice::from_ref(value), class))
             }
+            Value::Shared(value) => names(std::slice::from_ref(&**value), class),
             _ => false,
         })
     }

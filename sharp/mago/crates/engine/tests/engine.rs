@@ -1,6 +1,7 @@
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic, clippy::panic_in_result_fn)]
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -361,6 +362,22 @@ fn an_object_goes_to_php_with_its_properties_set_and_no_constructor_run() {
     let opened = open_parcel(&engine, parcel);
 
     assert_eq!(opened, Ok(Value::List(vec![Value::Int(250), Value::Null, Value::String(b"Post".to_vec())])));
+}
+
+/// A value one write holds twice through one shared node is written once, so PHP reads both places as one object.
+#[test]
+fn a_shared_value_written_twice_is_one_object_in_php() {
+    let engine = engine();
+    let parcel = parcel(vec![("grams", Value::Int(250)), ("label", Value::Null), ("carrier", post())]);
+    let parcel = Value::Shared(Arc::new(parcel));
+    let shipment = Value::Object {
+        class: "Mago\\Tests\\Engine\\Shipment".into(),
+        properties: vec![("first".into(), parcel.clone()), ("second".into(), parcel)],
+    };
+
+    let opened = engine.call("Mago\\Tests\\Engine\\open_shipment", &[shipment], DEADLINE, BACKSTOP, &mut no_questions);
+
+    assert_eq!(opened, Ok(Value::List(vec![Value::Bool(true), Value::Int(250), Value::Int(250)])));
 }
 
 #[test]

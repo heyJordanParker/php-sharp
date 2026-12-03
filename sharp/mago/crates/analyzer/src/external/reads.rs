@@ -452,35 +452,41 @@ impl Listing {
 }
 
 /// Hashes `values` by their kinds and contents, each float by its bits.
-fn hash_values(hasher: &mut DefaultHasher, values: &[Value]) {
+pub(super) fn hash_values(hasher: &mut DefaultHasher, values: &[Value]) {
     values.len().hash(hasher);
     for value in values {
-        match value {
-            Value::Null => 0u8.hash(hasher),
-            Value::Bool(value) => (1u8, value).hash(hasher),
-            Value::Int(value) => (2u8, value).hash(hasher),
-            Value::Float(value) => (3u8, value.to_bits()).hash(hasher),
-            Value::String(value) => (4u8, value).hash(hasher),
-            Value::List(values) => {
-                5u8.hash(hasher);
-                hash_values(hasher, values);
-            }
-            Value::Map(entries) => {
-                (6u8, entries.len()).hash(hasher);
-                for (key, value) in entries {
-                    key.hash(hasher);
-                    hash_values(hasher, std::slice::from_ref(value));
-                }
-            }
-            Value::Object { class, properties } => {
-                (7u8, class, properties.len()).hash(hasher);
-                for (name, value) in properties {
-                    name.hash(hasher);
-                    hash_values(hasher, std::slice::from_ref(value));
-                }
-            }
-            Value::Case { enumeration, case } => (8u8, enumeration, case).hash(hasher),
+        hash_value(hasher, value);
+    }
+}
+
+/// Hashes `value` by its kind and contents, a shared node as the value it holds.
+fn hash_value(hasher: &mut DefaultHasher, value: &Value) {
+    match value {
+        Value::Null => 0u8.hash(hasher),
+        Value::Bool(value) => (1u8, value).hash(hasher),
+        Value::Int(value) => (2u8, value).hash(hasher),
+        Value::Float(value) => (3u8, value.to_bits()).hash(hasher),
+        Value::String(value) => (4u8, value).hash(hasher),
+        Value::List(values) => {
+            5u8.hash(hasher);
+            hash_values(hasher, values);
         }
+        Value::Map(entries) => {
+            (6u8, entries.len()).hash(hasher);
+            for (key, value) in entries {
+                key.hash(hasher);
+                hash_values(hasher, std::slice::from_ref(value));
+            }
+        }
+        Value::Object { class, properties } => {
+            (7u8, class, properties.len()).hash(hasher);
+            for (name, value) in properties {
+                name.hash(hasher);
+                hash_values(hasher, std::slice::from_ref(value));
+            }
+        }
+        Value::Case { enumeration, case } => (8u8, enumeration, case).hash(hasher),
+        Value::Shared(value) => hash_value(hasher, value),
     }
 }
 
