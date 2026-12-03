@@ -1,11 +1,5 @@
-use std::io;
-use std::path::Path;
-
-use mago_prelude::Prelude;
-
-pub fn main() -> io::Result<()> {
+pub fn main() {
     println!("cargo:rustc-env=TARGET={}", std::env::var("TARGET").unwrap());
-    println!("cargo:rerun-if-changed=crates/prelude/assets");
     println!("cargo:rerun-if-changed=build.rs");
 
     // The release's version, which release.yml sets, or else the root package's 0.0.0, as rustc takes CFG_RELEASE.
@@ -24,8 +18,4 @@ pub fn main() -> io::Result<()> {
     println!("cargo:rustc-env=MAGO_RELEASE_MAJOR={}", parts[0]);
     println!("cargo:rustc-env=MAGO_RELEASE_MINOR={}", parts[1]);
     println!("cargo:rerun-if-env-changed=MAGO_RELEASE");
-
-    let out_dir = std::env::var("OUT_DIR").expect("OUT_DIR environment variable not set");
-
-    Prelude::write(&Path::new(&out_dir).join("prelude.bin"))
 }

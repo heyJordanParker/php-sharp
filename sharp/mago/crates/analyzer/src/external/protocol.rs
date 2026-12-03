@@ -4219,11 +4219,8 @@ pub(super) mod testing {
     use crate::plugin::PluginRegistry;
     use crate::settings::Settings;
 
-    #[allow(clippy::large_include_file)]
-    static PRELUDE: LazyLock<Prelude> = LazyLock::new(|| {
-        Prelude::decode(include_bytes!(concat!(env!("OUT_DIR"), "/prelude.bin")))
-            .expect("build.rs writes a prelude that decodes")
-    });
+    static PRELUDE: LazyLock<Prelude> =
+        LazyLock::new(|| Prelude::decode(mago_prelude::ENCODED).expect("mago-prelude encodes a prelude that decodes"));
 
     /// A PHP# file with an enum and a class whose `Map` and `Set` types an external analyzer reads, which calls a
     /// plain PHP method with a `Map`.

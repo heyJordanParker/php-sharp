@@ -91,7 +91,6 @@ use crate::commands::compile::restored_scan_server;
 use crate::commands::outcome::CommandOutcome;
 use crate::commands::stdin_input;
 use crate::config::Configuration;
-use crate::consts::PRELUDE_BYTES;
 use crate::error::Error;
 use crate::extensions::initialize_external_analyzer;
 use crate::extensions::start_external_analyzer;
@@ -507,7 +506,7 @@ impl AnalyzeCommand {
         if self.no_stubs {
             Prelude::default().database
         } else {
-            Prelude::decode_database(PRELUDE_BYTES).expect("Failed to decode embedded prelude")
+            Prelude::decode_database(mago_prelude::ENCODED).expect("Failed to decode embedded prelude")
         }
     }
 
@@ -786,7 +785,7 @@ fn named_by(scope: WorkspaceMatcher) -> impl Fn(&File) -> bool + Send + Sync + '
 /// Decodes the embedded prelude's codebase and symbol references.
 pub(crate) fn decode_prelude() -> (CodebaseMetadata, SymbolReferences) {
     let Prelude { metadata, symbol_references, .. } =
-        Prelude::decode(PRELUDE_BYTES).expect("Failed to decode embedded prelude");
+        Prelude::decode(mago_prelude::ENCODED).expect("Failed to decode embedded prelude");
 
     (metadata, symbol_references)
 }
