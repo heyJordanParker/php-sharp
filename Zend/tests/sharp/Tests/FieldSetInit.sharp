@@ -1,0 +1,18 @@
+namespace Tests;
+
+import Fields.Restore;
+import Sharp.IO.Console;
+
+// Field.set writes an `init` property's storage that holds no value, as the object's creation would, and refuses a
+// second write and a value of another type.
+public class FieldSetInit
+{
+    public FieldSetInit(private Console console) { }
+
+    public void main()
+    {
+        for (const line of Restore.notice()) {
+            this.console.writeLine(line);
+        }
+    }
+}

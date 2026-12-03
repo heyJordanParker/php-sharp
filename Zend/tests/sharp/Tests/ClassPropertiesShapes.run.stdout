@@ -1,0 +1,17 @@
+either: int|string arguments=[]
+maybeEither: (int|string)? arguments=[]
+owner: App.Probe.Box|App.Probe.Shelf arguments=[]
+withDefault: string arguments=[]
+held: App.Probe.Holder arguments=[App.Probe.Box]
+array(5) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(true)
+  [2]=>
+  bool(true)
+  [3]=>
+  bool(true)
+  [4]=>
+  bool(true)
+}

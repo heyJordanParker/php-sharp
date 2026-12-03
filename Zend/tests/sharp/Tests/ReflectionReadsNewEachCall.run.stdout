@@ -1,0 +1,13 @@
+bool(true)
+array(2) {
+  [0]=>
+  string(23) "Light light Light equal"
+  [1]=>
+  string(20) "Dark dark Dark equal"
+}
+array(2) {
+  [0]=>
+  string(9) "Warm none"
+  [1]=>
+  string(9) "Cool none"
+}

@@ -1,0 +1,27 @@
+namespace Tests;
+
+import SelfResults.Report;
+import Sharp.IO.Console;
+
+// A method declared to return Self reads, through reflection on a class value, as that class value's class, with its
+// type arguments: an inherited one as the subclass, as static binds in PHP, inside a nullable and a List too.
+public class ReflectedSelfResults
+{
+    public ReflectedSelfResults(private Console console) { }
+
+    public void main()
+    {
+        for (const line of Report.all()) {
+            this.console.writeLine(line);
+        }
+        const generic = Report.generic();
+        this.console.writeLine(`array(${generic.count()}) {`);
+        int index = 0;
+        for (const same of generic) {
+            this.console.writeLine(`  [${index}]=>`);
+            this.console.writeLine(`  bool(${same})`);
+            index++;
+        }
+        this.console.writeLine("}");
+    }
+}

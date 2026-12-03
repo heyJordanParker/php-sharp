@@ -1,16 +1,3 @@
---TEST--
-Class<T>.fields() lists each field and each closed accessor-less auto-property's storage, and no other property, properties() lists no field, and a Field reads and writes the storage as a direct use from the calling code would, and refuses an `init` storage that holds a value
---FILE--
-<?php
-require __DIR__ . '/vendor/autoload.php';
-
-var_dump(Fields\Report::listed());
-var_dump(Fields\Report::facts());
-var_dump(Fields\Report::own());
-var_dump(Fields\Report::autoProperty());
-var_dump(Fields\Report::refused());
-?>
---EXPECT--
 array(2) {
   [0]=>
   array(6) {

@@ -1,0 +1,17 @@
+namespace Tests;
+
+import Demo.Nulls;
+import Sharp.IO.Console;
+
+// Locals declared with their type written run as plain PHP variables.
+public class TypedLocals
+{
+    public TypedLocals(private Console console) { }
+
+    public void main()
+    {
+        const nulls = new Nulls();
+        this.console.writeLine(`int(${nulls.typed(null)})`);
+        this.console.writeLine(`int(${nulls.typed(5)})`);
+    }
+}

@@ -1,0 +1,33 @@
+namespace Tests;
+
+import Classes.Badge;
+import Classes.ClassValues;
+import Classes.GoldBadge;
+import Sharp.IO.Console;
+
+// type.attributes<TAttribute>() gives the attributes a class value's class declares itself, subclasses of TAttribute
+// included, and every one of them for the root bound Object.
+public class ClassAttributes
+{
+    public ClassAttributes(private Console console) { }
+
+    public void main()
+    {
+        this.strings(ClassValues.topics(typeof(Badge)));
+        this.strings(ClassValues.topics(typeof(GoldBadge)));
+        this.console.writeLine(`int(${ClassValues.loud()})`);
+        this.console.writeLine(`int(${ClassValues.every()})`);
+    }
+
+    private void strings(List<string> texts)
+    {
+        this.console.writeLine(`array(${texts.count()}) {`);
+        int index = 0;
+        for (const text of texts) {
+            this.console.writeLine(`  [${index}]=>`);
+            this.console.writeLine(`  string(${text.length()}) "${text}"`);
+            index++;
+        }
+        this.console.writeLine("}");
+    }
+}
