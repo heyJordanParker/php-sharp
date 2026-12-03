@@ -11,12 +11,15 @@ name: Queue
 # auto-merge is on, its head passed every check master merge gate requires, which are the Linux checks of its own run,
 # and its head carries the commit status REVIEW at success (#1328). The gate also requires QUEUE, a check no run
 # reports, so GitHub never merges a pull request itself, and LAND, pushing with the deploy key the gate lets past, is the
-# only way onto master. A pull request's or staging's run ending, LAND's dispatch and a reviewer's REVIEW at success
-# each start the queue.
+# only way onto master. A pull request's or staging's run ending, a release run ending, LAND's dispatch and a reviewer's
+# REVIEW at success each start the queue.
 on:
-  # A pull request's own runs ending can make it ready, and a staging run ending frees staging.
+  # A pull request's own runs ending can make it ready, and a staging run ending frees staging. A release run ending
+  # releases master's tip when the run released an older commit: GitHub refuses the release job's token a release on a
+  # commit whose workflows differ from master's, and release run 47032022199 failed so once #1514 landed during it, and
+  # v0.9.32 waited 43 minutes for the next landing to start the queue (#1534).
   workflow_run:
-    workflows: [PHP#, Spec guard]
+    workflows: [PHP#, Spec guard, Release]
     types: [completed]
   # A staging run's LAND frees staging before its run ends, so LAND starts the queue: a workflow_dispatch is the one event
   # a job's GITHUB_TOKEN can start a run with.
@@ -96,7 +99,7 @@ jobs:
           # that run: of the 162 Queue runs between a merge and its release's dispatch on 12-01, 59 ended on a staging run
           # not yet landed, and 18 of the day's 40 merges waited over 10 minutes for their release (#1454).
           release() {
-            local tags newest commit since run head landings needed found
+            local tags failed newest commit since run head landings needed found
             tags=$(git ls-remote --tags origin 'refs/tags/v*')
             if grep -q "^$master" <<< "$tags"; then
               echo "A tag names master's tip $master, so it is released."
@@ -105,6 +108,14 @@ jobs:
             if (($(gh run list --workflow release.yml --commit "$master" --limit 5 --json status \
               --jq '[.[] | select(.status != "completed")] | length') > 0)); then
               echo "release.yml's run of master's tip $master hasn't ended, so it releases it."
+              return
+            fi
+            # A release run of master's tip that failed failed on the tip itself, so the red-master issue it opened
+            # takes it, and a release run ending never starts the same failed release again.
+            failed=$(gh run list --workflow release.yml --commit "$master" --limit 5 --json databaseId,conclusion \
+              --jq '[.[] | select(.conclusion == "failure") | .databaseId][0] // empty')
+            if [[ -n $failed ]]; then
+              echo "release.yml's run $failed of master's tip $master failed, so its red-master issue takes it, and no release starts."
               return
             fi
             newest=$(public_version)
