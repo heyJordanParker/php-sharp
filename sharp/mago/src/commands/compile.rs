@@ -127,7 +127,6 @@ use crate::config::Configuration;
 use crate::config::Environment;
 use crate::config::extension::ExtensionHostConfiguration;
 use crate::consts::BUILD_ID;
-use crate::consts::PRELUDE_BYTES;
 use crate::consts::VERSION;
 use crate::error::Error;
 use crate::extensions::start_external_analyzer;
@@ -1689,7 +1688,7 @@ pub(crate) fn project_database(
 
 /// The project's database, as [`project_database`] gives it, from `database`, every file the analyzer loads.
 fn with_packages(mut database: Database<'static>) -> (Database<'static>, HashSet<FileId>) {
-    database.merge_base(Prelude::decode_database(PRELUDE_BYTES).expect("Failed to decode embedded prelude"));
+    database.merge_base(Prelude::decode_database(mago_prelude::ENCODED).expect("Failed to decode embedded prelude"));
     let packaged: Vec<File> = database
         .files()
         .filter(|file| file.file_type == FileType::Vendored && Dialect::of(file).is_sharp())
@@ -3285,7 +3284,7 @@ impl Outcome {
                 continue;
             }
             let prelude = prelude.get_or_insert_with(|| {
-                Prelude::decode_database(PRELUDE_BYTES).expect("Failed to decode embedded prelude")
+                Prelude::decode_database(mago_prelude::ENCODED).expect("Failed to decode embedded prelude")
             });
             let Ok(file) = prelude.get_by_name(name.as_bytes()) else {
                 return Ok(None);

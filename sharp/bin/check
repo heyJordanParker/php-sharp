@@ -512,14 +512,15 @@ gate_spec_guard() {
 
 # MAGO_CHECKS, on this machine with the toolchain sharp/mago/Cargo.toml's rust-version names, as CI runs them on the
 # runner, then the Linux or macOS mago in the test-run profile, which plain-php runs.
+# The bridge's normal dependency tree is what php links, so a notify line in it means php would link a file watcher. A
+# notify a dev-dependency's build script reaches, as mago-prelude's, links into no php (#1555).
 no_notify() {
-  local output
-  if output=$(rustup run "$rust" cargo tree -p mago-sharp-bridge -e normal -i notify --locked 2>&1); then
-    echo "$output"
+  local tree
+  tree="$(rustup run "$rust" cargo tree -p mago-sharp-bridge -e normal --prefix none --locked)" || return 1
+  if grep -q '^notify ' <<< "$tree"; then
     echo "mago-sharp-bridge depends on notify, so php would link a file watcher." >&2
     return 1
   fi
-  grep -q "did not match any packages" <<< "$output"
 }
 # Every workspace crate keeps version 0.0.0, which a release never changes, so a release's checkout rebuilds only the
 # root package, whose version it writes, and mago-build-id, which only the root package reads. A crate's own

@@ -50,9 +50,6 @@ memchr = { workspace = true }
 serde = { workspace = true, features = ["rc"] }
 workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
-[build-dependencies]
-mago-prelude = { workspace = true, features = ["build"] }
-
 [dev-dependencies]
 bincode = { workspace = true }
 mago-prelude = { workspace = true, features = ["serde"] }

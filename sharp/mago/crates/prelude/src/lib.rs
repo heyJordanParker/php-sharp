@@ -7,17 +7,12 @@
 //!
 //! ## Workflow
 //!
-//! This crate is split into two parts using a feature flag:
+//! 1.  **At Compile Time:** the crate's own `build.rs` analyzes every stub file once, encodes the result and writes it
+//!     to `prelude.bin` in its `OUT_DIR`, which the crate embeds as [`ENCODED`].
 //!
-//! 1.  **At Compile Time (with the `build` feature):**
-//!     - A `build.rs` script enables the `build` feature for this crate.
-//!     - It calls `Prelude::build()` to perform the expensive, one-time analysis of all stub files.
-//!     - It then calls `prelude.encode()` to serialize the result into a byte slice.
-//!     - The bytes are written to a file (e.g., `prelude.bin`) in the `OUT_DIR`.
+//! 2.  **At Runtime:** every reader calls `Prelude::decode()` on [`ENCODED`] to reconstruct the prelude in memory.
 //!
-//! 2.  **At Runtime (without the `build` feature):**
-//!     - The main application uses `include_bytes!` to embed the `prelude.bin` file.
-//!     - It calls `Prelude::decode()` on the bytes to instantly reconstruct the prelude in memory.
+//! The `build` feature gives the crate's own test and bench `Prelude::build()`, the analysis the build script runs.
 
 #[cfg(feature = "serde")]
 use bincode::config::standard;
@@ -35,20 +30,13 @@ pub mod error;
 #[cfg(feature = "build")]
 pub mod build;
 
-/// A container for the pre-compiled database and metadata of PHP's built-in symbols.
-///
-/// This struct holds all the necessary, fully-analyzed data for PHP's core library,
-/// allowing for instant startup without needing to parse and analyze stubs at runtime.
-#[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct Prelude {
-    /// The database of all built-in PHP files.
-    pub database: Database<'static>,
-    /// The fully populated and analyzed metadata for all symbols in the database.
-    pub metadata: CodebaseMetadata,
-    /// The collected symbol references from the analysis.
-    pub symbol_references: SymbolReferences,
-}
+mod prelude;
+
+pub use prelude::Prelude;
+
+/// The prelude the crate's build script encoded, which every reader decodes.
+#[allow(clippy::large_include_file)]
+pub const ENCODED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/prelude.bin"));
 
 impl Prelude {
     /// Decodes a prelude from a byte slice.
@@ -85,46 +73,12 @@ impl Prelude {
 
     /// (Builder-only) Builds the prelude by parsing and analyzing all embedded PHP stub files.
     ///
-    /// This is an expensive, one-time operation that should only be run at compile
-    /// time within a `build.rs` script. It is only available when the `build`
-    /// feature is enabled.
+    /// This is the analysis the crate's build script runs, which the crate's own test and bench run with the `build`
+    /// feature.
     #[cfg(feature = "build")]
     #[must_use]
     pub fn build() -> Self {
         build::build_prelude_internal()
-    }
-
-    /// (Builder-only) Encodes the prelude into a compact byte slice.
-    ///
-    /// The resulting `Vec<u8>` can be saved to a file for later loading.
-    /// This is only available when the `build` feature is enabled.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`PreludeError`] if serialization fails.
-    #[cfg(feature = "build")]
-    pub fn encode(&self) -> Result<Vec<u8>, PreludeError> {
-        Ok(bincode::serde::encode_to_vec(self, standard())?)
-    }
-
-    /// (Builder-only) Builds the prelude, encodes it and writes it to `path`, for a build script whose package embeds
-    /// the file with `include_bytes!`. It builds on a thread with a 36 MiB stack, the stack `mago`'s build script has
-    /// built it on.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the thread can't start or panics, the encoding fails, or the file can't be written.
-    #[cfg(feature = "build")]
-    pub fn write(path: &std::path::Path) -> std::io::Result<()> {
-        let encoded = std::thread::Builder::new()
-            .stack_size(36 * 1024 * 1024)
-            .name("prelude_builder".into())
-            .spawn(|| Self::build().encode())?
-            .join()
-            .map_err(|_| std::io::Error::other("the thread that builds the prelude panicked"))?
-            .map_err(std::io::Error::other)?;
-
-        std::fs::write(path, encoded)
     }
 }
 

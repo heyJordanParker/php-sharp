@@ -56,7 +56,6 @@ use crate::commands::args::substitution::substitute;
 use crate::commands::outcome::CommandOutcome;
 use crate::commands::stdin_input;
 use crate::config::Configuration;
-use crate::consts::PRELUDE_BYTES;
 use crate::error::Error;
 use crate::utils::create_orchestrator;
 use crate::utils::skip_sharp_files;
@@ -163,7 +162,7 @@ impl GuardCommand {
         let Prelude { database, metadata, .. } = if self.no_stubs {
             Prelude::default()
         } else {
-            Prelude::decode(PRELUDE_BYTES).expect("Failed to decode embedded prelude")
+            Prelude::decode(mago_prelude::ENCODED).expect("Failed to decode embedded prelude")
         };
         let prelude_duration = prelude_start.map(|s| s.elapsed());
 
