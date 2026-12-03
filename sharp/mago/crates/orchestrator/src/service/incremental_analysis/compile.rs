@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use mago_hash::HashMap;
@@ -2623,9 +2624,9 @@ struct Dependencies<'service> {
     sources: Vec<FileId>,
     /// The place of each file of `sources`.
     places: HashMap<FileId, usize>,
-    /// The sets of source files the walk from a declaration reaches, one bit per place in `sources`. The first is the
-    /// empty set.
-    reached: Vec<Vec<u64>>,
+    /// The sets of source files the walk from a declaration reaches, one bit per place in `sources`, each set held once.
+    /// The first is the empty set.
+    reached: Vec<Rc<[u64]>>,
     /// The set in `reached` of each declaration the walk leaves through a signature reference or a class's members.
     /// The walk from any other declaration reaches only the files that declare it.
     reaches: HashMap<SymbolIdentifier, usize>,
@@ -2652,7 +2653,7 @@ impl<'service> Dependencies<'service> {
             declared_in: HashMap::default(),
             sources: Vec::new(),
             places: HashMap::default(),
-            reached: vec![Vec::new()],
+            reached: vec![Rc::from(Vec::new())],
             reaches: HashMap::default(),
             read: Vec::new(),
             bodies: Vec::new(),
@@ -2754,8 +2755,9 @@ impl<'service> Dependencies<'service> {
             }
         }
         // A part comes after every part it reaches, so their sets are there when it takes them. A part that declares
-        // nothing and reaches one set shares that set.
+        // nothing and reaches one set shares that set, and a part whose set equals one held already shares that one.
         let mut set_of_part: Vec<usize> = Vec::with_capacity(parts.len());
+        let mut held: HashMap<Rc<[u64]>, usize> = HashMap::default();
         for (part, members) in parts.iter().enumerate() {
             let mut reached: Vec<usize> = members
                 .iter()
@@ -2780,8 +2782,15 @@ impl<'service> Dependencies<'service> {
                     for set in &reached {
                         add_sources(&mut sources, &self.reached[*set]);
                     }
-                    self.reached.push(sources);
-                    self.reached.len() - 1
+                    match held.get(sources.as_slice()) {
+                        Some(set) => *set,
+                        None => {
+                            let sources: Rc<[u64]> = sources.into();
+                            self.reached.push(Rc::clone(&sources));
+                            held.insert(sources, self.reached.len() - 1);
+                            self.reached.len() - 1
+                        }
+                    }
                 }
             };
             set_of_part.push(set);
