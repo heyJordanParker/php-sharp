@@ -1603,8 +1603,8 @@ static bool sharp_lock_compiles(const char *path, size_t root_length)
  * in, then SIGKILL to what is left a second later, itself included. */
 #define SHARP_COMPILE_WATCHER "read -r _; trap '' TERM; kill -s TERM 0; sleep 1; kill -s KILL 0"
 
-/* The spawn file action that changes folder, chosen as proc_open chooses it: macOS 26 names it without _np, and an older
- * deployment target links the _np name its systems have. */
+/* The spawn file action that changes folder: macOS 26 names it without _np, and an older deployment target links the
+ * _np name its systems have. */
 #if defined(__APPLE__) && MAC_OS_X_VERSION_MIN_REQUIRED >= 260000
 # define SHARP_SPAWN_ADDCHDIR posix_spawn_file_actions_addchdir
 #elif defined(__APPLE__)
@@ -1617,8 +1617,8 @@ static bool sharp_lock_compiles(const char *path, size_t root_length)
 
 /* Starts argv[0] with argv and the engine's environment, in the process group group, or a new one it leads for 0, with
  * no signal blocked, in folder unless it is NULL, its standard input, output and errors from in, out and err, each
- * /dev/null for -1. The kernel puts the process in its group as it makes it, as proc_open does, so no call of another
- * process races that: the compile command's own setpgid and its parent's once raced on the Mac runner (#1565).
+ * /dev/null for -1. The kernel puts the process in its group as it makes it, so no call of another process races that:
+ * the compile command's own setpgid and its parent's once raced on the Mac runner (#1565).
  * Returns 0 with the process in child, or the error. */
 static int sharp_spawn(pid_t *child, pid_t group, const char *folder, int in, int out, int err, char *const argv[])
 {
@@ -1690,7 +1690,8 @@ static bool sharp_close_on_exec_pipe(int ends[2])
  * goes to temporary files, read once it exits: a pipe would also wait on every process it leaves running. When it
  * fails, the request's refusals say how.
  * The command runs in a process group of its own, which ends with the request that started it: once the command
- * exits, every process it left running is killed. A request that ends first, by its timeout or as FrankenPHP stops its
+ * exits, every process it left running is killed. The command is spawned as the leader of that group, and the watcher
+ * is spawned into it, so each process is in the group from its first instruction. A request that ends first, by its timeout or as FrankenPHP stops its
  * worker, and a process that ends first, as one killed mid-compile, leave the group to the watcher, which ends it. */
 static void sharp_run_compile_command(const char *path, size_t root_length)
 {
