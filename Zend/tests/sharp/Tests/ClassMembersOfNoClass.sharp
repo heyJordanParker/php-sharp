@@ -1,0 +1,19 @@
+namespace Tests;
+
+import RootBound.Members;
+import Sharp.Encoding.Json;
+import Sharp.IO.Console;
+
+// The class value of a type that is no class, as the root bound Object, int and List<int>, has no properties(),
+// methods() or attributes<Object>().
+public class ClassMembersOfNoClass
+{
+    public ClassMembersOfNoClass(private Console console) { }
+
+    public void main()
+    {
+        this.console.writeLine(
+            `${Json.encode(Members.ofObject())} ${Json.encode(Members.ofInt())} ${Json.encode(Members.ofList())}`,
+        );
+    }
+}

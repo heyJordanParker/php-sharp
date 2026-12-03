@@ -1,0 +1,17 @@
+namespace Tests;
+
+import Demo.EmailCalls;
+import Sharp.IO.Console;
+
+// A PHP# class calls Sharp.Net.MailAddress.isValid, which gives false, never an error, for an address that is not one.
+public class LibraryEmail
+{
+    public LibraryEmail(private Console console) { }
+
+    public void main()
+    {
+        for (const valid of [EmailCalls.isValid("ann@example.com"), EmailCalls.isValid("ann@"), EmailCalls.isValid("")]) {
+            this.console.writeLine(`bool(${valid})`);
+        }
+    }
+}

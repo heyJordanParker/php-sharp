@@ -1,0 +1,17 @@
+namespace Tests;
+
+import Demo.InternalStructs.Checkout;
+import Sharp.IO.Console;
+
+// An internal struct compiles, and code of its own namespace creates, reads and compares it as any struct, spec
+// sections 5 and 10.
+public class InternalStruct
+{
+    public InternalStruct(private Console console) { }
+
+    public void main()
+    {
+        this.console.writeLine(`int(${Checkout.total(2500)})`);
+        this.console.writeLine(`bool(${Checkout.same(2500)})`);
+    }
+}

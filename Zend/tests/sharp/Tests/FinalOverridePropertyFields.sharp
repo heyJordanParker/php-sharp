@@ -1,0 +1,18 @@
+namespace Tests;
+
+import Fields.Overrides;
+import Sharp.IO.Console;
+
+// An override in an open class stays open until `final override` closes it, so fields() gives the storage of a final
+// override only.
+public class FinalOverridePropertyFields
+{
+    public FinalOverridePropertyFields(private Console console) { }
+
+    public void main()
+    {
+        for (const line of Overrides.listed()) {
+            this.console.writeLine(line);
+        }
+    }
+}

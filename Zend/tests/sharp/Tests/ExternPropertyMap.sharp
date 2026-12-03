@@ -1,0 +1,18 @@
+namespace Tests;
+
+import ExternProperties.Answers;
+import Sharp.IO.Console;
+
+// An extern Map property whose plain PHP __get gives a PHP array, as Eloquent's array cast decodes it, enters PHP# as
+// the Map it declares, spec section 14.3, so a Map member reads it.
+public class ExternPropertyMap
+{
+    public ExternPropertyMap(private Console console) { }
+
+    public void main()
+    {
+        for (const answer of Answers.read()) {
+            this.console.writeLine(answer);
+        }
+    }
+}

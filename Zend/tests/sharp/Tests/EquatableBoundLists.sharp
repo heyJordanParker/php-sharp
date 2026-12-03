@@ -1,0 +1,17 @@
+namespace Tests;
+
+import Equatables.Lists;
+import Sharp.IO.Console;
+
+// Two Lists of a type parameter bounded by Equatable compare element by element, each element by its type's ==, so two
+// Lists of equal structs are equal.
+public class EquatableBoundLists
+{
+    public EquatableBoundLists(private Console console) { }
+
+    public void main()
+    {
+        this.console.writeLine(`bool(${Lists.points(1, 1)})`);
+        this.console.writeLine(`bool(${Lists.points(1, 2)})`);
+    }
+}

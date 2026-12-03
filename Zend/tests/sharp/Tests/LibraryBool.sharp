@@ -1,0 +1,16 @@
+namespace Tests;
+
+import Sharp.IO.Console;
+
+// Bool.parse gives an Ok of true or false for what filter_var reads as a boolean, whose ok() is null for anything else.
+public class LibraryBool
+{
+    public LibraryBool(private Console console) { }
+
+    public void main()
+    {
+        for (const parsed of [Bool.parse("yes").ok(), Bool.parse("off").ok(), Bool.parse("maybe").ok(), Bool.parse(true).ok()]) {
+            this.console.writeLine(parsed == null ? "NULL" : `bool(${parsed})`);
+        }
+    }
+}

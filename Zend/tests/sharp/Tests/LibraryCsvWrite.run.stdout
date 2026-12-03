@@ -1,0 +1,6 @@
+"sku,name,price" reads back
+"A-1,\"Mug, large\",12.50" reads back
+"B-2,\"The \"\"best\"\" pen\"," reads back
+"C-3,\"two\nlines\",\"carriage\rreturn\"" reads back
+" padded ,\"\"\"\",\",\"" reads back
+"" reads back

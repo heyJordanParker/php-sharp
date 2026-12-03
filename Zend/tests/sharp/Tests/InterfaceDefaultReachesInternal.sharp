@@ -1,0 +1,17 @@
+namespace Tests;
+
+import InterfaceReachOutside.Run;
+import Sharp.IO.Console;
+
+// An interface's default body reaches the internal members of the namespace it is written in, when a class of another
+// namespace implements the interface and runs it.
+public class InterfaceDefaultReachesInternal
+{
+    public InterfaceDefaultReachesInternal(private Console console) { }
+
+    public void main()
+    {
+        this.console.writeLine(`int(${Run.opened()})`);
+        this.console.writeLine(`int(${Run.seal()})`);
+    }
+}
