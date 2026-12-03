@@ -105,10 +105,12 @@ pub fn inherit_methods_from_parent(
                 metadata.add_overridden_method_parent(key, *declaring_method_id);
             }
 
-            if let Some(existing_overridden) = metadata.overridden_method_ids.get_mut(&key)
-                && let Some(parent_overridden_map) = parent_metadata.overridden_method_ids.get(method_name_lc)
+            if metadata.overridden_method_ids.contains_key(&key)
+                && let Some(parent_overridden) = parent_metadata.overridden_method_ids.get(method_name_lc)
             {
-                existing_overridden.extend(parent_overridden_map.iter().map(|(k, v)| (*k, *v)));
+                for parent_method_id in parent_overridden {
+                    metadata.add_overridden_method_parent(key, *parent_method_id);
+                }
             }
         }
 
