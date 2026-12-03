@@ -4,6 +4,7 @@
 //! analyzed. Each body records what it does by itself in an [`EffectSummary`] during its file's analysis, and
 //! [`Effects::solve`] combines every summary once all files are analyzed.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -476,7 +477,7 @@ fn written((class, member): (Word, Word), class_name: &dyn Fn(Word) -> String) -
 /// What a body does: an effect, a change of a root, or a read of the attributes of the type the type parameter at an
 /// index of the body's own method names, whose effects each call gives, as [`through`] and [`Effects::solve`] substitute
 /// them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 enum Item {
     Effect(Effect),
     Changed(Changed),
@@ -502,7 +503,7 @@ impl Item {
 }
 
 /// Where an item of a body comes from: its own call or write, or a call whose callee has `via`'s item.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 struct Origin {
     span: Span,
     cause: (Word, Word),
@@ -535,6 +536,108 @@ pub struct Effects {
     uses_none: Vec<(Span, usize)>,
     /// The file of each call, with the position of each body it reaches.
     calls: Vec<(FileId, Vec<usize>)>,
+}
+
+/// What a stored [`Effects`] holds: each file's imports and scope once, which each body names by its place among them,
+/// as the bodies of one file share one copy.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StoredEffects<'effects> {
+    bodies: Cow<'effects, [Body]>,
+    names: Cow<'effects, [(Word, Word)]>,
+    standard_library: Cow<'effects, [bool]>,
+    imports: Vec<Arc<WordMap<Word>>>,
+    scopes: Vec<Arc<NamespaceScope>>,
+    /// The place of each body's imports in `imports` and of its scope in `scopes`.
+    contexts: Vec<(usize, usize)>,
+    solved: Cow<'effects, [Vec<(Item, Origin)>]>,
+    function_values: Cow<'effects, [(FunctionValue, usize)]>,
+    readonly_calls: Cow<'effects, [(ReadonlyCall, usize)]>,
+    undeclared: Cow<'effects, [Undeclared]>,
+    uses_none: Cow<'effects, [(Span, usize)]>,
+    calls: Cow<'effects, [(FileId, Vec<usize>)]>,
+}
+
+/// A use of plain PHP no `extern` line declares, with the line it needs and the position of the body that makes it.
+type Undeclared = (Span, (Word, Word), usize);
+
+/// Each of `values` once, by its `Arc`, and the place of each among them.
+fn shared<T>(values: &[Arc<T>]) -> (Vec<Arc<T>>, Vec<usize>) {
+    let mut places: HashMap<*const T, usize> = HashMap::default();
+    let mut kept = Vec::new();
+    let at = values
+        .iter()
+        .map(|value| {
+            *places.entry(Arc::as_ptr(value)).or_insert_with(|| {
+                kept.push(Arc::clone(value));
+                kept.len() - 1
+            })
+        })
+        .collect();
+
+    (kept, at)
+}
+
+impl serde::Serialize for Effects {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        let (imports, import_places) = shared(&self.imports);
+        let (scopes, scope_places) = shared(&self.scopes);
+        let stored = StoredEffects {
+            bodies: Cow::Borrowed(&self.bodies),
+            names: Cow::Borrowed(&self.names),
+            standard_library: Cow::Borrowed(&self.standard_library),
+            imports,
+            scopes,
+            contexts: import_places.into_iter().zip(scope_places).collect(),
+            solved: Cow::Borrowed(&self.solved),
+            function_values: Cow::Borrowed(&self.function_values),
+            readonly_calls: Cow::Borrowed(&self.readonly_calls),
+            undeclared: Cow::Borrowed(&self.undeclared),
+            uses_none: Cow::Borrowed(&self.uses_none),
+            calls: Cow::Borrowed(&self.calls),
+        };
+
+        serde::Serialize::serialize(&stored, serializer)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Effects {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let stored = StoredEffects::deserialize(deserializer)?;
+        let mut imports = Vec::with_capacity(stored.contexts.len());
+        let mut scopes = Vec::with_capacity(stored.contexts.len());
+        for (import, scope) in stored.contexts {
+            let (Some(import), Some(scope)) = (stored.imports.get(import), stored.scopes.get(scope)) else {
+                return Err(serde::de::Error::custom("a body names a file context the stored effects don't hold"));
+            };
+            imports.push(Arc::clone(import));
+            scopes.push(Arc::clone(scope));
+        }
+        let mut index = HashMap::default();
+        for (position, body) in stored.bodies.iter().enumerate() {
+            index.entry(*body).or_insert(position);
+        }
+
+        Ok(Effects {
+            bodies: stored.bodies.into_owned(),
+            names: stored.names.into_owned(),
+            standard_library: stored.standard_library.into_owned(),
+            imports,
+            scopes,
+            index,
+            solved: stored.solved.into_owned(),
+            function_values: stored.function_values.into_owned(),
+            readonly_calls: stored.readonly_calls.into_owned(),
+            undeclared: stored.undeclared.into_owned(),
+            uses_none: stored.uses_none.into_owned(),
+            calls: stored.calls.into_owned(),
+        })
+    }
 }
 
 impl Effects {
