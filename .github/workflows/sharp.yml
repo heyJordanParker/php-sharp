@@ -151,8 +151,9 @@ jobs:
       # As CHANGES' checkout explains. The engine builds from PHP's sources and the archives of the libraries
       # sharp/bin/build-mago builds on Linux, its install runs PEAR's, and ext/sharp reads sharp/mago/Cargo.toml's
       # version. build-mago hashes every tracked file configure reads, win32's three templates among them, to decide
-      # whether to configure again. mago builds with the whole sharp/mago workspace, whose tests include sharp/composer's
-      # library and a benchmark/laws program, and the generators read .gdbinit. sharp/docker/run hashes the two
+      # whether to configure again, and its make reads .gdbinit and run-tests.php. mago builds with the whole sharp/mago
+      # workspace, whose tests include sharp/composer's library and a benchmark/laws program. Cargo lists the root
+      # package's files through git, which reads each .gitignore above sharp/mago. sharp/docker/run hashes the two
       # Dockerfiles.
       - name: git checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -170,6 +171,8 @@ jobs:
             /sharp/engine-deps/curl-8.11.1.tar.xz
             /sharp/engine-deps/libzip-1.11.2.tar.xz
             /sharp/engine-deps/onig-6.9.10.tar.gz
+            /.gitignore
+            /sharp/.gitignore
             /sharp/.cargo/
             /sharp/mago/
             /sharp/composer/
@@ -180,6 +183,7 @@ jobs:
             /win32/build/config.w32.phpize.in
             /win32/build/phpize.js.in
             /.gdbinit
+            /run-tests.php
             /build/
             /scripts/
             /pear/
@@ -369,6 +373,8 @@ jobs:
             /win32/build/config.w32.h.in
             /win32/build/config.w32.phpize.in
             /win32/build/phpize.js.in
+            /.gdbinit
+            /run-tests.php
             /build/
             /scripts/
             /pear/
@@ -421,6 +427,7 @@ jobs:
     steps:
       # As CHANGES' checkout explains. The checks read the sharp/mago workspace, whose tests include sharp/composer's
       # library and a benchmark/laws program, and the standard library's analysis reads sharp/composer and sharp/harness.
+      # Cargo lists the root package's files through git, which reads each .gitignore above sharp/mago.
       - name: git checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -429,6 +436,8 @@ jobs:
           sparse-checkout: |
             /.github/actions/
             /sharp/bin/
+            /.gitignore
+            /sharp/.gitignore
             /sharp/.cargo/
             /sharp/mago/
             /sharp/composer/
