@@ -587,12 +587,15 @@ def main():
         return 0
     # The maintainer's turn doesn't end while a lane idles: on 12-03 the engine and CI lanes sat idle on the maintainer's
     # designs while turns ended on status replies, and the language owner asked "why are you idling if lanes are blocked
-    # then?" (16:0xZ). It blocks the maintainer's session alone, named in state.md, and lets a second stop through.
+    # then?" (16:0xZ). It blocks the maintainer's session alone, named in state.md, and blocks every stop while a lane is
+    # stalled, the second included: letting the second stop through left the speed lane idle from 18:13Z to 18:52Z, and a
+    # dispatch stuck in cmod's queue showed only as the same lane still idle at the next stop (retro 12-03 18:5xZ,
+    # findings 2 and 5).
     if sys.argv[1:] == ["stop"]:
         event = json.load(sys.stdin)
         with open(STATE, encoding="utf-8") as fh:
             maintainer = re.search(r"^- maintainer: session ([0-9a-f]{8})", fh.read(), re.M)
-        if event.get("stop_hook_active") or not maintainer or not event.get("session_id", "").startswith(maintainer.group(1)):
+        if not maintainer or not event.get("session_id", "").startswith(maintainer.group(1)):
             return 0
         # Only the ACT FIRST list names stalled lanes: with none stalled, the table's rows, as "php-sharp-builder idle 0
         # min", blocked every turn end as four idle lanes named "builder" (12-03 19:2xZ).
