@@ -140,9 +140,10 @@ jobs:
     needs: CHANGES
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    # contents: write publishes each library package the engine's build makes, as sharp/bin/build-mago explains.
     permissions:
       actions: write
-      contents: read
+      contents: write
       packages: read
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
@@ -214,7 +215,12 @@ jobs:
         run: |
           mkdir -p sharp/build/cargo
           printf '[profile.dev]\ndebug = false\n\n[profile.dev.build-override]\ndebug = false\n' > sharp/build/cargo/config.toml
+      # Each library installs from its package, and a staging run publishes the package of each one it built, as
+      # BUILD_MAGO_ENGINE's engine step does (#1568).
       - name: Build the engine the suites run on and mago links
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAGO_DEPS_PUBLISH: ${{ github.event_name == 'push' && '1' || '' }}
         run: sharp/docker/run sharp/bin/build-mago --engine --debug
       # cargo's --timings report of the build, uploaded below, so every run carries the split of its mago build by unit,
       # as a build profile is written on every build (#1249).
