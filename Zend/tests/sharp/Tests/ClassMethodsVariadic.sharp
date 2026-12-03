@@ -1,0 +1,24 @@
+namespace Tests;
+
+import App.Rest.Rest;
+import Sharp.IO.Console;
+
+// Class<T>.methods() reads a method whose last parameter is variadic, which PHP keeps after its other parameters, and
+// gives that parameter by its name.
+public class ClassMethodsVariadic
+{
+    public ClassMethodsVariadic(private Console console) { }
+
+    public void main()
+    {
+        const names = Rest.parameters();
+        this.console.writeLine(`array(${names.count()}) {`);
+        int index = 0;
+        for (const name of names) {
+            this.console.writeLine(`  [${index}]=>`);
+            this.console.writeLine(`  string(${name.length()}) "${name}"`);
+            index++;
+        }
+        this.console.writeLine("}");
+    }
+}
