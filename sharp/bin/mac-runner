@@ -19,6 +19,11 @@ set -euo pipefail
 # The token lasts an hour, which the whole build fits in. `image` installs a launchd job on the Studio that runs
 # `sharp/bin/mac-runner serve`, which runs the machine, as the runner's own svc.sh installs a launchd job that runs its
 # runsvc.sh: KeepAlive with SuccessfulExit false starts it again when it stops, and at the Studio's login.
+#
+# The machine runs with System Integrity Protection off, as GitHub's hosted Mac runners do, since it is a CI runner's
+# machine and runs nothing but its jobs. With SIP on, root can't write the system TCC database, where the image grants
+# the shell the runner starts its steps under the Developer Tools permission. Without that permission Gatekeeper scans
+# each new executable on its first launch, and MAC_TESTS waited 52.5 s while its test binaries listed their tests.
 
 usage() {
   echo "usage: sharp/bin/mac-runner image < registration-token" >&2
@@ -40,8 +45,12 @@ disk_gb=100
 # Tart from its release, checked against the release's checksums: Homebrew installs it only from a tap it doesn't
 # trust by default.
 tart_version=2.42.0
+# Packer from its release, checked against the release's checksums, as Tart: it runs Cirrus Labs' template that turns
+# SIP off, whose Tart plugin types into the machine's recovery screen.
+packer_version=1.16.3
 home="$HOME/.github-runners/$vm"
 tart="$home/tart-$tart_version/tart.app/Contents/MacOS/tart"
+packer="$home/packer-$packer_version/packer"
 label=actions.runner.heyJordanParker-php-sharp.$vm
 plist="$HOME/Library/LaunchAgents/$label.plist"
 logs="$HOME/Library/Logs/$label"
@@ -69,6 +78,17 @@ if [[ ! -x $tart ]]; then
     tar -xzf tart.tar.gz -C "$home/tart-$tart_version"
   )
 fi
+if [[ ! -x $packer ]]; then
+  (
+    cd "$(mktemp -d)"
+    release="https://releases.hashicorp.com/packer/$packer_version"
+    curl -fsSLO "$release/packer_${packer_version}_darwin_arm64.zip"
+    curl -fsSLO "$release/packer_${packer_version}_SHA256SUMS"
+    grep " packer_${packer_version}_darwin_arm64.zip$" "packer_${packer_version}_SHA256SUMS" | shasum -a 256 -c
+    mkdir -p "$home/packer-$packer_version"
+    unzip -q "packer_${packer_version}_darwin_arm64.zip" -d "$home/packer-$packer_version"
+  )
+fi
 
 # A pull needs the image's compressed size free, and the Studio keeps 60 GB free beside it for every lane's build. An
 # image Tart's cache holds clones with no pull, as APFS copies a file's blocks only when one copy writes them.
@@ -93,6 +113,12 @@ if "$tart" get "$vm" > /dev/null 2>&1; then
 fi
 "$tart" clone "$image" "$vm"
 "$tart" set "$vm" --cpu "$cpus" --memory "$memory_mib" --disk-size "$disk_gb"
+# SIP goes off before the machine's first boot, as Cirrus Labs' base image build turns it off on its clone of the
+# vanilla image. The template's Tart plugin runs the tart on PATH, and keeps its plugins in the runner's folder.
+template="$(dirname "$0")/../mac-runner/disable-sip.pkr.hcl"
+PATH="$(dirname "$tart"):$PATH" PACKER_PLUGIN_PATH="$home/packer-plugins" "$packer" init "$template"
+PATH="$(dirname "$tart"):$PATH" PACKER_PLUGIN_PATH="$home/packer-plugins" "$packer" build -var "vm_name=$vm" \
+  -var "cpus=$cpus" -var "memory_gb=$((memory_mib / 1024))" -var "disk_gb=$disk_gb" "$template"
 
 "$tart" run --no-graphics "$vm" > "$logs/image.log" 2>&1 &
 machine=$!
@@ -136,6 +162,12 @@ cpus=$1
 lean=$2
 # Every sudo below runs without a password.
 echo admin | sudo -S sh -c 'echo "admin ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/admin && chmod 440 /etc/sudoers.d/admin'
+# The Developer Tools permission for /bin/bash, the responsible process of every step, since the runner's launchd job
+# starts with its runsvc.sh, a bash script: GitHub's runner images grant their jobs' permissions the same way, as rows
+# of the system TCC database. Gatekeeper then lets each executable a job writes run with no first-launch scan.
+sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "INSERT OR REPLACE INTO access
+  (service, client, client_type, auth_value, auth_reason, auth_version, flags)
+  VALUES ('kTCCServiceDeveloperTool', '/bin/bash', 1, 2, 4, 1, 0);"
 # The runner's launchd job runs in admin's login session, which starts when the machine boots.
 sudo sysadminctl -autologin set -userName admin -password admin
 # The larger disk's new space follows the image's recovery container, which macOS keeps in place: diskutil refuses to
