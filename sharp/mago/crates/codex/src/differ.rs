@@ -1,5 +1,5 @@
-use foldhash::HashMap;
-use foldhash::HashSet;
+use mago_hash::HashMap;
+use mago_hash::HashSet;
 
 use mago_database::file::FileId;
 use mago_word::empty_word;

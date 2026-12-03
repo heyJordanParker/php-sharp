@@ -9,6 +9,7 @@ pub use crate::arena::LocalArena;
 pub use crate::arena::ScopedArena;
 pub use crate::arena::SharedArena;
 pub use crate::boxed::Box;
+pub use crate::collections::FixedState;
 pub use crate::collections::HashMap;
 pub use crate::collections::HashSet;
 pub use crate::copy::CopyInto;

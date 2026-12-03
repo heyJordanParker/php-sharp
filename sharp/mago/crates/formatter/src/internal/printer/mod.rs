@@ -1,4 +1,5 @@
 use mago_allocator::Arena;
+use mago_allocator::collections::FixedState;
 use mago_allocator::collections::HashMap;
 use mago_allocator::vec::Vec;
 use mago_allocator::vec_in;
@@ -69,9 +70,14 @@ where
             position: 0,
             commands: cmds,
             line_suffix: vec_in![arena],
-            group_mode_map: HashMap::with_capacity_in(estimated_map_capacity(GROUP_MODE_CAPACITY_DIVISOR), arena),
-            propagated_breaks: HashMap::with_capacity_in(
+            group_mode_map: HashMap::with_capacity_and_hasher_in(
+                estimated_map_capacity(GROUP_MODE_CAPACITY_DIVISOR),
+                FixedState::default(),
+                arena,
+            ),
+            propagated_breaks: HashMap::with_capacity_and_hasher_in(
                 estimated_map_capacity(PROPAGATED_BREAK_CAPACITY_DIVISOR),
+                FixedState::default(),
                 arena,
             ),
             new_line: settings.end_of_line.as_str(),

@@ -43,6 +43,7 @@ serde = [
 ]
 
 [dev-dependencies]
+mago-hash = { workspace = true }
 pretty_assertions = { workspace = true }
 # TODO: remove the following before merging:
 criterion = { workspace = true }

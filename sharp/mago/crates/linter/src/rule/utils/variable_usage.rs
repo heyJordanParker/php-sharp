@@ -1,8 +1,8 @@
 //! Shared variable-usage walker for the `no-redundant-variable`, `no-dead-store`,
 //! `no-unused-static`, `no-unused-global`, and `no-unused-closure-capture` rules.
 
-use foldhash::HashMap;
-use foldhash::HashSet;
+use mago_hash::HashMap;
+use mago_hash::HashSet;
 
 use mago_span::Span;
 use mago_syntax::cst::*;

@@ -1,10 +1,10 @@
 use std::hash::Hash;
 
-use foldhash::HashSet;
-use foldhash::HashSetExt;
 use indexmap::IndexMap;
 
 use mago_codex::assertion::Assertion;
+use mago_hash::HashSet;
+use mago_hash::HashSetExt;
 use mago_span::Span;
 use mago_word::Word;
 use mago_word::WordSet;

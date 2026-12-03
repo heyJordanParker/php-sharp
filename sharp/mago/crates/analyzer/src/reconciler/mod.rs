@@ -4,8 +4,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::LazyLock;
 
-use foldhash::HashSet;
 use indexmap::IndexMap;
+use mago_hash::HashSet;
 use regex::Regex;
 
 use mago_algebra::assertion_set::AssertionSet;

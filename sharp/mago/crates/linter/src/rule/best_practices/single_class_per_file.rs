@@ -1,6 +1,6 @@
-use foldhash::HashSet;
-use foldhash::HashSetExt;
 use indoc::indoc;
+use mago_hash::HashSet;
+use mago_hash::HashSetExt;
 use schemars::JsonSchema;
 
 use mago_reporting::Annotation;

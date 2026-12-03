@@ -5,8 +5,6 @@
 //! staged files in pre-commit hooks.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
-use std::collections::HashSet;
 use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::Path;
@@ -20,6 +18,8 @@ use mago_database::DatabaseReader;
 use mago_database::file::File;
 use mago_database::file::FileId;
 use mago_database::process;
+use mago_hash::HashMap;
+use mago_hash::HashSet;
 
 use crate::error::Error;
 
@@ -478,7 +478,10 @@ mod tests {
         std::fs::write(root.join("Assumed.php"), "<?php\n// hidden from git\n").unwrap();
         std::fs::write(root.join("Skipped.php"), "<?php\n// hidden from git\n").unwrap();
 
-        assert_eq!(committed_files(root).unwrap().files, HashSet::from([PathBuf::from("Order.php")]));
+        assert_eq!(
+            committed_files(root).unwrap().files,
+            std::iter::once(PathBuf::from("Order.php")).collect::<HashSet<_>>()
+        );
     }
 
     /// A submodule's files are another repository's, so the last commit holds the submodule and none of its files.
@@ -500,7 +503,10 @@ mod tests {
         let committed = committed_files(&root).unwrap();
 
         assert_eq!(committed.submodules, [PathBuf::from("vendor/library")]);
-        assert_eq!(committed.files, HashSet::from([PathBuf::from("Order.php"), PathBuf::from(".gitmodules")]));
+        assert_eq!(
+            committed.files,
+            [PathBuf::from("Order.php"), PathBuf::from(".gitmodules")].into_iter().collect::<HashSet<_>>()
+        );
     }
 
     /// Git's reason is its first `fatal:` or `error:` line, past the trace `GIT_TRACE` prints before it.

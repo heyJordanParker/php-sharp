@@ -1,6 +1,5 @@
-use std::collections::HashSet;
-
 use indoc::indoc;
+use mago_hash::HashSet;
 use mago_reporting::Annotation;
 use mago_reporting::Issue;
 use mago_reporting::Level;

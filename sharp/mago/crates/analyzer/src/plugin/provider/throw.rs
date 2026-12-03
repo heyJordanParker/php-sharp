@@ -3,7 +3,7 @@
 //! These providers allow plugins to specify what exceptions an expression,
 //! function call, or method call can throw.
 
-use foldhash::HashSet;
+use mago_hash::HashSet;
 
 use mago_syntax::cst::Expression;
 use mago_word::Word;

@@ -2,7 +2,6 @@
 //! when a watcher is made, so mago links no framework and a start of mago loads none (#832). Its streams, its run loop
 //! thread and the events it reports are notify's.
 
-use std::collections::HashMap;
 use std::ffi::CStr;
 use std::ffi::CString;
 use std::ffi::c_char;
@@ -16,6 +15,8 @@ use std::sync::OnceLock;
 use std::sync::mpsc;
 use std::thread;
 
+use mago_hash::HashMap;
+use mago_hash::HashMapExt;
 use notify::Config;
 use notify::Error;
 use notify::Event;

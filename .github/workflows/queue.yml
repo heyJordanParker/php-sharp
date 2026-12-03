@@ -81,6 +81,11 @@ jobs:
               | jq '[.[].jobs[] | select(.name == "LAND" and .status == "completed")] | length')
             ((ended > 0))
           }
+          # The newest version whose GitHub release is public. A tag whose release stayed a draft never shipped.
+          public_version() {
+            gh release list --limit 1000 --json tagName,isDraft --jq '.[] | select(.isDraft | not) | .tagName' \
+              | sed -n 's#^v\([0-9]*\.[0-9]*\.[0-9]*\)$#\1#p' | sort -t . -k 1,1n -k 2,2n -k 3,3n | tail -n 1
+          }
           # Starts release.yml's run of master's tip once $1 landings since the base below are unreleased.
           # A tip a tag names is released, and a run of it that hasn't ended releases it. Each staging run's commit that
           # master holds past the newest public release's tag is one landing, since only LAND moves master, to its
@@ -91,7 +96,7 @@ jobs:
           # that run: of the 162 Queue runs between a merge and its release's dispatch on 12-01, 59 ended on a staging run
           # not yet landed, and 18 of the day's 40 merges waited over 10 minutes for their release (#1454).
           release() {
-            local tags newest commit since run head landings needed
+            local tags newest commit since run head landings needed found
             tags=$(git ls-remote --tags origin 'refs/tags/v*')
             if grep -q "^$master" <<< "$tags"; then
               echo "A tag names master's tip $master, so it is released."
@@ -102,8 +107,7 @@ jobs:
               echo "release.yml's run of master's tip $master hasn't ended, so it releases it."
               return
             fi
-            newest=$(gh release list --limit 1000 --json tagName,isDraft --jq '.[] | select(.isDraft | not) | .tagName' \
-              | sed -n 's#^v\([0-9]*\.[0-9]*\.[0-9]*\)$#\1#p' | sort -t . -k 1,1n -k 2,2n -k 3,3n | tail -n 1)
+            newest=$(public_version)
             commit=$(awk -v tag="refs/tags/v$newest" '$2 == tag || $2 == tag "^{}" { commit = $1 } END { print commit }' \
               <<< "$tags")
             # The base is the newest commit a release ships: the newest public release's, or the head of a release.yml
@@ -138,10 +142,15 @@ jobs:
             # starts only when a pull request master holds since the newest public release has a ## Changelog entry:
             # sharp/bin/release-notes prints the same for them as for none, its empty case, when none has. v0.8.57
             # held only #1114, which has none, and its Mac build held the next batch's MAC_TESTS 32.4 minutes (#1125).
-            # The batch above may have left HEAD on its merges, and sharp/bin/check --release reads HEAD's pull
-            # requests.
+            # The batch above may have left HEAD on its merges, and sharp/bin/check --release reads HEAD's version
+            # and pull requests. A tip with no version releases nothing, as sharp/bin/check explains.
             git checkout --quiet --detach "$master"
-            pulls=$(sharp/bin/check --release --since "$commit" | sed -n 's/^pulls=//p')
+            found=$(sharp/bin/check --release --since "$commit")
+            if [[ -z $(sed -n 's/^version=//p' <<< "$found") ]]; then
+              echo "master's tip $master names no version, so its changes ship with the next landing's release."
+              return
+            fi
+            pulls=$(sed -n 's/^pulls=//p' <<< "$found")
             # shellcheck disable=SC2086 # pulls is a list of pull request numbers.
             if [[ $(sharp/bin/release-notes $pulls) == "$(sharp/bin/release-notes)" ]]; then
               echo "No pull request master holds since $since has a ## Changelog entry, so no release starts, and they ship with the next release that changes what users see."
@@ -282,9 +291,24 @@ jobs:
             # merge-tree exits 0 with the merged tree and 1 with a conflict, and any other exit is git's own failure.
             status=0
             tree=$(git merge-tree --write-tree --merge-base="$base" HEAD "$head") || status=$?
+            # Each merge names the version it releases at in its message's Version trailer, which image.yml builds the
+            # staging run's images with and sharp/bin/check --release reads, so the images a staging run built are the
+            # release's (#1454): its parent's version plus one patch, or the next minor at patch 0 when the title has
+            # `!` before its colon, as a conventional commit marks a breaking change. A parent with no trailer counts
+            # from the newest public release.
             if ((status == 0)); then
+              version=$(git log -1 --format='%(trailers:key=Version,valueonly)' HEAD)
+              if [[ -z $version ]]; then
+                version=$(public_version)
+              fi
+              IFS=. read -r major minor patch <<< "$version"
+              if [[ $title == *:* && ${title%%:*} == *'!'* ]]; then
+                version="$major.$((minor + 1)).0"
+              else
+                version="$major.$minor.$((patch + 1))"
+              fi
               merged=$(git commit-tree "$tree" -p HEAD -p "$head" \
-                -m "Merge pull request #$number from $owner/$branch" -m "$title")
+                -m "Merge pull request #$number from $owner/$branch" -m "$title" -m "Version: $version")
               git checkout --quiet --detach "$merged"
               batch+=("$number")
               continue

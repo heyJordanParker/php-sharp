@@ -7,8 +7,8 @@
 //! call sites that want to look up the resolved type for a parameter without
 //! triggering a full substitution pass.
 
-use foldhash::HashMap;
-use foldhash::HashSet;
+use mago_hash::HashMap;
+use mago_hash::HashSet;
 
 use mago_word::Word;
 

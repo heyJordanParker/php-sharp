@@ -1,11 +1,11 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use foldhash::HashMap;
-use foldhash::HashSet;
 use foldhash::fast::FixedState;
 use indexmap::IndexMap;
 use itertools::Itertools;
+use mago_hash::HashMap;
+use mago_hash::HashSet;
 
 use mago_bytes::BytesDisplay;
 use mago_codex::context::ScopeContext;

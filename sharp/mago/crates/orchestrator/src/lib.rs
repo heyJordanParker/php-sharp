@@ -38,7 +38,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::OnceLock;
 
-use foldhash::HashSet;
 use mago_allocator::LocalArena;
 use mago_analyzer::external::ExternalAnalyzer;
 use mago_analyzer::external::ExternalAnalyzerHandle;
@@ -63,6 +62,7 @@ use mago_database::loader::plain_php_package_folders;
 use mago_database::loader::read_listed;
 use mago_database::membership::CanonicalFolders;
 use mago_database::membership::WorkspaceMatcher;
+use mago_hash::HashSet;
 use mago_sharp_bridge::unit::COMPILED_FOLDER;
 
 use crate::service::format::FileFormatStatus;

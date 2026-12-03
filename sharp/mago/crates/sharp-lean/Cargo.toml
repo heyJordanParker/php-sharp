@@ -13,7 +13,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
-foldhash = { workspace = true }
+mago-hash = { workspace = true }
 mago-analyzer = { workspace = true }
 mago-codex = { workspace = true }
 mago-database = { workspace = true }

@@ -1,7 +1,6 @@
 #![allow(clippy::expect_used, clippy::indexing_slicing, clippy::missing_panics_doc, clippy::panic, clippy::unwrap_used)]
 
 use std::borrow::Cow;
-use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,6 +20,7 @@ use mago_database::file::FileId;
 use mago_database::file::FileType;
 use mago_formatter::settings::FormatSettings;
 use mago_guard::settings::Settings as GuardSettings;
+use mago_hash::HashSet;
 use mago_linter::settings::Settings as LinterSettings;
 use mago_orchestrator::Orchestrator;
 use mago_orchestrator::OrchestratorConfiguration;
@@ -336,7 +336,7 @@ fn external_analyzer_lifecycle_is_exact_across_workers_and_incremental_runs() {
         .filter(|entry| entry.1 == "after-file")
         .filter_map(|entry| entry.2.as_deref())
         .collect::<HashSet<_>>();
-    assert_eq!(analyzed_files, HashSet::from(["src/file5.php", "src/file6.php"]));
+    assert_eq!(analyzed_files, ["src/file5.php", "src/file6.php"].into_iter().collect::<HashSet<_>>());
 
     let (without_late_reference, _) = make_database(Some(6), true, false, &initialization_sources);
     service.update_database(without_late_reference.read_only());
@@ -977,7 +977,11 @@ fn a_file_whose_hook_looked_up_a_class_is_analyzed_again_when_the_class_changes(
     assert_eq!(other, Vec::new());
     assert_eq!(ordered, vec![order], "only the hook that looked it up read the later class");
     let route: HashSet<FileId> = route.into_iter().collect();
-    assert_eq!(route, HashSet::from([order, FileId::new(b"src/Route.php")]), "the later hook read the earlier class");
+    assert_eq!(
+        route,
+        [order, FileId::new(b"src/Route.php")].into_iter().collect::<HashSet<_>>(),
+        "the later hook read the earlier class"
+    );
 }
 
 /// A class a before-analysis hook looked up, which every file reads, is analyzed again in the file that declares it,

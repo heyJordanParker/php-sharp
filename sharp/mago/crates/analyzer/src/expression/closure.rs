@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use foldhash::HashMap;
+use mago_hash::HashMap;
 
 use mago_bytes::BytesDisplay;
 use mago_codex::ttype::get_mixed;

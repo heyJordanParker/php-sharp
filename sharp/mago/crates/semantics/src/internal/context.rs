@@ -1,9 +1,10 @@
-use std::collections::HashSet;
 use std::fmt;
 use std::fmt::Display;
 
 use mago_bytes::BytesDisplay;
 use mago_database::file::File;
+use mago_hash::HashSet;
+use mago_hash::HashSetExt;
 use mago_names::ResolvedNames;
 use mago_names::display_sharp_member;
 use mago_names::short_name;

@@ -34,14 +34,15 @@ mod interner;
 mod util;
 mod word;
 
-use std::collections::HashMap;
-use std::collections::HashSet;
-use std::hash::BuildHasher;
 use std::hash::Hash;
 use std::ops::Deref;
 use std::ops::DerefMut;
 
-use foldhash::fast::FixedState;
+use mago_hash::FixedState;
+use mago_hash::HashMap;
+use mago_hash::HashMapExt;
+use mago_hash::HashSet;
+use mago_hash::HashSetExt;
 
 pub use crate::util::*;
 #[cfg(feature = "sso")]
@@ -53,151 +54,138 @@ pub use crate::word::Word;
 /// No code may depend on its iteration order, so two equal maps encode to the same bytes, whatever order their tables
 /// iterate in. Every read and write goes through the map it derefs to.
 #[derive(Clone, Debug)]
-pub struct StableMap<K, V, S>(HashMap<K, V, S>);
+pub struct StableMap<K, V>(HashMap<K, V>);
 
 /// A `HashSet` that encodes in the `Ord` order of its items.
 ///
 /// No code may depend on its iteration order, so two equal sets encode to the same bytes, whatever order their tables
 /// iterate in. Every read and write goes through the set it derefs to.
 #[derive(Clone, Debug)]
-pub struct StableSet<T, S>(HashSet<T, S>);
+pub struct StableSet<T>(HashSet<T>);
 
-/// A [`StableMap`] keyed by [`Word`], using a fast non-cryptographic hasher.
-pub type WordMap<V> = StableMap<Word, V, FixedState>;
+/// A [`StableMap`] keyed by [`Word`].
+pub type WordMap<V> = StableMap<Word, V>;
 
-/// A [`StableSet`] of [`Word`]s, using a fast non-cryptographic hasher.
-pub type WordSet = StableSet<Word, FixedState>;
+/// A [`StableSet`] of [`Word`]s.
+pub type WordSet = StableSet<Word>;
 
-impl<K, V, S> PartialEq for StableMap<K, V, S>
+impl<K, V> PartialEq for StableMap<K, V>
 where
     K: Eq + Hash,
     V: PartialEq,
-    S: BuildHasher,
 {
     fn eq(&self, other: &Self) -> bool {
         self.0 == other.0
     }
 }
 
-impl<K, V, S> Eq for StableMap<K, V, S>
+impl<K, V> Eq for StableMap<K, V>
 where
     K: Eq + Hash,
     V: Eq,
-    S: BuildHasher,
 {
 }
 
-impl<T, S> PartialEq for StableSet<T, S>
+impl<T> PartialEq for StableSet<T>
 where
     T: Eq + Hash,
-    S: BuildHasher,
 {
     fn eq(&self, other: &Self) -> bool {
         self.0 == other.0
     }
 }
 
-impl<T, S> Eq for StableSet<T, S>
-where
-    T: Eq + Hash,
-    S: BuildHasher,
-{
-}
+impl<T> Eq for StableSet<T> where T: Eq + Hash {}
 
-impl<K, V, S> Default for StableMap<K, V, S>
-where
-    S: Default,
-{
+impl<K, V> Default for StableMap<K, V> {
     fn default() -> Self {
-        Self(HashMap::default())
+        Self(HashMap::new())
     }
 }
 
-impl<T, S> Default for StableSet<T, S>
-where
-    S: Default,
-{
+impl<T> Default for StableSet<T> {
     fn default() -> Self {
-        Self(HashSet::default())
+        Self(HashSet::new())
     }
 }
 
-impl<K, V, S> StableMap<K, V, S> {
+impl<K, V> StableMap<K, V> {
     /// The map, as a `HashMap`.
     #[must_use]
-    pub fn into_inner(self) -> HashMap<K, V, S> {
+    pub fn into_inner(self) -> HashMap<K, V> {
         self.0
     }
 
     /// The map's keys, in the map's order.
+    #[must_use]
     pub fn into_keys(self) -> std::collections::hash_map::IntoKeys<K, V> {
         self.0.into_keys()
     }
 
     /// The map's values, in the map's order.
+    #[must_use]
     pub fn into_values(self) -> std::collections::hash_map::IntoValues<K, V> {
         self.0.into_values()
     }
 }
 
-impl<T, S> StableSet<T, S> {
+impl<T> StableSet<T> {
     /// An empty set with room for `capacity` items, which hashes with `hasher`.
     #[must_use]
-    pub fn with_capacity_and_hasher(capacity: usize, hasher: S) -> Self {
+    pub fn with_capacity_and_hasher(capacity: usize, hasher: FixedState) -> Self {
         Self(HashSet::with_capacity_and_hasher(capacity, hasher))
     }
 
     /// The set, as a `HashSet`.
     #[must_use]
-    pub fn into_inner(self) -> HashSet<T, S> {
+    pub fn into_inner(self) -> HashSet<T> {
         self.0
     }
 }
 
-impl<K, V, S> Deref for StableMap<K, V, S> {
-    type Target = HashMap<K, V, S>;
+impl<K, V> Deref for StableMap<K, V> {
+    type Target = HashMap<K, V>;
 
     fn deref(&self) -> &Self::Target {
         &self.0
     }
 }
 
-impl<K, V, S> DerefMut for StableMap<K, V, S> {
+impl<K, V> DerefMut for StableMap<K, V> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.0
     }
 }
 
-impl<T, S> Deref for StableSet<T, S> {
-    type Target = HashSet<T, S>;
+impl<T> Deref for StableSet<T> {
+    type Target = HashSet<T>;
 
     fn deref(&self) -> &Self::Target {
         &self.0
     }
 }
 
-impl<T, S> DerefMut for StableSet<T, S> {
+impl<T> DerefMut for StableSet<T> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.0
     }
 }
 
-impl<K, V, S> From<HashMap<K, V, S>> for StableMap<K, V, S> {
-    fn from(map: HashMap<K, V, S>) -> Self {
+impl<K, V> From<HashMap<K, V>> for StableMap<K, V> {
+    fn from(map: HashMap<K, V>) -> Self {
         Self(map)
     }
 }
 
-impl<T, S> From<HashSet<T, S>> for StableSet<T, S> {
-    fn from(set: HashSet<T, S>) -> Self {
+impl<T> From<HashSet<T>> for StableSet<T> {
+    fn from(set: HashSet<T>) -> Self {
         Self(set)
     }
 }
 
-impl<K, V, S> FromIterator<(K, V)> for StableMap<K, V, S>
+impl<K, V> FromIterator<(K, V)> for StableMap<K, V>
 where
     K: Eq + Hash,
-    S: BuildHasher + Default,
 {
     fn from_iter<I>(entries: I) -> Self
     where
@@ -207,10 +195,9 @@ where
     }
 }
 
-impl<T, S> FromIterator<T> for StableSet<T, S>
+impl<T> FromIterator<T> for StableSet<T>
 where
     T: Eq + Hash,
-    S: BuildHasher + Default,
 {
     fn from_iter<I>(items: I) -> Self
     where
@@ -220,10 +207,9 @@ where
     }
 }
 
-impl<K, V, S> Extend<(K, V)> for StableMap<K, V, S>
+impl<K, V> Extend<(K, V)> for StableMap<K, V>
 where
     K: Eq + Hash,
-    S: BuildHasher,
 {
     fn extend<I>(&mut self, entries: I)
     where
@@ -233,11 +219,10 @@ where
     }
 }
 
-impl<'map, K, V, S> Extend<(&'map K, &'map V)> for StableMap<K, V, S>
+impl<'map, K, V> Extend<(&'map K, &'map V)> for StableMap<K, V>
 where
     K: Eq + Hash + Copy,
     V: Copy,
-    S: BuildHasher,
 {
     fn extend<I>(&mut self, entries: I)
     where
@@ -247,10 +232,9 @@ where
     }
 }
 
-impl<T, S> Extend<T> for StableSet<T, S>
+impl<T> Extend<T> for StableSet<T>
 where
     T: Eq + Hash,
-    S: BuildHasher,
 {
     fn extend<I>(&mut self, items: I)
     where
@@ -260,10 +244,9 @@ where
     }
 }
 
-impl<'set, T, S> Extend<&'set T> for StableSet<T, S>
+impl<'set, T> Extend<&'set T> for StableSet<T>
 where
     T: Eq + Hash + Copy,
-    S: BuildHasher,
 {
     fn extend<I>(&mut self, items: I)
     where
@@ -273,7 +256,7 @@ where
     }
 }
 
-impl<K, V, S> IntoIterator for StableMap<K, V, S> {
+impl<K, V> IntoIterator for StableMap<K, V> {
     type Item = (K, V);
     type IntoIter = std::collections::hash_map::IntoIter<K, V>;
 
@@ -282,7 +265,7 @@ impl<K, V, S> IntoIterator for StableMap<K, V, S> {
     }
 }
 
-impl<'map, K, V, S> IntoIterator for &'map StableMap<K, V, S> {
+impl<'map, K, V> IntoIterator for &'map StableMap<K, V> {
     type Item = (&'map K, &'map V);
     type IntoIter = std::collections::hash_map::Iter<'map, K, V>;
 
@@ -291,7 +274,7 @@ impl<'map, K, V, S> IntoIterator for &'map StableMap<K, V, S> {
     }
 }
 
-impl<'map, K, V, S> IntoIterator for &'map mut StableMap<K, V, S> {
+impl<'map, K, V> IntoIterator for &'map mut StableMap<K, V> {
     type Item = (&'map K, &'map mut V);
     type IntoIter = std::collections::hash_map::IterMut<'map, K, V>;
 
@@ -300,7 +283,7 @@ impl<'map, K, V, S> IntoIterator for &'map mut StableMap<K, V, S> {
     }
 }
 
-impl<T, S> IntoIterator for StableSet<T, S> {
+impl<T> IntoIterator for StableSet<T> {
     type Item = T;
     type IntoIter = std::collections::hash_set::IntoIter<T>;
 
@@ -309,7 +292,7 @@ impl<T, S> IntoIterator for StableSet<T, S> {
     }
 }
 
-impl<'set, T, S> IntoIterator for &'set StableSet<T, S> {
+impl<'set, T> IntoIterator for &'set StableSet<T> {
     type Item = &'set T;
     type IntoIter = std::collections::hash_set::Iter<'set, T>;
 
@@ -319,7 +302,7 @@ impl<'set, T, S> IntoIterator for &'set StableSet<T, S> {
 }
 
 #[cfg(feature = "serde")]
-impl<K, V, S> serde::Serialize for StableMap<K, V, S>
+impl<K, V> serde::Serialize for StableMap<K, V>
 where
     K: serde::Serialize + Ord,
     V: serde::Serialize,
@@ -336,7 +319,7 @@ where
 }
 
 #[cfg(feature = "serde")]
-impl<T, S> serde::Serialize for StableSet<T, S>
+impl<T> serde::Serialize for StableSet<T>
 where
     T: serde::Serialize + Ord,
 {
@@ -352,11 +335,10 @@ where
 }
 
 #[cfg(feature = "serde")]
-impl<'de, K, V, S> serde::Deserialize<'de> for StableMap<K, V, S>
+impl<'de, K, V> serde::Deserialize<'de> for StableMap<K, V>
 where
     K: serde::Deserialize<'de> + Eq + Hash,
     V: serde::Deserialize<'de>,
-    S: BuildHasher + Default,
 {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -367,10 +349,9 @@ where
 }
 
 #[cfg(feature = "serde")]
-impl<'de, T, S> serde::Deserialize<'de> for StableSet<T, S>
+impl<'de, T> serde::Deserialize<'de> for StableSet<T>
 where
     T: serde::Deserialize<'de> + Eq + Hash,
-    S: BuildHasher + Default,
 {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where

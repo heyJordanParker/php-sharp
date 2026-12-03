@@ -1,8 +1,7 @@
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 
-use std::collections::HashSet;
-
 use mago_database::file::File;
+use mago_hash::HashSet;
 use mago_names::ResolvedNames;
 use mago_php_version::PHPVersion;
 use mago_reporting::Issue;

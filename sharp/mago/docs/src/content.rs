@@ -1,11 +1,13 @@
-use std::collections::HashMap;
-use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
 
 use anyhow::Context;
 use anyhow::Result;
+use mago_hash::HashMap;
+use mago_hash::HashMapExt;
+use mago_hash::HashSet;
+use mago_hash::HashSetExt;
 use pulldown_cmark::Event;
 use pulldown_cmark::HeadingLevel;
 use pulldown_cmark::Options;

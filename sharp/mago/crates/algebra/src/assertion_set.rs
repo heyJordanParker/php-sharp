@@ -1,9 +1,8 @@
 use std::hash::BuildHasher;
 
-use foldhash::HashSet;
-use foldhash::fast::FixedState;
-
 use mago_codex::assertion::Assertion;
+use mago_hash::FixedState;
+use mago_hash::HashSet;
 
 /// A type alias representing a disjunction (an "OR" clause) of items.
 ///

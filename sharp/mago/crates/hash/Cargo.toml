@@ -1,0 +1,17 @@
+[package]
+name = "mago-hash"
+description = "The Mago workspace's hash map and set types, each hashed with one fixed seed, so it iterates in the same order on every run."
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+foldhash = { workspace = true }
+workspace-hack = { version = "0.1", path = "../workspace-hack" }

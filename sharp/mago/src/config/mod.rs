@@ -85,7 +85,6 @@
 //! - Source paths are resolved and validated.
 
 use std::collections::BTreeMap;
-use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::fmt::Debug;
@@ -98,6 +97,8 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::Serialize;
 
+use mago_hash::HashSet;
+use mago_hash::HashSetExt;
 use mago_php_version::PHPVersion;
 use mago_reporting::ReportingFormat;
 use serde::de::IgnoredAny;

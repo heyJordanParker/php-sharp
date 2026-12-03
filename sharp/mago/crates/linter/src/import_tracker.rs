@@ -1,7 +1,7 @@
 //! File-level tracker that feeds [`LintContext::import_name`] and friends.
 
-use foldhash::HashMap;
-use foldhash::HashSet;
+use mago_hash::HashMap;
+use mago_hash::HashSet;
 
 use mago_span::HasSpan;
 use mago_span::Span;

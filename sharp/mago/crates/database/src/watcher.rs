@@ -1,8 +1,6 @@
 //! Database watcher for real-time file change monitoring.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
-use std::collections::HashSet;
 use std::mem::ManuallyDrop;
 use std::path::Path;
 use std::path::PathBuf;
@@ -21,6 +19,9 @@ use std::time::Instant;
 use globset::GlobBuilder;
 use globset::GlobSet;
 use globset::GlobSetBuilder;
+use mago_hash::HashMap;
+use mago_hash::HashMapExt;
+use mago_hash::HashSet;
 use notify::Config;
 use notify::Event;
 use notify::EventHandler;
@@ -1309,6 +1310,7 @@ mod tests {
     use std::sync::Mutex;
     use std::sync::PoisonError;
 
+    use mago_hash::HashSetExt;
     use notify::WatcherKind;
     use notify::event::AccessKind;
     use notify::event::AccessMode;
@@ -1735,7 +1737,7 @@ mod tests {
     fn poll_app(root: &Path) -> (Box<dyn NotifyWatcher + Send>, Receiver<Vec<ChangedFile>>, String) {
         let (changes, received) = mpsc::channel();
         let workspace = root.to_path_buf();
-        let extensions = HashSet::from([b"php".to_vec()]);
+        let extensions: HashSet<Vec<u8>> = std::iter::once(b"php".to_vec()).collect();
         let handler = move |result: notify::Result<Event>| {
             if let Ok(event) = result
                 && let Some(Report::Changed(changed)) = DatabaseWatcher::handle_event(
@@ -1957,7 +1959,7 @@ mod tests {
 
         assert_eq!(
             changed.into_iter().collect::<HashSet<_>>(),
-            HashSet::from([FileId::new(b"app/b.php"), FileId::new(b"app/c.php")])
+            [FileId::new(b"app/b.php"), FileId::new(b"app/c.php")].into_iter().collect::<HashSet<_>>()
         );
         assert!(watcher.database().get_by_name(b"app/b.php").is_err(), "the database should not hold app/b.php");
         assert!(watcher.database().get_by_name(b"app/c.php").is_ok(), "the database should hold app/c.php");
@@ -2086,13 +2088,14 @@ mod tests {
         write(&root, "app/vendor/b.php", "<?php echo 2;\n");
         let configuration = DatabaseConfiguration::new(&root, vec![b"app"], vec![], vec![], vec![b"php"]);
         let exclusions = [Exclusion::Pattern(Cow::Borrowed("**/vendor/**"))];
-        let polled = DatabaseWatcher::polled(&configuration, &exclusions, &HashSet::from([b"php".to_vec()]), &[])
-            .expect("the exclusions should build");
+        let polled =
+            DatabaseWatcher::polled(&configuration, &exclusions, &std::iter::once(b"php".to_vec()).collect(), &[])
+                .expect("the exclusions should build");
         let walk = Walk { folders: vec![(root.join("app"), RecursiveMode::Recursive)], polled: Arc::new(polled) };
 
         let read: HashSet<PathBuf> = walk.walk().into_keys().collect();
 
-        assert_eq!(read, HashSet::from([root.join("app/a.php")]));
+        assert_eq!(read, std::iter::once(root.join("app/a.php")).collect::<HashSet<_>>());
     }
 
     /// A walk reads nothing of a watched folder the exclusions name, as `vendor` when it is an `includes` root, which
@@ -2111,8 +2114,13 @@ mod tests {
         let configuration = DatabaseConfiguration::new(&root, vec![], vec![b"vendor"], vec![], vec![b"php"]);
         let exclusions = [Exclusion::Pattern(Cow::Borrowed("**/vendor/**"))];
         let explicit = [root.join("plugins/vendor/acme")];
-        let polled = DatabaseWatcher::polled(&configuration, &exclusions, &HashSet::from([b"php".to_vec()]), &explicit)
-            .expect("the exclusions should build");
+        let polled = DatabaseWatcher::polled(
+            &configuration,
+            &exclusions,
+            &std::iter::once(b"php".to_vec()).collect(),
+            &explicit,
+        )
+        .expect("the exclusions should build");
         let walk = Walk {
             folders: vec![
                 (root.join("vendor"), RecursiveMode::Recursive),
@@ -2125,7 +2133,9 @@ mod tests {
 
         assert_eq!(
             read,
-            HashSet::from([root.join("plugins/vendor/acme/src/d.php"), root.join("plugins/vendor/acme/vendor/e.php")])
+            [root.join("plugins/vendor/acme/src/d.php"), root.join("plugins/vendor/acme/vendor/e.php")]
+                .into_iter()
+                .collect::<HashSet<_>>()
         );
     }
 

@@ -17,6 +17,7 @@ mago-codex = { workspace = true }
 mago-span = { workspace = true }
 mago-word = { workspace = true }
 foldhash = { workspace = true }
+mago-hash = { workspace = true }
 indexmap = { workspace = true }
 workspace-hack = { version = "0.1", path = "../workspace-hack" }
 

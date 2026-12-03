@@ -1,9 +1,8 @@
 use std::hash::Hash;
 use std::sync::LazyLock;
 
-use foldhash::HashMap;
-use foldhash::HashSet;
-use foldhash::fast::FixedState;
+use mago_hash::HashMap;
+use mago_hash::HashSet;
 use mago_word::ascii_lowercase_word;
 use mago_word::empty_word;
 
@@ -90,7 +89,7 @@ impl Referrer for Word {
 #[derive(Debug, Clone)]
 pub struct References<K: Referrer> {
     /// Each source's targets.
-    to: StableMap<K, StableSet<SymbolIdentifier, FixedState>, FixedState>,
+    to: StableMap<K, StableSet<SymbolIdentifier>>,
     /// Each target's sources.
     referrers: HashMap<SymbolIdentifier, HashSet<K>>,
     /// The sources that are a class-like or one of its members, by the class-like.
@@ -171,7 +170,7 @@ impl<K: Referrer> References<K> {
 
     /// What `source` references.
     #[must_use]
-    pub fn get(&self, source: &K) -> Option<&StableSet<SymbolIdentifier, FixedState>> {
+    pub fn get(&self, source: &K) -> Option<&StableSet<SymbolIdentifier>> {
         self.to.get(source)
     }
 
@@ -181,7 +180,7 @@ impl<K: Referrer> References<K> {
     }
 
     /// Forgets every reference `source` makes, and gives them.
-    pub fn remove(&mut self, source: &K) -> Option<StableSet<SymbolIdentifier, FixedState>> {
+    pub fn remove(&mut self, source: &K) -> Option<StableSet<SymbolIdentifier>> {
         let targets = self.to.remove(source)?;
         for target in &targets {
             if let Some(sources) = self.referrers.get_mut(target) {
@@ -204,7 +203,7 @@ impl<K: Referrer> References<K> {
     }
 
     /// Keeps only the sources `keep` accepts, with their references.
-    pub fn retain(&mut self, mut keep: impl FnMut(&K, &StableSet<SymbolIdentifier, FixedState>) -> bool) {
+    pub fn retain(&mut self, mut keep: impl FnMut(&K, &StableSet<SymbolIdentifier>) -> bool) {
         let dropped: Vec<K> =
             self.to.iter().filter(|(source, targets)| !keep(source, targets)).map(|(source, _)| *source).collect();
         for source in dropped {
@@ -222,11 +221,11 @@ impl<K: Referrer> References<K> {
         self.by_class.get(class).into_iter().flatten()
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = (&K, &StableSet<SymbolIdentifier, FixedState>)> {
+    pub fn iter(&self) -> impl Iterator<Item = (&K, &StableSet<SymbolIdentifier>)> {
         self.to.iter()
     }
 
-    pub fn values(&self) -> impl Iterator<Item = &StableSet<SymbolIdentifier, FixedState>> {
+    pub fn values(&self) -> impl Iterator<Item = &StableSet<SymbolIdentifier>> {
         self.to.values()
     }
 
@@ -242,7 +241,7 @@ impl<K: Referrer> References<K> {
 }
 
 impl<K: Referrer> std::ops::Index<&K> for References<K> {
-    type Output = StableSet<SymbolIdentifier, FixedState>;
+    type Output = StableSet<SymbolIdentifier>;
 
     fn index(&self, source: &K) -> &Self::Output {
         &self.to[source]
@@ -250,8 +249,8 @@ impl<K: Referrer> std::ops::Index<&K> for References<K> {
 }
 
 impl<'references, K: Referrer> IntoIterator for &'references References<K> {
-    type Item = (&'references K, &'references StableSet<SymbolIdentifier, FixedState>);
-    type IntoIter = std::collections::hash_map::Iter<'references, K, StableSet<SymbolIdentifier, FixedState>>;
+    type Item = (&'references K, &'references StableSet<SymbolIdentifier>);
+    type IntoIter = std::collections::hash_map::Iter<'references, K, StableSet<SymbolIdentifier>>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.to.iter()
@@ -259,8 +258,8 @@ impl<'references, K: Referrer> IntoIterator for &'references References<K> {
 }
 
 impl<K: Referrer> IntoIterator for References<K> {
-    type Item = (K, StableSet<SymbolIdentifier, FixedState>);
-    type IntoIter = std::collections::hash_map::IntoIter<K, StableSet<SymbolIdentifier, FixedState>>;
+    type Item = (K, StableSet<SymbolIdentifier>);
+    type IntoIter = std::collections::hash_map::IntoIter<K, StableSet<SymbolIdentifier>>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.to.into_iter()
@@ -312,13 +311,12 @@ pub struct SymbolReferences {
 
     /// Maps a referencing symbol/member `(RefSymbol, RefMember)` to a set of *overridden* members `(ParentSymbol, Member)`
     /// that it directly references (e.g., via `parent::method()`).
-    symbol_references_to_overridden_members:
-        StableMap<SymbolIdentifier, StableSet<SymbolIdentifier, FixedState>, FixedState>,
+    symbol_references_to_overridden_members: StableMap<SymbolIdentifier, StableSet<SymbolIdentifier>>,
 
     /// Maps a referencing function/method (`FunctionLikeIdentifier`) to a set of functions/methods (`FunctionLikeIdentifier`)
     /// whose return values it references/uses. Used for dead code analysis on return values.
     functionlike_references_to_functionlike_returns:
-        StableMap<FunctionLikeIdentifier, StableSet<FunctionLikeIdentifier, FixedState>, FixedState>,
+        StableMap<FunctionLikeIdentifier, StableSet<FunctionLikeIdentifier>>,
 
     /// Maps a logical file name to a set of referenced symbols/members `(Symbol, Member)`
     /// found within the file's global scope (outside any symbol). This tracks references from top-level code.
@@ -332,22 +330,22 @@ pub struct SymbolReferences {
     /// Maps a referencing symbol/member to a set of properties that are *written* (assigned to).
     /// This is separate from read references to enable detection of write-only properties.
     /// The key is the referencing symbol/member, the value is the set of properties being written.
-    property_write_references: StableMap<SymbolIdentifier, StableSet<SymbolIdentifier, FixedState>, FixedState>,
+    property_write_references: StableMap<SymbolIdentifier, StableSet<SymbolIdentifier>>,
 
     /// Maps a referencing symbol/member to a set of properties that are *read* (accessed for value).
     /// This is separate from write references to enable accurate read/write tracking.
     /// The key is the referencing symbol/member, the value is the set of properties being read.
-    property_read_references: StableMap<SymbolIdentifier, StableSet<SymbolIdentifier, FixedState>, FixedState>,
+    property_read_references: StableMap<SymbolIdentifier, StableSet<SymbolIdentifier>>,
 
     /// Maps a logical file name to properties written from top-level code or a file-scoped closure.
-    file_property_write_references: StableMap<Word, StableSet<SymbolIdentifier, FixedState>, FixedState>,
+    file_property_write_references: StableMap<Word, StableSet<SymbolIdentifier>>,
 
     /// Maps a logical file name to properties read from top-level code or a file-scoped closure.
-    file_property_read_references: StableMap<Word, StableSet<SymbolIdentifier, FixedState>, FixedState>,
+    file_property_read_references: StableMap<Word, StableSet<SymbolIdentifier>>,
 }
 
 /// Each source's targets, as every map of [`SymbolReferences`] holds them.
-type Targets<K, T> = StableMap<K, StableSet<T, FixedState>, FixedState>;
+type Targets<K, T> = StableMap<K, StableSet<T>>;
 
 static NO_REFERENCES: LazyLock<SymbolReferences> = LazyLock::new(SymbolReferences::new);
 
@@ -380,7 +378,7 @@ impl<'references> SymbolReferenceParts<'references> {
         index: usize,
         map: &impl Fn(&SymbolReferences) -> &Targets<K, T>,
         source: &K,
-    ) -> Vec<&'references StableSet<T, FixedState>>
+    ) -> Vec<&'references StableSet<T>>
     where
         K: Eq + Hash + 'references,
         T: Eq + Hash + 'references,
@@ -1103,7 +1101,7 @@ impl SymbolReferences {
     /// `names` holds, by its lowercase name, or a member of one.
     #[must_use]
     pub fn get_signature_references_to_class_likes(&self, names: &WordSet) -> (HashSet<SymbolIdentifier>, WordSet) {
-        let reaches_one = |references: &StableSet<SymbolIdentifier, FixedState>| {
+        let reaches_one = |references: &StableSet<SymbolIdentifier>| {
             references.iter().any(|(class_like, _)| names.contains(&ascii_lowercase_word(class_like.as_bytes())))
         };
         let symbols = self
@@ -1198,8 +1196,8 @@ impl SymbolReferences {
         &self,
         codebase: &CodebaseMetadata,
         codebase_diff: &CodebaseDiff,
-        read: &std::collections::HashSet<SymbolIdentifier, FixedState>,
-        file_reads: &[(Word, &std::collections::HashSet<SymbolIdentifier, FixedState>)],
+        read: &HashSet<SymbolIdentifier>,
+        file_reads: &[(Word, &HashSet<SymbolIdentifier>)],
     ) -> (HashSet<SymbolIdentifier>, WordSet, WordSet, bool) {
         let mut invalid_signatures: HashSet<SymbolIdentifier> = HashSet::default();
         let mut partially_invalid_symbols = WordSet::default();
@@ -1303,7 +1301,7 @@ impl SymbolReferences {
 
         // A read names a class-like as the extension wrote it: exactly, as a PHP# one's key is, or by its key, spec
         // section 24, which a deleted PHP# class-like no longer has.
-        let names_invalid = |read: &std::collections::HashSet<SymbolIdentifier, FixedState>| {
+        let names_invalid = |read: &HashSet<SymbolIdentifier>| {
             read.iter().any(|&(class, member)| {
                 invalid_signatures.contains(&(class, member))
                     || invalid_signatures.contains(&(codebase.class_key(class), member))
@@ -1734,7 +1732,7 @@ mod tests {
         diff = diff.with_changed(changed);
 
         let (invalid, partially_invalid, invalid_files, _) =
-            refs.get_invalid_symbols(&CodebaseMetadata::default(), &diff, &std::collections::HashSet::default(), &[]);
+            refs.get_invalid_symbols(&CodebaseMetadata::default(), &diff, &HashSet::default(), &[]);
 
         assert!(invalid.contains(&(class_a, empty_word())));
         assert!(invalid.contains(&(class_b, method_foo)));
@@ -1754,12 +1752,8 @@ mod tests {
         changed.insert((changed_class, empty_word()));
         diff = diff.with_changed(changed);
 
-        let (_, _, invalid_files, _) = references.get_invalid_symbols(
-            &CodebaseMetadata::default(),
-            &diff,
-            &std::collections::HashSet::default(),
-            &[],
-        );
+        let (_, _, invalid_files, _) =
+            references.get_invalid_symbols(&CodebaseMetadata::default(), &diff, &HashSet::default(), &[]);
         assert_eq!(invalid_files.len(), 1);
         assert!(invalid_files.contains(&file));
     }
@@ -1776,7 +1770,7 @@ mod tests {
         changed.insert((parent, word("run")));
         diff = diff.with_changed(changed);
 
-        let read_invalid = |read: std::collections::HashSet<SymbolIdentifier, FixedState>| {
+        let read_invalid = |read: HashSet<SymbolIdentifier>| {
             references.get_invalid_symbols(&CodebaseMetadata::default(), &diff, &read, &[]).3
         };
         assert!(read_invalid(FromIterator::from_iter([(child, empty_word())])));
@@ -1821,9 +1815,8 @@ mod tests {
             );
         }
         let diff = crate::diff::CodebaseDiff::new().with_changed(HashSet::from_iter([attribute]));
-        let invalid = |references: &SymbolReferences| {
-            references.get_invalid_symbols(&codebase, &diff, &std::collections::HashSet::default(), &[])
-        };
+        let invalid =
+            |references: &SymbolReferences| references.get_invalid_symbols(&codebase, &diff, &HashSet::default(), &[]);
         assert_eq!(invalid(&attributes), invalid(&code));
     }
     /// A change whose cascade reaches more than 5,000 symbols invalidates every one of them: a chain of 6,000 classes,
@@ -1837,12 +1830,8 @@ mod tests {
         }
         let diff = crate::diff::CodebaseDiff::new().with_changed(HashSet::from_iter([(class(0), empty_word())]));
 
-        let (invalid, _, _, _) = references.get_invalid_symbols(
-            &CodebaseMetadata::default(),
-            &diff,
-            &std::collections::HashSet::default(),
-            &[],
-        );
+        let (invalid, _, _, _) =
+            references.get_invalid_symbols(&CodebaseMetadata::default(), &diff, &HashSet::default(), &[]);
 
         assert!((0..6000).all(|index| invalid.contains(&(class(index), empty_word()))));
     }

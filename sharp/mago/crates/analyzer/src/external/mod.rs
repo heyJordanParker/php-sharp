@@ -1,9 +1,11 @@
 //! Worker-backed analyzer plugins.
 
+use mago_hash::HashMap;
+use mago_hash::HashMapExt;
+use mago_hash::HashSet;
+use mago_hash::HashSetExt;
 use mago_word::word;
 use std::borrow::Cow;
-use std::collections::HashMap;
-use std::collections::HashSet;
 use std::fmt::Display;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -99,8 +101,8 @@ pub struct BeforeAnalysisResult {
 /// file's next analysis replaces exactly what its own hooks found.
 #[derive(Debug, Default)]
 pub struct AfterFileAnalysisResult {
-    pub issues_by_file: foldhash::HashMap<FileId, IssueCollection>,
-    pub references_by_file: foldhash::HashMap<FileId, SymbolReferences>,
+    pub issues_by_file: HashMap<FileId, IssueCollection>,
+    pub references_by_file: HashMap<FileId, SymbolReferences>,
 }
 
 impl AfterFileAnalysisResult {
@@ -144,7 +146,7 @@ pub(crate) struct ForwardedCall {
 #[derive(Debug)]
 pub struct ExternalAnalysisSession {
     generation: u64,
-    sources: foldhash::HashMap<FileId, Arc<File>>,
+    sources: HashMap<FileId, Arc<File>>,
     reads: Mutex<RecordedReads>,
     member_reads: MemberReads,
     rule_times: RuleTimes,
@@ -944,7 +946,7 @@ struct Backend<T> {
     call_forwarding_exact: ProviderTargetIndex<MethodTarget>,
     call_forwarding_wildcard: Vec<(u16, Vec<MethodTarget>)>,
     issue_filter_indices: Box<[u16]>,
-    issue_filter_codes: foldhash::HashSet<String>,
+    issue_filter_codes: HashSet<String>,
 }
 
 fn provider_capabilities<T>(providers: &[ProviderRegistration<T>]) -> Box<[u8]> {

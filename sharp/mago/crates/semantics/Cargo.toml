@@ -33,6 +33,7 @@ mago-php-version = { workspace = true }
 mago-span = { workspace = true }
 mago-names = { workspace = true }
 mago-database = { workspace = true }
+mago-hash = { workspace = true }
 workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]

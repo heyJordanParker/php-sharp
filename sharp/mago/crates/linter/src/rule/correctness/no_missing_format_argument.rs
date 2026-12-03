@@ -1,7 +1,7 @@
 use std::sync::LazyLock;
 
-use foldhash::HashMap;
 use indoc::indoc;
+use mago_hash::HashMap;
 use schemars::JsonSchema;
 
 use mago_reporting::Annotation;

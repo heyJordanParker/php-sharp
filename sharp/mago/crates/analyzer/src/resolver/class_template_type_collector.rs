@@ -1,6 +1,6 @@
-use foldhash::HashMap;
 use foldhash::fast::FixedState;
 use indexmap::IndexMap;
+use mago_hash::HashMap;
 
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::class_like::ClassLikeMetadata;

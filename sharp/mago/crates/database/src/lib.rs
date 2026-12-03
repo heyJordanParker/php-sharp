@@ -67,8 +67,8 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use foldhash::HashMap;
-use foldhash::HashMapExt;
+use mago_hash::HashMap;
+use mago_hash::HashMapExt;
 use rayon::iter::IntoParallelIterator;
 use rayon::iter::ParallelIterator;
 

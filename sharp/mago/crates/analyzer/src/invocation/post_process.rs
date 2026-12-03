@@ -720,7 +720,7 @@ fn clear_object_property_narrowings<'ctx, 'arena>(
     if let Some(metadata) = metadata
         && !metadata.globals_accessed.is_empty()
     {
-        let mut touched_globals: foldhash::HashSet<Word> = foldhash::HashSet::default();
+        let mut touched_globals: mago_hash::HashSet<Word> = mago_hash::HashSet::default();
         for name in &metadata.globals_accessed {
             if let Some(existing) = block_context.locals.get(name).cloned() {
                 let mut widened = (*existing).clone();

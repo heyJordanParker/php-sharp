@@ -1,11 +1,12 @@
 #![allow(clippy::panic, clippy::expect_used)]
 
 use std::borrow::Cow;
-use std::collections::HashSet;
 use std::path::Path;
 
 use mago_allocator::LocalArena;
 use mago_database::file::File;
+use mago_hash::HashSet;
+use mago_hash::HashSetExt;
 use mago_span::HasSpan;
 use mago_syntax::cst::Node;
 use mago_syntax::cst::NodeKind;

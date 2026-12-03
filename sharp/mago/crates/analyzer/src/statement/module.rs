@@ -9,8 +9,6 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use foldhash::HashMap;
-use foldhash::HashSet;
 use mago_codex::identifier::method::MethodIdentifier;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
@@ -35,6 +33,8 @@ use mago_codex::ttype::comparator::union_comparator;
 use mago_codex::ttype::get_named_object;
 use mago_codex::ttype::union::TUnion;
 use mago_database::file::FolderNamespace;
+use mago_hash::HashMap;
+use mago_hash::HashSet;
 use mago_reporting::Annotation;
 use mago_reporting::Issue;
 use mago_span::HasSpan;

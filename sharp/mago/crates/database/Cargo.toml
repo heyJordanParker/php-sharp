@@ -17,7 +17,7 @@ memchr = { workspace = true }
 glob = { workspace = true, optional = true }
 tracing = { workspace = true }
 walkdir = { workspace = true, optional = true }
-foldhash = { workspace = true }
+mago-hash = { workspace = true }
 globset = { workspace = true }
 serde = { workspace = true, features = ["rc"], optional = true }
 serde_json = { workspace = true, optional = true, features = ["preserve_order"] }

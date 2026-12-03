@@ -1,6 +1,7 @@
 use std::sync::LazyLock;
 
-use foldhash::fast::FixedState;
+use mago_hash::HashMap;
+use mago_hash::HashSet;
 use mago_span::Span;
 
 use mago_span::HasPosition;
@@ -44,13 +45,6 @@ mod sharp_classes;
 pub use sharp_classes::EMIT_EFFECT;
 pub use sharp_classes::PROPERTY_BEHAVIOR;
 pub use sharp_classes::STANDARD_ROOT_CLASSES;
-
-/// A map of the resolved names. Its hasher's seed is the same in every process, so a map filled the same way iterates in
-/// the same order, and the names encode to the same bytes on every run, as a [`scope::NamespaceScope`] does.
-type HashMap<K, V> = std::collections::HashMap<K, V, FixedState>;
-
-/// A set of the resolved names, hashed as [`HashMap`] is.
-type HashSet<T> = std::collections::HashSet<T, FixedState>;
 
 /// The attribute that makes a body-less static method the call of the PHP function its argument names, spec section 23,
 /// as `[Import("levenshtein")]`.

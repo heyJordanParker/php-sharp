@@ -34,7 +34,7 @@ mago-names = { workspace = true }
 mago-php-version = { workspace = true }
 mago-collector = { workspace = true }
 mago-extension = { workspace = true }
-foldhash = { workspace = true }
+mago-hash = { workspace = true }
 memchr = { workspace = true }
 ordered-float = { workspace = true }
 serde = { workspace = true, optional = true }

@@ -400,6 +400,7 @@ impl<A: Allocator + ?Sized> Arena for A {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::collections::FixedState;
     use crate::collections::HashMap;
     use crate::vec::Vec;
 
@@ -475,7 +476,7 @@ mod tests {
     #[test]
     fn arena_hashmap_roundtrips() {
         let arena = SharedArena::new();
-        let mut map = HashMap::new_in(&arena);
+        let mut map = HashMap::with_hasher_in(FixedState::default(), &arena);
         map.insert(1u32, "one");
 
         assert_eq!(map.get(&1), Some(&"one"));

@@ -10,7 +10,6 @@
 #![allow(clippy::big_endian_bytes, clippy::little_endian_bytes)]
 
 use std::collections::BTreeMap;
-use std::collections::HashSet;
 use std::fmt;
 use std::fs;
 use std::io;
@@ -23,6 +22,8 @@ use std::sync::Mutex;
 use std::sync::PoisonError;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
+
+use mago_hash::HashSet;
 
 /// The start of the name of a file [`Objects`] writes before it renames it to its object's name.
 const TEMPORARY_PREFIX: &str = "tmp_obj_";

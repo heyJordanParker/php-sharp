@@ -14,9 +14,9 @@ use codespan_reporting::files::Files;
 use codespan_reporting::term;
 use codespan_reporting::term::Config;
 use codespan_reporting::term::DisplayStyle;
-use foldhash::HashMap;
-use foldhash::HashSet;
 use mago_database::file::FileId;
+use mago_hash::HashMap;
+use mago_hash::HashSet;
 use termcolor::Buffer;
 
 use mago_database::DatabaseReader;

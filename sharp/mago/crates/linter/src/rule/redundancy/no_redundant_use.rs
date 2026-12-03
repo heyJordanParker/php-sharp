@@ -1,12 +1,13 @@
-use std::collections::HashMap;
-use std::collections::HashSet;
-
 use indoc::indoc;
 use schemars::JsonSchema;
 
 use mago_bytes::BytesDisplay;
 use mago_bytes::trim_start_byte;
 use mago_database::file::HasFileId;
+use mago_hash::HashMap;
+use mago_hash::HashMapExt;
+use mago_hash::HashSet;
+use mago_hash::HashSetExt;
 use mago_reporting::Annotation;
 use mago_reporting::Issue;
 use mago_reporting::Level;
@@ -259,6 +260,7 @@ impl LintRule for NoRedundantUseRule {
 
 mod utils {
     use mago_allocator::LocalArena;
+    use mago_allocator::collections::FixedState;
     use mago_allocator::collections::HashSet;
     use mago_database::file::FileId;
     use mago_span::Span;
@@ -477,10 +479,12 @@ mod utils {
         ctx: &LintContext<'_, 'arena>,
         declarations: &[UseDeclaration<'_>],
     ) -> HashSet<'arena, &'arena [u8], LocalArena> {
-        let mut import_starts = HashSet::with_capacity_in(declarations.len(), ctx.arena);
+        let mut import_starts =
+            HashSet::with_capacity_and_hasher_in(declarations.len(), FixedState::default(), ctx.arena);
         import_starts.extend(declarations.iter().map(|declaration| declaration.item.name.span().start.offset));
 
-        let mut used_fqns = HashSet::with_capacity_in(ctx.resolved_names.len(), ctx.arena);
+        let mut used_fqns =
+            HashSet::with_capacity_and_hasher_in(ctx.resolved_names.len(), FixedState::default(), ctx.arena);
         used_fqns.extend(
             ctx.resolved_names
                 .iter()

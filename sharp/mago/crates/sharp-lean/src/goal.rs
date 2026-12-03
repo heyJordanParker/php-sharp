@@ -1,8 +1,8 @@
 //! A goal a law's proof left open, printed in PHP#: the tree `Sharp/Lean/Proof.lean` writes of the Lean goal, read back
 //! through the names the translation gave the code.
 
-use foldhash::HashMap;
-use foldhash::HashSet;
+use mago_hash::HashMap;
+use mago_hash::HashSet;
 use serde_json::Value;
 
 /// How tightly a PHP# expression binds, loosest first.

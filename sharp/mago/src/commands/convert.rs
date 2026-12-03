@@ -23,8 +23,6 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
-use std::collections::HashMap;
-use std::collections::HashSet;
 use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
@@ -57,6 +55,10 @@ use mago_database::file::FolderNamespace;
 use mago_database::loader::mark_sharp_file;
 use mago_database::matcher::ExclusionMatcher;
 use mago_database::matcher::contains_glob_metacharacters;
+use mago_hash::HashMap;
+use mago_hash::HashMapExt;
+use mago_hash::HashSet;
+use mago_hash::HashSetExt;
 use mago_names::resolver::NameResolver;
 use mago_orchestrator::Orchestrator;
 use mago_orchestrator::service::incremental_analysis::codex::LibraryCodex;
@@ -2435,7 +2437,7 @@ final class CountsWorkers implements Plugin, BeforeAnalysisHook, AfterAnalysisHo
         let plain = Proof { issues: Issues::default(), refused: HashMap::new() };
         let proof = Proof {
             issues: Issues::default(),
-            refused: HashMap::from([(b"src/Box.sharp".to_vec(), panicked), (b"src/Shelf.php".to_vec(), linked)]),
+            refused: [(b"src/Box.sharp".to_vec(), panicked), (b"src/Shelf.php".to_vec(), linked)].into_iter().collect(),
         };
 
         let judgement = judge(&plain, &proof, &[&candidate]);
@@ -2467,7 +2469,9 @@ final class CountsWorkers implements Plugin, BeforeAnalysisHook, AfterAnalysisHo
             IssueCollection::from(vec![Issue::error("Invalid return.").with_code("invalid-return-statement")]);
         let plain = Proof {
             issues: Issues::default(),
-            refused: HashMap::from([(b"src/Box.sharp".to_vec(), panicked), (b"src/Shelf.sharp".to_vec(), refused)]),
+            refused: [(b"src/Box.sharp".to_vec(), panicked), (b"src/Shelf.sharp".to_vec(), refused)]
+                .into_iter()
+                .collect(),
         };
 
         assert_eq!(panics(&plain), ["Internal compiler error: the lowering of src/Box.sharp panicked: boom"]);
@@ -2491,8 +2495,9 @@ final class CountsWorkers implements Plugin, BeforeAnalysisHook, AfterAnalysisHo
             let key = (b"src/Box.sharp".to_vec(), Level::Error, Some("code".to_owned()), "Wrong.".to_owned(), line);
             (key, (1, BTreeSet::new(), members.iter().map(|member| (*member).to_owned()).collect()))
         };
-        let issues =
-            Issues::from([issue(9, &["Box::size()", "Box"]), issue(10, &["Box::size()", "Box"]), issue(3, &[])]);
+        let issues: Issues = [issue(9, &["Box::size()", "Box"]), issue(10, &["Box::size()", "Box"]), issue(3, &[])]
+            .into_iter()
+            .collect();
         let plain = Proof { issues: Issues::default(), refused: HashMap::new() };
         let proof = Proof { issues, refused: HashMap::new() };
 

@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use foldhash::HashSet;
+use mago_hash::HashSet;
 
 use mago_algebra::find_satisfying_assignments;
 use mago_algebra::saturate_clauses;

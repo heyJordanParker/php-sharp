@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -7,6 +6,8 @@ use std::process::Command;
 use anyhow::Context;
 use anyhow::Result;
 use mago_database::process;
+use mago_hash::HashSet;
+use mago_hash::HashSetExt;
 use regex::Regex;
 use tera::Context as TeraContext;
 use tera::Tera;

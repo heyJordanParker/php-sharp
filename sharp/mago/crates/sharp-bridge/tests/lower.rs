@@ -9,7 +9,6 @@
 use crate::common;
 
 use std::borrow::Cow;
-use std::collections::HashSet;
 use std::fmt::Write;
 use std::path::Path;
 use std::thread;
@@ -19,6 +18,8 @@ use indoc::indoc;
 
 use mago_database::file::File;
 use mago_database::file::FileType;
+use mago_hash::HashSet;
+use mago_hash::HashSetExt;
 use mago_sharp_bridge::InlineForms;
 use mago_sharp_bridge::Unit;
 use mago_sharp_bridge::function_type_fingerprint;

@@ -1,4 +1,4 @@
-use foldhash::HashSet;
+use mago_hash::HashSet;
 
 use mago_span::Span;
 use mago_syntax::cst::ArrowFunction;

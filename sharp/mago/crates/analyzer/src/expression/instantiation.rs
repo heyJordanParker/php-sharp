@@ -1,7 +1,7 @@
-use foldhash::HashMap;
 use foldhash::fast::FixedState;
 use indexmap::IndexMap;
 use itertools::Itertools;
+use mago_hash::HashMap;
 
 use mago_bytes::BytesDisplay;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;

@@ -29,7 +29,7 @@ mago-span = { workspace = true }
 mago-syntax = { workspace = true }
 mago-text-edit = { workspace = true }
 mago-word = { workspace = true }
-foldhash = { workspace = true }
+mago-hash = { workspace = true }
 workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [build-dependencies]

@@ -24,7 +24,7 @@ mago-syntax = { workspace = true }
 mago-database = { workspace = true }
 mago-span = { workspace = true }
 mago-php-version = { workspace = true }
-foldhash = { workspace = true }
+mago-hash = { workspace = true }
 memchr = { workspace = true }
 serde = { workspace = true, optional = true }
 unicode-width = { workspace = true }

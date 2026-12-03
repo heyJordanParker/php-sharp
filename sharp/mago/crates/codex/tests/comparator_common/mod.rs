@@ -2,10 +2,10 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use mago_allocator::LocalArena;
+use mago_hash::HashSet;
 use mago_word::Word;
 use mago_word::WordSet;
 use mago_word::word;

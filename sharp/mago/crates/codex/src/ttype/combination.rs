@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use foldhash::HashSet;
+use mago_hash::HashSet;
 use ordered_float::OrderedFloat;
 
 use mago_word::Word;

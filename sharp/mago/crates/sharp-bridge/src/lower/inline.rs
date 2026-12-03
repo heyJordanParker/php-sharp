@@ -6,8 +6,8 @@
 //! lowers each of them with an empty [`InlineForms`], so in v1 one library form inlines no other, but the native call
 //! of an `extern` method of its own class.
 
+use mago_hash::HashMap;
 use mago_word::word;
-use std::collections::HashMap;
 
 use mago_analyzer::artifacts::MemberCall;
 use mago_codex::ttype::union::TUnion;

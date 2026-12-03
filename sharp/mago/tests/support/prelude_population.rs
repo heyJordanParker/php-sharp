@@ -1,11 +1,10 @@
 //! The population of a test's files on top of the prelude, which was populated once, when it was built. The tests that
 //! scan their files into a copy of the prelude's metadata include this module and populate them with it.
 
-use std::collections::HashSet;
-
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::populator::populate_codebase;
 use mago_codex::reference::SymbolReferences;
+use mago_hash::HashSet;
 use mago_word::empty_word;
 
 /// Populates the files scanned into `metadata`, a copy of the prelude's metadata, and skips the prelude's own symbols,

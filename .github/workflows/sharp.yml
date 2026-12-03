@@ -53,8 +53,32 @@ jobs:
       base: ${{ steps.base.outputs.sha }}
       rust: ${{ steps.rust.outputs.version }}
     steps:
+      # Each job fetches the commit's trees and only the blobs of the files it reads, which its list names as patterns:
+      # a full checkout fetched all 36,443 files, 306.8 MB, in every job, 2.2 to 9.2 s of each checkout on staging run
+      # 46983555929 (#1513). Every list holds .github/actions and sharp/bin, since the usage action runs
+      # sharp/bin/record in every job. A list that misses a file the job reads fails the job.
       - name: git checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          # sharp/bin/check reads sharp/mago/Cargo.toml's rust-version, and its seconds gate greps the .rs files of the
+          # folders sharp/baseline/seconds names sources in, and finds each .phpt and .sh file it lists.
+          sparse-checkout: |
+            /.github/actions/
+            /sharp/bin/
+            /sharp/baseline/
+            /sharp/mago/Cargo.toml
+            /sharp/mago/src/**/*.rs
+            /sharp/mago/tests/**/*.rs
+            /sharp/mago/crates/analyzer/tests/**/*.rs
+            /sharp/mago/crates/engine/tests/**/*.rs
+            /sharp/mago/crates/orchestrator/src/**/*.rs
+            /sharp/mago/crates/prelude/src/**/*.rs
+            /sharp/mago/crates/sharp-bridge/tests/**/*.rs
+            /sharp/mago/crates/sharp-lean/src/**/*.rs
+            /sharp/mago/crates/converter/tests/project.sh
+            /Zend/tests/sharp/**/*.phpt
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       # The root package's rust-version, which release.yml builds the binaries with, so MAGO_CHECKS and PLAIN_PHP test
@@ -124,8 +148,50 @@ jobs:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
       GOLANG_IMAGE: ghcr.io/heyjordanparker/golang:1.27-trixie
     steps:
+      # As CHANGES' checkout explains. The engine builds from PHP's sources and the archives of the libraries
+      # sharp/bin/build-mago builds on Linux, its install runs PEAR's, and ext/sharp reads sharp/mago/Cargo.toml's
+      # version. build-mago hashes every tracked file configure reads, win32's three templates among them, to decide
+      # whether to configure again, and its make reads .gdbinit and run-tests.php. mago builds with the whole sharp/mago
+      # workspace, whose tests include sharp/composer's library and a benchmark/laws program. Cargo lists the root
+      # package's files through git, which reads each .gitignore above sharp/mago. sharp/docker/run hashes the two
+      # Dockerfiles.
       - name: git checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/
+            /sharp/bin/
+            /sharp/baseline/
+            /sharp/docker/run
+            /sharp/docker/Dockerfile
+            /sharp/docker/tools/Dockerfile
+            /sharp/docker/runtime/configure-options
+            /sharp/engine-deps/curl-8.11.1.tar.xz
+            /sharp/engine-deps/libzip-1.11.2.tar.xz
+            /sharp/engine-deps/onig-6.9.10.tar.gz
+            /.gitignore
+            /sharp/.gitignore
+            /sharp/.cargo/
+            /sharp/mago/
+            /sharp/composer/
+            /benchmark/laws/
+            /buildconf
+            /configure.ac
+            /win32/build/config.w32.h.in
+            /win32/build/config.w32.phpize.in
+            /win32/build/phpize.js.in
+            /.gdbinit
+            /run-tests.php
+            /build/
+            /scripts/
+            /pear/
+            /Zend/
+            /TSRM/
+            /main/
+            /ext/
+            /sapi/
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       # sharp/docker/run pulls the sharp/docker image from ghcr.io, where base-images.yml pushes it. sharp/bin/network
@@ -253,8 +319,15 @@ jobs:
       contents: read
       packages: write
     steps:
+      # As CHANGES' checkout explains: .github/actions holds the package list.
       - name: git checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/
+            /sharp/bin/
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       - *log-in-to-ghcr
@@ -281,8 +354,35 @@ jobs:
       actions: write
       contents: read
     steps:
+      # As BUILD_LINUX's checkout explains, for the engine alone.
       - name: git checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/
+            /sharp/bin/
+            /sharp/docker/runtime/configure-options
+            /sharp/engine-deps/curl-8.11.1.tar.xz
+            /sharp/engine-deps/libzip-1.11.2.tar.xz
+            /sharp/engine-deps/onig-6.9.10.tar.gz
+            /sharp/mago/Cargo.toml
+            /buildconf
+            /configure.ac
+            /win32/build/config.w32.h.in
+            /win32/build/config.w32.phpize.in
+            /win32/build/phpize.js.in
+            /.gdbinit
+            /run-tests.php
+            /build/
+            /scripts/
+            /pear/
+            /Zend/
+            /TSRM/
+            /main/
+            /ext/
+            /sapi/
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       - name: Install what the PHP# engine builds with
@@ -325,8 +425,26 @@ jobs:
       actions: write
       contents: read
     steps:
+      # As CHANGES' checkout explains. The checks read the sharp/mago workspace, whose tests include sharp/composer's
+      # library and a benchmark/laws program, and the standard library's analysis reads sharp/composer and sharp/harness.
+      # Cargo lists the root package's files through git, which reads each .gitignore above sharp/mago, and mago-engine
+      # depends on ext/sharp's crate, whose rust-toolchain.toml sharp/bin/build-mago builds with.
       - name: git checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/
+            /sharp/bin/
+            /.gitignore
+            /sharp/.gitignore
+            /sharp/.cargo/
+            /ext/sharp/
+            /sharp/mago/
+            /sharp/composer/
+            /sharp/harness/
+            /benchmark/laws/
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       - name: Install the Rust toolchain
@@ -397,8 +515,19 @@ jobs:
       actions: write
       contents: read
     steps:
+      # As CHANGES' checkout explains. git archive packs sharp/mago from the checkout's blobs, and sharp/phpunit's
+      # Composer project requires sharp/composer by its path.
       - name: git checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/
+            /sharp/bin/
+            /sharp/mago/
+            /sharp/composer/
+            /sharp/phpunit/
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       - name: Install the Rust toolchain
@@ -447,8 +576,25 @@ jobs:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
       GOLANG_IMAGE: ghcr.io/heyjordanparker/golang:1.27-trixie
     steps:
+      # As CHANGES' checkout explains. benchmark/speed.php generates its projects with benchmark/c2k.php, the law
+      # corpus's from benchmark/laws, installs sharp/composer in them, and runs in the sharp/docker image, which
+      # sharp/docker/run names by its two Dockerfiles.
       - name: git checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/
+            /sharp/bin/
+            /sharp/docker/run
+            /sharp/docker/Dockerfile
+            /sharp/docker/tools/Dockerfile
+            /sharp/mago/Cargo.toml
+            /sharp/composer/
+            /benchmark/speed.php
+            /benchmark/c2k.php
+            /benchmark/laws/
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       # sharp/docker/run pulls the sharp/docker image from ghcr.io.
@@ -572,8 +718,24 @@ jobs:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
       GOLANG_IMAGE: ghcr.io/heyjordanparker/golang:1.27-trixie
     steps:
+      # As CHANGES' checkout explains. The test binaries read their fixtures under sharp/mago and sharp/composer's
+      # library, and mago's outline test outlines one file of the PHP# suite. sharp/bin/test slices them by
+      # sharp/baseline/seconds, and they run in the sharp/docker image.
       - name: git checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/
+            /sharp/bin/
+            /sharp/baseline/
+            /sharp/docker/run
+            /sharp/docker/Dockerfile
+            /sharp/docker/tools/Dockerfile
+            /sharp/mago/
+            /sharp/composer/
+            /Zend/tests/sharp/Generics/Catalog.sharp
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       - *log-in-to-ghcr
@@ -759,8 +921,21 @@ jobs:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
       GOLANG_IMAGE: ghcr.io/heyjordanparker/golang:1.27-trixie
     steps:
+      # As CHANGES' checkout explains. The gate reads the workflows and actions with actionlint's configuration,
+      # greps sharp/docker's files for a syntax frontend, runs its scripts' fixtures in sharp/bin, and sharp/bin/check
+      # reads sharp/mago/Cargo.toml.
       - name: git checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/
+            /.github/workflows/
+            /.github/actionlint.yaml
+            /sharp/bin/
+            /sharp/docker/
+            /sharp/mago/Cargo.toml
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       # sharp/docker/run pulls the sharp/docker image from ghcr.io, where base-images.yml pushes it.
@@ -917,9 +1092,11 @@ jobs:
         if: always()
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          filter: blob:none
+          sparse-checkout-cone-mode: false
           sparse-checkout: |
-            .github/actions
-            sharp/bin
+            /.github/actions/
+            /sharp/bin/
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       # In a staging or push run a job whose step failed cancels its run, as .github/actions/cancel-failed-run explains,
@@ -1048,7 +1225,8 @@ jobs:
         run: gh workflow run queue.yml --ref master
       - *red-master-issue
   # The runtime image's check on the tree that lands, as image.yml explains: it builds every extension the image ships
-  # and calls into each one, at the tree's 0.0.0, so nothing tags it, and release.yml builds a release's own images.
+  # and calls into each one, at the version of the commit's Version trailer, and release.yml's PUBLISH tags the images
+  # it built.
   IMAGE:
     needs: CHANGES
     if: github.event_name == 'push'

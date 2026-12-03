@@ -3,7 +3,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::LazyLock;
 
-use foldhash::HashMap;
 use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::array::TArray;
 use mago_codex::ttype::atomic::array::key::ArrayKey;
@@ -23,6 +22,7 @@ use mago_codex::ttype::get_positive_int;
 use mago_codex::ttype::get_string;
 use mago_codex::ttype::get_truthy_string;
 use mago_codex::ttype::union::TUnion;
+use mago_hash::HashMap;
 use mago_word::word;
 
 std::thread_local! {

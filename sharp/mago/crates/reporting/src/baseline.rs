@@ -18,8 +18,8 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use foldhash::HashMap;
-use foldhash::HashSet;
+use mago_hash::HashMap;
+use mago_hash::HashSet;
 use schemars::JsonSchema;
 
 use mago_database::DatabaseReader;
