@@ -5,17 +5,17 @@ import Sharp.Security.Hmac;
 
 public class HashCalls
 {
-    public static string of(string algorithm, Bytes data) => Hash.of(algorithm, data);
+    public static string sha256(Bytes data) => Hash.sha256(data);
 
-    public static string hmac(string algorithm, Bytes data, Bytes key) => Hmac.of(algorithm, data, key);
+    public static string sha512(Bytes data) => Hash.sha512(data);
 
-    public static bool verified(string algorithm, Bytes data, Bytes key, string signature) => Hmac.verify(algorithm, data, key, signature);
+    public static string hmacSha256(Bytes data, Bytes key) => Hmac.sha256(data, key);
 
-    public static string md5(Bytes data) => Hash.md5(data);
+    public static string hmacSha512(Bytes data, Bytes key) => Hmac.sha512(data, key);
 
-    public static string sha1(Bytes data) => Hash.sha1(data);
+    public static bool verifiedSha256(Bytes data, Bytes key, string signature) => Hmac.verifySha256(data, key, signature);
 
-    public static int crc32(Bytes data) => Hash.crc32(data);
+    public static bool verifiedSha512(Bytes data, Bytes key, string signature) => Hmac.verifySha512(data, key, signature);
 
     public static bool equals(string known, string given) => Hash.equals(known, given);
 }
