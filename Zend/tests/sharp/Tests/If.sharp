@@ -1,0 +1,17 @@
+namespace Tests;
+
+import Demo.ControlFlow;
+import Sharp.IO.Console;
+
+// PHP# runs if, else if and else.
+public class If
+{
+    public If(private Console console) { }
+
+    public void main()
+    {
+        for (const value of [5, -5, 0]) {
+            this.console.writeLine(ControlFlow.sign(value));
+        }
+    }
+}

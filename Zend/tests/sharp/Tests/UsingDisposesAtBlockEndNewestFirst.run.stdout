@@ -1,0 +1,3 @@
+returned: open first, open second, body, dispose second, dispose first, returned
+ended: open outer, open inner, inner block, dispose inner, outer block, dispose outer
+thrown: open first, open second, dispose second, dispose first, caught failed

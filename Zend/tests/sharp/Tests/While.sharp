@@ -1,0 +1,16 @@
+namespace Tests;
+
+import Demo.ControlFlow;
+import Sharp.IO.Console;
+
+// PHP# runs while and do … while, whose body runs at least once.
+public class While
+{
+    public While(private Console console) { }
+
+    public void main()
+    {
+        this.console.writeLine(`${ControlFlow.countdown(3)}`);
+        this.console.writeLine(`${ControlFlow.countdown(0)}`);
+    }
+}

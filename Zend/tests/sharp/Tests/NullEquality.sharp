@@ -1,0 +1,26 @@
+namespace Tests;
+
+import Demo.Nulls;
+import Sharp.IO.Console;
+
+// PHP# `== null` and `!= null` hold for null alone, never for 0, "", "0" or false.
+public class NullEquality
+{
+    public NullEquality(private Console console) { }
+
+    public void main()
+    {
+        const nulls = new Nulls();
+        for (const held of [
+            nulls.missing(0),
+            nulls.missing(null),
+            nulls.present(""),
+            nulls.present("0"),
+            nulls.present(null),
+            nulls.absent(false),
+            nulls.absent(null),
+        ]) {
+            this.console.writeLine(`bool(${held})`);
+        }
+    }
+}

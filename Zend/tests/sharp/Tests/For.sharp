@@ -1,0 +1,16 @@
+namespace Tests;
+
+import Demo.ControlFlow;
+import Sharp.IO.Console;
+
+// PHP# runs for loops with a let counter or with expressions.
+public class For
+{
+    public For(private Console console) { }
+
+    public void main()
+    {
+        this.console.writeLine(`${ControlFlow.sumTo(4)}`);
+        this.console.writeLine(`${ControlFlow.sumTo(0)}`);
+    }
+}

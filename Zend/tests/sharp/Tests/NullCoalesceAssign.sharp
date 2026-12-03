@@ -1,0 +1,17 @@
+namespace Tests;
+
+import Demo.Nulls;
+import Sharp.IO.Console;
+
+// PHP# `a ??= b` assigns b only when a is null.
+public class NullCoalesceAssign
+{
+    public NullCoalesceAssign(private Console console) { }
+
+    public void main()
+    {
+        const nulls = new Nulls();
+        this.console.writeLine(`int(${nulls.fill(null)})`);
+        this.console.writeLine(`int(${nulls.fill(2)})`);
+    }
+}

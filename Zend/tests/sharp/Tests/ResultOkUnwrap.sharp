@@ -1,0 +1,24 @@
+namespace Tests;
+
+import Demo.Gateway;
+import Sharp.IO.Console;
+
+// A Result's ok() gives the Ok value or null, and its unwrap() gives the Ok value or throws LogicException with the
+// error's message.
+public class ResultOkUnwrap
+{
+    public ResultOkUnwrap(private Console console) { }
+
+    public void main()
+    {
+        const gateway = new Gateway();
+        for (const doubled of [gateway.doubledOrNull(5), gateway.doubledOrNull(0), gateway.doubledOrThrow(5)]) {
+            this.console.writeLine(doubled == null ? "NULL" : `int(${doubled})`);
+        }
+        try {
+            gateway.doubledOrThrow(0);
+        } catch (LogicException error) {
+            this.console.writeLine(`${Class.of(error).name()}: ${error.getMessage()}`);
+        }
+    }
+}

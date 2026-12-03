@@ -1,0 +1,27 @@
+namespace Tests;
+
+import Demo.Checkout;
+import Sharp.IO.Console;
+
+// PHP# chooses a value with the ternary, which nests to the right in its else branch and in parentheses in its
+// condition.
+public class Ternary
+{
+    public Ternary(private Console console) { }
+
+    public void main()
+    {
+        for (const text of [
+            Checkout.host("shop.test"),
+            Checkout.host(""),
+            Checkout.sign(3),
+            Checkout.sign(-3),
+            Checkout.sign(0),
+            Checkout.size(50, true),
+            Checkout.size(50, false),
+            Checkout.size(500, true),
+        ]) {
+            this.console.writeLine(text == null ? "NULL" : `string(${text.length()}) "${text}"`);
+        }
+    }
+}

@@ -1,0 +1,18 @@
+namespace Tests;
+
+import Demo.Nulls;
+import Sharp.IO.Console;
+
+// PHP# `a ?? b` gives b when a is null.
+public class NullCoalesce
+{
+    public NullCoalesce(private Console console) { }
+
+    public void main()
+    {
+        const nulls = new Nulls();
+        for (const value of [nulls.either(1, 2), nulls.either(null, 2), nulls.either(null, null), nulls.either(0, 2)]) {
+            this.console.writeLine(`int(${value})`);
+        }
+    }
+}

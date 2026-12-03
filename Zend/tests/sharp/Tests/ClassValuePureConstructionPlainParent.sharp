@@ -1,0 +1,18 @@
+namespace Tests;
+
+import App.Probe.PlainParents;
+import Sharp.IO.Console;
+
+// parse and createInstance build a PHP# class whose plain PHP parent's extern line says uses none, and createInstance
+// still refuses one whose parent's line declares an effect.
+public class ClassValuePureConstructionPlainParent
+{
+    public ClassValuePureConstructionPlainParent(private Console console) { }
+
+    public void main()
+    {
+        this.console.writeLine(PlainParents.createChild());
+        this.console.writeLine(PlainParents.parseChild());
+        this.console.writeLine(PlainParents.createWithheld());
+    }
+}
