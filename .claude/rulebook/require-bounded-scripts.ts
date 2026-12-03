@@ -35,6 +35,12 @@ export default defineRule({
     const commands: { bounded: boolean; runner?: number }[] = []
     return {
       Command(command) {
+        // A command ssh runs on the Studio is one string the parser never splits, so a `timeout` over the limit inside
+        // it passed: the CI lane's four release builds ran as `timeout 1500 bash -c "… build.sh …"` (12-03 22:3xZ).
+        if (name(command.program) === 'ssh') {
+          const limits = [...command.argv.join(' ').matchAll(/\btimeout\s+(?:-[sk]\s+\S+\s+)*(\d+(?:\.\d+)?[smh]?)\b/g)]
+          if (limits.some(([, value]) => (seconds(value!) ?? 0) > LIMIT)) context.report({ node: command })
+        }
         const { rest, bounded } = unbounded(started(command.program, command.args, command.argv).argv)
         const inner = started(rest[0] ?? '', rest.slice(1), rest).argv
         commands.push({ bounded, runner: command.runner })
