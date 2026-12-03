@@ -548,6 +548,38 @@ def report(measured=None, lane_rows=None):
                       "```text", *block, "", "Now   ", "Next  ", "```"])
 
 
+def status(event, hook, prompt):
+    """The tick's status: the lanes, the targets and every ACT FIRST line, as the hook's context, and the report."""
+    try:
+        with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/bench.md"), encoding="utf-8") as fh:
+            bench = fh.read().strip()
+    except OSError as error:
+        bench = f"SPEED NUMBERS: ~/.claude/orchestrate/php-sharp/bench.md could not be read: {error}."
+    # Each part waits on GitHub, git, cmod or the disk on its own, so they run at once: one after another they took
+    # 44 to 49 s at 16:3xZ on 12-03, past Claude Code's 60 s hook limit under load, and ticks ran with no status (the
+    # language owner: "your maintain ticks are timing out. not acceptable."). backlog() and archive_finished() rewrite
+    # intake.md, so they run before anything that reads it.
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        measured_f = pool.submit(targets)
+        reviews_f, unread_f, lanes_f = pool.submit(reviews), pool.submit(unread), pool.submit(lanes)
+        mods_f = pool.submit(mods_off, event.get("session_id", ""))
+        archive_finished()
+        kept = backlog()
+        upstream_f = pool.submit(upstream_engine)
+        measured, lane_rows = measured_f.result(), lanes_f.result()
+        stale = ("" if prompt == TICK else
+                 "TICK INPUT STALE: this tick's prompt is more than its name. Recreate the tick: `CronList`, "
+                 "`CronDelete` the job, then `CronCreate` at `7,37 * * * *` with exactly what "
+                 "`python3 .claude/hooks/maintain_tick.py cron-prompt` prints.\n\n")
+        # The language owner, 11-29: the status and its bars reach him on every tick by themselves, so the report goes
+        # to him as the hook's systemMessage, which Claude Code shows the person, besides the maintainer's context.
+        shown = report(measured, lane_rows)
+        context = f"{stale}{mods_f.result()}{reviews_f.result()}{unread_f.result()}{retro()}{unworked(measured)}{lane_rows}\n\n{measured}\n\n{speed_entries(measured)}\n{kept}\n{upstream_f.result()}\n\n{bench}"
+    json.dump({"systemMessage": shown, "hookSpecificOutput": {"hookEventName": hook, "additionalContext": context}},
+              sys.stdout)
+    return 0
+
+
 def main():
     # `lanes` prints the lane lines alone, for the maintainer's watcher between ticks, and `report` the status block.
     if sys.argv[1:] == ["lanes"]:
@@ -592,34 +624,21 @@ def main():
     if sys.argv[1:] == ["status"]:
         if not tick:
             return 0
+        # Each tick's status run leaves its start, end and any error in status-hook.log: on 12-03 the 16:37 and 19:37
+        # ticks reached the session with no LANES or TARGETS while the hook passed when run by hand in 24 to 27 s.
+        log = os.path.expanduser("~/.local/state/php-sharp/status-hook.log")
+        began = time.time()
+        with open(log, "a", encoding="utf-8") as fh:
+            fh.write(f"{datetime.datetime.now(datetime.timezone.utc):%m-%d %H:%M:%SZ} start pid {os.getpid()}\n")
         try:
-            with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/bench.md"), encoding="utf-8") as fh:
-                bench = fh.read().strip()
-        except OSError as error:
-            bench = f"SPEED NUMBERS: ~/.claude/orchestrate/php-sharp/bench.md could not be read: {error}."
-        # Each part waits on GitHub, git, cmod or the disk on its own, so they run at once: one after another they took
-        # 44 to 49 s at 16:3xZ on 12-03, past Claude Code's 60 s hook limit under load, and ticks ran with no status (the
-        # language owner: "your maintain ticks are timing out. not acceptable."). backlog() and archive_finished() rewrite
-        # intake.md, so they run before anything that reads it.
-        with concurrent.futures.ThreadPoolExecutor(8) as pool:
-            measured_f = pool.submit(targets)
-            reviews_f, unread_f, lanes_f = pool.submit(reviews), pool.submit(unread), pool.submit(lanes)
-            mods_f = pool.submit(mods_off, event.get("session_id", ""))
-            archive_finished()
-            kept = backlog()
-            upstream_f = pool.submit(upstream_engine)
-            measured, lane_rows = measured_f.result(), lanes_f.result()
-            stale = ("" if prompt == TICK else
-                     "TICK INPUT STALE: this tick's prompt is more than its name. Recreate the tick: `CronList`, "
-                     "`CronDelete` the job, then `CronCreate` at `7,37 * * * *` with exactly what "
-                     "`python3 .claude/hooks/maintain_tick.py cron-prompt` prints.\n\n")
-            # The language owner, 11-29: the status and its bars reach him on every tick by themselves, so the report goes
-            # to him as the hook's systemMessage, which Claude Code shows the person, besides the maintainer's context.
-            shown = report(measured, lane_rows)
-            context = f"{stale}{mods_f.result()}{reviews_f.result()}{unread_f.result()}{retro()}{unworked(measured)}{lane_rows}\n\n{measured}\n\n{speed_entries(measured)}\n{kept}\n{upstream_f.result()}\n\n{bench}"
-        json.dump({"systemMessage": shown, "hookSpecificOutput": {"hookEventName": hook, "additionalContext": context}},
-                  sys.stdout)
-        return 0
+            return status(event, hook, prompt)
+        except BaseException as error:
+            with open(log, "a", encoding="utf-8") as fh:
+                fh.write(f"  pid {os.getpid()} failed after {time.time() - began:.1f} s: {error!r}\n")
+            raise
+        finally:
+            with open(log, "a", encoding="utf-8") as fh:
+                fh.write(f"  pid {os.getpid()} ended after {time.time() - began:.1f} s\n")
     else:
         # `sop <n>` injects part n of the whole maintain SOP, so a tick never runs from memory of it.
         project = os.environ.get("CLAUDE_PROJECT_DIR") or event.get("cwd", "")
