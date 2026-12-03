@@ -52,6 +52,25 @@ impl ObjectId {
 
         Some(Self(id))
     }
+
+    /// The ID of the blob of `bytes`, which a store gives it when it writes them, so a value's stored copy is named
+    /// before any store holds it.
+    #[must_use]
+    pub fn of_blob(bytes: &[u8]) -> Self {
+        object_id(&header(Kind::Blob, bytes.len()), bytes)
+    }
+
+    /// The ID whose 32 bytes are `bytes`, as [`Self::as_bytes`] gives them.
+    #[must_use]
+    pub const fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    /// The ID's 32 bytes, the hash it is.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
 }
 
 /// The value of `byte`, a lowercase hexadecimal digit, or none.

@@ -2077,22 +2077,40 @@ impl IncrementalAnalysisService {
     }
 
     /// The effects solve over every file's bodies, as the analysis ran it, which a PHP# function's type lists, spec
-    /// section 29. It is solved the first time it is asked after the analysis the service holds changed, and every
-    /// later ask reads that solve.
+    /// section 29. The first ask after the analysis the service holds changed its name reads the solve the service's
+    /// store holds for that name, or else solves it, reading each file's summaries the store holds the first time, and
+    /// every later ask reads that solve.
     #[must_use]
     pub fn effects(&self) -> &Effects {
-        self.effects.get_or_init(|| {
-            let mut summaries: Vec<(&FileId, &[EffectSummary])> =
-                self.file_states.iter().map(|(file_id, state)| (file_id, state.effect_summaries.as_slice())).collect();
-            summaries.sort_unstable_by_key(|(file_id, _)| **file_id);
-            let library = self.library.iter().flat_map(|library| library.effect_summaries.iter());
-            let summaries: Vec<&EffectSummary> =
-                library.chain(summaries.into_iter().flat_map(|(_, summaries)| summaries.iter())).collect();
-            #[cfg(test)]
-            self.solves.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        &self
+            .effects
+            .get_or_init(|| {
+                let name = self.effects_name();
+                let store = self.effects_store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(effects) = store.as_ref().and_then(|store| store.effects(name)) {
+                    return (name, effects);
+                }
+                let objects = store.as_ref().map(|store| &store.objects);
+                let mut states: Vec<_> = self.file_states.iter().collect();
+                states.sort_unstable_by_key(|(file_id, _)| **file_id);
+                let unread = states.iter().filter(|(_, state)| state.effect_summaries.held.get().is_none()).count();
+                tracing::debug!(
+                    "Solving the effects of {} files, reading the summaries of {unread} from the store.",
+                    states.len()
+                );
+                #[cfg(test)]
+                self.summaries_read.fetch_add(unread, std::sync::atomic::Ordering::Relaxed);
+                let read: Vec<&Arc<[EffectSummary]>> =
+                    states.par_iter().map(|(_, state)| state.effect_summaries.read(objects)).collect();
+                let library = self.library.iter().flat_map(|library| library.effect_summaries.iter());
+                let summaries: Vec<&EffectSummary> =
+                    library.chain(read.into_iter().flat_map(|summaries| summaries.iter())).collect();
+                #[cfg(test)]
+                self.solves.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
-            Effects::solve(&self.codebase, &summaries)
-        })
+                (name, Effects::solve(&self.codebase, &summaries))
+            })
+            .1
     }
 
     /// The standard library's inline forms, as [`Self::compile`] lowers every other PHP# file with them, which `mago
@@ -2135,14 +2153,19 @@ impl IncrementalAnalysisService {
                 method.return_type_metadata.clone_from(&analyzed.return_type_metadata);
             }
         }
-        let mut library: Vec<(&FileId, &[EffectSummary])> = self
-            .file_states
-            .iter()
-            .filter(|(file_id, _)| self.database.get_ref(file_id).is_ok_and(|file| file.is_standard_library))
-            .map(|(file_id, state)| (file_id, state.effect_summaries.as_slice()))
-            .collect();
-        library.sort_unstable_by_key(|(file_id, _)| **file_id);
-        let effect_summaries = library.into_iter().flat_map(|(_, summaries)| summaries.iter().cloned()).collect();
+        let effect_summaries = {
+            let store = self.effects_store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let objects = store.as_ref().map(|store| &store.objects);
+            let mut library: Vec<(&FileId, &Arc<[EffectSummary]>)> = self
+                .file_states
+                .iter()
+                .filter(|(file_id, _)| self.database.get_ref(file_id).is_ok_and(|file| file.is_standard_library))
+                .map(|(file_id, state)| (file_id, state.effect_summaries.read(objects)))
+                .collect();
+            library.sort_unstable_by_key(|(file_id, _)| **file_id);
+
+            library.into_iter().flat_map(|(_, summaries)| summaries.iter().cloned()).collect()
+        };
 
         Ok(LibraryCodex { metadata, effect_summaries, forms, translations: self.library_translations()? })
     }
@@ -4143,6 +4166,138 @@ mod tests {
         );
         assert_eq!(bodies(&warm_compiled), bodies(&compile(&mut analyzed(&metered), empty_stamp)));
         assert_eq!(solves, 1, "the edit's analysis and compile solve the effects once");
+    }
+
+    /// The service a later run restores from the analysis `first` stored in `objects`, over `database`, the project as
+    /// that run finds it.
+    fn restored(
+        first: &IncrementalAnalysisService,
+        objects: &mago_objects::Objects,
+        database: &Database<'static>,
+    ) -> IncrementalAnalysisService {
+        let root = first.persist(b"key", objects).expect("the state is stored").expect("the service holds state");
+        let mut restored = IncrementalAnalysisService::new(
+            database.read_only(),
+            prelude,
+            Settings::default(),
+            ParserSettings::default(),
+            Arc::clone(&PLUGIN_REGISTRY),
+        );
+        let folders = mago_database::membership::CanonicalFolders::default();
+        assert!(restored.restore(objects, root, b"key", None, &folders).expect("the restore runs"));
+
+        restored
+    }
+
+    /// A metered project: `app/Cart.sharp`'s getter `total` reads `this.order.price(this.meter)` when `metered`, and `1`
+    /// otherwise, where `Order.price` calls `Meter.now`, a member of an effect class.
+    fn metered_project(metered: bool, order: &str) -> Database<'static> {
+        let total = if metered { "this.order.price(this.meter)" } else { "1" };
+        let cart = format!(
+            "namespace App;\n\npublic class Cart\n{{\n    public Cart(private Order order, private Meter meter) {{ }}\n\n    public int total => {total};\n}}\n"
+        );
+
+        project(&[("app/Meter.sharp", METER), ("app/Order.sharp", order), ("app/Cart.sharp", cart.as_str())])
+    }
+
+    const METER: &str = "namespace App;\n\npublic effect abstract class Meter\n{\n    public abstract int now();\n}\n";
+
+    const METERED_ORDER: &str =
+        "namespace App;\n\npublic class Order\n{\n    public int price(Meter meter) => meter.now();\n}\n";
+
+    /// A body edit in a later run, a newline after `app/Order.sharp`'s class, keeps every file's effect summaries, so
+    /// that run neither solves the project's effects nor reads a file's summaries: it reads the solve the last run
+    /// stored, and compiles what a clean compile of the edit compiles.
+    #[test]
+    fn a_body_edit_that_keeps_every_effect_summary_solves_no_effects_and_decodes_no_summary() {
+        let base = metered_project(false, METERED_ORDER);
+        let edited = metered_project(false, &format!("{METERED_ORDER}\n"));
+        let mut first = analyzed(&base);
+        compile(&mut first, empty_stamp);
+        let store = tempfile::tempdir().unwrap();
+        let objects = mago_objects::Objects::at(store.path());
+
+        let mut later = restored(&first, &objects, &edited);
+        later.analyze_incremental(None).expect("the recheck runs");
+        let compiled = compile(&mut later, empty_stamp);
+
+        let read = |counter: &std::sync::atomic::AtomicUsize| counter.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!((read(&later.solves), read(&later.summaries_read)), (0, 0), "solves, then summaries read");
+        assert_eq!(bodies(&compiled), bodies(&compile(&mut analyzed(&edited), empty_stamp)));
+    }
+
+    /// Spec section 6.1: an edit in a later run that gives a getter an effect changes its file's effect summaries, so
+    /// that run solves the effects again and refuses the getter as a clean compile of the edit does.
+    #[test]
+    fn an_edit_that_changes_an_effect_summary_solves_again_and_matches_a_clean_compile() {
+        let base = metered_project(false, METERED_ORDER);
+        let edited = metered_project(true, METERED_ORDER);
+        let mut first = analyzed(&base);
+        compile(&mut first, empty_stamp);
+        let store = tempfile::tempdir().unwrap();
+        let objects = mago_objects::Objects::at(store.path());
+
+        let mut later = restored(&first, &objects, &edited);
+        later.analyze_incremental(None).expect("the recheck runs");
+        let compiled = compile(&mut later, empty_stamp);
+
+        let Some(Compilation::Refused(errors)) = compiled.get("app/Cart.sharp") else {
+            panic!("the getter's file is refused: {compiled:?}");
+        };
+        assert_eq!(
+            messages(errors),
+            [
+                "`Cart.total`'s `get` reaches `Order.price`, which calls `Meter.now` with the effect `Meter`, and a property's read has no effects."
+            ]
+        );
+        assert_eq!(bodies(&compiled), bodies(&compile(&mut analyzed(&edited), empty_stamp)));
+    }
+
+    const PARENT: &str =
+        "namespace App;\n\npublic abstract class PARENT\n{\n    public virtual int price(Meter meter) => 1;\n}\n";
+
+    /// Spec section 6.1: an edit in a later run that gives `Sale` a new parent, `Basic` in place of `Plain`, keeps every
+    /// file's effect summaries, since the two names are as long, but makes `Sale.price` an override of the `Basic.price`
+    /// that the getter `Cart.total` calls. The solve reads the classes' parents, so that run solves again and refuses
+    /// the getter as a clean compile of the edit does.
+    #[test]
+    fn an_edit_that_changes_a_class_s_parent_and_keeps_every_summary_solves_again() {
+        let cart = "namespace App;\n\npublic class Cart\n{\n    public Cart(private Basic item, private Meter meter) { }\n\n    public int total => this.item.price(this.meter);\n}\n";
+        let files = |sale_parent: &str| {
+            let sale = format!(
+                "namespace App;\n\npublic class Sale : {sale_parent}\n{{\n    public override int price(Meter meter) => meter.now();\n}}\n"
+            );
+            let (basic, plain) = (PARENT.replace("PARENT", "Basic"), PARENT.replace("PARENT", "Plain"));
+
+            project(&[
+                ("app/Meter.sharp", METER),
+                ("app/Basic.sharp", basic.as_str()),
+                ("app/Plain.sharp", plain.as_str()),
+                ("app/Sale.sharp", sale.as_str()),
+                ("app/Cart.sharp", cart),
+            ])
+        };
+        let (base, edited) = (files("Plain"), files("Basic"));
+        let mut first = analyzed(&base);
+        let before = compile(&mut first, empty_stamp);
+        assert!(matches!(before.get("app/Cart.sharp"), Some(Compilation::Accepted(_))), "{before:?}");
+        let store = tempfile::tempdir().unwrap();
+        let objects = mago_objects::Objects::at(store.path());
+
+        let mut later = restored(&first, &objects, &edited);
+        later.analyze_incremental(None).expect("the recheck runs");
+        let compiled = compile(&mut later, empty_stamp);
+
+        let Some(Compilation::Refused(errors)) = compiled.get("app/Cart.sharp") else {
+            panic!("the getter's file is refused: {compiled:?}");
+        };
+        assert_eq!(
+            messages(errors),
+            [
+                "`Cart.total`'s `get` reaches `Sale.price`, which calls `Meter.now` with the effect `Meter`, and a property's read has no effects."
+            ]
+        );
+        assert_eq!(bodies(&compiled), bodies(&compile(&mut analyzed(&edited), empty_stamp)));
     }
 
     /// One edit to the shop project, and the files the edit truly reaches.
