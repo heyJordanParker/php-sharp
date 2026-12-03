@@ -1,0 +1,44 @@
+name: Release token probe
+
+# #1534's research: the release API calls RELEASE makes, with a token of RELEASE's permissions, and the headers GitHub
+# answers with. It reads and writes nothing else.
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - issue/1534
+permissions:
+  contents: read
+jobs:
+  PROBE:
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      attestations: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: The releases API, as RELEASE calls it
+        run: |
+          call() {
+            echo "== GET $1"
+            curl -sS -D headers.txt -o body.txt -H "Authorization: Bearer $GH_TOKEN" \
+              -H 'Accept: application/vnd.github+json' "https://api.github.com/$1"
+            grep -i -E '^(HTTP/|x-accepted-github-permissions|x-oauth-scopes|x-github-request-id|x-ratelimit-resource|x-github-api-version-selected)' headers.txt
+            head -c 300 body.txt
+            echo
+          }
+          call "repos/$GH_REPO/releases?per_page=1"
+          call "repos/$GH_REPO/releases?per_page=100&page=3"
+          call "repos/$GH_REPO/releases/tags/v0.9.31"
+          call "repos/$GH_REPO/releases/tags/v0.9.32"
+          call "repos/$GH_REPO/releases/latest"
+          call "repos/$GH_REPO"
+          echo "== gh release view v0.9.32"
+          gh release view v0.9.32 --json isDraft,targetCommitish 2>&1 || echo "exit $?"
+          echo "== gh release view v0.9.31"
+          gh release view v0.9.31 --json isDraft,targetCommitish 2>&1 || echo "exit $?"
+          echo "== gh api repos/$GH_REPO/releases"
+          gh api "repos/$GH_REPO/releases?per_page=1" --jq '.[].tag_name' 2>&1 || echo "exit $?"
