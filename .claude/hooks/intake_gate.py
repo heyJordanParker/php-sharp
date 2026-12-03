@@ -115,6 +115,9 @@ def require_one_in_progress(event: dict) -> None:
         if behind >= 20:
             deny(f"The ruling stamp {hour}:{tens}x is not now: `date -u` is {now:%H:%M}Z. Read the time from `date -u` "
                  "before you write it.")
+    for clause in misnamed_precedents(given.get("new_string", "") if tool == "Edit" else after):
+        if clause not in (given.get("old_string", "") if tool == "Edit" else before):
+            deny(precedent_refusal(clause))
     require_ran_reads(event, given.get("new_string", "") if tool == "Edit" else after,
                       given.get("old_string", "") if tool == "Edit" else before)
     if proposed_red_checks(after) > proposed_red_checks(before):
@@ -315,12 +318,11 @@ def require_ruling(issue: str, comments: list) -> None:
         deny(f"#{issue} has no entry in ~/.claude/orchestrate/php-sharp/intake.md. A Brief update is a ruling: triage it there first (TRIAGE.md).")
     last = max((at for at, comment in enumerate(comments) if "## Agent Brief" in comment["body"]), default=-1)
     needed = sum(is_update(comment) for comment in comments[last + 1:]) + 1
-    systems = [line[2:].split(":", 1)[0] for line in PRECEDENTS.read_text().splitlines() if line.startswith("- ")]
     rulings = [line.strip() for line in entry.splitlines() if line.strip().startswith("- [x] ruling ")]
     # A ruling also names its search for what already does the same job: #1300's 18:44 ruling added a launcher test to
     # sharp/bin/check while sharp/composer/tests/LauncherTest.php already tested that launcher (11-29).
     whole = [line for line in rulings if "read: `" in line and "options:" in line
-             and any(f"precedent: {system}:" in line for system in systems)]
+             and "precedent: " in line and not misnamed_precedents(line)]
     # The ruling is the maintainer's own reading of the code or a run, never a builder's report read back: the language
     # owner, 12-01, "the agent makes ZERO decisions - you make ALL decisions ... YOU come up with all decisions from first
     # principles & YOUR read, not whatever the agent said". So its `read:` names a command on the code, a diff, a run or
@@ -357,13 +359,39 @@ def require_request(issue: str, entry: str, lines: list) -> None:
                  "or `- <item>: dropped: <why>` lines, one per item the agent asked for (TRIAGE.md).")
 
 
+def precedents() -> dict:
+    """Each system of precedents.md and its one precedent: `- <system>: <precedent>: <how it works>`."""
+    pairs = (line[2:].split(": ", 2) for line in PRECEDENTS.read_text().splitlines() if line.startswith("- "))
+    return {pair[0]: pair[1] for pair in pairs if len(pair) == 3}
+
+
+def misnamed_precedents(text: str) -> list:
+    """Each `precedent:` clause of a box or ruling in text that doesn't name a system of precedents.md followed by that
+    system's own precedent. The language owner, 12-03, after a ruling filed the php-http test's port under the app host
+    system but copied Go's httptest: "use a singular SYSTEM precedent"; that day's rulings had also cited rustc's
+    SmallVec under the type checker, Rust's process API under the engine, and make and rust-lang's CI under Cargo and
+    GitHub's merge queue."""
+    named = precedents()
+    clauses = re.findall(r"precedent: ([^;\n]*)", text)
+    return [clause for clause in clauses
+            if not any(clause.startswith(f"{system}: {precedent}") for system, precedent in named.items())]
+
+
+def precedent_refusal(clause: str) -> str:
+    return (f"The precedent `{clause[:120]}` isn't a system of precedents.md followed by that system's own precedent. "
+            "Write `precedent: <system>: <its precedent>: <how the design copies it>, <each departure and why>`, from: "
+            + "; ".join(f"{system}: {precedent}" for system, precedent in precedents().items())
+            + ". Copy mechanisms from that one precedent: one it lacks is a departure with its reason, never a second "
+            "system's. A better precedent replaces the system's line in precedents.md first.")
+
+
 def require_listed_precedent(issue: str, lines: list) -> None:
-    systems = [line[2:].split(":", 1)[0] for line in PRECEDENTS.read_text().splitlines() if line.startswith("- ")]
+    """The precedent box and the newest ruling, which the brief rests on, name the system's own precedent. Every clause
+    written since 12-03 is checked as it is written, in require_one_in_progress."""
     box = next(line for line in lines if line.startswith("- [x] precedent:"))
-    if not any(box.startswith(f"- [x] precedent: {system}:") for system in systems):
-        deny(f"#{issue}'s precedent box names no system of precedents.md. Write it as `- [x] precedent: <system>: <how the "
-             "design copies that system's precedent>, <each departure and why>`, with <system> one of: " + "; ".join(systems)
-             + ". A system missing there gets its precedent added first.")
+    newest = [line for line in lines if line.startswith("- [x] ruling ")][-1:]
+    for clause in misnamed_precedents("\n".join([box] + newest)):
+        deny(f"#{issue}: " + precedent_refusal(clause))
 
 
 def require_experiments_searched(issue: str, entry: str) -> None:
