@@ -1,0 +1,17 @@
+namespace Tests;
+
+import Arrivals.Messages;
+import Sharp.IO.Console;
+
+// A plain PHP array arrives as a List or a Map by its keys, spec section 12: each line Messages.read() gives.
+public class PlainListOrMap
+{
+    public PlainListOrMap(private Console console) { }
+
+    public void main()
+    {
+        for (const line of Messages.read()) {
+            this.console.writeLine(line);
+        }
+    }
+}
