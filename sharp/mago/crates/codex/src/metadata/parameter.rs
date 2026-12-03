@@ -66,8 +66,11 @@ pub struct FunctionLikeParameterMetadata {
     pub caller_position_field: Option<Word>,
 }
 
-// The codebase holds a parameter for each one every function declares, so its size is the codebase's memory.
-const _: () = assert!(size_of::<FunctionLikeParameterMetadata>() == 288, "a parameter is 288 bytes");
+// The codebase holds a parameter for each one every function declares, so its size is the codebase's memory. It holds
+// with the 8-byte `Word` every build ships: mago-word's `sso` feature, which only `--all-features` turns on, makes a
+// `Word` 16 bytes.
+const _: () =
+    assert!(size_of::<Word>() != 8 || size_of::<FunctionLikeParameterMetadata>() == 288, "a parameter is 288 bytes");
 
 /// Contains metadata associated with a single parameter within a function, method, or closure signature.
 ///
