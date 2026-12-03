@@ -123,8 +123,8 @@ The standard library covers what modern standard libraries cover (decision 96). 
 | XML | **missing** | |
 | CSV | `text.parseCsv()`, `fields.toCsv()` on a `List<string>` | `str_getcsv` |
 | PHP's own formats | `Serialized.encode`, `Serialized.decode(text, allowedClasses)`, `PhpLiteral.of(value)` from `Sharp.Interop` | `serialize`, `var_export` |
-| Hash, compare in constant time | `Hash.of(algorithm, data)`, `Hash.equals` | `hash`, `hash_equals` |
-| HMAC | `Hmac.of(algorithm, data, key)`, `Hmac.verify` | `hash_hmac` |
+| Hash, compare in constant time | `Hash.sha256(data)`, `Hash.sha512(data)`, `Hash.equals` | `hash`, `hash_equals` |
+| HMAC | `Hmac.sha256(data, key)`, `Hmac.sha512(data, key)`, `Hmac.verifySha256`, `Hmac.verifySha512` | `hash_hmac`, `hash_equals` |
 | Password hashing | `Password.hash`, `Password.verify` | `password_hash` |
 | Encryption | **missing** | |
 

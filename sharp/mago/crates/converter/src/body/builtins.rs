@@ -188,8 +188,8 @@ impl<'input> Converter<'input, '_> {
 
     /// The place in `passed` of the value in each of `member`'s slots, when `member` runs `function` with PHP's meaning
     /// for a call that passes `passed`, or how it doesn't, with whether the slot is a `Bytes` that takes the call's
-    /// `string` as its bytes, as `md5($data)` is `Hash.md5(data.toBytes())`: the member passes PHP the `Bytes`'s string,
-    /// which holds the text's bytes (spec section 18).
+    /// `string` as its bytes, as `hash('sha256', $data)` is `Hash.sha256(data.toBytes())`: the member passes PHP the
+    /// `Bytes`'s string, which holds the text's bytes (spec section 18).
     fn fits(
         &self,
         member: &Member,

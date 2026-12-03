@@ -28,7 +28,7 @@ public class Library
 
     public static Any? decode(string json) => Json.parse<JsonValue>(json).unwrap().value;
 
-    public static string digest(Bytes data) => Hash.sha1(data);
+    public static string digest(Bytes data) => Hash.sha256(data);
 
     public static string base64(Bytes data) => Base64.encode(data);
 
