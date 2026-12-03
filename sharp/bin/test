@@ -83,9 +83,9 @@ if $bless && { ((${#tests[@]} == 0)) || $mago || $upstream || $examples; }; then
   usage
 fi
 named=("${tests[@]}")
-# A run of every test is six parts, each of which a run of its own runs alone, on the same units: the doc tests and
-# the property tests, mago's workspace tests in part_slices slices, the PHP# suite with its checks and the proof of
-# mago convert, and the code examples in part_slices slices. On the Mac each ran within 5 minutes when #816 replayed
+# A run of every test is six parts, each of which a run of its own runs alone, on the same units: the doc tests, mago's
+# workspace tests in part_slices slices, the PHP# suite with its checks and the proof of mago convert, and the code
+# examples in part_slices slices. On the Mac each ran within 5 minutes when #816 replayed
 # the pools of four runs: 199 to 240 s for a slice of the workspace tests, 182 to 250 s for the suite, and 155 to 212 s
 # for a slice of the examples.
 part_slices=2
@@ -646,8 +646,7 @@ finish() {
 
 # sharp/mago's workspace tests: every test binary the build.json of sharp/bin/build-mago names, run from its package's
 # folder, as cargo's test runner runs it, then sharp/bin/build-mago --cargo-tests, which builds and runs the tests
-# that compile only as they run: the doc tests, and the property tests of mago-codex, which build with a feature of
-# their own. With --shard, the i-th of n slices of all the binaries' tests,
+# that compile only as they run: the doc tests. With --shard, the i-th of n slices of all the binaries' tests,
 # which balance by the seconds sharp/baseline/seconds lists, as the split below explains. A test binary runs the tests
 # of its slice by skipping the others by exact name, which both libtest and libtest-mimic's harnesses take as often as
 # needed. --cargo-built alone runs only those that compile as they run, which need neither the test binaries nor the
@@ -851,7 +850,7 @@ if $mago && ! { $cargo_built && $build; }; then
     failed+=("mago's workspace tests")
   fi
 fi
-# The doc tests and the property tests, which cargo builds as they run, are a unit of the run's one pool, added last
+# The doc tests, which cargo builds as they run, are a unit of the run's one pool, added last
 # and heavier than every other unit, so it starts first. Beside other units it holds one slot, with cargo and the tests
 # on one job, and alone it takes the run's jobs. Run alone after the pool, they kept 7 of the Mac's 8 slots empty for
 # 36.1 s of staging run 47045509096's 486 s test step (#1548). Its part runs alone with --cargo-built and without
@@ -867,9 +866,9 @@ add_cargo_tests() {
     if ((unit_count)); then
       one_job=(env CARGO_BUILD_JOBS=1)
     fi
-    adding="the doc tests and mago-codex's property tests"$'\t'"sharp/bin/test --mago --cargo-built"
-    add_unit $((heaviest + 1)) "the doc tests and mago-codex's property tests" \
-      "the doc tests and mago-codex's property tests" "$root" "${one_job[@]}" "$root/sharp/bin/build-mago" --cargo-tests
+    adding="the doc tests"$'\t'"sharp/bin/test --mago --cargo-built"
+    add_unit $((heaviest + 1)) "the doc tests" "the doc tests" "$root" "${one_job[@]}" "$root/sharp/bin/build-mago" \
+      --cargo-tests
     ready_unit "$unit"
   fi
 }

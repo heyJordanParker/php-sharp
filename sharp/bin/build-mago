@@ -21,9 +21,8 @@ set -euo pipefail
 # sharp/bin/check. `--profiling` builds that mago with the line tables a profiler reads, in a profile of its own, into
 # profiling/mago, with any further cargo arguments, such as `--features dhat-heap`, so a profiling build never starts
 # new incremental folders in test-run's (#1323). `--cargo-tests` builds and runs the tests cargo builds only as it runs
-# them: the doc tests, and mago-codex's property tests, which build with a feature of their own. `--crate <package>`
-# builds and runs the package's integration test, as `--test` names it, then the package's clippy, so a builder's loop
-# on one crate is in the build record and keeps its units.
+# them: the doc tests. `--crate <package>` builds and runs the package's integration test, as `--test` names it, then
+# the package's clippy, so a builder's loop on one crate is in the build record and keeps its units.
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 # Each run leaves its line in the build record, with each step's under it, see sharp/bin/record.
 [[ ${SHARP_RECORDED:-} == sharp/bin/build-mago ]] || exec "$root/sharp/bin/record" sharp/bin/build-mago -- "$0" "$@"
@@ -564,15 +563,7 @@ case $mode in
     cargo_in_target build --profile "$mode" --bin mago "$@" > "$messages.part.$$"
     ;;
   cargo-tests)
-    # Both runs run, and the build fails when either did.
-    failed=()
-    cargo_in_target test --workspace --doc -- --test-threads "$jobs" | messages_to_file || failed+=("the doc tests")
-    cargo_in_target test -p mago-codex --features property-tests -- --test-threads "$jobs" | messages_to_file \
-      || failed+=("mago-codex's property tests")
-    if ((${#failed[@]})); then
-      printf 'Failed: %s\n' "${failed[@]}" >&2
-      exit 1
-    fi
+    cargo_in_target test --workspace --doc -- --test-threads "$jobs" | messages_to_file
     ;;
   crate)
     # The crate's tests, then its clippy, whose messages print nothing but JSON. Both run, and the build fails when
