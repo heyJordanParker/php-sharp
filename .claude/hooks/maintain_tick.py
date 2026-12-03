@@ -553,6 +553,21 @@ def main():
     if sys.argv[1:] == ["lanes"]:
         print(lanes())
         return 0
+    # The maintainer's turn doesn't end while a lane idles: on 12-03 the engine and CI lanes sat idle on the maintainer's
+    # designs while turns ended on status replies, and the language owner asked "why are you idling if lanes are blocked
+    # then?" (16:0xZ). It blocks the maintainer's session alone, named in state.md, and lets a second stop through.
+    if sys.argv[1:] == ["stop"]:
+        event = json.load(sys.stdin)
+        with open(STATE, encoding="utf-8") as fh:
+            maintainer = re.search(r"^- maintainer: session ([0-9a-f]{8})", fh.read(), re.M)
+        if event.get("stop_hook_active") or not maintainer or not event.get("session_id", "").startswith(maintainer.group(1)):
+            return 0
+        idle = re.findall(r"(\w+) idle (\d+) min(?![^;.]*run going)", lanes().split("ACT FIRST:")[-1])
+        if idle:
+            print(json.dumps({"decision": "block", "reason": ", ".join(f"{lane} idle {minutes} min" for lane, minutes in idle)
+                              + ": brief each idle lane's next batch, a research brief where its design lacks a fact, and "
+                              "dispatch it before this turn ends (SKILL.md section 4)."}))
+        return 0
     # The tick's cron prompt is the whole SOP, since a prompt reaches the session whole on every tick and a hook's
     # context needn't: this session ran an 11-28 snapshot of its hooks, which /hooks didn't reload (11-29).
     # The prompt is the tick's name alone: the `sop <n>` hooks below put the whole SOP, read from its files at that

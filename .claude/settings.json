@@ -97,6 +97,16 @@
           }
         ]
       }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/maintain_tick.py\" stop"
+          }
+        ]
+      }
     ]
   }
 }
