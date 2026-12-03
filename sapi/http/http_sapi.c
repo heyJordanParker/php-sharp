@@ -41,6 +41,9 @@ typedef struct {
   const char *remote_port;
   size_t field_count;
   const http_field *fields;
+  /* The Content-Type field, empty when the request has none, and the body the server collected whole. */
+  http_bytes content_type;
+  http_bytes body;
 } http_request;
 
 typedef struct {
@@ -52,6 +55,8 @@ typedef struct {
 } http_response;
 
 static __thread const http_request *current_request;
+/* How many bytes of the request's body http_read_post gave so far. */
+static __thread size_t body_read;
 static __thread smart_str response_headers;
 static __thread smart_str response_body;
 static __thread int response_status;
@@ -123,6 +128,19 @@ static void http_sapi_flush(void *context) {
 /* The cookie string waits for the first superglobal built: see build_request_strings. */
 static char *http_read_cookies(void) { return NULL; }
 
+/* frankenphp_read_post: the next bytes of the request's body, from where the last read ended, which the engine's form
+ * and multipart readers, php://input and request_parse_body() all read through. */
+static size_t http_read_post(char *buffer, size_t count) {
+  const http_request *r = current_request;
+  if (r == NULL || body_read >= r->body.len) {
+    return 0;
+  }
+  size_t length = MIN(count, r->body.len - body_read);
+  memcpy(buffer, r->body.ptr + body_read, length);
+  body_read += length;
+  return length;
+}
+
 static __thread bool request_strings_built;
 
 /* On the first superglobal built this request: SG(request_info).query_string, which $_GET parses, and
@@ -165,6 +183,16 @@ static struct {
   const char *name;
   zend_auto_global_callback original;
 } reading[] = {{"_GET", NULL}, {"_COOKIE", NULL}, {"_REQUEST", NULL}, {"_SERVER", NULL}};
+
+/* $_FILES' own callback, which only publishes the array the form read filled. */
+static zend_auto_global_callback files_original;
+
+/* $_FILES and $_POST are one read of the form: rfc1867_post_handler fills both as $_POST is built, so $_FILES' build
+ * builds $_POST first while it waits to be built, whichever of them the app reads first. */
+static bool build_files_after_post(zend_string *name) {
+  zend_is_auto_global_str(ZEND_STRL("_POST"));
+  return files_original(name);
+}
 
 static bool build_after_request_strings(zend_string *name) {
   build_request_strings();
@@ -245,7 +273,8 @@ static void http_register_variables(zval *track_vars_array) {
   }
 }
 
-/* frankenphp_update_request_context */
+/* frankenphp_update_request_context: the body's type and length, so sapi_activate reads a form or multipart body as the
+ * request starts. */
 static void update_request_context(void) {
   const http_request *r = current_request;
   SG(server_context) = &server_context;
@@ -254,7 +283,10 @@ static void update_request_context(void) {
   SG(request_info).request_method = r->method;
   SG(request_info).query_string = NULL;
   SG(request_info).request_uri = NULL;
-  SG(request_info).content_length = 0;
+  SG(request_info).content_type =
+      r->content_type.len ? estrndup(r->content_type.ptr, r->content_type.len) : NULL;
+  SG(request_info).content_length = (zend_long)r->body.len;
+  body_read = 0;
   SG(request_info).proto_num = strcmp(r->server_protocol, "HTTP/1.0") == 0 ? 1000 : 1001;
   php_handle_auth_data(NULL);
 }
@@ -269,6 +301,9 @@ static void free_request_context(void) {
     efree(SG(request_info).query_string);
   }
   request_strings_built = false;
+  if (SG(request_info).content_type != NULL) {
+    efree((char *)SG(request_info).content_type);
+  }
   SG(request_info).request_method = NULL;
   SG(request_info).query_string = NULL;
   SG(request_info).content_type = NULL;
@@ -303,10 +338,14 @@ static bool release_super_globals_once(void) {
 }
 
 /* frankenphp_reset_super_globals: each auto global with a callback is built again the first time code reads it, as
- * php_hash_environment leaves $_SERVER under auto_globals_jit. */
+ * php_hash_environment leaves $_SERVER under auto_globals_jit. $_FILES' array is freed, as FrankenPHP's reset frees
+ * it, since the form read that fills it writes into PG(http_globals) itself, and an empty $_FILES the release kept would
+ * still share the last request's array. */
 static void reset_super_globals(void) {
   while (release_super_globals_once()) {
   }
+  zval_ptr_dtor_nogc(&PG(http_globals)[TRACK_VARS_FILES]);
+  ZVAL_UNDEF(&PG(http_globals)[TRACK_VARS_FILES]);
   zend_auto_global *auto_global;
   zend_string *_env = ZSTR_KNOWN(ZEND_STR_AUTOGLOBAL_ENV);
   ZEND_HASH_MAP_FOREACH_PTR(CG(auto_globals), auto_global) {
@@ -405,11 +444,15 @@ static void worker_request_shutdown(void) {
   zend_set_memory_limit(PG(memory_limit));
 }
 
-/* The server's INI default, as sapi_cli_ini_defaults sets display_errors, which an INI file can still override. */
+/* The server's INI defaults, as sapi_cli_ini_defaults sets display_errors, which an INI file can still override:
+ * expose_php off, and post_max_size 0, no limit, since the server answers a body past its own limit with 413 before the
+ * app runs, so that limit is the one a body meets. */
 static void http_ini_defaults(HashTable *configuration_hash) {
   zval value;
   ZVAL_NEW_STR(&value, zend_string_init("0", 1, 1));
   zend_hash_str_update(configuration_hash, "expose_php", sizeof("expose_php") - 1, &value);
+  ZVAL_NEW_STR(&value, zend_string_init("0", 1, 1));
+  zend_hash_str_update(configuration_hash, "post_max_size", sizeof("post_max_size") - 1, &value);
 }
 
 /* Runs the front controller's program, spec section 27, inside this function's frame, which the unwind exit of a
@@ -434,6 +477,7 @@ int http_sapi_init(const char *script) {
   php_embed_module.flush = http_sapi_flush;
   php_embed_module.send_headers = http_send_headers;
   php_embed_module.read_cookies = http_read_cookies;
+  php_embed_module.read_post = http_read_post;
   php_embed_module.register_server_variables = http_register_variables;
   php_embed_module.ini_defaults = http_ini_defaults;
   init_strings();
@@ -524,6 +568,11 @@ static int start_request(void) {
       reading[i].original = auto_global->auto_global_callback;
       auto_global->auto_global_callback = build_after_request_strings;
     }
+  }
+  zend_auto_global *files = zend_hash_str_find_ptr(CG(auto_globals), ZEND_STRL("_FILES"));
+  if (files != NULL && files->auto_global_callback != NULL && files->auto_global_callback != build_files_after_post) {
+    files_original = files->auto_global_callback;
+    files->auto_global_callback = build_files_after_post;
   }
   return SUCCESS;
 }

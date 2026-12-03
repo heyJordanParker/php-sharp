@@ -1,5 +1,6 @@
 namespace Served;
 
+import Imports.Words;
 import Sharp.Interop.PhpGlobals;
 import Sharp.Interop.Superglobal;
 import Sharp.IO.Console;
@@ -46,6 +47,15 @@ public class Front
             this.console.write("raised");
         } else if (action == "limit") {
             this.console.write(`memory_limit ${Php.setting("memory_limit")}`);
+        } else if (action == "form") {
+            this.console.write(`field: ${this.read(Superglobal.Post, "field")}`);
+        } else if (action == "upload") {
+            this.console.write(`file: ${this.upload()}`);
+        } else if (action == "fields-then-upload") {
+            const field = this.read(Superglobal.Post, "field");
+            this.console.write(`field: ${field} file: ${this.upload()}`);
+        } else if (action == "input") {
+            this.console.write(`input: ${Words.read("php://input") ?? "-"}`);
         } else {
             this.console.write("ok");
         }
@@ -60,6 +70,18 @@ public class Front
         this.console.writeLine(`query: ${this.read(Superglobal.Server, "QUERY_STRING")}`);
         this.console.writeLine(`software: ${this.read(Superglobal.Server, "SERVER_SOFTWARE")}`);
         this.console.writeLine(`request: ${this.read(Superglobal.Request, "name")}`);
+    }
+
+    // The name and the contents of the file the request uploaded as `upload`.
+    private string upload()
+    {
+        if (this.globals.read(Superglobal.Files, "upload") is Map<string, Any?> file) {
+            if (file["name"] is string name && file["tmp_name"] is string path) {
+                return `${name} ${Words.read(path) ?? "-"}`;
+            }
+        }
+
+        return "-";
     }
 
     private string get(string key) => this.read(Superglobal.Get, key);

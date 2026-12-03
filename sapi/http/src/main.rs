@@ -4,7 +4,6 @@
 //! connections, its first line of standard output is `Now listening on: http://<address>`, so `--listen 127.0.0.1:0`
 //! serves on a free port the kernel picks and says which.
 
-use std::convert::Infallible;
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::net::SocketAddr;
 use std::process::ExitCode;
@@ -12,9 +11,10 @@ use std::ptr::null_mut;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use http_body_util::Full;
+use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::body::Incoming;
 use hyper::header::{HeaderName, HeaderValue};
+use hyper::http::request::Parts;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode, Version};
@@ -26,6 +26,10 @@ use sharp as _;
 
 /// The address the server listens on without `--listen`.
 const DEFAULT_LISTEN: &str = "127.0.0.1:8080";
+
+/// The largest request body the server takes, in bytes. It is the one limit on a body, as http_sapi.c's INI defaults
+/// turn off `post_max_size`.
+const MAX_BODY: usize = 30_000_000;
 
 /// A byte range of the request, as http_sapi.c's `http_bytes`.
 #[repr(C)]
@@ -58,6 +62,8 @@ struct HttpRequest {
     remote_port: *const c_char,
     field_count: usize,
     fields: *const Field,
+    content_type: Slice,
+    body: Slice,
 }
 
 #[repr(C)]
@@ -134,24 +140,25 @@ fn response(result: &HttpResponse) -> Response<Full<Bytes>> {
     response
 }
 
-/// One request, run on the worker that polls its connection, inline.
-fn respond(peer: &Peer, request: &Request<Incoming>) -> Response<Full<Bytes>> {
+/// One request with its collected body, run on the worker that polls its connection, inline.
+fn respond(peer: &Peer, request: &Parts, body: &[u8]) -> Response<Full<Bytes>> {
     FIELDS.with(|cell| {
         let mut fields = cell.borrow_mut();
         fields.clear();
-        fields.extend(request.headers().iter().map(|(name, value)| Field {
+        fields.extend(request.headers.iter().map(|(name, value)| Field {
             name: Slice::of(name.as_str().as_bytes()),
             value: Slice::of(value.as_bytes()),
         }));
-        let method = method(request.method());
-        let uri = request.uri();
-        let host = request.headers().get(hyper::header::HOST).map_or(&b""[..], HeaderValue::as_bytes);
+        let method = method(&request.method);
+        let uri = &request.uri;
+        let host = request.headers.get(hyper::header::HOST).map_or(&b""[..], HeaderValue::as_bytes);
+        let content_type = request.headers.get(hyper::header::CONTENT_TYPE).map_or(&b""[..], HeaderValue::as_bytes);
         let call = HttpRequest {
             method: method.as_ptr(),
             request_uri: Slice::of(uri.path_and_query().map_or("/", |path| path.as_str()).as_bytes()),
             query_string: Slice::of(uri.query().unwrap_or("").as_bytes()),
             host: Slice::of(host),
-            server_protocol: if request.version() == Version::HTTP_10 {
+            server_protocol: if request.version == Version::HTTP_10 {
                 c"HTTP/1.0".as_ptr()
             } else {
                 c"HTTP/1.1".as_ptr()
@@ -160,10 +167,13 @@ fn respond(peer: &Peer, request: &Request<Incoming>) -> Response<Full<Bytes>> {
             remote_port: peer.remote_port.as_ptr(),
             field_count: fields.len(),
             fields: fields.as_ptr(),
+            content_type: Slice::of(content_type),
+            body: Slice::of(body),
         };
         let mut result =
             HttpResponse { status: 0, headers: std::ptr::null(), headers_len: 0, body: std::ptr::null(), body_len: 0 };
-        // SAFETY: `call` and the fields it points into live until http_handle returns, on this worker's PHP context.
+        // SAFETY: `call`, the fields and the body it points into live until http_handle returns, on this worker's PHP
+        // context.
         let handled = unsafe { http_handle(&raw const call, &raw mut result) };
         let built = response(&result);
         // SAFETY: the response is copied out above.
@@ -172,6 +182,13 @@ fn respond(peer: &Peer, request: &Request<Incoming>) -> Response<Full<Bytes>> {
         assert_eq!(handled, 0, "the worker's PHP request failed to start again");
         built
     })
+}
+
+/// The answer to a request whose body is past MAX_BODY: 413 Payload Too Large, with no body.
+fn too_large() -> Response<Full<Bytes>> {
+    let mut response = Response::new(Full::new(Bytes::new()));
+    *response.status_mut() = StatusCode::PAYLOAD_TOO_LARGE;
+    response
 }
 
 /// The socket the server accepts connections on, which it binds before any worker starts.
@@ -191,9 +208,19 @@ async fn serve(listener: tokio::net::TcpListener) {
         let peer =
             Arc::new(Peer { remote_addr: text(&peer.ip().to_string()), remote_port: text(&peer.port().to_string()) });
         tokio::spawn(async move {
+            // Each request's body is collected whole before it runs, since the engine reads a form body whole as the
+            // request starts. Past MAX_BODY it gets 413 and the app never runs. A body that fails to arrive ends the
+            // connection with no response.
             let service = service_fn(move |request: Request<Incoming>| {
-                let response = respond(&peer, &request);
-                async move { Ok::<_, Infallible>(response) }
+                let peer = Arc::clone(&peer);
+                async move {
+                    let (parts, body) = request.into_parts();
+                    match Limited::new(body, MAX_BODY).collect().await {
+                        Ok(collected) => Ok(respond(&peer, &parts, &collected.to_bytes())),
+                        Err(error) if error.is::<LengthLimitError>() => Ok(too_large()),
+                        Err(error) => Err(std::io::Error::other(error)),
+                    }
+                }
             });
             let _ = http1::Builder::new().serve_connection(TokioIo::new(stream), service).await;
         });

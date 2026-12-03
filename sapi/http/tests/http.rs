@@ -56,13 +56,18 @@ impl Server {
 
     /// One GET of `target` with `headers`, on a connection of its own.
     fn get(&self, target: &str, headers: &[(&str, &str)]) -> Reply {
-        request(&mut self.connection(), target, headers)
+        request(&mut self.connection(), "GET", target, headers, &[])
+    }
+
+    /// One POST of `body` as `content_type` to `target`, on a connection of its own.
+    fn post(&self, target: &str, content_type: &str, body: &[u8]) -> Reply {
+        request(&mut self.connection(), "POST", target, &[("Content-Type", content_type)], body)
     }
 
     /// GETs of each of `targets` in turn, on one connection, which one worker serves while it stays open.
     fn get_each(&self, targets: &[&str]) -> Vec<Reply> {
         let mut stream = self.connection();
-        targets.iter().map(|target| request(&mut stream, target, &[])).collect()
+        targets.iter().map(|target| request(&mut stream, "GET", target, &[], &[])).collect()
     }
 
     fn connection(&self) -> TcpStream {
@@ -79,13 +84,17 @@ impl Drop for Server {
     }
 }
 
-fn request(stream: &mut TcpStream, target: &str, headers: &[(&str, &str)]) -> Reply {
-    let mut text = format!("GET {target} HTTP/1.1\r\nHost: localhost\r\n");
+fn request(stream: &mut TcpStream, method: &str, target: &str, headers: &[(&str, &str)], body: &[u8]) -> Reply {
+    let mut text = format!("{method} {target} HTTP/1.1\r\nHost: localhost\r\n");
     for (name, value) in headers {
         text.push_str(&format!("{name}: {value}\r\n"));
     }
+    if !body.is_empty() {
+        text.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    }
     text.push_str("\r\n");
     stream.write_all(text.as_bytes()).expect("the request is sent");
+    stream.write_all(body).expect("the request's body is sent");
 
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
@@ -191,6 +200,63 @@ fn a_fatal_error_ends_only_its_request() {
 #[test]
 fn the_memory_limit_ends_only_its_request() {
     ends_only_its_request("memory", 500, "");
+}
+
+#[test]
+fn a_form_post_reaches_the_app_s_post_fields() {
+    let server = Server::start();
+
+    let reply = server.post("/?do=form", "application/x-www-form-urlencoded", b"field=posted+value&other=1");
+
+    assert_eq!((reply.status, reply.body.as_str()), (200, "field: posted valuedisposed\n"));
+}
+
+#[test]
+fn an_uploaded_file_reaches_the_app_s_files() {
+    let server = Server::start();
+    let body = "--edge\r\nContent-Disposition: form-data; name=\"upload\"; filename=\"note.txt\"\r\n\
+        Content-Type: text/plain\r\n\r\nuploaded text\r\n--edge--\r\n";
+
+    let reply = server.post("/?do=upload", "multipart/form-data; boundary=edge", body.as_bytes());
+
+    assert_eq!((reply.status, reply.body.as_str()), (200, "file: note.txt uploaded textdisposed\n"));
+}
+
+/// The front controller reads `$_POST` first, then `$_FILES`, both filled by the one read of the form, on a worker
+/// whose last request built both empty.
+#[test]
+fn an_uploaded_file_reaches_the_app_s_files_after_its_post_fields() {
+    let server = Server::start();
+    let body = "--edge\r\nContent-Disposition: form-data; name=\"field\"\r\n\r\nposted\r\n\
+        --edge\r\nContent-Disposition: form-data; name=\"upload\"; filename=\"note.txt\"\r\n\
+        Content-Type: text/plain\r\n\r\nuploaded text\r\n--edge--\r\n";
+
+    let mut stream = server.connection();
+    let empty = request(&mut stream, "GET", "/?do=fields-then-upload", &[], &[]);
+    let content_type = [("Content-Type", "multipart/form-data; boundary=edge")];
+    let reply = request(&mut stream, "POST", "/?do=fields-then-upload", &content_type, body.as_bytes());
+
+    assert_eq!((empty.status, empty.body.as_str()), (200, "field: - file: -disposed\n"));
+    assert_eq!((reply.status, reply.body.as_str()), (200, "field: posted file: note.txt uploaded textdisposed\n"));
+}
+
+#[test]
+fn the_raw_body_reads_from_php_input() {
+    let server = Server::start();
+
+    let reply = server.post("/?do=input", "application/json", br#"{"raw": true}"#);
+
+    assert_eq!((reply.status, reply.body.as_str()), (200, "input: {\"raw\": true}disposed\n"));
+}
+
+/// A body past the server's limit gets 413 before the app runs, so the reply holds nothing the front controller wrote.
+#[test]
+fn a_body_over_30_000_000_bytes_gets_413() {
+    let server = Server::start();
+
+    let reply = server.post("/?do=form", "application/x-www-form-urlencoded", &vec![b'a'; 30_000_001]);
+
+    assert_eq!((reply.status, reply.body.as_str()), (413, ""));
 }
 
 #[test]
