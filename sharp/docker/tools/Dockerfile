@@ -1,4 +1,6 @@
 ARG BASE_IMAGE=public.ecr.aws/docker/library/debian:trixie
+# The Go sharp/docker/runtime/frankenphp.Dockerfile builds FrankenPHP with, at the digest it pins.
+ARG GOLANG_IMAGE=public.ecr.aws/docker/library/golang:1.27-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28
 
 # The pinned files a build would otherwise download from github.com, the one place each is pinned, so every image ships
 # the tools its tests ran with and no CI job downloads one mid-run, where a network fault would fail the job. /opt holds
@@ -8,8 +10,8 @@ ARG BASE_IMAGE=public.ecr.aws/docker/library/debian:trixie
 # actionlint sharp/bin/check workflows runs, in /opt/actionlint. sharp/docker/Dockerfile copies /opt as its ELAN_HOME,
 # its PHP-Parser and its actionlint, and sharp/docker/runtime/frankenphp.Dockerfile copies the Lean into Mago's cache
 # folder and links the PHP-Parser where imagick's gen_stub.php reads it. /runtime holds what only frankenphp.Dockerfile
-# builds from: the PEAR installer, install-php-extensions, e-dant/watcher's source, and the sources of FrankenPHP and of
-# the extensions the image builds. The download runs on the build's own platform for every target platform, so one
+# builds from: the PEAR installer, install-php-extensions, e-dant/watcher's source, the sources of FrankenPHP and of
+# the extensions the image builds, and FrankenPHP's Go modules, in /runtime/gomodcache. The download runs on the build's own platform for every target platform, so one
 # builder makes the image of both with no emulation. A pin that moves without this file fails the build that reads it:
 # sharp/bin/check and frankenphp.Dockerfile for PHP-Parser, and sharp/bin/test and frankenphp.Dockerfile for Lean.
 FROM --platform=$BUILDPLATFORM ${BASE_IMAGE} AS download
@@ -85,7 +87,21 @@ ADD https://github.com/Imagick/imagick.git#70087bab33eab913e99ac77d64d04d1a2fd0b
 ADD https://github.com/phpredis/phpredis.git#df4fab2de7fc327c54c94a13af2b9542e4fbd720 /runtime/phpredis
 ADD https://github.com/wikimedia/mediawiki-php-excimer.git#cc87c1e297cc39398ca786c41a486a3c1f17c8c3 /runtime/excimer
 
+# The Go modules FrankenPHP's module and its caddy/ module require, which frankenphp.Dockerfile's builder reads as its
+# module cache with no proxy, so no image job downloads one. go.sum checks each module. A module's source is the same on
+# every platform, so this download too runs on the build's own platform.
+FROM --platform=$BUILDPLATFORM ${GOLANG_IMAGE} AS modules
+
+COPY --from=download /runtime/frankenphp/ /src/frankenphp/
+RUN set -eux; \
+	export GOMODCACHE=/runtime/gomodcache; \
+	cd /src/frankenphp; \
+	go mod download; \
+	cd caddy; \
+	go mod download
+
 FROM scratch
 
 COPY --from=download /opt/ /opt/
 COPY --from=download /runtime/ /runtime/
+COPY --from=modules /runtime/gomodcache/ /runtime/gomodcache/
