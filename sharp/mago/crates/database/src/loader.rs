@@ -513,7 +513,7 @@ struct FolderReader<'last> {
 
 impl<'last> FolderReader<'last> {
     fn new(last: &'last ListedFolders) -> Self {
-        Self { last, read: ListedFolders::new(), filesystems: Filesystems::new() }
+        Self { last, read: ListedFolders::new(), filesystems: Filesystems::default() }
     }
 
     /// The path and kind of each entry of the folder at `path`, a link followed. Its status is taken before it is
@@ -756,7 +756,7 @@ impl Status {
 }
 
 /// Whether each filesystem, by its device, records every write in a file's status change time.
-pub type Filesystems = std::collections::HashMap<u64, bool>;
+pub type Filesystems = HashMap<u64, bool>;
 
 fn workspace_relative_string(path: &Path, workspace: &Path) -> String {
     let relative = path.strip_prefix(workspace).unwrap_or(path).to_string_lossy();
@@ -1759,7 +1759,7 @@ mod tests {
 
         create_test_file(&temp_dir, "src/kept/hidden.php", "<?php");
         let kept = temp_dir.path().canonicalize().unwrap().join("src/kept");
-        let status = Status::of(&kept, &std::fs::metadata(&kept).unwrap(), &mut Filesystems::new());
+        let status = Status::of(&kept, &std::fs::metadata(&kept).unwrap(), &mut Filesystems::default());
         last.get_mut(kept.to_str().unwrap()).expect("the first walk read src/kept").status = status;
         create_test_file(&temp_dir, "src/changed/added.php", "<?php");
 
