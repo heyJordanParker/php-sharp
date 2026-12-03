@@ -23,5 +23,6 @@ export default defineConfig({
     'sharp/block-pattern-kills': 'error',
     'sharp/block-deletes-from-listings': 'error',
     'sharp/block-builder-deletes': 'error',
+    'sharp/block-pushes-after-green': 'error',
   },
 })
