@@ -21,7 +21,6 @@ workspace = true
 
 [features]
 default = []
-property-tests = []
 serde = [
     "dep:serde",
     "mago-reporting/serde",

@@ -1,5 +1,3 @@
-#![cfg(feature = "property-tests")]
-
 use std::sync::Arc;
 
 use proptest::collection::vec;

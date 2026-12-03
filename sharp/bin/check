@@ -401,7 +401,7 @@ release_notes() {
 # A run of sharp/bin/test whose report lacks a part TEST_PARTS names fails, naming the part, so no part of a CI job's
 # tests stops running while its checks pass: the doc and property tests ran in none of MAC_TESTS's three staging runs
 # after #1552, which all passed (#1573). The run is a copy of sharp/bin/test in a folder of its own, whose
-# sharp/bin/build-mago passes at once, so --mago --cargo-built adds the part of the doc and property tests alone.
+# sharp/bin/build-mago passes at once, so --mago --cargo-built adds the part of the doc tests alone.
 test_parts() {
   local tree="$TMPDIR/test-parts" printed status=0
   local lacks='The report lacks the PHP# suite, which TEST_PARTS names.'
@@ -409,7 +409,7 @@ test_parts() {
   cp "$root/sharp/bin/test" "$root/sharp/bin/record" "$root/sharp/bin/jobs" "$tree/sharp/bin/"
   printf '%s\n' '#!/usr/bin/env bash' > "$tree/sharp/bin/build-mago"
   chmod +x "$tree/sharp/bin/build-mago"
-  printed="$(TEST_PARTS=$'the doc tests and mago-codex\'s property tests\nthe PHP# suite' \
+  printed="$(TEST_PARTS=$'the doc tests\nthe PHP# suite' \
     "$tree/sharp/bin/test" --mago --cargo-built 2>&1)" || status=$?
   if ((status == 0)) || [[ $printed != *"$lacks"* ]]; then
     echo "sharp/bin/test exited $status with TEST_PARTS naming the PHP# suite, which --mago --cargo-built doesn't add, and didn't print: $lacks" >&2
