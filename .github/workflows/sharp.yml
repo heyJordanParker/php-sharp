@@ -1003,11 +1003,11 @@ jobs:
         run: sharp/bin/build-mago --quiet
       # One sharp/bin/test runs the PHP# suite and mago's workspace tests in one pool of the Mac's cores, the
       # whole-project proof of mago convert among them, as sharp/bin/test explains. The doc tests and the property tests,
-      # which cargo builds on every core in the target the step before last built, run after it, alone. Each run writes
-      # sharp/build/test-report.xml, so the pool's moves aside before the second run writes its own. The pool runs as
-      # many slots as sharp/bin/jobs prints on the runner, its machine's 8 CPUs: the laws test binary took 73.2 s and
-      # 604.0 CPU-s at 8 at once, and 101.3 s and 883.6 CPU-s at 10, where its user time and page reclaims stayed the
-      # same and its kernel time rose from 261.9 to 516.0 CPU-s (#1394).
+      # which cargo builds in the target the step before last built, are a unit of the same pool, on one slot: run alone
+      # after it, in a second call, they kept 7 of the 8 slots empty for 36.1 s of staging run 47045509096's 486 s step
+      # (#1548). The pool runs as many slots as sharp/bin/jobs prints on the runner, its machine's 8 CPUs: the laws test
+      # binary took 73.2 s and 604.0 CPU-s at 8 at once, and 101.3 s and 883.6 CPU-s at 10, where its user time and page
+      # reclaims stayed the same and its kernel time rose from 261.9 to 516.0 CPU-s (#1394).
       - name: Test PHP# and mago's workspace
         # The last 5 green staging runs' test step took 7 to 9 minutes, so a test that waits forever, as a watch test
         # whose file event FSEvents lost (#1042), fails the step at 20, and cancel-failed-run ends the run (#1387).
@@ -1016,11 +1016,7 @@ jobs:
           MAGO_ENGINE: ${{ github.workspace }}/sharp/build/darwin-arm64/install
         run: |
           status=0
-          sharp/bin/test --no-build --mago --census --spec --differential --phpunit || status=$?
-          if [[ -f sharp/build/test-report.xml ]]; then
-            mv sharp/build/test-report.xml sharp/build/test-report-pool.xml
-          fi
-          sharp/bin/test --mago --cargo-built || status=$?
+          sharp/bin/test --no-build --mago --cargo-built --census --spec --differential --phpunit || status=$?
           echo "The test step took $SECONDS s."
           exit "$status"
       # Each suite's time and each test's, which the timeline shows as the one step above (#855).
@@ -1029,9 +1025,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: test-report
-          path: |
-            sharp/build/test-report-pool.xml
-            sharp/build/test-report.xml
+          path: sharp/build/test-report.xml
           if-no-files-found: warn
       # sharp/bin/check plain-php on the Mac's Homebrew PHP, with the dev build the suites ran, in the folder that check
       # reads the test-run mago from.
