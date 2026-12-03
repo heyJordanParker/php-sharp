@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-import calendar
 import concurrent.futures
 import datetime
 import glob
@@ -39,17 +38,11 @@ def waits_on_its_run(log):
         found = re.search(rf"/tasks/{task}\.output", text)
         if found:
             outputs.add(re.search(r"[^\s\"'\\]*$", text[max(0, found.start() - 400):found.start()]).group(0) + found.group(0))
-    if outputs and subprocess.run(["lsof", "-t", *outputs], capture_output=True, text=True).stdout.strip():
-        return True
-    # A Monitor writes no output file: it watches until its event, its expiry or its stop.
-    for started in re.finditer(r"Monitor started \(task (\w+), expires in (\d+)m", text):
-        line = text[text.rfind("\n", 0, started.start()) + 1:text.find("\n", started.end())]
-        at = re.search(r'"timestamp":"([^"]+)"', line)
-        if (at and f"task-id>{started.group(1)}</task-id>" not in text and f"stopped task: {started.group(1)}" not in text
-                and calendar.timegm(time.strptime(at.group(1)[:19], "%Y-%m-%dT%H:%M:%S"))
-                + int(started.group(2)) * 60 > time.time()):
-            return True
-    return False
+    # A Monitor is never the builder's run: a builder watches its pull request's checks with one, and a lane whose next
+    # issue never waits on a pull request (SKILL.md section 4) is idle while it only watches. From 02:21Z to 04:26Z on
+    # 12-03 the speed lane read "working, its run is going" through four 30-minute watches of #1511 and #1520, with no
+    # issue to build, and got its batch only at 04:25Z (retro 12-03 06:2xZ, finding 1).
+    return bool(outputs) and bool(subprocess.run(["lsof", "-t", *outputs], capture_output=True, text=True).stdout.strip())
 
 
 def mods_off(session):
