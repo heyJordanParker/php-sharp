@@ -70,6 +70,8 @@ static __thread zend_string *front_class;
 static char *script_filename;
 static char *script_name;
 static char *autoload;
+/* The project's .sharp folder, the one autoload is in. */
+static char *compiled_folder;
 
 static struct {
   zend_string *request_method, *request_uri, *query_string, *server_protocol, *remote_addr, *remote_port,
@@ -601,6 +603,7 @@ int http_sapi_init(const char *script) {
     snprintf(autoload, length, "%.*s/.sharp/autoload.php", (int)folder, script);
     struct stat status;
     if (stat(autoload, &status) == 0) {
+      compiled_folder = strndup(autoload, length - sizeof("/autoload.php"));
       return SUCCESS;
     }
     free(autoload);
@@ -737,6 +740,9 @@ static bool open_request(void) {
   }
   return opened;
 }
+
+/* The project's .sharp folder, whose `current` link names the build the server runs. */
+const char *http_compiled_folder(void) { return compiled_folder; }
 
 /* An empty response of `status`. */
 static void respond_empty(http_response *response, int status) {

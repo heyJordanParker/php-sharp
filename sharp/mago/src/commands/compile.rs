@@ -146,6 +146,10 @@ const VENDOR: &[u8] = b"vendor/";
 /// date.
 const LISTENERS: &str = "registry.json";
 
+/// The settings in the `.sharp` folder's generation that php-http serves the build with, the `[server]` table with each
+/// default filled in. Every compile that publishes a generation writes it, one with nothing else to do included.
+const SERVER_SETTINGS: &str = "server.json";
+
 /// The script in the `.sharp` folder that requires the project's Composer autoloader, spec section 27, which a program
 /// loads before it builds its class.
 const AUTOLOAD: &str = "autoload.php";
@@ -2122,6 +2126,58 @@ impl Generation {
     }
 }
 
+/// The bytes of the [`SERVER_SETTINGS`] file of `configuration`.
+///
+/// # Errors
+///
+/// Returns the error of serializing the settings.
+fn server_json(configuration: &Configuration) -> Result<Vec<u8>, Error> {
+    let mut bytes = serde_json::to_vec_pretty(&configuration.server)?;
+    bytes.push(b'\n');
+
+    Ok(bytes)
+}
+
+/// Publishes a generation whose [`SERVER_SETTINGS`] are `configuration`'s when the current generation of the `.sharp`
+/// folder `compiled_folder` holds others, as a compile with nothing else to do finds after an edit of `[server]` alone:
+/// every other file of the current generation is kept, with the inputs its [`unit::GENERATION_INPUTS`] lists. A folder
+/// whose [`unit::CURRENT_GENERATION`] is no link to a generation gets none: one with no generation, as a compile that
+/// refused its standard library leaves, and the library's own package, whose `current` is a plain folder.
+///
+/// # Errors
+///
+/// Returns the error of serializing the settings, of reading the current generation, or of publishing the new one.
+fn publish_server_settings(compiled_folder: &Path, configuration: &Configuration) -> Result<(), Error> {
+    let current = compiled_folder.join(unit::CURRENT_GENERATION);
+    let settings = server_json(configuration)?;
+    let path = current.join(SERVER_SETTINGS);
+    let linked = current.is_symlink() && current.is_dir();
+    if !linked || std::fs::read(&path).ok().as_deref() == Some(settings.as_slice()) {
+        return Ok(());
+    }
+    let generation = Generation::start(compiled_folder)?;
+    let rewritten = [unit::GENERATION_INPUTS, unit::GENERATION_LOCK, SERVER_SETTINGS];
+    let mut folders = vec![current.clone()];
+    while let Some(folder) = folders.pop() {
+        let listed =
+            std::fs::read_dir(&folder).map_err(|error| DatabaseError::io(IOAction::OpenFolder, &folder, error))?;
+        for entry in listed {
+            let file = entry.map_err(|error| DatabaseError::io(IOAction::WalkFolder, &folder, error))?.path();
+            if file.is_dir() {
+                folders.push(file);
+            } else if folder != current || !rewritten.iter().any(|name| file.file_name() == Some(name.as_ref())) {
+                generation.keep(&file, None)?;
+            }
+        }
+    }
+    let inputs = current.join(unit::GENERATION_INPUTS);
+    generation.record_inputs(std::fs::read(&inputs).ok().and_then(|bytes| unit::inputs(&bytes)));
+    generation.write(&path, &settings)?;
+    generation.publish(compiled_folder)?;
+
+    Ok(())
+}
+
 /// Writes the tree of `folder`, the folder at `relative` under `current`, into `trees`, and the tree of each folder in
 /// it, unless a tree of the same hash is there, and gives its tree's name. The root tree, at an empty `relative`, holds
 /// the generation's lock file, and its hash differs from that of any folder with the same entries.
@@ -2676,6 +2732,7 @@ fn compiled(
         && let Some(database) = record.outcome.report_database(&root)?
     {
         if writing.is_some() {
+            publish_server_settings(&compiled_folder, configuration)?;
             collect_generations(&compiled_folder)?;
         }
         drop(writing);
@@ -3093,6 +3150,8 @@ fn compiled(
         }
     }
     if let Some(generation) = generation {
+        let settings = compiled_folder.join(unit::CURRENT_GENERATION).join(SERVER_SETTINGS);
+        generation.write(&settings, &server_json(configuration)?)?;
         generation.record_inputs(Some(compiled_files.inputs(kept_files)));
         published.push(generation.publish(&compiled_folder)?);
     } else if releases_library {
@@ -5182,7 +5241,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
             ("analyzer", |changed| changed.analyzer.find_unused_definitions ^= true),
             ("analyzer.perform-heuristic-checks", |changed| changed.analyzer.perform_heuristic_checks = Some(false)),
         ];
-        let unwritten: [(&str, Change); 13] = [
+        let unwritten: [(&str, Change); 14] = [
             ("extension-hosts", |changed| {
                 changed.extension_hosts.insert("acme".to_owned(), ExtensionHostConfiguration::default());
             }),
@@ -5195,6 +5254,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
             ("linter", |changed| changed.linter.excludes.push("legacy".to_owned())),
             ("formatter", |changed| changed.formatter.settings.print_width += 1),
             ("guard", |changed| changed.guard.excludes.push("legacy".to_owned())),
+            ("server", |changed| changed.server.request_timeout = Some(30)),
             ("editor-url", |changed| changed.editor_url = Some("phpstorm://open?file=%file%".to_owned())),
             ("config-file", |changed| changed.config_file = Some(PathBuf::from("/project/mago.toml"))),
             ("cli-overrides", |changed| changed.cli_overrides.threads = Some(4)),
