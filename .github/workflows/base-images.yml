@@ -120,23 +120,24 @@ jobs:
           docker buildx build --pull --output "type=oci,dest=$RUNNER_TEMP/tools,tar=false,compression=zstd,force-compression=true" "${tools[@]}"
           if [[ $PUSH == true ]]; then
             docker buildx build \
-              --output "type=image,name=ghcr.io/heyjordanparker/php-sharp-tools:$(git hash-object sharp/docker/tools/Dockerfile),push=true,compression=zstd,force-compression=true" \
+              --output "type=image,name=ghcr.io/heyjordanparker/php-sharp-tools:$(git hash-object sharp/docker/tools/Dockerfile),push=true,compression=zstd,compression-level=19,force-compression=true" \
               "${tools[@]}"
           fi
+      # Its layers are zstd, as the tools image's are, where docker push wrote gzip: on #1644 the 5 layers of 7a75041b
+      # were 1,466.9 MB as gzip and 959.2 MB as zstd -19 --long=27, which decompressed in 4.96 s where gzip took 5.43.
+      # Each Linux job pulls it. A pull request's run builds it and pushes nothing.
       - name: Build sharp/docker's image from the copies and the tools image, and push it under both Dockerfiles' blob hash
         env:
           PUSH: ${{ github.event_name != 'pull_request' }}
         run: |
           image="ghcr.io/heyjordanparker/php-sharp-linux:$(cat sharp/docker/tools/Dockerfile sharp/docker/Dockerfile | git hash-object --stdin)"
-          docker buildx build --pull --load \
+          docker buildx build --pull \
             --platform linux/amd64 \
             --build-arg BASE_IMAGE=ghcr.io/heyjordanparker/debian:trixie \
             --build-arg GOLANG_IMAGE=ghcr.io/heyjordanparker/golang:1.27-trixie \
             --build-context "tools=oci-layout://$RUNNER_TEMP/tools" \
-            --tag "$image" sharp/docker
-          if [[ $PUSH == true ]]; then
-            docker push "$image"
-          fi
+            --output "type=image,name=$image,push=$PUSH,compression=zstd,compression-level=19,force-compression=true" \
+            sharp/docker
   # The runtime Dockerfiles pin their bases as ${REGISTRY}/name:tag@sha256:digest, and sharp/docker/tools/Dockerfile's
   # GOLANG_IMAGE default pins the Go they build FrankenPHP with the same way. Each pin moves to the digest of today's
   # copy. Each source serves the same index digest, so the public default and CI's ghcr.io copy are one
