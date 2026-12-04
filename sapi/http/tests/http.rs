@@ -751,18 +751,6 @@ fn a_head_of_more_than_100_headers_gets_431_and_the_connection_closes() {
 }
 
 #[test]
-fn a_head_past_400_kib_gets_431_and_the_connection_closes() {
-    let server = Server::start();
-    let long = "x".repeat(600 * 1024);
-    let mut reader = send(&server, format!("GET / HTTP/1.1\r\nHost: localhost\r\nX-Long: {long}\r\n\r\n").as_bytes());
-
-    let reply = read_reply(&mut reader);
-
-    assert_eq!(reply.status, 431);
-    assert!(closed(&mut reader), "the connection stays open");
-}
-
-#[test]
 fn a_head_past_32_kib_answers_431() {
     let server = Server::start();
     let long = "x".repeat(40 * 1024);

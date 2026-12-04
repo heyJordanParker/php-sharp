@@ -1419,14 +1419,19 @@ fi
 
 # php-http's tests serve the suite's front controller, Zend/tests/sharp/HttpServer/Front.sharp, which the compile above
 # compiled, with the php-http sharp/bin/build-mago --engine --debug builds beside this engine, in every run of the whole
-# suite and in each of its slices (#1533).
+# suite and in each of its slices (#1533). Its unit tests, src/main.rs's, run beside them with the same environment, as
+# cargo test runs a package's unit and integration tests alike.
 if ((${#named[@]} == 0)); then
-  if [[ ! -x $build_dir/sapi/http/php-http-tests || ! -x $build_dir/install/bin/php-http ]]; then
+  if [[ ! -x $build_dir/sapi/http/php-http-tests || ! -x $build_dir/sapi/http/php-http-unit-tests \
+    || ! -x $build_dir/install/bin/php-http ]]; then
     echo "$build_dir holds no php-http or its tests. Run sharp/bin/build-mago --engine --debug first." >&2
     exit 1
   fi
   add_unit 1 "php-http serving the suite's front controller, sapi/http/tests" "php-http's tests" "$root" \
     env PHP_HTTP="$build_dir/install/bin/php-http" "$build_dir/sapi/http/php-http-tests"
+  ready_unit "$unit"
+  add_unit 1 "php-http's own units, sapi/http/src" "php-http's unit tests" "$root" \
+    env PHP_HTTP="$build_dir/install/bin/php-http" "$build_dir/sapi/http/php-http-unit-tests"
   ready_unit "$unit"
 fi
 
