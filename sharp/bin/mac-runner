@@ -298,7 +298,8 @@ register() {
       --name jordan-studio-vm --labels macos-arm64-local --work /Volumes/Work/_work --disableupdate > /dev/null'
   guest "echo '$path' > ~/actions-runner/.path"
   # In place of svc.sh's launchd job, a daemon runs the runner for one job when a clone boots, as admin, then shuts
-  # the clone down, which ends the serve loop's tart run.
+  # the clone down, which ends the serve loop's tart run. launchd starts it on its own default PATH, so it exports .path
+  # first, as the runner's runsvc.sh does before it starts the listener.
   guest 'sudo tee /Library/LaunchDaemons/actions.runner.once.plist > /dev/null' << 'DAEMON'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -310,7 +311,7 @@ register() {
 	<array>
 		<string>/bin/bash</string>
 		<string>-c</string>
-		<string>cd /Users/admin/actions-runner &amp;&amp; ./run.sh --once; sudo shutdown -h now</string>
+		<string>cd /Users/admin/actions-runner &amp;&amp; export PATH="$(cat .path)" &amp;&amp; ./run.sh --once; sudo shutdown -h now</string>
 	</array>
 	<key>RunAtLoad</key>
 	<true/>
