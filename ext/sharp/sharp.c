@@ -5020,6 +5020,22 @@ static void sharp_type_union_add(sharp_type_node *node, sharp_type_node *type, b
 	}
 }
 
+/* A copy of `node`'s tree in `reader`'s arena, each node with its text and the class it keeps, which another node can
+ * take as a member and a check can respell in place. */
+static sharp_type_node *sharp_type_node_copy(const sharp_type_node *node, sharp_type_reader *reader)
+{
+	sharp_type_node *copy = sharp_type_node_start(reader, node->kind, node->text);
+
+	*copy = *node;
+	copy->first = copy->last = copy->next = NULL;
+	copy->count = 0;
+	for (const sharp_type_node *member = node->first; member; member = member->next) {
+		sharp_type_node_add(copy, sharp_type_node_copy(member, reader));
+	}
+
+	return copy;
+}
+
 /* `node` with each `$i` in it replaced by member i of `of_class`, a list or a class type, and each `#i` by member i of
  * `of_method`, a list, or by SHARP_TYPE_UNRESOLVED when `unresolved` holds, spelled as code spells the type it becomes:
  * a union flattens a union or a nullable type it is given, `Any` takes in a whole union, an unresolved type parameter
@@ -5045,13 +5061,9 @@ static sharp_type_node *sharp_type_node_substitute(sharp_type_node *node, const 
 		for (uint32_t i = 1; i < parameter; i++) {
 			given = given->next;
 		}
-		/* A copy, since the type it goes into is respelled in place. */
-		sharp_type_reader argument = sharp_type_reader_of(given->text, given->length, reader->arena);
-		sharp_type_node *type = sharp_type_read(&argument);
-		reader->arena = argument.arena;
-		ZEND_ASSERT(type && argument.at == argument.end);
 
-		return type;
+		/* A copy, since the type it goes into is respelled in place. */
+		return sharp_type_node_copy(given, reader);
 	}
 
 	sharp_type_node *members = node->first;
@@ -5138,19 +5150,27 @@ static sharp_type_node *sharp_type_node_list(const zend_string *text, sharp_type
 	return node;
 }
 
-/* The node tree `type`'s text reads to, a list's as a list, read by the request's first check of `type` and kept for the
- * request, so each later check reads no text. A type that lives for the process is shared by every thread and every
- * request, so its tree is the request's: a node keeps the class it names, which each request declares. NULL standing
- * for `Any?`, and NULL for a text that reads as no whole type, as one with SHARP_TYPE_UNRESOLVED in it. */
-static sharp_type_node *sharp_type_tree(const sharp_type *type)
+/* The request's kept trees, by the address of what each was read from, made by the request's first check with the arena
+ * the trees live in. */
+static HashTable *sharp_type_kept_trees(void)
 {
 	if (!SHARP_G(request_type_trees)) {
 		ALLOC_HASHTABLE(SHARP_G(request_type_trees));
 		zend_hash_init(SHARP_G(request_type_trees), 8, NULL, NULL, false);
 		SHARP_G(request_type_arena) = zend_arena_create(4096);
 	}
+
+	return SHARP_G(request_type_trees);
+}
+
+/* The node tree `type`'s text reads to, a list's as a list, read by the request's first check of `type` and kept for the
+ * request, so each later check reads no text. A type that lives for the process is shared by every thread and every
+ * request, so its tree is the request's: a node keeps the class it names, which each request declares. NULL standing
+ * for `Any?`, and NULL for a text that reads as no whole type, as one with SHARP_TYPE_UNRESOLVED in it. */
+static sharp_type_node *sharp_type_tree(const sharp_type *type)
+{
 	zend_ulong key = (zend_ulong) (uintptr_t) type;
-	zval *kept = zend_hash_index_find(SHARP_G(request_type_trees), key);
+	zval *kept = zend_hash_index_find(sharp_type_kept_trees(), key);
 	if (kept) {
 		return Z_PTR_P(kept);
 	}
@@ -5166,6 +5186,31 @@ static sharp_type_node *sharp_type_tree(const sharp_type *type)
 	zend_hash_index_add_new_ptr(SHARP_G(request_type_trees), key, tree);
 
 	return tree;
+}
+
+/* The list `header`, a PHP# class's header, reads to, each entry with the class it names, read by the request's first
+ * walk through the class and kept beside the kept types. */
+static const sharp_type_node *sharp_type_header(const zend_string *header)
+{
+	zend_ulong key = (zend_ulong) (uintptr_t) header;
+	zval *kept = zend_hash_index_find(sharp_type_kept_trees(), key);
+	if (kept) {
+		return Z_PTR_P(kept);
+	}
+
+	sharp_type_reader reader = sharp_type_reader_of(ZSTR_VAL(header), ZSTR_LEN(header), SHARP_G(request_type_arena));
+	sharp_type_node *list = sharp_type_read_list(&reader);
+	SHARP_G(request_type_arena) = reader.arena;
+	ZEND_ASSERT(list != NULL);
+	/* A loaded class has loaded each class it extends or implements. */
+	for (sharp_type_node *entry = list->first; entry; entry = entry->next) {
+		zend_string *name = sharp_type_class_name(entry->name, entry->name_length, false);
+		entry->ce = zend_lookup_class_ex(name, NULL, ZEND_FETCH_CLASS_NO_AUTOLOAD);
+		zend_string_release_ex(name, false);
+	}
+	zend_hash_index_add_new_ptr(SHARP_G(request_type_trees), key, list);
+
+	return list;
 }
 
 /* Ends a check that read with `reader`, freeing the arena its own nodes made, if they made one. */
@@ -5187,17 +5232,14 @@ static sharp_type_node *sharp_type_node_ancestor(const zend_class_entry *ce, sha
 		const zend_class_entry *next = NULL;
 
 		if (sharp_class_is_sharp(ce) && ce->info.user.sharp_header) {
-			sharp_type_node *header = sharp_type_node_list(ce->info.user.sharp_header, reader);
+			const sharp_type_node *header = sharp_type_header(ce->info.user.sharp_header);
 
-			/* A loaded class has loaded each class it extends or implements. */
-			for (sharp_type_node *entry = header->first; entry && !next; entry = entry->next) {
-				zend_string *name = sharp_type_class_name(entry->name, entry->name_length, false);
-				zend_class_entry *named = zend_lookup_class_ex(name, NULL, ZEND_FETCH_CLASS_NO_AUTOLOAD);
-				zend_string_release_ex(name, false);
-
-				if (named && instanceof_function(named, ancestor)) {
-					next = named;
-					arguments = sharp_type_node_substitute(entry, arguments, NULL, false, reader);
+			for (const sharp_type_node *entry = header->first; entry && !next; entry = entry->next) {
+				if (entry->ce && instanceof_function(entry->ce, ancestor)) {
+					next = entry->ce;
+					/* A copy, since the substitution respells the entry in place. */
+					sharp_type_node *leading = sharp_type_node_copy(entry, reader);
+					arguments = sharp_type_node_substitute(leading, arguments, NULL, false, reader);
 				}
 			}
 		}
@@ -11930,17 +11972,6 @@ static bool sharp_type_function_fits(
 static bool sharp_type_node_names(const sharp_type_node *type, const char *name)
 {
 	return !type->name && type->name_length == strlen(name) && memcmp(type->text, name, type->name_length) == 0;
-}
-
-/* A copy of `node`, read from its text into `reader`'s arena, which another node can take as a member. */
-static sharp_type_node *sharp_type_node_copy(const sharp_type_node *node, sharp_type_reader *reader)
-{
-	sharp_type_reader text = sharp_type_reader_of(node->text, node->length, reader->arena);
-	sharp_type_node *copy = sharp_type_read(&text);
-	reader->arena = text.arena;
-	ZEND_ASSERT(copy && text.at == text.end);
-
-	return copy;
 }
 
 /* Whether `type` is within `bound`, a generic built-in type, spec section 12: a collection is a value, so each type
