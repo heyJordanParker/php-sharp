@@ -1,0 +1,124 @@
+# Probe for #1719, never merged: MAC_TESTS as sharp.yml runs it, on a scratch label, with each new peak's processes.
+name: probe-1719
+on:
+  push:
+    branches:
+      - scratch/1719-probe
+permissions:
+  actions: write
+  contents: write
+jobs:
+  MAC_TESTS:
+    runs-on: [self-hosted, probe-1719]
+    # The last 5 green staging runs' job took 12 to 14 minutes, so a hung step fails the job, and the run ends as any red,
+    # where GitHub's default of 360 minutes held every landing behind it (#1387).
+    timeout-minutes: 30
+    # contents: write publishes each library package the engine's build makes, as sharp/bin/build-mago explains.
+    permissions:
+      actions: write
+      contents: write
+    steps:
+      # actions/checkout's clean removes every file an earlier job of the Mac runner's one work folder left, sharp/build
+      # among them, so the job builds everything from its tree.
+      - name: checkout source code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Measure the job's CPU-seconds and peak memory
+        uses: ./.github/actions/usage
+      # mago's cache folder, where the law checker builds its Lean library, in the checkout's build folder, as
+      # sharp/docker/run puts it on Linux, so no job reads a build an earlier job left in the runner's home.
+      - name: Keep each new peak's processes, for #1719
+        run: |
+          /usr/bin/python3 .github/probe-1719/peak.py "$RUNNER_TEMP/usage" "$(< "$RUNNER_TEMP/usage/worker")" "$RUNNER_TEMP/peak.json" > /dev/null 2>&1 < /dev/null &
+      - name: Keep mago's cache folder in the checkout
+        run: echo "XDG_CACHE_HOME=$GITHUB_WORKSPACE/sharp/build/cache" >> "$GITHUB_ENV"
+      # A job never installs on the self-hosted Mac, so it checks that Homebrew already has the build's formulae.
+      - name: Homebrew has the build's formulae
+        env:
+          FORMULAE: autoconf bison re2c pkgconf
+        run: |
+          # shellcheck disable=SC2086 # FORMULAE is a list of formulae.
+          brew list --versions $FORMULAE
+      # Each library installs from its package, and a staging run publishes the package of each one it built (#1023).
+      - name: Build the debug engine mago links and the PHP# suite runs on
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAGO_DEPS_PUBLISH: ''
+        run: sharp/bin/build-mago --engine --debug
+      # The Lean the checkout's lean-toolchain pins, before the build, since the law checker's build script requires it
+      # (#1042): the build failed on a runner with no Lean yet, where a runner that kept an earlier job's Lean passed.
+      - name: Install elan and Lean
+        uses: ./.github/actions/setup-lean
+      # mago and every test binary of the workspace, in the dev profile, which keeps the debug assertions and overflow
+      # checks the tests need, linked with the engine the step before last built, as BUILD_LINUX builds them.
+      - name: Build mago and its test binaries
+        env:
+          MAGO_ENGINE: ${{ github.workspace }}/sharp/build/darwin-arm64/install
+        run: sharp/bin/build-mago --quiet
+      # One sharp/bin/test runs the PHP# suite and mago's workspace tests in one pool of the Mac's cores, the
+      # whole-project proof of mago convert among them, as sharp/bin/test explains. The doc tests,
+      # which cargo builds in the target the step before last built, are a unit of the same pool, on one slot: run alone
+      # after it, in a second call, they kept 7 of the 8 slots empty for 36.1 s of staging run 47045509096's 486 s step
+      # (#1548). The pool runs as many slots as sharp/bin/jobs prints on the runner, its machine's 8 CPUs: the laws test
+      # binary took 73.2 s and 604.0 CPU-s at 8 at once, and 101.3 s and 883.6 CPU-s at 10, where its user time and page
+      # reclaims stayed the same and its kernel time rose from 261.9 to 516.0 CPU-s (#1394).
+      - name: Test PHP# and mago's workspace
+        # The last 5 green staging runs' test step took 7 to 9 minutes, so a test that waits forever, as a watch test
+        # whose file event FSEvents lost (#1042), fails the step at 20, and cancel-failed-run ends the run (#1387).
+        timeout-minutes: 20
+        env:
+          MAGO_ENGINE: ${{ github.workspace }}/sharp/build/darwin-arm64/install
+          TEST_PARTS: |
+            composer install in sharp/mago, and the pinned Lean
+            the list of each test binary's tests
+            composer install in Zend/tests/sharp
+            mago compile, built from sharp/mago
+            mago's workspace tests, slice 1 of 2
+            mago's workspace tests, slice 2 of 2
+            the PHP# suite
+            the doc tests
+            the code examples, slice 1 of 2
+            the code examples, slice 2 of 2
+        run: |
+          status=0
+          sharp/bin/test --no-build --mago --cargo-built --census --spec --differential --phpunit || status=$?
+          echo "The test step took $SECONDS s."
+          exit "$status"
+      # Each suite's time and each test's, which the timeline shows as the one step above (#855).
+      - name: Upload the test reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-report
+          path: sharp/build/test-report.xml
+          if-no-files-found: warn
+      # sharp/bin/check plain-php on the Mac's Homebrew PHP, with the dev build the suites ran, in the folder that check
+      # reads the test-run mago from.
+      - name: Run mago from Composer on plain PHP, and stop sharp/phpunit's tests on it
+        run: |
+          mkdir -p "$RUNNER_TEMP/target/test-run"
+          cp sharp/build/darwin-arm64/mago/debug/mago "$RUNNER_TEMP/target/test-run/mago"
+          CARGO_TARGET_DIR="$RUNNER_TEMP/target" sharp/bin/check plain-php
+      - name: The processes at the peak, for #1719
+        if: always()
+        run: /usr/bin/python3 .github/probe-1719/report.py "$RUNNER_TEMP/peak.json"
+      - name: Write the job's CPU-seconds and peak memory
+        if: always()
+        uses: ./.github/actions/usage
+        with:
+          end: true
+      # Every process the job started ends with it, as release.yml's Mac entry explains.
+      - name: End every process the job started
+        if: always()
+        run: |
+          ps -axwwo pid=,command= | awk -v self=$$ '$1 != self && index($0, ENVIRON["GITHUB_WORKSPACE"])' > "$RUNNER_TEMP/left"
+          while read -r pid command; do
+            echo "::notice title=Ended a process the job left::$pid ${command//%/%25}"
+            if ! kill -KILL "$pid" 2> /dev/null; then
+              echo "$pid had already ended."
+            fi
+          done < "$RUNNER_TEMP/left"
+  # This workflow's one required check. It needs every check job, and fails unless each of them passed, MAC_TESTS,
+  # IMAGE, LINUX, SPEC and UPSTREAM_AND_HOSTS skipped on a pull request alone: Mago's among them, MAGO_CHECKS, PLAIN_PHP, which runs mago from Composer on
+  # plain PHP, and SPEED, which counts what proving and compiling cost (#853). It needs no release build, so LAND merges
+  # once the checks pass (#952). LAND runs only in a staging run, after the checks, so it opens the issue of a red
+  # staging run itself when it fails.
