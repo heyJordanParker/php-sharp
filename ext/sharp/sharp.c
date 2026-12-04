@@ -143,6 +143,9 @@ ZEND_BEGIN_MODULE_GLOBALS(sharp)
 	 * check of the type, NULL until there is one. See sharp_type_tree. */
 	HashTable *request_type_trees;
 	zend_arena *request_type_arena;
+	/* The four cache slots sharp_type_list_of_frame keeps for the type each function carries, by the address of the
+	 * function's opcodes, NULL until there is one. See sharp_function_carried. */
+	HashTable *request_carried_lists;
 	/* The lists sharp_type_list_of_frame spelled this request, under their text an array keyed by a sharp_type_spelling,
 	 * NULL until there is one. */
 	HashTable *request_spelled_lists;
@@ -4022,18 +4025,24 @@ static void sharp_class_values_add(sharp_type *type)
 #endif
 }
 
-/* Each built-in type, with the number of type arguments it takes. */
+/* Each built-in type, with its name's length and the number of type arguments it takes. */
+#define SHARP_BUILT_IN_TYPE(name, arity, built_in) {name, sizeof(name) - 1, arity, built_in}
 static const struct {
 	const char *name;
+	size_t length;
 	uint32_t arity;
 	sharp_built_in built_in;
 } sharp_built_in_types[] = {
-	{"int", 0, SHARP_BUILT_IN_INT}, {"float", 0, SHARP_BUILT_IN_FLOAT}, {"bool", 0, SHARP_BUILT_IN_BOOL},
-	{"string", 0, SHARP_BUILT_IN_STRING}, {"void", 0, SHARP_BUILT_IN_VOID}, {"null", 0, SHARP_BUILT_IN_NULL},
-	{"Any", 0, SHARP_BUILT_IN_ANY}, {"Object", 0, SHARP_BUILT_IN_OBJECT}, {"List", 1, SHARP_BUILT_IN_LIST},
-	{"Map", 2, SHARP_BUILT_IN_MAP}, {"Set", 1, SHARP_BUILT_IN_SET}, {"Iterable", 1, SHARP_BUILT_IN_ITERABLE},
-	{"Class", 1, SHARP_BUILT_IN_CLASS}, {"never", 0, SHARP_BUILT_IN_NEVER}, {"callable", 0, SHARP_BUILT_IN_CALLABLE},
+	SHARP_BUILT_IN_TYPE("int", 0, SHARP_BUILT_IN_INT), SHARP_BUILT_IN_TYPE("float", 0, SHARP_BUILT_IN_FLOAT),
+	SHARP_BUILT_IN_TYPE("bool", 0, SHARP_BUILT_IN_BOOL), SHARP_BUILT_IN_TYPE("string", 0, SHARP_BUILT_IN_STRING),
+	SHARP_BUILT_IN_TYPE("void", 0, SHARP_BUILT_IN_VOID), SHARP_BUILT_IN_TYPE("null", 0, SHARP_BUILT_IN_NULL),
+	SHARP_BUILT_IN_TYPE("Any", 0, SHARP_BUILT_IN_ANY), SHARP_BUILT_IN_TYPE("Object", 0, SHARP_BUILT_IN_OBJECT),
+	SHARP_BUILT_IN_TYPE("List", 1, SHARP_BUILT_IN_LIST), SHARP_BUILT_IN_TYPE("Map", 2, SHARP_BUILT_IN_MAP),
+	SHARP_BUILT_IN_TYPE("Set", 1, SHARP_BUILT_IN_SET), SHARP_BUILT_IN_TYPE("Iterable", 1, SHARP_BUILT_IN_ITERABLE),
+	SHARP_BUILT_IN_TYPE("Class", 1, SHARP_BUILT_IN_CLASS), SHARP_BUILT_IN_TYPE("never", 0, SHARP_BUILT_IN_NEVER),
+	SHARP_BUILT_IN_TYPE("callable", 0, SHARP_BUILT_IN_CALLABLE),
 };
+#undef SHARP_BUILT_IN_TYPE
 
 /* A type as its text spells it, before it is interned. */
 typedef struct _sharp_type_node sharp_type_node;
@@ -4167,7 +4176,7 @@ static bool sharp_type_node_is(const sharp_type_node *node, const char *text)
 static int sharp_type_built_in_index(const char *name, size_t length)
 {
 	for (size_t i = 0; i < sizeof(sharp_built_in_types) / sizeof(*sharp_built_in_types); i++) {
-		if (strlen(sharp_built_in_types[i].name) == length && memcmp(sharp_built_in_types[i].name, name, length) == 0) {
+		if (sharp_built_in_types[i].length == length && memcmp(sharp_built_in_types[i].name, name, length) == 0) {
 			return (int) i;
 		}
 	}
@@ -12086,6 +12095,28 @@ static bool sharp_type_fits(sharp_type_node *type, sharp_type_node *bound, sharp
  * function type can say its effects, as for one that calls plain PHP no `extern` declares. NULL for a plain PHP
  * function, for a method that carries no type, and for one whose type names a type parameter it has no type argument
  * for. */
+static void sharp_carried_cache_free(zval *slots)
+{
+	efree(Z_PTR_P(slots));
+}
+
+/* The four cache slots sharp_type_list_of_frame keeps for the type the function whose opcodes are at `opcodes` carries,
+ * kept in request_carried_lists for the rest of the request. Every closure of one function shares its opcodes, which
+ * live as long as the request, so no other function's slots take their address. */
+static void **sharp_carried_cache(const zend_op *opcodes)
+{
+	if (!SHARP_G(request_carried_lists)) {
+		ALLOC_HASHTABLE(SHARP_G(request_carried_lists));
+		zend_hash_init(SHARP_G(request_carried_lists), 8, NULL, sharp_carried_cache_free, false);
+	}
+	zval *slots = zend_hash_index_lookup(SHARP_G(request_carried_lists), (zend_ulong) (uintptr_t) opcodes);
+	if (Z_TYPE_P(slots) == IS_NULL) {
+		ZVAL_PTR(slots, ecalloc(4, sizeof(void *)));
+	}
+
+	return Z_PTR_P(slots);
+}
+
 static const sharp_type *sharp_function_carried(const zend_function *func, zend_object *object, const sharp_type *method)
 {
 	if (func->type != ZEND_USER_FUNCTION || !func->op_array.sharp_type) {
@@ -12094,10 +12125,14 @@ static const sharp_type *sharp_function_carried(const zend_function *func, zend_
 
 	zval text;
 	ZVAL_STR(&text, func->op_array.sharp_type);
-	if (!object && memchr(Z_STRVAL(text), '$', Z_STRLEN(text))) {
+	bool names_this = memchr(Z_STRVAL(text), '$', Z_STRLEN(text)) != NULL;
+	if (!object && names_this) {
 		return NULL;
 	}
-	void *cache[4] = {NULL};
+	/* A type that names no `$` and gets no method type arguments spells the same list on every call this request, so the
+	 * function's kept slots give it back. Any other is spelled for this call's object and type arguments. */
+	void *spelled[4] = {NULL};
+	void **cache = names_this || method ? spelled : sharp_carried_cache(func->op_array.opcodes);
 	const sharp_type *own = sharp_type_list_of_frame(&text, object, method, false, func->common.scope, cache);
 
 	return own ? own->members[0] : NULL;
@@ -20154,6 +20189,7 @@ static ZEND_MODULE_POST_ZEND_DEACTIVATE_D(sharp)
 	sharp_type_request_table_free(&SHARP_G(request_types));
 	SHARP_G(request_input_types) = 0;
 	sharp_type_request_table_free(&SHARP_G(request_type_trees));
+	sharp_type_request_table_free(&SHARP_G(request_carried_lists));
 	if (SHARP_G(request_type_arena)) {
 		zend_arena_destroy(SHARP_G(request_type_arena));
 		SHARP_G(request_type_arena) = NULL;
