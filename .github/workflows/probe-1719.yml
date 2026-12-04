@@ -18,12 +18,12 @@ jobs:
           runner="$probe/Sharp/Lean/Runner.lean"
           perl -0pi -e 's/(  let env ← importModules [^\n]*\n)/$1  IO.eprintln s!"probe paused pid {← IO.Process.getPID}"\n  IO.sleep 20000\n/' "$runner"
           grep -c 'probe paused' "$runner"
-          cd "$probe" && time "$HOME/.elan/bin/lake" build sharp-lean 2>&1 | tail -2
+          cd "$probe" && time lake build sharp-lean 2>&1 | tail -2
       - name: Two checkers held at once, and their footprints
         run: |
           probe="$RUNNER_TEMP/probe"
           export LEAN_PATH="$probe/.lake/build/lib/lean"
-          LEAN_SYSROOT="$(cd "$probe" && "$HOME/.elan/bin/lean" --print-prefix)"
+          LEAN_SYSROOT="$(cd "$probe" && lean --print-prefix)"
           export LEAN_SYSROOT
           for i in 1 2; do "$probe/.lake/build/bin/sharp-lean" < .github/probe-1719/request.bin > "$RUNNER_TEMP/answer$i" 2> "$RUNNER_TEMP/err$i" & done
           for _ in $(seq 600); do
