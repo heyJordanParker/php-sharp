@@ -53,10 +53,11 @@ runs:
         fi
         # The sampler samples while the job's Runner.Worker lives, so it ends with its job when the end step never
         # runs: on 11-25 the Mac held three samplers of finished jobs, the oldest 2 days 13 hours old, each forking ps
-        # every second.
+        # every second. It starts as a plain background job, since macOS nohup exits 127, "can't detach from console",
+        # under the Mac runner's system launchd daemon (#1681).
         # shellcheck disable=SC2016 # The sampler's shell expands its own variables.
-        nohup bash -c 'peak=0; while kill -0 "$3" 2> /dev/null; do used=$(eval "$1"); if ((used > peak)); then peak=$used; echo "$peak" > "$2"; fi; sleep 1; done' \
-          usage "$sample" "$state/peak-kib" "$pid" > /dev/null 2>&1 &
+        bash -c 'peak=0; while kill -0 "$3" 2> /dev/null; do used=$(eval "$1"); if ((used > peak)); then peak=$used; echo "$peak" > "$2"; fi; sleep 1; done' \
+          usage "$sample" "$state/peak-kib" "$pid" > /dev/null 2>&1 < /dev/null &
         echo $! > "$state/sampler"
     - name: Write the job's CPU-seconds and peak memory
       if: inputs.end == 'true'
