@@ -218,12 +218,16 @@ jobs:
       # only in [profile.dev], 144 crates, 151.3 of 638.7 on run 47262266097 (#1638). Each binary drops its symbol table
       # too, as the release profile's strip = 'symbols' does, since no suite reads it: without line tables a panic names
       # its file and line from its location in .rodata, and no step sets RUST_BACKTRACE. The table was 94.5 of mago's
-      # 344 MB, 9.3 MB of the build-linux artifact's 166 (#1633).
+      # 344 MB, 9.3 MB of the build-linux artifact's 166 (#1633). mago-engine links the debug engine's libphp.so, so each
+      # binary carries the engine once in place of its 17 MB of code (#1742), and finds it at the install's lib, where
+      # every job that runs one unpacks it: a build script's rpath reaches its own package's binaries alone.
       - name: Build without debug info or symbols in the sharp/docker image
         run: |
           mkdir -p sharp/build/cargo
-          printf '[profile.dev]\ndebug = false\nstrip = "symbols"\n\n[profile.dev.build-override]\ndebug = false\nstrip = "symbols"\n' \
+          printf '[build]\nrustflags = ["-C", "link-arg=-Wl,-rpath,/src/sharp/build/linux-%s/install/lib"]\n\n' "$(uname -m)" \
             > sharp/build/cargo/config.toml
+          printf '[profile.dev]\ndebug = false\nstrip = "symbols"\n\n[profile.dev.build-override]\ndebug = false\nstrip = "symbols"\n' \
+            >> sharp/build/cargo/config.toml
       # Each library installs from its package, and a staging run publishes the package of each one it built, as
       # BUILD_MAGO_ENGINE's engine step does (#1568).
       - name: Build the engine the suites run on and mago links
@@ -272,7 +276,8 @@ jobs:
           jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable) | .executable | ltrimstr("/src/")' \
             "$build/build.json" | sort -u > "$RUNNER_TEMP/test-binaries"
           tar -I 'zstd -3 --long=30 -T0' -cf "$RUNNER_TEMP/tests.tar.zst" "$build/build.json" "$build/debug/mago" \
-            sharp/composer/.sharp --files-from "$RUNNER_TEMP/test-binaries"
+            "sharp/build/linux-$(uname -m)/install/lib/libphp.so" sharp/composer/.sharp \
+            --files-from "$RUNNER_TEMP/test-binaries"
       - name: Upload Mago's test binaries
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
