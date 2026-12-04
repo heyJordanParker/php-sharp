@@ -486,6 +486,18 @@ def require_experiments_searched(issue: str, entry: str) -> None:
              "box, with the new reason for any dropped line it repeats (TRIAGE.md step 2).")
 
 
+def require_tested_paths(issue: str, text: str) -> None:
+    """Refuses a brief whose `sharp/bin/test` criterion names a path that holds no test on origin/master: on 12-04 the
+    briefs of #1751 and #1744 named Zend/tests/sharp/HttpServer, which holds no .phpt, and both builders stopped on it."""
+    for command in re.findall(r"`(sharp/bin/test [^`]*)`", text):
+        for path in re.findall(r"(?:^|\s)((?:Zend|ext|sapi|sharp|tests)/[^\s`]+)", command[len("sharp/bin/test"):]):
+            listed = subprocess.run(["git", "ls-tree", "-r", "--name-only", "origin/master", "--", path],
+                                    capture_output=True, text=True, timeout=30).stdout.split()
+            if not any(name.endswith((".phpt", ".rs")) for name in listed):
+                deny(f"#{issue}'s brief runs `{command}`, and {path} holds no test on origin/master. Name the test "
+                     "files the criterion runs, read with `git ls-tree origin/master` (AGENT-BRIEF.md).")
+
+
 def require_newest_release(issue: str, lines: list) -> None:
     """Refuses a brief whose verified box ran on a mago older than the newest release (TRIAGE.md step 3): on 11-25 the
     #817 entry was verified on 0.6.52 while 0.7.3 was out (session review)."""
@@ -534,6 +546,7 @@ def check(event: dict, verb: str, issue: str | None, text: str) -> None:
              + (" `- [x] built on:` names each PHP extension, library or engine mechanism the design uses or keeps, against "
                 "the Rust, C or C++ library that does the same job, and why the one chosen serves PHP# better."
                 if "built on" in missing else ""))
+    require_tested_paths(issue, text)
     require_request(issue, entry, lines)
     require_listed_precedent(issue, lines)
     require_experiments_searched(issue, entry)
