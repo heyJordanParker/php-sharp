@@ -2141,7 +2141,8 @@ fn server_json(configuration: &Configuration) -> Result<Vec<u8>, Error> {
 /// Publishes a generation whose [`SERVER_SETTINGS`] are `configuration`'s when the current generation of the `.sharp`
 /// folder `compiled_folder` holds others, as a compile with nothing else to do finds after an edit of `[server]` alone:
 /// every other file of the current generation is kept, with the inputs its [`unit::GENERATION_INPUTS`] lists. A folder
-/// with no current generation, as a compile that refused its standard library leaves, gets none.
+/// whose [`unit::CURRENT_GENERATION`] is no link to a generation gets none: one with no generation, as a compile that
+/// refused its standard library leaves, and the library's own package, whose `current` is a plain folder.
 ///
 /// # Errors
 ///
@@ -2150,7 +2151,8 @@ fn publish_server_settings(compiled_folder: &Path, configuration: &Configuration
     let current = compiled_folder.join(unit::CURRENT_GENERATION);
     let settings = server_json(configuration)?;
     let path = current.join(SERVER_SETTINGS);
-    if !current.is_dir() || std::fs::read(&path).ok().as_deref() == Some(settings.as_slice()) {
+    let linked = current.is_symlink() && current.is_dir();
+    if !linked || std::fs::read(&path).ok().as_deref() == Some(settings.as_slice()) {
         return Ok(());
     }
     let generation = Generation::start(compiled_folder)?;

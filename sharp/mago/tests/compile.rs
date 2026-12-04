@@ -4868,6 +4868,20 @@ fn compile_records_a_module_of_the_standard_library_s_package_under_its_own_name
     assert_eq!(registry(root)["modules"], json!({"app": ["src/App/Module.sharp"]}));
 }
 
+/// The standard library's own package keeps a plain `current` folder, no generation, so a compile of it with nothing
+/// else to do publishes none, whatever its `[server]` table holds.
+#[test]
+fn a_compile_of_the_standard_library_s_package_with_nothing_to_do_succeeds() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write(root, "composer.json", "{\"name\": \"heyjordanparker/php-sharp-composer\"}\n");
+    write(root, "mago.toml", "[source]\npaths = [\"src\", \"library\"]\nextensions = [\"sharp\"]\n");
+    write(root, "library/Sharp/Module.sharp", "namespace Sharp;\n\nmodule\n{\n}\n");
+    compile_succeeds(root);
+
+    compile_succeeds(root);
+}
+
 /// Spec section 32: a program's services come from the modules of its namespace and of each namespace above it,
 /// wherever its file is, so an edit to `app/Module.sharp` writes again the compiled program of `App.Testing.Lib` under
 /// `tests/lib`, and a file added beside the module writes no other compiled file again.
