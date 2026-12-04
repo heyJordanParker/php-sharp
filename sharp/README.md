@@ -24,7 +24,8 @@ sharp/bin/build --linux         # build the Linux engine in the sharp/docker/ im
 sharp/bin/build --linux --clean # rebuild it from scratch
 sharp/bin/build-mago            # build sharp/mago/ as cargo test does, and sharp/build/<os>-<arch>/mago/debug/mago
 sharp/bin/build-mago --test-run # build sharp/build/<os>-<arch>/mago/test-run/mago, which behaves as the release
-sharp/bin/build-mago --profiling --features dhat-heap # build that mago with line tables, as profiling/mago, for samply or dhat
+samply record sharp/build/<os>-<arch>/mago/test-run/mago analyze # profile that mago, which keeps its function names
+sharp/bin/build-mago --profiling --features dhat-heap # build that mago with line tables, as profiling/mago, for dhat
 sharp/bin/build-mago --crate mago-orchestrator # run one crate's tests, then its clippy
 sharp/bin/test                  # run the PHP# suite, Zend/tests/sharp/, in its four modes
 sharp/bin/test --linux          # run it in the sharp/docker/ image, on Linux
