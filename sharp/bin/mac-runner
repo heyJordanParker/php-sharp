@@ -323,7 +323,17 @@ register() {
 </dict>
 </plist>
 DAEMON
-  "$tart" stop "$next"
+  # The guest shuts itself down, so every file this build wrote reaches its disk: tart stop powers the machine off,
+  # and a clone of it lacked the runner's registration and this daemon.
+  guest 'sudo shutdown -h now' || true
+  for _ in $(seq 60); do
+    if [[ "$("$tart" get "$next" --format json | /usr/bin/python3 -c 'import json, sys; print(json.load(sys.stdin)["State"])')" == stopped ]]; then
+      return
+    fi
+    sleep 2
+  done
+  echo "$next didn't shut down within 120 s." >&2
+  exit 1
 }
 
 rename() {
