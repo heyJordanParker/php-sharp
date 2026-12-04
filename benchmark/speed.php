@@ -16,9 +16,10 @@ declare(strict_types=1);
  * release compiles the one it ships, and compiles each from cold, then edits app/M66/Score.sharp of c2ks in
  * place, which no law reaches, for a whole `mago analyze`. With --write, it writes what it measured and the commit it
  * measured as a baseline, which only the SPEED job writes, since instructions differ between machines. With
- * --baseline, it exits 1 when any law of the baseline counts more than 1.2 times its heartbeats or ends unproven where
- * the baseline proved it, when the corpus counts more than 1.05 times its heartbeats, or, when the baseline counted
- * its instructions on this platform, when the edit retires more than 1.05 times them, and names each.
+ * --baseline, it exits 1 when any law of the baseline counts more than LAW_HEARTBEAT_NOISE heartbeats above its own
+ * or ends unproven where the baseline proved it, when the corpus counts more than CORPUS_GROWTH times its heartbeats,
+ * or, when the baseline counted its instructions on this platform, when the edit retires more than INSTRUCTION_GROWTH
+ * times them, and names each.
  *
  * With --project, it measures that folder in place of c2ks and the law corpus, so a real project's before and after is
  * counted as the SPEED job counts, and never waits for a quiet machine (#773). It clones the folder, as `cp -cR` on
@@ -39,9 +40,12 @@ declare(strict_types=1);
  * of their wall times prints as the edit to feedback, which --write writes as wall_s.
  */
 
-const LAW_GROWTH = 1.2;
-const CORPUS_GROWTH = 1.05;
-const INSTRUCTION_GROWTH = 1.05;
+// Each bar is twice the largest move SPEED counted between 70 consecutive master commits that changed no Rust, C,
+// header or Lean file (#1690): the edit's instructions moved at most 0.0495%, the corpus's heartbeats at most 0.0022%,
+// and one law at most 3 heartbeats. A change that raises a count past its bar goes back.
+const LAW_HEARTBEAT_NOISE = 6;
+const CORPUS_GROWTH = 1.0001;
+const INSTRUCTION_GROWTH = 1.001;
 /** The PHP# standard library's Composer package, which each measured project installs under `vendor/`. */
 const STANDARD_LIBRARY = 'heyjordanparker/php-sharp-composer';
 
@@ -85,9 +89,9 @@ foreach ($baseline['laws'] as $law => $before) {
             ? sprintf("%s was proved with %s thousand heartbeats and is now unjudged.", $law, number_format($before['heartbeats']))
             : sprintf("%s was proved with %s thousand heartbeats and now ends %s after %s.", $law,
                 number_format($before['heartbeats']), $now['ended'], number_format($now['heartbeats']));
-    } elseif ($now !== null && $now['heartbeats'] > LAW_GROWTH * max($before['heartbeats'], 1)) {
-        $failures[] = sprintf("%s counts %s thousand heartbeats, %.2f times its %s.", $law, number_format($now['heartbeats']),
-            $now['heartbeats'] / max($before['heartbeats'], 1), number_format($before['heartbeats']));
+    } elseif ($now !== null && $now['heartbeats'] > $before['heartbeats'] + LAW_HEARTBEAT_NOISE) {
+        $failures[] = sprintf("%s counts %s thousand heartbeats, %s more than its %s.", $law, number_format($now['heartbeats']),
+            number_format($now['heartbeats'] - $before['heartbeats']), number_format($before['heartbeats']));
     }
 }
 if ($measured['corpus_heartbeats'] > CORPUS_GROWTH * max($baseline['corpus_heartbeats'], 1)) {
