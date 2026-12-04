@@ -928,11 +928,17 @@ jobs:
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       - *log-in-to-ghcr
-      # Only this step's CFLAGS, so mago builds without ASan.
+      # Only this step's CFLAGS, so mago builds without ASan. rustc's link passes -nodefaultlibs, under which gcc's
+      # -fsanitize=address links no libasan, so RUSTFLAGS names the image's libasan.so, which php-http then needs, as
+      # readelf shows.
       - name: Build with AddressSanitizer
         run: |
-          sharp/docker/run env CFLAGS="-fsanitize=address -DZEND_TRACK_ARENA_ALLOC" LDFLAGS=-fsanitize=address \
-            RUSTFLAGS=-Clink-arg=-fsanitize=address sharp/bin/build-mago --engine --debug
+          # shellcheck disable=SC2016 # The container's shell expands them.
+          sharp/docker/run sh -c '
+            RUSTFLAGS="-Clink-arg=-Wl,--no-as-needed -Clink-arg=$(gcc -print-file-name=libasan.so)" \
+              CFLAGS="-fsanitize=address -DZEND_TRACK_ARENA_ALLOC" LDFLAGS=-fsanitize=address \
+              sharp/bin/build-mago --engine --debug &&
+              readelf -d sharp/build/linux-x86_64/install/bin/php-http | grep NEEDED'
       # sharp/bin/test builds mago, and sharp/bin/build-mago the engine it links first.
       - name: Test PHP# with AddressSanitizer
         env:
