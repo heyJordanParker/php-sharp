@@ -342,8 +342,9 @@ def archive_finished():
     intake = os.path.expanduser("~/.claude/orchestrate/php-sharp/intake.md")
     with open(intake, encoding="utf-8") as fh:
         head, *entries = re.split(r"(?m)^(?=## )", fh.read())
-    # Any open-paren state, as "(in progress, waiting on …)": on 12-01 that heading matched none and #1407 was archived.
-    working = ("(in progress", "(waiting", "(paused")
+    # Any state word anywhere in the heading, as "(in progress, waiting on …)": on 12-01 that heading matched none and
+    # #1407 was archived, and on 12-04 "(red check: …, waiting on the CI lane's fix)" took #1681 out of intake.
+    working = ("in progress", "waiting", "paused", "red check")
 
     def finished(entry):
         heading, boxes = entry.split("\n", 1)[0], re.findall(r"(?m)^\s*- \[([ x])\]", entry)
