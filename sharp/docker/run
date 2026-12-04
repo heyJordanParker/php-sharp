@@ -51,8 +51,13 @@ if [ -n "${SHARP_RECORD_USAGE:-}" ]; then
 fi
 exit "$status"
 SH
+# Under Colima's virtiofs the bind mount's root, /src, shows owner 0:0 while every path under it shows the caller, so git
+# refuses the repository as another user's. git reads safe.directory from the environment's config before any file.
 exec docker run --rm --init \
   --user "$(id -u):$(id -g)" \
+  --env GIT_CONFIG_COUNT=1 \
+  --env GIT_CONFIG_KEY_0=safe.directory \
+  --env GIT_CONFIG_VALUE_0=/src \
   --ulimit stack=8388608:-1 \
   --env XDG_STATE_HOME="$state" \
   --env SHARP_RECORD_PARENT \
