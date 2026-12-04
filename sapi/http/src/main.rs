@@ -75,6 +75,9 @@ struct Settings {
     /// The slowest a client may read a response, Kestrel's `MinResponseDataRate`: slower, its connection closes.
     #[serde(deserialize_with = "data_rate")]
     min_response_data_rate: DataRate,
+    /// The memory every worker shares, in bytes, which takes the place of `memory_limit`: a request past it answers 500.
+    /// None takes http_sapi.c's share of the container's or the machine's memory.
+    heap_hard_limit: Option<usize>,
 }
 
 /// A duration `server.json` gives in seconds.
@@ -201,7 +204,7 @@ struct HttpResponse {
 unsafe extern "C" {
     fn php_embed_init(argc: c_int, argv: *mut *mut c_char) -> c_int;
     fn http_sapi_init(script: *const c_char) -> c_int;
-    fn http_engine_init();
+    fn http_engine_init(heap_hard_limit: usize);
     fn http_compiled_folder() -> *const c_char;
     fn http_worker_start() -> bool;
     fn http_handle(request: *const HttpRequest, response: *mut HttpResponse) -> bool;
@@ -1250,24 +1253,14 @@ fn main() -> ExitCode {
     let mut argv = [name.into_raw(), null_mut()];
     let script_text = text(&script);
     // SAFETY: the SAPI's callbacks go in before the engine starts, on the main thread, once.
-    unsafe {
-        if http_sapi_init(script_text.as_ptr()) != 0 {
-            eprintln!("php-http: no folder above {script} holds .sharp/autoload.php: run vendor/bin/mago compile");
-            return ExitCode::FAILURE;
-        }
-        if php_embed_init(1, argv.as_mut_ptr()) != 0 {
-            eprintln!("php-http: the engine failed to start");
-            return ExitCode::FAILURE;
-        }
-        http_engine_init();
+    if unsafe { http_sapi_init(script_text.as_ptr()) } != 0 {
+        eprintln!("php-http: no folder above {script} holds .sharp/autoload.php: run vendor/bin/mago compile");
+        return ExitCode::FAILURE;
     }
     // SAFETY: http_sapi_init found the project's .sharp folder, whose path lives as long as the process.
     let compiled = unsafe { CStr::from_ptr(http_compiled_folder()) };
     let link = Path::new(OsStr::from_bytes(compiled.to_bytes())).join("current");
     let running = named_build(&link);
-    if let Some(build) = &running {
-        take_build(build);
-    }
     let path = link.join("server.json");
     let read = std::fs::read(&path).map_err(|error| error.to_string());
     let settings =
@@ -1278,6 +1271,17 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
+    // SAFETY: the engine starts on the main thread, once, before any worker.
+    unsafe {
+        if php_embed_init(1, argv.as_mut_ptr()) != 0 {
+            eprintln!("php-http: the engine failed to start");
+            return ExitCode::FAILURE;
+        }
+        http_engine_init(settings.heap_hard_limit.unwrap_or(0));
+    }
+    if let Some(build) = &running {
+        take_build(build);
+    }
     let address = listen.unwrap_or_else(|| settings.listen.clone());
     let Ok(address) = address.parse::<SocketAddr>() else {
         eprintln!("php-http: {address} is no address to listen on, such as 127.0.0.1:8080");
@@ -1339,7 +1343,7 @@ mod tests {
     const DEFAULTS: &str = r#"{"listen": "127.0.0.1:8080", "max-request-body-size": 30000000,
         "max-request-headers-total-size": 32768, "max-request-header-count": 100, "max-request-line-size": 8192,
         "keep-alive-timeout": 130, "request-headers-timeout": 30, "min-request-body-data-rate": 240,
-        "min-response-data-rate": 240, "request-timeout": null}"#;
+        "min-response-data-rate": 240, "request-timeout": null, "heap-hard-limit": null}"#;
 
     /// A connection `connection` serves with [`DEFAULTS`], and the client's end of it.
     fn connected() -> (std::net::TcpStream, tokio::task::JoinHandle<()>) {

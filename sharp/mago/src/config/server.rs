@@ -37,6 +37,10 @@ pub struct ServerConfiguration {
 
     /// How long, in seconds, a request may run, none when no limit applies.
     pub request_timeout: Option<u64>,
+
+    /// The memory php-http's workers share, in bytes: a request that takes it past this answers 500. None takes three
+    /// quarters of the container's memory limit, else of the machine's memory.
+    pub heap_hard_limit: Option<u64>,
 }
 
 impl Default for ServerConfiguration {
@@ -52,6 +56,7 @@ impl Default for ServerConfiguration {
             min_request_body_data_rate: 240,
             min_response_data_rate: 240,
             request_timeout: None,
+            heap_hard_limit: None,
         }
     }
 }
@@ -70,6 +75,7 @@ impl ServerConfiguration {
             ("min-request-body-data-rate", Some(self.min_request_body_data_rate)),
             ("min-response-data-rate", Some(self.min_response_data_rate)),
             ("request-timeout", self.request_timeout),
+            ("heap-hard-limit", self.heap_hard_limit),
         ];
         match limits.into_iter().find(|(_, limit)| *limit == Some(0)) {
             Some((key, _)) => Err(format!("server `{key}` must be greater than zero")),
