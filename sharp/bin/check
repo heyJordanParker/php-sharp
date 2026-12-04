@@ -15,11 +15,11 @@ set -euo pipefail
 # a dry run of the version queue.yml's merge of it writes. --since <commit> starts pulls at that commit in place of the newest public release, as queue.yml's release()
 # counts from the head of a release run not yet ended, whose pull requests that run already ships (#1461).
 #
-# With --speed-baseline, it downloads the speed.json the SPEED gate compares with into the folder it names.
+# With --speed-baseline, it downloads the speed.json the SPEED gate compares the commit with into the folder it names.
 usage() {
   echo "usage: sharp/bin/check [seconds | workflows | spec-guard | mago-checks | linux | upstream | hosts | generated | mago-tests | plain-php | speed]..." >&2
   echo "       sharp/bin/check --release [--since <commit>] [<pull request title>]" >&2
-  echo "       sharp/bin/check --speed-baseline <folder>" >&2
+  echo "       sharp/bin/check --speed-baseline <folder> <commit>" >&2
   exit 2
 }
 
@@ -189,27 +189,31 @@ release() {
   fi
 }
 
-# The SPEED gate's baseline is what SPEED counted in the newest green push run of a commit master holds, its speed
-# artifact, so a change is compared with the master it lands on, and no file in the tree holds a count. LAND moves
-# master only to a staging commit whose run passed, so that run is usually the tip's own. A commit no push ran on, as
-# the merge that brought the queue in (#843), counts its newest ancestor's, and a staging batch that never landed counts
-# none: run 45671195524's SPEED failed when only master's tip counted, while the tip's own run hadn't ended. The
-# artifact names the run, whichever workflow ran SPEED, which moved into sharp.yml with the rest of Mago's jobs (#853).
+# The SPEED gate's baseline is what SPEED counted in the newest green push run of the measured commit's merge base with
+# master, or of that base's newest ancestor with one, its speed artifact: a change is compared with the commit it was
+# built on, as rustc-perf compares a commit with its parent, so a speed gain that lands on master after a branch leaves
+# it fails no pull request (#1778), and no file in the tree holds a count. On a push to master the merge base is the
+# commit itself. A commit no push ran on, as the merge that brought the queue in (#843), counts its newest ancestor's,
+# and a staging batch that never landed counts none: run 45671195524's SPEED failed when only master's tip counted,
+# while the tip's own run hadn't ended. The artifact names the run, whichever workflow ran SPEED, which moved into
+# sharp.yml with the rest of Mago's jobs (#853).
 speed_baseline() {
-  local run
-  run="$(cd "$root" && gh api 'repos/{owner}/{repo}/commits?sha=master&per_page=100' --jq '.[].sha' \
+  local base found commit run
+  base="$(cd "$root" && gh api "repos/{owner}/{repo}/compare/master...$2" --jq '.merge_base_commit.sha')"
+  found="$(cd "$root" && gh api "repos/{owner}/{repo}/commits?sha=$base&per_page=100" --jq '.[].sha' \
     | awk 'FILENAME == ARGV[1] { green[$1] = 1; next }
            FILENAME == ARGV[2] { if (($2 in green) && !($1 in speed)) speed[$1] = $2; next }
-           $1 in speed { print speed[$1]; exit }' \
+           $1 in speed { print $1, speed[$1]; exit }' \
       <(gh run list --event push --status success --limit 200 --json databaseId --jq '.[].databaseId') \
       <(gh api --paginate 'repos/{owner}/{repo}/actions/artifacts?name=speed&per_page=100' \
         --jq '.artifacts[] | select(.expired | not) | "\(.workflow_run.head_sha) \(.workflow_run.id)"') -)"
-  if [[ -z $run ]]; then
-    echo "No green push run of one of master's newest 100 commits kept a speed artifact, so there is no speed baseline." >&2
+  if [[ -z $found ]]; then
+    echo "No green push run of $2's merge base $base with master, or of its 99 ancestors, kept a speed artifact, so there is no speed baseline." >&2
     exit 1
   fi
+  read -r commit run <<< "$found"
   (cd "$root" && gh run download "$run" --name speed --dir "$1")
-  echo "The speed baseline is run $run's."
+  echo "The speed baseline is run $run's, of commit $commit: $2's merge base $base with master, or its newest ancestor with one."
 }
 
 case "${1:-}" in
@@ -230,10 +234,10 @@ case "${1:-}" in
     exit 0
     ;;
   --speed-baseline)
-    if [[ $# -ne 2 ]]; then
+    if [[ $# -ne 3 ]]; then
       usage
     fi
-    speed_baseline "$2"
+    speed_baseline "$2" "$3"
     exit 0
     ;;
 esac
@@ -900,7 +904,7 @@ gate_plain_php() {
   step plain_phpunit
 }
 
-# SPEED: what proving and compiling cost, in counts no load changes, against master's newest green push run's,
+# SPEED: what proving and compiling cost, in counts no load changes, against its merge base's green push run's,
 # as speed_baseline finds it: each law's Lean heartbeats, the law corpus's, and the instructions of a one-file edit, as
 # benchmark/speed.php explains. It measures the test-run mago that mago-checks builds, or that CI's SPEED downloads
 # from MAGO_CHECKS there, as plain-php does, which behaves as the release users run without its fat LTO, as
@@ -915,7 +919,7 @@ speed() {
   fi
   if [[ -z $baseline ]]; then
     baseline="$TMPDIR/speed-baseline"
-    speed_baseline "$baseline"
+    speed_baseline "$baseline" "$(git -C "$root" rev-parse HEAD)"
   fi
   php "$root/benchmark/speed.php" "$mago" --baseline "$baseline/speed.json" ${SPEED_WRITE:+--write "$SPEED_WRITE"}
 }

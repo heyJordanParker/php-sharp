@@ -644,7 +644,7 @@ jobs:
       - name: Download what master's newest green push run counted
         env:
           GH_TOKEN: ${{ github.token }}
-        run: sharp/bin/check --speed-baseline sharp/build/speed/baseline
+        run: sharp/bin/check --speed-baseline sharp/build/speed/baseline "${{ github.event.pull_request.head.sha || github.sha }}"
       - name: Count what proving and compiling cost, against master's
         env:
           COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
