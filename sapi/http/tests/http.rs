@@ -416,6 +416,46 @@ fn a_worker_that_cannot_start_answers_500_and_serves_after_a_good_compile() {
     assert_eq!((served.status, served.body.as_str()), (200, "Hello from Index"));
 }
 
+/// A project whose front controller answers "Hello", compiled with `server`, the `[server]` table of its mago.toml.
+fn project_serving_with(name: &str, server: &str) -> Project {
+    let project = Project::new(
+        name,
+        &[(
+            "app/Index.sharp",
+            "namespace App;\n\nimport Sharp.IO.Console;\n\npublic class Index\n{\n    \
+             public Index(private Console console) { }\n\n    \
+             public void main()\n    {\n        this.console.write(\"Hello\");\n    }\n}\n",
+        )],
+    );
+    project.write("mago.toml", &format!("[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[server]\n{server}"));
+    project.compile();
+    project
+}
+
+#[test]
+fn a_server_table_sets_the_limits_php_http_serves_with() {
+    let project = project_serving_with("request-line", "max-request-line-size = 100\n");
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+
+    let long = server.get(&format!("/?{}", "a".repeat(200)), &[]);
+    let short = server.get("/", &[]);
+
+    assert_eq!(long.status, 414);
+    assert_eq!((short.status, short.body.as_str()), (200, "Hello"));
+}
+
+/// The table's address is the port Unix keeps for root, which php-http can't take, so it serves only on the flag's.
+#[test]
+fn the_listen_flag_overrides_the_server_table_s_listen() {
+    let project = project_serving_with("listen", "listen = \"127.0.0.1:1\"\n");
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+
+    let served = server.get("/", &[]);
+
+    assert_ne!(server.address, "127.0.0.1:1");
+    assert_eq!((served.status, served.body.as_str()), (200, "Hello"));
+}
+
 #[test]
 fn a_server_started_after_an_edit_that_does_not_compile_serves_the_last_good_build() {
     let index = greeting_index("Hello from Index");

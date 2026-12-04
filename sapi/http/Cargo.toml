@@ -12,6 +12,9 @@ http = "1"
 httparse = "1"
 # The SIGTERM and SIGINT a dedicated thread waits for with sigwait, which every other thread blocks.
 libc = "0.2"
+# The build's server.json, the settings mago compile writes from mago.toml's [server] table, read into one struct.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 socket2 = "0.6"
 # sync for the Notify that ends the accept loop on a stop signal, and time for each read's and write's deadline and
 # for the read of the build a second.
