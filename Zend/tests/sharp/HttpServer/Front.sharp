@@ -35,15 +35,14 @@ public class Front
             this.console.write("bye");
             this.process.exit(ExitCode.success);
         } else if (action == "throw") {
-            Php.set("display_errors", "0");
             throw new RuntimeException("thrown");
         } else if (action == "fatal") {
-            Php.set("display_errors", "0");
             Php.fail("stopped", 256);
-        } else if (action == "memory") {
-            Php.set("display_errors", "0");
-            Php.set("memory_limit", "16M");
-            this.console.write(`${Php.pad("x", 64 * 1024 * 1024, " ").length()}`);
+        } else if (action == "grow") {
+            List<string> items = [];
+            while (items.count() >= 0) {
+                items.add("x");
+            }
         } else if (action == "raise") {
             Php.set("memory_limit", "256M");
             this.console.write("raised");
