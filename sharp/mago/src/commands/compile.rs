@@ -3149,9 +3149,10 @@ fn compiled(
     Ok((outcome, database, loaded, started, kept))
 }
 
-/// Keeps `record` at `path`, the record of a compile whose `outcome` it prints again while every input is as it was,
-/// with `inputs`, the stamps the compile took. Gives `outcome`, with `database`, which holds the files it names, and
-/// the marker of the record it kept, or none when it kept none.
+/// Keeps `record` at `path`, the record of a compile whose `outcome` it prints again while every input and output is as
+/// it was, with `inputs`, the stamps the compile took. An output that changes after the compile differs from the status
+/// the record holds, so the next compile finds it and writes it again. Gives `outcome`, with `database`, which holds the
+/// files it names, and the marker of the record it kept, or none when it kept none.
 ///
 /// # Errors
 ///
@@ -3537,9 +3538,11 @@ impl Record {
 
     /// Writes the record to `path` once the compile is done with `outcome`: hashes each source file's bytes as
     /// `database` read them, or as the file holds them when the database didn't read it, and adds `inputs`, the stamps
-    /// the compile took. A compile whose output changed since it wrote or kept it, as a file someone swapped in or a
-    /// compile that ran at once changes it, keeps no record. Gives the hash of the record's bytes, which the run holds
-    /// in place of reading the record back, or none when it keeps no record.
+    /// the compile took. Each output keeps the status [`Self::output`] took when the compile wrote or kept it, so an
+    /// output that changes after that, as a file someone swapped in or a compile that ran at once changes it, differs
+    /// from its record, and the next compile writes it again. A compile one of whose outputs had no status keeps no
+    /// record. Gives the hash of the record's bytes, which the run holds in place of reading the record back, or none
+    /// when it keeps no record.
     ///
     /// # Errors
     ///
@@ -3551,12 +3554,7 @@ impl Record {
         database: &impl DatabaseReader,
         inputs: impl IntoIterator<Item = Stamp>,
     ) -> Result<Option<[u8; 16]>, Error> {
-        let changed = self.outputs.iter().any(|(name, (status, _))| {
-            let output = self.root.join(name);
-            std::fs::metadata(&output)
-                .map_or(true, |metadata| Status::of(&output, &metadata, &mut self.filesystems) != *status)
-        });
-        if self.lost || changed {
+        if self.lost {
             return Ok(None);
         }
         let mut files = BTreeMap::new();

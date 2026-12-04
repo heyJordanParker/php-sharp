@@ -4296,6 +4296,22 @@ fn compile_writes_a_deleted_compiled_file_again() {
     assert!(compiled(root, "app/Order.sharp").exists());
 }
 
+/// A compiled file whose bytes change after its compile, as a file someone swapped in changes them, no longer has the
+/// status the compile recorded, so the next compile writes it again.
+#[test]
+fn an_output_changed_after_its_compile_is_compiled_again() {
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    compile_succeeds(root);
+    let output = compiled(root, "app/Order.sharp");
+    let bytes = std::fs::read(&output).unwrap();
+
+    std::fs::write(&output, b"swapped in").unwrap();
+    compile_succeeds(root);
+
+    assert_eq!(std::fs::read(&output).unwrap(), bytes);
+}
+
 #[test]
 fn compile_reports_a_sharp_folder_that_appeared_inside_a_package() {
     let directory = project(ORDER, MONEY);
