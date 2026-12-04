@@ -298,7 +298,6 @@
 3	sharp/mago/crates/orchestrator/src/lib.rs::service::incremental_analysis::compile::tests::a_compile_after_the_folder_named_like_a_class_gains_or_loses_a_class_matches_a_clean_compile
 3	sharp/mago/crates/orchestrator/src/lib.rs::service::incremental_analysis::compile::tests::a_compile_after_the_namespace_gains_or_loses_an_extension_that_shadows_a_default_one_matches_a_clean_compile
 3	sharp/mago/crates/orchestrator/src/lib.rs::service::incremental_analysis::compile::tests::the_backward_walk_finds_what_the_forward_cascade_finds_in_a_generated_project
-3	sharp/mago/crates/prelude/src/lib.rs::build::tests::a_rayon_thread_that_builds_the_prelude_runs_no_other_job_of_its_pool_until_the_build_returns
 3	sharp/mago/crates/sharp-bridge/tests/main.rs::lower::a_form_that_fixes_an_argument_inlines_only_a_call_whose_literal_decides_it_so
 3	sharp/mago/crates/sharp-bridge/tests/main.rs::lower::every_construct_of_the_slice_lowers_into_nodes_of_their_kinds_child_count
 3	sharp/mago/crates/sharp-lean/src/lib.rs::library::tests::a_download_that_drops_every_time_or_is_refused_fails_the_install_with_its_cause
