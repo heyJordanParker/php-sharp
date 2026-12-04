@@ -94,6 +94,10 @@ public class Front
             this.console.write(`visit ${visit}: precision ${this.text(Php.setting("precision"))}, timezone ${this.text(Php.setting("date.timezone"))}`);
             Php.set("precision", "5");
             Php.set("date.timezone", "Asia/Tokyo");
+        } else if (action == "silence") {
+            this.console.write(Words.read("/no/such/file") ?? "missing");
+        } else if (action == "level") {
+            this.console.write(`error_reporting ${Php.errorLevel()}`);
         } else {
             this.console.write("ok");
         }
