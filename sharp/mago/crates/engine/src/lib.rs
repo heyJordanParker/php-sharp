@@ -533,6 +533,7 @@ unsafe extern "C" fn mago_engine_answer(arguments: *mut Zval, count: u32, result
                 Some(answering) => (*answering)(arguments),
                 None => Err("\\Mago\\Engine\\ask() was called outside a call from Mago".to_owned()),
             });
+        Deadlines::get().check();
         let written = answer.and_then(|value| {
             value.write(result).map_err(|error| {
                 engine_value_release(result);
@@ -735,6 +736,28 @@ impl Deadlines {
             if let Some(deadline) = lock(&slot.call).as_mut().filter(|deadline| deadline.fired.is_none()) {
                 deadline.since = slot.clock.time();
                 deadline.since_wall = Instant::now();
+            }
+        });
+    }
+
+    /// Interrupts the calling thread's call when it has used its deadline of CPU time, or passed its backstop of wall
+    /// time, as `enforce` does, so a call that spends its deadline in its answers stops as the answer that spent it
+    /// returns, however late the deadlines thread wakes.
+    fn check(&self) {
+        SLOT.with(|slot| {
+            if let Some(deadline) = lock(&slot.call).as_mut().filter(|deadline| deadline.fired.is_none()) {
+                deadline.fired = if slot.clock.time().saturating_sub(deadline.since) >= deadline.after {
+                    Some(Clock::Cpu)
+                } else if deadline.since_wall + deadline.backstop <= Instant::now() {
+                    Some(Clock::Wall)
+                } else {
+                    None
+                };
+                if deadline.fired.is_some() {
+                    // SAFETY: the deadline's interpreter runs this call on the calling thread, and setting its flags
+                    // is what the engine's own timer does.
+                    unsafe { engine_interrupt(deadline.globals as *mut c_void) };
+                }
             }
         });
     }
