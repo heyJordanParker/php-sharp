@@ -620,3 +620,67 @@ fn every_response_carries_a_date() {
 
     assert!(date.len() == 29 && date.ends_with(" GMT") && date.as_bytes()[3] == b',', "{date:?}");
 }
+
+/// The front controller's folder's style.css, which the tests serve as a file.
+const STYLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/style.css");
+
+#[test]
+fn a_file_beside_the_front_controller_is_served_as_itself() {
+    let server = Server::start();
+    let style = std::fs::read_to_string(STYLE).expect("the front controller's folder holds style.css");
+
+    let got = server.get("/style.css", &[]);
+    let mut headed = send(&server, b"HEAD /style.css HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    let (status, headers) = read_head(&mut headed);
+    let head = Reply { status, headers, body: String::new() };
+
+    assert_eq!(got.status, 200);
+    assert_eq!(got.header("content-type"), Some("text/css; charset=utf-8"));
+    assert_eq!(got.header("content-length"), Some(style.len().to_string().as_str()));
+    assert!(got.header("last-modified").is_some_and(|modified| modified.ends_with(" GMT")), "{:?}", got.headers);
+    assert_eq!(got.body, style);
+    assert_eq!(head.status, 200);
+    assert_eq!(head.header("content-type"), got.header("content-type"));
+    assert_eq!(head.header("content-length"), got.header("content-length"));
+    assert_eq!(head.header("last-modified"), got.header("last-modified"));
+    assert!(closed(&mut headed), "a HEAD gets no body");
+}
+
+#[test]
+fn a_path_outside_the_folder_or_to_a_php_file_runs_the_front_controller() {
+    let server = Server::start();
+
+    for target in ["/../secret", "/%2e%2e/secret", "/%2E%2E/%2e%2e/sharp/secret", "/index.php", "/missing.js"] {
+        let reply = server.get(target, &[]);
+
+        assert_eq!((reply.status, reply.body.as_str()), (200, "okdisposed\n"), "{target}");
+    }
+}
+
+/// A GET of the front controller's `stream`, which writes, flushes, sleeps 1 s and writes again, then SIGTERM once its
+/// first chunk arrives: the response arrives whole, and php-http exits 0.
+#[test]
+fn sigterm_finishes_the_request_in_flight() {
+    let mut server = Server::start();
+    let mut reader = send(&server, b"GET /?do=stream HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    let (status, _) = read_head(&mut reader);
+    let first = read_chunk(&mut reader).expect("the first chunk");
+
+    let pid = server.child.id().to_string();
+    let killed = Command::new("kill").args(["-TERM", &pid]).status().expect("kill runs");
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(server.child.wait());
+        server
+    });
+    let mut body = first;
+    while let Some(chunk) = read_chunk(&mut reader) {
+        body.extend(chunk);
+    }
+    let exited = receiver.recv_timeout(Duration::from_secs(60)).expect("php-http exits within 60 s of SIGTERM");
+
+    assert!(killed.success());
+    assert_eq!(status, 200);
+    assert_eq!(String::from_utf8(body).expect("UTF-8"), "first\nsecond\ndisposed\n");
+    assert_eq!(exited.expect("php-http's status").code(), Some(0));
+}
