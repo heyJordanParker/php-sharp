@@ -642,6 +642,7 @@ static int start_request(void) {
 /* On each worker thread as it starts: its own PHP context, and the PHP request it keeps open. */
 int http_worker_start(void) {
   ts_resource_ex(0, NULL);
+  ZEND_TSRMLS_CACHE_UPDATE();
   return start_request();
 }
 
