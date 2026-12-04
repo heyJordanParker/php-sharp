@@ -905,6 +905,7 @@ impl Configuration {
         for (name, host) in &mut self.extension_hosts {
             host.normalize(name, &extension_host_base).map_err(Error::InvalidExtensionHostConfiguration)?;
         }
+        self.server.normalize().map_err(Error::InvalidServerConfiguration)?;
 
         if let Some(b) = self.analyzer.baseline.take() {
             let resolved = if b.is_relative() { self.source.workspace.join(&b) } else { b };
@@ -1064,6 +1065,22 @@ ini = { memory_limit = "2G" }
         .expect_err("a misspelled server key should fail to load");
 
         assert!(error.to_string().contains("unknown field `listn`"), "{error}");
+    }
+
+    #[test]
+    fn a_server_limit_of_zero_is_refused() {
+        let (_directory, directory) = folder();
+        let configuration_file = directory.join("mago.toml");
+        write_file(&configuration_file, "[server]\nmin-request-body-data-rate = 0\n");
+
+        let error = Configuration::load(
+            CliOverrides { config: Some(configuration_file), ..Default::default() },
+            Environment::new(),
+        )
+        .expect_err("a server limit of 0 should fail to load");
+
+        assert!(matches!(error, Error::InvalidServerConfiguration(_)), "{error:?}");
+        assert_eq!(error.to_string(), "server `min-request-body-data-rate` must be greater than zero");
     }
 
     #[test]

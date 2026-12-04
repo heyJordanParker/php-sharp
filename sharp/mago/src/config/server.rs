@@ -55,3 +55,25 @@ impl Default for ServerConfiguration {
         }
     }
 }
+
+impl ServerConfiguration {
+    /// Refuses a size, count, duration or data rate of 0, naming its key, as an extension host's `request-timeout-ms`
+    /// of 0 is refused, so php-http reads only positive limits.
+    pub(super) fn normalize(&self) -> Result<(), String> {
+        let limits = [
+            ("max-request-body-size", Some(self.max_request_body_size)),
+            ("max-request-headers-total-size", Some(self.max_request_headers_total_size)),
+            ("max-request-header-count", Some(self.max_request_header_count)),
+            ("max-request-line-size", Some(self.max_request_line_size)),
+            ("keep-alive-timeout", Some(self.keep_alive_timeout)),
+            ("request-headers-timeout", Some(self.request_headers_timeout)),
+            ("min-request-body-data-rate", Some(self.min_request_body_data_rate)),
+            ("min-response-data-rate", Some(self.min_response_data_rate)),
+            ("request-timeout", self.request_timeout),
+        ];
+        match limits.into_iter().find(|(_, limit)| *limit == Some(0)) {
+            Some((key, _)) => Err(format!("server `{key}` must be greater than zero")),
+            None => Ok(()),
+        }
+    }
+}
