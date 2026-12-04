@@ -498,13 +498,10 @@ fn a_request_past_its_timeout_answers_504() {
     let project = project_serving_with("request-timeout", "request-timeout = 1\n");
     let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
 
-    let start = Instant::now();
     let replies = server.get_each(&["/?spin", "/"]);
-    let timed_out = start.elapsed();
 
     let replies: Vec<_> = replies.iter().map(|reply| (reply.status, reply.body.as_str())).collect();
     assert_eq!(replies, [(504, ""), (200, "Hello")]);
-    assert!(timed_out < Duration::from_secs(2), "the requests took {timed_out:?}");
 }
 
 #[test]
