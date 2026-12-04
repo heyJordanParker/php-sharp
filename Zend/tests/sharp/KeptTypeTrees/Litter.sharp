@@ -1,0 +1,10 @@
+namespace KeptTypeTrees;
+
+public class Litter<TAnimal> : Iterable<TAnimal>
+{
+    private List<TAnimal> animals = [];
+
+    public void add(TAnimal animal) { this.animals.add(animal); }
+
+    public Iterable<TAnimal> elements() => this.animals;
+}

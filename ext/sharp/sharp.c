@@ -139,6 +139,10 @@ ZEND_BEGIN_MODULE_GLOBALS(sharp)
 	uint32_t request_input_types;
 	/* The class values of request_types, NULL until there is one. See sharp_class_values. */
 	HashTable *request_class_values;
+	/* The node tree each type's text reads to, by the type's address, read into request_type_arena by the request's first
+	 * check of the type, NULL until there is one. See sharp_type_tree. */
+	HashTable *request_type_trees;
+	zend_arena *request_type_arena;
 	/* The lists sharp_type_list_of_frame spelled this request, under their text an array keyed by a sharp_type_spelling,
 	 * NULL until there is one. */
 	HashTable *request_spelled_lists;
@@ -4128,8 +4132,13 @@ static void sharp_type_free(zval *entry)
 	sharp_type_release(Z_PTR_P(entry));
 }
 
+/* A check's reader starts with no arena, and its first node makes one, so a check that reads only kept trees makes
+ * none. */
 static sharp_type_node *sharp_type_node_start(sharp_type_reader *reader, sharp_type_kind kind, const char *text)
 {
+	if (!reader->arena) {
+		reader->arena = zend_arena_create(1024);
+	}
 	sharp_type_node *node = zend_arena_calloc(&reader->arena, 1, sizeof(sharp_type_node));
 
 	node->kind = kind;
@@ -5115,6 +5124,44 @@ static sharp_type_node *sharp_type_node_list(const zend_string *text, sharp_type
 	return node;
 }
 
+/* The node tree `type`'s text reads to, a list's as a list, read by the request's first check of `type` and kept for the
+ * request, so each later check reads no text. A type that lives for the process is shared by every thread and every
+ * request, so its tree is the request's: a node keeps the class it names, which each request declares. NULL standing
+ * for `Any?`, and NULL for a text that reads as no whole type, as one with SHARP_TYPE_UNRESOLVED in it. */
+static sharp_type_node *sharp_type_tree(const sharp_type *type)
+{
+	if (!SHARP_G(request_type_trees)) {
+		ALLOC_HASHTABLE(SHARP_G(request_type_trees));
+		zend_hash_init(SHARP_G(request_type_trees), 8, NULL, NULL, false);
+		SHARP_G(request_type_arena) = zend_arena_create(4096);
+	}
+	zend_ulong key = (zend_ulong) (uintptr_t) type;
+	zval *kept = zend_hash_index_find(SHARP_G(request_type_trees), key);
+	if (kept) {
+		return Z_PTR_P(kept);
+	}
+
+	const char *text = type ? ZSTR_VAL(type->text) : "Any?";
+	size_t length = type ? ZSTR_LEN(type->text) : sizeof("Any?") - 1;
+	sharp_type_reader reader = sharp_type_reader_of(text, length, SHARP_G(request_type_arena));
+	sharp_type_node *tree = type && type->kind == SHARP_TYPE_LIST ? sharp_type_read_list(&reader) : sharp_type_read(&reader);
+	SHARP_G(request_type_arena) = reader.arena;
+	if (reader.at != reader.end) {
+		tree = NULL;
+	}
+	zend_hash_index_add_new_ptr(SHARP_G(request_type_trees), key, tree);
+
+	return tree;
+}
+
+/* Ends a check that read with `reader`, freeing the arena its own nodes made, if they made one. */
+static void sharp_type_reader_free(sharp_type_reader *reader)
+{
+	if (reader->arena) {
+		zend_arena_destroy(reader->arena);
+	}
+}
+
 /* The type arguments `ancestor`, one of the classes `ce` extends or implements, takes from `ce` given `arguments`, a
  * list or a class type: the entry of `ce`'s header for the class it leads up through, with each `$i` in it replaced by
  * argument i, and so on up. A class the header gives no type arguments, or plain PHP's, starts from its bounds, as an
@@ -5397,11 +5444,9 @@ static bool sharp_type_argument_takes(
 	}
 
 	/* A text with SHARP_TYPE_UNRESOLVED in it reads as no type, so only sharp_type_argument_matches takes a value for it. */
-	sharp_type_reader text = sharp_type_reader_of(ZSTR_VAL(expected->text), ZSTR_LEN(expected->text), reader->arena);
-	sharp_type_node *wanted = sharp_type_read(&text);
-	reader->arena = text.arena;
+	sharp_type_node *wanted = sharp_type_tree(expected);
 
-	return wanted && text.at == text.end && sharp_type_argument_fits(given, wanted, variance, reader);
+	return wanted && sharp_type_argument_fits(given, wanted, variance, reader);
 }
 
 /* Whether `given`, with `arguments` for its type parameters, a list or a class type, gives `ce`, a class it is or extends
@@ -5484,9 +5529,10 @@ static bool sharp_object_is(zend_object *object, const sharp_type *type)
 	if (UNEXPECTED(EG(exception))) {
 		return true;
 	}
-	sharp_type_reader reader = sharp_type_reader_of(NULL, 0, zend_arena_create(1024));
-	bool is = sharp_type_arguments_take(object->ce, sharp_type_node_list(own ? own->text : NULL, &reader), ce, type, &reader);
-	zend_arena_destroy(reader.arena);
+	sharp_type_reader reader = sharp_type_reader_of(NULL, 0, NULL);
+	sharp_type_node *arguments = own ? sharp_type_tree(own) : sharp_type_node_list(NULL, &reader);
+	bool is = sharp_type_arguments_take(object->ce, arguments, ce, type, &reader);
+	sharp_type_reader_free(&reader);
 
 	return is;
 }
@@ -9234,18 +9280,13 @@ static bool sharp_class_value_is(const zval *value, const sharp_type *type)
 		return true;
 	}
 
-	sharp_type_reader reader = sharp_type_reader_of(NULL, 0, zend_arena_create(1024));
+	sharp_type_reader reader = sharp_type_reader_of(NULL, 0, NULL);
 	const sharp_type *carried = sharp_class_value_type(Z_STR_P(value));
-	sharp_type_node *arguments;
-	if (carried) {
-		sharp_type_reader text = sharp_type_reader_of(ZSTR_VAL(carried->text), ZSTR_LEN(carried->text), reader.arena);
-		arguments = sharp_type_read(&text);
-		reader.arena = text.arena;
-	} else {
-		arguments = sharp_type_node_list(sharp_class_is_sharp(given) ? given->info.user.sharp_bounds : NULL, &reader);
-	}
+	sharp_type_node *arguments = carried
+		? sharp_type_tree(carried)
+		: sharp_type_node_list(sharp_class_is_sharp(given) ? given->info.user.sharp_bounds : NULL, &reader);
 	bool is = sharp_type_arguments_take(given, arguments, ce, type, &reader);
-	zend_arena_destroy(reader.arena);
+	sharp_type_reader_free(&reader);
 
 	return is;
 }
@@ -13004,56 +13045,52 @@ static bool sharp_closure_is(const zval *value, const sharp_type *type, sharp_ho
 		return !EG(exception) && mode != SHARP_HOLDS_TEST;
 	}
 
-	zend_string *spelled = own->text;
-	sharp_type_reader reader = sharp_type_reader_of(ZSTR_VAL(spelled), ZSTR_LEN(spelled), zend_arena_create(1024));
-	sharp_type_node *given = sharp_type_read(&reader);
-	sharp_type_reader tested = sharp_type_reader_of(ZSTR_VAL(type->text), ZSTR_LEN(type->text), reader.arena);
-	sharp_type_node *wanted = sharp_type_read(&tested);
-	reader.arena = tested.arena;
+	if (zend_string_equals(own->text, type->text)) {
+		return true;
+	}
+
+	sharp_type_node *given = sharp_type_tree(own);
+	sharp_type_node *wanted = sharp_type_tree(type);
 	ZEND_ASSERT(given && given->kind == SHARP_TYPE_FUNCTION && wanted);
+	sharp_type_reader reader = sharp_type_reader_of(NULL, 0, NULL);
 	bool is = sharp_type_function_fits(given, wanted, func->common.required_num_args, &reader);
-	zend_arena_destroy(reader.arena);
+	sharp_type_reader_free(&reader);
 
 	return is;
 }
 
 /* Whether every value of `given` is a value of `wanted`, as sharp_type_fits decides, NULL standing for `Any?`, the type
- * of what a plain PHP source gives. */
+ * of what a plain PHP source gives: at once for an equal text, and otherwise by the two types' kept trees. */
 static bool sharp_type_within(const sharp_type *given, const sharp_type *wanted)
 {
-	const char *text = given ? ZSTR_VAL(given->text) : "Any?";
-	size_t length = given ? ZSTR_LEN(given->text) : sizeof("Any?") - 1;
-	if (zend_string_equals_cstr(wanted->text, text, length)) {
+	if (given ? zend_string_equals(given->text, wanted->text) : zend_string_equals_literal(wanted->text, "Any?")) {
 		return true;
 	}
 
-	sharp_type_reader reader = sharp_type_reader_of(text, length, zend_arena_create(1024));
-	sharp_type_node *node = sharp_type_read(&reader);
-	sharp_type_reader tested = sharp_type_reader_of(ZSTR_VAL(wanted->text), ZSTR_LEN(wanted->text), reader.arena);
-	sharp_type_node *bound = sharp_type_read(&tested);
-	reader.arena = tested.arena;
+	sharp_type_node *node = sharp_type_tree(given);
+	sharp_type_node *bound = sharp_type_tree(wanted);
+	sharp_type_reader reader = sharp_type_reader_of(NULL, 0, NULL);
 	bool within = node && bound && sharp_type_fits(node, bound, &reader);
-	zend_arena_destroy(reader.arena);
+	sharp_type_reader_free(&reader);
 
 	return within;
 }
 
 /* Whether `object`, of a PHP# class whose header names `Iterable<T>`, which PHP links as `IteratorAggregate<int, T>`,
- * gives only values of `element`: its `T` as the object's own type arguments spell it, spec section 12. */
+ * gives only values of `element`: its `T` as the object's own type arguments give it, spec section 12. */
 static bool sharp_elements_object_holds(zend_object *object, const sharp_type *element)
 {
-	smart_str text = {0};
-	sharp_object_text(&text, object);
-	smart_str_0(&text);
-	sharp_type_reader reader = sharp_type_reader_of(ZSTR_VAL(text.s), ZSTR_LEN(text.s), zend_arena_create(1024));
-	sharp_type_node *own = sharp_type_read(&reader);
-	const sharp_type_node *iterated = own ? sharp_type_node_ancestor(object->ce, own, zend_ce_aggregate, &reader) : NULL;
-	sharp_type_reader tested = sharp_type_reader_of(ZSTR_VAL(element->text), ZSTR_LEN(element->text), reader.arena);
-	sharp_type_node *wanted = sharp_type_read(&tested);
-	reader.arena = tested.arena;
+	const sharp_type *own = sharp_type_arguments(object);
+	if (UNEXPECTED(EG(exception))) {
+		return false;
+	}
+	sharp_type_reader reader = sharp_type_reader_of(NULL, 0, NULL);
+	sharp_type_node *arguments = own ? sharp_type_tree(own) : sharp_type_node_list(NULL, &reader);
+	const sharp_type_node *iterated
+		= arguments ? sharp_type_node_ancestor(object->ce, arguments, zend_ce_aggregate, &reader) : NULL;
+	sharp_type_node *wanted = sharp_type_tree(element);
 	bool within = iterated && iterated->count == 2 && wanted && sharp_type_fits(iterated->first->next, wanted, &reader);
-	zend_arena_destroy(reader.arena);
-	smart_str_free(&text);
+	sharp_type_reader_free(&reader);
 
 	return within && !EG(exception);
 }
@@ -20116,6 +20153,11 @@ static ZEND_MODULE_POST_ZEND_DEACTIVATE_D(sharp)
 	sharp_type_request_table_free(&SHARP_G(request_type_lists));
 	sharp_type_request_table_free(&SHARP_G(request_types));
 	SHARP_G(request_input_types) = 0;
+	sharp_type_request_table_free(&SHARP_G(request_type_trees));
+	if (SHARP_G(request_type_arena)) {
+		zend_arena_destroy(SHARP_G(request_type_arena));
+		SHARP_G(request_type_arena) = NULL;
+	}
 
 	return SUCCESS;
 }
