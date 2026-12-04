@@ -30,7 +30,7 @@ jobs:
             if [[ $(cat "$RUNNER_TEMP/err1" "$RUNNER_TEMP/err2" | grep -c 'probe paused') -ge 2 ]]; then break; fi
             sleep 0.1
           done
-          sleep 3
+          /usr/bin/python3 .github/probe-1719/listing.py "$RUNNER_TEMP/usage" "$(< "$RUNNER_TEMP/usage/worker")" 12
           for i in 1 2; do
             pid=$(grep -o 'pid [0-9]*' "$RUNNER_TEMP/err$i" | cut -d' ' -f2)
             echo "checker $i pid $pid rss_kib $(ps -o rss= -p "$pid")"
