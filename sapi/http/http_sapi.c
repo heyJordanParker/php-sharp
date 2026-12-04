@@ -614,7 +614,7 @@ int http_sapi_init(const char *script) {
   return FAILURE;
 }
 
-/* A whole number of bytes `text` spells, or 0 when it spells none. */
+/* A whole number of bytes `text`, a line of cgroup v2's memory.max, spells, or 0 when it spells none, as its "max" does. */
 static size_t bytes_of(const char *text) {
   if (!text || *text < '0' || *text > '9') {
     return 0;
@@ -624,18 +624,14 @@ static size_t bytes_of(const char *text) {
   return *end == '\0' || *end == '\n' ? (size_t)bytes : 0;
 }
 
-/* The memory every worker shares: PHP_HTTP_MEMORY_LIMIT bytes when it is set, else three quarters of the container's
- * limit, cgroup v2's memory.max, when it holds a number, else three quarters of the machine's memory: the quarter left
- * holds the engine's own allocations, which no heap counts, and the system's. */
+/* The memory every worker shares when [server] sets no heap-hard-limit: three quarters of the container's limit, cgroup
+ * v2's memory.max, when it holds a number, else three quarters of the machine's memory: the quarter left holds the
+ * engine's own allocations, which no heap counts, and the system's. */
 static size_t memory_budget(void) {
-  size_t bytes = bytes_of(getenv("PHP_HTTP_MEMORY_LIMIT"));
-  if (bytes) {
-    return bytes;
-  }
   FILE *limit = fopen("/sys/fs/cgroup/memory.max", "r");
   if (limit) {
     char text[32] = {0};
-    bytes = fgets(text, sizeof(text), limit) ? bytes_of(text) : 0;
+    size_t bytes = fgets(text, sizeof(text), limit) ? bytes_of(text) : 0;
     fclose(limit);
     if (bytes) {
       return bytes / 4 * 3;
@@ -644,11 +640,12 @@ static size_t memory_budget(void) {
   return (size_t)sysconf(_SC_PHYS_PAGES) * (size_t)sysconf(_SC_PAGESIZE) / 4 * 3;
 }
 
-/* After php_embed_init and before the first worker starts: the process's memory budget, which takes the place of
- * memory_limit, so a request past it ends alone and no heap's hard limit ends the process; the fetch handler on every
- * opcode that reads or writes a variable by name; and the name a trace gives the front controller's frame. */
-void http_engine_init(void) {
-  zend_mm_set_process_budget(memory_budget());
+/* After php_embed_init and before the first worker starts: the process's memory budget, `heap_hard_limit` bytes, [server]'s
+ * heap-hard-limit, or memory_budget's share when it is 0, which takes the place of memory_limit, so a request past it ends
+ * alone and no heap's hard limit ends the process; the fetch handler on every opcode that reads or writes a variable by
+ * name; and the name a trace gives the front controller's frame. */
+void http_engine_init(size_t heap_hard_limit) {
+  zend_mm_set_process_budget(heap_hard_limit ? heap_hard_limit : memory_budget());
   const uint8_t fetches[] = {ZEND_FETCH_R, ZEND_FETCH_W, ZEND_FETCH_RW, ZEND_FETCH_IS, ZEND_FETCH_UNSET, ZEND_FETCH_FUNC_ARG};
   for (size_t i = 0; i < sizeof(fetches); i++) {
     zend_set_user_opcode_handler(fetches[i], fetch_auto_global);

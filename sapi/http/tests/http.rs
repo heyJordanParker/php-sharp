@@ -33,13 +33,8 @@ impl Reply {
 impl Server {
     /// php-http on the suite's front controller.
     fn start() -> Self {
-        Self::with_environment(&[])
-    }
-
-    /// php-http on the suite's front controller, with `variables` set.
-    fn with_environment(variables: &[(&str, &str)]) -> Self {
         let front = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/Front.sharp"));
-        Self::serving(front, variables)
+        Self::serving(front, &[])
     }
 
     /// php-http on the front controller `front`, with `variables` set, on a free port it binds itself, once it accepts
@@ -546,18 +541,48 @@ fn a_fatal_error_answers_500_with_an_empty_body() {
     assert!(server.writes_to_stderr("stopped"), "{}", server.stderr.lock().expect("the stderr buffer"));
 }
 
-/// Each `grow` request adds to a list until the process holds more than its 64 MiB budget.
+/// A front controller that answers "Hello", and with `?grow` adds to a list until the process holds more than its budget.
+const GROWING: &str = r#"namespace App;
+
+import Sharp.Interop.PhpGlobals;
+import Sharp.Interop.Superglobal;
+import Sharp.IO.Console;
+
+public class Index
+{
+    public Index(private Console console, private PhpGlobals globals) { }
+
+    public void main()
+    {
+        if (this.globals.read(Superglobal.Get, "grow") is string) {
+            List<string> items = [];
+            while (items.count() >= 0) {
+                items.add("x");
+            }
+        }
+        this.console.write("Hello");
+    }
+}
+"#;
+
+/// Each `grow` request adds to a list until the process holds more than its 64 MiB budget, `[server]`'s
+/// `heap-hard-limit`.
 #[test]
 fn a_request_past_the_memory_budget_answers_500_and_the_server_keeps_serving() {
-    let mut server = Server::with_environment(&[("PHP_HTTP_MEMORY_LIMIT", "67108864")]);
+    let project = Project::new("memory-budget", &[("app/Index.sharp", GROWING)]);
+    project.write(
+        "mago.toml",
+        "[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[server]\nheap-hard-limit = 67108864\n",
+    );
+    project.compile();
+    let mut server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
 
     for round in 0..10 {
-        let grown = server.get("/?do=grow", &[]);
-        let next = server.get("/?do=show&name=next", &[]);
+        let grown = server.get("/?grow", &[]);
+        let next = server.get("/", &[]);
 
         assert_eq!((grown.status, grown.body.as_str()), (500, ""), "round {round}");
-        assert_eq!(next.status, 200, "round {round}");
-        assert!(next.body.starts_with("name: next\n"), "round {round}: {}", next.body);
+        assert_eq!((next.status, next.body.as_str()), (200, "Hello"), "round {round}");
     }
 
     assert!(
