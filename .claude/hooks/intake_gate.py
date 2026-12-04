@@ -23,7 +23,11 @@ PRECEDENTS = INTAKE.parent / "precedents.md"
 # `api`: the language owner, 11-30, on three parse members proposed to him: "this is inconsistent implementation & 100%
 # architectural ... review the entire API & make sure it's consistent & follows a system precedent ... both before &
 # after should result in congruent & good APIs".
-REQUIRED = ("issue", "verified", "root cause", "outcome", "design", "precedent", "consistent", "api")
+# `built on`: each PHP extension, library or engine mechanism the design uses or keeps, against the Rust, C or C++
+# library that does the same job, and why the one chosen serves PHP# better. The language owner, 12-04, after a reply
+# took php-http's 23.7 MB of loaded extensions as given: "we do not need to use php's extension system at all IF we don't
+# benefit from it - we can use native rust or C or Cpp libraries if those work better/solve more problems for us".
+REQUIRED =("issue", "verified", "root cause", "outcome", "design", "precedent", "consistent", "api", "built on")
 # A contract a builder reads as a history: on 11-24 the tracker held 626 Brief updates on 154 issues, 53 on #359 and 52
 # on #516, so the sixth update since an issue's last Agent Brief is refused and a whole new brief replaces them.
 UPDATES = 5
@@ -521,7 +525,10 @@ def check(event: dict, verb: str, issue: str | None, text: str) -> None:
     unchecked = [line for line in lines if line.startswith("- [ ]") and line[6:].startswith(REQUIRED)]
     missing = [key for key in REQUIRED if key not in checked]
     if missing or unchecked:
-        deny(f"#{issue}'s intake entry is not ready: " + "; ".join(missing + unchecked) + ". Every box is checked with what it asks for before the brief (TRIAGE.md).")
+        deny(f"#{issue}'s intake entry is not ready: " + "; ".join(missing + unchecked) + ". Every box is checked with what it asks for before the brief (TRIAGE.md)."
+             + (" `- [x] built on:` names each PHP extension, library or engine mechanism the design uses or keeps, against "
+                "the Rust, C or C++ library that does the same job, and why the one chosen serves PHP# better."
+                if "built on" in missing else ""))
     require_request(issue, entry, lines)
     require_listed_precedent(issue, lines)
     require_experiments_searched(issue, entry)
