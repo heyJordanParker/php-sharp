@@ -175,12 +175,17 @@ def main() -> None:
     event = json.load(sys.stdin)
     # SKILL.md's dispatch rule: a builder gets `/implement #<issue>@<HH:MM>` and nothing else, so it reloads its skill and
     # reads the ruling from the issue. The language owner, 11-28: "just submit your requests with implement".
+    # Builders are addressed by name, "PHP# <lane> lane builder": on 12-04 every dispatch went to a name, which the agent
+    # ids this check matched never equal, so no dispatch was checked and lanes got one-issue batches and rulings over an
+    # hour old (retro 06:2xZ).
     if event.get("tool_name") == "SendMessage":
         given = event.get("tool_input", {})
-        lanes = re.findall(r"agent ([0-9a-f]{17})", STATE.read_text()) if STATE.is_file() else []
-        if given.get("to") in lanes and not re.fullmatch(r"/implement( #\d+@\d\d:\d\d)+", given.get("message", "").strip()):
-            deny("A builder gets `/implement #<issue>@<HH:MM>` and nothing else. Post the ruling or correction on the "
-                 "issue as a `Brief update:`, or change .claude/skills/implement/SKILL.md, then send the dispatch.")
+        if re.search(r"\blane builder$", given.get("to", "")):
+            message = given.get("message", "").strip()
+            if not re.fullmatch(r"/implement( #\d+@\d\d:\d\d)+", message):
+                deny("A builder gets `/implement #<issue>@<HH:MM>` and nothing else. Post the ruling or correction on the "
+                     "issue as a `Brief update:`, or change .claude/skills/implement/SKILL.md, then send the dispatch.")
+            require_dispatch(message)
         return
     path = event.get("tool_input", {}).get("file_path", "")
     # The language owner, 11-28: "Your SOPs are the ONLY source of truth." A memory file is gone or stale after the
@@ -221,23 +226,48 @@ def main() -> None:
     # every dispatch named one issue and the lanes sat idle 277 of 960 lane-minutes (retro 18:4xZ). Dispatches go
     # through `cmod sessions send`, which the SendMessage check above never saw.
     for match in re.finditer(r"\bcmod sessions send (\S+) [\"']?/implement([^\"'\n]*)", command):
-        if match.group(1)[:8] in builders and len(re.findall(r"#\d+@", match.group(2))) < 2:
-            deny("A lane's batch holds at least two issues (SKILL.md section 4). Brief the lane's next issue by rank, "
-                 "then dispatch both as `/implement #<a>@<HH:MM> #<b>@<HH:MM>`.")
-        # A dispatch names each newest comment's time written out, never a shell variable: twice on 12-02 a brief's post
-        # and its dispatch shared one command, the gate refused it whole, and the next command's `$t` read no new comment,
-        # so a lane got `#1472@` and `#1476@` with no brief behind them.
-        if match.group(1)[:8] in builders and re.search(r"#\d+@(?!\d\d:\d\d\b)", match.group(2)):
-            deny("Write each issue's time out as `#<issue>@<HH:MM>`, read from its newest comment in a command before this "
-                 "one: post a brief in a command of its own, then dispatch.")
         if match.group(1)[:8] in builders:
-            for issue in re.findall(r"#(\d+)@", match.group(2)):
-                require_fresh_ruling(issue)
-                require_research_ends(issue)
-                require_work(issue)
+            require_dispatch(match.group(2))
     for match in re.finditer(r"\bgh issue (create|comment|edit)\b(?:\s+(\d+))?", command):
         invocation = re.split(r"\s(?:&&|\|\||;)\s|\n(?!\s)", command[match.start():], maxsplit=1)[0]
-        check(event, match, body_of(invocation))
+        check(event, match.group(1), match.group(2), body_of(invocation))
+    # A comment posted through the REST API is a `gh issue comment` too: on 12-04 every brief and Brief update went
+    # through `gh api …/issues/<n>/comments -f body=…`, which the line above never matched, so no brief met its intake
+    # entry, its ruling or its research count (retro 06:2xZ, findings 1, 3 and 5 recurring).
+    for match in re.finditer(r"\bgh api\b[^\n]*?\brepos/[^/\s]+/[^/\s]+/issues/(\d+)/comments\b", command):
+        check(event, "comment", match.group(1), api_body(command[match.start():]))
+
+
+def require_dispatch(batch: str) -> None:
+    """Refuses a dispatch that breaks SKILL.md section 4's batch rules."""
+    if len(re.findall(r"#\d+@", batch)) < 2:
+        deny("A lane's batch holds at least two issues (SKILL.md section 4). Brief the lane's next issue by rank, "
+             "then dispatch both as `/implement #<a>@<HH:MM> #<b>@<HH:MM>`.")
+    # A dispatch names each newest comment's time written out, never a shell variable: twice on 12-02 a brief's post
+    # and its dispatch shared one command, the gate refused it whole, and the next command's `$t` read no new comment,
+    # so a lane got `#1472@` and `#1476@` with no brief behind them.
+    if re.search(r"#\d+@(?!\d\d:\d\d\b)", batch):
+        deny("Write each issue's time out as `#<issue>@<HH:MM>`, read from its newest comment in a command before this "
+             "one: post a brief in a command of its own, then dispatch.")
+    for issue in re.findall(r"#(\d+)@", batch):
+        require_fresh_ruling(issue)
+        require_research_ends(issue)
+        require_work(issue)
+
+
+def api_body(command: str) -> str:
+    """The `body` field of the first `gh api` call in `command`, read from its file when given as `body=@<path>`."""
+    try:
+        words = shlex.split(command, posix=True)
+    except ValueError:
+        return command
+    for flag, value in zip(words, words[1:]):
+        if flag in ("-f", "--raw-field", "-F", "--field") and value.startswith("body="):
+            body = value[len("body="):]
+            if flag in ("-F", "--field") and body.startswith("@") and Path(body[1:]).is_file():
+                return Path(body[1:]).read_text(errors="replace")
+            return body
+    return command
 
 
 def require_shippable(head: str) -> None:
@@ -426,21 +456,20 @@ def require_newest_release(issue: str, lines: list) -> None:
              "Rerun the repro on it, then brief (TRIAGE.md step 3).")
 
 
-def check(event: dict, match: re.Match, text: str) -> None:
-    """Refuses one `gh issue` call that posts a brief or a ready-for-agent label before its intake entry is ready."""
-    if match.group(1) == "comment" and match.group(2) and "Brief update:" in text and "## Agent Brief" not in text:
-        comments = require_few_updates(match.group(2))
-        require_ruling(match.group(2), comments)
+def check(event: dict, verb: str, issue: str | None, text: str) -> None:
+    """Refuses one call that posts a brief or a ready-for-agent label before its intake entry is ready."""
+    if verb == "comment" and issue and "Brief update:" in text and "## Agent Brief" not in text:
+        comments = require_few_updates(issue)
+        require_ruling(issue, comments)
     briefs = "## Agent Brief" in text or "## Research brief" in text or "ready-for-agent" in text
     if not briefs:
         return
     if "## Research brief" in text and "## Agent Brief" not in text and "ready-for-agent" not in text:
-        if entry_for(match.group(2) or "") is None:
-            deny(f"#{match.group(2)} has no entry in ~/.claude/orchestrate/php-sharp/intake.md with its `issue:` box. Write it first (TRIAGE.md).")
+        if entry_for(issue or "") is None:
+            deny(f"#{issue} has no entry in ~/.claude/orchestrate/php-sharp/intake.md with its `issue:` box. Write it first (TRIAGE.md).")
         return
-    if match.group(1) == "create":
+    if verb == "create":
         deny("A new issue is filed needs-triage. Brief it once its intake entry in ~/.claude/orchestrate/php-sharp/intake.md has every box checked (TRIAGE.md).")
-    issue = match.group(2)
     entry = entry_for(issue)
     if entry is None:
         deny(f"#{issue} has no entry in ~/.claude/orchestrate/php-sharp/intake.md. Write it first, and brief it once every box is checked (TRIAGE.md).")
