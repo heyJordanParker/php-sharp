@@ -172,6 +172,11 @@ ZEND_BEGIN_MODULE_GLOBALS(sharp)
 	HashTable container_tests;
 	HashTable *container_test;
 	HashTable container_singletons;
+	/* Each class the container built, by its class entry: the binding row of each parameter of its constructor, as
+	 * its first build found them, which every later build binds again in order. Emptied whenever the bindings change,
+	 * which container_activations_cleared counts. */
+	HashTable container_activations;
+	uint32_t container_activations_cleared;
 	sharp_fiber_scopes container_main_scopes;
 	/* Whether the container has registered its disposal as a shutdown function this request. See
 	 * sharp_container_kept. */
@@ -13830,6 +13835,13 @@ ZEND_FUNCTION(Sharp_Internal_includeGlobal)
 	efree_size(op_array, sizeof(zend_op_array));
 }
 
+/* The container forgets the constructor rows it recorded, since the bindings they were found in change. */
+static void sharp_container_activations_clear(void)
+{
+	zend_hash_clean(&SHARP_G(container_activations));
+	SHARP_G(container_activations_cleared)++;
+}
+
 /* Adds the module whose file is at path, if one is, to bindings once: under each namespace and service id, a list of
  * its rows after those of the modules read before it. A module that throws as it loads is read again next time.
  * Returns false when this read found no file at path. */
@@ -13869,6 +13881,7 @@ static bool sharp_container_read(const char *path, HashTable *bindings)
 	}
 	if (!EG(exception)) {
 		zend_hash_str_add_empty_element(&SHARP_G(container_modules), path, length);
+		sharp_container_activations_clear();
 	}
 	if (EG(exception) || Z_TYPE(rows) != IS_ARRAY) {
 		zval_ptr_dtor(&rows);
@@ -14060,12 +14073,25 @@ static zval *sharp_container_binding(const zend_string *id, const zend_string *n
 	return sharp_container_namespace_row(sharp_library_namespace, sizeof(sharp_library_namespace) - 1, id, requester);
 }
 
-static bool sharp_container_service(zend_string *id, const zend_string *written, const zend_string *namespace, const zend_class_entry *requester, zval *service);
+static bool sharp_container_bound(zval *row, zval *service);
+
+/* The binding row that serves id, named written, to requester from namespace, or NULL after it throws that no module
+ * binds it. */
+static zval *sharp_container_bound_row(const zend_string *id, const zend_string *written, const zend_string *namespace, const zend_class_entry *requester)
+{
+	zval *row = sharp_container_binding(id, namespace, requester);
+	if (!row && !EG(exception)) {
+		zend_throw_error(sharp_ce_container_error, "No module binds %s%s%s", ZSTR_VAL(written), requester ? " for " : "",
+			requester ? ZSTR_VAL(requester->name) : "");
+	}
+
+	return row;
+}
 
 /* Fills arguments with the service of each parameter of function: the id its Sharp\Internal\Service attribute
  * names, as mago compile writes it, or its class's. A parameter with neither ends the arguments when it is optional.
- * On failure arguments is undefined. */
-static bool sharp_container_arguments(const zend_function *function, const zend_string *namespace, const zend_class_entry *requester, zval *arguments)
+ * Adds each parameter's binding row to rows, unless rows is NULL. On failure arguments is undefined. */
+static bool sharp_container_arguments(const zend_function *function, const zend_string *namespace, const zend_class_entry *requester, zval *arguments, zval *rows)
 {
 	array_init(arguments);
 	for (uint32_t i = 0; i < function->common.num_args; i++) {
@@ -14094,9 +14120,14 @@ static bool sharp_container_arguments(const zend_function *function, const zend_
 		}
 
 		zval service;
-		bool built = sharp_container_service(id, written, namespace, requester, &service);
+		zval *row = sharp_container_bound_row(id, written, namespace, requester);
 		zend_string_release(id);
-		if (!built) {
+		if (row && rows) {
+			zval kept;
+			ZVAL_COPY(&kept, row);
+			zend_hash_next_index_insert_new(Z_ARRVAL_P(rows), &kept);
+		}
+		if (!row || !sharp_container_bound(row, &service)) {
 			zval_ptr_dtor(arguments);
 			ZVAL_UNDEF(arguments);
 			return false;
@@ -14107,7 +14138,26 @@ static bool sharp_container_arguments(const zend_function *function, const zend_
 	return true;
 }
 
-/* Builds ce through its constructor, each parameter filled from the modules of its namespace. */
+/* Fills arguments with the service each of rows binds, in order. On failure arguments is undefined. */
+static bool sharp_container_recorded_arguments(HashTable *rows, zval *arguments)
+{
+	array_init(arguments);
+	zval *row;
+	ZEND_HASH_FOREACH_VAL(rows, row) {
+		zval service;
+		if (!sharp_container_bound(row, &service)) {
+			zval_ptr_dtor(arguments);
+			ZVAL_UNDEF(arguments);
+			return false;
+		}
+		zend_hash_next_index_insert_new(Z_ARRVAL_P(arguments), &service);
+	} ZEND_HASH_FOREACH_END();
+
+	return true;
+}
+
+/* Builds ce through its constructor, each parameter filled from the modules of its namespace. The first build of ce
+ * records each parameter's binding row, and a later one binds those rows again, so each service keeps its lifetime. */
 static bool sharp_container_build(zend_class_entry *ce, zval *object)
 {
 	HashTable *building = &sharp_running_fiber_scopes()->building;
@@ -14115,18 +14165,30 @@ static bool sharp_container_build(zend_class_entry *ce, zval *object)
 		zend_throw_error(sharp_ce_container_error, "%s needs itself, so the container can't build it", ZSTR_VAL(ce->name));
 		return false;
 	}
-	zend_string *namespace = sharp_container_namespace(ce->name);
-	if (ce->type == ZEND_USER_CLASS) {
-		sharp_container_read_modules(ce->info.user.filename, namespace);
-	}
 
-	zval arguments;
+	zval arguments, rows;
 	ZVAL_UNDEF(&arguments);
+	ZVAL_UNDEF(&rows);
 	bool built = true;
-	if (ce->constructor) {
-		built = sharp_container_arguments(ce->constructor, namespace, ce, &arguments);
+	uint32_t cleared = SHARP_G(container_activations_cleared);
+	zval *recorded = zend_hash_index_find(&SHARP_G(container_activations), (zend_ulong) (uintptr_t) ce);
+	if (recorded) {
+		/* A module a service reads as it builds empties the records, so the build holds its own reference. */
+		HashTable *recorded_rows = Z_ARRVAL_P(recorded);
+		GC_ADDREF(recorded_rows);
+		built = sharp_container_recorded_arguments(recorded_rows, &arguments);
+		zend_array_release(recorded_rows);
+	} else {
+		zend_string *namespace = sharp_container_namespace(ce->name);
+		if (ce->type == ZEND_USER_CLASS) {
+			sharp_container_read_modules(ce->info.user.filename, namespace);
+		}
+		array_init(&rows);
+		if (ce->constructor) {
+			built = sharp_container_arguments(ce->constructor, namespace, ce, &arguments, &rows);
+		}
+		zend_string_release(namespace);
 	}
-	zend_string_release(namespace);
 	if (built && object_init_to_build(object, ce) == SUCCESS) {
 		if (ce->constructor) {
 			zend_call_known_instance_method(ce->constructor, Z_OBJ_P(object), NULL,
@@ -14141,6 +14203,11 @@ static bool sharp_container_build(zend_class_entry *ce, zval *object)
 		built = false;
 	}
 
+	if (built && !Z_ISUNDEF(rows) && !EG(exception) && cleared == SHARP_G(container_activations_cleared)) {
+		zend_hash_index_update(&SHARP_G(container_activations), (zend_ulong) (uintptr_t) ce, &rows);
+	} else {
+		zval_ptr_dtor(&rows);
+	}
 	zval_ptr_dtor(&arguments);
 	zend_hash_index_del(building, (zend_ulong) (uintptr_t) ce);
 
@@ -14217,7 +14284,7 @@ static bool sharp_container_bound(zval *row, zval *service)
 		}
 	} else {
 		zval arguments;
-		built = sharp_container_arguments(zend_get_closure_method_def(Z_OBJ_P(value)), namespace, NULL, &arguments);
+		built = sharp_container_arguments(zend_get_closure_method_def(Z_OBJ_P(value)), namespace, NULL, &arguments, NULL);
 		if (built) {
 			built = call_user_function(NULL, NULL, value, service, zend_hash_num_elements(Z_ARRVAL(arguments)),
 				Z_ARRVAL(arguments)->arPacked) == SUCCESS && !EG(exception);
@@ -14250,17 +14317,9 @@ static bool sharp_container_bound(zval *row, zval *service)
 /* The service id names for requester, a class of namespace or NULL. A failure names the service as written. */
 static bool sharp_container_service(zend_string *id, const zend_string *written, const zend_string *namespace, const zend_class_entry *requester, zval *service)
 {
-	zval *row = sharp_container_binding(id, namespace, requester);
-	if (row) {
-		return sharp_container_bound(row, service);
-	}
+	zval *row = sharp_container_bound_row(id, written, namespace, requester);
 
-	if (!EG(exception)) {
-		zend_throw_error(sharp_ce_container_error, "No module binds %s%s%s", ZSTR_VAL(written), requester ? " for " : "",
-			requester ? ZSTR_VAL(requester->name) : "");
-	}
-
-	return false;
+	return row && sharp_container_bound(row, service);
 }
 
 /* The service named name as written, without a leading `\`, its id and its namespace, after reading the modules that
@@ -14433,6 +14492,7 @@ ZEND_FUNCTION(Sharp_Internal_startTest)
 	sharp_container_forget();
 	zval *module = zend_hash_find(&SHARP_G(container_tests), class);
 	SHARP_G(container_test) = module ? Z_ARRVAL_P(module) : NULL;
+	sharp_container_activations_clear();
 }
 
 /* Spec section 32: fills the services of object, a test object or a PHPUnit extension, which PHPUnit creates with
@@ -14453,7 +14513,7 @@ static bool sharp_container_fill(zend_object *object)
 		sharp_container_read_modules(scope->info.user.filename, namespace);
 	}
 	zval arguments;
-	bool filled = sharp_container_arguments(services, namespace, scope, &arguments);
+	bool filled = sharp_container_arguments(services, namespace, scope, &arguments, NULL);
 	zend_string_release(namespace);
 	if (!filled) {
 		return false;
@@ -14503,6 +14563,7 @@ ZEND_FUNCTION(Sharp_Internal_endTest)
 
 	sharp_container_forget();
 	SHARP_G(container_test) = NULL;
+	sharp_container_activations_clear();
 }
 
 /* Spec section 27: whether the .sharp file whose code calls the running function, execute_data's, runs as PHP's
@@ -20106,6 +20167,8 @@ static PHP_RINIT_FUNCTION(sharp)
 	zend_hash_init(&SHARP_G(container_tests), 8, NULL, ZVAL_PTR_DTOR, false);
 	SHARP_G(container_test) = NULL;
 	zend_hash_init(&SHARP_G(container_singletons), 8, NULL, ZVAL_PTR_DTOR, false);
+	zend_hash_init(&SHARP_G(container_activations), 8, NULL, ZVAL_PTR_DTOR, false);
+	SHARP_G(container_activations_cleared) = 0;
 	SHARP_G(container_disposes) = false;
 	if (sharp_effect_report) {
 		zend_hash_init(&SHARP_G(effect_runs), 8, NULL, sharp_effect_run_free, false);
@@ -20137,6 +20200,7 @@ static PHP_RSHUTDOWN_FUNCTION(sharp)
 	 * nothing. A fiber that is still to be freed keeps the request's scope, ended, until it is. */
 	sharp_scope_end(SHARP_G(container_main_scopes).started_in, false);
 	sharp_fiber_scopes_end(&SHARP_G(container_main_scopes));
+	zend_hash_destroy(&SHARP_G(container_activations));
 	zend_hash_destroy(&SHARP_G(container_singletons));
 	zend_hash_destroy(&SHARP_G(container_bindings));
 	zend_hash_destroy(&SHARP_G(container_environment));
