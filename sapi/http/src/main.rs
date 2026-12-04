@@ -16,7 +16,7 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::ffi::{CStr, CString, OsStr, c_char, c_int};
+use std::ffi::{CStr, CString, OsStr, c_char, c_int, c_void};
 use std::io::{Read, Write};
 use std::mem::ManuallyDrop;
 use std::net::SocketAddr;
@@ -74,11 +74,20 @@ struct Settings {
     /// The slowest a client may read a response, Kestrel's `MinResponseDataRate`: slower, its connection closes.
     #[serde(deserialize_with = "data_rate")]
     min_response_data_rate: DataRate,
+    /// How long a request may run, Kestrel's `RequestTimeout`: past it, the request ends, and answers 504 when it sent
+    /// nothing yet. None times no request.
+    #[serde(deserialize_with = "optional_seconds")]
+    request_timeout: Option<Duration>,
 }
 
 /// A duration `server.json` gives in seconds.
 fn seconds<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {
     u64::deserialize(deserializer).map(Duration::from_secs)
+}
+
+/// A duration `server.json` gives in seconds, or none.
+fn optional_seconds<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Duration>, D::Error> {
+    Option::<u64>::deserialize(deserializer).map(|seconds| seconds.map(Duration::from_secs))
 }
 
 /// A data rate `server.json` gives in bytes a second, with its grace.
@@ -104,6 +113,61 @@ impl DataRate {
     fn deadline(&self, start: tokio::time::Instant, bytes: usize) -> tokio::time::Instant {
         let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
         start + self.grace.max(Duration::from_millis(bytes.saturating_mul(1000) / self.bytes_per_second))
+    }
+}
+
+/// How often the heartbeat looks at each worker's request, Kestrel's heartbeat interval, so a request ends within this
+/// of its `request-timeout`.
+const HEARTBEAT: Duration = Duration::from_secs(1);
+
+/// A worker the heartbeat times: when its request in flight started, and its request timer in http_sapi.c.
+struct Worker {
+    request_start: Mutex<Option<Instant>>,
+    timer: usize,
+}
+
+impl Worker {
+    /// Times the calling worker's request, which starts `now`.
+    fn start(&self, now: Instant) {
+        let mut request_start = lock(&self.request_start);
+        // SAFETY: the worker resets its own timer, between two requests.
+        unsafe { http_timer_reset() };
+        *request_start = Some(now);
+    }
+
+    /// Ends the timing of the calling worker's request, after which the heartbeat leaves the worker alone.
+    fn finish(&self) {
+        *lock(&self.request_start) = None;
+    }
+}
+
+/// Every worker the heartbeat times, which each worker joins as it starts when the settings give a `request-timeout`.
+static WORKERS: Mutex<Vec<Arc<Worker>>> = Mutex::new(Vec::new());
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Calls `time_out` with the timer of each of `workers` whose request started `timeout` or longer before `now`. A
+/// worker's lock is held through the call, so its request can't end meanwhile.
+fn time_out_overdue(workers: &[Arc<Worker>], now: Instant, timeout: Duration, mut time_out: impl FnMut(usize)) {
+    for worker in workers {
+        let request_start = lock(&worker.request_start);
+        if request_start.is_some_and(|start| now.saturating_duration_since(start) >= timeout) {
+            time_out(worker.timer);
+        }
+    }
+}
+
+/// Kestrel's heartbeat: one thread that wakes each HEARTBEAT and ends each request that ran `timeout`, whatever every
+/// worker is busy with.
+fn heartbeat(timeout: Duration) {
+    loop {
+        std::thread::sleep(HEARTBEAT);
+        time_out_overdue(&lock(&WORKERS), Instant::now(), timeout, |timer| {
+            // SAFETY: the timer is a worker's, which lives as long as the runtime, and its request is in flight.
+            unsafe { http_time_out(timer as *mut c_void) };
+        });
     }
 }
 
@@ -200,6 +264,9 @@ unsafe extern "C" {
     fn http_engine_init();
     fn http_compiled_folder() -> *const c_char;
     fn http_worker_start() -> bool;
+    fn http_worker_timer() -> *mut c_void;
+    fn http_timer_reset();
+    fn http_time_out(timer: *mut c_void);
     fn http_handle(request: *const HttpRequest, response: *mut HttpResponse) -> bool;
     fn http_response_free();
 }
@@ -254,6 +321,8 @@ thread_local! {
     static WRITING: RefCell<Writing> = const { RefCell::new(Writing::new(false, false, true)) };
     /// The second the worker last wrote a `date` header in, and its text.
     static DATE: RefCell<(u64, [u8; 29])> = const { RefCell::new((0, [b' '; 29])) };
+    /// The worker as the heartbeat times it, when the settings give a `request-timeout`.
+    static WORKER: RefCell<Option<Arc<Worker>>> = const { RefCell::new(None) };
 }
 
 fn text(value: &str) -> CString {
@@ -904,9 +973,16 @@ fn respond(socket: RawFd, peer: &Peer, buffer: &[u8], head: &Head, body: &[u8]) 
         };
         let mut result =
             HttpResponse { status: 0, headers: std::ptr::null(), headers_len: 0, body: std::ptr::null(), body_len: 0 };
+        let worker = WORKER.with_borrow(Clone::clone);
+        if let Some(worker) = &worker {
+            worker.start(Instant::now());
+        }
         // SAFETY: `call`, the fields and the body it points into live until http_handle returns, on this worker's PHP
         // context. A worker whose PHP request fails to start answers 500 and starts it again on its next request.
         unsafe { http_handle(&raw const call, &raw mut result) };
+        if let Some(worker) = &worker {
+            worker.finish();
+        }
         // SAFETY: http_handle points both at its response buffers, which hold their lengths until http_response_free.
         let (headers, rest) = unsafe {
             (
@@ -1255,13 +1331,29 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let Some(timeout) = settings.request_timeout {
+        let started =
+            std::thread::Builder::new().name("php-http-heartbeat".to_owned()).spawn(move || heartbeat(timeout));
+        if let Err(error) = started {
+            eprintln!("php-http: the heartbeat thread: {error}");
+            return ExitCode::FAILURE;
+        }
+    }
+    let timed = settings.request_timeout.is_some();
     let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(workers)
-        .on_thread_start(|| {
+        .on_thread_start(move || {
             // SAFETY: each runtime thread starts its own PHP context once. A start that fails, as a unit out of date or
             // refused makes it, leaves the worker serving: its requests answer 500 until a start succeeds.
             unsafe { http_worker_start() };
+            if timed {
+                // SAFETY: the worker's timer lives as long as its thread, which lives as long as the runtime.
+                let timer = unsafe { http_worker_timer() } as usize;
+                let worker = Arc::new(Worker { request_start: Mutex::default(), timer });
+                lock(&WORKERS).push(Arc::clone(&worker));
+                WORKER.set(Some(worker));
+            }
         })
         .enable_io()
         .enable_time()
@@ -1343,6 +1435,24 @@ mod tests {
 
     fn status_line(received: &str) -> &str {
         received.lines().next().unwrap_or_default()
+    }
+
+    /// The timers `time_out_overdue` fires `after` the start of worker 1's request, which worker 2 doesn't run.
+    fn timed_out_after(after: Duration) -> Vec<usize> {
+        let start = Instant::now();
+        let running = Arc::new(Worker { request_start: Mutex::new(Some(start)), timer: 1 });
+        let idle = Arc::new(Worker { request_start: Mutex::default(), timer: 2 });
+        let mut fired = Vec::new();
+        time_out_overdue(&[running, idle], start + after, Duration::from_secs(1), |timer| fired.push(timer));
+        fired
+    }
+
+    #[test]
+    fn a_request_is_timed_out_once_it_ran_its_request_timeout() {
+        let fired =
+            [Duration::from_millis(999), Duration::from_secs(1), Duration::from_millis(1001)].map(timed_out_after);
+
+        assert_eq!(fired, [vec![], vec![1], vec![1]]);
     }
 
     #[test]

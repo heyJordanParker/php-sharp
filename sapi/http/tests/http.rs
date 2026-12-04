@@ -400,17 +400,54 @@ fn a_worker_that_cannot_start_answers_500_and_serves_after_a_good_compile() {
     assert_eq!((served.status, served.body.as_str()), (200, "Hello from Index"));
 }
 
-/// A project whose front controller answers "Hello", compiled with `server`, the `[server]` table of its mago.toml.
+/// The PHP functions the front controller of `project_serving_with` calls.
+const PHP: &str = "namespace App;\n\nimport Sharp.Interop.Import;\n\ninternal static class Php\n{\n    \
+                   [Import(\"set_time_limit\")]\n    internal static bool limit(int seconds);\n\n    \
+                   [Import(\"microtime\")]\n    internal static string|float now(bool asFloat);\n}\n";
+
+/// A front controller that answers "Hello". With `?spin` it loops 5 s first, and with `?limit` it calls
+/// `set_time_limit(1)` and loops 2 s, then answers what the call returned.
+const SPINNING: &str = r#"namespace App;
+
+import Sharp.Interop.PhpGlobals;
+import Sharp.Interop.Superglobal;
+import Sharp.IO.Console;
+
+public class Index
+{
+    public Index(private Console console, private PhpGlobals globals) { }
+
+    public void main()
+    {
+        if (this.globals.read(Superglobal.Get, "limit") is string) {
+            const limited = Php.limit(1) ? "true" : "false";
+            this.spin(2.0);
+            this.console.write(`set_time_limit ${limited}`);
+        } else {
+            if (this.globals.read(Superglobal.Get, "spin") is string) {
+                this.spin(5.0);
+            }
+            this.console.write("Hello");
+        }
+    }
+
+    // Loops until `seconds` of wall time passed.
+    private void spin(float seconds)
+    {
+        const start = this.now();
+        let elapsed = 0.0;
+        while (elapsed < seconds) {
+            elapsed = this.now() - start;
+        }
+    }
+
+    private float now() => Php.now(true) is float time ? time : 0.0;
+}
+"#;
+
+/// A project whose front controller is SPINNING, compiled with `server`, the `[server]` table of its mago.toml.
 fn project_serving_with(name: &str, server: &str) -> Project {
-    let project = Project::new(
-        name,
-        &[(
-            "app/Index.sharp",
-            "namespace App;\n\nimport Sharp.IO.Console;\n\npublic class Index\n{\n    \
-             public Index(private Console console) { }\n\n    \
-             public void main()\n    {\n        this.console.write(\"Hello\");\n    }\n}\n",
-        )],
-    );
+    let project = Project::new(name, &[("app/Php.sharp", PHP), ("app/Index.sharp", SPINNING)]);
     project.write("mago.toml", &format!("[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[server]\n{server}"));
     project.compile();
     project
@@ -438,6 +475,30 @@ fn the_listen_flag_overrides_the_server_table_s_listen() {
 
     assert_ne!(server.address, "127.0.0.1:1");
     assert_eq!((served.status, served.body.as_str()), (200, "Hello"));
+}
+
+#[test]
+fn a_request_past_its_timeout_answers_504() {
+    let project = project_serving_with("request-timeout", "request-timeout = 1\n");
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+
+    let start = Instant::now();
+    let replies = server.get_each(&["/?spin", "/"]);
+    let timed_out = start.elapsed();
+
+    let replies: Vec<_> = replies.iter().map(|reply| (reply.status, reply.body.as_str())).collect();
+    assert_eq!(replies, [(504, ""), (200, "Hello")]);
+    assert!(timed_out < Duration::from_secs(2), "the requests took {timed_out:?}");
+}
+
+#[test]
+fn set_time_limit_changes_nothing_in_php_http() {
+    let project = project_serving_with("time-limit", "");
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+
+    let limited = server.get("/?limit", &[]);
+
+    assert_eq!((limited.status, limited.body.as_str()), (200, "set_time_limit false"));
 }
 
 #[test]

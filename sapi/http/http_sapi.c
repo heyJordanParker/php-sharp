@@ -13,6 +13,7 @@
 #include <php_output.h>
 #include <php_variables.h>
 #include <sapi/embed/php_embed.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -720,6 +721,17 @@ static int load_front_controller(void) {
 /* Whether the worker's PHP request is open: started, with the front controller loaded. */
 static __thread bool request_open;
 
+/* The worker's request timer, which the server's heartbeat fires from its own thread once a request runs past
+ * request-timeout: whether it fired, and the worker's EG(timed_out) and EG(vm_interrupt), which the engine reads as it
+ * reads PHP's own timer, ending the request through zend_timeout. */
+typedef struct {
+  atomic_bool fired;
+  zend_atomic_bool *timed_out;
+  zend_atomic_bool *vm_interrupt;
+} http_timer;
+
+static __thread http_timer timer;
+
 /* Starts the worker's PHP request. A start whose load fails ends the PHP request it started, so the next one starts
  * from nothing, and what PHP printed meanwhile, such as the report of a unit out of date or refused, goes to stderr
  * instead of a response. */
@@ -753,20 +765,49 @@ static void respond_empty(http_response *response, int status) {
   response->body_len = 0;
 }
 
-/* On each worker thread as it starts: its own PHP context, and the PHP request it keeps open. Whether that request is
- * open: a worker whose start fails starts it again on its next request. */
+/* On each worker thread as it starts: its own PHP context, its request timer, and the PHP request it keeps open. The
+ * worker's max_execution_time, which the embed SAPI's INI sets to 0, can't change at run time, so set_time_limit and
+ * ini_set return false, as on any system-only setting. Whether that request is open: a worker whose start fails starts
+ * it again on its next request. */
 bool http_worker_start(void) {
   ts_resource_ex(0, NULL);
   ZEND_TSRMLS_CACHE_UPDATE();
+  timer.timed_out = &EG(timed_out);
+  timer.vm_interrupt = &EG(vm_interrupt);
+  zend_ini_entry *time_limit = zend_hash_str_find_ptr(EG(ini_directives), ZEND_STRL("max_execution_time"));
+  if (time_limit) {
+    time_limit->modifiable = ZEND_INI_SYSTEM;
+  }
   request_open = open_request();
   return request_open;
+}
+
+/* The calling worker's request timer, which http_time_out takes. */
+void *http_worker_timer(void) { return &timer; }
+
+/* Before the calling worker's request starts: its timer unfired, and the engine's flags it set cleared. */
+void http_timer_reset(void) {
+  if (atomic_exchange(&timer.fired, false)) {
+    zend_atomic_bool_store(timer.timed_out, false);
+    zend_atomic_bool_store(timer.vm_interrupt, false);
+  }
+}
+
+/* From the server's heartbeat: fires `worker_timer`, a worker's http_worker_timer, whose request ran past
+ * request-timeout, by setting the flags PHP's own timer sets. */
+void http_time_out(void *worker_timer) {
+  http_timer *fired = worker_timer;
+  atomic_store(&fired->fired, true);
+  zend_atomic_bool_store(fired->timed_out, true);
+  zend_atomic_bool_store(fired->vm_interrupt, true);
 }
 
 /* One HTTP request: the worker's PHP request started first when it isn't open, the last request's superglobals
  * released, the request's startup, the front controller's main in a scope of its own, spec section 32, then the
  * request's shutdown. An exit, an uncaught throw, a fatal error or the memory budget ends the worker's PHP request, so
  * the next request starts a new one and finds clean state. The response is what the request sent, or a 500 when such
- * an end sent nothing, or when the worker's PHP request fails to start. A panic, the uncaught throw, fatal error or
+ * an end sent nothing, or when the worker's PHP request fails to start, and a 504 for an end that sent nothing because
+ * the request ran past request-timeout. A panic, the uncaught throw, fatal error or
  * memory budget that ends a program with 101 as spec section 27 says, answers 500 with an empty body unless the request
  * flushed its response, and its report goes to stderr only. Returns whether the worker's PHP request is open after it. */
 bool http_handle(const http_request *request, http_response *response) {
@@ -823,7 +864,7 @@ bool http_handle(const http_request *request, http_response *response) {
   smart_str_0(&response_headers);
   smart_str_0(&response_body);
   bool sent = response_flushed || (response_body.s && ZSTR_LEN(response_body.s) > 0);
-  response->status = ended && !sent ? 500 : response_status;
+  response->status = ended && !sent ? (atomic_load(&timer.fired) ? 504 : 500) : response_status;
   response->headers = response_headers.s ? ZSTR_VAL(response_headers.s) : "";
   response->headers_len = response_headers.s ? ZSTR_LEN(response_headers.s) : 0;
   response->body = response_body.s ? ZSTR_VAL(response_body.s) : "";
