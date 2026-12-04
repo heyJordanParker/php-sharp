@@ -586,7 +586,9 @@ fn installed(cache: &Path, elan: Option<&Path>) -> Option<Lake> {
     let toolchain = TOOLCHAIN.trim().replace('/', "--").replace(':', "---");
     let elan = elan.map(|elan| elan.join("toolchains").join(toolchain));
 
-    own.into_iter().chain(elan).map(|lean| Lake { lean }).find(|lake| lake.program().is_file())
+    // A law reads Lean's own modules from `lib/lean` and runs none of the toolchain's programs, so a Lean with no
+    // `bin/lake`, as the sharp/docker image's `test` target, is one a law runs on.
+    own.into_iter().chain(elan).find(|lean| lean.join("lib").join("lean").is_dir()).map(|lean| Lake { lean })
 }
 
 /// The folder elan installs toolchains into, in `environment`: `$ELAN_HOME`, else `.elan` in `$HOME`.
@@ -1065,6 +1067,7 @@ mod tests {
 
         let lake = Lake { lean: lean.to_path_buf() };
         fs::create_dir_all(lean.join("bin"))?;
+        fs::create_dir_all(lean.join("lib").join("lean"))?;
         fs::write(lake.program(), script)?;
         fs::set_permissions(lake.program(), fs::Permissions::from_mode(0o755))?;
 
@@ -1334,6 +1337,20 @@ mod tests {
             assert_eq!(installed(cache.path(), Some(elan.path())).map(|lake| lake.lean), Some(own.clone()));
             assert_eq!(installed(cache.path(), None).map(|lake| lake.lean), Some(own));
         }
+
+        Ok(())
+    }
+
+    /// A law reads Lean's own modules from the toolchain's `lib/lean` and runs none of its programs, so a toolchain
+    /// that holds `lib/lean` and no `bin/lake`, as the sharp/docker image's `test` target does, is one a law runs on.
+    #[test]
+    fn a_toolchain_with_lean_s_modules_and_no_lake_is_one_a_law_runs_on() -> io::Result<()> {
+        let cache = tempfile::tempdir()?;
+        let elan = tempfile::tempdir()?;
+        let pinned = elan.path().join("toolchains/leanprover--lean4---v4.34.1");
+        fs::create_dir_all(pinned.join("lib/lean"))?;
+
+        assert_eq!(installed(cache.path(), Some(elan.path())).map(|lake| lake.lean), Some(pinned));
 
         Ok(())
     }

@@ -605,6 +605,8 @@ jobs:
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
       GOLANG_IMAGE: ghcr.io/heyjordanparker/golang:1.27-trixie
+      # The test target of sharp/docker's image: the Lean a law reads, with no Rust or Go, which no test runs.
+      SHARP_IMAGE: test
     steps:
       # As CHANGES' checkout explains. benchmark/speed.php generates its projects with benchmark/c2k.php, the law
       # corpus's from benchmark/laws, installs sharp/composer in them, and runs in the sharp/docker image, which
@@ -690,6 +692,8 @@ jobs:
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
       GOLANG_IMAGE: ghcr.io/heyjordanparker/golang:1.27-trixie
+      # The test target of sharp/docker's image: the Lean a law reads, with no Rust or Go, which no test runs.
+      SHARP_IMAGE: test
     steps:
       - name: git checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -752,6 +756,8 @@ jobs:
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
       GOLANG_IMAGE: ghcr.io/heyjordanparker/golang:1.27-trixie
+      # The test target of sharp/docker's image: the Lean a law reads, with no Rust or Go, which no test runs.
+      SHARP_IMAGE: test
     steps:
       # As CHANGES' checkout explains. The test binaries read their fixtures under sharp/mago and sharp/composer's
       # library, and mago's outline test outlines one file of the PHP# suite. sharp/bin/test slices them by
@@ -869,6 +875,8 @@ jobs:
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
       GOLANG_IMAGE: ghcr.io/heyjordanparker/golang:1.27-trixie
+      # The test target of sharp/docker's image: the Lean a law reads, with no Rust or Go, which no test runs.
+      SHARP_IMAGE: test
     steps:
       - name: git checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
