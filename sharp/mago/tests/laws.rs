@@ -690,22 +690,16 @@ fn a_law_reaches_an_enum_s_cases_in_declaration_order() {
             "namespace App.Auth;\n\npublic enum Level\n{{\n    case Low;\n    case Mid;\n    case High;\n\n    public static Level lowest() => match (Level.cases()) {{\n        [Level first, ...List<Level> rest] => first,\n        default => Level.High,\n    }};\n\n    law lowestIsDeclaredFirst(int unused) => {claim};\n}}\n"
         )
     };
-    let directory = library_project(&[(
-        "app/Auth/Level.sharp",
-        &level("Level.lowest() == Level.Low && Level.cases().count() == 3"),
-    )]);
+    let mut files =
+        vec![("app/Auth/Level.sharp".to_owned(), level("Level.lowest() == Level.Low && Level.cases().count() == 3"))];
+    files.extend(apart("Breaking", &[("app/Auth/Level.sharp", &level("Level.lowest() == Level.High"))]));
+    let directory = library_project(&borrowed(&files));
     let root = directory.path();
 
     let output = compile(root);
 
-    assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Auth/Level.sharp").exists());
-
-    let directory = library_project(&[("app/Auth/Level.sharp", &level("Level.lowest() == Level.High"))]);
-
-    let output = compile(directory.path());
-
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert_file_proven(root, &output, "app/Auth/Level.sharp");
     assert!(
         printed(&output).contains(
             "error[law-unproven]: law lowestIsDeclaredFirst is not proven\n = still to show: Level.lowest() == Level.High\n"
@@ -726,29 +720,28 @@ fn backed_status(laws: &str) -> String {
 /// the engine does, and its `tryFrom`, the case or `null`. A false law over either is not proven.
 #[test]
 fn a_law_reaches_a_backed_enum_s_from_and_try_from() {
-    let directory = lawful_project(&[(
-        "app/Shop/Status.sharp",
-        &backed_status(
+    let refused = [
+        ("fromOpenIsPaid", "Status.from(\"open\") == Status.Paid"),
+        ("tryFromOfPaidIsNull", "Status.tryFrom(\"paid\") == null"),
+    ];
+    let mut files = vec![(
+        "app/Shop/Status.sharp".to_owned(),
+        backed_status(
             "law fromValueGivesTheCase(Status s) => Status.from(s.value) == s;\n    law tryFromOfAnUnknownValueIsNull(int unused) => Status.tryFrom(\"lost\") == null;",
         ),
-    )]);
+    )];
+    for (law, claim) in refused {
+        let status = backed_status(&format!("law {law}(int unused) => {claim};"));
+        files.extend(apart(&format!("Breaking{}", files.len()), &[("app/Shop/Status.sharp", &status)]));
+    }
+    let directory = lawful_project(&borrowed(&files));
     let root = directory.path();
 
     let output = compile(root);
 
-    assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Shop/Status.sharp").exists());
-
-    for (law, claim) in [
-        ("fromOpenIsPaid", "Status.from(\"open\") == Status.Paid"),
-        ("tryFromOfPaidIsNull", "Status.tryFrom(\"paid\") == null"),
-    ] {
-        let directory =
-            lawful_project(&[("app/Shop/Status.sharp", &backed_status(&format!("law {law}(int unused) => {claim};")))]);
-
-        let output = compile(directory.path());
-
-        assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert_file_proven(root, &output, "app/Shop/Status.sharp");
+    for (law, claim) in refused {
         assert!(
             printed(&output)
                 .contains(&format!("error[law-unproven]: law {law} is not proven\n = still to show: {claim}\n")),
@@ -848,24 +841,19 @@ fn a_machine_s_invariant_holds_on_the_case_each_move_starts_from() {
             "namespace App;\n\npublic machine Counter\n{{\n    case Idle {{ public Counter.Counting start() => Counter.Counting(1); }}\n    case Counting(int n) {{ public Counter step() => this.n >= 2 ? Counter.Done : Counter.Counting(this.n + 1); }}\n    final case Done;\n    public static Counter.Idle idle() => Counter.Idle;\n    {law}\n}}\n"
         )
     };
-    let directory = lawful_project(&[(
-        "app/Counter.sharp",
-        &counter("law aCountIsOneOrTwo(Counter.Counting counting) => counting.n >= 1 && counting.n <= 2;"),
-    )]);
+    let one = counter("law aCountIsOne(Counter.Counting counting) => counting.n == 1;");
+    let mut files = vec![(
+        "app/Counter.sharp".to_owned(),
+        counter("law aCountIsOneOrTwo(Counter.Counting counting) => counting.n >= 1 && counting.n <= 2;"),
+    )];
+    files.extend(apart("Breaking", &[("app/Counter.sharp", &one)]));
+    let directory = lawful_project(&borrowed(&files));
+    let root = directory.path();
 
-    let output = compile(directory.path());
-
-    assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(directory.path(), "app/Counter.sharp").exists());
-
-    let directory = lawful_project(&[(
-        "app/Counter.sharp",
-        &counter("law aCountIsOne(Counter.Counting counting) => counting.n == 1;"),
-    )]);
-
-    let output = compile(directory.path());
+    let output = compile(root);
 
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert_file_proven(root, &output, "app/Counter.sharp");
     assert!(
         printed(&output).contains(
             "error[law-unproven]: `aCountIsOne` breaks after `idle() → Idle`, `start() → Counting(n: 1)`, `step() → Counting(n: 2)`\n"
@@ -906,49 +894,29 @@ fn run(extra: &str) -> String {
 /// value of the machine.
 #[test]
 fn an_entry_point_keeps_a_machine_s_invariant_from_the_value_it_takes() {
-    let directory = library_project(&[(
-        "app/Runs/Run.sharp",
-        &run(
-            "public static Run at(Run status, Instant now) => status is Run.Open open ? (now >= open.idleAt ? Run.Idle(open.ids) : open) : status;",
-        ),
-    )]);
+    let keeps = run(
+        "public static Run at(Run status, Instant now) => status is Run.Open open ? (now >= open.idleAt ? Run.Idle(open.ids) : open) : status;",
+    );
+    let breaks = run(
+        "public static Run at(Run status, Instant now) => status is Run.Open open ? (now >= open.idleAt ? Run.Idle(open.ids) : Run.Open([], now)) : status;",
+    );
+    let empty = run("public static Run.Open empty(Instant t) => Run.Open([], t);");
+    let mut files = vec![("app/Runs/Run.sharp".to_owned(), keeps)];
+    files.extend(apart("Breaks", &[("app/Runs/Run.sharp", &breaks)]));
+    files.extend(apart("Empty", &[("app/Runs/Run.sharp", &empty)]));
+    let directory = library_project(&borrowed(&files));
+    let root = directory.path();
 
-    let output = compile(directory.path());
-
-    assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(directory.path(), "app/Runs/Run.sharp").exists());
-
-    let directory = library_project(&[(
-        "app/Runs/Run.sharp",
-        &run(
-            "public static Run at(Run status, Instant now) => status is Run.Open open ? (now >= open.idleAt ? Run.Idle(open.ids) : Run.Open([], now)) : status;",
-        ),
-    )]);
-
-    let output = compile(directory.path());
+    let output = compile(root);
 
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
-    assert!(
-        printed(&output).contains(
-            "error[law-unproven]: `anOpenRunHoldsAnId` breaks after `at(status, now)`\n = when status is Run.Open, still to show: open.ids.count() > 0\n"
-        ),
-        "{}",
-        printed(&output)
-    );
-
-    let directory =
-        library_project(&[("app/Runs/Run.sharp", &run("public static Run.Open empty(Instant t) => Run.Open([], t);"))]);
-
-    let output = compile(directory.path());
-
-    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
-    assert!(
-        printed(&output).contains(
-            "error[law-unproven]: `anOpenRunHoldsAnId` breaks after `empty(t)`\n = still to show: open.ids.count() > 0\n"
-        ),
-        "{}",
-        printed(&output)
-    );
+    assert_file_proven(root, &output, "app/Runs/Run.sharp");
+    for refusal in [
+        "error[law-unproven]: `anOpenRunHoldsAnId` breaks after `at(status, now)`\n = when status is Run.Open, still to show: open.ids.count() > 0\n",
+        "error[law-unproven]: `anOpenRunHoldsAnId` breaks after `empty(t)`\n = still to show: open.ids.count() > 0\n",
+    ] {
+        assert!(printed(&output).contains(refusal), "{}", printed(&output));
+    }
 }
 
 /// `App.Count`, a machine whose `Counting` case holds a count its invariant keeps positive, which `start` builds as
@@ -965,21 +933,16 @@ fn count(moves: &str) -> String {
 /// the moves that break it.
 #[test]
 fn a_trace_takes_only_values_of_a_machine_that_keep_its_invariants() {
-    let directory = lawful_project(&[("app/Count.sharp", &count(""))]);
+    let down = count("        public Count.Counting down() => Count.Counting(this.n - 1);\n");
+    let mut files = vec![("app/Count.sharp".to_owned(), count(""))];
+    files.extend(apart("Breaking", &[("app/Count.sharp", &down)]));
+    let directory = lawful_project(&borrowed(&files));
+    let root = directory.path();
 
-    let output = compile(directory.path());
-
-    assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(directory.path(), "app/Count.sharp").exists());
-
-    let directory = lawful_project(&[(
-        "app/Count.sharp",
-        &count("        public Count.Counting down() => Count.Counting(this.n - 1);\n"),
-    )]);
-
-    let output = compile(directory.path());
+    let output = compile(root);
 
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert_file_proven(root, &output, "app/Count.sharp");
     assert!(
         printed(&output).contains(
             "error[law-unproven]: `positive` breaks after `start() → Counting(n: 1)`, `down() → Counting(n: 0)`\n"
@@ -1016,20 +979,16 @@ fn a_machine_s_invariant_holds_from_every_invariant_of_the_case_a_move_starts_fr
             "app/Climb.sharp",
             "namespace App;\n\npublic machine Climb\n{\n    case Counting(int n)\n    {\n        public Climb.Counting up() => Climb.Counting(this.n + 1);\n\n        public Climb.Done stop() => Climb.Done;\n    }\n\n    final case Done;\n\n    public static Climb.Counting start() => Climb.Counting(1);\n\n    law positive(Climb.Counting counting) => counting.n > 0;\n\n    law nonZero(Climb.Counting counting) => counting.n != 0;\n}\n",
         ),
+        ("app/Breaking/Trail.sharp", &apart("Breaking", &[("app/Trail.sharp", &trail("Trail.Done([])"))])[0].1),
     ]);
+    let root = directory.path();
 
-    let output = compile(directory.path());
-
-    assert!(output.status.success(), "{}", printed(&output));
-    for file in ["app/Trail.sharp", "app/Tally.sharp", "app/Ledger.sharp", "app/Climb.sharp"] {
-        assert!(compiled(directory.path(), file).exists(), "{file}");
-    }
-
-    let directory = library_project(&[("app/Trail.sharp", &trail("Trail.Done([])"))]);
-
-    let output = compile(directory.path());
+    let output = compile(root);
 
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    for file in ["app/Trail.sharp", "app/Tally.sharp", "app/Ledger.sharp", "app/Climb.sharp"] {
+        assert_file_proven(root, &output, file);
+    }
     assert!(
         printed(&output).contains(
             "error[law-unproven]: `doneHoldsOne` breaks after `start(id: 0) → Open(ids: …)`, `finish() → Done(ids: …)`\n"
@@ -1258,19 +1217,28 @@ fn a_law_reads_an_abstract_property_through_its_reader_and_a_subclass_s_own_valu
 
 /// `app/Shop/OrderStatus.sharp`, a sealed family of the states `Pending` and `Paid`, whose `Pending` states `laws`.
 fn order_states(laws: &str) -> tempfile::TempDir {
-    lawful_project(&[
-        ("app/Shop/OrderStatus.sharp", "namespace App.Shop;\n\npublic sealed interface OrderStatus\n{\n}\n"),
+    lawful_project(&borrowed(&order_state_files(laws)))
+}
+
+/// The files of `order_states`.
+fn order_state_files(laws: &str) -> Vec<(String, String)> {
+    vec![
         (
-            "app/Shop/Paid.sharp",
-            "namespace App.Shop;\n\npublic class Paid : OrderStatus\n{\n    public Paid(public int paidAt { get; }) { }\n}\n",
+            "app/Shop/OrderStatus.sharp".to_owned(),
+            "namespace App.Shop;\n\npublic sealed interface OrderStatus\n{\n}\n".to_owned(),
         ),
         (
-            "app/Shop/Pending.sharp",
-            &format!(
+            "app/Shop/Paid.sharp".to_owned(),
+            "namespace App.Shop;\n\npublic class Paid : OrderStatus\n{\n    public Paid(public int paidAt { get; }) { }\n}\n"
+                .to_owned(),
+        ),
+        (
+            "app/Shop/Pending.sharp".to_owned(),
+            format!(
                 "namespace App.Shop;\n\npublic class Pending : OrderStatus\n{{\n    public static Pending initial() => new Pending();\n    public static OrderStatus start() => new Pending();\n    public Paid pay(int at) => new Paid(at);\n    public OrderStatus settle(int at) => new Paid(at);\n\n    {laws}\n}}\n"
             ),
         ),
-    ])
+    ]
 }
 
 /// Spec section 28: a law reads a sealed family as the closed set of its implementers, so a type test over it, as an
@@ -1279,22 +1247,19 @@ fn order_states(laws: &str) -> tempfile::TempDir {
 /// another class is the checker's own error before any law runs.
 #[test]
 fn compile_proves_a_law_over_a_sealed_family_s_type_tests_and_its_states_data() {
-    let directory = order_states(
+    let mut files = order_state_files(
         "law startsPending(int unused) => Pending.initial() is Pending && Pending.start() is Pending;\n    law payKeepsTime(Pending p, int at) => p.pay(at).paidAt == at;\n    law settleKeepsTime(Pending p, int at) => p.settle(at) is Paid paid ? paid.paidAt == at : false;\n    law settleIsNoLongerPending(Pending p, int at) => match (p.settle(at)) {\n        Pending pending => false,\n        Paid paid => paid.paidAt == at,\n    };",
     );
+    let paid = order_state_files("law startIsPaid(int unused) => Pending.start() is Paid;");
+    files.extend(apart("Breaking", &borrowed(&paid)));
+    let directory = lawful_project(&borrowed(&files));
     let root = directory.path();
 
     let output = compile(root);
 
-    assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Shop/Pending.sharp").exists());
-    assert_eq!(source_lean_files(root), Vec::<PathBuf>::new());
-
-    let directory = order_states("law startIsPaid(int unused) => Pending.start() is Paid;");
-
-    let output = compile(directory.path());
-
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert_file_proven(root, &output, "app/Shop/Pending.sharp");
+    assert_eq!(source_lean_files(root), Vec::<PathBuf>::new());
     assert!(
         printed(&output).contains(
             "error[law-unproven]: law startIsPaid is not proven\n = still to show: Pending.start() is Paid\n"
@@ -1465,32 +1430,38 @@ fn a_law_reasons_about_a_machine_value_s_case_tests_and_equality() {
         )
     };
     let toggle = "namespace App;\n\npublic machine Lamp\n{\n    case Off { public Lamp.On turnOn() => Lamp.On; }\n    case On { public Lamp.Off turnOff() => Lamp.Off; }\n    public static Lamp.Off enter() => Lamp.Off;\n    law turningOnLightsTheLamp() => Lamp.enter().turnOn() == Lamp.On;\n}\n";
-    for (name, source) in [
+    let proven = [
         (
+            "Lights",
             "app/Lamp.sharp",
             lamp(
                 "law turningOnLights() => Lamp.off().turnOn().lit();\n    law turningOnLightsTheLamp() => Lamp.off().turnOn() == Lamp.On;",
             ),
         ),
-        ("app/Lamp.sharp", toggle.to_owned()),
-        ("app/Walk.sharp", walk("law roundTrip() => Walk.enter().go().back() == Walk.enter();")),
-    ] {
-        let directory = lawful_project(&[(name, &source)]);
-
-        let output = compile(directory.path());
-
-        assert!(output.status.success(), "{}", printed(&output));
-        assert!(compiled(directory.path(), name).exists());
+        ("Toggle", "app/Lamp.sharp", toggle.to_owned()),
+        ("Round", "app/Walk.sharp", walk("law roundTrip() => Walk.enter().go().back() == Walk.enter();")),
+    ];
+    let refused = [
+        ("Dark", "app/Lamp.sharp", lamp("law dark() => Lamp.off().turnOn().lit() == false;"), "dark"),
+        ("Wrong", "app/Walk.sharp", walk("law wrong() => Walk.enter().go() == Walk.enter();"), "wrong"),
+    ];
+    let mut files = Vec::new();
+    for (part, name, source) in &proven {
+        files.extend(apart(part, &[(*name, source.as_str())]));
     }
-    for (name, source, law) in [
-        ("app/Lamp.sharp", lamp("law dark() => Lamp.off().turnOn().lit() == false;"), "dark"),
-        ("app/Walk.sharp", walk("law wrong() => Walk.enter().go() == Walk.enter();"), "wrong"),
-    ] {
-        let directory = lawful_project(&[(name, &source)]);
+    for (part, name, source, _) in &refused {
+        files.extend(apart(part, &[(*name, source.as_str())]));
+    }
+    let directory = lawful_project(&borrowed(&files));
+    let root = directory.path();
 
-        let output = compile(directory.path());
+    let output = compile(root);
 
-        assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    for (part, name, _) in &proven {
+        assert_file_proven(root, &output, &name.replacen("app/", &format!("app/{part}/"), 1));
+    }
+    for (_, _, _, law) in refused {
         assert!(
             printed(&output).contains(&format!("error[law-unproven]: law {law} is not proven\n")),
             "{}",
@@ -1511,44 +1482,54 @@ fn a_law_reasons_about_a_type_test_inside_or_and_not() {
     };
     let lamp = "namespace App;\n\npublic machine Lamp\n{\n    case Off { public Lamp.On turnOn() => Lamp.On; }\n    final case On;\n    public static Lamp off() => Lamp.Off;\n    public bool known() => this is Lamp.Off or Lamp.On;\n    law offIsKnown() => Lamp.off().known();\n}\n";
     let count = "namespace App;\n\npublic class Count\n{\n    public static int few(List<int> xs) => xs is [] or [int] ? 1 : 2;\n    law oneIsFew(int x) => Count.few([x]) == 1;\n    law twoAreMany(int x) => Count.few([x, x]) == 2;\n}\n";
-    let signals = |light: String| {
-        lawful_project(&[
-            ("app/Signal.sharp", "namespace App;\n\npublic sealed interface Signal\n{\n}\n"),
-            ("app/Go.sharp", "namespace App;\n\npublic class Go : Signal\n{\n}\n"),
-            (
-                "app/Stop.sharp",
-                "namespace App;\n\npublic class Stop : Signal\n{\n    public Stop(public string reason { get; }) { }\n}\n",
-            ),
-            ("app/Wait.sharp", "namespace App;\n\npublic class Wait : Signal\n{\n}\n"),
-            ("app/Light.sharp", &light),
-            ("app/Lamp.sharp", lamp),
-            ("app/Count.sharp", count),
-        ])
+    let signals = |part: &str, light: String| {
+        apart(
+            part,
+            &[
+                ("app/Signal.sharp", "namespace App;\n\npublic sealed interface Signal\n{\n}\n"),
+                ("app/Go.sharp", "namespace App;\n\npublic class Go : Signal\n{\n}\n"),
+                (
+                    "app/Stop.sharp",
+                    "namespace App;\n\npublic class Stop : Signal\n{\n    public Stop(public string reason { get; }) { }\n}\n",
+                ),
+                ("app/Wait.sharp", "namespace App;\n\npublic class Wait : Signal\n{\n}\n"),
+                ("app/Light.sharp", &light),
+                ("app/Lamp.sharp", lamp),
+                ("app/Count.sharp", count),
+            ],
+        )
     };
     let or = "match (signal) {\n            Go => Light.Red(now),\n            Stop or Wait => this,\n        }";
     let not = "signal is not Go ? this : Light.Red(now)";
-    for light in [
+    let mut files = Vec::new();
+    files.extend(signals(
+        "Or",
         light(or, "law stopKeeps(int now) => Light.enter(1).answer(new Stop(\"r\"), now).at == 1;"),
+    ));
+    files.extend(signals(
+        "Not",
         light(not, "law waitKeeps(int now) => Light.enter(1).answer(new Wait(), now).at == 1;"),
-    ] {
-        let directory = signals(light);
+    ));
+    files.extend(signals(
+        "OrMoves",
+        light(or, "law waitMoves(int now) => Light.enter(1).answer(new Wait(), now).at == now;"),
+    ));
+    files.extend(signals(
+        "NotMoves",
+        light(not, "law stopMoves(int now) => Light.enter(1).answer(new Stop(\"r\"), now).at == now;"),
+    ));
+    let directory = lawful_project(&borrowed(&files));
+    let root = directory.path();
 
-        let output = compile(directory.path());
+    let output = compile(root);
 
-        assert!(output.status.success(), "{}", printed(&output));
-        for name in ["app/Light.sharp", "app/Lamp.sharp", "app/Count.sharp"] {
-            assert!(compiled(directory.path(), name).exists(), "{name}");
+    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    for part in ["Or", "Not"] {
+        for name in ["Light", "Lamp", "Count"] {
+            assert_file_proven(root, &output, &format!("app/{part}/{name}.sharp"));
         }
     }
-    for (light, law) in [
-        (light(or, "law waitMoves(int now) => Light.enter(1).answer(new Wait(), now).at == now;"), "waitMoves"),
-        (light(not, "law stopMoves(int now) => Light.enter(1).answer(new Stop(\"r\"), now).at == now;"), "stopMoves"),
-    ] {
-        let directory = signals(light);
-
-        let output = compile(directory.path());
-
-        assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    for law in ["waitMoves", "stopMoves"] {
         assert!(
             printed(&output).contains(&format!("error[law-unproven]: law {law} is not proven\n")),
             "{}",
@@ -1568,26 +1549,19 @@ fn a_law_reasons_about_a_union_of_one_machine_s_cases() {
         )
     };
 
-    let directory = lawful_project(&[(
-        "app/Counter.sharp",
-        &counter(
-            "law twoCount() => Counter.start(2).step() is Counter.Counting;\n    law oneIsDone() => Counter.start(1).step() is Counter.Done;",
-        ),
-    )]);
+    let counts = counter(
+        "law twoCount() => Counter.start(2).step() is Counter.Counting;\n    law oneIsDone() => Counter.start(1).step() is Counter.Done;",
+    );
+    let breaking = counter("law oneCounts() => Counter.start(1).step() is Counter.Counting;");
+    let mut files = vec![("app/Counter.sharp".to_owned(), counts)];
+    files.extend(apart("Breaking", &[("app/Counter.sharp", &breaking)]));
+    let directory = lawful_project(&borrowed(&files));
+    let root = directory.path();
 
-    let output = compile(directory.path());
-
-    assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(directory.path(), "app/Counter.sharp").exists());
-
-    let directory = lawful_project(&[(
-        "app/Counter.sharp",
-        &counter("law oneCounts() => Counter.start(1).step() is Counter.Counting;"),
-    )]);
-
-    let output = compile(directory.path());
+    let output = compile(root);
 
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert_file_proven(root, &output, "app/Counter.sharp");
     assert!(printed(&output).contains("error[law-unproven]: law oneCounts is not proven\n"), "{}", printed(&output));
 }
 
@@ -1603,25 +1577,20 @@ fn a_law_follows_a_value_typed_as_a_union_of_one_machine_s_cases() {
     };
     let gate = "namespace App;\n\ninternal machine Gate\n{\n    case Open { internal Gate.Shut|Gate.Gone close(bool forever) => forever ? Gate.Gone : Gate.Shut; }\n    case Shut { internal Gate.Open open() => Gate.Open; }\n    final case Gone;\n    internal static Gate.Open enter() => Gate.Open;\n    law shutReopens() => Gate.enter().close(false) is Gate.Shut s ? s.open() is Gate.Open : false;\n}\n";
 
-    let directory = lawful_project(&[
-        ("app/Step.sharp", &step("law twoMovesReachC() => Step.enter().go(true).go(true) is Step.C;")),
-        ("app/Gate.sharp", gate),
-    ]);
+    let waits = step("law twoWaitsReachC() => Step.enter().go(false).go(false) is Step.C;");
+    let mut files = vec![
+        ("app/Step.sharp".to_owned(), step("law twoMovesReachC() => Step.enter().go(true).go(true) is Step.C;")),
+        ("app/Gate.sharp".to_owned(), gate.to_owned()),
+    ];
+    files.extend(apart("Breaking", &[("app/Step.sharp", &waits)]));
+    let directory = lawful_project(&borrowed(&files));
+    let root = directory.path();
 
-    let output = compile(directory.path());
-
-    assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(directory.path(), "app/Step.sharp").exists());
-    assert!(compiled(directory.path(), "app/Gate.sharp").exists());
-
-    let directory = lawful_project(&[(
-        "app/Step.sharp",
-        &step("law twoWaitsReachC() => Step.enter().go(false).go(false) is Step.C;"),
-    )]);
-
-    let output = compile(directory.path());
+    let output = compile(root);
 
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert_file_proven(root, &output, "app/Step.sharp");
+    assert_file_proven(root, &output, "app/Gate.sharp");
     assert!(
         printed(&output).contains("error[law-unproven]: law twoWaitsReachC is not proven\n"),
         "{}",
@@ -1638,27 +1607,20 @@ fn compile_proves_a_law_that_orders_two_instants_through_their_own_comparison() 
             "namespace App.Shared;\n\nimport Sharp.Time.Instant;\n\npublic final class Schedule\n{{\n    {laws}\n}}\n"
         )
     };
-    let directory = library_project(&[(
-        "app/Shared/Schedule.sharp",
-        &schedule(
-            "law earlierSecondIsEarlier(Instant a, Instant b) when a.epochSeconds < b.epochSeconds => a < b;\n    law sameSecondByNanosecond(Instant a, Instant b) when a.epochSeconds == b.epochSeconds && a.nanosecond < b.nanosecond => a < b;",
-        ),
-    )]);
+    let ordered = schedule(
+        "law earlierSecondIsEarlier(Instant a, Instant b) when a.epochSeconds < b.epochSeconds => a < b;\n    law sameSecondByNanosecond(Instant a, Instant b) when a.epochSeconds == b.epochSeconds && a.nanosecond < b.nanosecond => a < b;",
+    );
+    let misordered =
+        schedule("law laterNanosecondIsEarlier(Instant a, Instant b) when a.nanosecond > b.nanosecond => a < b;");
+    let mut files = vec![("app/Shared/Schedule.sharp".to_owned(), ordered)];
+    files.extend(apart("Later", &[("app/Shared/Schedule.sharp", &misordered)]));
+    let directory = library_project(&borrowed(&files));
     let root = directory.path();
 
     let output = compile(root);
 
-    assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Shared/Schedule.sharp").exists());
-
-    let directory = library_project(&[(
-        "app/Shared/Schedule.sharp",
-        &schedule("law laterNanosecondIsEarlier(Instant a, Instant b) when a.nanosecond > b.nanosecond => a < b;"),
-    )]);
-
-    let output = compile(directory.path());
-
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert_file_proven(root, &output, "app/Shared/Schedule.sharp");
     assert!(
         printed(&output).contains("error[law-unproven]: law laterNanosecondIsEarlier is not proven\n"),
         "{}",
@@ -2383,20 +2345,16 @@ fn compile_proves_a_law_that_orders_two_values_through_their_interface_s_compari
         )
     };
     let books = book("law cheaperFirst(int low, int high) when low < high => new Book(low) < new Book(high);");
-    let directory = lawful_project(&[priced, ("app/Shop/Book.sharp", &books)]);
+    let dearer = book("law dearerFirst(int low, int high) when low < high => new Book(high) < new Book(low);");
+    let mut files = apart("Cheaper", &[priced, ("app/Shop/Book.sharp", &books)]);
+    files.extend(apart("Breaking", &[priced, ("app/Shop/Book.sharp", &dearer)]));
+    let directory = lawful_project(&borrowed(&files));
     let root = directory.path();
 
     let output = compile(root);
 
-    assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Shop/Book.sharp").exists());
-
-    let books = book("law dearerFirst(int low, int high) when low < high => new Book(high) < new Book(low);");
-    let directory = lawful_project(&[priced, ("app/Shop/Book.sharp", &books)]);
-
-    let output = compile(directory.path());
-
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert_file_proven(root, &output, "app/Shop/Cheaper/Book.sharp");
     assert!(printed(&output).contains("error[law-unproven]: law dearerFirst is not proven\n"), "{}", printed(&output));
 }
 
@@ -2421,36 +2379,37 @@ fn compile_proves_a_law_whose_calls_leave_out_defaulted_arguments() {
             "namespace App.Delivery;\n\nimport Sharp.Time.Instant;\n\npublic final class Pending : DeliveryStatus\n{{\n    public Pending(public string? error {{ get; }} = null) {{ }}\n\n    public static Pending enqueued() => new Pending();\n\n    public static Pending failed(string error = \"timeout\") => new Pending(error);\n\n    public Pending postpone(string error = \"retry\") => new Pending(error);\n\n    public Done deliver(Instant at) => new Done(at);\n\n    {laws}\n}}\n"
         )
     };
-    let family = |laws: &str| {
-        library_project(&[
-            (
-                "app/Delivery/DeliveryStatus.sharp",
-                "namespace App.Delivery;\n\npublic sealed interface DeliveryStatus\n{\n}\n",
-            ),
-            ("app/Delivery/Pending.sharp", &pending(laws)),
-            (
-                "app/Delivery/Done.sharp",
-                "namespace App.Delivery;\n\nimport Sharp.Time.Instant;\n\npublic final class Done : DeliveryStatus\n{\n    internal Done(public Instant doneAt { get; }) { }\n}\n",
-            ),
-        ])
+    let family = |part: &str, laws: &str| {
+        apart(
+            part,
+            &[
+                (
+                    "app/Delivery/DeliveryStatus.sharp",
+                    "namespace App.Delivery;\n\npublic sealed interface DeliveryStatus\n{\n}\n",
+                ),
+                ("app/Delivery/Pending.sharp", &pending(laws)),
+                (
+                    "app/Delivery/Done.sharp",
+                    "namespace App.Delivery;\n\nimport Sharp.Time.Instant;\n\npublic final class Done : DeliveryStatus\n{\n    internal Done(public Instant doneAt { get; }) { }\n}\n",
+                ),
+            ],
+        )
     };
-    let directory = family(
+    let mut files = family(
+        "Defaults",
         "law deliveredAt(Instant at) => new Pending().deliver(at).doneAt == at;\n    law enqueuedHoldsNoError(int unused) => Pending.enqueued().error == null;\n    law failedTimesOut(int unused) => Pending.failed().error == \"timeout\";\n    law postponedRetries(string? held) => new Pending(held).postpone().error == \"retry\";",
     );
+    files.extend(family(
+        "Breaking",
+        "law failedHoldsNothing(int unused) => Pending.failed().error == null;\n    law deliveredAtAnother(Instant at, Instant other) => new Pending().deliver(at).doneAt == other;",
+    ));
+    let directory = library_project(&borrowed(&files));
     let root = directory.path();
 
     let output = compile(root);
 
-    assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Delivery/Pending.sharp").exists());
-
-    let directory = family(
-        "law failedHoldsNothing(int unused) => Pending.failed().error == null;\n    law deliveredAtAnother(Instant at, Instant other) => new Pending().deliver(at).doneAt == other;",
-    );
-
-    let output = compile(directory.path());
-
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert_file_proven(root, &output, "app/Delivery/Defaults/Pending.sharp");
     for law in ["failedHoldsNothing", "deliveredAtAnother"] {
         assert!(
             printed(&output).contains(&format!("error[law-unproven]: law {law} is not proven\n")),
@@ -2485,27 +2444,19 @@ fn a_law_compares_a_nullable_instant_with_eq() {
             "namespace App;\n\nimport Sharp.Time.Instant;\n\npublic struct Stamp\n{{\n    public Stamp(public Instant? at {{ get; }}) {{ }}\n\n    {laws}\n}}\n"
         )
     };
-    let directory = library_project(&[(
-        "app/Stamp.sharp",
-        &stamp(
-            "law keepsTheInstant(Instant at) => new Stamp(at).at == at;\n    law heldOnTheRight(Instant at) => at == new Stamp(at).at;\n    law keepsANullableInstant(Instant? at) => new Stamp(at).at == at;\n    law nullDiffersFromAnInstant(Instant at) => new Stamp(null).at != at;",
-        ),
-    )]);
+    let keeps = stamp(
+        "law keepsTheInstant(Instant at) => new Stamp(at).at == at;\n    law heldOnTheRight(Instant at) => at == new Stamp(at).at;\n    law keepsANullableInstant(Instant? at) => new Stamp(at).at == at;\n    law nullDiffersFromAnInstant(Instant at) => new Stamp(null).at != at;",
+    );
+    let equals = stamp("law nullEqualsAnInstant(Instant at) => new Stamp(null).at == at;");
+    let mut files = vec![("app/Stamp.sharp".to_owned(), keeps)];
+    files.extend(apart("Breaking", &[("app/Stamp.sharp", &equals)]));
+    let directory = library_project(&borrowed(&files));
     let root = directory.path();
 
     let output = compile(root);
 
-    assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Stamp.sharp").exists());
-
-    let directory = library_project(&[(
-        "app/Stamp.sharp",
-        &stamp("law nullEqualsAnInstant(Instant at) => new Stamp(null).at == at;"),
-    )]);
-
-    let output = compile(directory.path());
-
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert_file_proven(root, &output, "app/Stamp.sharp");
     assert!(
         printed(&output).contains("error[law-unproven]: law nullEqualsAnInstant is not proven\n"),
         "{}",
@@ -2522,27 +2473,19 @@ fn a_law_compares_structs_whose_field_is_a_nullable_instant() {
             "namespace App.Shared;\n\nimport Sharp.Time.Instant;\n\npublic struct Shape\n{{\n    public Shape(public Instant? closedAt {{ get; }}) {{ }}\n\n    {laws}\n}}\n"
         )
     };
-    let directory = library_project(&[(
-        "app/Shared/Shape.sharp",
-        &shape(
-            "law same(Shape shape) => shape == shape;\n    law openDiffersFromClosed(Instant at) => new Shape(null) != new Shape(at);",
-        ),
-    )]);
+    let differs = shape(
+        "law same(Shape shape) => shape == shape;\n    law openDiffersFromClosed(Instant at) => new Shape(null) != new Shape(at);",
+    );
+    let equals = shape("law openEqualsClosed(Instant at) => new Shape(null) == new Shape(at);");
+    let mut files = vec![("app/Shared/Shape.sharp".to_owned(), differs)];
+    files.extend(apart("Breaking", &[("app/Shared/Shape.sharp", &equals)]));
+    let directory = library_project(&borrowed(&files));
     let root = directory.path();
 
     let output = compile(root);
 
-    assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Shared/Shape.sharp").exists());
-
-    let directory = library_project(&[(
-        "app/Shared/Shape.sharp",
-        &shape("law openEqualsClosed(Instant at) => new Shape(null) == new Shape(at);"),
-    )]);
-
-    let output = compile(directory.path());
-
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert_file_proven(root, &output, "app/Shared/Shape.sharp");
     assert!(
         printed(&output).contains("error[law-unproven]: law openEqualsClosed is not proven\n"),
         "{}",
@@ -2570,20 +2513,18 @@ fn compile_proves_a_law_over_a_struct_whose_fields_compare_with_their_own_equali
     let same = pair(
         "law sameById(int x, int id) => new Pair(new Point(x, 0), new Label(id, \"a\")) == new Pair(new Point(x, 0), new Label(id, \"b\"));",
     );
-    let directory = lawful_project(&[point, label, ("app/Shared/Pair.sharp", &same)]);
-    let root = directory.path();
-
-    compile_succeeds(root);
-    assert!(compiled(root, "app/Shared/Pair.sharp").exists());
-
     let differs = pair(
         "law samePoint(int x, int id) => new Pair(new Point(x, 0), new Label(id, \"a\")) == new Pair(new Point(x, 1), new Label(id, \"a\"));",
     );
-    let directory = lawful_project(&[point, label, ("app/Shared/Pair.sharp", &differs)]);
+    let mut files = apart("Same", &[point, label, ("app/Shared/Pair.sharp", &same)]);
+    files.extend(apart("Breaking", &[point, label, ("app/Shared/Pair.sharp", &differs)]));
+    let directory = lawful_project(&borrowed(&files));
+    let root = directory.path();
 
-    let output = compile(directory.path());
+    let output = compile(root);
 
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert_file_proven(root, &output, "app/Shared/Same/Pair.sharp");
     assert!(printed(&output).contains("error[law-unproven]: law samePoint is not proven\n"), "{}", printed(&output));
 }
 
@@ -2603,22 +2544,18 @@ fn compile_proves_a_law_over_a_struct_that_holds_a_struct_and_over_a_class_s_own
     let badges = badge(
         "law sameWindow(Instant at) => new Window(at) == new Window(at);\n    law sameBadge(int id) => new Badge(id, \"a\") == new Badge(id, \"b\");",
     );
-    let directory = library_project(&[window, ("app/Shared/Badge.sharp", &badges)]);
+    let breaking = badge(
+        "law anyWindow(Instant at, Instant other) => new Window(at) == new Window(other);\n    law differentBadges(int id) => new Badge(id, \"a\") != new Badge(id, \"b\");",
+    );
+    let mut files = vec![(window.0.to_owned(), window.1.to_owned()), ("app/Shared/Badge.sharp".to_owned(), badges)];
+    files.extend(apart("Breaking", &[window, ("app/Shared/Badge.sharp", &breaking)]));
+    let directory = library_project(&borrowed(&files));
     let root = directory.path();
 
     let output = compile(root);
 
-    assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Shared/Badge.sharp").exists());
-
-    let badges = badge(
-        "law anyWindow(Instant at, Instant other) => new Window(at) == new Window(other);\n    law differentBadges(int id) => new Badge(id, \"a\") != new Badge(id, \"b\");",
-    );
-    let directory = library_project(&[window, ("app/Shared/Badge.sharp", &badges)]);
-
-    let output = compile(directory.path());
-
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert_file_proven(root, &output, "app/Shared/Badge.sharp");
     for law in ["anyWindow", "differentBadges"] {
         assert!(
             printed(&output).contains(&format!("error[law-unproven]: law {law} is not proven\n")),
@@ -2660,29 +2597,23 @@ fn compile_proves_a_law_over_the_fields_of_an_enum_s_data_case() {
             "namespace App.Shop;\n\npublic enum PaymentResult\n{{\n    case Paid(int amount);\n    case Declined(string reason);\n\n    public static PaymentResult charge(int amount) => amount > 0 ? PaymentResult.Paid(amount) : PaymentResult.Declined(\"empty\");\n\n    {laws}\n}}\n"
         )
     };
-    let directory = lawful_project(&[(
-        "app/Shop/PaymentResult.sharp",
-        &result(
+    let doubles = result(
+        "law chargeDoubles(int amount) => PaymentResult.charge(amount) is PaymentResult.Paid paid ? paid.amount == amount * 2 : true;",
+    );
+    let mut files = vec![(
+        "app/Shop/PaymentResult.sharp".to_owned(),
+        result(
             "law chargeKeepsAmount(int amount) => PaymentResult.charge(amount) is PaymentResult.Paid paid ? paid.amount == amount : amount <= 0;\n    law declinedGivesReason(int amount) => match (PaymentResult.charge(amount)) {\n        PaymentResult.Paid(int paid) => paid > 0,\n        PaymentResult.Declined declined => declined.reason == \"empty\",\n    };",
         ),
-    )]);
+    )];
+    files.extend(apart("Breaking", &[("app/Shop/PaymentResult.sharp", &doubles)]));
+    let directory = lawful_project(&borrowed(&files));
     let root = directory.path();
 
     let output = compile(root);
 
-    assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Shop/PaymentResult.sharp").exists());
-
-    let directory = lawful_project(&[(
-        "app/Shop/PaymentResult.sharp",
-        &result(
-            "law chargeDoubles(int amount) => PaymentResult.charge(amount) is PaymentResult.Paid paid ? paid.amount == amount * 2 : true;",
-        ),
-    )]);
-
-    let output = compile(directory.path());
-
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert_file_proven(root, &output, "app/Shop/PaymentResult.sharp");
     assert!(
         printed(&output).contains("error[law-unproven]: law chargeDoubles is not proven\n"),
         "{}",
@@ -2719,35 +2650,35 @@ fn compile_proves_a_law_over_an_interface_that_extends_equatable() {
             ),
         ]
     };
-    let compiled_with = |sealed: &str, laws: &str| {
-        let files = failures(sealed, laws);
-        let files: Vec<(&str, &str)> = files.iter().map(|(name, source)| (*name, source.as_str())).collect();
-        let directory = lawful_project(&files);
-        let output = compile(directory.path());
-
-        (directory, output)
-    };
     let keeps = "law keepsItsFailure(Failure f) => new Failed(f).failure == f;";
-    let apart = "law cardIsNoLoss(int unused) => Failed.of(Declined.Card) != Failed.of(Lost.Gone);";
+    let differ = "law cardIsNoLoss(int unused) => Failed.of(Declined.Card) != Failed.of(Lost.Gone);";
     let card = "law aFailureIsItsCase(int unused) => Failed.of(Declined.Card) == Declined.Card;";
-
-    for sealed in ["sealed ", ""] {
-        let laws = if sealed.is_empty() { keeps.to_owned() } else { format!("{keeps}\n    {apart}\n    {card}") };
-        let (directory, output) = compiled_with(sealed, &laws);
-
-        assert!(output.status.success(), "{}", printed(&output));
-        assert!(compiled(directory.path(), "app/Shop/Failed.sharp").exists());
-    }
-
-    for (sealed, law) in [
-        ("sealed ", "law anyTwoAreOne(Failure a, Failure b) => a == b;"),
-        ("sealed ", "law aFailureIsAnotherCase(int unused) => Failed.of(Declined.Card) == Declined.Fraud;"),
-        ("", apart),
+    let mut files = Vec::new();
+    for (part, sealed, laws) in [
+        ("Sealed", "sealed ", format!("{keeps}\n    {differ}\n    {card}")),
+        ("Open", "", keeps.to_owned()),
+        ("AnyTwo", "sealed ", "law anyTwoAreOne(Failure a, Failure b) => a == b;".to_owned()),
+        (
+            "Another",
+            "sealed ",
+            "law aFailureIsAnotherCase(int unused) => Failed.of(Declined.Card) == Declined.Fraud;".to_owned(),
+        ),
+        ("OpenApart", "", differ.to_owned()),
     ] {
-        let (_directory, output) = compiled_with(sealed, law);
-        let name = law.trim_start_matches("law ").split('(').next().unwrap();
+        let family = failures(sealed, &laws);
+        let family: Vec<(&str, &str)> = family.iter().map(|(name, source)| (*name, source.as_str())).collect();
+        files.extend(apart(part, &family));
+    }
+    let directory = lawful_project(&borrowed(&files));
+    let root = directory.path();
 
-        assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    let output = compile(root);
+
+    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    for part in ["Sealed", "Open"] {
+        assert_file_proven(root, &output, &format!("app/Shop/{part}/Failed.sharp"));
+    }
+    for name in ["anyTwoAreOne", "aFailureIsAnotherCase", "cardIsNoLoss"] {
         assert!(
             printed(&output).contains(&format!("error[law-unproven]: law {name} is not proven\n")),
             "{}",
@@ -3301,25 +3232,17 @@ fn a_law_comparing_lists_of_objects_runs_the_class_operator_on_each_pair() {
             "namespace App.Shared;\n\npublic class Shape\n{{\n    public Shape(public int amount {{ get; }}, public string currency {{ get; }}) {{ }}\n    public static bool operator ==(Shape a, Shape b) => a.amount == b.amount;\n    public int hash() => this.amount;\n\n    {law}\n}}\n"
         )
     };
-    let directory = library_project(&[(
-        "app/Shared/Shape.sharp",
-        &shape("law sameListSameAmount(Shape a, Shape b) => !([a] == [b]) || a.amount == b.amount;"),
-    )]);
+    let amount = shape("law sameListSameAmount(Shape a, Shape b) => !([a] == [b]) || a.amount == b.amount;");
+    let currency = shape("law sameListSameCurrency(Shape a, Shape b) => !([a] == [b]) || a.currency == b.currency;");
+    let mut files = vec![("app/Shared/Shape.sharp".to_owned(), amount)];
+    files.extend(apart("Currency", &[("app/Shared/Shape.sharp", &currency)]));
+    let directory = library_project(&borrowed(&files));
     let root = directory.path();
 
     let output = compile(root);
 
-    assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Shared/Shape.sharp").exists());
-
-    let directory = library_project(&[(
-        "app/Shared/Shape.sharp",
-        &shape("law sameListSameCurrency(Shape a, Shape b) => !([a] == [b]) || a.currency == b.currency;"),
-    )]);
-
-    let output = compile(directory.path());
-
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert_file_proven(root, &output, "app/Shared/Shape.sharp");
     assert!(
         printed(&output).contains("error[law-unproven]: law sameListSameCurrency is not proven\n"),
         "{}",
@@ -3380,27 +3303,22 @@ const QUOTA: &str = "namespace App.Billing;\n\npublic class Quota\n{\n    public
 /// plan whose limit is 0 breaks the invariant, which is not proven.
 #[test]
 fn a_law_reads_a_map_s_lookups_keys_values_entries_and_count() {
-    let directory = library_project(&[
-        ("app/Billing/Limit.sharp", LIMIT),
-        ("app/Billing/Plan.sharp", &plan("Limit.Seats: 1, Limit.Projects: 3")),
-        ("app/Billing/Quota.sharp", QUOTA),
-    ]);
+    let bounded = plan("Limit.Seats: 1, Limit.Projects: 3");
+    let unbounded = plan("Limit.Seats: 1, Limit.Projects: 0");
+    let mut files = vec![
+        ("app/Billing/Limit.sharp".to_owned(), LIMIT.to_owned()),
+        ("app/Billing/Plan.sharp".to_owned(), bounded),
+        ("app/Billing/Quota.sharp".to_owned(), QUOTA.to_owned()),
+    ];
+    files.extend(apart("Zero", &[("app/Billing/Limit.sharp", LIMIT), ("app/Billing/Plan.sharp", &unbounded)]));
+    let directory = library_project(&borrowed(&files));
     let root = directory.path();
 
     let output = compile(root);
 
-    assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Billing/Plan.sharp").exists());
-    assert!(compiled(root, "app/Billing/Quota.sharp").exists());
-
-    let directory = library_project(&[
-        ("app/Billing/Limit.sharp", LIMIT),
-        ("app/Billing/Plan.sharp", &plan("Limit.Seats: 1, Limit.Projects: 0")),
-    ]);
-
-    let output = compile(directory.path());
-
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert_file_proven(root, &output, "app/Billing/Plan.sharp");
+    assert_file_proven(root, &output, "app/Billing/Quota.sharp");
     assert!(
         printed(&output).contains("error[law-unproven]: law everyPlanBoundsEveryLimit is not proven\n"),
         "{}",
@@ -3718,25 +3636,24 @@ fn assert_backoff_split_on(last: &str, when: &str) {
     let law = format!(
         "law backoffNeverShrinks(Retry retry, int index) => {claim}\n    {{\n        match (retry) {{\n            Retry.None => {{ return; }},\n            Retry.Fixed => {{ return; }},\n            Retry.Linear => {{ return; }},\n            Retry.Patient => {{ return; }},\n            Retry.Exponential => {{ return; }},\n            {last} => {{ return; }},\n        }}\n    }}"
     );
-    for (ramp, proven) in [("[30, 60, 300", true), ("[30, 20, 300", false)] {
-        let source = retry(&law).replace("[30, 60, 300", ramp);
-        let directory = library_project(&[("app/Jobs/Retry.sharp", &source)]);
-        let root = directory.path();
+    let shrinking = retry(&law).replace("[30, 60, 300", "[30, 20, 300");
+    let mut files = vec![("app/Jobs/Retry.sharp".to_owned(), retry(&law))];
+    files.extend(apart("Shrinking", &[("app/Jobs/Retry.sharp", &shrinking)]));
+    let directory = library_project(&borrowed(&files));
+    let root = directory.path();
 
-        let output = compile(root);
+    let output = compile(root);
 
-        assert_eq!(output.status.success(), proven, "{ramp}: {}", printed(&output));
-        assert_eq!(compiled(root, "app/Jobs/Retry.sharp").exists(), proven);
-        if !proven {
-            assert!(
-                printed(&output).contains(&format!(
-                    "error[law-unproven]: law backoffNeverShrinks is not proven\n = when {when}, still to show: {claim}\n"
-                )),
-                "{}",
-                printed(&output)
-            );
-        }
-    }
+    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert_file_proven(root, &output, "app/Jobs/Retry.sharp");
+    assert!(!compiled(root, "app/Jobs/Shrinking/Retry.sharp").exists());
+    assert!(
+        printed(&output).contains(&format!(
+            "error[law-unproven]: law backoffNeverShrinks is not proven\n = when {when}, still to show: {claim}\n"
+        )),
+        "{}",
+        printed(&output)
+    );
 }
 
 /// A law body's `match` arm that joins an enum's cases with `or` is a case for each case it joins, as a `match` with an
@@ -3823,6 +3740,37 @@ fn with_twin(source: &str, twin: &str) -> String {
     };
 
     format!("{}    {twin}\n{}", &source[..end], &source[end..])
+}
+
+/// `files` moved into a namespace of their own, `<namespace>.<part>` at `<folder>/<part>/<name>`, so one project
+/// compiles them beside the files they copy, and each refuses or proves on its own files (#1720). A file that is no
+/// `.sharp` file, as a plain PHP class in `vendor/`, stays where it is.
+fn apart(part: &str, files: &[(&str, &str)]) -> Vec<(String, String)> {
+    files
+        .iter()
+        .map(|(name, source)| {
+            let Some((folder, file)) = name.rsplit_once('/').filter(|_| name.ends_with(".sharp")) else {
+                return ((*name).to_owned(), (*source).to_owned());
+            };
+            let Some((namespace, rest)) = source.strip_prefix("namespace ").and_then(|source| source.split_once(';'))
+            else {
+                panic!("{name} declares no namespace first");
+            };
+
+            (format!("{folder}/{part}/{file}"), format!("namespace {namespace}.{part};{rest}"))
+        })
+        .collect()
+}
+
+/// `files` as the names and sources a project takes.
+fn borrowed(files: &[(String, String)]) -> Vec<(&str, &str)> {
+    files.iter().map(|(name, source)| (name.as_str(), source.as_str())).collect()
+}
+
+/// Checks that the compile `output` of `root` refused nothing in `file`, and wrote its compiled file.
+fn assert_file_proven(root: &Path, output: &std::process::Output, file: &str) {
+    assert!(!printed(output).contains(&format!("{file}:")), "{file}: {}", printed(output));
+    assert!(compiled(root, file).exists(), "{file}: {}", printed(output));
 }
 
 /// Spec section 28.1's `total`: a method that calls itself on a list's rest from a list pattern gets smaller on each call.
@@ -4215,26 +4163,25 @@ fn a_law_reasons_about_math_max_and_math_min_as_the_largest_and_the_smallest_int
             "namespace App.Shared;\n\npublic class Bounds\n{{\n    public static int clamp(int x, int low, int high) => Math.min(Math.max(x, low), high);\n    public static int largest(int first, List<int> rest) => Math.max(first, ...rest);\n\n    {law}\n}}\n"
         )
     };
-    for (law, proven) in [
-        ("law clampAtMostHigh(int x, int low, int high) => Bounds.clamp(x, low, high) <= high;", true),
-        ("law clampAtLeastLow(int x, int low, int high) when low <= high => Bounds.clamp(x, low, high) >= low;", true),
-        ("law largestOfThree(int unused) => Bounds.largest(1, [5, 3]) == 5;", true),
-        ("law clampAtMostLow(int x, int low, int high) => Bounds.clamp(x, low, high) <= low;", false),
+    let mut files = Vec::new();
+    for (part, law) in [
+        ("High", "law clampAtMostHigh(int x, int low, int high) => Bounds.clamp(x, low, high) <= high;"),
+        ("Low", "law clampAtLeastLow(int x, int low, int high) when low <= high => Bounds.clamp(x, low, high) >= low;"),
+        ("Three", "law largestOfThree(int unused) => Bounds.largest(1, [5, 3]) == 5;"),
+        ("Breaking", "law clampAtMostLow(int x, int low, int high) => Bounds.clamp(x, low, high) <= low;"),
     ] {
-        let directory = library_project(&[("app/Shared/Bounds.sharp", &bounds(law))]);
-        let root = directory.path();
-
-        let output = compile(root);
-
-        assert_eq!(output.status.success(), proven, "{law}: {}", printed(&output));
-        if !proven {
-            assert!(
-                printed(&output).contains("error[law-unproven]: law clampAtMostLow is not proven"),
-                "{}",
-                printed(&output)
-            );
-        }
+        files.extend(apart(part, &[("app/Shared/Bounds.sharp", &bounds(law))]));
     }
+    let directory = library_project(&borrowed(&files));
+    let root = directory.path();
+
+    let output = compile(root);
+
+    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    for part in ["High", "Low", "Three"] {
+        assert_file_proven(root, &output, &format!("app/Shared/{part}/Bounds.sharp"));
+    }
+    assert!(printed(&output).contains("error[law-unproven]: law clampAtMostLow is not proven"), "{}", printed(&output));
 }
 
 /// Spec section 28: every law of a project with only `.sharp` files is proven, and no `.lean` file is in the project
@@ -4458,18 +4405,19 @@ fn a_law_body_s_match_splits_its_cases_on_every_arm_a_match_takes() {
     let proven = signs(
         "            int m when m > 5 => { return; },\n            < 0 => { return; },\n            0 => { return; },\n            default => { return; },\n",
     );
-    let directory = lawful_project(&[("app/Shared/Signs.sharp", &proven), ("app/Shared/Status.sharp", status)]);
-    let output = compile(directory.path());
-    assert!(output.status.success(), "{}", printed(&output));
-
     let positive = signs("            int m when m > 5 => { return; },\n            default => { return; },\n")
         .replace(
             "law signBounded(int n) => Signs.sign(n) >= 0 && Signs.sign(n) <= 2",
             "law signBounded(int n) => Signs.sign(n) == 2",
         );
-    let directory = lawful_project(&[("app/Shared/Signs.sharp", &positive), ("app/Shared/Status.sharp", status)]);
-    let output = compile(directory.path());
+    let mut files =
+        vec![("app/Shared/Signs.sharp".to_owned(), proven), ("app/Shared/Status.sharp".to_owned(), status.to_owned())];
+    files.extend(apart("Breaking", &[("app/Shared/Signs.sharp", &positive), ("app/Shared/Status.sharp", status)]));
+    let directory = lawful_project(&borrowed(&files));
+    let root = directory.path();
+    let output = compile(root);
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert_file_proven(root, &output, "app/Shared/Signs.sharp");
     assert!(
         printed(&output).contains(" = when !(n is int m && m > 5), still to show: (n > 5 ? 2 : n < 0 ? 0 : 1) == 2\n"),
         "{}",
@@ -4923,36 +4871,38 @@ fn compile_proves_a_law_over_a_value_whose_class_extends_php_sharp_and_plain_php
             "namespace App.Shared;\n\npublic struct Holder\n{{\n    public Holder(public Entry entry {{ get; }}, public int at {{ get; }}) {{ }}\n\n    {laws}\n}}\n"
         )
     };
-    let family = |laws: &str| {
-        lawful_project(&[
-            (
-                "vendor/acme/orm/src/Base.php",
-                "<?php\n\nnamespace Acme\\Orm;\n\nclass Base\n{\n    public int $x = 0;\n}\n",
-            ),
-            (
-                "app/Shared/Stamped.sharp",
-                "namespace App.Shared;\n\nimport Acme.Orm.Base;\n\npublic class Stamped : Base\n{\n    public Stamped(public int created { get; }) : super() { }\n}\n",
-            ),
-            (
-                "app/Shared/Entry.sharp",
-                "namespace App.Shared;\n\npublic class Entry : Stamped\n{\n    public Entry(public int id { get; }, int created) : super(created) { }\n}\n",
-            ),
-            ("app/Shared/Holder.sharp", &holder(laws)),
-        ])
+    let family = |part: &str, laws: &str| {
+        apart(
+            part,
+            &[
+                (
+                    "app/Shared/Stamped.sharp",
+                    "namespace App.Shared;\n\nimport Acme.Orm.Base;\n\npublic class Stamped : Base\n{\n    public Stamped(public int created { get; }) : super() { }\n}\n",
+                ),
+                (
+                    "app/Shared/Entry.sharp",
+                    "namespace App.Shared;\n\npublic class Entry : Stamped\n{\n    public Entry(public int id { get; }, int created) : super(created) { }\n}\n",
+                ),
+                ("app/Shared/Holder.sharp", &holder(laws)),
+            ],
+        )
     };
-    let directory = family(
+    let mut files = vec![(
+        "vendor/acme/orm/src/Base.php".to_owned(),
+        "<?php\n\nnamespace Acme\\Orm;\n\nclass Base\n{\n    public int $x = 0;\n}\n".to_owned(),
+    )];
+    files.extend(family(
+        "Carried",
         "law carries(Entry entry, int at) => new Holder(entry, at).at == at;\n    law readsOwn(Entry entry, int at) => new Holder(entry, at).entry.id == entry.id;\n    law readsPhpSharpParent(Entry entry, int at) => new Holder(entry, at).entry.created == entry.created;",
-    );
+    ));
+    files.extend(family("Breaking", "law parentIsOwn(Entry entry) => entry.created == entry.id;"));
+    let directory = lawful_project(&borrowed(&files));
     let root = directory.path();
 
-    compile_succeeds(root);
-    assert!(compiled(root, "app/Shared/Holder.sharp").exists());
-
-    let directory = family("law parentIsOwn(Entry entry) => entry.created == entry.id;");
-
-    let output = compile(directory.path());
+    let output = compile(root);
 
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert_file_proven(root, &output, "app/Shared/Carried/Holder.sharp");
     assert!(printed(&output).contains("error[law-unproven]: law parentIsOwn is not proven\n"), "{}", printed(&output));
 }
 
@@ -4966,37 +4916,39 @@ fn compile_proves_a_law_through_a_chain_of_php_sharp_classes() {
             "namespace App.Shared;\n\npublic class Line : Item\n{{\n    public Line(public int id {{ get; }}, int cents) : super(cents) {{ }}\n\n    {laws}\n}}\n"
         )
     };
-    let chain = |laws: &str| {
-        lawful_project(&[
-            (
-                "app/Shared/Priced.sharp",
-                "namespace App.Shared;\n\npublic class Priced\n{\n    public Priced(public int cents { get; }) { }\n\n    public int doubled() => this.cents * 2;\n}\n",
-            ),
-            (
-                "app/Shared/Item.sharp",
-                "namespace App.Shared;\n\npublic class Item : Priced\n{\n    public Item(int cents) : super(cents) { }\n}\n",
-            ),
-            ("app/Shared/Charge.sharp", "namespace App.Shared;\n\npublic sealed interface Charge\n{\n}\n"),
-            (
-                "app/Shared/Fee.sharp",
-                "namespace App.Shared;\n\npublic final class Fee : Item, Charge\n{\n    public Fee(int cents) : super(cents) { }\n}\n",
-            ),
-            ("app/Shared/Line.sharp", &line(laws)),
-        ])
+    let chain = |part: &str, laws: &str| {
+        apart(
+            part,
+            &[
+                (
+                    "app/Shared/Priced.sharp",
+                    "namespace App.Shared;\n\npublic class Priced\n{\n    public Priced(public int cents { get; }) { }\n\n    public int doubled() => this.cents * 2;\n}\n",
+                ),
+                (
+                    "app/Shared/Item.sharp",
+                    "namespace App.Shared;\n\npublic class Item : Priced\n{\n    public Item(int cents) : super(cents) { }\n}\n",
+                ),
+                ("app/Shared/Charge.sharp", "namespace App.Shared;\n\npublic sealed interface Charge\n{\n}\n"),
+                (
+                    "app/Shared/Fee.sharp",
+                    "namespace App.Shared;\n\npublic final class Fee : Item, Charge\n{\n    public Fee(int cents) : super(cents) { }\n}\n",
+                ),
+                ("app/Shared/Line.sharp", &line(laws)),
+            ],
+        )
     };
-    let directory = chain(
+    let mut files = chain(
+        "Chain",
         "law readsTop(Line line) => line.cents == line.cents;\n    law builds(int id, int cents) => new Line(id, cents).cents == cents;\n    law calls(Line line) => line.doubled() == line.cents * 2;\n    law feeReadsTop(int cents) => new Fee(cents).cents == cents;\n    law feeCalls(int cents) => new Fee(cents).doubled() == cents * 2;",
     );
+    files.extend(chain("Breaking", "law swapped(int id, int cents) => new Line(id, cents).cents == id;"));
+    let directory = lawful_project(&borrowed(&files));
     let root = directory.path();
 
-    compile_succeeds(root);
-    assert!(compiled(root, "app/Shared/Line.sharp").exists());
-
-    let directory = chain("law swapped(int id, int cents) => new Line(id, cents).cents == id;");
-
-    let output = compile(directory.path());
+    let output = compile(root);
 
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert_file_proven(root, &output, "app/Shared/Chain/Line.sharp");
     assert!(printed(&output).contains("error[law-unproven]: law swapped is not proven\n"), "{}", printed(&output));
 }
 

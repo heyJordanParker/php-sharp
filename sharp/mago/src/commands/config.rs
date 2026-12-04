@@ -172,67 +172,71 @@ impl ConfigCommand {
                 let schema = schema_for!(Configuration);
                 serde_json::to_string_pretty(&schema)?
             }
-        } else if let Some(section) = self.show {
-            match section {
-                ConfigSection::Source => {
-                    if self.default {
-                        serde_json::to_string_pretty(&SourceConfiguration::from_workspace(CURRENT_DIR.clone()))?
-                    } else {
-                        serde_json::to_string_pretty(&configuration.source)?
-                    }
-                }
-                ConfigSection::ExtensionHosts => {
-                    if self.default {
-                        serde_json::to_string_pretty(
-                            &std::collections::BTreeMap::<String, ExtensionHostConfiguration>::new(),
-                        )?
-                    } else {
-                        serde_json::to_string_pretty(&configuration.extension_hosts)?
-                    }
-                }
-                ConfigSection::Linter => {
-                    if self.default {
-                        serde_json::to_string_pretty(&LinterConfiguration::default())?
-                    } else {
-                        serde_json::to_string_pretty(
-                            &configuration.linter.to_filtered_value(configuration.php_version),
-                        )?
-                    }
-                }
-                ConfigSection::Formatter => {
-                    if self.default {
-                        serde_json::to_string_pretty(&FormatterConfiguration::default().to_value())?
-                    } else {
-                        serde_json::to_string_pretty(&configuration.formatter.to_value())?
-                    }
-                }
-                ConfigSection::Analyzer => {
-                    if self.default {
-                        serde_json::to_string_pretty(&AnalyzerConfiguration::default())?
-                    } else {
-                        serde_json::to_string_pretty(&configuration.analyzer)?
-                    }
-                }
-                ConfigSection::Parser => {
-                    if self.default {
-                        serde_json::to_string_pretty(&ParserConfiguration::default())?
-                    } else {
-                        serde_json::to_string_pretty(&configuration.parser)?
-                    }
-                }
-                ConfigSection::Baseline => {
-                    tracing::error!("Baseline is not a configuration section.");
-                    tracing::error!("Use `--schema --show baseline` to get the baseline file schema.");
-
-                    return Ok(ExitCode::FAILURE);
-                }
-            }
-        } else if self.default {
-            serde_json::to_string_pretty(&Configuration::from_workspace(CURRENT_DIR.clone()))?
         } else {
-            // Filter rules based on configured integrations
-            let filtered = configuration.to_filtered_value();
-            serde_json::to_string_pretty(&filtered)?
+            // Each configuration value becomes a serde_json::Value first, the one serializer Configuration::load and
+            // FormatterConfiguration::to_value use too, so no configuration type compiles a second for the pretty
+            // writer (#1612).
+            let value = if let Some(section) = self.show {
+                match section {
+                    ConfigSection::Source => {
+                        if self.default {
+                            serde_json::to_value(SourceConfiguration::from_workspace(CURRENT_DIR.clone()))?
+                        } else {
+                            serde_json::to_value(&configuration.source)?
+                        }
+                    }
+                    ConfigSection::ExtensionHosts => {
+                        if self.default {
+                            serde_json::to_value(
+                                std::collections::BTreeMap::<String, ExtensionHostConfiguration>::new(),
+                            )?
+                        } else {
+                            serde_json::to_value(&configuration.extension_hosts)?
+                        }
+                    }
+                    ConfigSection::Linter => {
+                        if self.default {
+                            serde_json::to_value(LinterConfiguration::default())?
+                        } else {
+                            configuration.linter.to_filtered_value(configuration.php_version)
+                        }
+                    }
+                    ConfigSection::Formatter => {
+                        if self.default {
+                            FormatterConfiguration::default().to_value()
+                        } else {
+                            configuration.formatter.to_value()
+                        }
+                    }
+                    ConfigSection::Analyzer => {
+                        if self.default {
+                            serde_json::to_value(AnalyzerConfiguration::default())?
+                        } else {
+                            serde_json::to_value(&configuration.analyzer)?
+                        }
+                    }
+                    ConfigSection::Parser => {
+                        if self.default {
+                            serde_json::to_value(ParserConfiguration::default())?
+                        } else {
+                            serde_json::to_value(&configuration.parser)?
+                        }
+                    }
+                    ConfigSection::Baseline => {
+                        tracing::error!("Baseline is not a configuration section.");
+                        tracing::error!("Use `--schema --show baseline` to get the baseline file schema.");
+
+                        return Ok(ExitCode::FAILURE);
+                    }
+                }
+            } else if self.default {
+                serde_json::to_value(Configuration::from_workspace(CURRENT_DIR.clone()))?
+            } else {
+                // Filter rules based on configured integrations
+                configuration.to_filtered_value()
+            };
+
+            serde_json::to_string_pretty(&value)?
         };
 
         println!("{}", json);

@@ -1,0 +1,37 @@
+namespace KeptTypeTrees;
+
+public class Tests
+{
+    public Any? same(int x) => x;
+
+    public Iterable<Dog> dogs()
+    {
+        yield new Dog();
+    }
+
+    public List<bool> tested()
+    {
+        Any? held = this.same;
+        Any? wider = (Any? x) => 1;
+        Any? crate = new Crate<Dog>(new Dog());
+        Any? type = typeof(Crate<Dog>);
+        Any? dogs = this.dogs();
+        const litter = new Litter<Dog>();
+        litter.add(new Dog());
+        Any? animals = litter;
+        return [
+            held is Function<Any?(int)>,
+            held is Function<Any(int)>,
+            wider is Function<Any?(int)>,
+            wider is Function<string(int)>,
+            crate is Crate<Animal>,
+            crate is Crate<Cat>,
+            type is Class<Crate<Animal>>,
+            type is Class<Crate<Cat>>,
+            dogs is Iterable<Animal>,
+            dogs is Iterable<Cat>,
+            animals is Iterable<Animal>,
+            animals is Iterable<Cat>,
+        ];
+    }
+}

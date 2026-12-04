@@ -36,7 +36,9 @@ use std::borrow::Cow;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::OnceLock;
+use std::sync::PoisonError;
 
 use mago_allocator::LocalArena;
 use mago_analyzer::external::ExternalAnalyzer;
@@ -56,12 +58,16 @@ use mago_database::file::File;
 use mago_database::file::FileId;
 use mago_database::file::FileType;
 use mago_database::loader::DatabaseLoader;
+use mago_database::loader::Filesystems;
 use mago_database::loader::ListedFolders;
 use mago_database::loader::Listing;
+use mago_database::loader::Status;
+use mago_database::loader::mark_sharp_file;
 use mago_database::loader::plain_php_package_folders;
 use mago_database::loader::read_listed;
 use mago_database::membership::CanonicalFolders;
 use mago_database::membership::WorkspaceMatcher;
+use mago_hash::HashMap;
 use mago_hash::HashSet;
 use mago_sharp_bridge::unit::COMPILED_FOLDER;
 
@@ -119,9 +125,17 @@ pub struct Autoloader {
     matcher: WorkspaceMatcher,
     /// The folders of the vendor folder whose plain PHP files only the maps serve: every folder no other `paths`,
     /// `includes` or `patches` entry and no Composer folder lies in, whose own files the database would read.
-    served: Vec<PathBuf>,
+    served: HashSet<PathBuf>,
     /// The folder of each package in a served folder that holds no PHP# sources, which the database leaves out whole.
     plain_packages: Vec<PathBuf>,
+    /// Which filesystems record every write in a file's status change time, for the statuses below.
+    filesystems: Mutex<Filesystems>,
+    /// The status of each file [`Self::read`] gave, by its path, taken before its bytes were read, which a store of the
+    /// analysis records beside the hash of those bytes, as git's index records a file's stat beside its blob.
+    statuses: Mutex<HashMap<PathBuf, Status>>,
+    /// How many files [`Self::read`] read the bytes of.
+    #[cfg(test)]
+    reads: std::sync::atomic::AtomicUsize,
 }
 
 impl Autoloader {
@@ -136,7 +150,7 @@ impl Autoloader {
     #[must_use]
     pub fn serves(&self, path: &Path) -> bool {
         path.extension().is_none_or(|extension| extension != "sharp")
-            && self.served.iter().any(|folder| path.starts_with(folder))
+            && path.ancestors().any(|folder| self.served.contains(folder))
     }
 
     /// The plain PHP file the maps place `class` in, as the database would hold it, or `None` when no map places it in
@@ -152,7 +166,7 @@ impl Autoloader {
         folders: &CanonicalFolders,
         held: impl Fn(FileId) -> Option<Arc<File>>,
     ) -> Result<Option<Arc<File>>, DatabaseError> {
-        self.autoload.locate(class).map_or(Ok(None), |path| self.read(&path, folders, held))
+        self.autoload.locate(class).map_or(Ok(None), |path| self.read(&path, folders, held, None))
     }
 
     /// The files Composer loads on every request, `autoload_files.php`'s, among those the database would hold among the
@@ -166,13 +180,16 @@ impl Autoloader {
         folders: &CanonicalFolders,
         held: impl Fn(FileId) -> Option<Arc<File>>,
     ) -> Result<Vec<Arc<File>>, DatabaseError> {
-        self.autoload.files().iter().filter_map(|path| self.read(path, folders, &held).transpose()).collect()
+        self.autoload.files().iter().filter_map(|path| self.read(path, folders, &held, None).transpose()).collect()
     }
 
     /// The file at `path` as the database would hold it among the vendor folder's, or `None` when the database would
     /// leave it out or no file is there. `folders` is the run's map of each folder's real path. A file `held` gives for
     /// its ID is taken when it is this vendored file at this path, which another analysis of the run read, so the run
-    /// reads each served file once.
+    /// reads each served file once. The file's status is taken before its bytes are read, and kept for
+    /// [`Self::status`]. When `recorded` holds the status and hash a stored analysis recorded for the file, with that
+    /// analysis's marker, and the file's status is that one and older than the marker, the file is the one hashed then:
+    /// it takes the hash and reads no byte, as the loader takes a project file's from its record.
     ///
     /// # Errors
     ///
@@ -182,6 +199,7 @@ impl Autoloader {
         path: &Path,
         folders: &CanonicalFolders,
         held: impl Fn(FileId) -> Option<Arc<File>>,
+        recorded: Option<(Status, [u8; 16], i64)>,
     ) -> Result<Option<Arc<File>>, DatabaseError> {
         if self.matcher.classify(path, folders) != Some(FileType::Vendored) {
             return Ok(None);
@@ -192,16 +210,50 @@ impl Autoloader {
         {
             return Ok(Some(file));
         }
+        let metadata = match folders.metadata(path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(DatabaseError::io(IOAction::ReadFile, path, error)),
+        };
+        let status = Status::of(path, &metadata, &mut self.filesystems.lock().unwrap_or_else(PoisonError::into_inner));
+        self.statuses.lock().unwrap_or_else(PoisonError::into_inner).insert(path.to_path_buf(), status);
+        if let Some((_, source_hash, _)) =
+            recorded.filter(|(recorded, _, marker)| *recorded == status && status.is_older_than(*marker))
+        {
+            return Ok(Some(self.marked(File::recorded(
+                Cow::Owned(name),
+                FileType::Vendored,
+                path.to_path_buf(),
+                u32::try_from(metadata.len()).unwrap_or(u32::MAX),
+                source_hash,
+            ))));
+        }
         let Some(contents) = read_listed(path)? else {
             return Ok(None);
         };
+        #[cfg(test)]
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
-        Ok(Some(Arc::new(File::new(
+        Ok(Some(self.marked(File::new(
             Cow::Owned(name),
             FileType::Vendored,
             Some(path.to_path_buf()),
             Cow::Owned(contents),
         ))))
+    }
+
+    /// `file` marked by its nearest `composer.json`, as the loader marks each file it lists, so a standard library file
+    /// takes the ID its package's manifest gives it whichever path read it.
+    fn marked(&self, mut file: File) -> Arc<File> {
+        mark_sharp_file(&mut file, &self.workspace);
+
+        Arc::new(file)
+    }
+
+    /// The status [`Self::read`] took of the file at `path` before it read the file's bytes, or `None` when it gave no
+    /// file there.
+    pub(crate) fn status(&self, path: &Path) -> Option<Status> {
+        self.statuses.lock().unwrap_or_else(PoisonError::into_inner).get(path).copied()
     }
 
     /// What keeps the database from reading what the maps serve: the folder of each package that holds no PHP#
@@ -310,14 +362,25 @@ impl<'cfg> Orchestrator<'cfg> {
             .filter(|folder| *folder != vendor)
             .chain([vendor.join("composer")])
             .collect();
-        let served = served_folders(&vendor, &held, 2)?;
+        let served: HashSet<PathBuf> = served_folders(&vendor, &held, 2)?.into_iter().collect();
         let plain_packages = plain_php_package_folders(&vendor)
             .into_iter()
             .filter_map(|folder| folder.canonicalize().ok())
             .filter(|folder| served.iter().any(|served| folder.starts_with(served)))
             .collect();
         let matcher = WorkspaceMatcher::from_configuration(&self.database_configuration(&workspace, true))?;
-        self.autoloader = Some(Arc::new(Autoloader { autoload, vendor, workspace, matcher, served, plain_packages }));
+        self.autoloader = Some(Arc::new(Autoloader {
+            autoload,
+            vendor,
+            workspace,
+            matcher,
+            served,
+            plain_packages,
+            filesystems: Mutex::default(),
+            statuses: Mutex::default(),
+            #[cfg(test)]
+            reads: std::sync::atomic::AtomicUsize::new(0),
+        }));
 
         Ok(())
     }
@@ -851,6 +914,19 @@ mod tests {
     }
 
     #[test]
+    fn the_maps_serve_a_plain_php_file_inside_a_served_folder_and_no_other() {
+        let root = project();
+        let mut orchestrator = orchestrator();
+        orchestrator.autoload_vendor(root.path()).unwrap();
+        let autoloader = orchestrator.autoloader().unwrap();
+        let vendor = autoloader.vendor();
+
+        assert!(autoloader.serves(&vendor.join("acme/money/src/Money.php")));
+        assert!(!autoloader.serves(&vendor.join("acmeco/money/src/Money.php")));
+        assert!(!autoloader.serves(&vendor.join("acme/money/src/Money.sharp")));
+    }
+
+    #[test]
     fn a_vendor_function_composer_does_not_load_up_front_is_unknown() {
         let root = project();
 
@@ -925,6 +1001,43 @@ mod tests {
     }
 
     #[test]
+    fn a_standard_library_file_the_autoloader_reads_is_the_file_the_loader_lists() {
+        let root = project();
+        let library = "vendor/heyjordanparker/php-sharp-composer";
+        write(root.path(), &format!("{library}/composer.json"), r#"{"name": "heyjordanparker/php-sharp-composer"}"#);
+        write(
+            root.path(),
+            &format!("{library}/library/Sharp/Result.sharp"),
+            "namespace Sharp;\n\npublic class Result {}\n",
+        );
+        write(
+            root.path(),
+            "vendor/composer/installed.json",
+            r#"{"packages": [{"name": "heyjordanparker/php-sharp-composer", "require": {}, "install-path": "../heyjordanparker/php-sharp-composer"}]}"#,
+        );
+        write(
+            root.path(),
+            "vendor/composer/autoload_psr4.php",
+            &format!(
+                "{HEADER}    'Acme\\\\' => array($vendorDir . '/acme/money/src'),\n    'Sharp\\\\' => array($vendorDir . '/heyjordanparker/php-sharp-composer/library/Sharp'),\n);\n"
+            ),
+        );
+        let mut orchestrator = orchestrator();
+        orchestrator.autoload_vendor(root.path()).unwrap();
+        let database = orchestrator.load_database(root.path(), true, None, None).unwrap();
+        let listed: Vec<_> = database
+            .files()
+            .filter(|file| file.name.ends_with(b"library/Sharp/Result.sharp"))
+            .map(|file| file.id)
+            .collect();
+
+        let read =
+            orchestrator.autoloader().unwrap().load(b"Sharp\\Result", &CanonicalFolders::default(), |_| None).unwrap();
+
+        assert_eq!(read.as_ref().map(|file| (file.is_standard_library, file.id)), listed.first().map(|id| (true, *id)));
+    }
+
+    #[test]
     fn a_run_from_scratch_after_an_update_reads_the_vendor_files_a_cold_run_reads() {
         let root = project();
         let (database, mut warm) = service(root.path());
@@ -955,6 +1068,82 @@ mod tests {
 
         assert!(vendor_names(warm.autoloaded().to_vec()).contains(&"vendor/acme/money/src/Ledger.php".to_owned()));
         assert_eq!(warm.analyzed_files, HashSet::from_iter([FileId::new(b"src/Ledger.php")]));
+        assert!(after.iter().any(|issue| issue.starts_with("non-existent-method")), "{after:?}");
+        assert_eq!(after, analyzed(root.path()).2);
+    }
+
+    /// `Amount` with `cents()` renamed, so `src/Shop.php`'s call of it reaches no method.
+    const RENAMED: &str =
+        "<?php\n\nnamespace Acme;\n\nclass Amount {\n    public function amount(): int { return 1; }\n}\n";
+
+    /// The time now on `root`'s filesystem, as `Record::start` takes a compile's marker from a file it writes there.
+    fn marker(root: &Path) -> i64 {
+        let path = root.join("marker");
+        std::fs::write(&path, b"").unwrap();
+        Status::of(&path, &std::fs::metadata(&path).unwrap(), &mut Filesystems::default()).1
+    }
+
+    /// A service of `root` that restores `tree` from `objects`, and how many vendor files its restore read the bytes of.
+    fn restored(
+        root: &Path,
+        objects: &mago_objects::Objects,
+        tree: mago_objects::ObjectId,
+    ) -> (IncrementalAnalysisService, usize) {
+        let mut orchestrator = orchestrator();
+        orchestrator.autoload_vendor(root).unwrap();
+        let autoloader = orchestrator.autoloader().unwrap();
+        let database = orchestrator.load_database(root, true, None, None).unwrap();
+        let mut service = IncrementalAnalysisService::new(
+            database.read_only(),
+            Default::default,
+            AnalyzerSettings::new(PHPVersion::PHP85),
+            ParserSettings::default(),
+            Arc::new(PluginRegistry::with_library_providers()),
+        )
+        .with_autoloader(Some(Arc::clone(&autoloader)));
+        let restored = service.restore(objects, tree, b"key", None, &CanonicalFolders::default()).unwrap();
+        assert!(restored, "the state restores");
+
+        (service, autoloader.reads.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    #[test]
+    fn a_restore_reads_no_unchanged_vendor_file() {
+        let root = project();
+        let marker = marker(root.path());
+        let (_, mut first) = service(root.path());
+        first.analyze().unwrap();
+        let store = tempfile::tempdir().unwrap();
+        let objects = mago_objects::Objects::at(store.path());
+        let tree = first.persist(b"key", marker, &objects).unwrap().unwrap();
+
+        let (_, unchanged) = restored(root.path(), &objects, tree);
+        write(root.path(), "vendor/acme/money/src/Amount.php", RENAMED);
+        let (mut edited, read) = restored(root.path(), &objects, tree);
+        let after = issues(&edited.analyze_incremental(None).unwrap().issues);
+
+        assert_eq!(unchanged, 0, "a restore read unchanged vendor files");
+        assert_eq!(read, 1, "a restore read other vendor files than the edited one");
+        assert!(after.iter().any(|issue| issue.starts_with("non-existent-method")), "{after:?}");
+        assert_eq!(after, analyzed(root.path()).2);
+    }
+
+    /// `Amount.php` is written after the analysis read it and before the analysis is stored.
+    #[test]
+    fn a_vendor_file_written_after_its_read_is_read_again() {
+        let root = project();
+        let marker = marker(root.path());
+        let (_, mut first) = service(root.path());
+        first.analyze().unwrap();
+        write(root.path(), "vendor/acme/money/src/Amount.php", RENAMED);
+        let store = tempfile::tempdir().unwrap();
+        let objects = mago_objects::Objects::at(store.path());
+        let tree = first.persist(b"key", marker, &objects).unwrap().unwrap();
+
+        let (mut later, read) = restored(root.path(), &objects, tree);
+        let after = issues(&later.analyze_incremental(None).unwrap().issues);
+
+        assert_eq!(read, 1, "a restore read other vendor files than the rewritten one");
         assert!(after.iter().any(|issue| issue.starts_with("non-existent-method")), "{after:?}");
         assert_eq!(after, analyzed(root.path()).2);
     }

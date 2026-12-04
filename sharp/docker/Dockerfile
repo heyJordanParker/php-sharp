@@ -7,7 +7,16 @@ FROM php-sharp-tools AS tools
 
 FROM ${GOLANG_IMAGE} AS golang
 
-FROM ${BASE_IMAGE}
+# The files of the tools image's Lean a law proof reads: the .olean, .olean.private, .olean.server, .ir and .ir.sig
+# modules of its lib/lean, 1,465.3 MB of the toolchain's 3,089.7 on #1644. A proof runs none of its programs, so the
+# test target leaves out bin, include, the rest of lib and the .a, .so and .ilean files, which only the law checker's
+# lake build reads.
+FROM ${BASE_IMAGE} AS lean
+COPY --from=tools /opt/elan/ /opt/elan/
+RUN find /opt/elan ! -type d ! \( -path '/opt/elan/toolchains/*/lib/lean/*' \( -name '*.olean' -o -name '*.olean.private' \
+      -o -name '*.olean.server' -o -name '*.ir' -o -name '*.ir.sig' \) \) -delete
+
+FROM ${BASE_IMAGE} AS base
 
 # procps gives sharp/bin/build-mago's prune pgrep and ps, which find a process running from the build folder.
 # Composer runs on Debian's php-cli, so php-bcmath and php-zip give it the ext-bcmath and ext-zip
@@ -56,6 +65,15 @@ RUN apt-get update \
       zlib1g-dev \
  && rm -rf /var/lib/apt/lists/*
 
+# The image the Linux test jobs run in: the apt layer and the Lean modules a law proof reads, in ELAN_HOME, where mago
+# finds them. It has no Rust and no Go, which only the build jobs run.
+FROM base AS test
+ENV ELAN_HOME=/opt/elan
+COPY --from=lean /opt/elan/ /opt/elan/
+
+# The image the build jobs run in.
+FROM base AS build
+
 # The pinned tools: the tools image's PHP-Parser, which sharp/bin/check links where gen_stub.php reads it, its
 # actionlint, which sharp/bin/check workflows runs, and its Lean, as elan's toolchain in ELAN_HOME, where mago finds it,
 # and the Rust ext/sharp/rust-toolchain.toml pins, in
@@ -69,6 +87,11 @@ RUN "$ELAN_HOME"/toolchains/*/bin/lake --version \
  && rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal \
  && rustup run "$RUST_TOOLCHAIN" cargo --version \
  && chmod -R a+rX,go-w "$RUSTUP_HOME"
+
+# rustc links aarch64-unknown-linux-gnu through cc and GNU ld.bfd, and x86_64-unknown-linux-gnu through its own rust-lld,
+# so the arm64 build links with that lld too, through the toolchain's gcc-ld wrapper: the mago bin's link took 24.7 s
+# with ld.bfd and 2.4 s with lld, medians of 3 rounds (#1612, #1669).
+ENV CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-Clink-arg=-B$RUSTUP_HOME/toolchains/$RUST_TOOLCHAIN-aarch64-unknown-linux-gnu/lib/rustlib/aarch64-unknown-linux-gnu/bin/gcc-ld -Clink-arg=-fuse-ld=lld"
 
 # sharp/bin/hosts builds FrankenPHP with the Go its v1.13.5 release names, as sharp/docker/runtime/frankenphp.Dockerfile
 # does.

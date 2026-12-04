@@ -211,17 +211,18 @@ jobs:
           sharp/bin/network bash -c 'docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"'
       # sharp/build/cargo is the CARGO_HOME of cargo in the sharp/docker image, so every build of the job reads this
       # config. Without debug info a Mago test binary holds 142 MB where it held 235, so the test binaries MAGO's slices
-      # download are smaller, and a panic still names its file and line. Build scripts' dependencies take the same setting,
-      # so they are the normal build's units, as sharp/mago/Cargo.toml's [profile.dev.build-override] keeps them locally:
-      # with line tables there and none here, cargo compiled 107 crates a second time for build scripts, 109.1 of the
-      # build's 814.9 unit-seconds on run 46230394752 (#1259). Each binary drops its symbol table too, as the release
-      # profile's strip = 'symbols' does, since no suite reads it: without line tables a panic names its file and line from
-      # its location in .rodata, and no step sets RUST_BACKTRACE. The table was 94.5 of mago's 344 MB, 9.3 MB of the
-      # build-linux artifact's 166 (#1633).
+      # download are smaller, and a panic still names its file and line. [profile.dev.build-override] mirrors each setting
+      # of [profile.dev], so build scripts' dependencies are the normal build's units, as sharp/mago/Cargo.toml's
+      # [profile.dev.build-override] keeps them locally: with line tables there and none here, cargo compiled 107 crates a
+      # second time for build scripts, 109.1 of the build's 814.9 unit-seconds on run 46230394752 (#1259), and with strip
+      # only in [profile.dev], 144 crates, 151.3 of 638.7 on run 47262266097 (#1638). Each binary drops its symbol table
+      # too, as the release profile's strip = 'symbols' does, since no suite reads it: without line tables a panic names
+      # its file and line from its location in .rodata, and no step sets RUST_BACKTRACE. The table was 94.5 of mago's
+      # 344 MB, 9.3 MB of the build-linux artifact's 166 (#1633).
       - name: Build without debug info or symbols in the sharp/docker image
         run: |
           mkdir -p sharp/build/cargo
-          printf '[profile.dev]\ndebug = false\nstrip = "symbols"\n\n[profile.dev.build-override]\ndebug = false\n' \
+          printf '[profile.dev]\ndebug = false\nstrip = "symbols"\n\n[profile.dev.build-override]\ndebug = false\nstrip = "symbols"\n' \
             > sharp/build/cargo/config.toml
       # Each library installs from its package, and a staging run publishes the package of each one it built, as
       # BUILD_MAGO_ENGINE's engine step does (#1568).
@@ -242,7 +243,7 @@ jobs:
           path: sharp/build/linux-x86_64/mago/cargo-timings/cargo-timing.html
           if-no-files-found: warn
       # What the suites run: the CLI, phpdbg, which run-tests.php finds beside it for the tests that need it, the install
-      # sharp/bin/hosts builds FrankenPHP against, with php-http in its bin, php-http's test binary, mago, and the
+      # sharp/bin/hosts builds FrankenPHP against, with php-http in its bin, php-http's test binaries, mago, and the
       # standard library that mago compiled into sharp/composer/.sharp, which every project's compile reads. The libphp.a
       # mago linked stays out, since no suite links it. An artifact keeps no file's mode, so the files travel in a tar,
       # compressed here, since Actions would compress them on one thread.
@@ -251,7 +252,7 @@ jobs:
           build="sharp/build/linux-$(uname -m)"
           tar --zstd -cf "$RUNNER_TEMP/build.tar.zst" --exclude="$build/install/lib/libphp.a" \
             "$build/sapi/cli/php" "$build/sapi/phpdbg/phpdbg" "$build/install" "$build/sapi/http/php-http-tests" \
-            "$build/mago/debug/mago" sharp/composer/.sharp
+            "$build/sapi/http/php-http-unit-tests" "$build/mago/debug/mago" sharp/composer/.sharp
       - name: Upload the engine and mago for the suites
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -604,6 +605,8 @@ jobs:
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
       GOLANG_IMAGE: ghcr.io/heyjordanparker/golang:1.27-trixie
+      # The test target of sharp/docker's image: the Lean a law reads, with no Rust or Go, which no test runs.
+      SHARP_IMAGE: test
     steps:
       # As CHANGES' checkout explains. benchmark/speed.php generates its projects with benchmark/c2k.php, the law
       # corpus's from benchmark/laws, installs sharp/composer in them, and runs in the sharp/docker image, which
@@ -689,6 +692,8 @@ jobs:
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
       GOLANG_IMAGE: ghcr.io/heyjordanparker/golang:1.27-trixie
+      # The test target of sharp/docker's image: the Lean a law reads, with no Rust or Go, which no test runs.
+      SHARP_IMAGE: test
     steps:
       - name: git checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -751,6 +756,8 @@ jobs:
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
       GOLANG_IMAGE: ghcr.io/heyjordanparker/golang:1.27-trixie
+      # The test target of sharp/docker's image: the Lean a law reads, with no Rust or Go, which no test runs.
+      SHARP_IMAGE: test
     steps:
       # As CHANGES' checkout explains. The test binaries read their fixtures under sharp/mago and sharp/composer's
       # library, and mago's outline test outlines one file of the PHP# suite. sharp/bin/test slices them by
@@ -868,6 +875,8 @@ jobs:
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
       GOLANG_IMAGE: ghcr.io/heyjordanparker/golang:1.27-trixie
+      # The test target of sharp/docker's image: the Lean a law reads, with no Rust or Go, which no test runs.
+      SHARP_IMAGE: test
     steps:
       - name: git checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -898,8 +907,10 @@ jobs:
         with:
           end: true
   # The engine built with AddressSanitizer, so a memory error of the engine fails a test, nightly on master's tip.
-  # sharp/bin/build has no flag for php-src's --enable-address-sanitizer, so it builds as php-src's own CI does: a debug
-  # build whose CFLAGS and LDFLAGS add -fsanitize=address and ZEND_TRACK_ARENA_ALLOC. It builds and tests in the
+  # sharp/bin/build-mago --engine --debug builds the engine the suites run on, with php-http and its tests, as
+  # BUILD_LINUX builds it, so php-http's C runs under ASan too. It has no flag for php-src's --enable-address-sanitizer,
+  # so it builds as php-src's own CI does: a debug build whose CFLAGS and LDFLAGS add -fsanitize=address and
+  # ZEND_TRACK_ARENA_ALLOC. It builds and tests in the
   # sharp/docker image, as every Linux suite does, with each variable passed through `env`, as BUILD_LINUX passes
   # MAGO_ENGINE. On the runner it built on Ubuntu 24.04's packages instead, which failed it three ways in turn: without
   # liblzma-dev every link check of the engine mago links failed, Composer's PHP 8.3 refused the tests' lock, and libzip
@@ -926,9 +937,22 @@ jobs:
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       - *log-in-to-ghcr
-      # Only this step's CFLAGS, so mago builds without ASan.
+      # Only this step's CFLAGS, so mago builds without ASan. rustc's link passes -nodefaultlibs, under which gcc's
+      # -fsanitize=address links no libasan, and a -Clink-arg goes after every library, where ASan refuses to start. So
+      # each Rust binary links through a linker that names the image's libasan.so first, as gcc's own link puts it, and
+      # starts with no preload, as readelf shows.
       - name: Build with AddressSanitizer
-        run: sharp/docker/run env CFLAGS="-fsanitize=address -DZEND_TRACK_ARENA_ALLOC" LDFLAGS=-fsanitize=address sharp/bin/build
+        run: |
+          # shellcheck disable=SC2016 # The container's shell expands them.
+          sharp/docker/run sh -c '
+            mkdir -p sharp/build &&
+              printf "#!/bin/sh\nexec cc -Wl,--no-as-needed \"%s\" \"\$@\"\n" "$(gcc -print-file-name=libasan.so)" \
+                > sharp/build/asan-cc &&
+              chmod +x sharp/build/asan-cc &&
+              RUSTFLAGS="-Clinker=/src/sharp/build/asan-cc" \
+                CFLAGS="-fsanitize=address -DZEND_TRACK_ARENA_ALLOC" LDFLAGS=-fsanitize=address \
+                sharp/bin/build-mago --engine --debug &&
+              readelf -d sharp/build/linux-x86_64/install/bin/php-http | grep NEEDED'
       # sharp/bin/test builds mago, and sharp/bin/build-mago the engine it links first.
       - name: Test PHP# with AddressSanitizer
         env:

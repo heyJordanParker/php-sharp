@@ -120,25 +120,35 @@ jobs:
           docker buildx build --pull --output "type=oci,dest=$RUNNER_TEMP/tools,tar=false,compression=zstd,force-compression=true" "${tools[@]}"
           if [[ $PUSH == true ]]; then
             docker buildx build \
-              --output "type=image,name=ghcr.io/heyjordanparker/php-sharp-tools:$(git hash-object sharp/docker/tools/Dockerfile),push=true,compression=zstd,force-compression=true" \
+              --output "type=image,name=ghcr.io/heyjordanparker/php-sharp-tools:$(git hash-object sharp/docker/tools/Dockerfile),push=true,compression=zstd,compression-level=19,force-compression=true" \
               "${tools[@]}"
           fi
-      - name: Build sharp/docker's image from the copies and the tools image, and push it under both Dockerfiles' blob hash
+      # Its layers are zstd, as the tools image's are, where docker push wrote gzip: on #1644 the 5 layers of 7a75041b
+      # were 1,466.9 MB as gzip and 959.2 MB as zstd -19 --long=27, which decompressed in 4.96 s where gzip took 5.43.
+      # Each Linux job pulls one of its two targets: build, php-sharp-linux, which the build jobs run in, and test,
+      # php-sharp-linux-test, the Lean a law reads and no Rust or Go, which the test jobs run in. Both are pushed under
+      # one hash, as sharp/docker/run computes it. A pull request's run builds both and pushes nothing.
+      - name: Build sharp/docker's two images from the copies and the tools image, and push each under both Dockerfiles' blob hash
         env:
           PUSH: ${{ github.event_name != 'pull_request' }}
         run: |
-          image="ghcr.io/heyjordanparker/php-sharp-linux:$(cat sharp/docker/tools/Dockerfile sharp/docker/Dockerfile | git hash-object --stdin)"
-          docker buildx build --pull --load \
-            --platform linux/amd64 \
-            --build-arg BASE_IMAGE=ghcr.io/heyjordanparker/debian:trixie \
-            --build-arg GOLANG_IMAGE=ghcr.io/heyjordanparker/golang:1.27-trixie \
-            --build-context "tools=oci-layout://$RUNNER_TEMP/tools" \
-            --tag "$image" sharp/docker
-          if [[ $PUSH == true ]]; then
-            docker push "$image"
-          fi
-  # The runtime Dockerfiles pin their bases as ${REGISTRY}/name:tag@sha256:digest, and sharp/docker/tools/Dockerfile's
-  # GOLANG_IMAGE default pins the Go they build FrankenPHP with the same way. Each pin moves to the digest of today's
+          hash=$(cat sharp/docker/tools/Dockerfile sharp/docker/Dockerfile | git hash-object --stdin)
+          for target in build test; do
+            name=php-sharp-linux
+            if [[ $target == test ]]; then
+              name=php-sharp-linux-test
+            fi
+            docker buildx build --pull \
+              --platform linux/amd64 \
+              --build-arg BASE_IMAGE=ghcr.io/heyjordanparker/debian:trixie \
+              --build-arg GOLANG_IMAGE=ghcr.io/heyjordanparker/golang:1.27-trixie \
+              --build-context "tools=oci-layout://$RUNNER_TEMP/tools" \
+              --target "$target" \
+              --output "type=image,name=ghcr.io/heyjordanparker/$name:$hash,push=$PUSH,compression=zstd,compression-level=19,force-compression=true" \
+              sharp/docker
+          done
+  # The runtime Dockerfile pins its base as ${REGISTRY}/name:tag@sha256:digest, and sharp/docker/tools/Dockerfile's
+  # GOLANG_IMAGE default pins its Go the same way. Each pin moves to the digest of today's
   # copy. Each source serves the same index digest, so the public default and CI's ghcr.io copy are one
   # image. GITHUB_TOKEN can't push a change to .github/workflows, so sharp.yml's pins of the BuildKit copies, whose
   # release tags don't move, change by hand with their version.
@@ -163,7 +173,7 @@ jobs:
           name=
           for image in debian:trixie-slim golang:1.27-trixie; do
             pin="/${image//./\\.}@sha256:[0-9a-f]{64}"
-            old="$(grep -ohE "$pin" sharp/docker/runtime/*Dockerfile | head -n 1)"
+            old="$(grep -ohE "$pin" sharp/docker/runtime/*Dockerfile sharp/docker/tools/Dockerfile | head -n 1)"
             new="sha256:$(skopeo inspect --raw "docker://ghcr.io/heyjordanparker/$image" | sha256sum | cut -d ' ' -f 1)"
             sed -i -E "s#$pin#/$image@$new#g" sharp/docker/runtime/*Dockerfile sharp/docker/tools/Dockerfile
             name+="-${image//:/-}-${new:7:12}"

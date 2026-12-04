@@ -110,6 +110,7 @@ use crate::config::formatter::FormatterConfiguration;
 use crate::config::guard::GuardConfiguration;
 use crate::config::linter::LinterConfiguration;
 use crate::config::parser::ParserConfiguration;
+use crate::config::server::ServerConfiguration;
 use crate::config::source::SourceConfiguration;
 use crate::consts::*;
 use crate::error::Error;
@@ -123,6 +124,7 @@ pub mod formatter;
 pub mod guard;
 pub mod linter;
 pub mod parser;
+pub mod server;
 pub mod source;
 
 /// Default value for threads configuration field.
@@ -408,6 +410,10 @@ pub struct Configuration {
     /// if not specified in the config file.
     #[serde(default)]
     pub guard: GuardConfiguration,
+
+    /// php-http's address and limits, which `mago compile` writes into each build it publishes as `server.json`.
+    #[serde(default)]
+    pub server: ServerConfiguration,
 
     /// Editor URL template for OSC 8 terminal hyperlinks on file paths in diagnostics.
     ///
@@ -716,6 +722,7 @@ impl Configuration {
             formatter: FormatterConfiguration::default(),
             analyzer: AnalyzerConfiguration::default(),
             guard: GuardConfiguration::default(),
+            server: ServerConfiguration::default(),
             editor_url: None,
             config_file: None,
             cli_overrides: CliOverrides::default(),
@@ -807,6 +814,7 @@ impl Configuration {
             "formatter": self.formatter.to_value(),
             "analyzer": self.analyzer,
             "guard": self.guard,
+            "server": self.server,
         })
     }
 
@@ -1041,6 +1049,21 @@ ini = { memory_limit = "2G" }
         .expect_err("a host with a command should fail to load");
 
         assert!(error.to_string().contains("unknown field `command`"), "{error}");
+    }
+
+    #[test]
+    fn a_misspelled_server_key_is_refused() {
+        let (_directory, directory) = folder();
+        let configuration_file = directory.join("mago.toml");
+        write_file(&configuration_file, "[server]\nlistn = \"127.0.0.1:9000\"\n");
+
+        let error = Configuration::load(
+            CliOverrides { config: Some(configuration_file), ..Default::default() },
+            Environment::new(),
+        )
+        .expect_err("a misspelled server key should fail to load");
+
+        assert!(error.to_string().contains("unknown field `listn`"), "{error}");
     }
 
     #[test]

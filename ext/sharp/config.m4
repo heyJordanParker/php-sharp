@@ -2,7 +2,7 @@ AC_PATH_PROG([RUSTUP], [rustup])
 AS_VAR_IF([RUSTUP],, [AC_MSG_ERROR([ext/sharp builds with the Rust toolchain in ext/sharp/rust-toolchain.toml. Install rustup.])])
 PHP_SUBST([RUSTUP])
 
-PHP_NEW_EXTENSION([sharp], [sharp.c sharp_table.c], [no],, [-Werror=switch])
+PHP_NEW_EXTENSION([sharp], [sharp.c sharp_table.c], [no],, [-Werror=switch -DZEND_ENABLE_STATIC_TSRMLS_CACHE=1])
 PHP_ADD_MAKEFILE_FRAGMENT
 
 dnl The Rust library links into libphp and each SAPI binary after ext/sharp's objects, as DTrace's objects do in

@@ -21,6 +21,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::OnceLock;
 use std::sync::PoisonError;
 use std::time::Duration;
 use std::time::SystemTime;
@@ -37,6 +38,8 @@ use mago_analyzer::error::AnalysisError;
 use mago_analyzer::external::ExternalAnalyzerError;
 use mago_analyzer::external::ExternalAnalyzerHandle;
 use mago_analyzer::plugin::PluginError;
+use mago_codex::reference::ReferenceOrigin;
+use mago_codex::reference::SymbolReferenceKind;
 use mago_codex::scanner::scan_program;
 use mago_codex::scanner::var_tag_class_likes;
 use mago_composer::autoload::MAPS;
@@ -142,6 +145,10 @@ const VENDOR: &[u8] = b"vendor/";
 /// Every compile of a project with a PHP# file writes it, listeners or none, so the engine can tell when it is out of
 /// date.
 const LISTENERS: &str = "registry.json";
+
+/// The settings in the `.sharp` folder's generation that php-http serves the build with, the `[server]` table with each
+/// default filled in. Every compile that publishes a generation writes it, one with nothing else to do included.
+const SERVER_SETTINGS: &str = "server.json";
 
 /// The script in the `.sharp` folder that requires the project's Composer autoloader, spec section 27, which a program
 /// loads before it builds its class.
@@ -320,8 +327,8 @@ pub(crate) fn stored_analysis(folder: &Path) -> Option<ObjectId> {
     read_ref(&folder.join(ANALYSIS))
 }
 
-/// Stores the analysis `server` holds under `key` in the store of the hosts' folder `hosts_folder` of the project at
-/// `root`, which it makes as [`make_hosts_folder`] makes it, points the [`ANALYSIS`] ref of the `.sharp` folder
+/// Stores the analysis `server` holds under `key`, with `marker`, the start of the compile `key` names, in the store of
+/// the hosts' folder `hosts_folder` of the project at `root`, which it makes as [`make_hosts_folder`] makes it, points the [`ANALYSIS`] ref of the `.sharp` folder
 /// `compiled_folder` at its tree, unless `stored`, the tree the run read the ref names, is that tree, and then deletes
 /// each object that ref doesn't reach, as `git gc` keeps what each ref reaches. Gives whether it stored one, which the
 /// server leaves out when its analysis holds state no store keeps. A store mago's cache can't take never fails the
@@ -337,12 +344,13 @@ fn store_analysis(
     root: &Path,
     compiled_folder: &Path,
     key: &[u8],
+    marker: i64,
     stored: Option<ObjectId>,
 ) -> Result<bool, Error> {
     make_hosts_folder(hosts_folder, root);
     let path = compiled_folder.join(ANALYSIS);
     let objects = objects(hosts_folder);
-    let root = match server.persist(key, &objects) {
+    let root = match server.persist(key, marker, &objects) {
         Ok(Some(root)) => root,
         Ok(None) => return Ok(false),
         Err(error) => {
@@ -801,6 +809,7 @@ impl HostsCompile {
             }
         }
         let RecordFile { record, hash: recorded, .. } = file;
+        let record = record.filter(|record| record.build == BUILD_ID);
 
         Ok(Locked { lock, held, exclusive: !current, stale: !current && !reused, record, recorded })
     }
@@ -1307,7 +1316,11 @@ fn write_hosts(
     written.insert(folder.join(COMPILE_LOCK));
     written.insert(folder.join(OBJECTS));
     written.insert(folder.join(ROOT));
-    let deleted = delete_all_but(folder, &written, &folder.join(PACKAGE_FOLDER))?;
+    let deleted = if outputs.is_empty() {
+        delete_all_but(folder, &written, &folder.join(PACKAGE_FOLDER))?
+    } else {
+        delete_outputs_but(root, folder, outputs, &written)?
+    };
     hashes.record = match record {
         Some(record) => {
             let listed = inputs.iter().map(|input| recorded(&input.path, Some(input)));
@@ -1426,12 +1439,73 @@ impl HostsReach {
     }
 }
 
+/// The analysis a compile restored, with the last compile's record of the source files it analyzed.
+struct Restored<'a> {
+    server: &'a Server,
+    record: &'a Record,
+    root: &'a Path,
+    sources: &'a BTreeMap<String, Found>,
+    names: OnceLock<RestoredNames>,
+}
+
+/// The names the restored analysis holds each file naming: the targets of its class-likes' references, by the file, and
+/// of its top-level code's, by the file's name.
+struct RestoredNames {
+    by_class_like_file: HashMap<FileId, Vec<Word>>,
+    by_file_name: HashMap<Word, Vec<Word>>,
+}
+
+impl Restored<'_> {
+    /// The names `file` names, from the restored analysis, when the last compile recorded the file as it is now and the
+    /// analysis holds it: every target of each body and signature reference its class-likes make, their attributes'
+    /// included, and of each reference its top-level code makes.
+    fn names(&self, file: &File) -> Option<Vec<Word>> {
+        let name = String::from_utf8_lossy(&file.name);
+        let found = self.sources.get(name.as_ref())?;
+        if !the_source_is_current(self.record, self.root, &name, found) {
+            return None;
+        }
+        let names = self.names.get_or_init(|| self.read_names());
+        let of_class_likes = names.by_class_like_file.get(&file.id);
+        let of_file = names.by_file_name.get(&mago_word::word(&file.name[..]));
+        if of_class_likes.is_none() && of_file.is_none() {
+            return None;
+        }
+
+        Some(of_class_likes.into_iter().chain(of_file).flatten().copied().collect())
+    }
+
+    fn read_names(&self) -> RestoredNames {
+        let mut by_symbol: HashMap<Word, Vec<Word>> = HashMap::default();
+        let mut by_file_name: HashMap<Word, Vec<Word>> = HashMap::default();
+        self.server.symbol_references().for_each_reference(|origin, (target, _), kind| {
+            if !matches!(kind, SymbolReferenceKind::Body | SymbolReferenceKind::Signature) {
+                return;
+            }
+            match origin {
+                ReferenceOrigin::Symbol((symbol, _)) => {
+                    by_symbol.entry(ascii_lowercase_word(symbol.as_bytes())).or_default().push(target);
+                }
+                ReferenceOrigin::File(file) => by_file_name.entry(file).or_default().push(target),
+            }
+        });
+        let mut by_class_like_file: HashMap<FileId, Vec<Word>> = HashMap::default();
+        for class_like in self.server.codebase().class_likes.values() {
+            let names = by_class_like_file.entry(class_like.span.file_id).or_default();
+            names.extend(by_symbol.get(&ascii_lowercase_word(class_like.name.as_bytes())).into_iter().flatten());
+        }
+
+        RestoredNames { by_class_like_file, by_file_name }
+    }
+}
+
 /// What the extension hosts of `hosts` load as their workers start among the files of the project's `database` at
 /// `root`: each enabled host's file and every PHP# file under the folder that holds it, as a package is its folder, every
 /// PHP# file that [`declares_extern`] lines, whose declarations apply to every file as an analysis of the whole project
 /// applies them, every file of the project those files name, and every file those name in turn. A file's names are those
 /// its scan names, every name its code resolves and each class-like a `@var` tag of its bodies names, as an analysis's
-/// scan finds the class-likes a file reaches. A name reaches the file its namespace's folder holds under its last part,
+/// scan finds the class-likes a file reaches, and a file the `restored` analysis holds unchanged takes its names from
+/// that analysis's references in place of a parse. A name reaches the file its namespace's folder holds under its last part,
 /// as a type of PHP# and a class Composer loads by PSR-4 each live in one, so the walk parses only the files it reaches.
 /// The standard library is none of them: the hosts load it from the `.sharp` folder of its package, where PHP# compiled
 /// it.
@@ -1440,6 +1514,7 @@ fn hosts_reach(
     root: &Path,
     hosts: &HostsCompile,
     database: &Database<'_>,
+    restored: Option<&Restored<'_>>,
 ) -> HostsReach {
     let parser = configuration.parser.to_settings();
     let files: Vec<Arc<File>> = database.files().filter(|file| file.file_type == FileType::Host).collect();
@@ -1462,6 +1537,9 @@ fn hosts_reach(
         }
     }
     let scan = |file: &File| {
+        if let Some(names) = restored.and_then(|restored| restored.names(file)) {
+            return names;
+        }
         let arena = LocalArena::new();
         let program = parse_file_with_settings(&arena, file, parser);
         let names = NameResolver::new(&arena).resolve_in(
@@ -1598,8 +1676,9 @@ fn write_hosts_reach(
     codex: Option<Arc<LibraryCodex>>,
     verdicts: &Verdicts,
     stamps: &unit::Stamps,
+    restored: Option<&Restored<'_>>,
 ) -> Result<HostsReach, Error> {
-    let reach = hosts_reach(configuration, root, hosts, database);
+    let reach = hosts_reach(configuration, root, hosts, database, restored);
     if holds_compiled(previous, configuration, root, &hosts.folder, sources, database, &reach.files, verdicts, stamps) {
         return Ok(reach);
     }
@@ -2047,6 +2126,58 @@ impl Generation {
     }
 }
 
+/// The bytes of the [`SERVER_SETTINGS`] file of `configuration`.
+///
+/// # Errors
+///
+/// Returns the error of serializing the settings.
+fn server_json(configuration: &Configuration) -> Result<Vec<u8>, Error> {
+    let mut bytes = serde_json::to_vec_pretty(&configuration.server)?;
+    bytes.push(b'\n');
+
+    Ok(bytes)
+}
+
+/// Publishes a generation whose [`SERVER_SETTINGS`] are `configuration`'s when the current generation of the `.sharp`
+/// folder `compiled_folder` holds others, as a compile with nothing else to do finds after an edit of `[server]` alone:
+/// every other file of the current generation is kept, with the inputs its [`unit::GENERATION_INPUTS`] lists. A folder
+/// whose [`unit::CURRENT_GENERATION`] is no link to a generation gets none: one with no generation, as a compile that
+/// refused its standard library leaves, and the library's own package, whose `current` is a plain folder.
+///
+/// # Errors
+///
+/// Returns the error of serializing the settings, of reading the current generation, or of publishing the new one.
+fn publish_server_settings(compiled_folder: &Path, configuration: &Configuration) -> Result<(), Error> {
+    let current = compiled_folder.join(unit::CURRENT_GENERATION);
+    let settings = server_json(configuration)?;
+    let path = current.join(SERVER_SETTINGS);
+    let linked = current.is_symlink() && current.is_dir();
+    if !linked || std::fs::read(&path).ok().as_deref() == Some(settings.as_slice()) {
+        return Ok(());
+    }
+    let generation = Generation::start(compiled_folder)?;
+    let rewritten = [unit::GENERATION_INPUTS, unit::GENERATION_LOCK, SERVER_SETTINGS];
+    let mut folders = vec![current.clone()];
+    while let Some(folder) = folders.pop() {
+        let listed =
+            std::fs::read_dir(&folder).map_err(|error| DatabaseError::io(IOAction::OpenFolder, &folder, error))?;
+        for entry in listed {
+            let file = entry.map_err(|error| DatabaseError::io(IOAction::WalkFolder, &folder, error))?.path();
+            if file.is_dir() {
+                folders.push(file);
+            } else if folder != current || !rewritten.iter().any(|name| file.file_name() == Some(name.as_ref())) {
+                generation.keep(&file, None)?;
+            }
+        }
+    }
+    let inputs = current.join(unit::GENERATION_INPUTS);
+    generation.record_inputs(std::fs::read(&inputs).ok().and_then(|bytes| unit::inputs(&bytes)));
+    generation.write(&path, &settings)?;
+    generation.publish(compiled_folder)?;
+
+    Ok(())
+}
+
 /// Writes the tree of `folder`, the folder at `relative` under `current`, into `trees`, and the tree of each folder in
 /// it, unless a tree of the same hash is there, and gives its tree's name. The root tree, at an empty `relative`, holds
 /// the generation's lock file, and its hash differs from that of any folder with the same entries.
@@ -2376,7 +2507,7 @@ fn hosted(
         server.analyze_with_hosts(orchestrator.get_analyzer_plugin_registry(), hosts.to_vec(), folders)?.issues;
     if let Some(Kept { marker, analysis }) = kept {
         let key = analysis_key(configuration, marker);
-        store_analysis(&server, &hosts_folder, &root, &compiled_folder, &key, analysis)?;
+        store_analysis(&server, &hosts_folder, &root, &compiled_folder, &key, marker, analysis)?;
     }
 
     Ok((server, issues))
@@ -2601,6 +2732,7 @@ fn compiled(
         && let Some(database) = record.outcome.report_database(&root)?
     {
         if writing.is_some() {
+            publish_server_settings(&compiled_folder, configuration)?;
             collect_generations(&compiled_folder)?;
         }
         drop(writing);
@@ -2663,7 +2795,7 @@ fn compiled(
     // the hosts load as their workers start, once the project is loaded.
     let mut started = hosts.is_none().then(start).flatten();
     // The last compile's outputs, which this one keeps unread while their status holds.
-    let outputs = last.map(|mut record| std::mem::take(&mut record.outputs)).unwrap_or_default();
+    let outputs = last.as_mut().map(|record| std::mem::take(&mut record.outputs)).unwrap_or_default();
     // A record the compile can't delete is in a folder it then fails to write its compiled files to.
     let _ = std::fs::remove_file(&record_path);
     // A project with no PHP# file gets no `.sharp` folder to keep a record in.
@@ -2766,43 +2898,11 @@ fn compiled(
         library_sources(&root, &root, &library)
     });
     let checker = if releases_library { unit::release_checker(VERSION) } else { BUILD_ID };
-    let mut reach = None;
-    if let Some((hosts, previous, ..)) = &hosts {
-        let phase = Phase::start("hosts");
-        reach = Some(silenced(|| {
-            write_hosts_reach(
-                configuration,
-                &root,
-                hosts,
-                previous.as_ref(),
-                &sources,
-                &database,
-                &library,
-                codex.clone(),
-                &verdicts,
-                &stamps,
-            )
-        })?);
-        phase.end();
-        started = start();
-    }
-
-    // A host that fails to load fails the run once the compile wrote both folders without the hosts, so the next run
-    // starts from them.
-    let unloaded = started.as_ref().and_then(|started| {
-        let error = started.prepare().map_err(PluginError::from).err()?;
-        let error = match &reach {
-            Some(reach) => reach.refusing(&database, error),
-            None => error,
-        };
-
-        Some(AnalysisError::from(error))
-    });
     let package_files = package_files(&database, &included);
     let reports = keeping == Keeping::Analysis
         && database.files().any(|file| file.file_type == FileType::Host && !included.contains(&file.id));
     let server = Server::new(database.into_static(), decode_prelude, server_settings(&orchestrator))
-        .with_library(codex)
+        .with_library(codex.clone())
         .keeping_lowering_inputs()
         .with_package_files(package_files);
     // The analysis after this one, which reads the files this compile loaded or rechecks over this one, takes this
@@ -2815,12 +2915,57 @@ fn compiled(
     } else {
         server.scoped_to(is_lowered)
     };
-    // The analysis the last compile left, restored, rechecks only what changed since. One it can't restore leaves the
-    // server to analyze the whole workspace.
-    if let Some((tree, key)) = &analysis {
-        let hosts = hosts_key.as_ref().map(<[u8; 16]>::as_slice);
-        server.restore(&objects(&hosts_folder_of(configuration, &root)?), *tree, key, hosts, folders)?;
+    // The analysis the last compile left, restored, rechecks only what changed since, and gives the hosts' reach the
+    // names of each file the last compile recorded as it is now. One it can't restore leaves the server to analyze the whole workspace.
+    let restored = match &analysis {
+        Some((tree, key)) => {
+            let hosts = hosts_key.as_ref().map(<[u8; 16]>::as_slice);
+            server.restore(&objects(&hosts_folder_of(configuration, &root)?), *tree, key, hosts, folders)?
+        }
+        None => false,
+    };
+    let mut reach = None;
+    if let Some((hosts, previous, ..)) = &hosts {
+        let phase = Phase::start("hosts");
+        reach = Some(silenced(|| {
+            write_hosts_reach(
+                configuration,
+                &root,
+                hosts,
+                previous.as_ref(),
+                &sources,
+                server.database(),
+                &library,
+                codex.clone(),
+                &verdicts,
+                &stamps,
+                last.as_ref()
+                    .filter(|_| restored)
+                    .map(|record| Restored {
+                        server: &server,
+                        record,
+                        root: &root,
+                        sources: &sources,
+                        names: OnceLock::new(),
+                    })
+                    .as_ref(),
+            )
+        })?);
+        phase.end();
+        started = start();
     }
+
+    // A host that fails to load fails the run once the compile wrote both folders without the hosts, so the next run
+    // starts from them.
+    let unloaded = started.as_ref().and_then(|started| {
+        let error = started.prepare().map_err(PluginError::from).err()?;
+        let error = match &reach {
+            Some(reach) => reach.refusing(server.database(), error),
+            None => error,
+        };
+
+        Some(AnalysisError::from(error))
+    });
     let issues = server.analyze_changed()?.issues;
     let hidden = Hidden::new(configuration)?;
     let read_database = server.database().read_only();
@@ -3005,6 +3150,8 @@ fn compiled(
         }
     }
     if let Some(generation) = generation {
+        let settings = compiled_folder.join(unit::CURRENT_GENERATION).join(SERVER_SETTINGS);
+        generation.write(&settings, &server_json(configuration)?)?;
         generation.record_inputs(Some(compiled_files.inputs(kept_files)));
         published.push(generation.publish(&compiled_folder)?);
     } else if releases_library {
@@ -3030,7 +3177,7 @@ fn compiled(
             Some(record) if outcomes_kept && matches!(keeping, Keeping::Nothing | Keeping::Files) => {
                 let key = analysis_key(configuration, record.marker);
                 let hosts_folder = hosts_folder_of(configuration, &root)?;
-                store_analysis(&server, &hosts_folder, &root, &compiled_folder, &key, stored_tree)?
+                store_analysis(&server, &hosts_folder, &root, &compiled_folder, &key, record.marker, stored_tree)?
             }
             Some(_) => outcomes_kept && hosts_key.is_some(),
             None => false,
@@ -4284,6 +4431,40 @@ fn files(count: usize) -> String {
     if count == 1 { "1 PHP# file".to_string() } else { format!("{count} PHP# files") }
 }
 
+/// Deletes each file of `outputs`, the files the last compile into `folder` of the project at `root` wrote or kept, that
+/// is not in `kept`, then each folder under `folder` those deletes leave empty, so a file mago never wrote stays, as
+/// git leaves a file it doesn't track. Returns how many files it deleted.
+fn delete_outputs_but(
+    root: &Path,
+    folder: &Path,
+    outputs: &Outputs,
+    kept: &BTreeSet<PathBuf>,
+) -> Result<usize, DatabaseError> {
+    let mut deleted = 0;
+    let mut emptied = BTreeSet::new();
+    for path in outputs.keys().map(|name| root.join(name)) {
+        if kept.contains(&path) || !path.starts_with(folder) {
+            continue;
+        }
+        match std::fs::remove_file(&path) {
+            Ok(()) => deleted += 1,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(DatabaseError::io(IOAction::DeleteFile, &path, error)),
+        }
+        emptied.extend(path.ancestors().skip(1).take_while(|parent| *parent != folder).map(Path::to_path_buf));
+    }
+    for parent in emptied.iter().rev() {
+        match std::fs::remove_dir(parent) {
+            Ok(()) => {}
+            Err(error)
+                if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::DirectoryNotEmpty) => {}
+            Err(error) => return Err(DatabaseError::io(IOAction::DeleteFolder, parent, error)),
+        }
+    }
+
+    Ok(deleted)
+}
+
 /// Deletes every file under `folder` that is not in `kept` and not under the folder `owned`, which the Lean step owns,
 /// then every folder left empty, `folder` included. Returns how many files it deleted.
 fn delete_all_but(folder: &Path, kept: &BTreeSet<PathBuf>, owned: &Path) -> Result<usize, DatabaseError> {
@@ -4554,6 +4735,34 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
 
         assert!(Record::read(&hosts.join(INPUTS)).is_some(), "the hosts' folder kept no record");
         assert_eq!(written_under(&hosts, mago_compile), BTreeSet::new());
+    }
+
+    /// A source file that leaves the project between two compiles takes its compiled file in the hosts' folder with it,
+    /// and the folder that file leaves empty, while a file someone else put in the hosts' folder stays.
+    #[test]
+    fn a_compile_deletes_the_hosts_compiled_file_of_a_source_that_left_and_keeps_a_file_it_never_wrote() {
+        require_php_sdk();
+        let (_directory, root, configuration) = boxed_project();
+        write(
+            &root,
+            "app/Gone/Leaving.sharp",
+            "namespace App;\n\ninternal class Leaving\n{\n    public int count() => 1;\n}\n",
+        );
+        compile(&configuration, ColorChoice::Never).unwrap();
+        let hosts = HostsCompile::new(&configuration).unwrap().folder;
+        let leaving = files_as_written(&hosts)
+            .into_keys()
+            .find(|path| path.components().any(|part| part.as_os_str() == "Gone"))
+            .expect("the hosts' folder holds the compiled file of app/Gone/Leaving.sharp");
+        let foreign = hosts.join("notes.txt");
+        std::fs::write(&foreign, "kept\n").unwrap();
+
+        std::fs::remove_dir_all(root.join("app/Gone")).unwrap();
+        compile(&configuration, ColorChoice::Never).unwrap();
+
+        assert!(!leaving.exists(), "{} is still there", leaving.display());
+        assert!(!leaving.parent().unwrap().exists(), "{} is still there", leaving.parent().unwrap().display());
+        assert_eq!(std::fs::read_to_string(&foreign).ok().as_deref(), Some("kept\n"));
     }
 
     /// The compile of both folders keeps one analysis, which the `.sharp` folder names, and the compile after an edit
@@ -5032,7 +5241,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
             ("analyzer", |changed| changed.analyzer.find_unused_definitions ^= true),
             ("analyzer.perform-heuristic-checks", |changed| changed.analyzer.perform_heuristic_checks = Some(false)),
         ];
-        let unwritten: [(&str, Change); 13] = [
+        let unwritten: [(&str, Change); 14] = [
             ("extension-hosts", |changed| {
                 changed.extension_hosts.insert("acme".to_owned(), ExtensionHostConfiguration::default());
             }),
@@ -5045,6 +5254,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
             ("linter", |changed| changed.linter.excludes.push("legacy".to_owned())),
             ("formatter", |changed| changed.formatter.settings.print_width += 1),
             ("guard", |changed| changed.guard.excludes.push("legacy".to_owned())),
+            ("server", |changed| changed.server.request_timeout = Some(30)),
             ("editor-url", |changed| changed.editor_url = Some("phpstorm://open?file=%file%".to_owned())),
             ("config-file", |changed| changed.config_file = Some(PathBuf::from("/project/mago.toml"))),
             ("cli-overrides", |changed| changed.cli_overrides.threads = Some(4)),

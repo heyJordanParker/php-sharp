@@ -10,6 +10,7 @@
 
 use std::borrow::Cow;
 use std::ffi::OsString;
+use std::fs::Metadata;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -53,9 +54,24 @@ pub struct WorkspaceMatcher {
 #[derive(Debug, Default)]
 pub struct CanonicalFolders {
     real: Mutex<HashMap<PathBuf, PathBuf>>,
+    metadata: Mutex<HashMap<PathBuf, Metadata>>,
 }
 
 impl CanonicalFolders {
+    /// The metadata of `file`, following a link as [`std::fs::metadata`] does: the run's own lstat of the file when it
+    /// resolved a file that is no link, which gives the same metadata, or a new stat otherwise.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the stat when the file can't be read.
+    pub fn metadata(&self, file: &Path) -> std::io::Result<Metadata> {
+        if let Some(metadata) = self.metadata.lock().unwrap_or_else(PoisonError::into_inner).get(file) {
+            return Ok(metadata.clone());
+        }
+
+        std::fs::metadata(file)
+    }
+
     /// The real path of `file`, resolved the first time the run asks for it.
     fn real_path(&self, file: &Path) -> PathBuf {
         if let Some(real) = self.real.lock().unwrap_or_else(PoisonError::into_inner).get(file) {
@@ -67,24 +83,22 @@ impl CanonicalFolders {
         real
     }
 
-    /// The real path of `file`: its folder's real path joined with its name. A file that is itself a link, or one with
-    /// no folder in its path, resolves whole.
-    fn resolve(&self, file: &Path) -> PathBuf {
-        let is_link = file.symlink_metadata().map(|metadata| metadata.file_type().is_symlink());
-        let (Ok(false), Some(folder), Some(name)) = (is_link, file.parent(), file.file_name()) else {
-            return file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
+    /// The real path of `path`, a file or a folder: its folder's real path joined with its name, each folder resolved
+    /// once the same way. A path that is itself a link, one with no folder in its path, and one whose status can't be
+    /// read resolve whole. The status of a file that is no link is kept for [`Self::metadata`].
+    fn resolve(&self, path: &Path) -> PathBuf {
+        let status = path.symlink_metadata();
+        let (Ok(status), Some(folder), Some(name)) = (status, path.parent(), path.file_name()) else {
+            return path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         };
-        if folder.as_os_str().is_empty() {
-            return file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
+        if status.file_type().is_symlink() || folder.as_os_str().is_empty() {
+            return path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         }
-        if let Some(real) = self.real.lock().unwrap_or_else(PoisonError::into_inner).get(folder) {
-            return real.join(name);
+        if status.is_file() {
+            self.metadata.lock().unwrap_or_else(PoisonError::into_inner).insert(path.to_path_buf(), status);
         }
-        let real = folder.canonicalize().unwrap_or_else(|_| folder.to_path_buf());
-        let path = real.join(name);
-        self.real.lock().unwrap_or_else(PoisonError::into_inner).insert(folder.to_path_buf(), real);
 
-        path
+        self.real_path(folder).join(name)
     }
 }
 
@@ -442,5 +456,22 @@ mod tests {
         assert_eq!(matcher.classify(&dir.path().join("linked/Foo.php"), &folders), Some(FileType::Host));
         assert_eq!(matcher.classify(&dir.path().join("src/Link.php"), &folders), Some(FileType::Vendored));
         assert_eq!(matcher.classify(&dir.path().join("linked/Link.php"), &folders), Some(FileType::Vendored));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_vendor_file_behind_a_linked_folder_resolves_to_its_real_path() {
+        let dir = TempDir::new().unwrap();
+        touch(&dir, "packages/pkg/src/Lib.php");
+        std::fs::create_dir_all(dir.path().join("vendor/acme")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("packages/pkg"), dir.path().join("vendor/acme/pkg")).unwrap();
+        let matcher = matcher(&config(&dir, &["src"], &["packages"], vec![]));
+
+        let folders = CanonicalFolders::default();
+
+        assert_eq!(
+            matcher.classify(&dir.path().join("vendor/acme/pkg/src/Lib.php"), &folders),
+            Some(FileType::Vendored)
+        );
     }
 }

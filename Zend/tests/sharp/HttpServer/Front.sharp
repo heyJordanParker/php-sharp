@@ -7,6 +7,8 @@ import Sharp.IO.Console;
 import Sharp.System.ExitCode;
 import Sharp.System.Process;
 
+extern Shutdowns uses any;
+
 // php-http's front controller in its tests, sapi/http/tests: the `do` query parameter names what the request does.
 public class Front
 {
@@ -33,15 +35,17 @@ public class Front
             this.console.write("bye");
             this.process.exit(ExitCode.success);
         } else if (action == "throw") {
-            Php.set("display_errors", "0");
+            throw new RuntimeException("thrown");
+        } else if (action == "write-then-throw") {
+            this.console.writeLine("written");
             throw new RuntimeException("thrown");
         } else if (action == "fatal") {
-            Php.set("display_errors", "0");
             Php.fail("stopped", 256);
-        } else if (action == "memory") {
-            Php.set("display_errors", "0");
-            Php.set("memory_limit", "16M");
-            this.console.write(`${Php.pad("x", 64 * 1024 * 1024, " ").length()}`);
+        } else if (action == "grow") {
+            List<string> items = [];
+            while (items.count() >= 0) {
+                items.add("x");
+            }
         } else if (action == "raise") {
             Php.set("memory_limit", "256M");
             this.console.write("raised");
@@ -78,7 +82,22 @@ public class Front
         } else if (action == "getenv") {
             this.console.write(`env: ${this.text(Php.environment("PHP_HTTP_PUT"))}`);
         } else if (action == "abort") {
-            this.abort();
+            this.abort("y", 0, 2000);
+        } else if (action == "fill") {
+            this.abort(Php.pad("", 262144, "y"), 80, 50);
+        } else if (action == "shutdown") {
+            Shutdowns.record(this.get("file"));
+            this.console.write("registered");
+        } else if (action == "settings") {
+            const visit = (this.globals.get("visits") is int visits ? visits : 0) + 1;
+            this.globals.set("visits", visit);
+            this.console.write(`visit ${visit}: precision ${this.text(Php.setting("precision"))}, timezone ${this.text(Php.setting("date.timezone"))}`);
+            Php.set("precision", "5");
+            Php.set("date.timezone", "Asia/Tokyo");
+        } else if (action == "silence") {
+            this.console.write(Words.read("/no/such/file") ?? "missing");
+        } else if (action == "level") {
+            this.console.write(`error_reporting ${Php.errorLevel()}`);
         } else {
             this.console.write("ok");
         }
@@ -107,16 +126,20 @@ public class Front
         return "-";
     }
 
-    // Sends the response's head, then waits on a GET of `/sent` to the test's port `report`, which answers once the
-    // client left. Then it writes and flushes a byte at a time until `connection_aborted()` reads 1 or it wrote 2,000
-    // times, and reports what it read by a GET of `/<what it read>` on the same port.
-    private void abort()
+    // Sends the response's head, writes and flushes `text` `before` times, then waits on a GET of `/sent` to the test's
+    // port `report`, which answers once the client left. Then it writes and flushes `text` until `connection_aborted()`
+    // reads 1 or it wrote `after` times, and reports what it read by a GET of `/<what it read>` on the same port.
+    private void abort(string text, int before, int after)
     {
         Php.ignoreUserAbort(true);
         Php.flush();
+        for (let written = 0; written < before; written++) {
+            this.console.write(text);
+            Php.flush();
+        }
         Words.read(`http://127.0.0.1:${this.get("report")}/sent`);
-        for (let written = 0; written < 2000 && Php.aborted() == 0; written++) {
-            this.console.write("y");
+        for (let written = 0; written < after && Php.aborted() == 0; written++) {
+            this.console.write(text);
             Php.flush();
         }
         Words.read(`http://127.0.0.1:${this.get("report")}/${Php.aborted()}`);

@@ -284,7 +284,7 @@ impl File {
     /// hash of only when a command needs its bytes.
     #[cfg(feature = "loader")]
     #[must_use]
-    pub(crate) fn recorded(
+    pub fn recorded(
         name: Cow<'static, [u8]>,
         file_type: FileType,
         path: PathBuf,

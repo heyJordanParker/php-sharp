@@ -42,6 +42,20 @@ foreach ([NAN, INF, -INF, [1.5, NAN, INF, -INF], ['nan' => NAN, 'up' => INF, 'do
     echo JsonCalls::encode($value), "\n";
 }
 
+// JsonValue reads a nested document as json_decode reads it, and refuses a part JSON can't hold by its path.
+$nested = '{"a":{"b":[1,{"c":null,"d":[true,"x"]}]},"e":-2.5,"f":[]}';
+var_dump(JsonCalls::parsed($nested) === json_decode($nested, true));
+try {
+    JsonCalls::parsed('[1e999]');
+} catch (LogicException $error) {
+    echo get_class($error), ': ', $error->getMessage(), "\n";
+}
+try {
+    Sharp\Encoding\JsonValue::parse(['items' => [1, JsonCalls::point('{"x":3}')]])->unwrap();
+} catch (LogicException $error) {
+    echo get_class($error), ': ', $error->getMessage(), "\n";
+}
+
 // The checker's mark on encode's parameter stays out of the code that runs, where no class declares it.
 var_dump((new ReflectionMethod(Sharp\Encoding\Json::class, 'encode'))->getParameters()[0]->getAttributes());
 ?>
@@ -85,5 +99,8 @@ null
 null
 [1.5,null,null,null]
 {"nan":null,"up":null,"down":null}
+bool(true)
+LogicException: [0]: `JsonValue.parse` reads a value JSON can hold: null, a bool, an int, a finite float, a string, or a List or Map of them, and this one holds INF.
+LogicException: ["items"][1]: `JsonValue.parse` reads a value JSON can hold: null, a bool, an int, a finite float, a string, or a List or Map of them, and this one holds Demo.JsonPoint.
 array(0) {
 }

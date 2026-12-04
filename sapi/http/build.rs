@@ -22,9 +22,9 @@ fn main() {
     assert!(output.status.success(), "php-config --includes failed: {}", String::from_utf8_lossy(&output.stderr));
     let includes = String::from_utf8(output.stdout).expect("php-config prints its include folders in UTF-8");
     let mut build = cc::Build::new();
-    // The SAPI reads the engine's thread-local globals through `tsrm_get_ls_cache`, which libphp exports, since the
-    // static cache's `_tsrm_ls_cache` is the engine's own, hidden in a shared libphp.
-    build.file("http_sapi.c").warnings_into_errors(true);
+    // The SAPI reads the engine's thread-local globals through the engine's own static cache, `_tsrm_ls_cache`, which
+    // zend.c defines and exports, so each global it reads is a thread-local load rather than a `tsrm_get_ls_cache` call.
+    build.file("http_sapi.c").define("ZEND_ENABLE_STATIC_TSRMLS_CACHE", "1").warnings_into_errors(true);
     for include in includes.split_whitespace() {
         build.include(include.trim_start_matches("-I"));
     }

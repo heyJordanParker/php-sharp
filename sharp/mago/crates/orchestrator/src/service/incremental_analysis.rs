@@ -83,6 +83,7 @@ use mago_database::file::File;
 use mago_database::file::FileId;
 use mago_database::file::FileType;
 use mago_database::file::FolderNamespace;
+use mago_database::loader::Status;
 use mago_database::membership::CanonicalFolders;
 use mago_names::ResolvedNames;
 use mago_names::resolver::ChangingMembers;
@@ -332,8 +333,8 @@ struct Persisted<'state> {
     /// Each selected file's codebase scan, by its file, which the decoded state takes from the database.
     codebase_scan_files: Vec<(FileId, StoredCodebaseScanFile)>,
     refinements: Cow<'state, StableMap<FileId, Vec<DeclarationRefinement>>>,
-    /// The path of each vendor file the autoloader served, which the decoded state reads again.
-    autoloaded: Vec<PathBuf>,
+    /// Each vendor file the autoloader served, which the decoded state takes again, or reads again when it changed.
+    autoloaded: ServedFiles,
     /// The name of the analysis whose effects solve the [`EFFECTS`] blob holds, when the tree holds one.
     effects: Option<[u8; 32]>,
     /// The name of the analysis whose law reach the [`REACH`] blob holds, when the tree holds one.
@@ -507,11 +508,9 @@ pub fn saved_call_targets(
         return Ok(None);
     };
     let bytes = objects.read_blob(id).map_err(not_read)?;
-    let (owner, _) = bincode::serde::decode_from_slice::<Option<(FileId, SavedCallTargets, [u8; 16])>, _>(
-        &bytes,
-        bincode::config::standard(),
-    )
-    .map_err(|error| OrchestratorError::General(format!("The analysis's part of {file} does not decode: {error}.")))?;
+    let owner = decode_part::<Option<(FileId, SavedCallTargets, [u8; 16])>>(&bytes).map_err(|error| {
+        OrchestratorError::General(format!("The analysis's part of {file} does not decode: {error}."))
+    })?;
 
     Ok(owner.map(|(_, call_targets, content_hash)| (content_hash, call_targets)))
 }
@@ -524,6 +523,37 @@ pub fn saved_call_targets(
 fn encode(value: &impl serde::Serialize) -> Result<Vec<u8>, OrchestratorError> {
     bincode::serde::encode_to_vec(value, bincode::config::standard())
         .map_err(|error| OrchestratorError::General(format!("The state of the analysis does not encode: {error}.")))
+}
+
+/// The bytes of a part's blob: the table of the distinct words `part` holds, then `part` with each word as its index in
+/// that table, so a restore interns each word of a part once.
+///
+/// # Errors
+///
+/// Returns [`OrchestratorError`] when `part` does not encode.
+fn encode_part(part: &impl serde::Serialize) -> Result<Vec<u8>, OrchestratorError> {
+    let (contents, words) = Word::with_indexes(|| encode(part));
+    let mut bytes = encode(&words)?;
+    bytes.extend(contents?);
+
+    Ok(bytes)
+}
+
+/// The value at the start of a part's blob that [`encode_part`] wrote as `bytes`.
+///
+/// # Errors
+///
+/// Returns the error of decoding the table or the value.
+fn decode_part<T>(bytes: &[u8]) -> Result<T, bincode::error::DecodeError>
+where
+    T: serde::de::DeserializeOwned,
+{
+    let (words, read) = bincode::serde::decode_from_slice::<Vec<Word>, _>(bytes, bincode::config::standard())?;
+    let (value, _) = Word::with_table(words, || {
+        bincode::serde::decode_from_slice::<T, _>(&bytes[read..], bincode::config::standard())
+    })?;
+
+    Ok(value)
 }
 
 /// The error of an object of an analysis's tree that `error` kept from being written.
@@ -837,6 +867,23 @@ impl HostedFile {
     }
 }
 
+/// The vendor files the autoloader served an analysis, as a store records them, with the marker of the compile that
+/// stored them, as `Record::start` takes it: each file's path, its status taken before its bytes were read, and the
+/// hash of those bytes. A restore reads a file again only when its status differs, or isn't older than the marker, as
+/// git's index reads a file again only when its stat changed.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ServedFiles {
+    marker: i64,
+    files: Vec<ServedFile>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ServedFile {
+    path: PathBuf,
+    status: Status,
+    source_hash: [u8; 16],
+}
+
 /// What [`IncrementalAnalysisService::persist`] encodes into the [`HOSTED`] blob after the state's key and the key of the
 /// extension hosts: the project-wide state the analysis with the hosts left, each part of it only where it differs from
 /// the analysis without them, its codebase scan and refinements, which only the hosts make, each file only the hosts'
@@ -844,7 +891,7 @@ impl HostedFile {
 /// served it.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct HostedProject<'state> {
-    autoloaded: Vec<PathBuf>,
+    autoloaded: ServedFiles,
     references: Option<ReferenceGraphs<'state>>,
     pass_reads: Option<Cow<'state, ExtensionReads>>,
     codebase_issues: Option<Cow<'state, IssueCollection>>,
@@ -1442,6 +1489,23 @@ impl IncrementalAnalysisService {
         self.use_findings = None;
     }
 
+    /// The record of `files`, which the autoloader served an analysis, for a store under `marker`, or `None` when a file
+    /// has no path, or no status the autoloader took before it read the file, to read it again by.
+    fn served_files(&self, files: &[Arc<File>], marker: i64) -> Option<ServedFiles> {
+        let autoloader = self.autoloader.as_deref();
+        let files = files
+            .iter()
+            .map(|file| {
+                let path = file.path.clone()?;
+                let status = autoloader?.status(&path)?;
+
+                Some(ServedFile { path, status, source_hash: file.source_hash() })
+            })
+            .collect::<Option<Vec<_>>>()?;
+
+        Some(ServedFiles { marker, files })
+    }
+
     /// Stores the service's state after its last analysis in `objects`, as a tree [`Self::restore`] reads back, and
     /// gives the tree's ID: each file's state with the codebase part it owns, and the part of the class-likes and
     /// function-likes no file owns, each in a blob of its own, and the rest of the state in the [`STATE`] blob after
@@ -1451,18 +1515,21 @@ impl IncrementalAnalysisService {
     /// [`Self::analyze_with_hosts`] the tree holds the analysis without the hosts as that call kept it, and beside each
     /// file's state and part, what the hosts' analysis holds apart from them, with the rest of the hosts' state in the
     /// [`HOSTED`] blob after the hosts' key. Every object it adds goes into one pack, which it writes before it gives the
-    /// tree. None before the first analysis, and when a vendor file the autoloader served has no path to read again.
+    /// tree. Each vendor file the autoloader served is recorded with the status the autoloader took before it read the
+    /// file, the hash of what it read, and `marker`, the start of the compile that stores it, as `Record::start` takes
+    /// it. None before the first analysis, and when a vendor file the autoloader served has no path or no status to
+    /// read it again by.
     ///
     /// # Errors
     ///
     /// Returns [`OrchestratorError`] when the state does not encode, or an object can't be written.
-    pub fn persist(&self, key: &[u8], objects: &Objects) -> Result<Option<ObjectId>, OrchestratorError> {
+    pub fn persist(&self, key: &[u8], marker: i64, objects: &Objects) -> Result<Option<ObjectId>, OrchestratorError> {
         if !self.initialized || self.hosted_alone {
             return Ok(None);
         }
         let plain = self.plain.as_deref();
         let autoloaded = plain.map_or(&self.autoloaded, |plain| &plain.autoloaded);
-        let Some(autoloaded) = autoloaded.iter().map(|file| file.path.clone()).collect::<Option<Vec<_>>>() else {
+        let Some(autoloaded) = self.served_files(autoloaded, marker) else {
             return Ok(None);
         };
         let mut owners: Vec<(&FileId, &Shared<FileState>)> =
@@ -1535,7 +1602,7 @@ impl IncrementalAnalysisService {
                             }
                             _ => None,
                         };
-                        let blob = encode(&(&head, &part, &hosted_part))?;
+                        let blob = encode_part(&(&head, &part, &hosted_part))?;
 
                         (batch.write_blob(&blob).map_err(not_stored)?, hosted_part.and(hosted_entries), true)
                     }
@@ -1645,9 +1712,7 @@ impl IncrementalAnalysisService {
         let mut tree = Tree::new();
         let mut hosted_bytes = 0;
         if let Some(plain) = plain {
-            let Some(hosted_autoloaded) =
-                self.autoloaded.iter().map(|file| file.path.clone()).collect::<Option<Vec<_>>>()
-            else {
+            let Some(hosted_autoloaded) = self.served_files(&self.autoloaded, marker) else {
                 return Ok(None);
             };
             let project = HostedProject {
@@ -1857,8 +1922,7 @@ impl IncrementalAnalysisService {
             .into_par_iter()
             .map(|(name, id)| {
                 let bytes = objects.read_blob(id).ok()?;
-                let (blob, _) =
-                    bincode::serde::decode_from_slice::<PartBlob, _>(&bytes, bincode::config::standard()).ok()?;
+                let blob = decode_part::<PartBlob>(&bytes).ok()?;
 
                 Some((name, id, blob))
             })
@@ -1866,12 +1930,13 @@ impl IncrementalAnalysisService {
         else {
             return Ok(false);
         };
-        let mut autoloaded = Vec::with_capacity(state.autoloaded.len());
-        for path in &state.autoloaded {
+        let mut autoloaded = Vec::with_capacity(state.autoloaded.files.len());
+        for served in &state.autoloaded.files {
+            let recorded = Some((served.status, served.source_hash, state.autoloaded.marker));
             let Some(file) = self
                 .autoloader
                 .as_ref()
-                .map(|autoloader| autoloader.read(path, folders, |id| self.database.get(&id).ok()))
+                .map(|autoloader| autoloader.read(&served.path, folders, |id| self.database.get(&id).ok(), recorded))
                 .transpose()?
                 .flatten()
             else {
@@ -2009,11 +2074,15 @@ impl IncrementalAnalysisService {
         let mut hosted = self.hosted.take();
         let mut served = Vec::new();
         let mut gone = false;
-        for path in hosted.iter().flat_map(|hosted| &hosted.project.autoloaded) {
+        for (entry, marker) in hosted.iter().flat_map(|hosted| {
+            let autoloaded = &hosted.project.autoloaded;
+            autoloaded.files.iter().map(|entry| (entry, autoloaded.marker))
+        }) {
+            let recorded = Some((entry.status, entry.source_hash, marker));
             match self
                 .autoloader
                 .as_ref()
-                .map(|autoloader| autoloader.read(path, folders, |id| self.database.get(&id).ok()))
+                .map(|autoloader| autoloader.read(&entry.path, folders, |id| self.database.get(&id).ok(), recorded))
                 .transpose()?
                 .flatten()
             {
@@ -5733,7 +5802,8 @@ mod tests {
             first.analyze().expect("the first analysis runs");
             let store = tempfile::tempdir().unwrap();
             let objects = Objects::at(store.path());
-            let root = first.persist(b"key", &objects).expect("the state is stored").expect("the service holds state");
+            let root =
+                first.persist(b"key", 0, &objects).expect("the state is stored").expect("the service holds state");
 
             db.update(FileId::new(b"src/a.php"), Cow::Owned(edit.as_bytes().to_vec()));
             let mut restored = make_service(&db);
@@ -5762,7 +5832,7 @@ mod tests {
         first.analyze().expect("the first analysis runs");
         let store = tempfile::tempdir().unwrap();
         let objects = Objects::at(store.path());
-        let root = first.persist(b"key", &objects).expect("the state is stored").expect("the service holds state");
+        let root = first.persist(b"key", 0, &objects).expect("the state is stored").expect("the service holds state");
 
         let mut restored = make_service(&db);
 
@@ -5808,7 +5878,8 @@ mod tests {
         first.analyze().expect("the first analysis runs");
         let store = tempfile::tempdir().unwrap();
         let objects = Objects::at(store.path());
-        let mut root = first.persist(b"key", &objects).expect("the state is stored").expect("the service holds state");
+        let mut root =
+            first.persist(b"key", 0, &objects).expect("the state is stored").expect("the service holds state");
         let parent = "<?php\nclass ParentThing { public function name(): string { return 'p'; } public function size(): int { return 1; } }\n";
         let edits: [(&str, Option<&str>, &[&str]); 5] = [
             ("src/a.php", Some("<?php\nclass Value { public function get(): int { return 43; } }\n"), &["src/a.php"]),
@@ -5857,10 +5928,10 @@ mod tests {
             let reused_references = service.stored_references.get_mut().unwrap().take();
             let whole_store = tempfile::tempdir().unwrap();
             let whole_objects = Objects::at(whole_store.path());
-            let whole = service.persist(b"key", &whole_objects).expect("the whole state is stored").unwrap();
+            let whole = service.persist(b"key", 0, &whole_objects).expect("the whole state is stored").unwrap();
             *service.stored.get_mut().unwrap() = reused;
             *service.stored_references.get_mut().unwrap() = reused_references;
-            root = service.persist(b"key", &objects).expect("the state is stored").unwrap();
+            root = service.persist(b"key", 0, &objects).expect("the state is stored").unwrap();
 
             let files = ["src/parent.php", "src/child.php", "src/a.php", "src/b.php", "src/new.php", package];
             let mut parts: Vec<&str> = files
@@ -5924,6 +5995,29 @@ mod tests {
     }
 
     #[test]
+    fn a_stored_part_holds_each_of_its_words_once() {
+        let db = make_database(vec![(
+            "src/a.php",
+            "<?php\nclass Value {\n    public function first(Value $value): Value { return $value; }\n    public function second(Value $value): Value { return $value; }\n}\n",
+        )]);
+        let mut service = make_service(&db);
+        service.analyze().expect("the analysis runs");
+        let store = tempfile::tempdir().unwrap();
+        let objects = Objects::at(store.path());
+        let root = service.persist(b"key", 0, &objects).expect("the state is stored").expect("the service holds state");
+        let tree = objects.read_tree(root).expect("the tree reads");
+        let (_, id) = tree.get(&part_name(FileId::new(b"src/a.php"))).expect("the tree holds the file's part");
+        let stored = objects.read_blob(id).expect("the part reads");
+
+        let (words, _) = bincode::serde::decode_from_slice::<Vec<Word>, _>(&stored, bincode::config::standard())
+            .expect("the part's table decodes");
+
+        assert_eq!(words.iter().filter(|word| word.as_bytes() == b"Value").count(), 1);
+        assert_eq!(words.iter().collect::<HashSet<_>>().len(), words.len());
+        decode_part::<PartBlob>(&stored).unwrap();
+    }
+
+    #[test]
     fn a_stored_part_encodes_to_the_same_bytes_again_and_after_it_is_decoded() {
         use std::fmt::Write;
 
@@ -5947,7 +6041,7 @@ mod tests {
         service.analyze().expect("the analysis runs");
         let store = tempfile::tempdir().unwrap();
         let objects = Objects::at(store.path());
-        let root = service.persist(b"key", &objects).expect("the state is stored").expect("the service holds state");
+        let root = service.persist(b"key", 0, &objects).expect("the state is stored").expect("the service holds state");
         let tree = objects.read_tree(root).expect("the tree reads");
 
         let mut differing = Vec::new();
@@ -5955,10 +6049,9 @@ mod tests {
             ![STATE, REFERENCES, EFFECT_SUMMARIES, EFFECTS, REACH, USE_FINDINGS, REACHED_FILES].contains(name)
         }) {
             let stored = objects.read_blob(id).expect("the part reads");
-            let (part, _) = bincode::serde::decode_from_slice::<PartBlob, _>(&stored, bincode::config::standard())
-                .expect("the part decodes");
-            let once = encode(&part).expect("the part encodes");
-            let twice = encode(&part).expect("the part encodes");
+            let part = decode_part::<PartBlob>(&stored).expect("the part decodes");
+            let once = encode_part(&part).expect("the part encodes");
+            let twice = encode_part(&part).expect("the part encodes");
             if once != stored || twice != stored {
                 differing.push(String::from_utf8_lossy(name).into_owned());
             }

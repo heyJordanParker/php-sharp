@@ -79,6 +79,7 @@ fn compile_writes_each_accepted_file_into_the_sharp_folder_at_its_source_path() 
             Path::new("current/generation.inputs"),
             Path::new("current/generation.lock"),
             Path::new("current/registry.json"),
+            Path::new("current/server.json"),
             Path::new("current/vendor/acme/money/src/Money.sharpc"),
             Path::new("exports.php"),
             Path::new("inputs.json"),
@@ -1533,6 +1534,36 @@ fn a_host_starts_on_the_edited_rule_it_asks_as_it_loads_on_the_first_analyze_aft
     assert!(edited.status.success(), "{}", printed(&edited));
     assert!(first.status.success(), "{}", printed(&first));
     assert_eq!(std::fs::read_to_string(root.join("host.log")).unwrap(), "first\nsecond\n");
+}
+
+/// A host's file that asks a rule as it loads starts after an edit that makes the rule ask a class nothing named before,
+/// and edits that class: the edited rule names the class, so the class compiles before the hosts start.
+#[test]
+fn an_edit_that_adds_a_name_to_a_reached_file_reaches_the_file_it_names() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let directory = project_with_a_host_asking_a_rule();
+    let root = directory.path();
+    write(root, "app/Rules/Tone.sharp", &tone("unread"));
+    let cache = tempfile::tempdir().unwrap();
+    let first = analyze_with_cache(root, cache.path());
+    write(root, "app/Rules/Tone.sharp", &tone("second"));
+    write(
+        root,
+        "app/Rules/Naming.sharp",
+        "namespace App.Rules;\n\npublic class Naming\n{\n    public static string message() => Tone.word();\n}\n",
+    );
+
+    let edited = analyze_with_cache(root, cache.path());
+
+    assert!(first.status.success(), "{}", printed(&first));
+    assert!(edited.status.success(), "{}", printed(&edited));
+    assert_eq!(std::fs::read_to_string(root.join("host.log")).unwrap(), "first\nsecond\n");
+}
+
+/// A class beside the rule [`naming`] that nothing names until an edit does, whose word is `word`.
+fn tone(word: &str) -> String {
+    format!("namespace App.Rules;\n\npublic class Tone\n{{\n    public static string word() => \"{word}\";\n}}\n")
 }
 
 /// A host's file that finds its rules as it loads by scanning `app/Rules/`, which the PHP expression `rules` gives,
@@ -3574,6 +3605,7 @@ fn compile_deletes_the_compiled_file_of_a_renamed_or_removed_source() {
             Path::new("current/generation.inputs"),
             Path::new("current/generation.lock"),
             Path::new("current/registry.json"),
+            Path::new("current/server.json"),
             Path::new("current/vendor/acme/money/src/Money.sharpc"),
             Path::new("exports.php"),
             Path::new("inputs.json"),
@@ -3661,6 +3693,7 @@ fn compile_reports_a_link_to_a_file_outside_the_project_and_writes_no_compiled_f
             Path::new("current/generation.inputs"),
             Path::new("current/generation.lock"),
             Path::new("current/registry.json"),
+            Path::new("current/server.json"),
             Path::new("exports.php"),
             Path::new("inputs.json"),
             Path::new("write.lock")
@@ -4265,6 +4298,33 @@ fn compile_runs_again_after_a_change_of_perform_heuristic_checks() {
     assert_ne!(record(), written);
 }
 
+/// php-http's settings change no compiled file, so a compile after an edit of `[server]` alone compiles nothing, and
+/// publishes a build whose `server.json` holds the new settings, each one the table leaves out at its default.
+#[test]
+fn a_server_only_edit_publishes_a_new_server_json_and_compiles_nothing() {
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    let configured = |listen: &str| {
+        format!(
+            "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[server]\nlisten = \"{listen}\"\n"
+        )
+    };
+    let settings = || -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(root.join(".sharp/current/server.json")).unwrap()).unwrap()
+    };
+    write(root, "mago.toml", &configured("127.0.0.1:9000"));
+    compile_succeeds(root);
+    let written = compiled_at(root, "app/Order.sharp");
+
+    write(root, "mago.toml", &configured("127.0.0.1:9001"));
+    compile_succeeds(root);
+
+    assert_eq!(settings()["listen"], "127.0.0.1:9001");
+    assert_eq!(settings()["max-request-line-size"], 8192);
+    assert_eq!(settings()["request-timeout"], serde_json::Value::Null);
+    assert_eq!(compiled_at(root, "app/Order.sharp"), written, "the compile compiled nothing");
+}
+
 /// Another build of the checker lowers to other code, so a record another build wrote makes the compile run and
 /// write the record of this build.
 #[test]
@@ -4806,6 +4866,20 @@ fn compile_records_a_module_of_the_standard_library_s_package_under_its_own_name
 
     compile_succeeds(root);
     assert_eq!(registry(root)["modules"], json!({"app": ["src/App/Module.sharp"]}));
+}
+
+/// The standard library's own package keeps a plain `current` folder, no generation, so a compile of it with nothing
+/// else to do publishes none, whatever its `[server]` table holds.
+#[test]
+fn a_compile_of_the_standard_library_s_package_with_nothing_to_do_succeeds() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write(root, "composer.json", "{\"name\": \"heyjordanparker/php-sharp-composer\"}\n");
+    write(root, "mago.toml", "[source]\npaths = [\"src\", \"library\"]\nextensions = [\"sharp\"]\n");
+    write(root, "library/Sharp/Module.sharp", "namespace Sharp;\n\nmodule\n{\n}\n");
+    compile_succeeds(root);
+
+    compile_succeeds(root);
 }
 
 /// Spec section 32: a program's services come from the modules of its namespace and of each namespace above it,
@@ -5491,6 +5565,7 @@ fn compile_deletes_the_lean_package_once_no_law_remains() {
             Path::new("current/generation.inputs"),
             Path::new("current/generation.lock"),
             Path::new("current/registry.json"),
+            Path::new("current/server.json"),
             Path::new("exports.php"),
             Path::new("inputs.json"),
             Path::new("write.lock")

@@ -760,11 +760,10 @@ final class Codebase
         }
 
         $bucketId = ($operation << 4) | ($classLikeKind ?? 0);
-        $bucket = $this->cache->values[$bucketId] ?? [];
         $missingRequests = [];
         $missingKeys = [];
         foreach ($keys as $index => $key) {
-            if (array_key_exists($key, $bucket)) {
+            if (array_key_exists($key, $this->cache->values[$bucketId] ?? [])) {
                 continue;
             }
 
@@ -794,16 +793,14 @@ final class Codebase
             }
 
             foreach ($missingKeys as $index => $key) {
-                $bucket[$key] = $answers[$index];
+                $this->cache->values[$bucketId][$key] = $answers[$index];
             }
-
-            $this->cache->values[$bucketId] = $bucket;
         }
 
         $result = [];
         foreach ($keys as $key) {
             /** @var T|null $value */
-            $value = $bucket[$key] ?? null;
+            $value = $this->cache->values[$bucketId][$key] ?? null;
             $result[] = $value;
         }
 
@@ -837,7 +834,6 @@ final class Codebase
             return [];
         }
 
-        $bucket = $this->cache->existence[$predicate] ?? [];
         $keys = [];
         $missingNames = [];
         $missingKeys = [];
@@ -858,7 +854,7 @@ final class Codebase
                     ? strtolower($name)
                     : $name;
             $keys[] = $key;
-            if (!array_key_exists($key, $bucket)) {
+            if (!array_key_exists($key, $this->cache->existence[$predicate] ?? [])) {
                 $missingNames[] = $name;
                 $missingKeys[] = $key;
             }
@@ -873,17 +869,15 @@ final class Codebase
             }
 
             foreach ($missingKeys as $index => $key) {
-                $bucket[$key] = $results[$index] ?? throw new ProtocolException(
+                $this->cache->existence[$predicate][$key] = $results[$index] ?? throw new ProtocolException(
                     'A codebase existence response is misaligned.',
                 );
             }
-
-            $this->cache->existence[$predicate] = $bucket;
         }
 
         $result = [];
         foreach ($keys as $key) {
-            $result[] = $bucket[$key] ?? false;
+            $result[] = $this->cache->existence[$predicate][$key] ?? false;
         }
 
         return $result;
@@ -900,7 +894,6 @@ final class Codebase
         }
 
         $bucketId = 256 | $predicate;
-        $bucket = $this->cache->existence[$bucketId] ?? [];
         $keys = [];
         $missingMembers = [];
         $missingKeys = [];
@@ -908,7 +901,7 @@ final class Codebase
             $this->reads?->record(Protocol::GET_CLASS_LIKES, 0, $member->class);
             $key = $member->class . "\0" . $member->member;
             $keys[] = $key;
-            if (!array_key_exists($key, $bucket)) {
+            if (!array_key_exists($key, $this->cache->existence[$bucketId] ?? [])) {
                 $missingMembers[] = $member;
                 $missingKeys[] = $key;
             }
@@ -928,17 +921,15 @@ final class Codebase
             }
 
             foreach ($missingKeys as $index => $key) {
-                $bucket[$key] = $results[$index] ?? throw new ProtocolException(
+                $this->cache->existence[$bucketId][$key] = $results[$index] ?? throw new ProtocolException(
                     'A codebase member-existence response is misaligned.',
                 );
             }
-
-            $this->cache->existence[$bucketId] = $bucket;
         }
 
         $result = [];
         foreach ($keys as $key) {
-            $result[] = $bucket[$key] ?? false;
+            $result[] = $this->cache->existence[$bucketId][$key] ?? false;
         }
 
         return $result;

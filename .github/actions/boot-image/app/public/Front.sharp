@@ -1,0 +1,13 @@
+namespace Served;
+
+import Sharp.IO.Console;
+
+public class Front
+{
+    public Front(private Console console) { }
+
+    public void main()
+    {
+        this.console.writeLine("Served by php-http");
+    }
+}

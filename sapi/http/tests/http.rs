@@ -4,14 +4,16 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-/// A php-http process, stopped when the test ends.
+/// A php-http process, stopped when the test ends, and what it wrote to stderr so far.
 struct Server {
     child: Child,
     address: String,
+    stderr: Arc<Mutex<String>>,
 }
 
 /// What a request got back.
@@ -29,17 +31,40 @@ impl Reply {
 }
 
 impl Server {
-    /// php-http on the front controller, on a free port it binds itself, once it accepts connections: the address of
-    /// the `Now listening on:` line it prints first, within 30 s, the time a debug engine takes to start.
+    /// php-http on the suite's front controller.
     fn start() -> Self {
+        Self::with_environment(&[])
+    }
+
+    /// php-http on the suite's front controller, with `variables` set.
+    fn with_environment(variables: &[(&str, &str)]) -> Self {
+        let front = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/Front.sharp"));
+        Self::serving(front, variables)
+    }
+
+    /// php-http on the front controller `front`, with `variables` set, on a free port it binds itself, once it accepts
+    /// connections: the address of the `Now listening on:` line it prints first, within 30 s, the time a debug engine
+    /// takes to start.
+    fn serving(front: &Path, variables: &[(&str, &str)]) -> Self {
         let binary = std::env::var("PHP_HTTP").expect("PHP_HTTP names the php-http binary under test");
-        let front = concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/Front.sharp");
         let child = Command::new(binary)
-            .args([front, "--listen", "127.0.0.1:0"])
+            .arg(front)
+            .args(["--listen", "127.0.0.1:0"])
+            .envs(variables.iter().copied())
             .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()
             .expect("php-http starts");
-        let mut server = Self { child, address: String::new() };
+        let mut server = Self { child, address: String::new(), stderr: Arc::default() };
+        let mut errors = BufReader::new(server.child.stderr.take().expect("php-http's standard error"));
+        let written = Arc::clone(&server.stderr);
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            while errors.read_line(&mut line).is_ok_and(|read| read > 0) {
+                written.lock().expect("the stderr buffer").push_str(&line);
+                line.clear();
+            }
+        });
         let mut output = BufReader::new(server.child.stdout.take().expect("php-http's standard output"));
         let (sender, receiver) = mpsc::channel();
         std::thread::spawn(move || {
@@ -52,6 +77,18 @@ impl Server {
         server.address =
             address.unwrap_or_else(|| panic!("php-http's first line names its address: {line:?}")).to_owned();
         server
+    }
+
+    /// Whether php-http writes `text` to stderr within 10 s, polled each 10 ms.
+    fn writes_to_stderr(&self, text: &str) -> bool {
+        let ceiling = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < ceiling {
+            if self.stderr.lock().expect("the stderr buffer").contains(text) {
+                return true;
+            }
+            std::thread::park_timeout(Duration::from_millis(10));
+        }
+        false
     }
 
     /// One GET of `target` with `headers`, on a connection of its own.
@@ -180,6 +217,279 @@ fn closed(reader: &mut BufReader<TcpStream>) -> bool {
     }
 }
 
+/// The folder of the PHP# package a release installs in vendor/heyjordanparker/php-sharp-composer.
+const LIBRARY: &str = "vendor/heyjordanparker/php-sharp-composer";
+
+/// An application of a test's own in the system's temporary folder, removed when the test ends, as
+/// Zend/tests/sharp/program.inc's program_project writes one: the PHP# package as a release installs it, its sources and
+/// the compiled files sharp/bin/build-mago compiles into sharp/composer/.sharp, a Composer loader serving `App\` from
+/// app/, and the test's files. `TEST_MAGO_EXECUTABLE` names the mago that compiles it.
+struct Project {
+    root: PathBuf,
+}
+
+impl Project {
+    fn new(name: &str, files: &[(&str, &str)]) -> Self {
+        let root = std::env::temp_dir().join(format!("php-http-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("the project's folder");
+        let project = Self { root: root.canonicalize().expect("the project's folder") };
+        let package = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../sharp/composer"));
+        for folder in ["library", ".sharp/current/library"] {
+            copy_folder(&package.join(folder), &project.root.join(LIBRARY).join(folder));
+        }
+        for file in [".sharp/library.codex", "autoload.php", "native.php"] {
+            std::fs::copy(package.join(file), project.root.join(LIBRARY).join(file)).expect("the package's file");
+        }
+        project.write(&format!("{LIBRARY}/composer.json"), r#"{"name": "heyjordanparker/php-sharp-composer"}"#);
+        project.write("composer.json", "{\"type\": \"project\", \"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}}\n");
+        project.write("mago.toml", "[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n");
+        project.write("vendor/composer/autoload_sharp.php", "<?php return [];");
+        project.write("vendor/composer/autoload_sharp_exports.php", "<?php\n\ndeclare(strict_types=1);\n");
+        // A dev version names no release, so mago compiles against it.
+        project.write(
+            "vendor/composer/installed.json",
+            r#"{"packages": [{"name": "heyjordanparker/php-sharp-composer", "version": "9.9.x-dev"}]}"#,
+        );
+        project.write(
+            "vendor/composer/autoload_psr4.php",
+            "<?php\n\nreturn [\n    'App\\\\' => [dirname(__DIR__, 2) . '/app'],\n    \
+             'Sharp\\\\' => [dirname(__DIR__) . '/heyjordanparker/php-sharp-composer/library/Sharp'],\n];\n",
+        );
+        // Composer's loader as the PHP# package's autoload.php reads it, and the version Composer reports the package at.
+        project.write("vendor/composer/autoload_real.php", COMPOSER_LOADER);
+        project.write(
+            "vendor/autoload.php",
+            "<?php\n\nrequire_once __DIR__ . '/composer/autoload_real.php';\n\
+             require_once __DIR__ . '/heyjordanparker/php-sharp-composer/autoload.php';\n",
+        );
+        for (path, contents) in files {
+            project.write(path, contents);
+        }
+        project.compile();
+        project
+    }
+
+    fn write(&self, path: &str, contents: &str) {
+        let path = self.root.join(path);
+        std::fs::create_dir_all(path.parent().expect("a file's folder")).expect("the file's folder");
+        std::fs::write(path, contents).expect("the file is written");
+    }
+
+    /// `mago compile` of the project, which succeeds.
+    fn compile(&self) {
+        let mago = std::env::var("TEST_MAGO_EXECUTABLE").expect("TEST_MAGO_EXECUTABLE names the mago that compiles");
+        let output = Command::new(mago)
+            .args(["--no-version-check", "--colors", "never", "--workspace"])
+            .arg(&self.root)
+            .arg("compile")
+            .output()
+            .expect("mago runs");
+        assert!(
+            output.status.success(),
+            "mago compile succeeds: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+/// Copies each file under `from` to the same path under `to`, through the links it holds.
+fn copy_folder(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("the copy's folder");
+    for entry in std::fs::read_dir(from).expect("the folder is read") {
+        let path = entry.expect("a folder entry").path();
+        let target = to.join(path.file_name().expect("an entry's name"));
+        if std::fs::metadata(&path).expect("an entry's metadata").is_dir() {
+            copy_folder(&path, &target);
+        } else {
+            std::fs::copy(&path, &target).expect("the file is copied");
+        }
+    }
+}
+
+const COMPOSER_LOADER: &str = r"<?php
+
+namespace Composer\Autoload {
+    final class ClassLoader
+    {
+        private static array $loaders = [];
+
+        private function __construct(private array $prefixes)
+        {
+        }
+
+        public static function register(string $vendor): void
+        {
+            self::$loaders[$vendor] = new self(require __DIR__ . '/autoload_psr4.php');
+        }
+
+        public static function getRegisteredLoaders(): array
+        {
+            return self::$loaders;
+        }
+
+        public function isClassMapAuthoritative(): bool
+        {
+            return false;
+        }
+
+        public function getPrefixesPsr4(): array
+        {
+            return $this->prefixes;
+        }
+
+        public function getFallbackDirsPsr4(): array
+        {
+            return [];
+        }
+    }
+}
+
+namespace Composer {
+    final class InstalledVersions
+    {
+        public static function isInstalled(string $packageName): bool
+        {
+            return $packageName === 'heyjordanparker/php-sharp-composer';
+        }
+
+        public static function getPrettyVersion(string $packageName): string
+        {
+            return '9.9.x-dev';
+        }
+    }
+}
+
+namespace {
+    Composer\Autoload\ClassLoader::register(dirname(__DIR__));
+}
+";
+
+/// The interface the greeting projects' front controller implements, so its file loads this one.
+const GREETS: &str = "namespace App;\n\ninternal interface Greets\n{\n    string greeting();\n}\n";
+
+/// A front controller that answers each request with `greeting`.
+fn greeting_index(greeting: &str) -> String {
+    format!(
+        "namespace App;\n\nimport Sharp.IO.Console;\n\npublic class Index : Greets\n{{\n    \
+         public Index(private Console console) {{ }}\n\n    \
+         public string greeting() => \"{greeting}\";\n\n    \
+         public void main()\n    {{\n        this.console.write(this.greeting());\n    }}\n}}\n"
+    )
+}
+
+/// What `poll` gives once `done` holds of it, polled each 100 ms within 2 s, or what it gave last.
+fn within_two_seconds<T>(mut poll: impl FnMut() -> T, done: impl Fn(&T) -> bool) -> T {
+    let ceiling = Instant::now() + Duration::from_secs(2);
+    let mut polled = poll();
+    while Instant::now() < ceiling && !done(&polled) {
+        // A thread a poll starts unparks this one as it ends, so it parks until the next poll's time comes.
+        let next = Instant::now() + Duration::from_millis(100);
+        while let Some(left) = next.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()) {
+            std::thread::park_timeout(left);
+        }
+        polled = poll();
+    }
+    polled
+}
+
+#[test]
+fn a_worker_that_cannot_start_answers_500_and_serves_after_a_good_compile() {
+    let home = greeting_index("Hello from Home").replace("Index", "Home");
+    let project = Project::new("cannot-start", &[("app/Greets.sharp", GREETS), ("app/Home.sharp", &home)]);
+    // The front controller is written after the last compile, so the build holds no compiled file of it.
+    project.write("app/Index.sharp", &greeting_index("Hello from Index"));
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+
+    let refused = server.get("/", &[]);
+    project.compile();
+    let served = within_two_seconds(|| server.get("/", &[]), |served| served.status == 200);
+
+    assert_eq!((refused.status, refused.body.as_str()), (500, ""));
+    assert_eq!((served.status, served.body.as_str()), (200, "Hello from Index"));
+}
+
+/// A project whose front controller answers "Hello", compiled with `server`, the `[server]` table of its mago.toml.
+fn project_serving_with(name: &str, server: &str) -> Project {
+    let project = Project::new(
+        name,
+        &[(
+            "app/Index.sharp",
+            "namespace App;\n\nimport Sharp.IO.Console;\n\npublic class Index\n{\n    \
+             public Index(private Console console) { }\n\n    \
+             public void main()\n    {\n        this.console.write(\"Hello\");\n    }\n}\n",
+        )],
+    );
+    project.write("mago.toml", &format!("[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[server]\n{server}"));
+    project.compile();
+    project
+}
+
+#[test]
+fn a_server_table_sets_the_limits_php_http_serves_with() {
+    let project = project_serving_with("request-line", "max-request-line-size = 100\n");
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+
+    let long = server.get(&format!("/?{}", "a".repeat(200)), &[]);
+    let short = server.get("/", &[]);
+
+    assert_eq!(long.status, 414);
+    assert_eq!((short.status, short.body.as_str()), (200, "Hello"));
+}
+
+/// The table's address is the port Unix keeps for root, which php-http can't take, so it serves only on the flag's.
+#[test]
+fn the_listen_flag_overrides_the_server_table_s_listen() {
+    let project = project_serving_with("listen", "listen = \"127.0.0.1:1\"\n");
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+
+    let served = server.get("/", &[]);
+
+    assert_ne!(server.address, "127.0.0.1:1");
+    assert_eq!((served.status, served.body.as_str()), (200, "Hello"));
+}
+
+#[test]
+fn a_server_started_after_an_edit_that_does_not_compile_serves_the_last_good_build() {
+    let index = greeting_index("Hello from Index");
+    let project = Project::new("last-good-build", &[("app/Greets.sharp", GREETS), ("app/Index.sharp", &index)]);
+    project.write("app/Greets.sharp", "namespace App;\n\ninternal interface Greets\n{\n    string greeting(\n}\n");
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+
+    let served = server.get("/", &[]);
+
+    assert_eq!((served.status, served.body.as_str()), (200, "Hello from Index"));
+}
+
+#[test]
+fn a_good_compile_reaches_every_worker_within_two_seconds() {
+    let index = greeting_index("Hello from Index");
+    let project = Project::new("next-build", &[("app/Greets.sharp", GREETS), ("app/Index.sharp", &index)]);
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let bodies = || -> Vec<String> {
+        std::thread::scope(|scope| {
+            let requests: Vec<_> = (0..workers).map(|_| scope.spawn(|| server.get("/", &[]).body)).collect();
+            requests.into_iter().map(|request| request.join().expect("the request's thread")).collect()
+        })
+    };
+    let before = bodies();
+
+    project.write("app/Index.sharp", &greeting_index("Hello from the next build"));
+    project.compile();
+    let after = within_two_seconds(bodies, |after| after.iter().all(|body| body == "Hello from the next build"));
+
+    assert_eq!(before, vec!["Hello from Index"; workers]);
+    assert_eq!(after, vec!["Hello from the next build"; workers]);
+}
+
 #[test]
 fn each_request_s_superglobals_hold_only_its_own_values() {
     let server = Server::start();
@@ -195,6 +505,25 @@ fn each_request_s_superglobals_hold_only_its_own_values() {
         second.body,
         "name: -\ncookie: -\nheader: -\nmethod: GET\nquery: do=show\nsoftware: php-http\nrequest: -\ndisposed\n"
     );
+}
+
+#[test]
+fn a_shutdown_callback_runs_when_its_request_ends() {
+    let server = Server::start();
+    let file = std::env::temp_dir().join(format!("php-http-shutdown-{}", std::process::id()));
+    let _ = std::fs::remove_file(&file);
+    let target = format!("/?do=shutdown&file={}", file.display());
+
+    let mut stream = server.connection();
+    let written: Vec<usize> = (0..3)
+        .map(|_| {
+            assert_eq!(request(&mut stream, "GET", &target, &[], &[]).body, "registereddisposed\n");
+            std::fs::read(&file).map_or(0, |bytes| bytes.len())
+        })
+        .collect();
+    let _ = std::fs::remove_file(&file);
+
+    assert_eq!(written, [1, 2, 3], "each request's callback ran once, before its response");
 }
 
 #[test]
@@ -253,8 +582,40 @@ fn a_fatal_error_ends_only_its_request() {
 }
 
 #[test]
-fn the_memory_limit_ends_only_its_request() {
-    ends_only_its_request("memory", 500, "");
+fn a_throw_after_writing_answers_500_with_an_empty_body() {
+    ends_only_its_request("write-then-throw", 500, "");
+}
+
+#[test]
+fn a_fatal_error_answers_500_with_an_empty_body() {
+    let server = Server::start();
+
+    let reply = server.get("/?do=fatal", &[]);
+
+    assert_eq!((reply.status, reply.body.as_str()), (500, ""));
+    assert!(server.writes_to_stderr("stopped"), "{}", server.stderr.lock().expect("the stderr buffer"));
+}
+
+/// Each `grow` request adds to a list until the process holds more than its 64 MiB budget.
+#[test]
+fn a_request_past_the_memory_budget_answers_500_and_the_server_keeps_serving() {
+    let mut server = Server::with_environment(&[("PHP_HTTP_MEMORY_LIMIT", "67108864")]);
+
+    for round in 0..10 {
+        let grown = server.get("/?do=grow", &[]);
+        let next = server.get("/?do=show&name=next", &[]);
+
+        assert_eq!((grown.status, grown.body.as_str()), (500, ""), "round {round}");
+        assert_eq!(next.status, 200, "round {round}");
+        assert!(next.body.starts_with("name: next\n"), "round {round}: {}", next.body);
+    }
+
+    assert!(
+        server.writes_to_stderr("Allowed memory size of 67108864 bytes exhausted"),
+        "{}",
+        server.stderr.lock().expect("the stderr buffer")
+    );
+    assert!(server.child.try_wait().expect("php-http's state").is_none(), "php-http is still running");
 }
 
 #[test]
@@ -480,14 +841,26 @@ fn a_head_of_more_than_100_headers_gets_431_and_the_connection_closes() {
 }
 
 #[test]
-fn a_head_past_400_kib_gets_431_and_the_connection_closes() {
+fn a_head_past_32_kib_answers_431() {
     let server = Server::start();
-    let long = "x".repeat(600 * 1024);
+    let long = "x".repeat(40 * 1024);
     let mut reader = send(&server, format!("GET / HTTP/1.1\r\nHost: localhost\r\nX-Long: {long}\r\n\r\n").as_bytes());
 
     let reply = read_reply(&mut reader);
 
     assert_eq!(reply.status, 431);
+    assert!(closed(&mut reader), "the connection stays open");
+}
+
+#[test]
+fn a_request_line_past_8_kib_answers_414() {
+    let server = Server::start();
+    let query = "x".repeat(9 * 1024);
+    let mut reader = send(&server, format!("GET /?q={query} HTTP/1.1\r\nHost: localhost\r\n\r\n").as_bytes());
+
+    let reply = read_reply(&mut reader);
+
+    assert_eq!(reply.status, 414);
     assert!(closed(&mut reader), "the connection stays open");
 }
 
@@ -551,6 +924,20 @@ fn a_putenv_ends_with_its_request() {
 /// on the same port. The test waits for each GET 30 s at most.
 #[test]
 fn a_client_that_leaves_aborts_its_request() {
+    assert_eq!(leave_during("abort"), "/1", "connection_aborted() read");
+}
+
+/// The client reads the response's head and nothing more, while the front controller writes and flushes 20 MiB, far
+/// past what the socket takes, before its GET of `/sent`. Then the client leaves, and the front controller flushes 256
+/// KiB at a time until `connection_aborted()` reads 1, or 50 times, and reports what it read.
+#[test]
+fn a_client_that_leaves_a_full_socket_aborts_its_request() {
+    assert_eq!(leave_during("fill"), "/1", "connection_aborted() read");
+}
+
+/// Sends a GET of `action` to the front controller, reads the response's head, and leaves once the front controller
+/// reports it sent what it sends first. Gives the path of the front controller's last report.
+fn leave_during(action: &str) -> String {
     let server = Server::start();
     let reports = std::net::TcpListener::bind("127.0.0.1:0").expect("the test's port for the reports");
     let port = reports.local_addr().expect("the port's address").port();
@@ -569,9 +956,9 @@ fn a_client_that_leaves_aborts_its_request() {
     });
 
     let mut client =
-        send(&server, format!("GET /?do=abort&report={port} HTTP/1.1\r\nHost: localhost\r\n\r\n").as_bytes());
+        send(&server, format!("GET /?do={action}&report={port} HTTP/1.1\r\nHost: localhost\r\n\r\n").as_bytes());
     let (status, _) = read_head(&mut client);
-    let sent = received.recv_timeout(Duration::from_secs(30)).expect("the front controller sent its head within 30 s");
+    let sent = received.recv_timeout(Duration::from_secs(30)).expect("the front controller sent within 30 s");
     drop(client);
     answer.send(()).expect("the report thread waits");
     let report = received.recv_timeout(Duration::from_secs(30)).expect("the front controller reported within 30 s");
@@ -579,7 +966,35 @@ fn a_client_that_leaves_aborts_its_request() {
 
     assert_eq!(status, 200);
     assert_eq!(sent.split(' ').nth(1), Some("/sent"));
-    assert_eq!(report.split(' ').nth(1), Some("/1"), "connection_aborted() read: {report:?}");
+    report.split(' ').nth(1).expect("the report's path").to_owned()
+}
+
+/// Each request counts its worker's visits in a global, which a worker keeps, reads `precision` and `date.timezone`,
+/// then sets both. More requests than workers make some worker serve a second, and every request reads what the first
+/// did.
+#[test]
+fn a_requests_ini_settings_end_with_it() {
+    let server = Server::start();
+    let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+
+    let bodies: Vec<String> = (0..=workers).map(|_| server.get("/?do=settings", &[]).body).collect();
+
+    let settings = |body: &str| body.split_once(": ").map(|(_, settings)| settings.to_owned());
+    assert!(bodies.iter().any(|body| !body.starts_with("visit 1:")), "{bodies:?}");
+    assert!(bodies.iter().all(|body| settings(body) == settings(&bodies[0])), "{bodies:?}");
+}
+
+/// A silenced call lowers `error_reporting` while it runs, and the request's end puts back the level the next request
+/// starts with.
+#[test]
+fn a_silenced_call_leaves_the_next_request_s_error_reporting_as_configured() {
+    let server = Server::start();
+
+    let replies = server.get_each(&["/?do=level", "/?do=silence", "/?do=level"]);
+
+    assert!(replies[0].body.starts_with("error_reporting "), "{:?}", replies[0].body);
+    assert_eq!(replies[1].body, "missingdisposed\n");
+    assert_eq!(replies[2].body, replies[0].body);
 }
 
 #[test]
@@ -590,4 +1005,76 @@ fn every_response_carries_a_date() {
     let date = reply.header("date").expect("a date header");
 
     assert!(date.len() == 29 && date.ends_with(" GMT") && date.as_bytes()[3] == b',', "{date:?}");
+}
+
+/// The front controller's folder's style.css, which the tests serve as a file.
+const STYLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/style.css");
+
+#[test]
+fn a_file_beside_the_front_controller_is_served_as_itself() {
+    let server = Server::start();
+    let style = std::fs::read_to_string(STYLE).expect("the front controller's folder holds style.css");
+
+    let got = server.get("/style.css", &[]);
+    let mut headed = send(&server, b"HEAD /style.css HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    let (status, headers) = read_head(&mut headed);
+    let head = Reply { status, headers, body: String::new() };
+
+    assert_eq!(got.status, 200);
+    assert_eq!(got.header("content-type"), Some("text/css; charset=utf-8"));
+    assert_eq!(got.header("content-length"), Some(style.len().to_string().as_str()));
+    assert!(got.header("last-modified").is_some_and(|modified| modified.ends_with(" GMT")), "{:?}", got.headers);
+    assert_eq!(got.body, style);
+    assert_eq!(head.status, 200);
+    assert_eq!(head.header("content-type"), got.header("content-type"));
+    assert_eq!(head.header("content-length"), got.header("content-length"));
+    assert_eq!(head.header("last-modified"), got.header("last-modified"));
+    assert!(closed(&mut headed), "a HEAD gets no body");
+}
+
+#[test]
+fn a_path_outside_the_folder_or_to_a_php_file_runs_the_front_controller() {
+    let server = Server::start();
+
+    for target in [
+        "/../secret",
+        "/%2e%2e/secret",
+        "/%2E%2E/%2e%2e/sharp/secret",
+        "/index.php",
+        "/missing.js",
+        "/app.sharp",
+        "/.env",
+    ] {
+        let reply = server.get(target, &[]);
+
+        assert_eq!((reply.status, reply.body.as_str()), (200, "okdisposed\n"), "{target}");
+    }
+}
+
+/// A GET of the front controller's `stream`, which writes, flushes, sleeps 1 s and writes again, then SIGTERM once its
+/// first chunk arrives: the response arrives whole, and php-http exits 0.
+#[test]
+fn sigterm_finishes_the_request_in_flight() {
+    let mut server = Server::start();
+    let mut reader = send(&server, b"GET /?do=stream HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    let (status, _) = read_head(&mut reader);
+    let first = read_chunk(&mut reader).expect("the first chunk");
+
+    let pid = server.child.id().to_string();
+    let killed = Command::new("kill").args(["-TERM", &pid]).status().expect("kill runs");
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(server.child.wait());
+        server
+    });
+    let mut body = first;
+    while let Some(chunk) = read_chunk(&mut reader) {
+        body.extend(chunk);
+    }
+    let exited = receiver.recv_timeout(Duration::from_secs(60)).expect("php-http exits within 60 s of SIGTERM");
+
+    assert!(killed.success());
+    assert_eq!(status, 200);
+    assert_eq!(String::from_utf8(body).expect("UTF-8"), "first\nsecond\ndisposed\n");
+    assert_eq!(exited.expect("php-http's status").code(), Some(0));
 }
