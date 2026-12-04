@@ -2044,7 +2044,8 @@ static zend_array *sharp_table_elements(zend_object *object)
 	return elements;
 }
 
-/* Calls the function a member takes with one element. Returns false when the function threw. */
+/* Calls the function a member takes with one element. Returns false when the function threw or the call failed, which
+ * leaves `result` undefined, so no element reads the thread's state. */
 static bool sharp_call_on_element(zend_fcall_info *fci, zend_fcall_info_cache *fcc, zval *element, zval *result)
 {
 	fci->retval = result;
@@ -2052,7 +2053,7 @@ static bool sharp_call_on_element(zend_fcall_info *fci, zend_fcall_info_cache *f
 	fci->param_count = 1;
 	zend_call_function(fci, fcc);
 
-	return !EG(exception);
+	return !Z_ISUNDEF_P(result);
 }
 
 /* A Map's or a Set's filter: a new one of its kind with the entries whose element the function keeps,
