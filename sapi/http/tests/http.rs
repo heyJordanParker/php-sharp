@@ -372,29 +372,45 @@ namespace {
 }
 ";
 
+/// The interface the greeting projects' front controller implements, so its file loads this one.
+const GREETS: &str = "namespace App;\n\ninternal interface Greets\n{\n    string greeting();\n}\n";
+
+/// A front controller that answers each request with `greeting`.
+fn greeting_index(greeting: &str) -> String {
+    format!(
+        "namespace App;\n\nimport Sharp.IO.Console;\n\npublic class Index : Greets\n{{\n    \
+         public Index(private Console console) {{ }}\n\n    \
+         public string greeting() => \"{greeting}\";\n\n    \
+         public void main()\n    {{\n        this.console.write(this.greeting());\n    }}\n}}\n"
+    )
+}
+
+/// What `poll` gives once `done` holds of it, polled each 100 ms within 2 s, or what it gave last.
+fn within_two_seconds<T>(mut poll: impl FnMut() -> T, done: impl Fn(&T) -> bool) -> T {
+    let ceiling = Instant::now() + Duration::from_secs(2);
+    let mut polled = poll();
+    while Instant::now() < ceiling && !done(&polled) {
+        // A thread a poll starts unparks this one as it ends, so it parks until the next poll's time comes.
+        let next = Instant::now() + Duration::from_millis(100);
+        while let Some(left) = next.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()) {
+            std::thread::park_timeout(left);
+        }
+        polled = poll();
+    }
+    polled
+}
+
 #[test]
 fn a_worker_that_cannot_start_answers_500_and_serves_after_a_good_compile() {
-    const GREETS: &str = "namespace App;\n\ninternal interface Greets\n{\n    string greeting();\n}\n";
-    let project = Project::new(
-        "cannot-start",
-        &[
-            ("app/Greets.sharp", GREETS),
-            (
-                "app/Index.sharp",
-                "namespace App;\n\nimport Sharp.IO.Console;\n\npublic class Index : Greets\n{\n    \
-                 public Index(private Console console) { }\n\n    \
-                 public string greeting() => \"Hello from Index\";\n\n    \
-                 public void main()\n    {\n        this.console.write(this.greeting());\n    }\n}\n",
-            ),
-        ],
-    );
-    // The front controller implements Greets, so its file loads Greets, which changed since the compile.
-    project.write("app/Greets.sharp", &format!("{GREETS}\n// edited\n"));
+    let home = greeting_index("Hello from Home").replace("Index", "Home");
+    let project = Project::new("cannot-start", &[("app/Greets.sharp", GREETS), ("app/Home.sharp", &home)]);
+    // The front controller is written after the last compile, so the build holds no compiled file of it.
+    project.write("app/Index.sharp", &greeting_index("Hello from Index"));
     let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
 
     let refused = server.get("/", &[]);
     project.compile();
-    let served = server.get("/", &[]);
+    let served = within_two_seconds(|| server.get("/", &[]), |served| served.status == 200);
 
     assert_eq!((refused.status, refused.body.as_str()), (500, ""));
     assert_eq!((served.status, served.body.as_str()), (200, "Hello from Index"));
@@ -438,6 +454,40 @@ fn the_listen_flag_overrides_the_server_table_s_listen() {
 
     assert_ne!(server.address, "127.0.0.1:1");
     assert_eq!((served.status, served.body.as_str()), (200, "Hello"));
+}
+
+#[test]
+fn a_server_started_after_an_edit_that_does_not_compile_serves_the_last_good_build() {
+    let index = greeting_index("Hello from Index");
+    let project = Project::new("last-good-build", &[("app/Greets.sharp", GREETS), ("app/Index.sharp", &index)]);
+    project.write("app/Greets.sharp", "namespace App;\n\ninternal interface Greets\n{\n    string greeting(\n}\n");
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+
+    let served = server.get("/", &[]);
+
+    assert_eq!((served.status, served.body.as_str()), (200, "Hello from Index"));
+}
+
+#[test]
+fn a_good_compile_reaches_every_worker_within_two_seconds() {
+    let index = greeting_index("Hello from Index");
+    let project = Project::new("next-build", &[("app/Greets.sharp", GREETS), ("app/Index.sharp", &index)]);
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let bodies = || -> Vec<String> {
+        std::thread::scope(|scope| {
+            let requests: Vec<_> = (0..workers).map(|_| scope.spawn(|| server.get("/", &[]).body)).collect();
+            requests.into_iter().map(|request| request.join().expect("the request's thread")).collect()
+        })
+    };
+    let before = bodies();
+
+    project.write("app/Index.sharp", &greeting_index("Hello from the next build"));
+    project.compile();
+    let after = within_two_seconds(bodies, |after| after.iter().all(|body| body == "Hello from the next build"));
+
+    assert_eq!(before, vec!["Hello from Index"; workers]);
+    assert_eq!(after, vec!["Hello from the next build"; workers]);
 }
 
 #[test]
