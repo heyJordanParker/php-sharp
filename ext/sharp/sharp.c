@@ -143,6 +143,9 @@ ZEND_BEGIN_MODULE_GLOBALS(sharp)
 	 * check of the type, NULL until there is one. See sharp_type_tree. */
 	HashTable *request_type_trees;
 	zend_arena *request_type_arena;
+	/* The arena each check's reader takes its nodes from, released to the check's start when it ends, so a check that
+	 * runs inside another releases only its own. NULL until the request's first check. See sharp_type_check_reader. */
+	zend_arena *request_check_arena;
 	/* The four cache slots sharp_type_list_of_frame keeps for the type each function carries, by the address of the
 	 * function's opcodes, NULL until there is one. See sharp_function_carried. */
 	HashTable *request_carried_lists;
@@ -4064,8 +4067,10 @@ struct _sharp_type_node {
 	 * measures, or NULL. */
 	const char *label;
 	size_t label_length;
-	/* The class `name` names, once unserialize resolved it. */
+	/* The class `name` names, once unserialize or a check resolved it. */
 	zend_class_entry *ce;
+	/* The kept node this one is a copy of, which holds the class a check resolves on the copy, or NULL. */
+	sharp_type_node *kept;
 	/* For `$i` in an open text, i + 1: it stands for this's type argument at index i. 0 for any other type. */
 	uint32_t class_parameter;
 	/* For `#i` in an open text, i + 1: it stands for the method's own type argument at index i. 0 for any other type. */
@@ -5028,6 +5033,7 @@ static sharp_type_node *sharp_type_node_copy(const sharp_type_node *node, sharp_
 	sharp_type_node *copy = sharp_type_node_start(reader, node->kind, node->text);
 
 	*copy = *node;
+	copy->kept = node->kept ? node->kept : (sharp_type_node *) node;
 	copy->first = copy->last = copy->next = NULL;
 	copy->count = 0;
 	for (const sharp_type_node *member = node->first; member; member = member->next) {
@@ -5214,12 +5220,22 @@ static const sharp_type_node *sharp_type_header(const zend_string *header)
 	return list;
 }
 
-/* Ends a check that read with `reader`, freeing the arena its own nodes made, if they made one. */
-static void sharp_type_reader_free(sharp_type_reader *reader)
+/* A reader for one check, whose nodes go into the request's check arena from `*start` on. */
+static sharp_type_reader sharp_type_check_reader(void **start)
 {
-	if (reader->arena) {
-		zend_arena_destroy(reader->arena);
+	if (!SHARP_G(request_check_arena)) {
+		SHARP_G(request_check_arena) = zend_arena_create(1024);
 	}
+	*start = zend_arena_checkpoint(SHARP_G(request_check_arena));
+
+	return sharp_type_reader_of(NULL, 0, SHARP_G(request_check_arena));
+}
+
+/* Releases the nodes the check's `reader` made since `start`, which sharp_type_check_reader gave it. */
+static void sharp_type_check_reader_free(sharp_type_reader *reader, void *start)
+{
+	zend_arena_release(&reader->arena, start);
+	SHARP_G(request_check_arena) = reader->arena;
 }
 
 /* The type arguments `ancestor`, one of the classes `ce` extends or implements, takes from `ce` given `arguments`, a
@@ -5422,13 +5438,36 @@ static zend_class_entry *sharp_type_class(zend_string *name)
 /* The class `node`, a SHARP_TYPE_NAMED type, names, as sharp_type_class finds it, or NULL for a built-in type. */
 static zend_class_entry *sharp_type_node_class(sharp_type_node *node)
 {
+	sharp_type_node *kept = node->kept && node->kept->name == node->name ? node->kept : NULL;
+	if (!node->ce && kept && kept->ce) {
+		node->ce = kept->ce;
+	}
 	if (!node->ce && node->name) {
 		zend_string *name = sharp_type_class_name(node->name, node->name_length, false);
 		node->ce = sharp_type_class(name);
 		zend_string_release_ex(name, false);
+		if (kept) {
+			kept->ce = node->ce;
+		}
 	}
 
 	return node->ce;
+}
+
+/* The class `type`, a SHARP_TYPE_NAMED type of a class, names, if it is loaded, held on the root of its kept tree once
+ * found, so a later check of the type looks up no name. */
+static zend_class_entry *sharp_type_loaded_class(const sharp_type *type)
+{
+	sharp_type_node *tree = sharp_type_tree(type);
+	if (tree && tree->ce) {
+		return tree->ce;
+	}
+	zend_class_entry *ce = zend_lookup_class_ex(type->class_name, NULL, ZEND_FETCH_CLASS_NO_AUTOLOAD);
+	if (tree && tree->kind == SHARP_TYPE_NAMED) {
+		tree->ce = ce;
+	}
+
+	return ce;
 }
 
 /* The variance of the type parameter at `index` of `ce`, a class-like: `+` for `out`, `-` for `in` and `=` for neither,
@@ -5567,7 +5606,7 @@ static bool sharp_object_is(zend_object *object, const sharp_type *type)
 		}
 	}
 
-	zend_class_entry *ce = zend_lookup_class_ex(type->class_name, NULL, ZEND_FETCH_CLASS_NO_AUTOLOAD);
+	zend_class_entry *ce = sharp_type_loaded_class(type);
 	if (!ce) {
 		return false;
 	}
@@ -5586,10 +5625,11 @@ static bool sharp_object_is(zend_object *object, const sharp_type *type)
 	if (UNEXPECTED(EG(exception))) {
 		return true;
 	}
-	sharp_type_reader reader = sharp_type_reader_of(NULL, 0, NULL);
+	void *start;
+	sharp_type_reader reader = sharp_type_check_reader(&start);
 	sharp_type_node *arguments = own ? sharp_type_tree(own) : sharp_type_node_list(NULL, &reader);
 	bool is = sharp_type_arguments_take(object->ce, arguments, ce, type, &reader);
-	sharp_type_reader_free(&reader);
+	sharp_type_check_reader_free(&reader, start);
 
 	return is;
 }
@@ -5613,6 +5653,13 @@ const sharp_type *sharp_class_value_type(const zend_string *value)
  * sharp_type_class loads it. NULL for a string that names no class. */
 static zend_class_entry *sharp_class_value_class(const zend_string *value)
 {
+	/* The class value of a type the request interned carries that type, whose kept tree holds its class. */
+	const sharp_type *carried = sharp_class_value_type(value);
+	sharp_type_node *tree = carried ? sharp_type_tree(carried) : NULL;
+	if (tree && tree->kind == SHARP_TYPE_NAMED && tree->name) {
+		return sharp_type_node_class(tree);
+	}
+
 	zend_string *name = sharp_type_class_name(ZSTR_VAL(value), ZSTR_LEN(value), false);
 	zend_class_entry *ce = ZSTR_LEN(name) ? sharp_type_class(name) : NULL;
 	zend_string_release_ex(name, false);
@@ -9329,7 +9376,7 @@ static bool sharp_class_value_is(const zval *value, const sharp_type *type)
 	/* A class value is text, so the class it names may not be loaded yet. That class loads each class it extends or
 	 * implements, so `type`'s class is loaded whenever it is one of them. */
 	zend_class_entry *given = sharp_class_value_class(Z_STR_P(value));
-	zend_class_entry *ce = given ? zend_lookup_class_ex(type->class_name, NULL, ZEND_FETCH_CLASS_NO_AUTOLOAD) : NULL;
+	zend_class_entry *ce = given ? sharp_type_loaded_class(type) : NULL;
 	if (!ce || !instanceof_function(given, ce)) {
 		return false;
 	}
@@ -9337,13 +9384,14 @@ static bool sharp_class_value_is(const zval *value, const sharp_type *type)
 		return true;
 	}
 
-	sharp_type_reader reader = sharp_type_reader_of(NULL, 0, NULL);
+	void *start;
+	sharp_type_reader reader = sharp_type_check_reader(&start);
 	const sharp_type *carried = sharp_class_value_type(Z_STR_P(value));
 	sharp_type_node *arguments = carried
 		? sharp_type_tree(carried)
 		: sharp_type_node_list(sharp_class_is_sharp(given) ? given->info.user.sharp_bounds : NULL, &reader);
 	bool is = sharp_type_arguments_take(given, arguments, ce, type, &reader);
-	sharp_type_reader_free(&reader);
+	sharp_type_check_reader_free(&reader, start);
 
 	return is;
 }
@@ -13132,9 +13180,10 @@ static bool sharp_closure_is(const zval *value, const sharp_type *type, sharp_ho
 	sharp_type_node *given = sharp_type_tree(own);
 	sharp_type_node *wanted = sharp_type_tree(type);
 	ZEND_ASSERT(given && given->kind == SHARP_TYPE_FUNCTION && wanted);
-	sharp_type_reader reader = sharp_type_reader_of(NULL, 0, NULL);
+	void *start;
+	sharp_type_reader reader = sharp_type_check_reader(&start);
 	bool is = sharp_type_function_fits(given, wanted, func->common.required_num_args, &reader);
-	sharp_type_reader_free(&reader);
+	sharp_type_check_reader_free(&reader, start);
 
 	return is;
 }
@@ -13149,9 +13198,10 @@ static bool sharp_type_within(const sharp_type *given, const sharp_type *wanted)
 
 	sharp_type_node *node = sharp_type_tree(given);
 	sharp_type_node *bound = sharp_type_tree(wanted);
-	sharp_type_reader reader = sharp_type_reader_of(NULL, 0, NULL);
+	void *start;
+	sharp_type_reader reader = sharp_type_check_reader(&start);
 	bool within = node && bound && sharp_type_fits(node, bound, &reader);
-	sharp_type_reader_free(&reader);
+	sharp_type_check_reader_free(&reader, start);
 
 	return within;
 }
@@ -13164,13 +13214,14 @@ static bool sharp_elements_object_holds(zend_object *object, const sharp_type *e
 	if (UNEXPECTED(EG(exception))) {
 		return false;
 	}
-	sharp_type_reader reader = sharp_type_reader_of(NULL, 0, NULL);
+	void *start;
+	sharp_type_reader reader = sharp_type_check_reader(&start);
 	sharp_type_node *arguments = own ? sharp_type_tree(own) : sharp_type_node_list(NULL, &reader);
 	const sharp_type_node *iterated
 		= arguments ? sharp_type_node_ancestor(object->ce, arguments, zend_ce_aggregate, &reader) : NULL;
 	sharp_type_node *wanted = sharp_type_tree(element);
 	bool within = iterated && iterated->count == 2 && wanted && sharp_type_fits(iterated->first->next, wanted, &reader);
-	sharp_type_reader_free(&reader);
+	sharp_type_check_reader_free(&reader, start);
 
 	return within && !EG(exception);
 }
@@ -20297,6 +20348,10 @@ static ZEND_MODULE_POST_ZEND_DEACTIVATE_D(sharp)
 	if (SHARP_G(request_type_arena)) {
 		zend_arena_destroy(SHARP_G(request_type_arena));
 		SHARP_G(request_type_arena) = NULL;
+	}
+	if (SHARP_G(request_check_arena)) {
+		zend_arena_destroy(SHARP_G(request_check_arena));
+		SHARP_G(request_check_arena) = NULL;
 	}
 
 	return SUCCESS;
