@@ -7,7 +7,16 @@ FROM php-sharp-tools AS tools
 
 FROM ${GOLANG_IMAGE} AS golang
 
-FROM ${BASE_IMAGE}
+# The files of the tools image's Lean a law proof reads: the .olean, .olean.private, .olean.server, .ir and .ir.sig
+# modules of its lib/lean, 1,465.3 MB of the toolchain's 3,089.7 on #1644. A proof runs none of its programs, so the
+# test target leaves out bin, include, the rest of lib and the .a, .so and .ilean files, which only the law checker's
+# lake build reads.
+FROM ${BASE_IMAGE} AS lean
+COPY --from=tools /opt/elan/ /opt/elan/
+RUN find /opt/elan ! -type d ! \( -path '/opt/elan/toolchains/*/lib/lean/*' \( -name '*.olean' -o -name '*.olean.private' \
+      -o -name '*.olean.server' -o -name '*.ir' -o -name '*.ir.sig' \) \) -delete
+
+FROM ${BASE_IMAGE} AS base
 
 # procps gives sharp/bin/build-mago's prune pgrep and ps, which find a process running from the build folder.
 # Composer runs on Debian's php-cli, so php-bcmath and php-zip give it the ext-bcmath and ext-zip
@@ -55,6 +64,15 @@ RUN apt-get update \
       libzip-dev \
       zlib1g-dev \
  && rm -rf /var/lib/apt/lists/*
+
+# The image the Linux test jobs run in: the apt layer and the Lean modules a law proof reads, in ELAN_HOME, where mago
+# finds them. It has no Rust and no Go, which only the build jobs run.
+FROM base AS test
+ENV ELAN_HOME=/opt/elan
+COPY --from=lean /opt/elan/ /opt/elan/
+
+# The image the build jobs run in.
+FROM base AS build
 
 # The pinned tools: the tools image's PHP-Parser, which sharp/bin/check links where gen_stub.php reads it, its
 # actionlint, which sharp/bin/check workflows runs, and its Lean, as elan's toolchain in ELAN_HOME, where mago finds it,
