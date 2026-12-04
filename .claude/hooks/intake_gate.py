@@ -125,11 +125,38 @@ def require_one_in_progress(event: dict) -> None:
         if ruling not in (given.get("old_string", "") if tool == "Edit" else before) and " log" not in ruling.split("options:")[0]:
             deny("A red check's ruling reads the failed job's log first: name it in `read:` (`gh run view <run> --log-failed`, "
                  "or the job's log saved in the scratchpad) with the failed test's own line, before naming a cause.")
+    require_whole_repository(given.get("new_string", "") if tool == "Edit" else after,
+                             given.get("old_string", "") if tool == "Edit" else before)
     require_ran_reads(event, given.get("new_string", "") if tool == "Edit" else after,
                       given.get("old_string", "") if tool == "Edit" else before)
     if proposed_red_checks(after) > proposed_red_checks(before):
         deny("A red check is PHP#'s own build, CI or process, which the maintainer decides: it takes no proposal box. "
              "Only a change to what a PHP# program says or means goes to the language owner (TRIAGE.md).")
+
+
+def require_whole_repository(added: str, kept: str) -> None:
+    """Refuses a new `consistent:` box whose search names a folder or file: TRIAGE.md's box is a search of the whole
+    repository, and on 12-04 #1732's brief searched ext/sharp and sharp/composer alone, so it missed the checker's copy
+    of the engine's functions in sharp/mago, and the builder stopped on it (retro 15:2xZ, finding 2)."""
+    box = r"^- \[x\] consistent:[^`\n]*`((?:trace|git) grep [^`]+)`"
+    for command in set(re.findall(box, added, re.MULTILINE)) - set(re.findall(box, kept, re.MULTILINE)):
+        try:
+            words = shlex.split(command)[2:]
+        except ValueError:
+            continue
+        valued = {"--revision", "-e", "-A", "-B", "-C", "-m", "--max-count", "--glob", "--type"}
+        rest, skip = [], False
+        for word in words:
+            if skip:
+                skip = False
+            elif word in valued:
+                skip = True
+            elif not word.startswith("-"):
+                rest.append(word)
+        paths = [word for word in rest[1:] if word not in (".", "origin/master") and not re.fullmatch(r"v\d+\.\d+\.\d+|[0-9a-f]{7,40}", word)]
+        if paths:
+            deny(f"The consistent box's search `{command}` names {', '.join(paths)}. Search the whole repository, with no "
+                 "path, so every same-kind name is listed (TRIAGE.md).")
 
 
 def require_ran_reads(event: dict, added: str, kept: str) -> None:
