@@ -1254,7 +1254,7 @@ if $build && ! $mago; then
 fi
 # The binary's path has a name of its own, so $mago stays the --mago flag add_cargo_tests reads after the pool's units
 # are added: staging run 47064426710 ran the path as that flag's test, which failed, and added no cargo-built unit (#1548).
-mago_executable="$build_dir/mago/debug/mago"
+mago_executable="$build_dir/mago/test-run/mago"
 if [[ ! -x $mago_executable ]]; then
   echo "$mago_executable is missing. Run sharp/bin/build-mago first." >&2
   exit 1

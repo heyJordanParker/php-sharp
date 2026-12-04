@@ -132,7 +132,7 @@ jobs:
   # FrankenPHP against, so it waits for no other build: it waited 4.8 minutes for BUILD_MAGO_ENGINE's on run
   # 45834816959 (#955).
   # sharp/bin/build-mago then builds mago with every test binary, which MAGO's slices run, so Linux
-  # builds Mago's dev target once per run, where Mago's own workflow's build job built it a second time for 122 seconds
+  # builds Mago's test-run target once per run, where Mago's own workflow's build job built it a second time for 122 seconds
   # on dfa6e7e2941's run. It also runs the checks of generated files, since one of them reads the header
   # the build generates, and the doc tests, which cargo builds, so they need this target: a job
   # starts once every job it needs has ended, so the suites wait for them too. MAGO's slices run every test binary.
@@ -210,20 +210,15 @@ jobs:
           # shellcheck disable=SC2016 # The login's own shell reads $TOKEN, on each try.
           sharp/bin/network bash -c 'docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"'
       # sharp/build/cargo is the CARGO_HOME of cargo in the sharp/docker image, so every build of the job reads this
-      # config. Without debug info a Mago test binary holds 142 MB where it held 235, so the test binaries MAGO's slices
-      # download are smaller, and a panic still names its file and line. [profile.dev.build-override] mirrors each setting
-      # of [profile.dev], so build scripts' dependencies are the normal build's units, as sharp/mago/Cargo.toml's
-      # [profile.dev.build-override] keeps them locally: with line tables there and none here, cargo compiled 107 crates a
-      # second time for build scripts, 109.1 of the build's 814.9 unit-seconds on run 46230394752 (#1259), and with strip
-      # only in [profile.dev], 144 crates, 151.3 of 638.7 on run 47262266097 (#1638). Each binary drops its symbol table
-      # too, as the release profile's strip = 'symbols' does, since no suite reads it: without line tables a panic names
-      # its file and line from its location in .rodata, and no step sets RUST_BACKTRACE. The table was 94.5 of mago's
-      # 344 MB, 9.3 MB of the build-linux artifact's 166 (#1633).
-      - name: Build without debug info or symbols in the sharp/docker image
+      # config. The test-run profile the build uses keeps no debug info, as release keeps none, and each binary drops its
+      # symbol table too, as the release profile's strip = 'symbols' does, since no suite reads it: without line tables a
+      # panic names its file and line from its location in .rodata, and no step sets RUST_BACKTRACE. The table was 94.5 of
+      # mago's 344 MB, 9.3 MB of the build-linux artifact's 166 (#1633). In test-run, build scripts' dependencies build at
+      # release's build-override, apart from the crates' own units, so stripping the crates splits none of them (#1638).
+      - name: Build without symbols in the sharp/docker image
         run: |
           mkdir -p sharp/build/cargo
-          printf '[profile.dev]\ndebug = false\nstrip = "symbols"\n\n[profile.dev.build-override]\ndebug = false\nstrip = "symbols"\n' \
-            > sharp/build/cargo/config.toml
+          printf '[profile.test-run]\nstrip = "symbols"\n' > sharp/build/cargo/config.toml
       # Each library installs from its package, and a staging run publishes the package of each one it built, as
       # BUILD_MAGO_ENGINE's engine step does (#1568).
       - name: Build the engine the suites run on and mago links
@@ -252,7 +247,7 @@ jobs:
           build="sharp/build/linux-$(uname -m)"
           tar --zstd -cf "$RUNNER_TEMP/build.tar.zst" --exclude="$build/install/lib/libphp.a" \
             "$build/sapi/cli/php" "$build/sapi/phpdbg/phpdbg" "$build/install" "$build/sapi/http/php-http-tests" \
-            "$build/sapi/http/php-http-unit-tests" "$build/mago/debug/mago" sharp/composer/.sharp
+            "$build/sapi/http/php-http-unit-tests" "$build/mago/test-run/mago" sharp/composer/.sharp
       - name: Upload the engine and mago for the suites
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -271,7 +266,7 @@ jobs:
           build="sharp/build/linux-$(uname -m)/mago"
           jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable) | .executable | ltrimstr("/src/")' \
             "$build/build.json" | sort -u > "$RUNNER_TEMP/test-binaries"
-          tar -I 'zstd -3 --long=30 -T0' -cf "$RUNNER_TEMP/tests.tar.zst" "$build/build.json" "$build/debug/mago" \
+          tar -I 'zstd -3 --long=30 -T0' -cf "$RUNNER_TEMP/tests.tar.zst" "$build/build.json" "$build/test-run/mago" \
             sharp/composer/.sharp --files-from "$RUNNER_TEMP/test-binaries"
       - name: Upload Mago's test binaries
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -844,7 +839,7 @@ jobs:
       - name: Check sharp/bin/spec's rules on sharp/spec-self-test.md
         run: |
           build="sharp/build/linux-$(uname -m)"
-          sharp/docker/run env TEST_MAGO_EXECUTABLE="/src/$build/mago/debug/mago" "$build/sapi/cli/php" sharp/bin/spec --self-test
+          sharp/docker/run env TEST_MAGO_EXECUTABLE="/src/$build/mago/test-run/mago" "$build/sapi/cli/php" sharp/bin/spec --self-test
       - name: Serve the fixture from FrankenPHP
         run: sharp/bin/hosts --linux --no-build
       - *cancel-failed-run
@@ -889,7 +884,7 @@ jobs:
       - name: Check the examples of docs/spec.md, README.md and docs/decisions/
         run: |
           build="sharp/build/linux-$(uname -m)"
-          sharp/docker/run env TEST_MAGO_EXECUTABLE="/src/$build/mago/debug/mago" "$build/sapi/cli/php" sharp/bin/spec --shard ${{ matrix.shard }}/2
+          sharp/docker/run env TEST_MAGO_EXECUTABLE="/src/$build/mago/test-run/mago" "$build/sapi/cli/php" sharp/bin/spec --shard ${{ matrix.shard }}/2
       # mago downloads Lean into lean/lean-<version>-<platform> of its cache folder only when it finds no pinned Lean,
       # beside the law checker's builds, which lean/ holds under their hashes. The sharp/docker image carries the pinned
       # Lean, as sharp/docker/Dockerfile explains.
@@ -1067,8 +1062,8 @@ jobs:
       # (#1042): the build failed on a runner with no Lean yet, where a runner that kept an earlier job's Lean passed.
       - name: Install elan and Lean
         uses: ./.github/actions/setup-lean
-      # mago and every test binary of the workspace, in the dev profile, which keeps the debug assertions and overflow
-      # checks the tests need, linked with the engine the step before last built, as BUILD_LINUX builds them.
+      # mago and every test binary of the workspace, in the test-run profile, which keeps the debug assertions and
+      # overflow checks the tests need, linked with the engine the step before last built, as BUILD_LINUX builds them.
       - name: Build mago and its test binaries
         env:
           MAGO_ENGINE: ${{ github.workspace }}/sharp/build/darwin-arm64/install
@@ -1110,13 +1105,9 @@ jobs:
           name: test-report
           path: sharp/build/test-report.xml
           if-no-files-found: warn
-      # sharp/bin/check plain-php on the Mac's Homebrew PHP, with the dev build the suites ran, in the folder that check
-      # reads the test-run mago from.
+      # sharp/bin/check plain-php on the Mac's Homebrew PHP, with the test-run mago the suites ran.
       - name: Run mago from Composer on plain PHP, and stop sharp/phpunit's tests on it
-        run: |
-          mkdir -p "$RUNNER_TEMP/target/test-run"
-          cp sharp/build/darwin-arm64/mago/debug/mago "$RUNNER_TEMP/target/test-run/mago"
-          CARGO_TARGET_DIR="$RUNNER_TEMP/target" sharp/bin/check plain-php
+        run: sharp/bin/check plain-php
       - *cancel-failed-run
       - name: Write the job's CPU-seconds and peak memory
         if: always()

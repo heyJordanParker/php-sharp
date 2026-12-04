@@ -386,14 +386,13 @@ inherits = 'release'
 debug = true
 strip = 'none'
 
-# The mago two CI jobs build and check as the one users get: mago.yml's checks, which also analyzes the standard
-# library with it, and release-build. plain-php runs both jobs' binaries. No local script builds it, and none may: a
-# worktree keeps the one dev build below, and a second profile compiles every crate a second time. It is release with
+# The one profile a worktree builds: sharp/bin/build-mago builds mago and every test binary in it, and sharp/bin/test,
+# sharp/bin/hosts, sharp/bin/check, samply and CI's jobs run that mago. A second profile compiled every crate a second
+# time on each edit: the speed lane's dev folder's deps held 7.88 GB beside its test-run (#1615). It is release with
 # thin local LTO, which `lto = false` means, in place of release's fat LTO, and with incremental builds. Release sets 1
-# codegen unit, and an incremental build reuses work per unit, so it sets Cargo's incremental default of 256. It keeps
-# release's debug-assertions and overflow-checks off, so it prints what release prints: with them on, mago logs at
-# DEBUG and its collector reports a missing-code error that release never prints. Its .sharp output is byte-identical
-# to release's.
+# codegen unit, and an incremental build reuses work per unit, so it sets Cargo's incremental default of 256. It turns
+# on the debug assertions and overflow checks the tests need, which change no output: no code but one assert reads
+# debug_assertions, and mago logs at INFO in every profile.
 #
 # After a one-line change in crates/analyzer, on an M2 Max at 2 Cargo jobs, each profile's rebuild, then the time of
 # the fixture compile, sharp/bin/spec --self-test and sharp/bin/spec with that mago:
@@ -417,6 +416,8 @@ lto = false
 incremental = true
 codegen-units = 256
 strip = 'none'
+debug-assertions = true
+overflow-checks = true
 
 # The test-run mago dhat measures, which `sharp/bin/build-mago --profiling --features dhat-heap` builds, with the line
 # tables dhat's stacks read. Line tables and a feature each change every crate's hash, so a profiling build of
@@ -427,9 +428,7 @@ inherits = 'test-run'
 debug = 'line-tables-only'
 strip = 'none'
 
-# The one profile a worktree builds: sharp/bin/build-mago builds mago and every test binary in it, as `cargo test
-# --workspace` does, and sharp/bin/test, sharp/bin/hosts and sharp/bin/bench run that mago. It keeps debug assertions
-# and overflow checks on, which the tests need.
+# Cargo's default, which a plain `cargo test` or `cargo build` builds and no script of this repository does.
 #
 # It keeps no incremental state. rustc keeps each crate's session before the last one, so every crate a change rebuilt
 # doubled its state, and on macOS the line tables kept every compilation's object files in deps: a worktree's target

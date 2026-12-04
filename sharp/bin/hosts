@@ -42,7 +42,7 @@ fi
 if $build; then
   "$root/sharp/bin/build-mago" --quiet
 fi
-mago="$build_dir/mago/debug/mago"
+mago="$build_dir/mago/test-run/mago"
 if [[ ! -x $mago ]]; then
   echo "$mago is missing. Run sharp/bin/build-mago first." >&2
   exit 1
