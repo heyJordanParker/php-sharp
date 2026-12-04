@@ -4479,7 +4479,7 @@ mod tests {
         objects: &mago_objects::Objects,
         database: &Database<'static>,
     ) -> IncrementalAnalysisService {
-        let root = first.persist(b"key", objects).expect("the state is stored").expect("the service holds state");
+        let root = first.persist(b"key", 0, objects).expect("the state is stored").expect("the service holds state");
         let mut restored = IncrementalAnalysisService::new(
             database.read_only(),
             prelude,
@@ -4714,7 +4714,7 @@ mod tests {
         let rechecked = named(&later);
         compile(&mut later, empty_stamp);
         let compiled = named(&later);
-        later.persist(b"key", &objects).expect("the state is stored");
+        later.persist(b"key", 0, &objects).expect("the state is stored");
         let persisted = named(&later);
 
         assert_eq!((rechecked, compiled, persisted), (1, 1, 1), "the recheck's, the compile's and the persist's names");
@@ -5481,7 +5481,7 @@ mod tests {
             compile_keeping(&mut service, CompiledFiles::default(), &BTreeMap::new(), database_stamp(&base), |_| false);
         let store = tempfile::tempdir().unwrap();
         let objects = mago_objects::Objects::at(store.path());
-        service.persist(b"key", &objects).expect("the state is stored");
+        service.persist(b"key", 0, &objects).expect("the state is stored");
 
         let mut files = shop_with_bounds();
         files.retain(|(name, _)| *name != "app/Unrelated.sharp");
@@ -5490,7 +5490,7 @@ mod tests {
         service.update_database(edited.read_only());
         service.analyze_incremental(None).expect("the recheck runs");
         compile_keeping(&mut service, last, &before, database_stamp(&edited), |_| true);
-        service.persist(b"key", &objects).expect("the state is stored");
+        service.persist(b"key", 0, &objects).expect("the state is stored");
 
         let encoded = service.encoded_parts.lock().unwrap().clone();
         let mut names: Vec<&str> = files

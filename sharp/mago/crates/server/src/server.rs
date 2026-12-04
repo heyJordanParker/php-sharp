@@ -245,13 +245,14 @@ impl Server {
 
     /// Stores the last analysis's state in `objects` under `key`, for [`Server::restore`] in a later run, writing only
     /// the parts that changed since the server last stored or restored it, and gives the ID of its tree, or `None` when
-    /// it holds state no store keeps, as [`IncrementalAnalysisService::persist`] says.
+    /// it holds state no store keeps, as [`IncrementalAnalysisService::persist`] says. `marker` is the start of the
+    /// compile that stores it, which the store records beside each vendor file the analysis read.
     ///
     /// # Errors
     ///
     /// Returns [`ServerError`] when the state does not encode or an object can't be written.
-    pub fn persist(&self, key: &[u8], objects: &Objects) -> Result<Option<ObjectId>, ServerError> {
-        Ok(self.service.persist(key, objects)?)
+    pub fn persist(&self, key: &[u8], marker: i64, objects: &Objects) -> Result<Option<ObjectId>, ServerError> {
+        Ok(self.service.persist(key, marker, objects)?)
     }
 
     /// Recheck each file whose contents changed since the analysis the server holds, hashing every file of the
