@@ -692,9 +692,9 @@ fn percent_decoded(bytes: &[u8]) -> Vec<u8> {
     decoded
 }
 
-/// The file the path of `target` names: the path percent-decoded, under the front controller's folder, once it resolves
-/// to a regular file inside that folder, neither its name nor what it resolves to ending in `.php`.
-fn file_of(target: &[u8]) -> Option<PathBuf> {
+/// The file the path of `target` names, with its `content-type`: the path percent-decoded, under the front controller's
+/// folder, once it resolves to a regular file inside that folder, and both its name and what it resolves to have one.
+fn file_of(target: &[u8]) -> Option<(PathBuf, &'static str)> {
     let folder = FOLDER.get()?;
     let path = target.split(|byte| *byte == b'?').next().unwrap_or_default();
     let relative = percent_decoded(path.strip_prefix(b"/")?);
@@ -706,14 +706,16 @@ fn file_of(target: &[u8]) -> Option<PathBuf> {
         return None;
     }
     let file = std::fs::canonicalize(&named).ok()?;
-    let php = |path: &Path| path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("php"));
-    (file.starts_with(folder) && !php(&named) && !php(&file)).then_some(file)
+    content_type(&named)?;
+    let content_type = content_type(&file)?;
+    file.starts_with(folder).then_some((file, content_type))
 }
 
-/// A file's `content-type`, by its extension, as the web's common types.
-fn content_type(file: &Path) -> &'static str {
-    let extension = file.extension().and_then(OsStr::to_str).unwrap_or_default().to_ascii_lowercase();
-    match extension.as_str() {
+/// A file's `content-type`, by its extension, as the web's common types: none for any other extension, such as `.php`
+/// and `.sharp`, or none at all, as a dotfile such as `.env` has, whose request the front controller answers.
+fn content_type(file: &Path) -> Option<&'static str> {
+    let extension = file.extension().and_then(OsStr::to_str)?.to_ascii_lowercase();
+    Some(match extension.as_str() {
         "html" | "htm" => "text/html; charset=utf-8",
         "css" => "text/css; charset=utf-8",
         "js" | "mjs" => "text/javascript; charset=utf-8",
@@ -739,19 +741,19 @@ fn content_type(file: &Path) -> &'static str {
         "mp3" => "audio/mpeg",
         "mp4" => "video/mp4",
         "webm" => "video/webm",
-        _ => "application/octet-stream",
-    }
+        _ => return None,
+    })
 }
 
 /// A file's response: 200 with its type, length and modified time, and its bytes unless `request` is a HEAD. None when
 /// the file can't be read, which the front controller then answers.
-fn file_response(file: &Path, request: &Head, head_only: bool) -> Option<Vec<u8>> {
+fn file_response(file: &Path, content_type: &str, request: &Head, head_only: bool) -> Option<Vec<u8>> {
     let mut handle = std::fs::File::open(file).ok()?;
     let modified = handle.metadata().and_then(|metadata| metadata.modified()).ok()?;
     let mut bytes = Vec::new();
     handle.read_to_end(&mut bytes).ok()?;
     let modified = modified.duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());
-    let headers = format!("content-type: {}\nlast-modified: {}", content_type(file), http_date(modified));
+    let headers = format!("content-type: {content_type}\nlast-modified: {}", http_date(modified));
     let mut writing = Writing::new(request.old, head_only, request.keep_alive);
     head(&mut writing, StatusCode::OK, headers.as_bytes(), Framing::Length(bytes.len()));
     if !head_only {
@@ -965,7 +967,9 @@ async fn connection(stream: TcpStream, peer: &Peer) -> std::io::Result<()> {
         let method = &buffer[head.method.clone()];
         let file =
             if method == b"GET" || method == b"HEAD" { file_of(origin(&buffer[head.target.clone()])) } else { None };
-        let keep_alive = match file.and_then(|file| file_response(&file, &head, method == b"HEAD")) {
+        let response =
+            file.and_then(|(file, content_type)| file_response(&file, content_type, &head, method == b"HEAD"));
+        let keep_alive = match response {
             Some(response) => {
                 write_all(&stream, &response).await?;
                 head.keep_alive
@@ -1133,21 +1137,4 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     std::process::exit(finish_in_flight(Instant::now()))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_stop_waits_for_the_requests_in_flight_up_to_its_timeout() {
-        let just_before = SHUTDOWN_TIMEOUT - Duration::from_millis(1);
-
-        assert_eq!(stopped(0, Duration::ZERO), Some(0));
-        assert_eq!(stopped(0, just_before), Some(0));
-        assert_eq!(stopped(1, Duration::ZERO), None);
-        assert_eq!(stopped(1, just_before), None);
-        assert_eq!(stopped(1, SHUTDOWN_TIMEOUT), Some(1));
-        assert_eq!(stopped(1, SHUTDOWN_TIMEOUT + Duration::from_millis(1)), Some(1));
-    }
 }

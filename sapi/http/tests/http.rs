@@ -650,7 +650,15 @@ fn a_file_beside_the_front_controller_is_served_as_itself() {
 fn a_path_outside_the_folder_or_to_a_php_file_runs_the_front_controller() {
     let server = Server::start();
 
-    for target in ["/../secret", "/%2e%2e/secret", "/%2E%2E/%2e%2e/sharp/secret", "/index.php", "/missing.js"] {
+    for target in [
+        "/../secret",
+        "/%2e%2e/secret",
+        "/%2E%2E/%2e%2e/sharp/secret",
+        "/index.php",
+        "/missing.js",
+        "/app.sharp",
+        "/.env",
+    ] {
         let reply = server.get(target, &[]);
 
         assert_eq!((reply.status, reply.body.as_str()), (200, "okdisposed\n"), "{target}");
