@@ -1,5 +1,3 @@
-use mago_allocator::prelude::*;
-
 use crate::T;
 use crate::cst::cst::Law;
 use crate::cst::cst::LawCondition;
@@ -8,10 +6,7 @@ use crate::error::ParseError;
 use crate::parser::Parser;
 use crate::token::Precedence;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     /// Whether a PHP# class member starts a law: `law`, a name and `(`. Everywhere else `law` is a name, such as a
     /// return type after a modifier or a call `law(x)`.
     pub(crate) fn is_at_law(&mut self) -> Result<bool, ParseError<'arena>> {

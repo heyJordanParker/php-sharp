@@ -1,4 +1,4 @@
-use mago_allocator::Arena;
+use mago_allocator::LocalArena;
 use mago_allocator::vec_in;
 use std::cmp::Ordering;
 
@@ -48,16 +48,13 @@ struct SortedMember<'arena> {
     comment_index: usize,
 }
 
-pub fn print_class_like_body<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
+pub fn print_class_like_body<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
     left_brace: &'arena Span,
     class_like_members: &'arena Sequence<'arena, ClassLikeMember<'arena>>,
     right_brace: &'arena Span,
     anonymous_class_signature_id: Option<GroupIdentifier>,
-) -> Document<'arena, A>
-where
-    A: Arena,
-{
+) -> Document<'arena> {
     let is_body_empty = block_is_empty(f, left_brace, right_brace);
     let should_inline = is_body_empty
         && if anonymous_class_signature_id.is_some() {
@@ -91,7 +88,7 @@ where
                 (sort_class_members(f.arena, f, class_like_members), true)
             } else {
                 // When not sorting, wrap members without comment tracking
-                let wrapped: Vec<'arena, SortedMember<'arena>, A> = class_like_members
+                let wrapped: Vec<'arena, SortedMember<'arena>, LocalArena> = class_like_members
                     .iter()
                     .map(|member| SortedMember { member, comment_index: 0 })
                     .collect_in(f.arena);
@@ -298,26 +295,20 @@ where
 }
 
 #[inline]
-fn should_add_empty_line_before<A>(
-    f: &FormatterState<'_, '_, A>,
+fn should_add_empty_line_before(
+    f: &FormatterState<'_, '_>,
     class_like_member_kind: ClassLikeMemberKind,
     last_class_like_member_kind: Option<ClassLikeMemberKind>,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     f.settings.separate_class_like_members
         && last_class_like_member_kind.is_some_and(|last_member_kind| last_member_kind != class_like_member_kind)
 }
 
 #[inline]
-const fn should_add_empty_line_after<A>(
-    f: &mut FormatterState<'_, '_, A>,
+const fn should_add_empty_line_after(
+    f: &mut FormatterState<'_, '_>,
     class_like_member_kind: ClassLikeMemberKind,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     match class_like_member_kind {
         ClassLikeMemberKind::TraitUse => f.settings.empty_line_after_trait_use,
         ClassLikeMemberKind::Constant => f.settings.empty_line_after_class_like_constant,
@@ -332,15 +323,12 @@ where
 ///
 /// Returns sorted members paired with their original comment indices, ensuring that
 /// leading comments (including doc comments) move with their associated methods.
-fn sort_class_members<'arena, A>(
-    arena: &'arena A,
-    f: &FormatterState<'_, 'arena, A>,
+fn sort_class_members<'arena>(
+    arena: &'arena LocalArena,
+    f: &FormatterState<'_, 'arena>,
     members: &'arena Sequence<'arena, ClassLikeMember<'arena>>,
-) -> Vec<'arena, SortedMember<'arena>, A>
-where
-    A: Arena,
-{
-    let mut members_with_indices: Vec<'arena, SortedMember<'arena>, A> = Vec::new_in(arena);
+) -> Vec<'arena, SortedMember<'arena>, LocalArena> {
+    let mut members_with_indices: Vec<'arena, SortedMember<'arena>, LocalArena> = Vec::new_in(arena);
 
     let all_comments = f.all_comments();
     let mut current_comment_index = f.get_next_comment_index();

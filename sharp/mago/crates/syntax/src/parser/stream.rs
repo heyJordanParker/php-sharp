@@ -1,5 +1,3 @@
-use std::fmt::Debug;
-
 use mago_allocator::prelude::*;
 
 use mago_database::file::FileId;
@@ -19,25 +17,20 @@ use crate::lexer::Lexer;
 use crate::token::Token;
 use crate::token::TokenKind;
 
-#[derive(Debug)]
-pub struct TokenStream<'input, 'arena, A>
+pub struct TokenStream<'input, 'arena>
 where
     'input: 'arena,
-    A: Arena,
 {
-    arena: &'arena A,
+    arena: &'arena LocalArena,
     lexer: Lexer<'input>,
     buffer: LookaheadBuf<Token<'input>, 4>,
-    trivia: Vec<'arena, Trivia<'input>, A>,
+    trivia: Vec<'arena, Trivia<'input>, LocalArena>,
     position: Position,
     file_id: FileId,
 }
 
-impl<'input, 'arena, A> TokenStream<'input, 'arena, A>
-where
-    A: Arena,
-{
-    pub fn new(arena: &'arena A, lexer: Lexer<'input>) -> TokenStream<'input, 'arena, A> {
+impl<'input, 'arena> TokenStream<'input, 'arena> {
+    pub fn new(arena: &'arena LocalArena, lexer: Lexer<'input>) -> TokenStream<'input, 'arena> {
         let position = lexer.current_position();
         let file_id_cached = lexer.file_id();
 
@@ -420,10 +413,7 @@ where
     }
 }
 
-impl<A> HasFileId for TokenStream<'_, '_, A>
-where
-    A: Arena,
-{
+impl HasFileId for TokenStream<'_, '_> {
     #[inline]
     fn file_id(&self) -> FileId {
         self.file_id

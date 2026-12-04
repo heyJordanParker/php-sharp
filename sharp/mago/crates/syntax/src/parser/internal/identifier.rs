@@ -1,4 +1,3 @@
-use mago_allocator::prelude::*;
 use mago_database::file::HasFileId;
 use mago_span::HasSpan;
 
@@ -11,10 +10,7 @@ use crate::cst::cst::QualifiedIdentifier;
 use crate::error::ParseError;
 use crate::parser::Parser;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     pub(crate) fn parse_identifier(&mut self) -> Result<Identifier<'arena>, ParseError<'arena>> {
         let identifier = self.parse_php_identifier()?;
 

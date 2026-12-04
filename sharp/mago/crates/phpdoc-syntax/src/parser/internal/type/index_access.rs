@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_span::Span;
 
 use crate::cst::r#type::IndexAccessType;
@@ -7,10 +6,7 @@ use crate::error::ParseError;
 use crate::parser::PHPDocParser;
 use crate::token::TokenKind;
 
-impl<'arena, A> PHPDocParser<'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> PHPDocParser<'arena> {
     pub(crate) fn parse_index_access_type(
         &mut self,
         target: &'arena Type<'arena>,

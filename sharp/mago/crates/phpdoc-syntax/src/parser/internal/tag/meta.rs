@@ -1,5 +1,3 @@
-use mago_allocator::Arena;
-
 use crate::cst::tag::ApiTagValue;
 use crate::cst::tag::ConsistentConstructorTagValue;
 use crate::cst::tag::ConsistentTemplatesTagValue;
@@ -43,10 +41,7 @@ macro_rules! marker_tag_value_parsers {
     };
 }
 
-impl<'arena, A> PHPDocParser<'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> PHPDocParser<'arena> {
     marker_tag_value_parsers!(
         parse_deprecated_tag_value => Deprecated(DeprecatedTagValue),
         parse_not_deprecated_tag_value => NotDeprecated(NotDeprecatedTagValue),

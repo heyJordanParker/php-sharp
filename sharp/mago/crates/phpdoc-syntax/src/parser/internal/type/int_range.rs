@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_syntax_core::utils::parse_literal_integer;
 
 use crate::cst::keyword::Keyword;
@@ -10,10 +9,7 @@ use crate::error::ParseError;
 use crate::parser::PHPDocParser;
 use crate::token::TokenKind;
 
-impl<'arena, A> PHPDocParser<'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> PHPDocParser<'arena> {
     pub(crate) fn parse_int_range_type(&mut self, keyword: Keyword<'arena>) -> Result<Type<'arena>, ParseError> {
         let less_than = self.stream.eat_span(TokenKind::LeftAngleBracket)?;
         let min = self.parse_int_or_keyword()?;

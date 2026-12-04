@@ -1,4 +1,5 @@
 use mago_allocator::Arena;
+use mago_allocator::LocalArena;
 use mago_allocator::vec::Vec;
 use mago_allocator::vec_in;
 
@@ -42,13 +43,10 @@ use crate::internal::utils::will_break;
 
 use super::call_node::CallLikeArgumentListNode;
 
-pub(super) fn print_call_arguments<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
+pub(super) fn print_call_arguments<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
     expression: CallLikeNode<'arena>,
-) -> Document<'arena, A>
-where
-    A: Arena,
-{
+) -> Document<'arena> {
     match expression.arguments() {
         CallLikeArgumentListNode::None => {
             if (expression.is_instantiation()
@@ -101,13 +99,10 @@ where
     }
 }
 
-fn instantiation_needs_inline_new_parens<'arena, A>(
-    f: &FormatterState<'_, 'arena, A>,
+fn instantiation_needs_inline_new_parens<'arena>(
+    f: &FormatterState<'_, 'arena>,
     expression: CallLikeNode<'arena>,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     if !expression.is_instantiation() {
         return false;
     }
@@ -145,26 +140,20 @@ where
     false
 }
 
-pub(super) fn print_argument_list<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
+pub(super) fn print_argument_list<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
     argument_list: &'arena ArgumentList<'arena>,
     can_expand_first_or_last: bool,
-) -> Document<'arena, A>
-where
-    A: Arena,
-{
+) -> Document<'arena> {
     let partial_argument_list = promote_argument_list_to_partial(f.arena, argument_list);
 
     format_argument_list(f, partial_argument_list, false, can_expand_first_or_last)
 }
 
-pub(crate) fn promote_argument_list_to_partial<'arena, A>(
-    arena: &'arena A,
+pub(crate) fn promote_argument_list_to_partial<'arena>(
+    arena: &'arena LocalArena,
     argument_list: &ArgumentList<'arena>,
-) -> &'arena PartialArgumentList<'arena>
-where
-    A: Arena,
-{
+) -> &'arena PartialArgumentList<'arena> {
     let mut nodes = Vec::with_capacity_in(argument_list.arguments.len(), arena);
     for argument in argument_list.arguments.iter() {
         nodes.push(match argument {
@@ -180,15 +169,12 @@ where
     })
 }
 
-fn format_argument_list<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
+fn format_argument_list<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
     argument_list: &'arena PartialArgumentList<'arena>,
     for_attribute: bool,
     can_expand_first_or_last: bool,
-) -> Document<'arena, A>
-where
-    A: Arena,
-{
+) -> Document<'arena> {
     let mut force_break = false;
     let left_parenthesis = {
         let mut contents = vec_in![f.arena;
@@ -259,7 +245,8 @@ where
     };
 
     let arguments_count = argument_list.arguments.len();
-    let mut formatted_arguments: Vec<'arena, Document<'arena, A>, A> = Vec::with_capacity_in(arguments_count, f.arena);
+    let mut formatted_arguments: Vec<'arena, Document<'arena>, LocalArena> =
+        Vec::with_capacity_in(arguments_count, f.arena);
     let previous_named_argument_padding = f.argument_state.named_argument_padding;
     for (i, arg) in argument_list.arguments.iter().enumerate() {
         f.argument_state.named_argument_padding = match (named_argument_width, arg) {
@@ -304,7 +291,7 @@ where
         return Document::Array(contents);
     }
 
-    let get_printed_arguments = |f: &mut FormatterState<'_, 'arena, A>, should_break: bool, skip_index: isize| {
+    let get_printed_arguments = |f: &mut FormatterState<'_, 'arena>, should_break: bool, skip_index: isize| {
         let mut printed_arguments = vec_in![f.arena];
         let mut length = arguments_count;
         let (arguments_start, arguments_end) = match skip_index {
@@ -341,7 +328,7 @@ where
         printed_arguments
     };
 
-    let all_arguments_broken_out = |f: &mut FormatterState<'_, 'arena, A>| {
+    let all_arguments_broken_out = |f: &mut FormatterState<'_, 'arena>| {
         let mut parts = vec_in![f.arena];
         parts.push(clone_in_arena(f.arena, &left_parenthesis));
         parts.push(Document::Indent(vec_in![f.arena;
@@ -490,15 +477,12 @@ where
     Document::Group(Group::new(contents).with_id(group_id))
 }
 
-fn should_align_named_arguments<A>(
-    f: &FormatterState<'_, '_, A>,
+fn should_align_named_arguments(
+    f: &FormatterState<'_, '_>,
     argument_list: &PartialArgumentList<'_>,
     should_break_all: bool,
     should_inline: bool,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     if !f.settings.align_named_arguments || should_inline || argument_list.arguments.len() < 2 {
         return false;
     }
@@ -527,15 +511,12 @@ fn get_max_named_argument_width(argument_list: &PartialArgumentList<'_>) -> usiz
         .unwrap_or(0)
 }
 
-fn print_right_parenthesis<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
-    dangling_comments: Option<&Document<'arena, A>>,
-    right_parenthesis: &Document<'arena, A>,
+fn print_right_parenthesis<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
+    dangling_comments: Option<&Document<'arena>>,
+    right_parenthesis: &Document<'arena>,
     breaking: Option<bool>,
-) -> Document<'arena, A>
-where
-    A: Arena,
-{
+) -> Document<'arena> {
     let mut contents = vec_in![f.arena];
 
     if let Some(dangling) = dangling_comments {
@@ -558,22 +539,16 @@ where
 }
 
 #[inline]
-fn argument_has_surrounding_comments<A>(f: &FormatterState<'_, '_, A>, argument: &PartialArgument) -> bool
-where
-    A: Arena,
-{
+fn argument_has_surrounding_comments(f: &FormatterState<'_, '_>, argument: &PartialArgument) -> bool {
     f.has_comment(argument.span(), CommentFlags::LEADING | CommentFlags::TRAILING)
         || f.has_comment(argument.span(), CommentFlags::LEADING | CommentFlags::TRAILING)
 }
 
-pub(super) fn print_partial_argument_list<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
+pub(super) fn print_partial_argument_list<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
     argument_list: &'arena PartialArgumentList<'arena>,
     for_attribute: bool,
-) -> Document<'arena, A>
-where
-    A: Arena,
-{
+) -> Document<'arena> {
     if argument_list.is_first_class_callable() {
         return Document::String(b"(...)");
     }
@@ -583,10 +558,7 @@ where
 
 /// Checks if an expression is a concatenation chain (3+ operands) that exceeds print width.
 /// This is used to determine if the parent call should break.
-pub fn is_breaking_binary<A>(f: &FormatterState<'_, '_, A>, expr: &Expression) -> bool
-where
-    A: Arena,
-{
+pub fn is_breaking_binary(f: &FormatterState<'_, '_>, expr: &Expression) -> bool {
     let threshold = f.settings.print_width + f.settings.tab_width;
 
     let mut estimated_total_width = 0;
@@ -599,14 +571,11 @@ where
 }
 
 #[inline]
-pub fn should_break_all_arguments<A>(
-    f: &FormatterState<'_, '_, A>,
+pub fn should_break_all_arguments(
+    f: &FormatterState<'_, '_>,
     argument_list: &PartialArgumentList,
     for_attributes: bool,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     if f.settings.always_break_named_arguments_list
         && (!for_attributes || f.settings.always_break_attribute_named_argument_lists)
         && argument_list.arguments.len() >= 2
@@ -647,13 +616,10 @@ where
 }
 
 #[inline]
-fn is_single_late_breaking_argument<'arena, A>(
-    f: &FormatterState<'_, 'arena, A>,
+fn is_single_late_breaking_argument<'arena>(
+    f: &FormatterState<'_, 'arena>,
     argument_list: &'arena PartialArgumentList<'arena>,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     let arguments = argument_list.arguments.as_slice();
     if arguments.len() != 1 {
         return false;
@@ -685,13 +651,10 @@ where
 /// value any shorter, so the standard break-on-overflow path produces a
 /// pure-noise diff. Gated by `inline_single_breaking_value_argument`.
 #[inline]
-fn should_inline_single_value_argument<'arena, A>(
-    f: &FormatterState<'_, 'arena, A>,
+fn should_inline_single_value_argument<'arena>(
+    f: &FormatterState<'_, 'arena>,
     argument_list: &'arena PartialArgumentList<'arena>,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     let arguments = argument_list.arguments.as_slice();
     if arguments.len() != 1 {
         return false;
@@ -710,13 +673,10 @@ where
 }
 
 #[inline]
-fn should_inline_breaking_arguments<'arena, A>(
-    f: &FormatterState<'_, 'arena, A>,
+fn should_inline_breaking_arguments<'arena>(
+    f: &FormatterState<'_, 'arena>,
     argument_list: &'arena PartialArgumentList<'arena>,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     let arguments = argument_list.arguments.as_slice();
 
     match arguments.len() {
@@ -800,14 +760,11 @@ fn is_call_with_wrapping_arrow_function<'arena>(expr: &'arena Expression<'arena>
 }
 
 /// * Reference <https://github.com/prettier/prettier/blob/3.3.3/src/language-js/print/call-arguments.js#L247-L272>
-pub fn should_expand_first_arg<'arena, A>(
-    f: &FormatterState<'_, 'arena, A>,
+pub fn should_expand_first_arg<'arena>(
+    f: &FormatterState<'_, 'arena>,
     argument_list: &'arena PartialArgumentList<'arena>,
     nested_args: bool,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     if argument_list.arguments.len() != 2 {
         return false;
     }
@@ -832,14 +789,11 @@ where
 }
 
 /// * Reference <https://github.com/prettier/prettier/blob/52829385bcc4d785e58ae2602c0b098a643523c9/src/language-js/print/call-arguments.js#L234-L258>
-pub fn should_expand_last_arg<'arena, A>(
-    f: &FormatterState<'_, 'arena, A>,
+pub fn should_expand_last_arg<'arena>(
+    f: &FormatterState<'_, 'arena>,
     argument_list: &'arena PartialArgumentList<'arena>,
     nested_args: bool,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     let Some(last_argument) = argument_list.arguments.last() else { return false };
     if f.has_comment(last_argument.span(), CommentFlags::LEADING | CommentFlags::TRAILING) {
         return false;

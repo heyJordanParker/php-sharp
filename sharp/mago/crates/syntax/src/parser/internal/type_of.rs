@@ -1,14 +1,9 @@
-use mago_allocator::prelude::*;
-
 use crate::T;
 use crate::cst::cst::TypeOf;
 use crate::error::ParseError;
 use crate::parser::Parser;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     /// Whether PHP# `typeof(` starts here.
     pub(crate) fn is_at_type_of(&mut self) -> Result<bool, ParseError<'arena>> {
         Ok(self.dialect.is_sharp()

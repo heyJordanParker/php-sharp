@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_allocator::vec_in;
 use mago_span::HasSpan;
 use mago_span::Span;
@@ -14,16 +13,15 @@ use crate::internal::FormatterState;
 use crate::internal::format::Format;
 use crate::internal::format::statement;
 
-pub(super) fn print_block_of_nodes<'ast, 'arena, T, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
+pub(super) fn print_block_of_nodes<'ast, 'arena, T>(
+    f: &mut FormatterState<'_, 'arena>,
     left_brace: &Span,
     nodes: &'arena Sequence<'arena, T>,
     right_brace: &Span,
     inline_empty: bool,
-) -> Document<'arena, A>
+) -> Document<'arena>
 where
-    T: Format<'arena, A> + HasSpan,
-    A: Arena,
+    T: Format<'arena> + HasSpan,
 {
     let length = nodes.len();
     let mut contents = vec_in![f.arena; Document::String(b"{")];
@@ -65,15 +63,12 @@ where
     Document::Group(Group::new(contents))
 }
 
-pub(super) fn print_block<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
+pub(super) fn print_block<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
     left_brace: &'arena Span,
     stmts: &'arena Sequence<'arena, Statement<'arena>>,
     right_brace: &'arena Span,
-) -> Document<'arena, A>
-where
-    A: Arena,
-{
+) -> Document<'arena> {
     let mut contents = vec_in![f.arena];
     contents.push(Document::String(b"{"));
     if let Some(c) = f.print_trailing_comments(*left_brace) {
@@ -160,22 +155,16 @@ where
     Document::Group(Group::new(contents).with_break_mode(if should_break { BreakMode::Force } else { BreakMode::Auto }))
 }
 
-pub(super) fn print_block_body<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
+pub(super) fn print_block_body<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
     stmts: &'arena Sequence<'arena, Statement<'arena>>,
-) -> Option<Document<'arena, A>>
-where
-    A: Arena,
-{
+) -> Option<Document<'arena>> {
     let has_body = stmts.iter().any(|stmt| !matches!(stmt, Statement::Noop(_)));
 
     if has_body { Some(Document::Array(statement::print_statement_sequence(f, stmts))) } else { None }
 }
 
-pub fn block_is_empty<A>(f: &FormatterState<'_, '_, A>, left_brace: &Span, right_brace: &Span) -> bool
-where
-    A: Arena,
-{
+pub fn block_is_empty(f: &FormatterState<'_, '_>, left_brace: &Span, right_brace: &Span) -> bool {
     let content = &f.source_text[left_brace.end.offset as usize..right_brace.start.offset as usize];
 
     for &c in content {

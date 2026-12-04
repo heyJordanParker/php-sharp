@@ -1,5 +1,3 @@
-use mago_allocator::prelude::*;
-
 use crate::T;
 use crate::cst::cst::AttributeList;
 use crate::cst::cst::Modifier;
@@ -8,10 +6,7 @@ use crate::cst::sequence::Sequence;
 use crate::error::ParseError;
 use crate::parser::Parser;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     /// Whether a PHP# struct starts here: `struct`, a name, and `:`, `{` or the `<` of type parameters. The name may
     /// be a reserved word, as a class's may, and the checks refuse it there. Everywhere else `struct` is a name, such
     /// as a local `struct`.

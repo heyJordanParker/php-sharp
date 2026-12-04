@@ -12,10 +12,7 @@ use crate::error::ParseError;
 use crate::parser::Parser;
 use mago_allocator::prelude::*;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     pub(crate) fn parse_if(&mut self) -> Result<If<'arena>, ParseError<'arena>> {
         Ok(If {
             r#if: self.expect_keyword(T!["if"])?,

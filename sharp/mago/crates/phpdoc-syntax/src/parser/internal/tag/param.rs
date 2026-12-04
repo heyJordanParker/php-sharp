@@ -8,12 +8,8 @@ use crate::cst::tag::TypelessParamTagValue;
 use crate::error::ParseError;
 use crate::parser::PHPDocParser;
 use crate::token::TokenKind;
-use mago_allocator::Arena;
 
-impl<'arena, A> PHPDocParser<'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> PHPDocParser<'arena> {
     #[inline]
     fn at_parameter_start(&mut self) -> bool {
         self.stream.is_at(TokenKind::Ampersand)

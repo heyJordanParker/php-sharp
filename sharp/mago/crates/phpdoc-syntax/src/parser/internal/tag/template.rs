@@ -6,12 +6,8 @@ use crate::cst::tag::TemplateTagValueDefault;
 use crate::error::ParseError;
 use crate::parser::PHPDocParser;
 use crate::token::TokenKind;
-use mago_allocator::Arena;
 
-impl<'arena, A> PHPDocParser<'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> PHPDocParser<'arena> {
     pub(crate) fn parse_template_tag_value(
         &mut self,
         variance: TemplateTagValueVariance,

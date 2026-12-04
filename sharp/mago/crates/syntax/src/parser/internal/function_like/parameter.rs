@@ -33,10 +33,7 @@ impl HasSpan for ExtensionReceiverPart<'_> {
     }
 }
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     pub(crate) fn parse_optional_function_like_parameter_list(
         &mut self,
     ) -> Result<Option<FunctionLikeParameterList<'arena>>, ParseError<'arena>> {

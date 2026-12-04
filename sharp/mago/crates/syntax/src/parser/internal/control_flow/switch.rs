@@ -15,10 +15,7 @@ use crate::cst::sequence::Sequence;
 use crate::error::ParseError;
 use crate::parser::Parser;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     pub(crate) fn parse_switch(&mut self) -> Result<Switch<'arena>, ParseError<'arena>> {
         Ok(Switch {
             switch: self.expect_keyword(T!["switch"])?,

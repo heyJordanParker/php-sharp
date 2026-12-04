@@ -2,17 +2,13 @@ use crate::cst::expression::ConstantExpression;
 use crate::error::ParseError;
 use crate::parser::PHPDocParser;
 use crate::token::TokenKind;
-use mago_allocator::Arena;
 
 pub(crate) mod access;
 pub(crate) mod array;
 pub(crate) mod literal;
 pub(crate) mod unary;
 
-impl<'arena, A> PHPDocParser<'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> PHPDocParser<'arena> {
     pub(crate) fn parse_constant_expression(&mut self) -> Result<ConstantExpression<'arena>, ParseError> {
         let next = self.stream.peek()?;
 

@@ -1,4 +1,4 @@
-use mago_allocator::Arena;
+use mago_allocator::LocalArena;
 use mago_allocator::vec::Vec;
 use mago_allocator::vec_in;
 
@@ -147,14 +147,11 @@ pub mod return_value;
 pub mod statement;
 pub mod string;
 
-fn print_inheritance_clause<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
-    keyword: Document<'arena, A>,
+fn print_inheritance_clause<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
+    keyword: Document<'arena>,
     types: &'arena TokenSeparatedSequence<'arena, Identifier<'arena>>,
-) -> Document<'arena, A>
-where
-    A: Arena,
-{
+) -> Document<'arena> {
     Document::Group(Group::new(vec_in![f.arena;
         keyword,
         Document::Indent(vec_in![f.arena; Document::Line(Line::default())]),
@@ -162,13 +159,12 @@ where
     ]))
 }
 
-fn push_comma_separated_items<'arena, A, T>(
-    f: &mut FormatterState<'_, 'arena, A>,
-    contents: &mut Vec<'arena, Document<'arena, A>, A>,
+fn push_comma_separated_items<'arena, T>(
+    f: &mut FormatterState<'_, 'arena>,
+    contents: &mut Vec<'arena, Document<'arena>, LocalArena>,
     items: &'arena [T],
 ) where
-    T: Format<'arena, A>,
-    A: Arena,
+    T: Format<'arena>,
 {
     if items.len() == 1 {
         contents.push(Document::space());
@@ -185,29 +181,22 @@ fn push_comma_separated_items<'arena, A, T>(
     }
 }
 
-pub trait Format<'arena, A>
-where
-    A: Arena,
-{
+pub trait Format<'arena> {
     #[must_use]
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A>;
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena>;
 }
 
-impl<'arena, T, A> Format<'arena, A> for &'arena T
+impl<'arena, T> Format<'arena> for &'arena T
 where
-    T: Format<'arena, A>,
-    A: Arena,
+    T: Format<'arena>,
 {
-    fn format(&self, p: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+    fn format(&self, p: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         (**self).format(p)
     }
 }
 
-impl<'arena, A> Format<'arena, A> for Program<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for Program<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         f.enter_node(Node::Program(self));
         let mut parts = vec_in![f.arena];
         if let Some(doc) = block::print_block_body(f, &self.statements) {
@@ -243,11 +232,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for Statement<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for Statement<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         let was_in_script_terminating_statement = f.in_script_terminating_statement;
 
         f.in_script_terminating_statement = !self.is_closing_tag() && self.terminates_scripting();
@@ -301,11 +287,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for OpeningTag<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for OpeningTag<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         f.scripting_mode = true;
 
         wrap!(f, self, OpeningTag, {
@@ -317,29 +300,20 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for FullOpeningTag<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for FullOpeningTag<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, FullOpeningTag, { Document::String(b"<?php") })
     }
 }
 
-impl<'arena, A> Format<'arena, A> for ShortOpeningTag
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for ShortOpeningTag {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, ShortOpeningTag, { Document::String(b"<?") })
     }
 }
 
-impl<'arena, A> Format<'arena, A> for ClosingTag
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for ClosingTag {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         f.scripting_mode = false;
 
         wrap!(f, self, ClosingTag, {
@@ -361,11 +335,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for Inline<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for Inline<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         f.scripting_mode = false;
 
         wrap!(f, self, Inline, {
@@ -374,11 +345,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for Declare<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for Declare<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, Declare, {
             let mut contents = vec_in![f.arena; self.declare.format(f)];
 
@@ -396,11 +364,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for DeclareItem<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for DeclareItem<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, DeclareItem, {
             Document::Array(vec_in![f.arena;
                 self.name.format(f),
@@ -413,11 +378,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for DeclareBody<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for DeclareBody<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, DeclareBody, {
             match self {
                 DeclareBody::Statement(s) => {
@@ -431,22 +393,16 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for DeclareColonDelimitedBody<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for DeclareColonDelimitedBody<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, DeclareColonDelimitedBody, {
             print_colon_delimited_body(f, &self.colon, &self.statements, &self.end_declare, &self.terminator)
         })
     }
 }
 
-impl<'arena, A> Format<'arena, A> for Namespace<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for Namespace<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, Namespace, {
             let mut parts = vec_in![f.arena; self.namespace.format(f)];
 
@@ -474,11 +430,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for Identifier<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for Identifier<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, Identifier, {
             match self {
                 Identifier::Local(i) => i.format(f),
@@ -490,38 +443,26 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for LocalIdentifier<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for LocalIdentifier<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, LocalIdentifier, { Document::String(self.value) })
     }
 }
 
-impl<'arena, A> Format<'arena, A> for QualifiedIdentifier<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for QualifiedIdentifier<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, QualifiedIdentifier, { Document::String(self.value) })
     }
 }
 
-impl<'arena, A> Format<'arena, A> for FullyQualifiedIdentifier<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for FullyQualifiedIdentifier<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, FullyQualifiedIdentifier, { Document::String(self.value) })
     }
 }
 
-impl<'arena, A> Format<'arena, A> for Use<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for Use<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, Use, {
             Document::Group(Group::new(vec_in![f.arena;
                 self.r#use.format(f),
@@ -538,11 +479,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for UseItem<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for UseItem<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, UseItem, {
             let mut parts = vec_in![f.arena; self.name.format(f)];
 
@@ -556,11 +494,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for UseItemSequence<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for UseItemSequence<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, UseItemSequence, {
             if *f.settings.sort_uses != SortOrder::Preserve {
                 Document::Group(Group::new(vec_in![f.arena;
@@ -583,11 +518,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for TypedUseItemList<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for TypedUseItemList<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, TypedUseItemList, {
             let contents = vec_in![f.arena;
                 self.r#type.format(f),
@@ -597,7 +529,7 @@ where
                 Document::String(b"{"),
             ];
 
-            let items: Vec<'arena, _, A> = if *f.settings.sort_uses != SortOrder::Preserve {
+            let items: Vec<'arena, _, LocalArena> = if *f.settings.sort_uses != SortOrder::Preserve {
                 Document::join(
                     f.arena,
                     statement::sort_use_items(self.items.iter()).into_iter().map(|i| i.format(f)),
@@ -612,11 +544,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for MixedUseItemList<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for MixedUseItemList<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, MixedUseItemList, {
             let contents = vec_in![f.arena; self.namespace.format(f), Document::String(b"\\"), Document::String(b"{")];
 
@@ -635,16 +564,13 @@ where
     }
 }
 
-fn print_braced_use_items<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
-    mut contents: Vec<'arena, Document<'arena, A>, A>,
-    mut items: Vec<'arena, Document<'arena, A>, A>,
+fn print_braced_use_items<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
+    mut contents: Vec<'arena, Document<'arena>, LocalArena>,
+    mut items: Vec<'arena, Document<'arena>, LocalArena>,
     left_brace: Span,
     right_brace: Span,
-) -> Document<'arena, A>
-where
-    A: Arena,
-{
+) -> Document<'arena> {
     if !items.is_empty() {
         items.insert(0, Document::Line(Line::soft()));
 
@@ -662,11 +588,8 @@ where
     Document::Group(Group::new(contents))
 }
 
-impl<'arena, A> Format<'arena, A> for MaybeTypedUseItem<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for MaybeTypedUseItem<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, MaybeTypedUseItem, {
             match &self.r#type {
                 Some(t) => {
@@ -678,11 +601,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for TypedUseItemSequence<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for TypedUseItemSequence<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, TypedUseItemSequence, {
             Document::Group(Group::new(vec_in![f.arena;
                 self.r#type.format(f),
@@ -702,11 +622,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for UseItemAlias<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for UseItemAlias<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, UseItemAlias, {
             Document::Group(Group::new(
                 vec_in![f.arena; self.r#as.format(f), Document::space(), self.identifier.format(f)],
@@ -715,11 +632,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for UseType<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for UseType<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, UseType, {
             match self {
                 UseType::Function(keyword) => keyword.format(f),
@@ -729,11 +643,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for TraitUse<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for TraitUse<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, TraitUse, {
             if f.settings.separate_trait_use
                 && self.trait_names.len() > 1
@@ -766,11 +677,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for TraitUseSpecification<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for TraitUseSpecification<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, TraitUseSpecification, {
             match self {
                 TraitUseSpecification::Abstract(s) => s.format(f),
@@ -780,31 +688,22 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for TraitUseAbstractSpecification<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for TraitUseAbstractSpecification<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, TraitUseAbstractSpecification, { self.0.format(f) })
     }
 }
 
-impl<'arena, A> Format<'arena, A> for TraitUseConcreteSpecification<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for TraitUseConcreteSpecification<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, TraitUseConcreteSpecification, {
             print_block_of_nodes(f, &self.left_brace, &self.adaptations, &self.right_brace, false)
         })
     }
 }
 
-impl<'arena, A> Format<'arena, A> for TraitUseAdaptation<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for TraitUseAdaptation<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, TraitUseAdaptation, {
             match self {
                 TraitUseAdaptation::Precedence(a) => a.format(f),
@@ -814,11 +713,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for TraitUseMethodReference<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for TraitUseMethodReference<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, TraitUseMethodReference, {
             match self {
                 TraitUseMethodReference::Identifier(m) => m.format(f),
@@ -828,11 +724,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for TraitUseAbsoluteMethodReference<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for TraitUseAbsoluteMethodReference<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, TraitUseAbsoluteMethodReference, {
             Document::Group(Group::new(vec_in![f.arena;
                 self.trait_name.format(f),
@@ -843,11 +736,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for TraitUsePrecedenceAdaptation<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for TraitUsePrecedenceAdaptation<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, TraitUsePrecedenceAdaptation, {
             let mut contents = vec_in![f.arena; self.method_reference.format(f), Document::space(), self.insteadof.format(f), Document::space()];
 
@@ -863,11 +753,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for TraitUseAliasAdaptation<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for TraitUseAliasAdaptation<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, TraitUseAliasAdaptation, {
             let mut parts = vec_in![f.arena; self.method_reference.format(f), Document::space(), self.r#as.format(f)];
 
@@ -888,10 +775,7 @@ where
     }
 }
 
-fn clause_separator<'arena, A>(f: &FormatterState<'_, 'arena, A>, prev_block_span: Span) -> Document<'arena, A>
-where
-    A: Arena,
-{
+fn clause_separator<'arena>(f: &FormatterState<'_, 'arena>, prev_block_span: Span) -> Document<'arena> {
     if f.settings.following_clause_on_newline
         || f.is_followed_by_comment_on_next_line(prev_block_span)
         || f.has_same_line_trailing_comment(prev_block_span)
@@ -902,25 +786,19 @@ where
     }
 }
 
-fn print_eq_assignment<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
+fn print_eq_assignment<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
     node: AssignmentLikeNode<'arena>,
-    lhs: Document<'arena, A>,
+    lhs: Document<'arena>,
     value: &'arena Expression<'arena>,
-) -> Document<'arena, A>
-where
-    A: Arena,
-{
+) -> Document<'arena> {
     let alignment = f.alignment_context();
 
     print_assignment_with_alignment(f, node, lhs, Document::String(b"="), value, alignment)
 }
 
-impl<'arena, A> Format<'arena, A> for ClassLikeConstant<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for ClassLikeConstant<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, ClassLikeConstant, {
             let mut contents = vec_in![f.arena];
             if let Some(attributes) = misc::print_attribute_list_sequence(f, &self.attribute_lists) {
@@ -948,11 +826,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for ClassLikeConstantItem<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for ClassLikeConstantItem<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, ClassLikeConstantItem, {
             let lhs = self.name.format(f);
 
@@ -961,11 +836,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for EnumCase<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for EnumCase<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, EnumCase, {
             let mut parts = vec_in![f.arena];
             for attribute_list in &self.attribute_lists {
@@ -993,11 +865,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for EnumCaseItem<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for EnumCaseItem<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, EnumCaseItem, {
             match self {
                 EnumCaseItem::Unit(c) => c.format(f),
@@ -1008,20 +877,14 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for EnumCaseUnitItem<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for EnumCaseUnitItem<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, EnumCaseUnitItem, { self.name.format(f) })
     }
 }
 
-impl<'arena, A> Format<'arena, A> for EnumCaseDataItem<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for EnumCaseDataItem<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, EnumCaseDataItem, {
             let mut parts = vec_in![f.arena; self.name.format(f), self.parameter_list.format(f)];
             if let Some(backing) = &self.backing {
@@ -1034,11 +897,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for EnumCaseBackedItem<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for EnumCaseBackedItem<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, EnumCaseBackedItem, {
             let lhs = self.name.format(f);
 
@@ -1047,11 +907,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for Property<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for Property<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, Property, {
             match self {
                 Property::Plain(p) => p.format(f),
@@ -1062,11 +919,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for PlainProperty<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for PlainProperty<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, PlainProperty, {
             let mut contents = vec_in![f.arena];
             if let Some(attributes) = misc::print_attribute_list_sequence(f, &self.attribute_lists) {
@@ -1128,11 +982,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for HookedProperty<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for HookedProperty<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, HookedProperty, {
             let mut contents = vec_in![f.arena];
             if let Some(attributes) = misc::print_attribute_list_sequence(f, &self.attribute_lists) {
@@ -1173,11 +1024,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for PropertyItem<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for PropertyItem<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, PropertyItem, {
             match self {
                 PropertyItem::Abstract(p) => p.format(f),
@@ -1187,20 +1035,14 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for PropertyAbstractItem<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for PropertyAbstractItem<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, PropertyAbstractItem, { self.variable.format(f) })
     }
 }
 
-impl<'arena, A> Format<'arena, A> for PropertyConcreteItem<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for PropertyConcreteItem<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, PropertyConcreteItem, {
             let lhs = self.variable.format(f);
 
@@ -1209,20 +1051,14 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for Keyword<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for Keyword<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, Keyword, { Document::String(print_lowercase_keyword(f, self.value)) })
     }
 }
 
-impl<'arena, A> Format<'arena, A> for Terminator<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for Terminator<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, Terminator, {
             match self {
                 Terminator::Semicolon(_) | Terminator::TagPair(_, _) => Document::String(b";"),
@@ -1243,13 +1079,10 @@ where
 ///
 /// A closing-tag terminator must survive the replacement: dropping it would turn any
 /// inline HTML following the statement into PHP code.
-fn member_chain_dangling_semicolon<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
+fn member_chain_dangling_semicolon<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
     terminator: &'arena Terminator<'arena>,
-) -> Document<'arena, A>
-where
-    A: Arena,
-{
+) -> Document<'arena> {
     match terminator {
         Terminator::ClosingTag(closing_tag) => Document::Array(vec_in![f.arena;
             Document::Line(Line::hard()),
@@ -1264,11 +1097,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for ExpressionStatement<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for ExpressionStatement<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, ExpressionStatement, {
             let expression = self.expression.format(f);
             let terminator = self.terminator.format(f);
@@ -1295,11 +1125,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for Extends<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for Extends<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, Extends, {
             let keyword = self.extends.format(f);
 
@@ -1308,11 +1135,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for Implements<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for Implements<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, Implements, {
             let keyword = self.implements.format(f);
 
@@ -1321,11 +1145,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for ClassLikeMember<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for ClassLikeMember<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, ClassLikeMember, {
             match self {
                 ClassLikeMember::TraitUse(m) => m.format(f),
@@ -1345,11 +1166,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for Interface<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for Interface<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         if self.sealed.is_some() || !self.modifiers.is_empty() {
             unreachable!("`mago format` skips PHP# files, the only ones with an interface's modifiers or `sealed`");
         }
@@ -1381,11 +1199,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for EnumBackingTypeHint<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for EnumBackingTypeHint<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, EnumBackingTypeHint, {
             Document::Group(Group::new(vec_in![f.arena;
                 format_token(f, self.colon, b":"),
@@ -1396,11 +1211,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for Class<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for Class<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, Class, {
             let attributes = misc::print_attribute_list_sequence(f, &self.attribute_lists);
             let mut signature = print_modifiers(f, &self.modifiers);
@@ -1436,11 +1248,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for Trait<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for Trait<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, Trait, {
             let mut attributes = vec_in![f.arena];
             for attribute_list in &self.attribute_lists {
@@ -1457,11 +1266,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for Enum<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for Enum<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, Enum, {
             let mut attributes = vec_in![f.arena];
             for attribute_list in &self.attribute_lists {
@@ -1494,11 +1300,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for Return<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for Return<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, Return, {
             let mut contents = vec_in![f.arena; self.r#return.format(f)];
 
@@ -1525,20 +1328,14 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for Block<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for Block<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, Block, { block::print_block(f, &self.left_brace, &self.statements, &self.right_brace) })
     }
 }
 
-impl<'arena, A> Format<'arena, A> for Echo<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for Echo<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, Echo, {
             let echo_keyword = self.echo.format(f);
 
@@ -1569,11 +1366,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for EchoTag<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for EchoTag<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, EchoTag, {
             if self.values.len() == 1
                 && let Some(expression) = self.values.first()
@@ -1606,11 +1400,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for ConstantItem<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for ConstantItem<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, ConstantItem, {
             let lhs = self.name.format(f);
 
@@ -1619,11 +1410,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for Constant<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for Constant<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, Constant, {
             let mut contents = vec_in![f.arena];
 
@@ -1642,20 +1430,14 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for Attribute<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for Attribute<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, Attribute, { print_call_like_node(f, CallLikeNode::Attribute(self)) })
     }
 }
 
-impl<'arena, A> Format<'arena, A> for Hint<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for Hint<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, Hint, {
             match self {
                 Hint::Identifier(identifier) => identifier.format(f),
@@ -1770,11 +1552,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for Modifier<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for Modifier<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, Modifier, {
             match self {
                 Modifier::Static(keyword) => keyword.format(f),
@@ -1801,11 +1580,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for AttributeList<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for AttributeList<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, AttributeList, {
             let attributes_count = self.attributes.len();
 
@@ -1878,20 +1654,14 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for PropertyHookAbstractBody
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for PropertyHookAbstractBody {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, PropertyHookAbstractBody, { Document::String(b";") })
     }
 }
 
-impl<'arena, A> Format<'arena, A> for PropertyHookConcreteBody<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for PropertyHookConcreteBody<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, PropertyHookConcreteBody, {
             Document::Group(Group::new(vec_in![f.arena;
                 Document::space(),
@@ -1904,11 +1674,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for PropertyHookConcreteExpressionBody<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for PropertyHookConcreteExpressionBody<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, PropertyHookConcreteExpressionBody, {
             Document::Group(Group::new(vec_in![f.arena;
                 Document::String(b"=>"),
@@ -1920,11 +1687,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for PropertyHookBody<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for PropertyHookBody<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, PropertyHookBody, {
             match self {
                 PropertyHookBody::Abstract(b) => b.format(f),
@@ -1934,11 +1698,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for PropertyHook<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for PropertyHook<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, PropertyHook, {
             let mut contents = vec_in![f.arena];
             if let Some(attributes) = print_attribute_list_sequence(f, &self.attribute_lists) {
@@ -1971,11 +1732,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for PropertyHookList<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for PropertyHookList<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, PropertyHookList, {
             let can_inline = f.settings.inline_abstract_property_hooks
                 && !self.hooks.is_empty()
@@ -2027,22 +1785,16 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for FunctionLikeParameterDefaultValue<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for FunctionLikeParameterDefaultValue<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, FunctionLikeParameterDefaultValue, {
             Document::Group(Group::new(vec_in![f.arena; Document::String(b"= "), self.value.format(f)]))
         })
     }
 }
 
-impl<'arena, A> Format<'arena, A> for FunctionLikeParameter<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for FunctionLikeParameter<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, FunctionLikeParameter, {
             let mut contents = vec_in![f.arena];
             if let Some(attributes) = print_attribute_list_sequence(f, &self.attribute_lists) {
@@ -2103,20 +1855,14 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for FunctionLikeParameterList<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for FunctionLikeParameterList<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, FunctionLikeParameterList, { print_function_like_parameters(f, self) })
     }
 }
 
-impl<'arena, A> Format<'arena, A> for FunctionLikeReturnTypeHint<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for FunctionLikeReturnTypeHint<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, FunctionLikeReturnTypeHint, {
             match self.colon {
                 Some(colon) => Document::Group(Group::new(vec_in![f.arena;
@@ -2130,11 +1876,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for Try<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for Try<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, Try, {
             let mut parts = vec_in![f.arena; self.r#try.format(f), Document::space(), self.block.format(f)];
 
@@ -2155,11 +1898,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for TryCatchClause<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for TryCatchClause<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, TryCatchClause, {
             let hint_group_id = f.next_id();
 
@@ -2189,11 +1929,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for TryFinallyClause<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for TryFinallyClause<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, TryFinallyClause, {
             Document::Group(Group::new(
                 vec_in![f.arena; self.finally.format(f), Document::space(), self.block.format(f)],
@@ -2202,11 +1939,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for Global<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for Global<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, Global, {
             let mut contents = vec_in![f.arena; self.global.format(f)];
 
@@ -2219,20 +1953,14 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for StaticAbstractItem<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for StaticAbstractItem<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, StaticAbstractItem, { self.variable.format(f) })
     }
 }
 
-impl<'arena, A> Format<'arena, A> for StaticConcreteItem<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for StaticConcreteItem<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, StaticConcreteItem, {
             Document::Group(Group::new(vec_in![f.arena;
                 self.variable.format(f),
@@ -2245,11 +1973,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for StaticItem<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for StaticItem<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, StaticItem, {
             match self {
                 StaticItem::Abstract(i) => i.format(f),
@@ -2259,11 +1984,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for Static<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for Static<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, Static, {
             let mut contents = vec_in![f.arena; self.r#static.format(f)];
 
@@ -2276,11 +1998,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for Unset<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for Unset<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, Unset, {
             let mut contents = vec_in![f.arena; self.unset.format(f), Document::String(b"(")];
 
@@ -2306,11 +2025,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for Goto<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for Goto<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, Goto, {
             Document::Group(Group::new(vec_in![f.arena;
                 self.goto.format(f),
@@ -2322,22 +2038,16 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for Label<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for Label<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, Label, {
             Document::Group(Group::new(vec_in![f.arena; self.name.format(f), Document::String(b":")]))
         })
     }
 }
 
-impl<'arena, A> Format<'arena, A> for HaltCompiler<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for HaltCompiler<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         f.scripting_mode = false;
         f.halted_compilation = true;
 
@@ -2369,13 +2079,11 @@ fn union_needs_null_reorder(hint: &Hint<'_>) -> bool {
 }
 
 /// Formats all non-null leaves of a union tree directly into `docs`, skipping `null`.
-fn format_union_non_null_leaves<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
+fn format_union_non_null_leaves<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
     hint: &'arena Hint<'arena>,
-    docs: &mut Vec<'arena, Document<'arena, A>, A>,
-) where
-    A: Arena,
-{
+    docs: &mut Vec<'arena, Document<'arena>, LocalArena>,
+) {
     match hint {
         Hint::Union(u) => {
             format_union_non_null_leaves(f, u.left, docs);
@@ -2391,28 +2099,18 @@ fn format_union_non_null_leaves<'arena, A>(
     }
 }
 
-fn format_token<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
-    span: Span,
-    token_value: &'arena [u8],
-) -> Document<'arena, A>
-where
-    A: Arena,
-{
+fn format_token<'arena>(f: &mut FormatterState<'_, 'arena>, span: Span, token_value: &'arena [u8]) -> Document<'arena> {
     let leading = f.print_leading_comments(span);
     let trailing = f.print_trailing_comments(span);
 
     f.print_comments(leading, Document::String(token_value), trailing)
 }
 
-fn format_token_with_only_leading_comments<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
+fn format_token_with_only_leading_comments<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
     span: Span,
     token_value: &'arena [u8],
-) -> Document<'arena, A>
-where
-    A: Arena,
-{
+) -> Document<'arena> {
     let leading = f.print_leading_comments(span);
 
     f.print_comments(leading, Document::String(token_value), None)

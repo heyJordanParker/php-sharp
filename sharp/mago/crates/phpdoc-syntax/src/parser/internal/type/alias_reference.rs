@@ -8,12 +8,8 @@ use crate::parser::PHPDocParser;
 use crate::parser::internal::r#type::keyword::TypeKeyword;
 use crate::parser::internal::r#type::keyword::lookup_keyword;
 use crate::token::TokenKind;
-use mago_allocator::Arena;
 
-impl<'arena, A> PHPDocParser<'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> PHPDocParser<'arena> {
     pub(crate) fn parse_alias_reference_type(&mut self) -> Result<Type<'arena>, ParseError> {
         let file_id = self.file_id();
         let exclamation = self.stream.consume_span()?;

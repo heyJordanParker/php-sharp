@@ -3,12 +3,8 @@ use crate::cst::cst::Global;
 use crate::cst::sequence::TokenSeparatedSequence;
 use crate::error::ParseError;
 use crate::parser::Parser;
-use mago_allocator::prelude::*;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     pub(crate) fn parse_global(&mut self) -> Result<Global<'arena>, ParseError<'arena>> {
         Ok(Global {
             global: self.expect_keyword(T!["global"])?,

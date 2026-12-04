@@ -34,10 +34,7 @@ use crate::error::ParseError;
 use crate::parser::Parser;
 use crate::token::Precedence;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     /// Whether the next token is PHP#'s `is` or `as` after a value, which bind as tightly as `<`, as in C#. A name
     /// after a value can only be one of them, so `IS` or `As` reads as it with one error, spec section 2.
     pub(crate) fn is_at_is_or_as(&mut self) -> Result<bool, ParseError<'arena>> {

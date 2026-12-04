@@ -1,4 +1,4 @@
-use mago_allocator::Arena;
+use mago_allocator::LocalArena;
 use mago_allocator::vec::Vec;
 use mago_allocator::vec_in;
 use mago_database::file::HasFileId;
@@ -41,12 +41,9 @@ use crate::internal::utils::string_width;
 use crate::internal::utils::unwrap_parenthesized;
 
 #[derive(Debug)]
-pub(super) struct MemberAccessChain<'arena, A>
-where
-    A: Arena,
-{
+pub(super) struct MemberAccessChain<'arena> {
     pub base: &'arena Expression<'arena>,
-    pub accesses: Vec<'arena, MemberAccess<'arena>, A>,
+    pub accesses: Vec<'arena, MemberAccess<'arena>, LocalArena>,
 }
 
 #[derive(Debug)]
@@ -116,12 +113,9 @@ impl<'arena> MemberAccess<'arena> {
     }
 }
 
-impl<'arena, A> MemberAccessChain<'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> MemberAccessChain<'arena> {
     #[inline]
-    fn get_eligibility_score(&self, f: &FormatterState<'_, 'arena, A>) -> usize {
+    fn get_eligibility_score(&self, f: &FormatterState<'_, 'arena>) -> usize {
         let mut score: i32 = 0;
         let mut account_for_simple_calls = true;
         let mut always_account_for_simple_calls = false;
@@ -236,7 +230,7 @@ where
     }
 
     #[inline]
-    pub fn is_eligible_for_chaining(&self, f: &FormatterState<'_, 'arena, A>) -> bool {
+    pub fn is_eligible_for_chaining(&self, f: &FormatterState<'_, 'arena>) -> bool {
         if self.has_comments_in_chain(f) {
             return true;
         }
@@ -310,7 +304,7 @@ where
     }
 
     #[inline]
-    fn is_first_link_already_broken(&self, f: &FormatterState<'_, '_, A>) -> bool {
+    fn is_first_link_already_broken(&self, f: &FormatterState<'_, '_>) -> bool {
         let Some(first_access) = self.accesses.first() else {
             return false;
         };
@@ -327,7 +321,7 @@ where
         matches!(self.accesses.first(), Some(MemberAccess::MethodCall(_) | MemberAccess::NullSafeMethodCall(_)))
     }
 
-    fn exceeds_print_width(&self, f: &FormatterState<'_, '_, A>) -> bool {
+    fn exceeds_print_width(&self, f: &FormatterState<'_, '_>) -> bool {
         let Some(width) = self.get_flat_width(false) else {
             return false;
         };
@@ -335,7 +329,7 @@ where
         width > f.settings.print_width
     }
 
-    fn exceeds_print_width_from_line_start(&self, f: &FormatterState<'_, '_, A>) -> bool {
+    fn exceeds_print_width_from_line_start(&self, f: &FormatterState<'_, '_>) -> bool {
         let Some(width) = self.get_flat_width(true) else {
             return false;
         };
@@ -352,7 +346,7 @@ where
     }
 
     #[inline]
-    fn has_break_after_first_access(&self, f: &FormatterState<'_, '_, A>) -> bool {
+    fn has_break_after_first_access(&self, f: &FormatterState<'_, '_>) -> bool {
         for (i, access) in self.accesses.iter().enumerate() {
             if i == 0 {
                 continue;
@@ -377,7 +371,7 @@ where
         false
     }
 
-    fn has_line_break_before_statement_terminator(&self, f: &FormatterState<'_, '_, A>) -> bool {
+    fn has_line_break_before_statement_terminator(&self, f: &FormatterState<'_, '_>) -> bool {
         let Some(last_access) = self.accesses.last() else {
             return false;
         };
@@ -413,7 +407,7 @@ where
     }
 
     #[inline]
-    fn is_already_broken(&self, f: &FormatterState<'_, '_, A>) -> bool {
+    fn is_already_broken(&self, f: &FormatterState<'_, '_>) -> bool {
         let mut accesses_len = self.accesses.len();
         if should_inline_first_access(f, self) {
             accesses_len -= 1; // First access is inline, so we don't count it for broken links
@@ -458,7 +452,7 @@ where
     }
 
     #[inline]
-    fn has_comments_in_chain(&self, f: &FormatterState<'_, '_, A>) -> bool {
+    fn has_comments_in_chain(&self, f: &FormatterState<'_, '_>) -> bool {
         if self.link_gaps().any(|(start, end)| f.has_inner_comment(Span::new(f.file_id(), start, end))) {
             return true;
         }
@@ -490,7 +484,7 @@ where
     }
 
     #[inline]
-    fn must_break(&self, f: &FormatterState<'_, '_, A>) -> bool {
+    fn must_break(&self, f: &FormatterState<'_, '_>) -> bool {
         if f.settings.preserve_breaking_member_access_chain && self.has_line_break_before_statement_terminator(f) {
             return true;
         }
@@ -617,14 +611,11 @@ fn get_argument_width(argument: &Argument<'_>, with_binary_arguments: bool) -> O
     }
 }
 
-fn receiver_argument_list_will_break<A>(
-    f: &FormatterState<'_, '_, A>,
+fn receiver_argument_list_will_break(
+    f: &FormatterState<'_, '_>,
     instantiation: &Instantiation<'_>,
     argument_list: &ArgumentList<'_>,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     // An empty argument list (`new static()`) never breaks, so the receiver
     // cannot be multi-line. Short-circuit before the width fallback below,
     // which would otherwise force a "will break" verdict for a receiver that
@@ -728,16 +719,13 @@ fn get_flat_expression_width(expression: &Expression<'_>, with_binary_arguments:
     }
 }
 
-pub(super) fn collect_member_access_chain<'arena, A>(
-    arena: &'arena A,
+pub(super) fn collect_member_access_chain<'arena>(
+    arena: &'arena LocalArena,
     expr: &'arena Expression<'arena>,
-) -> Option<MemberAccessChain<'arena, A>>
-where
-    A: Arena,
-{
+) -> Option<MemberAccessChain<'arena>> {
     let expr = unwrap_parenthesized(expr);
 
-    let mut member_access: Vec<'arena, MemberAccess<'arena>, A> = Vec::new_in(arena);
+    let mut member_access: Vec<'arena, MemberAccess<'arena>, LocalArena> = Vec::new_in(arena);
     let mut current_expr = expr;
 
     loop {
@@ -784,13 +772,10 @@ where
     }
 }
 
-pub(super) fn print_member_access_chain<'arena, A>(
-    member_access_chain: &MemberAccessChain<'arena, A>,
-    f: &mut FormatterState<'_, 'arena, A>,
-) -> Document<'arena, A>
-where
-    A: Arena,
-{
+pub(super) fn print_member_access_chain<'arena>(
+    member_access_chain: &MemberAccessChain<'arena>,
+    f: &mut FormatterState<'_, 'arena>,
+) -> Document<'arena> {
     enum ChainBaseFrame {
         None,
         BaseHandlesParens,
@@ -930,13 +915,7 @@ where
     Document::Group(Group::new(parts).with_id(group_id))
 }
 
-fn inline_prefix_len<'arena, A>(
-    f: &FormatterState<'_, 'arena, A>,
-    member_access_chain: &MemberAccessChain<'arena, A>,
-) -> usize
-where
-    A: Arena,
-{
+fn inline_prefix_len<'arena>(f: &FormatterState<'_, 'arena>, member_access_chain: &MemberAccessChain<'arena>) -> usize {
     if !should_inline_first_access(f, member_access_chain) {
         return 0;
     }
@@ -955,13 +934,10 @@ where
     1
 }
 
-fn preserve_breaks_first_method<'arena, A>(
-    f: &FormatterState<'_, 'arena, A>,
-    member_access_chain: &MemberAccessChain<'arena, A>,
-) -> bool
-where
-    A: Arena,
-{
+fn preserve_breaks_first_method<'arena>(
+    f: &FormatterState<'_, 'arena>,
+    member_access_chain: &MemberAccessChain<'arena>,
+) -> bool {
     f.settings.preserve_breaking_member_access_chain
         && !f.settings.preserve_breaking_member_access_chain_first_method_on_same_line
         && (member_access_chain.is_first_link_already_broken(f)
@@ -969,13 +945,10 @@ where
             || member_access_chain.exceeds_print_width(f))
 }
 
-fn should_inline_first_access<'arena, A>(
-    f: &FormatterState<'_, 'arena, A>,
-    member_access_chain: &MemberAccessChain<'arena, A>,
-) -> bool
-where
-    A: Arena,
-{
+fn should_inline_first_access<'arena>(
+    f: &FormatterState<'_, 'arena>,
+    member_access_chain: &MemberAccessChain<'arena>,
+) -> bool {
     if let Some(first_access) = member_access_chain.accesses.first() {
         let base_end = member_access_chain.base.span().end;
         let first_op_start = first_access.get_operator_span().start;
@@ -1030,10 +1003,7 @@ where
     false
 }
 
-fn base_needs_parens<'arena, A>(f: &FormatterState<'_, 'arena, A>, base: &'arena Expression<'arena>) -> bool
-where
-    A: Arena,
-{
+fn base_needs_parens<'arena>(f: &FormatterState<'_, 'arena>, base: &'arena Expression<'arena>) -> bool {
     if let Expression::Parenthesized(parenthesized) = base {
         return base_needs_parens(f, parenthesized.expression);
     }
@@ -1041,14 +1011,11 @@ where
     f.callee_expression_need_parenthesis(base, false)
 }
 
-pub(super) fn format_access_operator<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
+pub(super) fn format_access_operator<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
     span: Span,
     operator: &'arena [u8],
-) -> Document<'arena, A>
-where
-    A: Arena,
-{
+) -> Document<'arena> {
     let leading = f.print_leading_comments(span);
     let doc = Document::String(operator);
 

@@ -1,4 +1,4 @@
-use mago_allocator::Arena;
+use mago_allocator::LocalArena;
 use mago_allocator::vec_in;
 use std::cmp::Ordering;
 
@@ -57,10 +57,7 @@ pub(super) fn has_new_line_in_range(text: &[u8], start: u32, end: u32) -> bool {
     text[start as usize..end as usize].contains(&b'\n')
 }
 
-pub(crate) fn get_document_width<A>(doc: &Document<'_, A>) -> usize
-where
-    A: Arena,
-{
+pub(crate) fn get_document_width(doc: &Document<'_>) -> usize {
     match doc {
         Document::String(s) => string_width(s),
         Document::Array(docs) => docs.iter().map(get_document_width).sum(),
@@ -112,14 +109,11 @@ where
 /// # Performance
 ///
 /// O(1) for most checks, with potential O(n) recursion for nested expressions
-pub(super) fn should_hug_expression<'arena, A>(
-    f: &FormatterState<'_, 'arena, A>,
+pub(super) fn should_hug_expression<'arena>(
+    f: &FormatterState<'_, 'arena>,
     expression: &'arena Expression<'arena>,
     arrow_function_recursion: bool,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     if let Expression::Parenthesized(inner) = expression {
         return should_hug_expression(f, inner.expression, arrow_function_recursion);
     }
@@ -245,14 +239,11 @@ where
     }
 }
 
-pub fn is_breaking_expression<'arena, A>(
-    f: &FormatterState<'_, 'arena, A>,
+pub fn is_breaking_expression<'arena>(
+    f: &FormatterState<'_, 'arena>,
     node: &'arena Expression<'arena>,
     arrow_function_recursion: bool,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     if let Expression::Parenthesized(inner) = node {
         return is_breaking_expression(f, inner.expression, arrow_function_recursion);
     }
@@ -384,13 +375,10 @@ pub fn is_simple_expression<'arena>(node: &'arena Expression<'arena>) -> bool {
     )
 }
 
-pub fn is_simple_single_line_expression<'arena, A>(
-    f: &FormatterState<'_, 'arena, A>,
+pub fn is_simple_single_line_expression<'arena>(
+    f: &FormatterState<'_, 'arena>,
     node: &'arena Expression<'arena>,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     if let Expression::Parenthesized(inner) = node {
         return is_simple_single_line_expression(f, inner.expression);
     }
@@ -562,16 +550,13 @@ fn is_simple_composite_string_argument(composite_string: &CompositeString<'_>, d
     })
 }
 
-pub(super) fn print_colon_delimited_body<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
+pub(super) fn print_colon_delimited_body<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
     colon: &Span,
     statements: &'arena Sequence<'arena, Statement<'arena>>,
     end_keyword: &'arena Keyword<'arena>,
     terminator: &'arena Terminator<'arena>,
-) -> Document<'arena, A>
-where
-    A: Arena,
-{
+) -> Document<'arena> {
     let mut parts = vec_in![f.arena;Document::String(b":")];
 
     let mut printed_statements = print_statement_sequence(f, statements);
@@ -599,13 +584,10 @@ where
     Document::Group(Group::new(parts).with_break_mode(BreakMode::Force))
 }
 
-pub(super) fn print_modifiers<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
+pub(super) fn print_modifiers<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
     modifiers: &'arena Sequence<'arena, Modifier<'arena>>,
-) -> Vec<'arena, Document<'arena, A>, A>
-where
-    A: Arena,
-{
+) -> Vec<'arena, Document<'arena>, LocalArena> {
     let mut printed_modifiers = vec_in![f.arena;];
 
     if let Some(modifier) = modifiers.get_final() {
@@ -635,13 +617,10 @@ where
     Document::join(f.arena, printed_modifiers, Separator::Space)
 }
 
-pub(super) fn print_attribute_list_sequence<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
+pub(super) fn print_attribute_list_sequence<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
     attribute_lists: &'arena Sequence<'arena, AttributeList<'arena>>,
-) -> Option<Document<'arena, A>>
-where
-    A: Arena,
-{
+) -> Option<Document<'arena>> {
     if attribute_lists.is_empty() {
         return None;
     }
@@ -683,26 +662,20 @@ where
     Some(Document::Group(Group::new(Document::join(f.arena, lists, Separator::HardLine))))
 }
 
-pub(super) fn print_clause<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
+pub(super) fn print_clause<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
     node: &'arena Statement<'arena>,
-) -> Document<'arena, A>
-where
-    A: Arena,
-{
+) -> Document<'arena> {
     let clause = node.format(f);
 
     adjust_clause(f, node, clause)
 }
 
-pub(super) fn adjust_clause<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
+pub(super) fn adjust_clause<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
     node: &'arena Statement<'arena>,
-    clause: Document<'arena, A>,
-) -> Document<'arena, A>
-where
-    A: Arena,
-{
+    clause: Document<'arena>,
+) -> Document<'arena> {
     let mut force_space = false;
     let mut is_block = false;
 
@@ -777,15 +750,12 @@ where
     }
 }
 
-pub(super) fn print_condition<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
+pub(super) fn print_condition<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
     left_parenthesis: Span,
     condition: &'arena Expression<'arena>,
     right_parenthesis: Span,
-) -> Document<'arena, A>
-where
-    A: Arena,
-{
+) -> Document<'arena> {
     let was_in_condition = f.in_condition;
     let was_must_break_condition = f.must_break_condition;
     f.in_condition = true;

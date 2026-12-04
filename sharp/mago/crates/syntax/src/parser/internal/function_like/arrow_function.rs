@@ -14,10 +14,7 @@ use mago_allocator::prelude::*;
 use mago_span::HasSpan;
 use mago_span::Span;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     /// Parses a PHP `fn` arrow function. A PHP# file refuses it, so there it stands as an error expression.
     pub(crate) fn parse_arrow_function_with_attributes(
         &mut self,

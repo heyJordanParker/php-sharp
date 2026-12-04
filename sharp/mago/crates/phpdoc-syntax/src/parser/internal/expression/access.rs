@@ -1,5 +1,3 @@
-use mago_allocator::Arena;
-
 use crate::cst::expression::ClassLikeConstantAccessExpression;
 use crate::cst::expression::ConstantAccessExpression;
 use crate::cst::expression::ConstantExpression;
@@ -8,10 +6,7 @@ use crate::error::ParseError;
 use crate::parser::PHPDocParser;
 use crate::token::TokenKind;
 
-impl<'arena, A> PHPDocParser<'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> PHPDocParser<'arena> {
     pub(crate) fn parse_identifier_constant(&mut self) -> Result<ConstantExpression<'arena>, ParseError> {
         let next = self.stream.peek()?;
 

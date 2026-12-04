@@ -10,10 +10,7 @@ use crate::parser::Parser;
 use mago_allocator::prelude::*;
 use mago_span::HasSpan;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     /// Parses a PHP `function` closure. A PHP# file refuses it, so there it stands as an error expression.
     pub(crate) fn parse_closure_with_attributes(
         &mut self,

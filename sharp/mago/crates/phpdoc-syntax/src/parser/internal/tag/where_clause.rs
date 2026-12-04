@@ -4,12 +4,8 @@ use crate::cst::tag::WhereTagValueModifier;
 use crate::error::ParseError;
 use crate::parser::PHPDocParser;
 use crate::token::TokenKind;
-use mago_allocator::Arena;
 
-impl<'arena, A> PHPDocParser<'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> PHPDocParser<'arena> {
     pub(crate) fn parse_where_tag_value(&mut self) -> Result<TagValue<'arena>, ParseError> {
         let name = self.parse_identifier()?;
 

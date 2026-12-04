@@ -1,5 +1,3 @@
-use mago_allocator::Arena;
-
 use crate::document::Document;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,13 +13,10 @@ pub enum Mode {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct Command<'arena, A>
-where
-    A: Arena,
-{
+pub struct Command<'arena> {
     pub indentation: Indentation<'arena>,
     pub mode: Mode,
-    pub document: Document<'arena, A>,
+    pub document: Document<'arena>,
 }
 
 impl<'arena> Indentation<'arena> {
@@ -66,11 +61,8 @@ impl Mode {
     }
 }
 
-impl<'arena, A> Command<'arena, A>
-where
-    A: Arena,
-{
-    pub fn new(indent: Indentation<'arena>, mode: Mode, document: Document<'arena, A>) -> Self {
+impl<'arena> Command<'arena> {
+    pub fn new(indent: Indentation<'arena>, mode: Mode, document: Document<'arena>) -> Self {
         Self { indentation: indent, mode, document }
     }
 }

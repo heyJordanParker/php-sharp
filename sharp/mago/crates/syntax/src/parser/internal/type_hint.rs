@@ -31,10 +31,7 @@ use crate::token::TokenKind;
 use mago_allocator::prelude::*;
 use mago_syntax_core::stack::ensure_sufficient_stack;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     pub(crate) fn is_at_type_hint(&mut self) -> Result<bool, ParseError<'arena>> {
         if self.is_at_generic_hint()? || self.is_at_function_hint()? || self.is_at_readonly_hint()? {
             return Ok(true);
