@@ -19,6 +19,7 @@ final class GenericParameterType implements AtomicType
         public readonly ?array $intersections,
     ) {}
 
+    #[\Override]
     public function __toString(): string
     {
         return $this->name;

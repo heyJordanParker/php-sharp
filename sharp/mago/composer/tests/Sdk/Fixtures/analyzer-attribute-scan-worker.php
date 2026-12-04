@@ -47,21 +47,25 @@ final class AttributeScanProofPlugin implements CodebaseScanHook, Plugin
         private readonly string $auditLog,
     ) {}
 
+    #[\Override]
     public function getTargets(): array
     {
         return ['src/**'];
     }
 
+    #[\Override]
     public function getDefinition(): PluginDefinition
     {
         return new PluginDefinition('attribute-scan-proof', 'Attribute scan proof', 'Records attribute arguments.');
     }
 
+    #[\Override]
     public function register(PluginRegistry $registry): void
     {
         $registry->registerCodebaseScanHook($this);
     }
 
+    #[\Override]
     public function scan(CodebaseScanContext $context): void
     {
         foreach ($context->files as $file) {
@@ -128,9 +132,9 @@ if (!is_string($auditLog) || $auditLog === '') {
     throw new RuntimeException('MAGO_SCAN_AUDIT_LOG must name the attribute-scan audit file.');
 }
 
-(new Worker(new Extension(
+new Worker(new Extension(
     identifier: 'mago/attribute-scan-proof',
     name: 'Mago attribute-scan proof',
     version: '1.0.0',
     analyzerPlugins: [new AttributeScanProofPlugin($auditLog)],
-)))->run();
+))->run();

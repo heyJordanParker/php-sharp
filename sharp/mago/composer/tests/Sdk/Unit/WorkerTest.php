@@ -116,6 +116,7 @@ final class WorkerTest extends TestCase
         $reducer = new class implements WorkerReducer {
             private bool $thrown = false;
 
+            #[\Override]
             public function collect(): string
             {
                 if (!$this->thrown) {
@@ -127,6 +128,7 @@ final class WorkerTest extends TestCase
                 return '';
             }
 
+            #[\Override]
             public function reduce(WorkerReductionContext $context): void {}
         };
         $worker = new Worker(new Extension('acme/metrics', 'Metrics', '1.0.0', workerReducer: $reducer));
@@ -151,11 +153,13 @@ final class WorkerTest extends TestCase
     public function testAReduceRequestAnswersWithTheIssuesItsReducersReported(): void
     {
         $reducer = new class implements WorkerReducer {
+            #[\Override]
             public function collect(): string
             {
                 return 'src/Second.php';
             }
 
+            #[\Override]
             public function reduce(WorkerReductionContext $context): void
             {
                 foreach ($context->workerPayloads as $file) {
@@ -172,7 +176,7 @@ final class WorkerTest extends TestCase
             new Extension('acme/bodies', 'Bodies', '1.0.0', workerReducer: $reducer),
         );
         /** @var list<\Closure(list<null|bool|int|float|string|list<mixed>>): list<null|bool|int|float|string|list<mixed>>> $handlers */
-        $handlers = (new ReflectionProperty(Hosts::class, 'handlers'))->getValue();
+        $handlers = new ReflectionProperty(Hosts::class, 'handlers')->getValue();
         $place = count($handlers);
         $worker->run();
         Mago::$answer =
@@ -275,11 +279,13 @@ final class WorkerTest extends TestCase
                 private readonly string $identifier,
             ) {}
 
+            #[\Override]
             public function getDefinition(): PluginDefinition
             {
                 return new PluginDefinition($this->identifier, $this->identifier, 'Does nothing.');
             }
 
+            #[\Override]
             public function register(PluginRegistry $registry): void
             {
                 $registry->registerInitializationHook($this);
@@ -288,17 +294,22 @@ final class WorkerTest extends TestCase
                 $registry->registerAfterAnalysisHook($this);
             }
 
+            #[\Override]
             public function initialize(InitializationContext $context): void {}
 
+            #[\Override]
             public function getTargets(): array
             {
                 return ['App\*'];
             }
 
+            #[\Override]
             public function scan(CodebaseScanContext $context): void {}
 
+            #[\Override]
             public function beforeAnalysis(BeforeAnalysisContext $context): void {}
 
+            #[\Override]
             public function afterAnalysis(AfterAnalysisContext $context): void {}
         };
     }
@@ -321,11 +332,13 @@ final class WorkerTest extends TestCase
                 private readonly array $classLikes,
             ) {}
 
+            #[\Override]
             public function getDefinition(): PluginDefinition
             {
                 return new PluginDefinition('twins', 'Twins', 'Hooks names that differ only in case.');
             }
 
+            #[\Override]
             public function register(PluginRegistry $registry): void
             {
                 $registry->registerMethodCallAnalysisHook(new class($this->methods) implements MethodCallAnalysisHook {
@@ -334,16 +347,19 @@ final class WorkerTest extends TestCase
                         private readonly array $targets,
                     ) {}
 
+                    #[\Override]
                     public function getTargets(): array
                     {
                         return $this->targets;
                     }
 
+                    #[\Override]
                     public function getRequirements(): array
                     {
                         return [];
                     }
 
+                    #[\Override]
                     public function analyze(NodeAnalysisContext $context): void {}
                 });
                 $registry->registerClassLikeAnalysisHook(new class($this->classLikes) implements ClassLikeAnalysisHook {
@@ -352,16 +368,19 @@ final class WorkerTest extends TestCase
                         private readonly array $targets,
                     ) {}
 
+                    #[\Override]
                     public function getTargets(): array
                     {
                         return $this->targets;
                     }
 
+                    #[\Override]
                     public function getRequirements(): array
                     {
                         return [];
                     }
 
+                    #[\Override]
                     public function analyze(NodeAnalysisContext $context): void {}
                 });
             }
@@ -382,11 +401,13 @@ final class WorkerTest extends TestCase
                 private readonly array $hooks,
             ) {}
 
+            #[\Override]
             public function getDefinition(): PluginDefinition
             {
                 return $this->definition;
             }
 
+            #[\Override]
             public function register(PluginRegistry $registry): void
             {
                 foreach ($this->hooks as $hook) {
@@ -414,11 +435,13 @@ final class WorkerTest extends TestCase
             /** @var null|list<string> */
             private ?array $routes = null;
 
+            #[\Override]
             public function getRequirements(): array
             {
                 return [];
             }
 
+            #[\Override]
             public function afterFileAnalysis(AfterFileAnalysisContext $context): void
             {
                 if ($this->routes === null) {
@@ -453,7 +476,7 @@ final class WorkerTest extends TestCase
     private static function serve(Worker $worker, array $requests): array
     {
         /** @var list<\Closure(list<null|bool|int|float|string|list<mixed>>): list<null|bool|int|float|string|list<mixed>>> $handlers */
-        $handlers = (new ReflectionProperty(Hosts::class, 'handlers'))->getValue();
+        $handlers = new ReflectionProperty(Hosts::class, 'handlers')->getValue();
         $place = count($handlers);
         $worker->run();
         $sent = [];

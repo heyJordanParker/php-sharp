@@ -98,7 +98,7 @@ final class ClassLoads
             $new,
             /** @param class-string $class */
             static fn(string $class): bool => str_ends_with(
-                (string) (new ReflectionClass($class))->getFileName(),
+                (string) new ReflectionClass($class)->getFileName(),
                 '.sharp',
             ),
         );

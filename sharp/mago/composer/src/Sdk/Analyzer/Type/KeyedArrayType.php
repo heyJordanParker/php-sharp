@@ -24,6 +24,7 @@ final class KeyedArrayType implements AtomicType
         }
     }
 
+    #[\Override]
     public function __toString(): string
     {
         return 'array';

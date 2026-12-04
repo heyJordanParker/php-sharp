@@ -27,6 +27,6 @@ final class MetadataFlagsTest extends TestCase
         }
 
         self::assertCount(62, $codex);
-        self::assertSame($codex, (new ReflectionClass(MetadataFlags::class))->getConstants());
+        self::assertSame($codex, new ReflectionClass(MetadataFlags::class)->getConstants());
     }
 }

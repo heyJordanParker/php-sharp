@@ -42,21 +42,25 @@ final class CodebaseScanProofPlugin implements CodebaseScanHook, Plugin
         private readonly string $auditLog,
     ) {}
 
+    #[\Override]
     public function getTargets(): array
     {
         return ['database/migrations/**/*.php'];
     }
 
+    #[\Override]
     public function getDefinition(): PluginDefinition
     {
         return new PluginDefinition('codebase-scan-proof', 'Codebase scan proof', 'Exercises filtered source scans.');
     }
 
+    #[\Override]
     public function register(PluginRegistry $registry): void
     {
         $registry->registerCodebaseScanHook($this);
     }
 
+    #[\Override]
     public function scan(CodebaseScanContext $context): void
     {
         if ($context->firstBatch) {
@@ -96,16 +100,19 @@ final class CodebaseScanProofPlugin implements CodebaseScanHook, Plugin
 
 final class DisabledCodebaseScanPlugin implements CodebaseScanHook, Plugin
 {
+    #[\Override]
     public function getTargets(): array
     {
         return ['database/migrations/**/*.php'];
     }
 
+    #[\Override]
     public function scan(CodebaseScanContext $context): void
     {
         throw new RuntimeException('A disabled plugin received a codebase-scan batch.');
     }
 
+    #[\Override]
     public function getDefinition(): PluginDefinition
     {
         return new PluginDefinition(
@@ -116,6 +123,7 @@ final class DisabledCodebaseScanPlugin implements CodebaseScanHook, Plugin
         );
     }
 
+    #[\Override]
     public function register(PluginRegistry $registry): void
     {
         $registry->registerCodebaseScanHook($this);
@@ -127,9 +135,9 @@ if (!is_string($auditLog) || $auditLog === '') {
     throw new RuntimeException('MAGO_SCAN_AUDIT_LOG must name the codebase-scan audit file.');
 }
 
-(new Worker(new Extension(
+new Worker(new Extension(
     identifier: 'mago/codebase-scan-proof',
     name: 'Mago codebase-scan proof',
     version: '1.0.0',
     analyzerPlugins: [new CodebaseScanProofPlugin($auditLog), new DisabledCodebaseScanPlugin()],
-)))->run();
+))->run();

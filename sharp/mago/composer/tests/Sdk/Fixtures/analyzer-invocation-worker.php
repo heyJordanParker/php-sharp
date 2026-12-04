@@ -87,11 +87,13 @@ final class InvocationAudit
 
 final class InvocationFunctionProvider implements FunctionReturnTypeProvider, CallableSignatureOverride
 {
+    #[\Override]
     public function getTargets(): array
     {
         return [FunctionTarget::exact('external_function'), FunctionTarget::exact('collect')];
     }
 
+    #[\Override]
     public function getCallableSignature(CallableSignatureProviderContext $context): ?EffectiveCallableSignature
     {
         if ($context->invocation->name !== 'collect') {
@@ -110,6 +112,7 @@ final class InvocationFunctionProvider implements FunctionReturnTypeProvider, Ca
         return new EffectiveCallableSignature([new CallableParameter('$value', Type::string())]);
     }
 
+    #[\Override]
     public function getReturnType(ReturnTypeProviderContext $context): ?Type
     {
         $invocation = $context->invocation;
@@ -138,11 +141,13 @@ final class InvocationFunctionProvider implements FunctionReturnTypeProvider, Ca
 
 final class InvocationFunctionAssertionProvider implements FunctionAssertionProvider
 {
+    #[\Override]
     public function getTargets(): array
     {
         return [FunctionTarget::exact('external_assert_string')];
     }
 
+    #[\Override]
     public function getAssertions(AssertionProviderContext $context): ?InvocationAssertions
     {
         $argument = $context->invocation->getArgument(0, 'value') ?? throw new RuntimeException(
@@ -162,6 +167,7 @@ final class InvocationFunctionAssertionProvider implements FunctionAssertionProv
 
 final class InvocationMethodAssertionProvider implements MethodAssertionProvider
 {
+    #[\Override]
     public function getTargets(): array
     {
         return [
@@ -170,6 +176,7 @@ final class InvocationMethodAssertionProvider implements MethodAssertionProvider
         ];
     }
 
+    #[\Override]
     public function getAssertions(AssertionProviderContext $context): ?InvocationAssertions
     {
         if (strtolower($context->invocation->name) === 'willimplement') {
@@ -226,6 +233,7 @@ final class InvocationMethodAssertionProvider implements MethodAssertionProvider
 
 final class InvocationMethodProvider implements MethodReturnTypeProvider, CallableSignatureOverride
 {
+    #[\Override]
     public function getTargets(): array
     {
         return [
@@ -250,6 +258,7 @@ final class InvocationMethodProvider implements MethodReturnTypeProvider, Callab
         ];
     }
 
+    #[\Override]
     public function getCallableSignature(CallableSignatureProviderContext $context): ?EffectiveCallableSignature
     {
         $invocation = $context->invocation;
@@ -365,6 +374,7 @@ final class InvocationMethodProvider implements MethodReturnTypeProvider, Callab
         return new EffectiveCallableSignature([new CallableParameter('$value', Type::string())]);
     }
 
+    #[\Override]
     public function getReturnType(ReturnTypeProviderContext $context): ?Type
     {
         $invocation = $context->invocation;
@@ -678,11 +688,13 @@ final class InvocationMethodProvider implements MethodReturnTypeProvider, Callab
 
 final class InvocationPropertyProvider implements PropertyTypeProvider
 {
+    #[\Override]
     public function getTargets(): array
     {
         return [PropertyTarget::allProperties('BaseModel')];
     }
 
+    #[\Override]
     public function getPropertyType(PropertyTypeProviderContext $context): ?PropertyType
     {
         $access = $context->access;
@@ -708,11 +720,13 @@ final class InvocationPropertyProvider implements PropertyTypeProvider
 
 final class InvocationPropertyInitializationProvider implements PropertyInitializationProvider
 {
+    #[\Override]
     public function getTargets(): array
     {
         return [PropertyTarget::exact('FrameworkTestCase', 'application')];
     }
 
+    #[\Override]
     public function isPropertyInitialized(PropertyInitializationProviderContext $context): bool
     {
         $declaredType = $context->property->declaredType?->type;
@@ -737,11 +751,13 @@ final class InvocationPropertyInitializationProvider implements PropertyInitiali
 
 final class InvocationClassInitializerProvider implements ClassInitializerProvider
 {
+    #[\Override]
     public function getTargets(): array
     {
         return [ClassTarget::exact('FrameworkTestCase')];
     }
 
+    #[\Override]
     public function getClassInitializers(ClassInitializerProviderContext $context): array
     {
         $fields = MethodFields::NAMES | MethodFields::ATTRIBUTES;
@@ -816,16 +832,19 @@ final class InvocationCallKindHook implements NodeAnalysisHook
         private readonly array $targets,
     ) {}
 
+    #[\Override]
     public function getTargets(): array
     {
         return $this->targets;
     }
 
+    #[\Override]
     public function getRequirements(): array
     {
         return [FileAnalysisRequirement::TargetSubtree, FileAnalysisRequirement::SourceText];
     }
 
+    #[\Override]
     public function analyze(NodeAnalysisContext $context): void
     {
         $call = CallExpression::fromNode($context->source, $context->node);
@@ -860,6 +879,7 @@ final class InvocationCallKindHook implements NodeAnalysisHook
  */
 final class InvocationTypeArgumentsHook implements NodeAnalysisHook
 {
+    #[\Override]
     public function getTargets(): array
     {
         return [
@@ -871,11 +891,13 @@ final class InvocationTypeArgumentsHook implements NodeAnalysisHook
         ];
     }
 
+    #[\Override]
     public function getRequirements(): array
     {
         return [FileAnalysisRequirement::TargetSubtree, FileAnalysisRequirement::SourceText];
     }
 
+    #[\Override]
     public function analyze(NodeAnalysisContext $context): void
     {
         $call = CallExpression::fromNode($context->source, $context->node);
@@ -898,16 +920,19 @@ final class InvocationTypeArgumentsHook implements NodeAnalysisHook
  */
 final class InvocationAttributedMethodsHook implements NodeAnalysisHook
 {
+    #[\Override]
     public function getTargets(): array
     {
         return [NodeKind::MethodCall];
     }
 
+    #[\Override]
     public function getRequirements(): array
     {
         return [];
     }
 
+    #[\Override]
     public function analyze(NodeAnalysisContext $context): void
     {
         foreach (['Probe\\Marked', 'Probe\\Tagged'] as $attribute) {
@@ -926,16 +951,19 @@ final class InvocationBareCallHook implements NodeAnalysisHook
         private readonly NodeKind $target,
     ) {}
 
+    #[\Override]
     public function getTargets(): array
     {
         return [$this->target];
     }
 
+    #[\Override]
     public function getRequirements(): array
     {
         return [FileAnalysisRequirement::SourceText];
     }
 
+    #[\Override]
     public function analyze(NodeAnalysisContext $context): void
     {
         InvocationAudit::record($this->target->name . '-hook-' . $context->source->getText($context->node));
@@ -947,16 +975,19 @@ final class InvocationBareCallHook implements NodeAnalysisHook
  */
 final class InvocationBoundNamesHook implements NodeAnalysisHook
 {
+    #[\Override]
     public function getTargets(): array
     {
         return [NodeKind::TypeParameterBound];
     }
 
+    #[\Override]
     public function getRequirements(): array
     {
         return [FileAnalysisRequirement::TargetSubtree];
     }
 
+    #[\Override]
     public function analyze(NodeAnalysisContext $context): void
     {
         foreach ($context->source->getResolvedNames($context->node) as $name) {
@@ -971,16 +1002,19 @@ final class InvocationBoundNamesHook implements NodeAnalysisHook
  */
 final class InvocationCaseNamesHook implements NodeAnalysisHook
 {
+    #[\Override]
     public function getTargets(): array
     {
         return [NodeKind::DottedIdentifier, NodeKind::Pattern];
     }
 
+    #[\Override]
     public function getRequirements(): array
     {
         return [FileAnalysisRequirement::TargetSubtree, FileAnalysisRequirement::SourceText];
     }
 
+    #[\Override]
     public function analyze(NodeAnalysisContext $context): void
     {
         $source = $context->source;
@@ -1000,16 +1034,19 @@ final class InvocationCaseNamesHook implements NodeAnalysisHook
 
 final class InvocationMethodCallHook implements MethodCallAnalysisHook
 {
+    #[\Override]
     public function getTargets(): array
     {
         return [MethodTarget::exact('Demo\\Calc', 'make')];
     }
 
+    #[\Override]
     public function getRequirements(): array
     {
         return [FileAnalysisRequirement::TargetSubtree, FileAnalysisRequirement::SourceText];
     }
 
+    #[\Override]
     public function analyze(NodeAnalysisContext $context): void
     {
         $call = CallExpression::fromNode($context->source, $context->node);
@@ -1023,11 +1060,13 @@ final class InvocationMethodCallHook implements MethodCallAnalysisHook
  */
 final class InvocationTwinProvider implements MethodReturnTypeProvider
 {
+    #[\Override]
     public function getTargets(): array
     {
         return [MethodTarget::exact('Demo\\Box', 'total')];
     }
 
+    #[\Override]
     public function getReturnType(ReturnTypeProviderContext $context): ?Type
     {
         InvocationAudit::record('twin-provided-' . $context->invocation->name);
@@ -1041,16 +1080,19 @@ final class InvocationTwinProvider implements MethodReturnTypeProvider
  */
 final class InvocationTwinHook implements MethodCallAnalysisHook
 {
+    #[\Override]
     public function getTargets(): array
     {
         return [MethodTarget::exact('Demo\\Box', 'Total')];
     }
 
+    #[\Override]
     public function getRequirements(): array
     {
         return [FileAnalysisRequirement::TargetSubtree, FileAnalysisRequirement::SourceText];
     }
 
+    #[\Override]
     public function analyze(NodeAnalysisContext $context): void
     {
         InvocationAudit::record('twin-hook-' . $context->source->getText($context->node));
@@ -1063,11 +1105,13 @@ final class InvocationTwinHook implements MethodCallAnalysisHook
  */
 final class InvocationCallForwardingProvider implements CallForwardingProvider
 {
+    #[\Override]
     public function getTargets(): array
     {
         return [MethodTarget::allMethods('ForwardingModel')];
     }
 
+    #[\Override]
     public function getForwardedCall(CallForwardingProviderContext $context): ForwardedCall
     {
         InvocationAudit::record('forwarded-' . $context->class . '::' . $context->member);
@@ -1090,6 +1134,7 @@ final class InvocationPlugin implements IssueFilterHook, Plugin
         private readonly array $methodCallHooks,
     ) {}
 
+    #[\Override]
     public function getDefinition(): PluginDefinition
     {
         return new PluginDefinition(
@@ -1099,6 +1144,7 @@ final class InvocationPlugin implements IssueFilterHook, Plugin
         );
     }
 
+    #[\Override]
     public function register(PluginRegistry $registry): void
     {
         $registry->registerFunctionReturnTypeProvider(new InvocationFunctionProvider());
@@ -1122,11 +1168,13 @@ final class InvocationPlugin implements IssueFilterHook, Plugin
         }
     }
 
+    #[\Override]
     public function getCodes(): array
     {
         return ['non-existent-function'];
     }
 
+    #[\Override]
     public function filterIssue(IssueFilterContext $context): IssueFilterDecision
     {
         if (
@@ -1194,11 +1242,11 @@ if (getenv('MAGO_INVOCATION_CASE_NAMES') === '1') {
     $nodeAnalysisHooks[] = new InvocationCaseNamesHook();
 }
 
-(new Worker(new Extension(
+new Worker(new Extension(
     identifier: 'mago/invocation-proof',
     name: 'Mago invocation proof',
     version: '1.0.0',
     analyzerPlugins: [
         new InvocationPlugin($methodProviders, $registerIssueFilter, $nodeAnalysisHooks, $methodCallHooks),
     ],
-)))->run();
+))->run();

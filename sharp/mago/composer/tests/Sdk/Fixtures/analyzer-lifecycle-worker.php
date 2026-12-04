@@ -85,11 +85,13 @@ final class LifecycleProofPlugin implements
         private readonly string $auditLog,
     ) {}
 
+    #[\Override]
     public function getDefinition(): PluginDefinition
     {
         return new PluginDefinition($this->plugin, $this->plugin, 'Exercises analyzer lifecycle hooks.');
     }
 
+    #[\Override]
     public function register(PluginRegistry $registry): void
     {
         $registry->registerInitializationHook($this);
@@ -101,6 +103,7 @@ final class LifecycleProofPlugin implements
         $registry->registerAfterAnalysisHook($this);
     }
 
+    #[\Override]
     public function getRequirements(): array
     {
         return [
@@ -114,11 +117,13 @@ final class LifecycleProofPlugin implements
         ];
     }
 
+    #[\Override]
     public function getTargets(): array
     {
         return [NodeKind::FunctionCall, NodeKind::MethodCall, NodeKind::For, NodeKind::Foreach];
     }
 
+    #[\Override]
     public function analyze(NodeAnalysisContext $context): void
     {
         if ($context->node->kind === NodeKind::For || $context->node->kind === NodeKind::Foreach) {
@@ -158,6 +163,7 @@ final class LifecycleProofPlugin implements
         $this->record('node', $context->analysis->file);
     }
 
+    #[\Override]
     public function initialize(InitializationContext $context): void
     {
         if ($this->plugin === 'lifecycle-one') {
@@ -211,6 +217,7 @@ final class LifecycleProofPlugin implements
         $this->record('initialize', null);
     }
 
+    #[\Override]
     public function beforeAnalysis(BeforeAnalysisContext $context): void
     {
         $base = $this->verifySharedContext($context);
@@ -223,6 +230,7 @@ final class LifecycleProofPlugin implements
         $context->report(Level::Help, 'before', Issue::at('Before-analysis hook ran.', $base->location));
     }
 
+    #[\Override]
     public function afterFileAnalysis(AfterFileAnalysisContext $context): void
     {
         $this->verifySharedContext($context);
@@ -351,6 +359,7 @@ final class LifecycleProofPlugin implements
         );
     }
 
+    #[\Override]
     public function afterAnalysis(AfterAnalysisContext $context): void
     {
         $base = $this->verifySharedContext($context);
@@ -662,16 +671,19 @@ final class LifecycleMethodCallHook implements MethodCallAnalysisHook
         private readonly string $auditLog,
     ) {}
 
+    #[\Override]
     public function getTargets(): array
     {
         return [MethodTarget::exact('ExtensionProvided', 'answer')];
     }
 
+    #[\Override]
     public function getRequirements(): array
     {
         return [FileAnalysisRequirement::ReceiverType, FileAnalysisRequirement::TargetSubtree];
     }
 
+    #[\Override]
     public function analyze(NodeAnalysisContext $context): void
     {
         $call = CallExpression::fromNode($context->source, $context->node);
@@ -701,16 +713,19 @@ final class LifecycleClassLikeHook implements ClassLikeAnalysisHook
         private readonly string $auditLog,
     ) {}
 
+    #[\Override]
     public function getTargets(): array
     {
         return [ClassLikeTarget::descendantsOf('ExtensionProvided')];
     }
 
+    #[\Override]
     public function getRequirements(): array
     {
         return [FileAnalysisRequirement::TargetSubtree, FileAnalysisRequirement::SourceText];
     }
 
+    #[\Override]
     public function analyze(NodeAnalysisContext $context): void
     {
         if (
@@ -738,7 +753,7 @@ if (!is_string($auditLog) || $auditLog === '') {
     throw new RuntimeException('MAGO_LIFECYCLE_AUDIT_LOG must name the lifecycle audit file.');
 }
 
-(new Worker(new Extension(
+new Worker(new Extension(
     identifier: 'mago/lifecycle-proof',
     name: 'Mago analyzer lifecycle proof',
     version: '1.0.0',
@@ -746,4 +761,4 @@ if (!is_string($auditLog) || $auditLog === '') {
         new LifecycleProofPlugin('lifecycle-one', $auditLog),
         new LifecycleProofPlugin('lifecycle-two', $auditLog),
     ],
-)))->run();
+))->run();

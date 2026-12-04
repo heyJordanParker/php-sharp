@@ -62,7 +62,7 @@ final class ReferenceRegistryTest extends TestCase
     {
         $this->expectException(InvalidArgumentException::class);
 
-        (new ReferenceRegistry())->add('', 'App\Controller');
+        new ReferenceRegistry()->add('', 'App\Controller');
     }
 
     public function testReferenceOriginsDistinguishSymbolsAndFiles(): void

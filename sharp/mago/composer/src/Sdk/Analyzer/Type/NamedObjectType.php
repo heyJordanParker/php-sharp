@@ -37,6 +37,7 @@ final class NamedObjectType implements AtomicType
         }
     }
 
+    #[\Override]
     public function __toString(): string
     {
         return $this->name;

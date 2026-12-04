@@ -1,5 +1,5 @@
 version = "0"
-php-version = "8.1"
+php-version = "8.5"
 
 [source]
 paths = ["composer", "scripts"]

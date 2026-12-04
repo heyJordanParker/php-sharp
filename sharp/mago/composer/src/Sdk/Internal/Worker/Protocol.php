@@ -125,7 +125,7 @@ final class Protocol
      */
     public static function writeReduceResponse(array $issues): array
     {
-        return (new ValueWriter([self::NAME, self::REDUCE_RESPONSE, $issues]))->finish();
+        return new ValueWriter([self::NAME, self::REDUCE_RESPONSE, $issues])->finish();
     }
 
     /**

@@ -15,6 +15,7 @@ final class ObjectWithMethodType implements AtomicType
         public readonly ?array $intersections,
     ) {}
 
+    #[\Override]
     public function __toString(): string
     {
         return "has-method<'{$this->method}'>";

@@ -26,6 +26,7 @@ final class ReferenceType implements AtomicType
         public readonly ?ReferenceSelectorKind $selector,
     ) {}
 
+    #[\Override]
     public function __toString(): string
     {
         return $this->name ?? '*';

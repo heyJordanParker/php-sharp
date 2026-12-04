@@ -14,6 +14,7 @@ final class AliasType implements AtomicType
         public readonly string $alias,
     ) {}
 
+    #[\Override]
     public function __toString(): string
     {
         return '!' . $this->class . '::' . $this->alias;

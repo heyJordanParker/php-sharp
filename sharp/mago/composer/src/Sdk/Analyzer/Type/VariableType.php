@@ -13,6 +13,7 @@ final class VariableType implements AtomicType
         public readonly string $name,
     ) {}
 
+    #[\Override]
     public function __toString(): string
     {
         return $this->name;

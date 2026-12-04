@@ -18,6 +18,7 @@ final class IterableType implements AtomicType
         public readonly ?array $intersections,
     ) {}
 
+    #[\Override]
     public function __toString(): string
     {
         return 'iterable';

@@ -15,6 +15,7 @@ final class ObjectShapeType implements AtomicType
         public readonly bool $sealed,
     ) {}
 
+    #[\Override]
     public function __toString(): string
     {
         return 'object{...}';

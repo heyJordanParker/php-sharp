@@ -67,7 +67,7 @@ final class SourceFileCodecTest extends TestCase
     #[RunInSeparateProcess]
     public function testAnSdkComposerGivesNoVersionIsNamedWithoutOne(): void
     {
-        (new ReflectionProperty(InstalledVersions::class, 'canGetVendors'))->setValue(null, false);
+        new ReflectionProperty(InstalledVersions::class, 'canGetVendors')->setValue(null, false);
         InstalledVersions::reload([
             'root' => [
                 'name' => 'acme/app',

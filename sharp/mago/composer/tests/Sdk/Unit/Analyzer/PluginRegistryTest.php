@@ -95,16 +95,19 @@ final class PluginRegistryTest extends TestCase
                 private readonly NodeKind $target,
             ) {}
 
+            #[\Override]
             public function getTargets(): array
             {
                 return [$this->target];
             }
 
+            #[\Override]
             public function getRequirements(): array
             {
                 return [];
             }
 
+            #[\Override]
             public function analyze(NodeAnalysisContext $context): void {}
         };
     }
@@ -122,11 +125,13 @@ final class PluginRegistryTest extends TestCase
                 $this->pattern = $pattern;
             }
 
+            #[\Override]
             public function getTargets(): array
             {
                 return [$this->pattern];
             }
 
+            #[\Override]
             public function scan(CodebaseScanContext $context): void {}
         };
     }
@@ -138,16 +143,19 @@ final class PluginRegistryTest extends TestCase
                 private readonly MethodTarget $target,
             ) {}
 
+            #[\Override]
             public function getTargets(): array
             {
                 return [$this->target];
             }
 
+            #[\Override]
             public function getRequirements(): array
             {
                 return [];
             }
 
+            #[\Override]
             public function analyze(NodeAnalysisContext $context): void {}
         };
     }
@@ -159,16 +167,19 @@ final class PluginRegistryTest extends TestCase
                 private readonly ClassLikeTarget $target,
             ) {}
 
+            #[\Override]
             public function getTargets(): array
             {
                 return [$this->target];
             }
 
+            #[\Override]
             public function getRequirements(): array
             {
                 return [];
             }
 
+            #[\Override]
             public function analyze(NodeAnalysisContext $context): void {}
         };
     }

@@ -9,6 +9,7 @@ namespace Mago\Sdk\Analyzer\Type;
  */
 final class AnyObjectType implements AtomicType
 {
+    #[\Override]
     public function __toString(): string
     {
         return 'object';

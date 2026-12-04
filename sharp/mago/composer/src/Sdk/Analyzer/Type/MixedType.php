@@ -16,6 +16,7 @@ final class MixedType implements AtomicType
         public readonly MixedTruthiness $truthiness,
     ) {}
 
+    #[\Override]
     public function __toString(): string
     {
         return 'mixed';

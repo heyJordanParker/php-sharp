@@ -13,6 +13,7 @@ final class ResourceType implements AtomicType
         public readonly ?bool $closed,
     ) {}
 
+    #[\Override]
     public function __toString(): string
     {
         return 'resource';

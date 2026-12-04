@@ -19,11 +19,13 @@ final class AuditWorkerReducer implements WorkerReducer
         private readonly string $directory,
     ) {}
 
+    #[\Override]
     public function collect(): string
     {
         return $this->identifier . ':' . (string) MAGO_TEST_WORKER;
     }
 
+    #[\Override]
     public function reduce(WorkerReductionContext $context): void
     {
         file_put_contents($this->directory . '/' . $this->identifier . '.txt', implode("\n", [
@@ -39,7 +41,7 @@ if ($directory === false || $directory === '') {
     throw new RuntimeException('MAGO_REDUCTION_AUDIT_DIRECTORY is required.');
 }
 
-(new Worker(
+new Worker(
     new Extension(
         identifier: 'mago/reduction-alpha',
         name: 'Reduction Alpha',
@@ -52,4 +54,4 @@ if ($directory === false || $directory === '') {
         version: '1.0.0',
         workerReducer: new AuditWorkerReducer('beta', $directory),
     ),
-))->run();
+)->run();

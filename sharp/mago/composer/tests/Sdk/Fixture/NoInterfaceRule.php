@@ -13,6 +13,7 @@ use Mago\Sdk\Syntax\NodeKind;
 
 final class NoInterfaceRule implements Rule
 {
+    #[\Override]
     public function getDefinition(): RuleDefinition
     {
         return new RuleDefinition(
@@ -25,6 +26,7 @@ final class NoInterfaceRule implements Rule
         );
     }
 
+    #[\Override]
     public function lint(LintContext $context): void
     {
         $context->report(Issue::new('Interfaces are forbidden by this integration-test rule.', $context->node->span));

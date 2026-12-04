@@ -14,6 +14,7 @@ final class EnumType implements AtomicType
         public readonly ?string $case = null,
     ) {}
 
+    #[\Override]
     public function __toString(): string
     {
         return $this->case === null ? $this->name : $this->name . '::' . $this->case;

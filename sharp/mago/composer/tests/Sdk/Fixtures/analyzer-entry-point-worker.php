@@ -17,6 +17,7 @@ require_once dirname(__DIR__, 4) . '/vendor/autoload.php';
 
 final class EntryPointPlugin implements Plugin
 {
+    #[\Override]
     public function getDefinition(): PluginDefinition
     {
         return new PluginDefinition(
@@ -26,6 +27,7 @@ final class EntryPointPlugin implements Plugin
         );
     }
 
+    #[\Override]
     public function register(PluginRegistry $registry): void
     {
         $registry->registerEntryPoint(MethodTarget::exact('FrameworkTestCase', 'action*'));
@@ -37,9 +39,9 @@ final class EntryPointPlugin implements Plugin
     }
 }
 
-(new Worker(new Extension(
+new Worker(new Extension(
     identifier: 'mago/entry-point-proof',
     name: 'Mago entry-point extension fixture',
     version: '1.0.0',
     analyzerPlugins: [new EntryPointPlugin()],
-)))->run();
+))->run();

@@ -69,11 +69,13 @@ require_once dirname(__DIR__, 4) . '/vendor/autoload.php';
  */
 final class ServerProofPlugin implements Plugin, BeforeAnalysisHook, NodeAnalysisHook, AfterAnalysisHook
 {
+    #[\Override]
     public function getDefinition(): PluginDefinition
     {
         return new PluginDefinition('server-proof', 'Server proof', 'Hooks the analysis server tests drive.');
     }
 
+    #[\Override]
     public function register(PluginRegistry $registry): void
     {
         $registry->registerBeforeAnalysisHook($this);
@@ -81,16 +83,19 @@ final class ServerProofPlugin implements Plugin, BeforeAnalysisHook, NodeAnalysi
         $registry->registerAfterAnalysisHook($this);
     }
 
+    #[\Override]
     public function getTargets(): array
     {
         return [NodeKind::Function];
     }
 
+    #[\Override]
     public function getRequirements(): array
     {
         return [];
     }
 
+    #[\Override]
     public function analyze(NodeAnalysisContext $context): void
     {
         if (str_contains($context->analysis->getSourceFile()->contents, 'node hook: fail')) {
@@ -100,6 +105,7 @@ final class ServerProofPlugin implements Plugin, BeforeAnalysisHook, NodeAnalysi
         $context->report(Level::Warning, 'node', Issue::new('Node hook ran.', $context->node->span));
     }
 
+    #[\Override]
     public function beforeAnalysis(BeforeAnalysisContext $context): void
     {
         $marker = $context->codebase->getConstant('PROOF_BEFORE');
@@ -112,6 +118,7 @@ final class ServerProofPlugin implements Plugin, BeforeAnalysisHook, NodeAnalysi
         }
     }
 
+    #[\Override]
     public function afterAnalysis(AfterAnalysisContext $context): void
     {
         if ($context->codebase->getConstant('PROOF_FAIL') !== null) {
@@ -190,21 +197,25 @@ final class ServerReadsPlugin implements Plugin, AfterFileAnalysisHook
 {
     private int $runs = 0;
 
+    #[\Override]
     public function getDefinition(): PluginDefinition
     {
         return new PluginDefinition('server-reads', 'Server reads', 'An after-file hook that reads the codebase.');
     }
 
+    #[\Override]
     public function register(PluginRegistry $registry): void
     {
         $registry->registerAfterFileAnalysisHook($this);
     }
 
+    #[\Override]
     public function getRequirements(): array
     {
         return [];
     }
 
+    #[\Override]
     public function afterFileAnalysis(AfterFileAnalysisContext $context): void
     {
         $contents = $context->analysis->getSourceFile()->contents;
@@ -286,16 +297,19 @@ final class ServerReadsPlugin implements Plugin, AfterFileAnalysisHook
  */
 final class ServerModelPlugin implements Plugin, MethodReturnTypeProvider
 {
+    #[\Override]
     public function getDefinition(): PluginDefinition
     {
         return new PluginDefinition('server-model', 'Server model', 'A return-type provider that reads a model.');
     }
 
+    #[\Override]
     public function register(PluginRegistry $registry): void
     {
         $registry->registerMethodReturnTypeProvider($this);
     }
 
+    #[\Override]
     public function getTargets(): array
     {
         return [
@@ -305,6 +319,7 @@ final class ServerModelPlugin implements Plugin, MethodReturnTypeProvider
         ];
     }
 
+    #[\Override]
     public function getReturnType(ReturnTypeProviderContext $context): ?Type
     {
         if ($context->invocation->name === 'models') {
@@ -340,26 +355,31 @@ final class ServerOwnersPlugin implements Plugin, NodeAnalysisHook
     /** @var array<string, int> */
     private array $runs = [];
 
+    #[\Override]
     public function getDefinition(): PluginDefinition
     {
         return new PluginDefinition('server-owners', 'Server owners', 'A node hook that keeps a listing in a field.');
     }
 
+    #[\Override]
     public function register(PluginRegistry $registry): void
     {
         $registry->registerNodeAnalysisHook($this);
     }
 
+    #[\Override]
     public function getTargets(): array
     {
         return [NodeKind::Class_];
     }
 
+    #[\Override]
     public function getRequirements(): array
     {
         return [];
     }
 
+    #[\Override]
     public function analyze(NodeAnalysisContext $context): void
     {
         $contents = $context->analysis->getSourceFile()->contents;
@@ -407,6 +427,7 @@ final class ServerOwnersPlugin implements Plugin, NodeAnalysisHook
  */
 final class ServerRelationsPlugin implements Plugin, PropertyTypeProvider
 {
+    #[\Override]
     public function getDefinition(): PluginDefinition
     {
         return new PluginDefinition(
@@ -416,16 +437,19 @@ final class ServerRelationsPlugin implements Plugin, PropertyTypeProvider
         );
     }
 
+    #[\Override]
     public function register(PluginRegistry $registry): void
     {
         $registry->registerPropertyTypeProvider($this);
     }
 
+    #[\Override]
     public function getTargets(): array
     {
         return [PropertyTarget::exact('App\\Models\\Order', 'items')];
     }
 
+    #[\Override]
     public function getPropertyType(PropertyTypeProviderContext $context): ?PropertyType
     {
         if ($context->codebase->getClassLike('App\\Models\\Line') === null) {
@@ -445,6 +469,7 @@ final class ServerRelationsPlugin implements Plugin, PropertyTypeProvider
  */
 final class ServerMetadataPlugin implements Plugin, AfterFileAnalysisHook
 {
+    #[\Override]
     public function getDefinition(): PluginDefinition
     {
         return new PluginDefinition(
@@ -454,16 +479,19 @@ final class ServerMetadataPlugin implements Plugin, AfterFileAnalysisHook
         );
     }
 
+    #[\Override]
     public function register(PluginRegistry $registry): void
     {
         $registry->registerAfterFileAnalysisHook($this);
     }
 
+    #[\Override]
     public function getRequirements(): array
     {
         return [];
     }
 
+    #[\Override]
     public function afterFileAnalysis(AfterFileAnalysisContext $context): void
     {
         $contents = $context->analysis->getSourceFile()->contents;
@@ -520,7 +548,7 @@ final class ServerMetadataPlugin implements Plugin, AfterFileAnalysisHook
         }
 
         if (is_object($value)) {
-            return (new ReflectionClass($value))->getShortName() . self::describe(get_object_vars($value));
+            return new ReflectionClass($value)->getShortName() . self::describe(get_object_vars($value));
         }
 
         if (is_array($value)) {
@@ -542,21 +570,25 @@ final class ServerMetadataPlugin implements Plugin, AfterFileAnalysisHook
  */
 final class ServerAuditPlugin implements Plugin, AfterFileAnalysisHook
 {
+    #[\Override]
     public function getDefinition(): PluginDefinition
     {
         return new PluginDefinition('server-audit', 'Server audit', 'An after-file hook that reports in another file.');
     }
 
+    #[\Override]
     public function register(PluginRegistry $registry): void
     {
         $registry->registerAfterFileAnalysisHook($this);
     }
 
+    #[\Override]
     public function getRequirements(): array
     {
         return [];
     }
 
+    #[\Override]
     public function afterFileAnalysis(AfterFileAnalysisContext $context): void
     {
         $contents = $context->analysis->getSourceFile()->contents;
@@ -575,7 +607,7 @@ final class ServerAuditPlugin implements Plugin, AfterFileAnalysisHook
     }
 }
 
-(new Worker(new Extension(
+new Worker(new Extension(
     identifier: 'mago/server-proof',
     name: 'Mago analysis server proof',
     version: '1.0.0',
@@ -588,4 +620,4 @@ final class ServerAuditPlugin implements Plugin, AfterFileAnalysisHook
         new ServerMetadataPlugin(),
         new ServerAuditPlugin(),
     ],
-)))->run();
+))->run();

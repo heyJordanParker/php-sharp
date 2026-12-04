@@ -14,6 +14,7 @@ final class ScalarType implements AtomicType
         public readonly bool|IntegerType|FloatType|StringType|ClassLikeStringType|null $refinement = null,
     ) {}
 
+    #[\Override]
     public function __toString(): string
     {
         return $this->kind->value;

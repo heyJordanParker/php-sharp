@@ -13,6 +13,7 @@ final class SimpleAtomicType implements AtomicType
         public readonly SimpleAtomicTypeKind $kind,
     ) {}
 
+    #[\Override]
     public function __toString(): string
     {
         return $this->kind->value;

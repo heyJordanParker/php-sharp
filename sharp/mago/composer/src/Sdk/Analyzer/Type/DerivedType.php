@@ -24,6 +24,7 @@ final class DerivedType implements AtomicType
         public readonly ?Visibility $visibility = null,
     ) {}
 
+    #[\Override]
     public function __toString(): string
     {
         return $this->kind->name;

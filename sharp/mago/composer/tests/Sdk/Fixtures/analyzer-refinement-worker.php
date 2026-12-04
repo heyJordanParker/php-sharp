@@ -57,6 +57,7 @@ final class DeclarationRefinementProofPlugin implements CodebaseScanHook, Plugin
 {
     private const MARKER = 'Proof\Refined';
 
+    #[\Override]
     public function getTargets(): array
     {
         // The one PHP# file refined is `src/Notice.sharp`: a class `mago convert` turns into PHP# keeps its marker, and
@@ -64,6 +65,7 @@ final class DeclarationRefinementProofPlugin implements CodebaseScanHook, Plugin
         return ['src/**/*.php', 'src/Notice.sharp'];
     }
 
+    #[\Override]
     public function getDefinition(): PluginDefinition
     {
         return new PluginDefinition(
@@ -73,11 +75,13 @@ final class DeclarationRefinementProofPlugin implements CodebaseScanHook, Plugin
         );
     }
 
+    #[\Override]
     public function register(PluginRegistry $registry): void
     {
         $registry->registerCodebaseScanHook($this);
     }
 
+    #[\Override]
     public function scan(CodebaseScanContext $context): void
     {
         foreach ($context->files as $file) {
@@ -301,21 +305,25 @@ final class AnalyzedFilesPlugin implements AfterFileAnalysisHook, Plugin
         private readonly string $log,
     ) {}
 
+    #[\Override]
     public function getDefinition(): PluginDefinition
     {
         return new PluginDefinition('analyzed-files', 'Analyzed files', 'Logs each file whose hooks run.');
     }
 
+    #[\Override]
     public function register(PluginRegistry $registry): void
     {
         $registry->registerAfterFileAnalysisHook($this);
     }
 
+    #[\Override]
     public function getRequirements(): array
     {
         return [];
     }
 
+    #[\Override]
     public function afterFileAnalysis(AfterFileAnalysisContext $context): void
     {
         if (file_put_contents($this->log, $context->analysis->file . "\n", FILE_APPEND | LOCK_EX) === false) {
@@ -326,7 +334,7 @@ final class AnalyzedFilesPlugin implements AfterFileAnalysisHook, Plugin
 
 $log = getenv('MAGO_ANALYZED_FILES_LOG');
 
-(new Worker(new Extension(
+new Worker(new Extension(
     identifier: 'mago/declaration-refinement-proof',
     name: 'Mago declaration refinement proof',
     version: '1.0.0',
@@ -334,4 +342,4 @@ $log = getenv('MAGO_ANALYZED_FILES_LOG');
         new DeclarationRefinementProofPlugin(),
         ...(is_string($log) && $log !== '' ? [new AnalyzedFilesPlugin($log)] : []),
     ],
-)))->run();
+))->run();

@@ -20,6 +20,7 @@ final class CallableType implements AtomicType
         }
     }
 
+    #[\Override]
     public function __toString(): string
     {
         return 'callable';

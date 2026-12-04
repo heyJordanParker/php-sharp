@@ -15,6 +15,7 @@ final class ObjectWithPropertyType implements AtomicType
         public readonly ?array $intersections,
     ) {}
 
+    #[\Override]
     public function __toString(): string
     {
         return "has-property<'{$this->property}'>";

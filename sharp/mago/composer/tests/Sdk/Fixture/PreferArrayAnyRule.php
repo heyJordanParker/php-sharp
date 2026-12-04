@@ -16,6 +16,7 @@ use function strcasecmp;
 
 final class PreferArrayAnyRule implements Rule
 {
+    #[\Override]
     public function getDefinition(): RuleDefinition
     {
         return new RuleDefinition(
@@ -28,6 +29,7 @@ final class PreferArrayAnyRule implements Rule
         );
     }
 
+    #[\Override]
     public function lint(LintContext $context): void
     {
         $resolvedName = $context->getResolvedName();

@@ -490,7 +490,7 @@ jobs:
       - name: Install PHP
         uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
-          php-version: "8.3"
+          php-version: "8.5"
           tools: "composer:v2"
       # cargo-deny 0.20.2 is the newest this install-action's manifest holds, which checks each download's SHA-256. Its
       # manifest holds no cargo-hakari, so it installs cargo-hakari's release binary through its cargo-binstall fallback.

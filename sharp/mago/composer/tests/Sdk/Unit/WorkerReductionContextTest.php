@@ -26,11 +26,13 @@ final class WorkerReductionContextTest extends TestCase
     public function testExtensionRetainsItsWorkerReducer(): void
     {
         $reducer = new class() implements WorkerReducer {
+            #[\Override]
             public function collect(): string
             {
                 return '';
             }
 
+            #[\Override]
             public function reduce(WorkerReductionContext $context): void {}
         };
 
@@ -62,7 +64,7 @@ final class WorkerReductionContextTest extends TestCase
         $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessage('A worker reducer issue code cannot be empty.');
 
-        (new WorkerReductionContext(['first']))->report(
+        new WorkerReductionContext(['first'])->report(
             Level::Error,
             '',
             Issue::at('This body repeats another.', new SourceLocation('src/Second.php', new Span(3, 9))),

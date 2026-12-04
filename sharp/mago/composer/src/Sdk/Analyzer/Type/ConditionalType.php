@@ -19,6 +19,7 @@ final class ConditionalType implements AtomicType
         public readonly bool $negated,
     ) {}
 
+    #[\Override]
     public function __toString(): string
     {
         return 'conditional-type';

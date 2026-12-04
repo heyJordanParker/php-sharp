@@ -114,7 +114,7 @@ final class SourceFileTest extends TestCase
             $nodeRecords .= pack('nNNNNN', $kind, $id, $id + 1, $id === 0 ? $noNode : 0, $noNode, $noNode);
         }
 
-        $scanned = (new NodeStore($kinds, $nodeRecords, 9))->getAll();
+        $scanned = new NodeStore($kinds, $nodeRecords, 9)->getAll();
         $indexed = new NodeStore($kinds, $nodeRecords, 9);
         foreach ([NodeKind::Program, NodeKind::FunctionCall, NodeKind::LiteralString, NodeKind::MethodCall] as $kind) {
             $ofKind = array_values(array_filter($scanned, static fn(Node $node): bool => $node->kind === $kind));

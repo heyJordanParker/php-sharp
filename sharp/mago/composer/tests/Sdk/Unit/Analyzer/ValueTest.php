@@ -69,7 +69,7 @@ final class ValueTest extends TestCase
         self::assertFalse($total->equals(
             new FunctionLikeIdentifier(FunctionLikeKind::Method, 'Total', 'Demo\Box', true, true),
         ));
-        self::assertFalse((new FunctionLikeIdentifier(FunctionLikeKind::Method, 'Total', 'Demo\Box'))->equals($total));
+        self::assertFalse(new FunctionLikeIdentifier(FunctionLikeKind::Method, 'Total', 'Demo\Box')->equals($total));
         self::assertFalse($total->equals(new FunctionLikeIdentifier(FunctionLikeKind::Method, 'total', 'Demo\BOX')));
 
         $synced = new FunctionLikeIdentifier(FunctionLikeKind::Method, 'syncedId', 'Room', exactNames: true);

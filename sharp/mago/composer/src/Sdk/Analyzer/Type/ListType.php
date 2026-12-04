@@ -24,6 +24,7 @@ final class ListType implements AtomicType
         }
     }
 
+    #[\Override]
     public function __toString(): string
     {
         return 'list';
