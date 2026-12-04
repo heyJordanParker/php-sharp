@@ -10,9 +10,10 @@
 //! its length, and one whose first write went out early goes out in chunks. What the socket doesn't take waits for the
 //! socket to be writable before the connection reads its next request.
 //!
-//! A GET or HEAD whose path names a regular file in the front controller's folder, whose extension is in the
-//! content-type table, gets that file, and every other request runs the front controller. SIGTERM or SIGINT stops the server: it accepts no new
-//! connection, lets each request in flight finish within SHUTDOWN_TIMEOUT, then exits 0, or 1 when one was cut.
+//! A GET or HEAD whose path names a regular file under the project's wwwroot, whose extension is in the content-type
+//! table, gets that file, and every other request runs the front controller. SIGTERM or SIGINT stops the server: it
+//! accepts no new connection, lets each request in flight finish within SHUTDOWN_TIMEOUT, then exits 0, or 1 when one was
+//! cut.
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -113,7 +114,7 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
 /// How often the server reads which build `.sharp/current` names.
 const BUILD_READ: Duration = Duration::from_secs(1);
 
-/// The front controller's folder, canonical, whose files the server serves as themselves.
+/// The project's wwwroot, canonical, whose files the server serves as themselves. A project with none serves no file.
 static FOLDER: OnceLock<PathBuf> = OnceLock::new();
 
 /// Whether a stop signal arrived, after which each connection ends once its request does.
@@ -784,8 +785,8 @@ fn percent_decoded(bytes: &[u8]) -> Vec<u8> {
     decoded
 }
 
-/// The file the path of `target` names, with its `content-type`: the path percent-decoded, under the front controller's
-/// folder, once it resolves to a regular file inside that folder, and both its name and what it resolves to have one.
+/// The file the path of `target` names, with its `content-type`: the path percent-decoded, under the project's wwwroot,
+/// once it resolves to a regular file inside that folder, and both its name and what it resolves to have one.
 fn file_of(target: &[u8]) -> Option<(PathBuf, &'static str)> {
     let folder = FOLDER.get()?;
     let path = target.split(|byte| *byte == b'?').next().unwrap_or_default();
@@ -1209,8 +1210,9 @@ const USAGE: &str = "usage: php-http <front controller> [--listen <address>]
 
 Serves the PHP# app whose front controller is <front controller> over HTTP/1.1 on <address>, else on the listen of
 mago.toml's [server] table, 127.0.0.1:8080 by default.
-A GET or HEAD of a path that names a file in the front controller's folder gets that file when its extension is a web
-type, such as .css, .js or .png. Every other request runs the front controller.
+A GET or HEAD of a path that names a file under the project's wwwroot gets that file when its extension is a web type,
+such as .css, .js or .png. The project is the folder of the front controller's .sharp. Every other request runs the
+front controller.
 SIGTERM or SIGINT stops it: it accepts no new connection, lets each request in flight finish within 30 s, then exits
 0, or 1 when it cut one.";
 
@@ -1234,10 +1236,7 @@ fn main() -> ExitCode {
         }
     };
     let script = match std::fs::canonicalize(&script) {
-        Ok(script) => {
-            FOLDER.get_or_init(|| script.parent().map(Path::to_path_buf).unwrap_or_default());
-            script.to_string_lossy().into_owned()
-        }
+        Ok(script) => script.to_string_lossy().into_owned(),
         Err(error) => {
             eprintln!("php-http: {script}: {error}");
             return ExitCode::FAILURE;
@@ -1284,6 +1283,10 @@ fn main() -> ExitCode {
         eprintln!("php-http: {address} is no address to listen on, such as 127.0.0.1:8080");
         return ExitCode::from(2);
     };
+    let project = Path::new(OsStr::from_bytes(compiled.to_bytes())).parent();
+    if let Some(wwwroot) = project.and_then(|project| std::fs::canonicalize(project.join("wwwroot")).ok()) {
+        FOLDER.get_or_init(|| wwwroot);
+    }
     let listener = match listener(address) {
         Ok(listener) => listener,
         Err(error) => {
