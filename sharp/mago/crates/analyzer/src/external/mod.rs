@@ -13,7 +13,6 @@ use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
-use std::thread::JoinHandle;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -1554,11 +1553,13 @@ pub(crate) struct ExternalAnalyzerCapabilities {
     pub after_analysis: bool,
 }
 
-/// An analyzer initialized concurrently with the codebase pipeline.
-#[derive(Debug)]
+/// Starts the hosts and validates their registration.
+type Initializer = Box<dyn FnOnce() -> Result<ExternalAnalyzer, ExternalAnalyzerError> + Send>;
+
+/// An analyzer initialized on the thread that first uses it, whose PHP context then runs every hook.
 pub struct ExternalAnalyzerHandle {
     analyzer: OnceLock<ExternalAnalyzerResult<ExternalAnalyzer>>,
-    initializer: Mutex<Option<JoinHandle<Result<ExternalAnalyzer, ExternalAnalyzerError>>>>,
+    initializer: Mutex<Option<Initializer>>,
     trace_enabled: bool,
     started_at: Option<Instant>,
     prepare_calls: AtomicU64,
@@ -1583,9 +1584,9 @@ impl ExternalAnalyzerHandle {
         }
     }
 
-    /// Wraps an analyzer initialization thread without waiting for it.
+    /// Wraps an analyzer's initialization, which the first use runs.
     #[must_use]
-    pub fn pending(initializer: JoinHandle<Result<ExternalAnalyzer, ExternalAnalyzerError>>) -> Self {
+    pub fn pending(initializer: Initializer) -> Self {
         let trace_enabled = tracing::enabled!(tracing::Level::TRACE);
         tracing::trace!("Created pending external analyzer handle.");
         Self {
@@ -1629,24 +1630,21 @@ impl ExternalAnalyzerHandle {
         self.analyzer
             .get_or_init(|| {
                 let wait_start = self.trace_enabled.then(Instant::now);
-                tracing::trace!("Waiting for external analyzer initialization thread.");
+                tracing::trace!("Initializing the external analyzer.");
                 let initializer = self
                     .initializer
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .take()
                     .ok_or_else(|| Arc::new(ExternalAnalyzerError::InitializationUnavailable))?;
-                let result = initializer
-                    .join()
-                    .map_err(|_| Arc::new(ExternalAnalyzerError::InitializationPanicked))?
-                    .map_err(Arc::new);
+                let result = initializer().map_err(Arc::new);
 
                 if let Some(start) = wait_start {
                     self.initialization_wait_ns.fetch_add(duration_nanos(start.elapsed()), Ordering::Relaxed);
                     tracing::trace!(
                         elapsed = ?start.elapsed(),
                         success = result.is_ok(),
-                        "External analyzer initialization thread joined."
+                        "External analyzer initialized."
                     );
                 }
 
@@ -1659,14 +1657,6 @@ impl ExternalAnalyzerHandle {
 
 impl Drop for ExternalAnalyzerHandle {
     fn drop(&mut self) {
-        if self.analyzer.get().is_none() {
-            let initializer = self.initializer.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).take();
-            if let Some(initializer) = initializer {
-                tracing::trace!("Joining unused external analyzer initialization thread during shutdown.");
-                let _result = initializer.join();
-            }
-        }
-
         if self.trace_enabled {
             tracing::trace!(
                 initialized = self.analyzer.get().is_some(),
