@@ -107,6 +107,28 @@ def reviews():
     return f"REVIEW, ACT FIRST: read each diff against its brief, then post REVIEW: {', '.join(waiting)}\n\n" if waiting else ""
 
 
+def unlogged_failures():
+    """Each Queue or PHP# run of the last 6 hours that failed and that no log.md line names by its run id. The 12-04
+    10:5xZ retro found queue run 47290794291, failed at 07:38Z, in no log line, as the 02:2x retro had found before."""
+    try:
+        runs = json.loads(subprocess.run(
+            ["gh", "run", "list", "--repo", "heyJordanParker/php-sharp", "--limit", "200", "--json",
+             "databaseId,workflowName,conclusion,createdAt"], capture_output=True, text=True, timeout=20).stdout or "[]")
+    except (subprocess.TimeoutExpired, json.JSONDecodeError) as error:
+        return f"FAILED RUNS, ACT FIRST: the runs couldn't be read: {error}.\n\n"
+    since = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=6)).isoformat()
+    try:
+        with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/log.md"), encoding="utf-8") as fh:
+            log = fh.read()
+    except OSError:
+        log = ""
+    missing = [f"{run['workflowName']} {run['databaseId']}" for run in runs
+               if run.get("conclusion") == "failure" and run.get("workflowName") in ("Queue", "PHP#")
+               and run["createdAt"].replace("Z", "+00:00") >= since and str(run["databaseId"]) not in log]
+    return (f"FAILED RUNS, ACT FIRST: read each failed run's failed step, then log it by its run id: {', '.join(missing)}\n\n"
+            if missing else "")
+
+
 def unread():
     """Each open issue whose newest comment is a builder's, not the maintainer's triage: a report or research the
     maintainer hasn't answered. On 11-29 #1322's research sat 2 h and #713's 3 h unread."""
@@ -565,6 +587,7 @@ def status(event, hook, prompt):
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
         measured_f = pool.submit(targets)
         reviews_f, unread_f, lanes_f = pool.submit(reviews), pool.submit(unread), pool.submit(lanes)
+        failures_f = pool.submit(unlogged_failures)
         mods_f = pool.submit(mods_off, event.get("session_id", ""))
         archive_finished()
         kept = backlog()
@@ -577,7 +600,7 @@ def status(event, hook, prompt):
         # The language owner, 11-29: the status and its bars reach him on every tick by themselves, so the report goes
         # to him as the hook's systemMessage, which Claude Code shows the person, besides the maintainer's context.
         shown = report(measured, lane_rows)
-        context = f"{stale}{mods_f.result()}{reviews_f.result()}{unread_f.result()}{retro()}{unworked(measured)}{lane_rows}\n\n{measured}\n\n{speed_entries(measured)}\n{kept}\n{upstream_f.result()}\n\n{bench}"
+        context = f"{stale}{mods_f.result()}{reviews_f.result()}{failures_f.result()}{unread_f.result()}{retro()}{unworked(measured)}{lane_rows}\n\n{measured}\n\n{speed_entries(measured)}\n{kept}\n{upstream_f.result()}\n\n{bench}"
     json.dump({"systemMessage": shown, "hookSpecificOutput": {"hookEventName": hook, "additionalContext": context}},
               sys.stdout)
     return 0
