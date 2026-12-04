@@ -29,8 +29,9 @@ PRECEDENTS = INTAKE.parent / "precedents.md"
 # benefit from it - we can use native rust or C or Cpp libraries if those work better/solve more problems for us".
 REQUIRED =("issue", "verified", "root cause", "outcome", "design", "precedent", "consistent", "api", "built on")
 # A contract a builder reads as a history: on 11-24 the tracker held 626 Brief updates on 154 issues, 53 on #359 and 52
-# on #516, so the sixth update since an issue's last Agent Brief is refused and a whole new brief replaces them.
-UPDATES = 5
+# on #516, so the third update since an issue's last Agent Brief is refused and a whole new brief replaces them: on
+# 12-04 about 14 updates answered a fact the brief never read, #1744 taking 4 after its 19:05 brief (retro 22:2xZ).
+UPDATES = 2
 RESEARCH = 3
 
 
