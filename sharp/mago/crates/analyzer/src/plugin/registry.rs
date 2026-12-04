@@ -2139,7 +2139,7 @@ mod tests {
 
     #[test]
     fn external_analyzer_errors_remain_structured() {
-        let handle = ExternalAnalyzerHandle::pending(std::thread::spawn(|| {
+        let handle = ExternalAnalyzerHandle::pending(Box::new(|| {
             Err(ExternalAnalyzerError::Protocol("broken response".to_string()))
         }));
         let mut registry = PluginRegistry::new();
