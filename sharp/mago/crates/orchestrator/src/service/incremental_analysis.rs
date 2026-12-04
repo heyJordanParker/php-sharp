@@ -1127,6 +1127,9 @@ pub struct IncrementalAnalysisService {
     /// count.
     #[cfg(test)]
     cascade_walks: std::sync::atomic::AtomicUsize,
+    /// How many times the service named the codebase's declarations, which the tests of what an edit does count.
+    #[cfg(test)]
+    declarations_names: std::sync::atomic::AtomicUsize,
 }
 
 #[cfg_attr(test, allow(clippy::missing_fields_in_debug))]
@@ -1319,6 +1322,8 @@ impl IncrementalAnalysisService {
             use_checks: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             cascade_walks: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            declarations_names: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -1551,6 +1556,7 @@ impl IncrementalAnalysisService {
             same_store.map(|store| &store.summaries),
             queries.as_ref().map(|store| &store.objects),
         )?;
+        let declarations = self.declarations_name();
         let effects = match self.effects.get() {
             Some((name, effects)) => Some((
                 *name,
@@ -1559,7 +1565,9 @@ impl IncrementalAnalysisService {
                     _ => effects.write(&batch)?,
                 },
             )),
-            None => same_store.and_then(|store| store.effects).filter(|(stored, _)| *stored == self.effects_name()),
+            None => same_store
+                .and_then(|store| store.effects)
+                .filter(|(stored, _)| *stored == self.effects_name(declarations)),
         };
         let own = [&self.native_symbol_references, &self.external_symbol_references, &self.late_symbol_references];
         let references = plain.map_or(own, |plain| {
@@ -1574,6 +1582,7 @@ impl IncrementalAnalysisService {
         let stored_answer = |answer: fn(&StoredQueries) -> Option<(ObjectId, ObjectId)>| same_store.and_then(answer);
         #[cfg(not(target_arch = "wasm32"))]
         let reach = self.stored_answer(
+            declarations,
             self.reach.as_ref(),
             &[],
             references,
@@ -1583,6 +1592,7 @@ impl IncrementalAnalysisService {
         )?;
         #[cfg(not(target_arch = "wasm32"))]
         let reached_files = self.stored_answer(
+            declarations,
             self.reached_files.as_ref(),
             &self.plugin_reads_name(),
             references,
@@ -1593,6 +1603,7 @@ impl IncrementalAnalysisService {
         #[cfg(target_arch = "wasm32")]
         let (reach, reached_files): (Option<(ObjectId, ObjectId)>, Option<(ObjectId, ObjectId)>) = (None, None);
         let use_findings = self.stored_answer(
+            declarations,
             self.use_findings.as_ref(),
             &file_ids(&self.test_files()),
             references,
@@ -2404,16 +2415,16 @@ impl IncrementalAnalysisService {
 
     /// Drops the effects solve the service holds unless the analysis it holds now has the name the solve was made for.
     fn drop_stale_effects(&mut self) {
-        if self.effects.get().is_some_and(|(name, _)| *name != self.effects_name()) {
+        if self.effects.get().is_some_and(|(name, _)| *name != self.effects_name(self.declarations_name())) {
             self.effects.take();
         }
     }
 
-    /// The name of the effects solve over the analysis the service holds, from every input [`Effects::solve`] reads:
-    /// each file's declarations, which give each class its parents, its flags and its descendants, and each file's
-    /// effect summaries, in file order, then the standard library's summaries.
+    /// The name of the effects solve over the analysis the service holds, whose declarations are named `declarations`,
+    /// from every input [`Effects::solve`] reads: each file's declarations, which give each class its parents, its flags
+    /// and its descendants, and each file's effect summaries, in file order, then the standard library's summaries.
     #[allow(clippy::little_endian_bytes)]
-    fn effects_name(&self) -> ObjectId {
+    fn effects_name(&self, declarations: ObjectId) -> ObjectId {
         let library = *self.library_summaries.get_or_init(|| {
             let summaries = self.library.as_ref().map_or(&[][..], |library| &library.effect_summaries);
 
@@ -2428,13 +2439,16 @@ impl IncrementalAnalysisService {
         }
         summaries.extend(library.as_bytes());
 
-        query_name(self.declarations_name(), &summaries)
+        query_name(declarations, &summaries)
     }
 
     /// The name of the codebase's declarations: the hash of each file's declarations, in file order, which a
-    /// project-wide query's name starts from.
+    /// project-wide query's name starts from. A pass and a persist each take it once, and give it to each query they
+    /// name.
     #[allow(clippy::little_endian_bytes)]
     fn declarations_name(&self) -> ObjectId {
+        #[cfg(test)]
+        self.declarations_names.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut signatures: Vec<(&FileId, &FileSignature)> = self.codebase.file_signatures.iter().collect();
         signatures.sort_unstable_by_key(|(file_id, _)| **file_id);
         let mut bytes = Vec::with_capacity(signatures.len() * 24);
@@ -2460,12 +2474,13 @@ impl IncrementalAnalysisService {
         test_files
     }
 
-    /// The answer of a project-wide query over the analysis the service holds: `held`, the one the service last
-    /// computed or read, while the declarations, the reference graphs and `inputs`, the query's other inputs, stand,
-    /// else the one the store holds under the analysis's name, `stored` of its answers, which needs graphs the store
-    /// holds, else the answer of `compute`.
+    /// The answer of a project-wide query over the analysis the service holds, whose declarations are named
+    /// `declarations`: `held`, the one the service last computed or read, while the declarations, the reference graphs
+    /// and `inputs`, the query's other inputs, stand, else the one the store holds under the analysis's name, `stored`
+    /// of its answers, which needs graphs the store holds, else the answer of `compute`.
     fn answered<T>(
         &self,
+        declarations: ObjectId,
         held: Option<&Held<T>>,
         stored: impl FnOnce(&StoredQueries) -> Option<(ObjectId, ObjectId)>,
         inputs: Vec<u8>,
@@ -2474,7 +2489,6 @@ impl IncrementalAnalysisService {
     where
         T: StoredAnswer,
     {
-        let declarations = self.declarations_name();
         let graphs = [
             Shared::clone(&self.native_symbol_references),
             Shared::clone(&self.external_symbol_references),
@@ -2504,10 +2518,12 @@ impl IncrementalAnalysisService {
 
     /// The answer of a project-wide query [`Self::persist`] stores into `batch` beside `references`, the reference
     /// graphs it stores as the blob `references_id`, by the name of the analysis it answers and its blob: `held`, the
-    /// one the service last computed or read, when it answers those graphs, the declarations the service holds and
-    /// `inputs`, written unless it is `stored`, the store's, or else `stored` when it answers that analysis.
+    /// one the service last computed or read, when it answers those graphs, the declarations the service holds, named
+    /// `declarations`, and `inputs`, written unless it is `stored`, the store's, or else `stored` when it answers that
+    /// analysis.
     fn stored_answer<T>(
         &self,
+        declarations: ObjectId,
         held: Option<&Held<T>>,
         inputs: &[u8],
         references: [&Shared<SymbolReferences>; 3],
@@ -2518,7 +2534,6 @@ impl IncrementalAnalysisService {
     where
         T: StoredAnswer,
     {
-        let declarations = self.declarations_name();
         let name = answer_name(declarations, references_id, inputs);
         match held {
             Some(held) if held.answers(references, declarations, inputs) => {
@@ -2539,12 +2554,14 @@ impl IncrementalAnalysisService {
     /// none of. Each file keeps the issues reported in it, and an issue in no file joins the lifecycle issues. Only the
     /// analysis without the extension hosts runs them: the hosts' analysis takes their issues from it, spec section 27.
     fn check_project(&mut self) {
-        let solved = self.effects().issues(&self.codebase);
+        let declarations = self.declarations_name();
+        let solved = self.effects_over(declarations).issues(&self.codebase);
         let too_wide = if self.scan_only {
             IssueCollection::default()
         } else {
             let test_files = self.test_files();
             let held = self.answered(
+                declarations,
                 self.use_findings.as_ref(),
                 |store| store.use_findings,
                 file_ids(&test_files),
