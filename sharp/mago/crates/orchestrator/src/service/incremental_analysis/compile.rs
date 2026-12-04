@@ -6,6 +6,9 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::OnceLock;
+use std::sync::PoisonError;
 
 use mago_hash::HashMap;
 use mago_hash::HashSet;
@@ -21,7 +24,6 @@ use mago_analyzer::code::IssueCode;
 use mago_analyzer::effects::EffectSummary;
 use mago_analyzer::effects::Effects;
 use mago_analyzer::external::ExternalAnalysisSession;
-use mago_analyzer::external::FileReads;
 use mago_analyzer::external::Listing;
 use mago_codex::graph::strongly_connected_parts;
 use mago_codex::metadata::CodebaseMetadata;
@@ -42,6 +44,11 @@ use mago_database::file::FileType;
 use mago_names::PROGRAM_ENTRY;
 use mago_names::resolver::NameResolver;
 use mago_names::short_name;
+use mago_objects::Batch;
+use mago_objects::Kind;
+use mago_objects::ObjectId;
+use mago_objects::Objects;
+use mago_objects::Tree;
 use mago_reporting::Annotation;
 use mago_reporting::Issue;
 use mago_reporting::IssueCollection;
@@ -727,6 +734,48 @@ impl IncrementalAnalysisService {
         reach
     }
 
+    /// The symbols the plugins that register a provider read in the last analysis, as `code_reads` gives them, in
+    /// byte order.
+    fn plugin_reads(&self) -> Vec<SymbolIdentifier> {
+        let mut reads: Vec<SymbolIdentifier> =
+            super::code_reads(&self.file_states, &self.pass_reads).symbols.iter().copied().collect();
+        reads.sort_unstable_by(|(class, member), (other_class, other_member)| {
+            (class.as_bytes(), member.as_bytes()).cmp(&(other_class.as_bytes(), other_member.as_bytes()))
+        });
+
+        reads
+    }
+
+    /// The bytes of [`Self::plugin_reads`], each name after its length, as the name of the [`ReachedFiles`] holds
+    /// them.
+    #[allow(clippy::little_endian_bytes)]
+    pub(super) fn plugin_reads_name(&self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for name in self.plugin_reads().iter().flat_map(|(class, member)| [class, member]) {
+            bytes.extend(u32::try_from(name.len()).unwrap_or(u32::MAX).to_le_bytes());
+            bytes.extend(name.as_bytes());
+        }
+
+        bytes
+    }
+
+    /// The files the cascade walk reaches from each file of the analysis the service holds, and from the plugins'
+    /// reads, as [`IncrementalAnalysisService::answered`] gives them: the walk reads the declarations, the native
+    /// references and the plugins' reads alone.
+    fn cascade(&self) -> super::Held<ReachedFiles> {
+        self.answered(
+            self.reached_files.as_ref(),
+            |store| store.reached_files,
+            self.plugin_reads_name(),
+            || {
+                #[cfg(test)]
+                self.cascade_walks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+
+                ReachedFiles::walked(self)
+            },
+        )
+    }
+
     /// Every `extern` line of the last analysis that gives a class, a method or a function attributes, by what it
     /// declares, then by the file.
     #[must_use]
@@ -1138,6 +1187,7 @@ impl IncrementalAnalysisService {
         let inputs = Phase::start("inputs");
         let read_by_every_file: HashSet<FileId> =
             self.database.files().filter(|file| file.file_type.is_patch()).map(|file| file.id).collect();
+        self.reached_files = Some(self.cascade());
         let mut dependencies = Dependencies::new(self);
         // A method whose return comes from its body can return another such method's return, and a body has the
         // effects of each body it calls, so a file's inputs close over the files whose bodies it reads.
@@ -2014,7 +2064,7 @@ impl IncrementalAnalysisService {
             self.codebase.modules.iter().filter(|module| module.file.as_bytes() == file.name.as_ref()).collect();
         let mut environments = Vec::new();
         if !declared.is_empty() || modules.built.contains(&file.id) {
-            let read = dependencies.files.get(&word(file.name.as_ref())).into_iter().flatten();
+            let read = dependencies.top_level_references(word(file.name.as_ref())).iter();
             let read = read.filter_map(|(class, _)| self.codebase.get_class_like(*class));
             namespaces.extend(read.map(|class| namespace_of(class.name.as_bytes()).to_ascii_lowercase()));
             namespaces.extend(declared.iter().map(|module| module.namespace.as_bytes().to_vec()));
@@ -2636,10 +2686,10 @@ impl ModuleFiles {
 /// class through that reference. The warm cascade follows `Inherits` edges for the warm graph, which can lose the
 /// reference while a parent is deleted and re-added.
 ///
-/// The walk from each declaration is worked out once, for every file it serves: the declarations that reach each other
-/// form one strongly connected part, and each part's source files are its own declarations' and those of every part it
-/// reaches, which come before it.
-struct Dependencies<'service> {
+/// It works out the set of each file of the analysis once, and the plugins' set, which [`ReachedFiles`] holds: the
+/// declarations that reach each other form one strongly connected part, and each part's source files are its own
+/// declarations' and those of every part it reaches, which come before it.
+struct CascadeWalk<'service> {
     service: &'service IncrementalAnalysisService,
     /// The declarations each declaration's signature references.
     signature: HashMap<SymbolIdentifier, Vec<SymbolIdentifier>>,
@@ -2664,20 +2714,11 @@ struct Dependencies<'service> {
     /// The set in `reached` of each declaration the walk leaves through a signature reference or a class's members.
     /// The walk from any other declaration reaches only the files that declare it.
     reaches: HashMap<SymbolIdentifier, usize>,
-    /// The source files the walk from each declaration a plugin that registers a provider read reaches, in any
-    /// callback, as `code_reads` gives it. A read of a plugin with no provider decides only which issues are reported,
-    /// never the lowered code, so it names no input.
-    read: Vec<u64>,
-    /// The sets of files [`Self::follow_bodies`] works out, one per strongly connected part of the files whose bodies
-    /// each file reads.
-    bodies: Vec<Vec<u64>>,
-    /// The set in `bodies` of each file [`Self::follow_bodies`] took.
-    body_sets: HashMap<FileId, usize>,
 }
 
-impl<'service> Dependencies<'service> {
+impl<'service> CascadeWalk<'service> {
     fn new(service: &'service IncrementalAnalysisService) -> Self {
-        let mut dependencies = Self {
+        let mut walk = Self {
             service,
             signature: HashMap::default(),
             references: HashMap::default(),
@@ -2689,24 +2730,21 @@ impl<'service> Dependencies<'service> {
             places: HashMap::default(),
             reached: vec![Rc::from(Vec::new())],
             reaches: HashMap::default(),
-            read: Vec::new(),
-            bodies: Vec::new(),
-            body_sets: HashMap::default(),
         };
 
         for edge in service.native_symbol_references.cascade_edges(&service.codebase) {
             match edge {
                 CascadeEdge::Signature { from, to } | CascadeEdge::Attribute { from, to, signature: true } => {
-                    if !dependencies.signature.contains_key(&from) && !from.1.is_empty() {
-                        dependencies.signature_members.entry(from.0).or_default().push(from);
+                    if !walk.signature.contains_key(&from) && !from.1.is_empty() {
+                        walk.signature_members.entry(from.0).or_default().push(from);
                     }
-                    dependencies.signature.entry(from).or_default().push(to);
-                    dependencies.add_reference(from, to);
+                    walk.signature.entry(from).or_default().push(to);
+                    walk.add_reference(from, to);
                 }
                 CascadeEdge::Body { from, to } | CascadeEdge::Attribute { from, to, signature: false } => {
-                    dependencies.add_reference(from, to);
+                    walk.add_reference(from, to);
                 }
-                CascadeEdge::File { file, to } => dependencies.files.entry(file).or_default().push(to),
+                CascadeEdge::File { file, to } => walk.files.entry(file).or_default().push(to),
                 CascadeEdge::Inherits { .. } => {}
             }
         }
@@ -2723,11 +2761,11 @@ impl<'service> Dependencies<'service> {
                 .iter()
                 .filter(|node| !node.name.is_empty() && !super::is_kept_built_in(&service.codebase, node))
             {
-                dependencies.declared_in.entry((node.name, empty_word())).or_default().push(*file_id);
+                walk.declared_in.entry((node.name, empty_word())).or_default().push(*file_id);
                 for child in node.children.iter().filter(|child| !child.name.is_empty()) {
                     let member = (node.name, super::member_key(&service.codebase, node.name, child));
-                    dependencies.declared_in.entry(member).or_default().push(*file_id);
-                    dependencies.signature_members.entry(node.name).or_default().push(member);
+                    walk.declared_in.entry(member).or_default().push(*file_id);
+                    walk.signature_members.entry(node.name).or_default().push(member);
                 }
             }
         }
@@ -2737,20 +2775,19 @@ impl<'service> Dependencies<'service> {
         for (alias, target, span) in service.codebase.class_like_alias_declarations() {
             let alias = (alias, empty_word());
             let target = service.codebase.class_key(target);
-            dependencies.signature.entry(alias).or_default().push((target, empty_word()));
+            walk.signature.entry(alias).or_default().push((target, empty_word()));
             if service.database.get(&span.file_id).is_ok_and(|file| is_source(&file)) {
-                dependencies.declared_in.entry(alias).or_default().push(span.file_id);
+                walk.declared_in.entry(alias).or_default().push(span.file_id);
             }
         }
 
-        dependencies.walk(&super::code_reads(&service.file_states, &service.pass_reads));
+        walk.walk();
 
-        dependencies
+        walk
     }
 
-    /// Works out the source files the walk from each declaration reaches, as [`Self::signature_changes`] reads them,
-    /// and those the walk from each declaration in `code_reads` reaches.
-    fn walk(&mut self, code_reads: &FileReads) {
+    /// Works out the source files the walk from each declaration reaches, as [`Self::signature_changes`] reads them.
+    fn walk(&mut self) {
         for file_id in self.declared_in.values().flatten() {
             self.places.entry(*file_id).or_insert_with(|| {
                 self.sources.push(*file_id);
@@ -2830,13 +2867,6 @@ impl<'service> Dependencies<'service> {
             set_of_part.push(set);
         }
         self.reaches = nodes.into_iter().zip(part_of).map(|(node, part)| (node, set_of_part[part])).collect();
-
-        // A read names a class-like as the extension wrote it, which the codebase keys, spec section 24.
-        let mut read = vec![0; words];
-        for &(class, member) in &code_reads.symbols {
-            self.signature_changes((self.service.codebase.class_key(class), member), &mut read);
-        }
-        self.read = read;
     }
 
     fn add_reference(&mut self, from: SymbolIdentifier, to: SymbolIdentifier) {
@@ -2846,90 +2876,9 @@ impl<'service> Dependencies<'service> {
         self.references.entry(from).or_default().push(to);
     }
 
-    /// The source files other than `file_id` whose signature edit can change `file_id`'s analyzed code: those that
-    /// declare what its code and its declarations reach. A set of names its analysis or a plugin listed is no file's:
-    /// its key holds the hash of the answer, so only an edit that changes the answer changes the file.
-    fn reached_by(&self, file_id: FileId) -> HashSet<FileId> {
-        let mut sources = self.read.clone();
-        self.file_changes(file_id, &mut sources);
-
-        self.files_of(sources).filter(|source| *source != file_id).collect()
-    }
-
-    /// Works out, once for each of `files` and each file whose bodies they read, as `body_files` lists them by the
-    /// file that reads them, the files [`Self::reached_through_bodies`] gives: the files whose bodies it reads along
-    /// every chain of such reads, the file itself, and the source files [`Self::reached_by`] gives for each of them. The
-    /// files that read each other's bodies form one strongly connected part, and each part's set is its own files'
-    /// and that of every part it reads, which comes before it.
-    fn follow_bodies(&mut self, files: &[FileId], body_files: &HashMap<FileId, (Reads, HashSet<FileId>)>) {
-        let mut nodes: Vec<FileId> = Vec::new();
-        let mut index: HashMap<FileId, usize> = HashMap::default();
-        let reading = body_files.iter().flat_map(|(file_id, (_, bodies))| std::iter::once(file_id).chain(bodies));
-        for file_id in files.iter().chain(reading) {
-            index.entry(*file_id).or_insert_with(|| {
-                nodes.push(*file_id);
-                nodes.len() - 1
-            });
-        }
-        // A file whose bodies are read may declare nothing the walk reaches, so each file takes a place of its own.
-        for file_id in &nodes {
-            self.places.entry(*file_id).or_insert_with(|| {
-                self.sources.push(*file_id);
-                self.sources.len() - 1
-            });
-        }
-        let words = self.sources.len().div_ceil(64);
-        let successors: Vec<Vec<usize>> = nodes
-            .iter()
-            .map(|file_id| {
-                body_files.get(file_id).into_iter().flat_map(|(_, bodies)| bodies).map(|body| index[body]).collect()
-            })
-            .collect();
-
-        let parts = strongly_connected_parts(&successors);
-        let mut part_of = vec![0; nodes.len()];
-        for (part, members) in parts.iter().enumerate() {
-            for node in members {
-                part_of[*node] = part;
-            }
-        }
-        let mut bodies: Vec<Vec<u64>> = Vec::with_capacity(parts.len());
-        for (part, members) in parts.iter().enumerate() {
-            let mut sources = vec![0; words];
-            add_sources(&mut sources, &self.read);
-            for node in members {
-                add_source(&mut sources, self.places[&nodes[*node]]);
-                self.file_changes(nodes[*node], &mut sources);
-            }
-            let mut read: Vec<usize> = members
-                .iter()
-                .flat_map(|node| &successors[*node])
-                .map(|next| part_of[*next])
-                .filter(|next| *next != part)
-                .collect();
-            read.sort_unstable();
-            read.dedup();
-            for next in read {
-                add_sources(&mut sources, &bodies[next]);
-            }
-            bodies.push(sources);
-        }
-        self.body_sets = nodes.into_iter().zip(part_of).collect();
-        self.bodies = bodies;
-    }
-
-    /// The files whose edit can change `file_id`'s code, of the files [`Self::follow_bodies`] took: the files whose
-    /// bodies it reads along every chain of such reads, the source files whose signature edit can change the analyzed
-    /// code of any of them or of `file_id`, and `file_id` itself.
-    fn reached_through_bodies(&self, file_id: FileId) -> impl Iterator<Item = FileId> {
-        let set = self.body_sets.get(&file_id).map_or(&[][..], |set| self.bodies[*set].as_slice());
-
-        self.files_of(set.iter().copied())
-    }
-
-    /// Adds to `sources` each source file whose signature edit can change `file_id`'s analyzed code, as
-    /// [`Self::reached_by`] gives them, except those of a plugin's reads.
-    fn file_changes(&self, file_id: FileId, sources: &mut [u64]) {
+    /// Adds to `sources` each source file whose signature edit can change `file_id`'s analyzed code: those that declare
+    /// what its code and its declarations reach.
+    fn file_changes(&self, file_id: FileId, sources: &mut Vec<u64>) {
         if let Ok(file) = self.service.database.get(&file_id) {
             for referenced in self.files.get(&mago_word::word(file.name.as_ref())).into_iter().flatten() {
                 self.signature_changes(*referenced, sources);
@@ -2966,7 +2915,7 @@ impl<'service> Dependencies<'service> {
 
     /// Adds to `sources` each source file that declares a declaration whose change invalidates `declaration`'s
     /// signature or body.
-    fn changes(&self, declaration: SymbolIdentifier, sources: &mut [u64]) {
+    fn changes(&self, declaration: SymbolIdentifier, sources: &mut Vec<u64>) {
         self.signature_changes(declaration, sources);
         for referenced in self.references.get(&declaration).into_iter().flatten() {
             self.signature_changes(*referenced, sources);
@@ -2977,7 +2926,7 @@ impl<'service> Dependencies<'service> {
     /// signature: a declaration whose signature change reaches it through signature references and from members to
     /// their class, and the class of a member whose signature references anything, which marks that member invalid
     /// when the class changes.
-    fn signature_changes(&self, declaration: SymbolIdentifier, sources: &mut [u64]) {
+    fn signature_changes(&self, declaration: SymbolIdentifier, sources: &mut Vec<u64>) {
         if self.signature.contains_key(&declaration) {
             self.declarers((declaration.0, empty_word()), sources);
         }
@@ -2988,20 +2937,322 @@ impl<'service> Dependencies<'service> {
     }
 
     /// Adds to `sources` each source file that declares `declaration`.
-    fn declarers(&self, declaration: SymbolIdentifier, sources: &mut [u64]) {
+    fn declarers(&self, declaration: SymbolIdentifier, sources: &mut Vec<u64>) {
         for file_id in self.declared_in.get(&declaration).into_iter().flatten() {
             add_source(sources, self.places[file_id]);
         }
     }
 }
 
-/// Adds the source file at `place` to `sources`, a set of source files one bit per place.
-fn add_source(sources: &mut [u64], place: usize) {
+/// The source files whose signature edit can change each file's analyzed code, as the walk over the cascade edges of an
+/// analysis's native references gives them, and the plugins' set, which every file reads: what [`Dependencies`] reads.
+///
+/// The store keeps each set as one blob, in a tree that names each file's set by the file's name, and the plugins' set
+/// by [`Self::PLUGINS`], a name no file has, as the analysis's effect summaries tree names each file's summaries. Files
+/// with one set share its blob, and a compile reads the blobs of the files it asks for alone.
+pub(super) struct ReachedFiles {
+    /// The files the walk reaches from each declaration a plugin that registers a provider read, in any callback, as
+    /// `code_reads` gives them. A read of a plugin with no provider decides only which issues are reported, never the
+    /// lowered code, so it names no input.
+    plugins: Arc<[FileId]>,
+    sets: ReachedSets,
+}
+
+/// Where [`ReachedFiles`] holds each file's set.
+enum ReachedSets {
+    /// Each file's set as the walk worked it out, by the file's name, each set held once.
+    Walked(HashMap<Word, Arc<[FileId]>>),
+    /// The tree of `objects` whose `entries` name each file's set, each read from its blob the first time a compile
+    /// asks for it, by the blob.
+    Stored { objects: Objects, entries: Tree, read: Mutex<HashMap<ObjectId, Arc<[FileId]>>> },
+}
+
+impl ReachedFiles {
+    /// The name of the tree entry of the plugins' set, which no file's name is.
+    const PLUGINS: &'static [u8] = b"";
+
+    /// The sets the walk over the cascade edges of the analysis `service` holds gives every file of its database, and
+    /// the plugins' set, each in file order.
+    fn walked(service: &IncrementalAnalysisService) -> Self {
+        let walk = CascadeWalk::new(service);
+        let words = walk.sources.len().div_ceil(64);
+        let mut held: HashMap<Vec<u64>, Arc<[FileId]>> = HashMap::default();
+        let mut set_of = |sources: Vec<u64>| {
+            let set = held.entry(sources).or_insert_with_key(|sources| {
+                let mut files: Vec<FileId> = walk.files_of(sources.iter().copied()).collect();
+                files.sort_unstable();
+
+                files.into()
+            });
+
+            Arc::clone(set)
+        };
+        let mut sets = HashMap::default();
+        for file in service.database.files() {
+            let mut sources = vec![0; words];
+            walk.file_changes(file.id, &mut sources);
+            sets.insert(word(file.name.as_ref()), set_of(sources));
+        }
+        // A read names a class-like as the extension wrote it, which the codebase keys, spec section 24.
+        let mut plugins = vec![0; words];
+        for (class, member) in service.plugin_reads() {
+            walk.signature_changes((service.codebase.class_key(class), member), &mut plugins);
+        }
+
+        Self { plugins: set_of(plugins), sets: ReachedSets::Walked(sets) }
+    }
+
+    /// The set of the file named `name`, or none for a file the walk didn't take.
+    fn of(&self, name: &[u8]) -> Option<Arc<[FileId]>> {
+        match &self.sets {
+            ReachedSets::Walked(sets) => sets.get(&word(name)).cloned(),
+            ReachedSets::Stored { objects, entries, read } => {
+                let (_, blob) = entries.get(name)?;
+                let mut read = read.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some(set) = read.get(&blob) {
+                    return Some(Arc::clone(set));
+                }
+                let set = reached_set(objects, blob)?;
+                read.insert(blob, Arc::clone(&set));
+
+                Some(set)
+            }
+        }
+    }
+}
+
+/// The set of files the blob `id` of `objects` holds, when it reads.
+fn reached_set(objects: &Objects, id: ObjectId) -> Option<Arc<[FileId]>> {
+    let bytes = objects.read_blob(id).ok()?;
+    let (files, _) = bincode::serde::decode_from_slice::<Vec<FileId>, _>(&bytes, bincode::config::standard()).ok()?;
+
+    Some(files.into())
+}
+
+impl super::StoredAnswer for ReachedFiles {
+    fn read(objects: &Objects, id: ObjectId) -> Option<Self> {
+        let entries = objects.read_tree(id).ok()?;
+        let (_, plugins) = entries.get(Self::PLUGINS)?;
+        let plugins = reached_set(objects, plugins)?;
+        tracing::debug!("Read the reached files stored for the analysis, {} entries.", entries.len());
+
+        Some(Self {
+            plugins,
+            sets: ReachedSets::Stored { objects: Objects::at(objects.folder()), entries, read: Mutex::default() },
+        })
+    }
+
+    fn write(&self, batch: &Batch<'_>) -> Result<ObjectId, OrchestratorError> {
+        let mut entries = Tree::new();
+        match &self.sets {
+            ReachedSets::Walked(sets) => {
+                let named = sets.iter().map(|(name, set)| (name.as_bytes(), set));
+                let mut blobs: HashMap<*const [FileId], ObjectId> = HashMap::default();
+                for (name, set) in named.chain([(Self::PLUGINS, &self.plugins)]) {
+                    let blob = match blobs.get(&Arc::as_ptr(set)) {
+                        Some(blob) => *blob,
+                        None => {
+                            let blob = batch.write_blob(&super::encode(&&**set)?).map_err(super::not_stored)?;
+                            blobs.insert(Arc::as_ptr(set), blob);
+
+                            blob
+                        }
+                    };
+                    entries.insert(name, Kind::Blob, blob);
+                }
+            }
+            ReachedSets::Stored { objects, entries: stored, .. } => {
+                for (name, kind, blob) in stored.iter() {
+                    let bytes = objects.read_blob(blob).map_err(super::not_stored)?;
+                    entries.insert(name, kind, batch.write_blob(&bytes).map_err(super::not_stored)?);
+                }
+            }
+        }
+
+        batch.write_tree(&entries).map_err(super::not_stored)
+    }
+}
+
+/// The files whose edit can change each file's code, from the files the cascade walk reaches from it, as
+/// [`ReachedFiles`] holds them, and from the files whose bodies it reads.
+struct Dependencies<'service> {
+    service: &'service IncrementalAnalysisService,
+    reached: Arc<ReachedFiles>,
+    /// Each file a set of `bodies` holds, whose place here is its bit in the set.
+    files: Vec<FileId>,
+    /// The place of each file of `files`.
+    places: HashMap<FileId, usize>,
+    /// The sets of files [`Self::follow_bodies`] works out, one per strongly connected part of the files whose bodies
+    /// each file reads.
+    bodies: Vec<Vec<u64>>,
+    /// The set in `bodies` of each file [`Self::follow_bodies`] took.
+    body_sets: HashMap<FileId, usize>,
+    /// The declarations each file's top-level code references, by file name, from the native graph's file edges, read
+    /// the first time [`Self::top_level_references`] needs them.
+    top_level: OnceLock<HashMap<Word, Vec<SymbolIdentifier>>>,
+}
+
+impl<'service> Dependencies<'service> {
+    /// The dependencies of the analysis `service` holds, by the files the cascade walk reaches it gives.
+    fn new(service: &'service IncrementalAnalysisService) -> Self {
+        Self {
+            service,
+            reached: service.cascade().answer,
+            files: Vec::new(),
+            places: HashMap::default(),
+            bodies: Vec::new(),
+            body_sets: HashMap::default(),
+            top_level: OnceLock::new(),
+        }
+    }
+
+    /// The source files the cascade walk reaches from `file_id`, none for a file the database doesn't hold.
+    fn reached_from(&self, file_id: FileId) -> Option<Arc<[FileId]>> {
+        let file = self.service.database.get(&file_id).ok()?;
+
+        self.reached.of(file.name.as_ref())
+    }
+
+    /// The source files other than `file_id` whose signature edit can change `file_id`'s analyzed code: those that
+    /// declare what its code and its declarations reach, and what a plugin's reads reach. A set of names its analysis
+    /// or a plugin listed is no file's: its key holds the hash of the answer, so only an edit that changes the answer
+    /// changes the file.
+    fn reached_by(&self, file_id: FileId) -> HashSet<FileId> {
+        let own = self.reached_from(file_id);
+
+        self.reached
+            .plugins
+            .iter()
+            .chain(own.iter().flat_map(|set| set.iter()))
+            .copied()
+            .filter(|source| *source != file_id)
+            .collect()
+    }
+
+    /// The place of `file_id` in a set of [`Self::bodies`].
+    fn place(&mut self, file_id: FileId) -> usize {
+        *self.places.entry(file_id).or_insert_with(|| {
+            self.files.push(file_id);
+            self.files.len() - 1
+        })
+    }
+
+    /// Works out, once for each of `files` and each file whose bodies they read, as `body_files` lists them by the
+    /// file that reads them, the files [`Self::reached_through_bodies`] gives: the files whose bodies it reads along
+    /// every chain of such reads, the file itself, and the source files [`Self::reached_by`] gives for each of them. The
+    /// files that read each other's bodies form one strongly connected part, and each part's set is its own files'
+    /// and that of every part it reads, which comes before it.
+    fn follow_bodies(&mut self, files: &[FileId], body_files: &HashMap<FileId, (Reads, HashSet<FileId>)>) {
+        let mut nodes: Vec<FileId> = Vec::new();
+        let mut index: HashMap<FileId, usize> = HashMap::default();
+        let reading = body_files.iter().flat_map(|(file_id, (_, bodies))| std::iter::once(file_id).chain(bodies));
+        for file_id in files.iter().chain(reading) {
+            index.entry(*file_id).or_insert_with(|| {
+                nodes.push(*file_id);
+                nodes.len() - 1
+            });
+        }
+        let successors: Vec<Vec<usize>> = nodes
+            .iter()
+            .map(|file_id| {
+                body_files.get(file_id).into_iter().flat_map(|(_, bodies)| bodies).map(|body| index[body]).collect()
+            })
+            .collect();
+
+        let parts = strongly_connected_parts(&successors);
+        let mut part_of = vec![0; nodes.len()];
+        for (part, members) in parts.iter().enumerate() {
+            for node in members {
+                part_of[*node] = part;
+            }
+        }
+        let mut plugins = Vec::new();
+        for file_id in Arc::clone(&self.reached.plugins).iter() {
+            let place = self.place(*file_id);
+            add_source(&mut plugins, place);
+        }
+        let mut bodies: Vec<Vec<u64>> = Vec::with_capacity(parts.len());
+        for (part, members) in parts.iter().enumerate() {
+            let mut sources = plugins.clone();
+            for node in members {
+                let file_id = nodes[*node];
+                let place = self.place(file_id);
+                add_source(&mut sources, place);
+                for reached in self.reached_from(file_id).iter().flat_map(|set| set.iter()) {
+                    let place = self.place(*reached);
+                    add_source(&mut sources, place);
+                }
+            }
+            let mut read: Vec<usize> = members
+                .iter()
+                .flat_map(|node| &successors[*node])
+                .map(|next| part_of[*next])
+                .filter(|next| *next != part)
+                .collect();
+            read.sort_unstable();
+            read.dedup();
+            for next in read {
+                add_sources(&mut sources, &bodies[next]);
+            }
+            bodies.push(sources);
+        }
+        self.body_sets = nodes.into_iter().zip(part_of).collect();
+        self.bodies = bodies;
+    }
+
+    /// The files whose edit can change `file_id`'s code, of the files [`Self::follow_bodies`] took: the files whose
+    /// bodies it reads along every chain of such reads, the source files whose signature edit can change the analyzed
+    /// code of any of them or of `file_id`, and `file_id` itself.
+    fn reached_through_bodies(&self, file_id: FileId) -> impl Iterator<Item = FileId> {
+        let set = self.body_sets.get(&file_id).map_or(&[][..], |set| self.bodies[*set].as_slice());
+
+        places_of(set).map(|place| self.files[place])
+    }
+
+    /// The declarations the top-level code of the file named `name` references, from the native graph's file edges.
+    fn top_level_references(&self, name: Word) -> &[SymbolIdentifier] {
+        let references = self.top_level.get_or_init(|| {
+            let mut references: HashMap<Word, Vec<SymbolIdentifier>> = HashMap::default();
+            for edge in self.service.native_symbol_references.cascade_edges(&self.service.codebase) {
+                if let CascadeEdge::File { file, to } = edge {
+                    references.entry(file).or_default().push(to);
+                }
+            }
+
+            references
+        });
+
+        references.get(&name).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// The places of `sources`, a set of places one bit per place.
+fn places_of(sources: &[u64]) -> impl Iterator<Item = usize> + '_ {
+    sources.iter().enumerate().flat_map(|(word, bits)| {
+        let mut bits = *bits;
+        std::iter::from_fn(move || {
+            (bits != 0).then(|| {
+                let bit = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                word * 64 + bit
+            })
+        })
+    })
+}
+
+/// Adds the file at `place` to `sources`, a set of files one bit per place, which grows to hold it.
+fn add_source(sources: &mut Vec<u64>, place: usize) {
+    if sources.len() <= place / 64 {
+        sources.resize(place / 64 + 1, 0);
+    }
     sources[place / 64] |= 1 << (place % 64);
 }
 
-/// Adds every source file of `other` to `sources`, each a set of source files one bit per place.
-fn add_sources(sources: &mut [u64], other: &[u64]) {
+/// Adds every file of `other` to `sources`, each a set of files one bit per place, which grows to hold them.
+fn add_sources(sources: &mut Vec<u64>, other: &[u64]) {
+    if sources.len() < other.len() {
+        sources.resize(other.len(), 0);
+    }
     for (bits, other) in sources.iter_mut().zip(other) {
         *bits |= other;
     }
@@ -4406,6 +4657,27 @@ mod tests {
 
         assert_eq!(later.reach_walks.load(std::sync::atomic::Ordering::Relaxed), 0, "the compile walked the reach");
         assert_eq!(reached, money_law_reach(&mut analyzed(&edited)));
+    }
+
+    /// A body edit in a later run, a newline after `app/Order.sharp`'s class, which `app/Cart.sharp`'s getter calls,
+    /// changes no declaration and no reference edge, so that run's compile reads the cascade walk the last run stored,
+    /// walks no cascade edge, and compiles what a clean compile of the edit compiles.
+    #[test]
+    fn a_body_edit_that_adds_no_reference_edge_reads_the_stored_cascade_walk() {
+        let base = metered_project(true, METERED_ORDER);
+        let edited = metered_project(true, &format!("{METERED_ORDER}\n"));
+        let mut first = analyzed(&base);
+        compile(&mut first, empty_stamp);
+        assert_eq!(first.cascade_walks.load(std::sync::atomic::Ordering::Relaxed), 1, "the first compile's walks");
+        let store = tempfile::tempdir().unwrap();
+        let objects = mago_objects::Objects::at(store.path());
+
+        let mut later = restored(&first, &objects, &edited);
+        later.analyze_incremental(None).expect("the recheck runs");
+        let compiled = compile(&mut later, empty_stamp);
+
+        assert_eq!(later.cascade_walks.load(std::sync::atomic::Ordering::Relaxed), 0, "the compile walked the cascade");
+        assert_eq!(bodies(&compiled), bodies(&compile(&mut analyzed(&edited), empty_stamp)));
     }
 
     /// A body edit in a later run that adds a call of `Digits.keep`, whose class states a law, to `Money.kept`, which

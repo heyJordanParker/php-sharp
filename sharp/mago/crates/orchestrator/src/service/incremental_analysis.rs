@@ -340,6 +340,8 @@ struct Persisted<'state> {
     reach: Option<[u8; 32]>,
     /// The name of the analysis whose use findings the [`USE_FINDINGS`] blob holds, when the tree holds them.
     use_findings: Option<[u8; 32]>,
+    /// The name of the analysis whose reached files the [`REACHED_FILES`] tree holds, when the tree holds them.
+    reached_files: Option<[u8; 32]>,
 }
 
 /// The reference graphs of the state the last analysis left, which [`IncrementalAnalysisService::persist`] encodes into
@@ -379,6 +381,10 @@ const REACH: &[u8] = b"reach";
 /// The name of the blob of an analysis's tree that holds the findings of the too-wide members and the unused classes
 /// over the analysis named by the state's `use_findings`.
 const USE_FINDINGS: &[u8] = b"use-findings";
+
+/// The name of the tree of an analysis's tree that holds the files the cascade walk reaches from each file, over the
+/// analysis named by the state's `reached_files`.
+const REACHED_FILES: &[u8] = b"reached-files";
 
 /// The name of the blob of an analysis's tree that holds the class-likes and function-likes no file owns: the prelude's,
 /// the standard library's and those of each vendor file the autoloader served.
@@ -586,23 +592,78 @@ struct StoredQueries {
     reach: Option<(ObjectId, ObjectId)>,
     /// The [`USE_FINDINGS`] blob, by the name of the analysis whose use findings it holds.
     use_findings: Option<(ObjectId, ObjectId)>,
+    /// The [`REACHED_FILES`] tree, by the name of the analysis whose reached files it holds.
+    reached_files: Option<(ObjectId, ObjectId)>,
     /// The [`EFFECT_SUMMARIES`] tree, and the blob of each file's effect summaries it names.
     summaries: (ObjectId, HashSet<ObjectId>),
 }
 
+/// The answer of a project-wide query as a store keeps it: one object of an analysis's tree.
+trait StoredAnswer: Sized {
+    /// The answer the object `id` of `objects` holds, when it reads.
+    fn read(objects: &Objects, id: ObjectId) -> Option<Self>;
+
+    /// Writes the answer into `batch`, unless the store holds it, and gives its object's ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OrchestratorError`] when the answer does not encode or a write fails.
+    fn write(&self, batch: &Batch<'_>) -> Result<ObjectId, OrchestratorError>;
+}
+
 impl StoredQueries {
-    /// The answer `stored`, one of the store's answers by the name of its analysis and its blob, when it answers the
+    /// The answer `stored`, one of the store's answers by the name of its analysis and its object, when it answers the
     /// analysis named `name`, and it reads.
     fn answer<T>(&self, stored: Option<(ObjectId, ObjectId)>, name: ObjectId) -> Option<T>
     where
-        T: serde::de::DeserializeOwned,
+        T: StoredAnswer,
     {
-        let (_, blob) = stored.filter(|(stored, _)| *stored == name)?;
-        let bytes = self.objects.read_blob(blob).ok()?;
-        let (answer, _) = bincode::serde::decode_from_slice(&bytes, bincode::config::standard()).ok()?;
-        tracing::debug!("Read the {} stored for the analysis, {} bytes.", std::any::type_name::<T>(), bytes.len());
+        let (_, id) = stored.filter(|(stored, _)| *stored == name)?;
 
-        Some(answer)
+        T::read(&self.objects, id)
+    }
+}
+
+/// The answer the blob `id` of `objects` holds, encoded as [`encode`] encodes it, when it reads.
+fn decoded<T>(objects: &Objects, id: ObjectId) -> Option<T>
+where
+    T: serde::de::DeserializeOwned,
+{
+    let bytes = objects.read_blob(id).ok()?;
+    let (answer, _) = bincode::serde::decode_from_slice(&bytes, bincode::config::standard()).ok()?;
+    tracing::debug!("Read the {} stored for the analysis, {} bytes.", std::any::type_name::<T>(), bytes.len());
+
+    Some(answer)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl StoredAnswer for Reach {
+    fn read(objects: &Objects, id: ObjectId) -> Option<Self> {
+        decoded(objects, id)
+    }
+
+    fn write(&self, batch: &Batch<'_>) -> Result<ObjectId, OrchestratorError> {
+        batch.write_blob(&encode(self)?).map_err(not_stored)
+    }
+}
+
+impl StoredAnswer for Effects {
+    fn read(objects: &Objects, id: ObjectId) -> Option<Self> {
+        decoded(objects, id)
+    }
+
+    fn write(&self, batch: &Batch<'_>) -> Result<ObjectId, OrchestratorError> {
+        batch.write_blob(&encode(self)?).map_err(not_stored)
+    }
+}
+
+impl StoredAnswer for (UseFindings, UseFindings) {
+    fn read(objects: &Objects, id: ObjectId) -> Option<Self> {
+        decoded(objects, id)
+    }
+
+    fn write(&self, batch: &Batch<'_>) -> Result<ObjectId, OrchestratorError> {
+        batch.write_blob(&encode(self)?).map_err(not_stored)
     }
 }
 
@@ -1028,6 +1089,10 @@ pub struct IncrementalAnalysisService {
     /// The law reach the last compile walked or read, which [`Self::persist`] stores.
     #[cfg(not(target_arch = "wasm32"))]
     reach: Option<Held<Reach>>,
+    /// The files the cascade walk reaches from each file, as the last compile walked or read them, which
+    /// [`Self::persist`] stores.
+    #[cfg(not(target_arch = "wasm32"))]
+    reached_files: Option<Held<compile::ReachedFiles>>,
     /// The findings of the too-wide members and of the unused classes the last project-wide pass made or read, which
     /// [`Self::persist`] stores.
     use_findings: Option<Held<(UseFindings, UseFindings)>>,
@@ -1058,6 +1123,10 @@ pub struct IncrementalAnalysisService {
     /// what an edit does count.
     #[cfg(test)]
     use_checks: std::sync::atomic::AtomicUsize,
+    /// How many times a compile walked the cascade edges of the project, which the tests of what an edit compile does
+    /// count.
+    #[cfg(test)]
+    cascade_walks: std::sync::atomic::AtomicUsize,
 }
 
 #[cfg_attr(test, allow(clippy::missing_fields_in_debug))]
@@ -1119,11 +1188,13 @@ impl std::fmt::Debug for IncrementalAnalysisService {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .as_ref()
-                    .map(|store| (store.effects, store.reach, store.use_findings)),
+                    .map(|store| (store.effects, store.reach, store.use_findings, store.reached_files)),
             )
             .field("library_summaries", &self.library_summaries.get());
         #[cfg(not(target_arch = "wasm32"))]
         debug.field("reach", &self.reach.as_ref().map(|held| held.declarations));
+        #[cfg(not(target_arch = "wasm32"))]
+        debug.field("reached_files", &self.reached_files.as_ref().map(|held| held.declarations));
         debug.field("use_findings", &self.use_findings.as_ref().map(|held| held.declarations));
 
         debug.finish()
@@ -1228,6 +1299,8 @@ impl IncrementalAnalysisService {
             queries: Mutex::default(),
             #[cfg(not(target_arch = "wasm32"))]
             reach: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            reached_files: None,
             use_findings: None,
             library_summaries: OnceLock::new(),
             #[cfg(test)]
@@ -1244,6 +1317,8 @@ impl IncrementalAnalysisService {
             reach_walks: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             use_checks: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            cascade_walks: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -1357,6 +1432,7 @@ impl IncrementalAnalysisService {
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.reach = None;
+            self.reached_files = None;
         }
         self.use_findings = None;
     }
@@ -1480,7 +1556,7 @@ impl IncrementalAnalysisService {
                 *name,
                 match same_store.and_then(|store| store.effects) {
                     Some((stored, blob)) if stored == *name => blob,
-                    _ => batch.write_blob(&encode(effects)?).map_err(not_stored)?,
+                    _ => effects.write(&batch)?,
                 },
             )),
             None => same_store.and_then(|store| store.effects).filter(|(stored, _)| *stored == self.effects_name()),
@@ -1505,8 +1581,17 @@ impl IncrementalAnalysisService {
             stored_answer(|store| store.reach),
             &batch,
         )?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let reached_files = self.stored_answer(
+            self.reached_files.as_ref(),
+            &self.plugin_reads_name(),
+            references,
+            references_id,
+            stored_answer(|store| store.reached_files),
+            &batch,
+        )?;
         #[cfg(target_arch = "wasm32")]
-        let reach: Option<(ObjectId, ObjectId)> = None;
+        let (reach, reached_files): (Option<(ObjectId, ObjectId)>, Option<(ObjectId, ObjectId)>) = (None, None);
         let use_findings = self.stored_answer(
             self.use_findings.as_ref(),
             &file_ids(&self.test_files()),
@@ -1542,6 +1627,7 @@ impl IncrementalAnalysisService {
             effects: effects.map(|(name, _)| *name.as_bytes()),
             reach: reach.map(|(name, _)| *name.as_bytes()),
             use_findings: use_findings.map(|(name, _)| *name.as_bytes()),
+            reached_files: reached_files.map(|(name, _)| *name.as_bytes()),
         };
         let mut bytes = key.to_vec();
         bytes.extend(encode(&state)?);
@@ -1601,6 +1687,9 @@ impl IncrementalAnalysisService {
         if let Some((_, blob)) = use_findings {
             tree.insert(USE_FINDINGS, Kind::Blob, blob);
         }
+        if let Some((_, reached)) = reached_files {
+            tree.insert(REACHED_FILES, Kind::Tree, reached);
+        }
         for (name, part, _) in &stored {
             tree.insert(name.clone(), Kind::Blob, part.id);
         }
@@ -1624,6 +1713,7 @@ impl IncrementalAnalysisService {
             effects,
             reach,
             use_findings,
+            reached_files,
             summaries: (summaries_tree, summaries_held),
         });
 
@@ -1740,10 +1830,15 @@ impl IncrementalAnalysisService {
         let reach = state.reach.zip(tree.get(REACH)).map(|(name, (_, blob))| (ObjectId::from_bytes(name), blob));
         let use_findings =
             state.use_findings.zip(tree.get(USE_FINDINGS)).map(|(name, (_, blob))| (ObjectId::from_bytes(name), blob));
+        let reached_files = state
+            .reached_files
+            .zip(tree.get(REACHED_FILES))
+            .map(|(name, (_, reached))| (ObjectId::from_bytes(name), reached));
         let named: Vec<(Vec<u8>, ObjectId)> = tree
             .iter()
             .filter(|(name, ..)| {
-                ![STATE, REFERENCES, HOSTED, EFFECT_SUMMARIES, EFFECTS, REACH, USE_FINDINGS].contains(name)
+                ![STATE, REFERENCES, HOSTED, EFFECT_SUMMARIES, EFFECTS, REACH, USE_FINDINGS, REACHED_FILES]
+                    .contains(name)
             })
             .map(|(name, _, id)| (name.to_vec(), id))
             .collect();
@@ -1809,12 +1904,19 @@ impl IncrementalAnalysisService {
         codebase.populate_derived_maps();
         self.codebase = codebase;
         self.effects.take();
-        *self.queries.get_mut().unwrap_or_else(PoisonError::into_inner) =
-            Some(StoredQueries { objects: Objects::at(objects.folder()), effects, reach, use_findings, summaries });
+        *self.queries.get_mut().unwrap_or_else(PoisonError::into_inner) = Some(StoredQueries {
+            objects: Objects::at(objects.folder()),
+            effects,
+            reach,
+            use_findings,
+            reached_files,
+            summaries,
+        });
         self.use_findings = None;
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.reach = None;
+            self.reached_files = None;
         }
         *self.stored.get_mut().unwrap_or_else(PoisonError::into_inner) = stored;
         if let Some((id, references)) = references {
@@ -2370,7 +2472,7 @@ impl IncrementalAnalysisService {
         compute: impl FnOnce() -> T,
     ) -> Held<T>
     where
-        T: serde::de::DeserializeOwned,
+        T: StoredAnswer,
     {
         let declarations = self.declarations_name();
         let graphs = [
@@ -2414,7 +2516,7 @@ impl IncrementalAnalysisService {
         batch: &Batch<'_>,
     ) -> Result<Option<(ObjectId, ObjectId)>, OrchestratorError>
     where
-        T: serde::Serialize,
+        T: StoredAnswer,
     {
         let declarations = self.declarations_name();
         let name = answer_name(declarations, references_id, inputs);
@@ -2422,7 +2524,7 @@ impl IncrementalAnalysisService {
             Some(held) if held.answers(references, declarations, inputs) => {
                 let blob = match stored {
                     Some((stored, blob)) if stored == name => blob,
-                    _ => batch.write_blob(&encode(&*held.answer)?).map_err(not_stored)?,
+                    _ => held.answer.write(batch)?,
                 };
 
                 Ok(Some((name, blob)))
@@ -5832,10 +5934,9 @@ mod tests {
         let tree = objects.read_tree(root).expect("the tree reads");
 
         let mut differing = Vec::new();
-        for (name, _, id) in tree
-            .iter()
-            .filter(|(name, ..)| ![STATE, REFERENCES, EFFECT_SUMMARIES, EFFECTS, REACH, USE_FINDINGS].contains(name))
-        {
+        for (name, _, id) in tree.iter().filter(|(name, ..)| {
+            ![STATE, REFERENCES, EFFECT_SUMMARIES, EFFECTS, REACH, USE_FINDINGS, REACHED_FILES].contains(name)
+        }) {
             let stored = objects.read_blob(id).expect("the part reads");
             let (part, _) = bincode::serde::decode_from_slice::<PartBlob, _>(&stored, bincode::config::standard())
                 .expect("the part decodes");
