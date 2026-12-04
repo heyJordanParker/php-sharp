@@ -211,17 +211,18 @@ jobs:
           sharp/bin/network bash -c 'docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"'
       # sharp/build/cargo is the CARGO_HOME of cargo in the sharp/docker image, so every build of the job reads this
       # config. Without debug info a Mago test binary holds 142 MB where it held 235, so the test binaries MAGO's slices
-      # download are smaller, and a panic still names its file and line. Build scripts' dependencies take the same setting,
-      # so they are the normal build's units, as sharp/mago/Cargo.toml's [profile.dev.build-override] keeps them locally:
-      # with line tables there and none here, cargo compiled 107 crates a second time for build scripts, 109.1 of the
-      # build's 814.9 unit-seconds on run 46230394752 (#1259). Each binary drops its symbol table too, as the release
-      # profile's strip = 'symbols' does, since no suite reads it: without line tables a panic names its file and line from
-      # its location in .rodata, and no step sets RUST_BACKTRACE. The table was 94.5 of mago's 344 MB, 9.3 MB of the
-      # build-linux artifact's 166 (#1633).
+      # download are smaller, and a panic still names its file and line. [profile.dev.build-override] mirrors each setting
+      # of [profile.dev], so build scripts' dependencies are the normal build's units, as sharp/mago/Cargo.toml's
+      # [profile.dev.build-override] keeps them locally: with line tables there and none here, cargo compiled 107 crates a
+      # second time for build scripts, 109.1 of the build's 814.9 unit-seconds on run 46230394752 (#1259), and with strip
+      # only in [profile.dev], 144 crates, 151.3 of 638.7 on run 47262266097 (#1638). Each binary drops its symbol table
+      # too, as the release profile's strip = 'symbols' does, since no suite reads it: without line tables a panic names
+      # its file and line from its location in .rodata, and no step sets RUST_BACKTRACE. The table was 94.5 of mago's
+      # 344 MB, 9.3 MB of the build-linux artifact's 166 (#1633).
       - name: Build without debug info or symbols in the sharp/docker image
         run: |
           mkdir -p sharp/build/cargo
-          printf '[profile.dev]\ndebug = false\nstrip = "symbols"\n\n[profile.dev.build-override]\ndebug = false\n' \
+          printf '[profile.dev]\ndebug = false\nstrip = "symbols"\n\n[profile.dev.build-override]\ndebug = false\nstrip = "symbols"\n' \
             > sharp/build/cargo/config.toml
       # Each library installs from its package, and a staging run publishes the package of each one it built, as
       # BUILD_MAGO_ENGINE's engine step does (#1568).
