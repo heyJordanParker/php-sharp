@@ -98,9 +98,10 @@ build_engine() {
   # exported copy_file_range took glibc's place in every Linux binary that links the engine, where Rust's
   # std::fs::copy reached it on a thread no engine started, and it faulted reading zend_test's globals (#967). It
   # compiles at -O0 without autoconf's -g, since no job reads its debug info: configure.ac's debug build adds only -O0
-  # to the CFLAGS it finds, which in its options configure records with the rest (#955).
+  # to the CFLAGS it finds, which in its options configure records with the rest (#955). The CFLAGS of the environment
+  # stay before it, as ASAN's -fsanitize=address does.
   if $debug; then
-    options+=(--enable-debug --enable-zend-test=shared CFLAGS=-O0)
+    options+=(--enable-debug --enable-zend-test=shared "CFLAGS=${CFLAGS:+$CFLAGS }-O0")
   fi
   # Empties the engine's folder but the mago build that sharp/build/<os>-<arch> holds beside a debug engine.
   clear_engine() {
