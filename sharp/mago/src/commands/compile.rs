@@ -802,6 +802,7 @@ impl HostsCompile {
             }
         }
         let RecordFile { record, hash: recorded, .. } = file;
+        let record = record.filter(|record| record.build == BUILD_ID);
 
         Ok(Locked { lock, held, exclusive: !current, stale: !current && !reused, record, recorded })
     }
@@ -1308,7 +1309,11 @@ fn write_hosts(
     written.insert(folder.join(COMPILE_LOCK));
     written.insert(folder.join(OBJECTS));
     written.insert(folder.join(ROOT));
-    let deleted = delete_all_but(folder, &written, &folder.join(PACKAGE_FOLDER))?;
+    let deleted = if outputs.is_empty() {
+        delete_all_but(folder, &written, &folder.join(PACKAGE_FOLDER))?
+    } else {
+        delete_outputs_but(root, folder, outputs, &written)?
+    };
     hashes.record = match record {
         Some(record) => {
             let listed = inputs.iter().map(|input| recorded(&input.path, Some(input)));
@@ -4285,6 +4290,40 @@ fn files(count: usize) -> String {
     if count == 1 { "1 PHP# file".to_string() } else { format!("{count} PHP# files") }
 }
 
+/// Deletes each file of `outputs`, the files the last compile into `folder` of the project at `root` wrote or kept, that
+/// is not in `kept`, then each folder under `folder` those deletes leave empty, so a file mago never wrote stays, as
+/// git leaves a file it doesn't track. Returns how many files it deleted.
+fn delete_outputs_but(
+    root: &Path,
+    folder: &Path,
+    outputs: &Outputs,
+    kept: &BTreeSet<PathBuf>,
+) -> Result<usize, DatabaseError> {
+    let mut deleted = 0;
+    let mut emptied = BTreeSet::new();
+    for path in outputs.keys().map(|name| root.join(name)) {
+        if kept.contains(&path) || !path.starts_with(folder) {
+            continue;
+        }
+        match std::fs::remove_file(&path) {
+            Ok(()) => deleted += 1,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(DatabaseError::io(IOAction::DeleteFile, &path, error)),
+        }
+        emptied.extend(path.ancestors().skip(1).take_while(|parent| *parent != folder).map(Path::to_path_buf));
+    }
+    for parent in emptied.iter().rev() {
+        match std::fs::remove_dir(parent) {
+            Ok(()) => {}
+            Err(error)
+                if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::DirectoryNotEmpty) => {}
+            Err(error) => return Err(DatabaseError::io(IOAction::DeleteFolder, parent, error)),
+        }
+    }
+
+    Ok(deleted)
+}
+
 /// Deletes every file under `folder` that is not in `kept` and not under the folder `owned`, which the Lean step owns,
 /// then every folder left empty, `folder` included. Returns how many files it deleted.
 fn delete_all_but(folder: &Path, kept: &BTreeSet<PathBuf>, owned: &Path) -> Result<usize, DatabaseError> {
@@ -4555,6 +4594,34 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
 
         assert!(Record::read(&hosts.join(INPUTS)).is_some(), "the hosts' folder kept no record");
         assert_eq!(written_under(&hosts, mago_compile), BTreeSet::new());
+    }
+
+    /// A source file that leaves the project between two compiles takes its compiled file in the hosts' folder with it,
+    /// and the folder that file leaves empty, while a file someone else put in the hosts' folder stays.
+    #[test]
+    fn a_compile_deletes_the_hosts_compiled_file_of_a_source_that_left_and_keeps_a_file_it_never_wrote() {
+        require_php_sdk();
+        let (_directory, root, configuration) = boxed_project();
+        write(
+            &root,
+            "app/Gone/Leaving.sharp",
+            "namespace App;\n\ninternal class Leaving\n{\n    public int count() => 1;\n}\n",
+        );
+        compile(&configuration, ColorChoice::Never).unwrap();
+        let hosts = HostsCompile::new(&configuration).unwrap().folder;
+        let leaving = files_as_written(&hosts)
+            .into_keys()
+            .find(|path| path.components().any(|part| part.as_os_str() == "Gone"))
+            .expect("the hosts' folder holds the compiled file of app/Gone/Leaving.sharp");
+        let foreign = hosts.join("notes.txt");
+        std::fs::write(&foreign, "kept\n").unwrap();
+
+        std::fs::remove_dir_all(root.join("app/Gone")).unwrap();
+        compile(&configuration, ColorChoice::Never).unwrap();
+
+        assert!(!leaving.exists(), "{} is still there", leaving.display());
+        assert!(!leaving.parent().unwrap().exists(), "{} is still there", leaving.parent().unwrap().display());
+        assert_eq!(std::fs::read_to_string(&foreign).ok().as_deref(), Some("kept\n"));
     }
 
     /// The compile of both folders keeps one analysis, which the `.sharp` folder names, and the compile after an edit
