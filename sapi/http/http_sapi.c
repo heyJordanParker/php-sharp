@@ -72,8 +72,7 @@ static char *autoload;
 
 static struct {
   zend_string *request_method, *request_uri, *query_string, *server_protocol, *remote_addr, *remote_port,
-      *server_port, *server_name, *script_filename, *script_name, *server_software, *php_http, *memory_limit,
-      *auth_type;
+      *server_port, *server_name, *script_filename, *script_name, *server_software, *php_http, *auth_type;
 } strings;
 
 /* frankenphp_init_persistent_string */
@@ -98,7 +97,6 @@ static void init_strings(void) {
   S(script_name, "SCRIPT_NAME");
   S(server_software, "SERVER_SOFTWARE");
   S(php_http, "php-http");
-  S(memory_limit, "memory_limit");
   S(auth_type, "AUTH_TYPE");
 #undef S
 }
@@ -482,7 +480,9 @@ static int worker_request_startup(void) {
   return retval;
 }
 
-/* frankenphp_worker_request_shutdown, with memory_limit back at its configured value and each putenv() undone. */
+/* frankenphp_worker_request_shutdown, with each INI setting the request changed back at its configured value, as
+ * php_request_shutdown's zend_ini_deactivate sets them, and each putenv() undone. A memory limit the request's memory
+ * still exceeds is skipped at that stage, which leaves it to the memory manager's shutdown, so it is set here. */
 static void worker_request_shutdown(void) {
   zend_try { php_output_end_all(); }
   zend_end_try();
@@ -497,7 +497,7 @@ static void worker_request_shutdown(void) {
   zend_try { sapi_deactivate(); }
   zend_end_try();
   free_request_context();
-  zend_restore_ini_entry(strings.memory_limit, ZEND_INI_STAGE_RUNTIME);
+  zend_ini_deactivate();
   zend_set_memory_limit(PG(memory_limit));
   /* basic_functions.c's request shutdown, whose destructor of each entry undoes a putenv() of the request, so the
    * next request, on any worker, sees the environment the server started with. */

@@ -284,40 +284,49 @@ fn chunk(out: &mut Vec<u8>, data: &[u8]) {
     }
 }
 
-/// Writes `writing.out`, then `extra`, to the connection's socket with non-blocking writes, behind any queued bytes.
-/// What a full socket doesn't take joins the queue, which the connection writes once the request ends. A write that
-/// fails any other way finds the client gone: the rest is dropped, nothing more is written, and the connection ends
-/// after the request.
+/// Writes the queued bytes, then `writing.out`, then `extra`, to the connection's socket with non-blocking writes, as
+/// far as the socket takes them. What a full socket doesn't take stays queued, which the next send or the connection,
+/// once the request ends, writes. A write that fails any other way finds the client gone: the rest is dropped, nothing
+/// more is written, and the connection ends after the request.
 fn send(writing: &mut Writing, extra: &[u8]) {
     let Writing { socket, out, queued, gone, keep_alive, .. } = writing;
-    for bytes in [&out[..], extra] {
-        if *gone {
-            break;
-        }
-        let mut written = 0;
-        if queued.is_empty() {
-            // SAFETY: the connection holds the socket open while its request runs, and ManuallyDrop never closes it.
-            let mut stream = ManuallyDrop::new(unsafe { std::net::TcpStream::from_raw_fd(*socket) });
-            while written < bytes.len() {
-                match stream.write(&bytes[written..]) {
-                    Ok(0) => break,
-                    Ok(count) => written += count,
-                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
-                    Err(_) => {
-                        *gone = true;
-                        *keep_alive = false;
-                        queued.clear();
-                        break;
-                    }
-                }
+    if !*gone {
+        // SAFETY: the connection holds the socket open while its request runs, and ManuallyDrop never closes it.
+        let mut stream = ManuallyDrop::new(unsafe { std::net::TcpStream::from_raw_fd(*socket) });
+        let drained = write_some(&mut stream, queued);
+        *gone = drained.is_none();
+        queued.drain(..drained.unwrap_or(0));
+        for bytes in [&out[..], extra] {
+            if *gone {
+                break;
+            }
+            match if queued.is_empty() { write_some(&mut stream, bytes) } else { Some(0) } {
+                Some(written) => queued.extend_from_slice(&bytes[written..]),
+                None => *gone = true,
             }
         }
-        if !*gone {
-            queued.extend_from_slice(&bytes[written..]);
-        }
+    }
+    if *gone {
+        *keep_alive = false;
+        queued.clear();
     }
     out.clear();
+}
+
+/// Writes `bytes` to `stream` until the socket is full, and gives how many it took, or `None` once a write fails any
+/// other way.
+fn write_some(stream: &mut std::net::TcpStream, bytes: &[u8]) -> Option<usize> {
+    let mut written = 0;
+    while written < bytes.len() {
+        match stream.write(&bytes[written..]) {
+            Ok(0) => break,
+            Ok(count) => written += count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(_) => return None,
+        }
+    }
+    Some(written)
 }
 
 /// http_sapi.c's flush, with the response's status, header lines and what the request wrote since its last flush: the
