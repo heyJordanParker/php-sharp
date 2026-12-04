@@ -1,0 +1,27 @@
+name: probe-1681
+on:
+  push:
+    branches:
+      - scratch/1681-probe
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: [self-hosted, probe-1681]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/usage
+      - name: First listing
+        run: |
+          ps -axo pid,ppid,pgid,sess,user,comm > "$RUNNER_TEMP/listing-1.txt"
+          cat "$RUNNER_TEMP/listing-1.txt"
+          echo "sampler=$(< "$RUNNER_TEMP/usage/sampler") worker=$(< "$RUNNER_TEMP/usage/worker")"
+          date -u +%H:%M:%S.%NZ
+      - name: Second listing and the sampler's state
+        run: |
+          date -u +%H:%M:%S.%NZ
+          ps -axo pid,ppid,pgid,sess,user,comm > "$RUNNER_TEMP/listing-2.txt"
+          cat "$RUNNER_TEMP/listing-2.txt"
+          sampler=$(< "$RUNNER_TEMP/usage/sampler")
+          if kill -0 "$sampler" 2> /dev/null; then echo "sampler $sampler is alive"; else echo "sampler $sampler is gone"; fi
+          ps -o pid,ppid,pgid,stat,command -p "$sampler" || true
