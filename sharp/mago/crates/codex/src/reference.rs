@@ -1,6 +1,7 @@
 use std::hash::Hash;
 use std::sync::LazyLock;
 
+use mago_hash::FixedState;
 use mago_hash::HashMap;
 use mago_hash::HashSet;
 use mago_word::ascii_lowercase_word;
@@ -132,12 +133,23 @@ where
     where
         D: serde::Deserializer<'de>,
     {
-        let mut references = Self::default();
-        for (source, targets) in HashMap::<K, HashSet<SymbolIdentifier>>::deserialize(deserializer)? {
-            references.extend_from(source, targets);
+        let mut to = StableMap::<K, StableSet<SymbolIdentifier>>::deserialize(deserializer)?;
+        to.retain(|_, targets| !targets.is_empty());
+        let edges = to.values().map(|targets| targets.len()).sum();
+        let mut referrers: HashMap<SymbolIdentifier, HashSet<K>> =
+            HashMap::with_capacity_and_hasher(edges, FixedState::default());
+        let mut by_class: HashMap<Word, HashSet<K>> =
+            HashMap::with_capacity_and_hasher(to.len(), FixedState::default());
+        for (&source, targets) in to.iter() {
+            for &target in targets.iter() {
+                referrers.entry(target).or_default().insert(source);
+            }
+            if let Some(class) = source.class() {
+                by_class.entry(class).or_default().insert(source);
+            }
         }
 
-        Ok(references)
+        Ok(Self { to, referrers, by_class })
     }
 }
 
@@ -1834,5 +1846,36 @@ mod tests {
             references.get_invalid_symbols(&CodebaseMetadata::default(), &diff, &HashSet::default(), &[]);
 
         assert!((0..6000).all(|index| invalid.contains(&(class(index), empty_word()))));
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn a_decoded_reference_graph_is_the_graph_it_encoded() {
+        let member = |class: &str, name: &str| (word(class), word(name));
+        let mut references = References::<SymbolIdentifier>::default();
+        references.extend_from(member("a", "run"), [member("shared", ""), member("b", "make")]);
+        references.extend_from(member("a", ""), [member("shared", "")]);
+        references.extend_from(member("c", "go"), [member("shared", ""), member("b", "make")]);
+        let config = bincode::config::standard();
+
+        let encoded = bincode::serde::encode_to_vec(&references, config).unwrap();
+        let (decoded, _): (References<SymbolIdentifier>, _) =
+            bincode::serde::decode_from_slice(&encoded, config).unwrap();
+
+        assert_eq!(decoded, references);
+        let sorted = |sources: Vec<&SymbolIdentifier>| {
+            let mut sources: Vec<SymbolIdentifier> = sources.into_iter().copied().collect();
+            sources.sort_unstable();
+            sources
+        };
+        for target in [member("shared", ""), member("b", "make"), member("a", "run")] {
+            assert_eq!(sorted(decoded.referrers(&target).collect()), sorted(references.referrers(&target).collect()));
+        }
+        for class in [word("a"), word("c"), word("shared")] {
+            assert_eq!(
+                sorted(decoded.sources_of_class(&class).collect()),
+                sorted(references.sources_of_class(&class).collect())
+            );
+        }
     }
 }

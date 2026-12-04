@@ -18,8 +18,8 @@ set -euo pipefail
 # job builds one engine, which mago links too and the suite runs on, and on Linux BUILD_LINUX does too, with the shared
 # libphp.so sharp/bin/hosts builds FrankenPHP against (#955). `--test-run` builds the mago of the test-run
 # profile, which behaves as release's without its fat LTO, as sharp/mago/Cargo.toml explains, into test-run/mago, for
-# sharp/bin/check. `--profiling` builds that mago with the line tables a profiler reads, in a profile of its own, into
-# profiling/mago, with any further cargo arguments, such as `--features dhat-heap`, so a profiling build never starts
+# sharp/bin/check and samply. `--profiling` builds the mago dhat measures, with line tables, in a profile of its own,
+# into profiling/mago, with any further cargo arguments, such as `--features dhat-heap`, so a dhat build never starts
 # new incremental folders in test-run's (#1323). `--cargo-tests` builds and runs the tests cargo builds only as it runs
 # them: the doc tests. `--crate <package>` builds and runs the package's integration test, as `--test` names it, then
 # the package's clippy, so a builder's loop on one crate is in the build record and keeps its units.
@@ -339,17 +339,21 @@ build_engine() {
   # content counts, not the time, since a checkout gives every file it rewrites a new time.
   inputs=(configure.ac '*.m4' '*.in' '*Makefile.frag' '*Makefile.global' Zend/zend_modules.h ':(exclude)sharp')
   configured="$(
-    printf '%s\n' "${options[@]}" "CC=${CC:-}" "CXX=${CXX:-}" "MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-}" \
+    printf '%s\n' "${options[@]}" CONFIG_SHELL=/bin/dash "CC=${CC:-}" "CXX=${CXX:-}" "MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-}" \
       "LIBS=${LIBS:-}" "${dependencies[@]}"
     cd "$root"
     git ls-files -- "${inputs[@]}"
     git ls-files -z -- "${inputs[@]}" | xargs -0 git hash-object --
   )"
   stamp="$engine/configured-from"
+  # configure and the libtool it writes run under dash, as Debian's /bin/sh is, where macOS's /bin/sh is bash: libtool's
+  # own shell around each object cost more CPU than the compile it wraps. On the Studio, an empty-folder debug engine
+  # took libtool 450.1 CPU-s under bash and 325.4 under dash, make 629.4 CPU-s in 100.2 s against 487.8 in 77.4 s, and
+  # configure 69.2 s against 56.1 (#1751). The stamp names the shell, so a tree configured under bash configures again.
   if [[ ! -f "$root/configure" || ! -f "$status" || ! -f "$stamp" || "$(< "$stamp")" != "$configured" ]]; then
     (cd "$root" && "$record" buildconf -- ./buildconf --force)
     mkdir -p "$engine"
-    (cd "$engine" && "$record" configure -- "$root/configure" "${options[@]}")
+    (cd "$engine" && CONFIG_SHELL=/bin/dash "$record" configure -- /bin/dash "$root/configure" "${options[@]}")
     printf '%s\n' "$configured" > "$stamp"
   fi
 
@@ -479,14 +483,14 @@ fi
 
 # php-http, sapi/http, serves a PHP# app from inside the engine's process, so it links the debug engine's thread-safe
 # libphp, the one the suites run on, with its own vendored sources and the toolchain sapi/http pins, as make builds
-# ext/sharp's library. The binary goes into the engine's install/bin, and its test binary beside the CLI, as
-# sapi/http/php-http-tests, which sharp/bin/test runs with the suite, here and in each LINUX shard from BUILD_LINUX's
-# artifact (#1533). sapi/http/vendor holds the sources of the platforms PHP# ships alone, each crate those never build
+# ext/sharp's library. The binary goes into the engine's install/bin, and its test binaries beside the CLI, tests/http.rs's
+# as sapi/http/php-http-tests and src/main.rs's unit tests' as sapi/http/php-http-unit-tests, which sharp/bin/test runs
+# with the suite, here and in each LINUX shard from BUILD_LINUX's artifact (#1533). sapi/http/vendor holds the sources of the platforms PHP# ships alone, each crate those never build
 # a stub, so --locked resolves without the network. Update it in sapi/http with:
 #   cargo vendor-filterer --platform aarch64-apple-darwin --platform x86_64-unknown-linux-gnu \
 #     --platform aarch64-unknown-linux-gnu --versioned-dirs vendor
 build_php_http() {
-  local http_cargo built tests
+  local http_cargo built tests units
   http_cargo="$(cd "$root/sapi/http" && rustup which cargo)"
   mkdir -p "$engine/sapi/http"
   built="$(cd "$root/sapi/http" && PATH="$(dirname "$http_cargo"):$PATH" MAGO_ENGINE="$engine/install" \
@@ -494,12 +498,14 @@ build_php_http() {
     --config 'source.crates-io.replace-with="vendored-sources"' --config 'source.vendored-sources.directory="vendor"' \
     --target-dir "$engine/sapi/http/target" --message-format json-render-diagnostics)"
   tests="$(grep -o '"executable":"[^"]*/deps/http-[^"]*"' <<< "$built" | sed 's/^"executable":"\(.*\)"$/\1/' | tail -n 1)"
-  if [[ -z $tests ]]; then
-    echo "cargo built no test binary of sapi/http's tests/http.rs" >&2
+  units="$(grep -o '"executable":"[^"]*/deps/php_http-[^"]*"' <<< "$built" | sed 's/^"executable":"\(.*\)"$/\1/' | tail -n 1)"
+  if [[ -z $tests || -z $units ]]; then
+    echo "cargo built no test binary of sapi/http's tests/http.rs or of its src/main.rs" >&2
     exit 1
   fi
   cp "$engine/sapi/http/target/debug/php-http" "$engine/install/bin/php-http"
   cp "$tests" "$engine/sapi/http/php-http-tests"
+  cp "$units" "$engine/sapi/http/php-http-unit-tests"
 }
 if [[ $mode == engine ]] && $debug; then
   build_php_http
