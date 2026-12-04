@@ -441,7 +441,7 @@ static void reset_url_scanner(url_adapt_state_ex_t *ctx) {
 
 /* frankenphp_worker_request_startup */
 static int worker_request_startup(void) {
-  int retval = SUCCESS;
+  volatile int retval = SUCCESS;
   zval orig_user_error_handler;
   ZVAL_COPY_VALUE(&orig_user_error_handler, &EG(user_error_handler));
   ZVAL_UNDEF(&EG(user_error_handler));
