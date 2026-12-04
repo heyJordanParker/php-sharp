@@ -2724,9 +2724,10 @@ fn compiled(
     // A current hosts' folder lets the hosts start while the compile loads the project. A stale one first gets the files
     // the hosts load as their workers start, once the project is loaded.
     let mut started = hosts.is_none().then(start).flatten();
-    // The source files the last compile recorded as they are now, whose analysis the restored one holds unchanged.
-    let unchanged: HashSet<String> = match (&analysis, &last) {
-        (Some(_), Some(record)) => sources
+    // The source files the last compile recorded as they are now, whose analysis the restored one holds unchanged, which
+    // only the reach of stale hosts reads.
+    let unchanged: HashSet<String> = match (&hosts, &analysis, &last) {
+        (Some(_), Some(_), Some(record)) => sources
             .iter()
             .filter(|(name, found)| the_source_is_current(record, &root, name, found))
             .map(|(name, _)| name.clone())
