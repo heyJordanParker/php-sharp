@@ -52,4 +52,7 @@ public static class Php
 
     [Import("connection_aborted")]
     public static int aborted();
+
+    [Import("error_reporting")]
+    public static int errorLevel();
 }

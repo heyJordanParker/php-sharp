@@ -32,6 +32,7 @@ use std::task::Poll;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use http::StatusCode;
+use serde::{Deserialize, Deserializer};
 use socket2::{Domain, Socket, Type};
 use tokio::net::TcpStream;
 use tokio::sync::Notify;
@@ -39,16 +40,72 @@ use tokio::sync::Notify;
 // libphp calls ext/sharp's Rust functions, which this rlib holds.
 use sharp as _;
 
-/// The address the server listens on without `--listen`.
-const DEFAULT_LISTEN: &str = "127.0.0.1:8080";
+/// How long a transfer may run below its data rate as it starts, Kestrel's `MinDataRate` grace period.
+const DATA_RATE_GRACE: Duration = Duration::from_secs(5);
 
-/// The largest request body the server takes, in bytes. It is the one limit on a body, as http_sapi.c's INI defaults
-/// turn off `post_max_size`.
-const MAX_BODY: usize = 30_000_000;
+/// What the server serves with: the build's `server.json`, which `mago compile` writes from mago.toml's `[server]`
+/// table with each default filled in, as Kestrel's options: sizes in bytes, durations in seconds and data rates in bytes
+/// a second.
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+struct Settings {
+    /// The address the server listens on without `--listen`.
+    listen: String,
+    /// The largest request body, Kestrel's `MaxRequestBodySize`: past it, 413. It is the one limit on a body, as
+    /// http_sapi.c's INI defaults turn off `post_max_size`.
+    max_request_body_size: usize,
+    /// The most bytes a request's head holds, Kestrel's `MaxRequestHeadersTotalSize`: past it, 431.
+    max_request_headers_total_size: usize,
+    /// The most header fields a request's head holds, Kestrel's `MaxRequestHeaderCount`: past it, 431.
+    max_request_header_count: usize,
+    /// The most bytes a request line holds, its line break included, Kestrel's `MaxRequestLineSize`: past it, 414.
+    max_request_line_size: usize,
+    /// How long a connection with no request in progress stays open without a byte, Kestrel's `KeepAliveTimeout`. It
+    /// closes, answering nothing.
+    #[serde(deserialize_with = "seconds")]
+    keep_alive_timeout: Duration,
+    /// How long a request's head may take to arrive from its first byte, Kestrel's `RequestHeadersTimeout`: past it,
+    /// 408.
+    #[serde(deserialize_with = "seconds")]
+    request_headers_timeout: Duration,
+    /// The slowest a request's body may arrive, Kestrel's `MinRequestBodyDataRate`: slower, 408.
+    #[serde(deserialize_with = "data_rate")]
+    min_request_body_data_rate: DataRate,
+    /// The slowest a client may read a response, Kestrel's `MinResponseDataRate`: slower, its connection closes.
+    #[serde(deserialize_with = "data_rate")]
+    min_response_data_rate: DataRate,
+}
 
-/// The most header fields a request's head holds, and the most bytes, hyper's limits: past either, 431.
-const MAX_HEADERS: usize = 100;
-const MAX_HEAD: usize = 400 * 1024;
+/// A duration `server.json` gives in seconds.
+fn seconds<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {
+    u64::deserialize(deserializer).map(Duration::from_secs)
+}
+
+/// A data rate `server.json` gives in bytes a second, with its grace.
+fn data_rate<'de, D: Deserializer<'de>>(deserializer: D) -> Result<DataRate, D::Error> {
+    u64::deserialize(deserializer).map(|bytes_per_second| DataRate { bytes_per_second, grace: DATA_RATE_GRACE })
+}
+
+/// The settings the server serves with, which main reads before it accepts a connection.
+static SETTINGS: OnceLock<Settings> = OnceLock::new();
+
+fn settings() -> &'static Settings {
+    SETTINGS.get().expect("main reads the settings before the server accepts a connection")
+}
+
+/// A transfer's slowest rate, as Kestrel's `MinDataRate`: its bytes may arrive or leave slower only within its grace.
+struct DataRate {
+    bytes_per_second: u64,
+    grace: Duration,
+}
+
+impl DataRate {
+    /// When a transfer of `bytes` that started at `start` falls below the rate.
+    fn deadline(&self, start: tokio::time::Instant, bytes: usize) -> tokio::time::Instant {
+        let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
+        start + self.grace.max(Duration::from_millis(bytes.saturating_mul(1000) / self.bytes_per_second))
+    }
+}
 
 /// How long a stop waits for the requests in flight before it cuts them.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
@@ -141,6 +198,7 @@ unsafe extern "C" {
     fn php_embed_init(argc: c_int, argv: *mut *mut c_char) -> c_int;
     fn http_sapi_init(script: *const c_char) -> c_int;
     fn http_engine_init();
+    fn http_compiled_folder() -> *const c_char;
     fn http_worker_start() -> bool;
     fn http_handle(request: *const HttpRequest, response: *mut HttpResponse) -> bool;
     fn http_response_free();
@@ -490,8 +548,10 @@ enum Body {
 enum Parsed {
     Complete,
     Partial,
-    /// A head past MAX_HEADERS fields or MAX_HEAD bytes: 431.
+    /// A head past `max-request-header-count` fields or `max-request-headers-total-size` bytes: 431.
     TooLarge,
+    /// A request line past `max-request-line-size` bytes: 414.
+    LineTooLong,
     /// A head httparse refuses, or one whose framing hyper refused: 400.
     Malformed,
 }
@@ -505,17 +565,26 @@ fn has_token(value: &[u8], token: &[u8]) -> bool {
 /// whose last coding isn't `chunked`, or one on HTTP/1.0, and two different `Content-Length`s are malformed, and a
 /// `Transfer-Encoding` beside a `Content-Length` frames the body and ends the connection after it.
 fn parse(buffer: &[u8], head: &mut Head) -> Parsed {
-    let mut headers = [httparse::EMPTY_HEADER; MAX_HEADERS];
+    let settings = settings();
+    let line = buffer.iter().position(|byte| *byte == b'\n').map_or(buffer.len(), |end| end + 1);
+    if line > settings.max_request_line_size {
+        return Parsed::LineTooLong;
+    }
+    let mut headers = vec![httparse::EMPTY_HEADER; settings.max_request_header_count];
     let mut request = httparse::Request::new(&mut headers);
     let length = match request.parse(buffer) {
         Ok(httparse::Status::Complete(length)) => length,
         Ok(httparse::Status::Partial) => {
-            return if buffer.len() > MAX_HEAD { Parsed::TooLarge } else { Parsed::Partial };
+            return if buffer.len() > settings.max_request_headers_total_size {
+                Parsed::TooLarge
+            } else {
+                Parsed::Partial
+            };
         }
         Err(httparse::Error::TooManyHeaders) => return Parsed::TooLarge,
         Err(_) => return Parsed::Malformed,
     };
-    if length > MAX_HEAD {
+    if length > settings.max_request_headers_total_size {
         return Parsed::TooLarge;
     }
     let base = buffer.as_ptr() as usize;
@@ -575,7 +644,7 @@ fn parse(buffer: &[u8], head: &mut Head) -> Parsed {
 }
 
 /// Where a chunked body's decoding stands: the offset of the next chunk's size line in the buffer, the body so far,
-/// its length, which goes on counting past MAX_BODY once the body is dropped, and whether it ended.
+/// its length, which goes on counting past `max-request-body-size` once the body is dropped, and whether it ended.
 struct Chunks {
     position: usize,
     body: Vec<u8>,
@@ -620,7 +689,7 @@ fn decode(buffer: &[u8], chunks: &mut Chunks) -> bool {
             return false;
         }
         chunks.length += size;
-        if chunks.length <= MAX_BODY {
+        if chunks.length <= settings().max_request_body_size {
             chunks.body.extend_from_slice(&rest[data..data + size]);
         }
         chunks.position += data + size + 2;
@@ -642,8 +711,27 @@ async fn read_more(stream: &TcpStream, buffer: &mut Vec<u8>) -> std::io::Result<
     }
 }
 
+/// Reads what the socket holds into `buffer`, as read_more does, unless `deadline` passes first: None then.
+async fn read_by(
+    stream: &TcpStream,
+    buffer: &mut Vec<u8>,
+    deadline: tokio::time::Instant,
+) -> std::io::Result<Option<usize>> {
+    tokio::time::timeout_at(deadline, read_more(stream, buffer)).await.ok().transpose()
+}
+
+/// Writes all of `bytes`, waiting for the socket to take more, at `min-response-data-rate` or faster: a client that
+/// reads slower gets a `TimedOut` error, which closes its connection.
+async fn write_all(stream: &TcpStream, bytes: &[u8]) -> std::io::Result<()> {
+    let deadline = settings().min_response_data_rate.deadline(tokio::time::Instant::now(), bytes.len());
+    match tokio::time::timeout_at(deadline, write_each(stream, bytes)).await {
+        Ok(written) => written,
+        Err(_) => Err(std::io::ErrorKind::TimedOut.into()),
+    }
+}
+
 /// Writes all of `bytes`, waiting for the socket to take more.
-async fn write_all(stream: &TcpStream, mut bytes: &[u8]) -> std::io::Result<()> {
+async fn write_each(stream: &TcpStream, mut bytes: &[u8]) -> std::io::Result<()> {
     while !bytes.is_empty() {
         stream.writable().await?;
         match stream.try_write(bytes) {
@@ -871,8 +959,10 @@ async fn serve(listener: tokio::net::TcpListener) {
 }
 
 /// Each HTTP/1.1 request of one connection, in order. Each request's body is collected whole before it runs, since the
-/// engine reads a form body whole as the request starts: past MAX_BODY it gets 413 and the app never runs. The bytes a
-/// response's writes left unsent go out before the next request is read.
+/// engine reads a form body whole as the request starts: past `max-request-body-size` it gets 413 and the app never runs. The bytes a
+/// response's writes left unsent go out before the next request is read. Each read waits until its stage's deadline:
+/// `keep-alive-timeout` before a request's first byte, `request-headers-timeout` from that byte to the head's end, and
+/// `min-request-body-data-rate` while the body arrives.
 async fn connection(stream: TcpStream, peer: &Peer) -> std::io::Result<()> {
     let mut buffer = Vec::with_capacity(16 * 1024);
     let mut head = Head {
@@ -887,6 +977,14 @@ async fn connection(stream: TcpStream, peer: &Peer) -> std::io::Result<()> {
     };
     let mut chunks = Chunks { position: 0, body: Vec::new(), length: 0, ended: false };
     loop {
+        if buffer.is_empty() {
+            let idle = tokio::time::Instant::now() + settings().keep_alive_timeout;
+            match read_by(&stream, &mut buffer, idle).await? {
+                None | Some(0) => return Ok(()),
+                Some(_) => {}
+            }
+        }
+        let head_deadline = tokio::time::Instant::now() + settings().request_headers_timeout;
         loop {
             match parse(&buffer, &mut head) {
                 Parsed::Complete => break,
@@ -895,16 +993,25 @@ async fn connection(stream: TcpStream, peer: &Peer) -> std::io::Result<()> {
                     refuse(&stream, StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE).await;
                     return Ok(());
                 }
+                Parsed::LineTooLong => {
+                    refuse(&stream, StatusCode::URI_TOO_LONG).await;
+                    return Ok(());
+                }
                 Parsed::Malformed => {
                     refuse(&stream, StatusCode::BAD_REQUEST).await;
                     return Ok(());
                 }
             }
-            if read_more(&stream, &mut buffer).await? == 0 {
-                return Ok(());
+            match read_by(&stream, &mut buffer, head_deadline).await? {
+                None => {
+                    refuse(&stream, StatusCode::REQUEST_TIMEOUT).await;
+                    return Ok(());
+                }
+                Some(0) => return Ok(()),
+                Some(_) => {}
             }
         }
-        let too_large = matches!(head.body, Body::Length(length) if length > MAX_BODY);
+        let too_large = matches!(head.body, Body::Length(length) if length > settings().max_request_body_size);
         if too_large {
             write_all(&stream, &refusal(StatusCode::PAYLOAD_TOO_LARGE)).await?;
             if head.continues {
@@ -913,9 +1020,16 @@ async fn connection(stream: TcpStream, peer: &Peer) -> std::io::Result<()> {
             // The body the peer is still sending, read and dropped, so the close doesn't reset the connection before
             // the peer reads the refusal.
             let Body::Length(length) = head.body else { return Ok(()) };
+            let started = tokio::time::Instant::now();
+            let mut drained = buffer.len().saturating_sub(head.length);
             let mut left = (head.length + length).saturating_sub(buffer.len());
             buffer.clear();
-            while left > 0 && read_more(&stream, &mut buffer).await? > 0 {
+            while left > 0 {
+                let deadline = settings().min_request_body_data_rate.deadline(started, drained);
+                if !matches!(read_by(&stream, &mut buffer, deadline).await?, Some(read) if read > 0) {
+                    return Ok(());
+                }
+                drained += buffer.len();
                 left = left.saturating_sub(buffer.len());
                 buffer.clear();
             }
@@ -925,11 +1039,19 @@ async fn connection(stream: TcpStream, peer: &Peer) -> std::io::Result<()> {
         if head.continues && has_body && !head.old {
             write_all(&stream, b"HTTP/1.1 100 Continue\r\n\r\n").await?;
         }
+        let body_started = tokio::time::Instant::now();
         let consumed = match head.body {
             Body::Length(length) => {
                 while buffer.len() < head.length + length {
-                    if read_more(&stream, &mut buffer).await? == 0 {
-                        return Ok(());
+                    let deadline =
+                        settings().min_request_body_data_rate.deadline(body_started, buffer.len() - head.length);
+                    match read_by(&stream, &mut buffer, deadline).await? {
+                        None => {
+                            refuse(&stream, StatusCode::REQUEST_TIMEOUT).await;
+                            return Ok(());
+                        }
+                        Some(0) => return Ok(()),
+                        Some(_) => {}
                     }
                 }
                 head.length + length
@@ -947,11 +1069,18 @@ async fn connection(stream: TcpStream, peer: &Peer) -> std::io::Result<()> {
                     if chunks.ended {
                         break;
                     }
-                    if read_more(&stream, &mut buffer).await? == 0 {
-                        return Ok(());
+                    let deadline =
+                        settings().min_request_body_data_rate.deadline(body_started, buffer.len() - head.length);
+                    match read_by(&stream, &mut buffer, deadline).await? {
+                        None => {
+                            refuse(&stream, StatusCode::REQUEST_TIMEOUT).await;
+                            return Ok(());
+                        }
+                        Some(0) => return Ok(()),
+                        Some(_) => {}
                     }
                 }
-                if chunks.length > MAX_BODY {
+                if chunks.length > settings().max_request_body_size {
                     write_all(&stream, &refusal(StatusCode::PAYLOAD_TOO_LARGE)).await?;
                     return Ok(());
                 }
@@ -1047,7 +1176,8 @@ fn stop_on_signal() -> std::io::Result<()> {
 
 const USAGE: &str = "usage: php-http <front controller> [--listen <address>]
 
-Serves the PHP# app whose front controller is <front controller> over HTTP/1.1 on <address>, 127.0.0.1:8080 by default.
+Serves the PHP# app whose front controller is <front controller> over HTTP/1.1 on <address>, else on the listen of
+mago.toml's [server] table, 127.0.0.1:8080 by default.
 A GET or HEAD of a path that names a file in the front controller's folder gets that file when its extension is a web
 type, such as .css, .js or .png. Every other request runs the front controller.
 SIGTERM or SIGINT stops it: it accepts no new connection, lets each request in flight finish within 30 s, then exits
@@ -1064,17 +1194,13 @@ fn main() -> ExitCode {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
     }
-    let address = match (listen.as_deref(), arguments.next(), arguments.next()) {
-        (None, None, None) => DEFAULT_LISTEN.to_owned(),
-        (Some("--listen"), Some(address), None) => address,
+    let listen = match (listen.as_deref(), arguments.next(), arguments.next()) {
+        (None, None, None) => None,
+        (Some("--listen"), Some(address), None) => Some(address),
         _ => {
             eprintln!("{usage}");
             return ExitCode::from(2);
         }
-    };
-    let Ok(address) = address.parse::<SocketAddr>() else {
-        eprintln!("php-http: {address} is no address to listen on, such as {DEFAULT_LISTEN}");
-        return ExitCode::from(2);
     };
     let script = match std::fs::canonicalize(&script) {
         Ok(script) => {
@@ -1105,6 +1231,23 @@ fn main() -> ExitCode {
         }
         http_engine_init();
     }
+    // SAFETY: http_sapi_init found the project's .sharp folder, whose path lives as long as the process.
+    let compiled = unsafe { CStr::from_ptr(http_compiled_folder()) };
+    let path = Path::new(OsStr::from_bytes(compiled.to_bytes())).join("current/server.json");
+    let read = std::fs::read(&path).map_err(|error| error.to_string());
+    let settings =
+        match read.and_then(|bytes| serde_json::from_slice::<Settings>(&bytes).map_err(|error| error.to_string())) {
+            Ok(settings) => SETTINGS.get_or_init(|| settings),
+            Err(error) => {
+                eprintln!("php-http: {}: {error}: run vendor/bin/mago compile", path.display());
+                return ExitCode::FAILURE;
+            }
+        };
+    let address = listen.unwrap_or_else(|| settings.listen.clone());
+    let Ok(address) = address.parse::<SocketAddr>() else {
+        eprintln!("php-http: {address} is no address to listen on, such as 127.0.0.1:8080");
+        return ExitCode::from(2);
+    };
     let listener = match listener(address) {
         Ok(listener) => listener,
         Err(error) => {
@@ -1121,6 +1264,7 @@ fn main() -> ExitCode {
             unsafe { http_worker_start() };
         })
         .enable_io()
+        .enable_time()
         .build();
     let Ok(runtime) = runtime else {
         eprintln!("php-http: the server's runtime failed to start");
@@ -1137,4 +1281,142 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     std::process::exit(finish_in_flight(Instant::now()))
+}
+
+/// The connection's deadlines, each on tokio's paused clock, which a test advances by hand, so no test waits for real
+/// seconds. The client is a plain non-blocking socket, whose reads never let the runtime move the clock itself.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs `test` on a runtime whose clock moves only as the test advances it.
+    fn paused(test: impl Future<Output = ()>) {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build();
+        runtime.expect("a runtime").block_on(test);
+    }
+
+    /// The settings `mago compile` writes for a `[server]` table that sets none.
+    const DEFAULTS: &str = r#"{"listen": "127.0.0.1:8080", "max-request-body-size": 30000000,
+        "max-request-headers-total-size": 32768, "max-request-header-count": 100, "max-request-line-size": 8192,
+        "keep-alive-timeout": 130, "request-headers-timeout": 30, "min-request-body-data-rate": 240,
+        "min-response-data-rate": 240, "request-timeout": null}"#;
+
+    /// A connection `connection` serves with [`DEFAULTS`], and the client's end of it.
+    fn connected() -> (std::net::TcpStream, tokio::task::JoinHandle<()>) {
+        SETTINGS.get_or_init(|| serde_json::from_str(DEFAULTS).expect("the default settings"));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a listener");
+        let client = std::net::TcpStream::connect(listener.local_addr().expect("its address")).expect("a connection");
+        client.set_nonblocking(true).expect("a non-blocking client");
+        let (server, _) = listener.accept().expect("the server's end");
+        server.set_nonblocking(true).expect("a non-blocking server");
+        let server = TcpStream::from_std(server).expect("the server's end on the runtime");
+        let peer = Peer { remote_addr: text("127.0.0.1"), remote_port: text("1"), server_port: Arc::from(c"80") };
+        let served = tokio::spawn(async move {
+            let _ = connection(server, &peer).await;
+        });
+        (client, served)
+    }
+
+    /// Moves the clock `seconds` ahead, then lets the server run what came due.
+    async fn advance(seconds: u64) {
+        tokio::time::advance(Duration::from_secs(seconds)).await;
+        for _ in 0..16 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// What the server sent the client so far, and whether it closed the connection.
+    fn received(client: &mut std::net::TcpStream) -> (String, bool) {
+        let mut bytes = Vec::new();
+        let mut chunk = [0; 16 * 1024];
+        loop {
+            match client.read(&mut chunk) {
+                Ok(0) => return (String::from_utf8_lossy(&bytes).into_owned(), true),
+                Ok(read) => bytes.extend_from_slice(&chunk[..read]),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    return (String::from_utf8_lossy(&bytes).into_owned(), false);
+                }
+                Err(_) => return (String::from_utf8_lossy(&bytes).into_owned(), true),
+            }
+        }
+    }
+
+    fn status_line(received: &str) -> &str {
+        received.lines().next().unwrap_or_default()
+    }
+
+    #[test]
+    fn an_idle_connection_closes_after_130_seconds() {
+        paused(async {
+            let (mut client, _served) = connected();
+            advance(0).await;
+
+            advance(129).await;
+            let before = received(&mut client);
+            advance(2).await;
+            let after = received(&mut client);
+
+            assert_eq!(before, (String::new(), false));
+            assert_eq!(after, (String::new(), true));
+        });
+    }
+
+    #[test]
+    fn a_head_not_complete_after_30_seconds_answers_408() {
+        paused(async {
+            let (mut client, _served) = connected();
+            client.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n").expect("half a head is sent");
+            advance(0).await;
+
+            advance(29).await;
+            let before = received(&mut client);
+            advance(2).await;
+            let (after, closed) = received(&mut client);
+
+            assert_eq!(before, (String::new(), false));
+            assert_eq!((status_line(&after), closed), ("HTTP/1.1 408 Request Timeout", true));
+        });
+    }
+
+    /// 2,400 bytes of a 100,000-byte body are 240 bytes a second for 10 s.
+    #[test]
+    fn a_body_slower_than_240_bytes_a_second_answers_408() {
+        paused(async {
+            let (mut client, _served) = connected();
+            let head = "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 100000\r\n\r\n";
+            client.write_all(format!("{head}{}", "x".repeat(2400)).as_bytes()).expect("the start of a body is sent");
+            advance(0).await;
+
+            advance(9).await;
+            let before = received(&mut client);
+            advance(2).await;
+            let (after, closed) = received(&mut client);
+
+            assert_eq!(before, (String::new(), false));
+            assert_eq!((status_line(&after), closed), ("HTTP/1.1 408 Request Timeout", true));
+        });
+    }
+
+    /// A 32 MiB file, past what the sockets' buffers hold, sent to a client that reads none of it: 240 bytes a second
+    /// of it take 139,810 s.
+    #[test]
+    fn a_reader_slower_than_240_bytes_a_second_is_closed() {
+        let folder = std::env::temp_dir().join(format!("php-http-slow-reader-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("the served folder");
+        std::fs::write(folder.join("large.txt"), vec![b'y'; 32 * 1024 * 1024]).expect("the served file");
+        FOLDER.set(folder.canonicalize().expect("the served folder")).expect("no other test serves files");
+        paused(async {
+            let (mut client, served) = connected();
+            client.write_all(b"GET /large.txt HTTP/1.1\r\nHost: localhost\r\n\r\n").expect("the request is sent");
+            advance(0).await;
+
+            advance(139_800).await;
+            let open_before = !served.is_finished();
+            advance(20).await;
+            let open_after = !served.is_finished();
+
+            assert_eq!((open_before, open_after), (true, false));
+        });
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 }

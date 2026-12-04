@@ -16,6 +16,7 @@
 #include <stdbool.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 /* The engine's own header, from the source tree, which build.rs adds: make installs no header of ext/sharp. */
 #include "php_sharp.h"
 
@@ -69,6 +70,8 @@ static __thread zend_string *front_class;
 static char *script_filename;
 static char *script_name;
 static char *autoload;
+/* The project's .sharp folder, the one autoload is in. */
+static char *compiled_folder;
 
 static struct {
   zend_string *request_method, *request_uri, *query_string, *server_protocol, *remote_addr, *remote_port,
@@ -480,9 +483,46 @@ static int worker_request_startup(void) {
   return retval;
 }
 
+/* One INI setting the request changed back at its configured value, as zend_ini_deactivate's
+ * zend_restore_ini_entry_cb sets it, which holds its zend_try in a function of its own, so no setjmp frame holds the
+ * caller's loop. Restoring goes on when on_modify bails out, as zend_restore_ini_entry_cb's does. */
+static void restore_ini_entry(zend_ini_entry *ini_entry) {
+  if (!ini_entry->modified) {
+    return;
+  }
+  if (ini_entry->on_modify) {
+    zend_try {
+      ini_entry->on_modify(ini_entry, ini_entry->orig_value, ini_entry->mh_arg1, ini_entry->mh_arg2,
+                           ini_entry->mh_arg3, ZEND_INI_STAGE_DEACTIVATE);
+    }
+    zend_end_try();
+  }
+  if (ini_entry->value != ini_entry->orig_value) {
+    zend_string_release(ini_entry->value);
+  }
+  ini_entry->value = ini_entry->orig_value;
+  ini_entry->modifiable = ini_entry->orig_modifiable;
+  ini_entry->modified = 0;
+  ini_entry->orig_value = NULL;
+  ini_entry->orig_modifiable = 0;
+}
+
+/* Each INI setting the request changed back at its configured value, then the table of changed settings emptied and
+ * kept, so the worker's next request that changes one, as each request's first silenced call does, finds the table
+ * allocated. */
+static void restore_ini_entries(void) {
+  if (!EG(modified_ini_directives)) {
+    return;
+  }
+  zend_ini_entry *ini_entry;
+  ZEND_HASH_MAP_FOREACH_PTR(EG(modified_ini_directives), ini_entry) { restore_ini_entry(ini_entry); }
+  ZEND_HASH_FOREACH_END();
+  zend_hash_clean(EG(modified_ini_directives));
+}
+
 /* frankenphp_worker_request_shutdown, with each INI setting the request changed back at its configured value, as
- * php_request_shutdown's zend_ini_deactivate sets them, and each putenv() undone. A memory limit the request's memory
- * still exceeds is skipped at that stage, which leaves it to the memory manager's shutdown, so it is set here. */
+ * restore_ini_entries sets them, and each putenv() undone. A memory limit the request's memory still exceeds is skipped
+ * at that stage, which leaves it to the memory manager's shutdown, so it is set here. */
 static void worker_request_shutdown(void) {
   php_call_shutdown_functions();
   zend_try { php_output_end_all(); }
@@ -499,7 +539,7 @@ static void worker_request_shutdown(void) {
   zend_try { sapi_deactivate(); }
   zend_end_try();
   free_request_context();
-  zend_ini_deactivate();
+  restore_ini_entries();
   zend_set_memory_limit(PG(memory_limit));
   /* basic_functions.c's request shutdown, whose destructor of each entry undoes a putenv() of the request, so the
    * next request, on any worker, sees the environment the server started with. */
@@ -509,14 +549,19 @@ static void worker_request_shutdown(void) {
 }
 
 /* The server's INI defaults, as sapi_cli_ini_defaults sets display_errors, which an INI file can still override:
- * expose_php off, and post_max_size 0, no limit, since the server answers a body past its own limit with 413 before the
- * app runs, so that limit is the one a body meets. */
+ * expose_php off; post_max_size 0, no limit, since the server answers a body past its own limit with 413 before the
+ * app runs, so that limit is the one a body meets; and each error report logged, with no error_log, to stderr through
+ * the embed SAPI's log_message, and never displayed in a response. */
 static void http_ini_defaults(HashTable *configuration_hash) {
   zval value;
   ZVAL_NEW_STR(&value, zend_string_init("0", 1, 1));
   zend_hash_str_update(configuration_hash, "expose_php", sizeof("expose_php") - 1, &value);
   ZVAL_NEW_STR(&value, zend_string_init("0", 1, 1));
   zend_hash_str_update(configuration_hash, "post_max_size", sizeof("post_max_size") - 1, &value);
+  ZVAL_NEW_STR(&value, zend_string_init("0", 1, 1));
+  zend_hash_str_update(configuration_hash, "display_errors", sizeof("display_errors") - 1, &value);
+  ZVAL_NEW_STR(&value, zend_string_init("1", 1, 1));
+  zend_hash_str_update(configuration_hash, "log_errors", sizeof("log_errors") - 1, &value);
 }
 
 /* Runs the front controller's program, spec section 27, inside this function's frame, which the unwind exit of a
@@ -558,6 +603,7 @@ int http_sapi_init(const char *script) {
     snprintf(autoload, length, "%.*s/.sharp/autoload.php", (int)folder, script);
     struct stat status;
     if (stat(autoload, &status) == 0) {
+      compiled_folder = strndup(autoload, length - sizeof("/autoload.php"));
       return SUCCESS;
     }
     free(autoload);
@@ -568,9 +614,41 @@ int http_sapi_init(const char *script) {
   return FAILURE;
 }
 
-/* After php_embed_init: the fetch handler on every opcode that reads or writes a variable by name, and the name a
- * trace gives the front controller's frame. */
+/* A whole number of bytes `text` spells, or 0 when it spells none. */
+static size_t bytes_of(const char *text) {
+  if (!text || *text < '0' || *text > '9') {
+    return 0;
+  }
+  char *end;
+  unsigned long long bytes = strtoull(text, &end, 10);
+  return *end == '\0' || *end == '\n' ? (size_t)bytes : 0;
+}
+
+/* The memory every worker shares: PHP_HTTP_MEMORY_LIMIT bytes when it is set, else three quarters of the container's
+ * limit, cgroup v2's memory.max, when it holds a number, else three quarters of the machine's memory: the quarter left
+ * holds the engine's own allocations, which no heap counts, and the system's. */
+static size_t memory_budget(void) {
+  size_t bytes = bytes_of(getenv("PHP_HTTP_MEMORY_LIMIT"));
+  if (bytes) {
+    return bytes;
+  }
+  FILE *limit = fopen("/sys/fs/cgroup/memory.max", "r");
+  if (limit) {
+    char text[32] = {0};
+    bytes = fgets(text, sizeof(text), limit) ? bytes_of(text) : 0;
+    fclose(limit);
+    if (bytes) {
+      return bytes / 4 * 3;
+    }
+  }
+  return (size_t)sysconf(_SC_PHYS_PAGES) * (size_t)sysconf(_SC_PAGESIZE) / 4 * 3;
+}
+
+/* After php_embed_init and before the first worker starts: the process's memory budget, which takes the place of
+ * memory_limit, so a request past it ends alone and no heap's hard limit ends the process; the fetch handler on every
+ * opcode that reads or writes a variable by name; and the name a trace gives the front controller's frame. */
 void http_engine_init(void) {
+  zend_mm_set_process_budget(memory_budget());
   const uint8_t fetches[] = {ZEND_FETCH_R, ZEND_FETCH_W, ZEND_FETCH_RW, ZEND_FETCH_IS, ZEND_FETCH_UNSET, ZEND_FETCH_FUNC_ARG};
   for (size_t i = 0; i < sizeof(fetches); i++) {
     zend_set_user_opcode_handler(fetches[i], fetch_auto_global);
@@ -663,6 +741,9 @@ static bool open_request(void) {
   return opened;
 }
 
+/* The project's .sharp folder, whose `current` link names the build the server runs. */
+const char *http_compiled_folder(void) { return compiled_folder; }
+
 /* An empty response of `status`. */
 static void respond_empty(http_response *response, int status) {
   response->status = status;
@@ -683,10 +764,11 @@ bool http_worker_start(void) {
 
 /* One HTTP request: the worker's PHP request started first when it isn't open, the last request's superglobals
  * released, the request's startup, the front controller's main in a scope of its own, spec section 32, then the
- * request's shutdown. An exit, an uncaught throw, a fatal error or the memory limit ends the worker's PHP request, so
+ * request's shutdown. An exit, an uncaught throw, a fatal error or the memory budget ends the worker's PHP request, so
  * the next request starts a new one and finds clean state. The response is what the request sent, or a 500 when such
- * an end sent nothing, or when the worker's PHP request fails to start. Returns whether the worker's PHP request is
- * open after it. */
+ * an end sent nothing, or when the worker's PHP request fails to start. A panic, the uncaught throw, fatal error or
+ * memory budget that ends a program with 101 as spec section 27 says, answers 500 with an empty body unless the request
+ * flushed its response, and its report goes to stderr only. Returns whether the worker's PHP request is open after it. */
 bool http_handle(const http_request *request, http_response *response) {
   if (!request_open) {
     request_open = open_request();
@@ -698,6 +780,7 @@ bool http_handle(const http_request *request, http_response *response) {
   current_request = request;
   response_status = 200;
   response_flushed = false;
+  EG(exit_status) = 0;
   if (worker_request_startup() == FAILURE) {
     current_request = NULL;
     respond_empty(response, 500);
@@ -722,6 +805,7 @@ bool http_handle(const http_request *request, http_response *response) {
   zend_catch { ended = true; }
   zend_end_try();
 
+  bool panicked = ended && EG(exit_status) == 101;
   if (ended) {
     if (EG(exception)) {
       zend_clear_exception();
@@ -733,6 +817,9 @@ bool http_handle(const http_request *request, http_response *response) {
     worker_request_shutdown();
   }
 
+  if (panicked && !response_flushed && response_body.s) {
+    ZSTR_LEN(response_body.s) = 0;
+  }
   smart_str_0(&response_headers);
   smart_str_0(&response_body);
   bool sent = response_flushed || (response_body.s && ZSTR_LEN(response_body.s) > 0);

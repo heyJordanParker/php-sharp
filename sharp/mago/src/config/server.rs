@@ -1,0 +1,57 @@
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde::Serialize;
+
+/// The `[server]` table: the address php-http listens on and the limits it serves with. `mago compile` writes it, each
+/// default filled in, as `server.json` into the build it publishes, which php-http reads as it starts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, rename_all = "kebab-case", deny_unknown_fields)]
+pub struct ServerConfiguration {
+    /// The address php-http listens on, which its `--listen` flag overrides.
+    pub listen: String,
+
+    /// The largest request body, in bytes: past it, 413.
+    pub max_request_body_size: u64,
+
+    /// The most bytes a request's head holds: past it, 431.
+    pub max_request_headers_total_size: u64,
+
+    /// The most header fields a request's head holds: past it, 431.
+    pub max_request_header_count: u64,
+
+    /// The most bytes a request line holds: past it, 414.
+    pub max_request_line_size: u64,
+
+    /// How long, in seconds, a connection waits for its next request's first byte before it closes.
+    pub keep_alive_timeout: u64,
+
+    /// How long, in seconds, a request's head may take to arrive from its first byte: slower, 408.
+    pub request_headers_timeout: u64,
+
+    /// The slowest a request's body may arrive, in bytes a second, after a grace of 5 seconds: slower, 408.
+    pub min_request_body_data_rate: u64,
+
+    /// The slowest a client may read a response, in bytes a second, after a grace of 5 seconds: slower, its connection
+    /// closes.
+    pub min_response_data_rate: u64,
+
+    /// How long, in seconds, a request may run, none when no limit applies.
+    pub request_timeout: Option<u64>,
+}
+
+impl Default for ServerConfiguration {
+    fn default() -> Self {
+        Self {
+            listen: "127.0.0.1:8080".to_owned(),
+            max_request_body_size: 30_000_000,
+            max_request_headers_total_size: 32 * 1024,
+            max_request_header_count: 100,
+            max_request_line_size: 8 * 1024,
+            keep_alive_timeout: 130,
+            request_headers_timeout: 30,
+            min_request_body_data_rate: 240,
+            min_response_data_rate: 240,
+            request_timeout: None,
+        }
+    }
+}

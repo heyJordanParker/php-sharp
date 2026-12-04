@@ -6,13 +6,14 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-/// A php-http process, stopped when the test ends.
+/// A php-http process, stopped when the test ends, and what it wrote to stderr so far.
 struct Server {
     child: Child,
     address: String,
+    stderr: Arc<Mutex<String>>,
 }
 
 /// What a request got back.
@@ -32,20 +33,38 @@ impl Reply {
 impl Server {
     /// php-http on the suite's front controller.
     fn start() -> Self {
-        Self::serving(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/Front.sharp")))
+        Self::with_environment(&[])
     }
 
-    /// php-http on the front controller `front`, on a free port it binds itself, once it accepts connections: the address
-    /// of the `Now listening on:` line it prints first, within 30 s, the time a debug engine takes to start.
-    fn serving(front: &Path) -> Self {
+    /// php-http on the suite's front controller, with `variables` set.
+    fn with_environment(variables: &[(&str, &str)]) -> Self {
+        let front = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/Front.sharp"));
+        Self::serving(front, variables)
+    }
+
+    /// php-http on the front controller `front`, with `variables` set, on a free port it binds itself, once it accepts
+    /// connections: the address of the `Now listening on:` line it prints first, within 30 s, the time a debug engine
+    /// takes to start.
+    fn serving(front: &Path, variables: &[(&str, &str)]) -> Self {
         let binary = std::env::var("PHP_HTTP").expect("PHP_HTTP names the php-http binary under test");
         let child = Command::new(binary)
             .arg(front)
             .args(["--listen", "127.0.0.1:0"])
+            .envs(variables.iter().copied())
             .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()
             .expect("php-http starts");
-        let mut server = Self { child, address: String::new() };
+        let mut server = Self { child, address: String::new(), stderr: Arc::default() };
+        let mut errors = BufReader::new(server.child.stderr.take().expect("php-http's standard error"));
+        let written = Arc::clone(&server.stderr);
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            while errors.read_line(&mut line).is_ok_and(|read| read > 0) {
+                written.lock().expect("the stderr buffer").push_str(&line);
+                line.clear();
+            }
+        });
         let mut output = BufReader::new(server.child.stdout.take().expect("php-http's standard output"));
         let (sender, receiver) = mpsc::channel();
         std::thread::spawn(move || {
@@ -58,6 +77,18 @@ impl Server {
         server.address =
             address.unwrap_or_else(|| panic!("php-http's first line names its address: {line:?}")).to_owned();
         server
+    }
+
+    /// Whether php-http writes `text` to stderr within 10 s, polled each 10 ms.
+    fn writes_to_stderr(&self, text: &str) -> bool {
+        let ceiling = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < ceiling {
+            if self.stderr.lock().expect("the stderr buffer").contains(text) {
+                return true;
+            }
+            std::thread::park_timeout(Duration::from_millis(10));
+        }
+        false
     }
 
     /// One GET of `target` with `headers`, on a connection of its own.
@@ -359,7 +390,7 @@ fn a_worker_that_cannot_start_answers_500_and_serves_after_a_good_compile() {
     );
     // The front controller implements Greets, so its file loads Greets, which changed since the compile.
     project.write("app/Greets.sharp", &format!("{GREETS}\n// edited\n"));
-    let server = Server::serving(&project.root.join("app/Index.sharp"));
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
 
     let refused = server.get("/", &[]);
     project.compile();
@@ -367,6 +398,46 @@ fn a_worker_that_cannot_start_answers_500_and_serves_after_a_good_compile() {
 
     assert_eq!((refused.status, refused.body.as_str()), (500, ""));
     assert_eq!((served.status, served.body.as_str()), (200, "Hello from Index"));
+}
+
+/// A project whose front controller answers "Hello", compiled with `server`, the `[server]` table of its mago.toml.
+fn project_serving_with(name: &str, server: &str) -> Project {
+    let project = Project::new(
+        name,
+        &[(
+            "app/Index.sharp",
+            "namespace App;\n\nimport Sharp.IO.Console;\n\npublic class Index\n{\n    \
+             public Index(private Console console) { }\n\n    \
+             public void main()\n    {\n        this.console.write(\"Hello\");\n    }\n}\n",
+        )],
+    );
+    project.write("mago.toml", &format!("[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[server]\n{server}"));
+    project.compile();
+    project
+}
+
+#[test]
+fn a_server_table_sets_the_limits_php_http_serves_with() {
+    let project = project_serving_with("request-line", "max-request-line-size = 100\n");
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+
+    let long = server.get(&format!("/?{}", "a".repeat(200)), &[]);
+    let short = server.get("/", &[]);
+
+    assert_eq!(long.status, 414);
+    assert_eq!((short.status, short.body.as_str()), (200, "Hello"));
+}
+
+/// The table's address is the port Unix keeps for root, which php-http can't take, so it serves only on the flag's.
+#[test]
+fn the_listen_flag_overrides_the_server_table_s_listen() {
+    let project = project_serving_with("listen", "listen = \"127.0.0.1:1\"\n");
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+
+    let served = server.get("/", &[]);
+
+    assert_ne!(server.address, "127.0.0.1:1");
+    assert_eq!((served.status, served.body.as_str()), (200, "Hello"));
 }
 
 #[test]
@@ -461,8 +532,40 @@ fn a_fatal_error_ends_only_its_request() {
 }
 
 #[test]
-fn the_memory_limit_ends_only_its_request() {
-    ends_only_its_request("memory", 500, "");
+fn a_throw_after_writing_answers_500_with_an_empty_body() {
+    ends_only_its_request("write-then-throw", 500, "");
+}
+
+#[test]
+fn a_fatal_error_answers_500_with_an_empty_body() {
+    let server = Server::start();
+
+    let reply = server.get("/?do=fatal", &[]);
+
+    assert_eq!((reply.status, reply.body.as_str()), (500, ""));
+    assert!(server.writes_to_stderr("stopped"), "{}", server.stderr.lock().expect("the stderr buffer"));
+}
+
+/// Each `grow` request adds to a list until the process holds more than its 64 MiB budget.
+#[test]
+fn a_request_past_the_memory_budget_answers_500_and_the_server_keeps_serving() {
+    let mut server = Server::with_environment(&[("PHP_HTTP_MEMORY_LIMIT", "67108864")]);
+
+    for round in 0..10 {
+        let grown = server.get("/?do=grow", &[]);
+        let next = server.get("/?do=show&name=next", &[]);
+
+        assert_eq!((grown.status, grown.body.as_str()), (500, ""), "round {round}");
+        assert_eq!(next.status, 200, "round {round}");
+        assert!(next.body.starts_with("name: next\n"), "round {round}: {}", next.body);
+    }
+
+    assert!(
+        server.writes_to_stderr("Allowed memory size of 67108864 bytes exhausted"),
+        "{}",
+        server.stderr.lock().expect("the stderr buffer")
+    );
+    assert!(server.child.try_wait().expect("php-http's state").is_none(), "php-http is still running");
 }
 
 #[test]
@@ -688,14 +791,26 @@ fn a_head_of_more_than_100_headers_gets_431_and_the_connection_closes() {
 }
 
 #[test]
-fn a_head_past_400_kib_gets_431_and_the_connection_closes() {
+fn a_head_past_32_kib_answers_431() {
     let server = Server::start();
-    let long = "x".repeat(600 * 1024);
+    let long = "x".repeat(40 * 1024);
     let mut reader = send(&server, format!("GET / HTTP/1.1\r\nHost: localhost\r\nX-Long: {long}\r\n\r\n").as_bytes());
 
     let reply = read_reply(&mut reader);
 
     assert_eq!(reply.status, 431);
+    assert!(closed(&mut reader), "the connection stays open");
+}
+
+#[test]
+fn a_request_line_past_8_kib_answers_414() {
+    let server = Server::start();
+    let query = "x".repeat(9 * 1024);
+    let mut reader = send(&server, format!("GET /?q={query} HTTP/1.1\r\nHost: localhost\r\n\r\n").as_bytes());
+
+    let reply = read_reply(&mut reader);
+
+    assert_eq!(reply.status, 414);
     assert!(closed(&mut reader), "the connection stays open");
 }
 
@@ -817,6 +932,19 @@ fn a_requests_ini_settings_end_with_it() {
     let settings = |body: &str| body.split_once(": ").map(|(_, settings)| settings.to_owned());
     assert!(bodies.iter().any(|body| !body.starts_with("visit 1:")), "{bodies:?}");
     assert!(bodies.iter().all(|body| settings(body) == settings(&bodies[0])), "{bodies:?}");
+}
+
+/// A silenced call lowers `error_reporting` while it runs, and the request's end puts back the level the next request
+/// starts with.
+#[test]
+fn a_silenced_call_leaves_the_next_request_s_error_reporting_as_configured() {
+    let server = Server::start();
+
+    let replies = server.get_each(&["/?do=level", "/?do=silence", "/?do=level"]);
+
+    assert!(replies[0].body.starts_with("error_reporting "), "{:?}", replies[0].body);
+    assert_eq!(replies[1].body, "missingdisposed\n");
+    assert_eq!(replies[2].body, replies[0].body);
 }
 
 #[test]
