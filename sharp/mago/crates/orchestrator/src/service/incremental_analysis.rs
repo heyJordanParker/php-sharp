@@ -508,11 +508,9 @@ pub fn saved_call_targets(
         return Ok(None);
     };
     let bytes = objects.read_blob(id).map_err(not_read)?;
-    let (owner, _) = bincode::serde::decode_from_slice::<Option<(FileId, SavedCallTargets, [u8; 16])>, _>(
-        &bytes,
-        bincode::config::standard(),
-    )
-    .map_err(|error| OrchestratorError::General(format!("The analysis's part of {file} does not decode: {error}.")))?;
+    let owner = decode_part::<Option<(FileId, SavedCallTargets, [u8; 16])>>(&bytes).map_err(|error| {
+        OrchestratorError::General(format!("The analysis's part of {file} does not decode: {error}."))
+    })?;
 
     Ok(owner.map(|(_, call_targets, content_hash)| (content_hash, call_targets)))
 }
@@ -525,6 +523,37 @@ pub fn saved_call_targets(
 fn encode(value: &impl serde::Serialize) -> Result<Vec<u8>, OrchestratorError> {
     bincode::serde::encode_to_vec(value, bincode::config::standard())
         .map_err(|error| OrchestratorError::General(format!("The state of the analysis does not encode: {error}.")))
+}
+
+/// The bytes of a part's blob: the table of the distinct words `part` holds, then `part` with each word as its index in
+/// that table, so a restore interns each word of a part once.
+///
+/// # Errors
+///
+/// Returns [`OrchestratorError`] when `part` does not encode.
+fn encode_part(part: &impl serde::Serialize) -> Result<Vec<u8>, OrchestratorError> {
+    let (contents, words) = Word::with_indexes(|| encode(part));
+    let mut bytes = encode(&words)?;
+    bytes.extend(contents?);
+
+    Ok(bytes)
+}
+
+/// The value at the start of a part's blob that [`encode_part`] wrote as `bytes`.
+///
+/// # Errors
+///
+/// Returns the error of decoding the table or the value.
+fn decode_part<T>(bytes: &[u8]) -> Result<T, bincode::error::DecodeError>
+where
+    T: serde::de::DeserializeOwned,
+{
+    let (words, read) = bincode::serde::decode_from_slice::<Vec<Word>, _>(bytes, bincode::config::standard())?;
+    let (value, _) = Word::with_table(words, || {
+        bincode::serde::decode_from_slice::<T, _>(&bytes[read..], bincode::config::standard())
+    })?;
+
+    Ok(value)
 }
 
 /// The error of an object of an analysis's tree that `error` kept from being written.
@@ -1573,7 +1602,7 @@ impl IncrementalAnalysisService {
                             }
                             _ => None,
                         };
-                        let blob = encode(&(&head, &part, &hosted_part))?;
+                        let blob = encode_part(&(&head, &part, &hosted_part))?;
 
                         (batch.write_blob(&blob).map_err(not_stored)?, hosted_part.and(hosted_entries), true)
                     }
@@ -1893,8 +1922,7 @@ impl IncrementalAnalysisService {
             .into_par_iter()
             .map(|(name, id)| {
                 let bytes = objects.read_blob(id).ok()?;
-                let (blob, _) =
-                    bincode::serde::decode_from_slice::<PartBlob, _>(&bytes, bincode::config::standard()).ok()?;
+                let blob = decode_part::<PartBlob>(&bytes).ok()?;
 
                 Some((name, id, blob))
             })
@@ -5967,6 +5995,29 @@ mod tests {
     }
 
     #[test]
+    fn a_stored_part_holds_each_of_its_words_once() {
+        let db = make_database(vec![(
+            "src/a.php",
+            "<?php\nclass Value {\n    public function first(Value $value): Value { return $value; }\n    public function second(Value $value): Value { return $value; }\n}\n",
+        )]);
+        let mut service = make_service(&db);
+        service.analyze().expect("the analysis runs");
+        let store = tempfile::tempdir().unwrap();
+        let objects = Objects::at(store.path());
+        let root = service.persist(b"key", 0, &objects).expect("the state is stored").expect("the service holds state");
+        let tree = objects.read_tree(root).expect("the tree reads");
+        let (_, id) = tree.get(&part_name(FileId::new(b"src/a.php"))).expect("the tree holds the file's part");
+        let stored = objects.read_blob(id).expect("the part reads");
+
+        let (words, _) = bincode::serde::decode_from_slice::<Vec<Word>, _>(&stored, bincode::config::standard())
+            .expect("the part's table decodes");
+
+        assert_eq!(words.iter().filter(|word| word.as_bytes() == b"Value").count(), 1);
+        assert_eq!(words.iter().collect::<HashSet<_>>().len(), words.len());
+        decode_part::<PartBlob>(&stored).unwrap();
+    }
+
+    #[test]
     fn a_stored_part_encodes_to_the_same_bytes_again_and_after_it_is_decoded() {
         use std::fmt::Write;
 
@@ -5998,10 +6049,9 @@ mod tests {
             ![STATE, REFERENCES, EFFECT_SUMMARIES, EFFECTS, REACH, USE_FINDINGS, REACHED_FILES].contains(name)
         }) {
             let stored = objects.read_blob(id).expect("the part reads");
-            let (part, _) = bincode::serde::decode_from_slice::<PartBlob, _>(&stored, bincode::config::standard())
-                .expect("the part decodes");
-            let once = encode(&part).expect("the part encodes");
-            let twice = encode(&part).expect("the part encodes");
+            let part = decode_part::<PartBlob>(&stored).expect("the part decodes");
+            let once = encode_part(&part).expect("the part encodes");
+            let twice = encode_part(&part).expect("the part encodes");
             if once != stored || twice != stored {
                 differing.push(String::from_utf8_lossy(name).into_owned());
             }

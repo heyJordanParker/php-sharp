@@ -173,6 +173,70 @@ impl AsRef<[u8]> for Word {
     }
 }
 
+/// The table a `Word` serializes through on this thread, while [`Word::with_indexes`] or [`Word::with_table`] runs.
+#[cfg(feature = "serde")]
+enum Table {
+    /// Each `Word` serializes as its index among the distinct words met so far, in the order first met.
+    Written { indexes: mago_hash::HashMap<Word, usize>, words: Vec<Word> },
+    /// Each `Word` deserializes from its index among these words.
+    Read(Vec<Word>),
+}
+
+#[cfg(feature = "serde")]
+std::thread_local! {
+    static TABLE: std::cell::RefCell<Option<Table>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Takes the thread's table down when the closure it serves returns or unwinds.
+#[cfg(feature = "serde")]
+struct Installed;
+
+#[cfg(feature = "serde")]
+impl Installed {
+    fn new(table: Table) -> Installed {
+        TABLE.with_borrow_mut(|installed| *installed = Some(table));
+
+        Installed
+    }
+
+    fn take(self) -> Option<Table> {
+        TABLE.with_borrow_mut(Option::take)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl Drop for Installed {
+    fn drop(&mut self) {
+        TABLE.with_borrow_mut(|installed| *installed = None);
+    }
+}
+
+#[cfg(feature = "serde")]
+impl Word {
+    /// Runs `encode`, in which each `Word` serializes as its index in a table of the distinct words it met, in the
+    /// order first met, and returns what `encode` returned with that table. [`Word::with_table`] reads it back.
+    pub fn with_indexes<T>(encode: impl FnOnce() -> T) -> (T, Vec<Word>) {
+        let installed = Installed::new(Table::Written { indexes: mago_hash::HashMap::default(), words: Vec::new() });
+        let value = encode();
+        let words = match installed.take() {
+            Some(Table::Written { words, .. }) => words,
+            _ => Vec::new(),
+        };
+
+        (value, words)
+    }
+
+    /// Runs `decode`, in which each `Word` deserializes from its index in `words`, the table
+    /// [`Word::with_indexes`] gave.
+    pub fn with_table<T>(words: Vec<Word>, decode: impl FnOnce() -> T) -> T {
+        let installed = Installed::new(Table::Read(words));
+        let value = decode();
+        drop(installed);
+
+        value
+    }
+}
+
 #[cfg(feature = "serde")]
 impl serde::Serialize for Word {
     #[inline]
@@ -180,7 +244,17 @@ impl serde::Serialize for Word {
     where
         S: serde::Serializer,
     {
-        ser.serialize_bytes(self.as_bytes())
+        let index = TABLE.with_borrow_mut(|table| match table {
+            Some(Table::Written { indexes, words }) => Some(*indexes.entry(*self).or_insert_with(|| {
+                words.push(*self);
+                words.len() - 1
+            })),
+            _ => None,
+        });
+        match index {
+            Some(index) => ser.serialize_u64(index as u64),
+            None => ser.serialize_bytes(self.as_bytes()),
+        }
     }
 }
 
@@ -190,6 +264,17 @@ impl<'de> serde::Deserialize<'de> for Word {
     where
         D: serde::Deserializer<'de>,
     {
+        if TABLE.with_borrow(|table| matches!(table, Some(Table::Read(_)))) {
+            let index = <u64 as serde::Deserialize>::deserialize(de)?;
+
+            return TABLE
+                .with_borrow(|table| match table {
+                    Some(Table::Read(words)) => usize::try_from(index).ok().and_then(|index| words.get(index).copied()),
+                    _ => None,
+                })
+                .ok_or_else(|| serde::de::Error::custom("a word's index is outside its part's table"));
+        }
+
         struct V;
 
         impl<'de> serde::de::Visitor<'de> for V {
