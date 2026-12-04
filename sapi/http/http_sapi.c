@@ -622,12 +622,10 @@ static void quoted(smart_str *out, const char *text) {
   smart_str_appendc(out, '\'');
 }
 
-/* The worker's PHP request: started, the project's autoloader loaded, then the front controller's file, which code
- * requires, so it declares its class and runs nothing, spec section 27. The class is the one the file declares. */
-static int start_request(void) {
-  if (php_request_startup() == FAILURE) {
-    return FAILURE;
-  }
+/* The project's autoloader, then the front controller's file, which code requires, so it declares its class and runs
+ * nothing, spec section 27. The class is the one the file declares. A throw, as a unit out of date or refused gives,
+ * is reported as PHP reports an uncaught one. */
+static int load_front_controller(void) {
   smart_str code = {0};
   smart_str_appends(&code, "require ");
   quoted(&code, autoload);
@@ -636,7 +634,7 @@ static int start_request(void) {
   smart_str_appendc(&code, ';');
   smart_str_0(&code);
   zend_result loaded = FAILURE;
-  zend_try { loaded = zend_eval_stringl(ZSTR_VAL(code.s), ZSTR_LEN(code.s), NULL, "php-http"); }
+  zend_try { loaded = zend_eval_stringl_ex(ZSTR_VAL(code.s), ZSTR_LEN(code.s), NULL, "php-http", true); }
   zend_end_try();
   smart_str_free(&code);
   if (loaded == FAILURE || EG(exception)) {
@@ -673,24 +671,69 @@ static int start_request(void) {
   return SUCCESS;
 }
 
-/* On each worker thread as it starts: its own PHP context, and the PHP request it keeps open. */
-int http_worker_start(void) {
-  ts_resource_ex(0, NULL);
-  ZEND_TSRMLS_CACHE_UPDATE();
-  return start_request();
+/* Whether the worker's PHP request is open: started, with the front controller loaded. */
+static __thread bool request_open;
+
+/* Starts the worker's PHP request. A start whose load fails ends the PHP request it started, so the next one starts
+ * from nothing, and what PHP printed meanwhile, such as the report of a unit out of date or refused, goes to stderr
+ * instead of a response. */
+static bool open_request(void) {
+  size_t before = response_body.s ? ZSTR_LEN(response_body.s) : 0;
+  bool opened = php_request_startup() == SUCCESS;
+  if (opened && load_front_controller() == FAILURE) {
+    if (EG(exception)) {
+      zend_clear_exception();
+    }
+    php_request_shutdown(NULL);
+    opened = false;
+  }
+  if (!opened && response_body.s && ZSTR_LEN(response_body.s) > before) {
+    fwrite(ZSTR_VAL(response_body.s) + before, 1, ZSTR_LEN(response_body.s) - before, stderr);
+    fflush(stderr);
+    ZSTR_LEN(response_body.s) = before;
+  }
+  return opened;
 }
 
-/* One HTTP request: the last request's superglobals released, the request's startup, the front controller's main in
- * a scope of its own, spec section 32, then the request's shutdown. An exit, an uncaught throw, a fatal error or the
- * memory limit ends the worker's PHP request, after which a new
- * one starts, so the next request finds clean state. The response is what the request sent, or a 500 when such an end
- * sent nothing. */
-int http_handle(const http_request *request, http_response *response) {
+/* An empty response of `status`. */
+static void respond_empty(http_response *response, int status) {
+  response->status = status;
+  response->headers = "";
+  response->headers_len = 0;
+  response->body = "";
+  response->body_len = 0;
+}
+
+/* On each worker thread as it starts: its own PHP context, and the PHP request it keeps open. Whether that request is
+ * open: a worker whose start fails starts it again on its next request. */
+bool http_worker_start(void) {
+  ts_resource_ex(0, NULL);
+  ZEND_TSRMLS_CACHE_UPDATE();
+  request_open = open_request();
+  return request_open;
+}
+
+/* One HTTP request: the worker's PHP request started first when it isn't open, the last request's superglobals
+ * released, the request's startup, the front controller's main in a scope of its own, spec section 32, then the
+ * request's shutdown. An exit, an uncaught throw, a fatal error or the memory limit ends the worker's PHP request, so
+ * the next request starts a new one and finds clean state. The response is what the request sent, or a 500 when such
+ * an end sent nothing, or when the worker's PHP request fails to start. Returns whether the worker's PHP request is
+ * open after it. */
+bool http_handle(const http_request *request, http_response *response) {
+  if (!request_open) {
+    request_open = open_request();
+    if (!request_open) {
+      respond_empty(response, 500);
+      return false;
+    }
+  }
   current_request = request;
   response_status = 200;
   response_flushed = false;
   if (worker_request_startup() == FAILURE) {
-    return FAILURE;
+    current_request = NULL;
+    respond_empty(response, 500);
+    return request_open;
   }
 
   bool ended = false;
@@ -717,6 +760,7 @@ int http_handle(const http_request *request, http_response *response) {
     }
     free_request_context();
     php_request_shutdown(NULL);
+    request_open = false;
   } else {
     worker_request_shutdown();
   }
@@ -731,7 +775,7 @@ int http_handle(const http_request *request, http_response *response) {
   response->body_len = response_body.s ? ZSTR_LEN(response_body.s) : 0;
   current_request = NULL;
 
-  return ended ? start_request() : SUCCESS;
+  return request_open;
 }
 
 /* After the server copied the response out. */
