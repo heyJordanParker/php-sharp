@@ -932,7 +932,7 @@ jobs:
       - name: Build with AddressSanitizer
         run: |
           sharp/docker/run env CFLAGS="-fsanitize=address -DZEND_TRACK_ARENA_ALLOC" LDFLAGS=-fsanitize=address \
-            sharp/bin/build-mago --engine --debug
+            RUSTFLAGS=-Clink-arg=-fsanitize=address sharp/bin/build-mago --engine --debug
       # sharp/bin/test builds mago, and sharp/bin/build-mago the engine it links first.
       - name: Test PHP# with AddressSanitizer
         env:
