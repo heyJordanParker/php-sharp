@@ -171,6 +171,9 @@ ZEND_BEGIN_MODULE_GLOBALS(sharp)
 	bool container_disposes;
 	/* The sort that runs now, which sharp_compare_sort_keys reads, or NULL. See sharp_sort. */
 	struct sharp_sort *sort;
+	/* Whether a type check only looks classes up, asking no autoloader: the one walk an argument from plain PHP takes
+	 * before its passes, which load each class the walk found unloaded. See sharp_type_class. */
+	bool looking_up;
 	/* See sharp_equality_operators, NULL until the request compares an object. */
 	HashTable *equality_operators;
 	/* The text of the error the last call inside a ZEND_SHARP_SILENCE raised in this request, or NULL. See
@@ -5303,10 +5306,13 @@ const sharp_type *sharp_type_list_of_frame(const zval *text, zend_object *object
  * Apple, and whether it fits `Harvest<Fruit>` depends on what Apple extends. A loaded class stays in the class table,
  * so the autoloader runs once for it. NULL when the autoloader finds no such class, and NULL with the autoloader's
  * exception left for the check's caller when it throws, which every check then stops for. Once an exception is
- * pending, nothing more runs: the class is only looked up. */
+ * pending, nothing more runs: the class is only looked up. A check that only looks classes up, as SHARP_G(looking_up)
+ * marks it, gets NULL for a class not loaded yet, so its value is checked again by a check that loads the class, and
+ * the autoloader runs as often as it would without that first check. */
 static zend_class_entry *sharp_type_class(zend_string *name)
 {
-	return zend_lookup_class_ex(name, NULL, UNEXPECTED(EG(exception)) ? ZEND_FETCH_CLASS_NO_AUTOLOAD : 0);
+	return zend_lookup_class_ex(name, NULL,
+		UNEXPECTED(EG(exception)) || SHARP_G(looking_up) ? ZEND_FETCH_CLASS_NO_AUTOLOAD : 0);
 }
 
 /* The class `node`, a SHARP_TYPE_NAMED type, names, as sharp_type_class finds it, or NULL for a built-in type. */
@@ -9784,6 +9790,11 @@ static bool sharp_type_holds(
 		case SHARP_BUILT_IN_NEVER:
 			return false;
 		case SHARP_BUILT_IN_CALLABLE: {
+			/* PHP's is_callable loads the class a callable names, so a check that only looks classes up leaves it to
+			 * one that loads them. */
+			if (SHARP_G(looking_up)) {
+				return false;
+			}
 			zval tested;
 			ZVAL_COPY_VALUE(&tested, value);
 			return zend_is_callable(&tested, 0, NULL);
@@ -11573,8 +11584,13 @@ void sharp_type_check_arguments(zend_execute_data *execute_data, const zval *tex
 		if (UNEXPECTED(EG(exception))) {
 			return;
 		}
-		/* A value that enters as it is skips the passes below, which walk a collection once each. */
-		if (!sharp_type_enters_unchanged(expected->members[i], value)) {
+		/* A value that enters as it is skips the passes below, which walk a collection once each. The walk only looks
+		 * classes up, so a class it needs that isn't loaded yet sends the value to the passes, which load it. A check
+		 * that runs inside the walk, from a lazy object's initializer, clears the mark, which only lets the walk load. */
+		SHARP_G(looking_up) = true;
+		bool unchanged = sharp_type_enters_unchanged(expected->members[i], value);
+		SHARP_G(looking_up) = false;
+		if (!unchanged) {
 			if (UNEXPECTED(EG(exception))) {
 				return;
 			}
