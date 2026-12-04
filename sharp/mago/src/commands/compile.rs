@@ -37,6 +37,8 @@ use mago_analyzer::error::AnalysisError;
 use mago_analyzer::external::ExternalAnalyzerError;
 use mago_analyzer::external::ExternalAnalyzerHandle;
 use mago_analyzer::plugin::PluginError;
+use mago_codex::reference::ReferenceOrigin;
+use mago_codex::reference::SymbolReferenceKind;
 use mago_codex::scanner::scan_program;
 use mago_codex::scanner::var_tag_class_likes;
 use mago_composer::autoload::MAPS;
@@ -1432,12 +1434,60 @@ impl HostsReach {
     }
 }
 
+/// The analysis a compile restored, and the source files it holds as the last compile recorded them, by name.
+#[derive(Clone, Copy)]
+struct Restored<'a> {
+    server: &'a Server,
+    unchanged: &'a HashSet<String>,
+}
+
+impl Restored<'_> {
+    /// The names each file of `database` that the restored analysis holds unchanged names, by the file: every target
+    /// of each body and signature reference its class-likes make, their attributes' included, and of each reference
+    /// its top-level code makes.
+    fn names(&self, database: &Database<'_>) -> HashMap<FileId, Vec<Word>> {
+        let mut by_symbol: HashMap<Word, Vec<Word>> = HashMap::default();
+        let mut by_file: HashMap<Word, Vec<Word>> = HashMap::default();
+        self.server.symbol_references().for_each_reference(|origin, (target, _), kind| {
+            if !matches!(kind, SymbolReferenceKind::Body | SymbolReferenceKind::Signature) {
+                return;
+            }
+            match origin {
+                ReferenceOrigin::Symbol((symbol, _)) => {
+                    by_symbol.entry(ascii_lowercase_word(symbol.as_bytes())).or_default().push(target);
+                }
+                ReferenceOrigin::File(file) => by_file.entry(file).or_default().push(target),
+            }
+        });
+        let unchanged: HashMap<FileId, Word> = database
+            .files()
+            .filter(|file| self.unchanged.contains(String::from_utf8_lossy(&file.name).as_ref()))
+            .map(|file| (file.id, mago_word::word(&file.name[..])))
+            .collect();
+        let mut names: HashMap<FileId, Vec<Word>> = HashMap::default();
+        for class_like in self.server.codebase().class_likes.values() {
+            if unchanged.contains_key(&class_like.span.file_id) {
+                let held = names.entry(class_like.span.file_id).or_default();
+                held.extend(by_symbol.get(&ascii_lowercase_word(class_like.name.as_bytes())).into_iter().flatten());
+            }
+        }
+        for (id, name) in unchanged {
+            if let Some(targets) = by_file.get(&name) {
+                names.entry(id).or_default().extend(targets);
+            }
+        }
+
+        names
+    }
+}
+
 /// What the extension hosts of `hosts` load as their workers start among the files of the project's `database` at
 /// `root`: each enabled host's file and every PHP# file under the folder that holds it, as a package is its folder, every
 /// PHP# file that [`declares_extern`] lines, whose declarations apply to every file as an analysis of the whole project
 /// applies them, every file of the project those files name, and every file those name in turn. A file's names are those
 /// its scan names, every name its code resolves and each class-like a `@var` tag of its bodies names, as an analysis's
-/// scan finds the class-likes a file reaches. A name reaches the file its namespace's folder holds under its last part,
+/// scan finds the class-likes a file reaches, and a file the `restored` analysis holds unchanged takes its names from
+/// that analysis's references in place of a parse. A name reaches the file its namespace's folder holds under its last part,
 /// as a type of PHP# and a class Composer loads by PSR-4 each live in one, so the walk parses only the files it reaches.
 /// The standard library is none of them: the hosts load it from the `.sharp` folder of its package, where PHP# compiled
 /// it.
@@ -1446,8 +1496,10 @@ fn hosts_reach(
     root: &Path,
     hosts: &HostsCompile,
     database: &Database<'_>,
+    restored: Option<Restored<'_>>,
 ) -> HostsReach {
     let parser = configuration.parser.to_settings();
+    let held = restored.map(|restored| restored.names(database)).unwrap_or_default();
     let files: Vec<Arc<File>> = database.files().filter(|file| file.file_type == FileType::Host).collect();
     let declared = |file: &File| match &file.folder_namespace {
         Some(FolderNamespace::Namespace(namespace)) => {
@@ -1468,6 +1520,9 @@ fn hosts_reach(
         }
     }
     let scan = |file: &File| {
+        if let Some(names) = held.get(&file.id) {
+            return names.clone();
+        }
         let arena = LocalArena::new();
         let program = parse_file_with_settings(&arena, file, parser);
         let names = NameResolver::new(&arena).resolve_in(
@@ -1604,8 +1659,9 @@ fn write_hosts_reach(
     codex: Option<Arc<LibraryCodex>>,
     verdicts: &Verdicts,
     stamps: &unit::Stamps,
+    restored: Option<Restored<'_>>,
 ) -> Result<HostsReach, Error> {
-    let reach = hosts_reach(configuration, root, hosts, database);
+    let reach = hosts_reach(configuration, root, hosts, database, restored);
     if holds_compiled(previous, configuration, root, &hosts.folder, sources, database, &reach.files, verdicts, stamps) {
         return Ok(reach);
     }
@@ -2668,6 +2724,15 @@ fn compiled(
     // A current hosts' folder lets the hosts start while the compile loads the project. A stale one first gets the files
     // the hosts load as their workers start, once the project is loaded.
     let mut started = hosts.is_none().then(start).flatten();
+    // The source files the last compile recorded as they are now, whose analysis the restored one holds unchanged.
+    let unchanged: HashSet<String> = match (&analysis, &last) {
+        (Some(_), Some(record)) => sources
+            .iter()
+            .filter(|(name, found)| the_source_is_current(record, &root, name, found))
+            .map(|(name, _)| name.clone())
+            .collect(),
+        _ => HashSet::default(),
+    };
     // The last compile's outputs, which this one keeps unread while their status holds.
     let outputs = last.map(|mut record| std::mem::take(&mut record.outputs)).unwrap_or_default();
     // A record the compile can't delete is in a folder it then fails to write its compiled files to.
@@ -2772,43 +2837,11 @@ fn compiled(
         library_sources(&root, &root, &library)
     });
     let checker = if releases_library { unit::release_checker(VERSION) } else { BUILD_ID };
-    let mut reach = None;
-    if let Some((hosts, previous, ..)) = &hosts {
-        let phase = Phase::start("hosts");
-        reach = Some(silenced(|| {
-            write_hosts_reach(
-                configuration,
-                &root,
-                hosts,
-                previous.as_ref(),
-                &sources,
-                &database,
-                &library,
-                codex.clone(),
-                &verdicts,
-                &stamps,
-            )
-        })?);
-        phase.end();
-        started = start();
-    }
-
-    // A host that fails to load fails the run once the compile wrote both folders without the hosts, so the next run
-    // starts from them.
-    let unloaded = started.as_ref().and_then(|started| {
-        let error = started.prepare().map_err(PluginError::from).err()?;
-        let error = match &reach {
-            Some(reach) => reach.refusing(&database, error),
-            None => error,
-        };
-
-        Some(AnalysisError::from(error))
-    });
     let package_files = package_files(&database, &included);
     let reports = keeping == Keeping::Analysis
         && database.files().any(|file| file.file_type == FileType::Host && !included.contains(&file.id));
     let server = Server::new(database.into_static(), decode_prelude, server_settings(&orchestrator))
-        .with_library(codex)
+        .with_library(codex.clone())
         .keeping_lowering_inputs()
         .with_package_files(package_files);
     // The analysis after this one, which reads the files this compile loaded or rechecks over this one, takes this
@@ -2821,12 +2854,48 @@ fn compiled(
     } else {
         server.scoped_to(is_lowered)
     };
-    // The analysis the last compile left, restored, rechecks only what changed since. One it can't restore leaves the
-    // server to analyze the whole workspace.
-    if let Some((tree, key)) = &analysis {
-        let hosts = hosts_key.as_ref().map(<[u8; 16]>::as_slice);
-        server.restore(&objects(&hosts_folder_of(configuration, &root)?), *tree, key, hosts, folders)?;
+    // The analysis the last compile left, restored, rechecks only what changed since, and gives the hosts' reach the
+    // names of each file it holds unchanged. One it can't restore leaves the server to analyze the whole workspace.
+    let restored = match &analysis {
+        Some((tree, key)) => {
+            let hosts = hosts_key.as_ref().map(<[u8; 16]>::as_slice);
+            server.restore(&objects(&hosts_folder_of(configuration, &root)?), *tree, key, hosts, folders)?
+        }
+        None => false,
+    };
+    let mut reach = None;
+    if let Some((hosts, previous, ..)) = &hosts {
+        let phase = Phase::start("hosts");
+        reach = Some(silenced(|| {
+            write_hosts_reach(
+                configuration,
+                &root,
+                hosts,
+                previous.as_ref(),
+                &sources,
+                server.database(),
+                &library,
+                codex.clone(),
+                &verdicts,
+                &stamps,
+                restored.then_some(Restored { server: &server, unchanged: &unchanged }),
+            )
+        })?);
+        phase.end();
+        started = start();
     }
+
+    // A host that fails to load fails the run once the compile wrote both folders without the hosts, so the next run
+    // starts from them.
+    let unloaded = started.as_ref().and_then(|started| {
+        let error = started.prepare().map_err(PluginError::from).err()?;
+        let error = match &reach {
+            Some(reach) => reach.refusing(server.database(), error),
+            None => error,
+        };
+
+        Some(AnalysisError::from(error))
+    });
     let issues = server.analyze_changed()?.issues;
     let hidden = Hidden::new(configuration)?;
     let read_database = server.database().read_only();

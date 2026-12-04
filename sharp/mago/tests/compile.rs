@@ -1535,6 +1535,36 @@ fn a_host_starts_on_the_edited_rule_it_asks_as_it_loads_on_the_first_analyze_aft
     assert_eq!(std::fs::read_to_string(root.join("host.log")).unwrap(), "first\nsecond\n");
 }
 
+/// A host's file that asks a rule as it loads starts after an edit that makes the rule ask a class nothing named before,
+/// and edits that class: the edited rule names the class, so the class compiles before the hosts start.
+#[test]
+fn an_edit_that_adds_a_name_to_a_reached_file_reaches_the_file_it_names() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let directory = project_with_a_host_asking_a_rule();
+    let root = directory.path();
+    write(root, "app/Rules/Tone.sharp", &tone("unread"));
+    let cache = tempfile::tempdir().unwrap();
+    let first = analyze_with_cache(root, cache.path());
+    write(root, "app/Rules/Tone.sharp", &tone("second"));
+    write(
+        root,
+        "app/Rules/Naming.sharp",
+        "namespace App.Rules;\n\npublic class Naming\n{\n    public static string message() => Tone.word();\n}\n",
+    );
+
+    let edited = analyze_with_cache(root, cache.path());
+
+    assert!(first.status.success(), "{}", printed(&first));
+    assert!(edited.status.success(), "{}", printed(&edited));
+    assert_eq!(std::fs::read_to_string(root.join("host.log")).unwrap(), "first\nsecond\n");
+}
+
+/// A class beside the rule [`naming`] that nothing names until an edit does, whose word is `word`.
+fn tone(word: &str) -> String {
+    format!("namespace App.Rules;\n\npublic class Tone\n{{\n    public static string word() => \"{word}\";\n}}\n")
+}
+
 /// A host's file that finds its rules as it loads by scanning `app/Rules/`, which the PHP expression `rules` gives,
 /// building each rule's class from its file's name, as a host that discovers its rules does, and asks each for its
 /// message. The PHP expression `root` gives the project's root.
