@@ -7,6 +7,8 @@ import Sharp.IO.Console;
 import Sharp.System.ExitCode;
 import Sharp.System.Process;
 
+extern Shutdowns uses any;
+
 // php-http's front controller in its tests, sapi/http/tests: the `do` query parameter names what the request does.
 public class Front
 {
@@ -81,6 +83,9 @@ public class Front
             this.abort("y", 0, 2000);
         } else if (action == "fill") {
             this.abort(Php.pad("", 262144, "y"), 80, 50);
+        } else if (action == "shutdown") {
+            Shutdowns.record(this.get("file"));
+            this.console.write("registered");
         } else if (action == "settings") {
             const visit = (this.globals.get("visits") is int visits ? visits : 0) + 1;
             this.globals.set("visits", visit);
