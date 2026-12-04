@@ -26,5 +26,6 @@ export default defineConfig({
     'sharp/block-pushes-after-green': 'error',
     'sharp/block-builder-trash-empties': 'error',
     'sharp/block-maintainer-lane-tree-git': 'error',
+    'sharp/block-edit-last-comments': 'error',
   },
 })
