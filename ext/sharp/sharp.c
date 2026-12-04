@@ -9804,6 +9804,56 @@ static bool sharp_type_tuple_holds(
 	return holds;
 }
 
+/* Whether `value`, dereferenced, is of the built-in type `type`, as `mode` takes it. */
+static bool sharp_type_built_in_holds(const sharp_type *type, const zval *value, sharp_holds_mode mode)
+{
+	switch (type->built_in) {
+		case SHARP_BUILT_IN_INT:
+			return Z_TYPE_P(value) == IS_LONG;
+		case SHARP_BUILT_IN_FLOAT:
+			return Z_TYPE_P(value) == IS_DOUBLE || (mode == SHARP_HOLDS_ENTRY_INT_AS_FLOAT && Z_TYPE_P(value) == IS_LONG);
+		case SHARP_BUILT_IN_BOOL:
+			return Z_TYPE_P(value) == IS_TRUE || Z_TYPE_P(value) == IS_FALSE;
+		case SHARP_BUILT_IN_STRING:
+			return Z_TYPE_P(value) == IS_STRING;
+		case SHARP_BUILT_IN_NULL:
+			return Z_TYPE_P(value) == IS_NULL;
+		case SHARP_BUILT_IN_ANY:
+			return Z_TYPE_P(value) != IS_NULL;
+		case SHARP_BUILT_IN_OBJECT:
+			return Z_TYPE_P(value) == IS_OBJECT;
+		case SHARP_BUILT_IN_LIST:
+		case SHARP_BUILT_IN_MAP:
+		case SHARP_BUILT_IN_SET:
+			return sharp_type_collects(type, value) && sharp_type_collection_holds(type, value, mode, NULL);
+		case SHARP_BUILT_IN_ITERABLE:
+			if (sharp_type_collects(type, value)) {
+				return sharp_type_collection_holds(type, value, mode, NULL);
+			}
+			if (Z_TYPE_P(value) != IS_OBJECT || !instanceof_function(Z_OBJCE_P(value), zend_ce_traversable)) {
+				return false;
+			}
+			/* A crossing takes any other Traversable, and checks each element as it is read. */
+			return mode != SHARP_HOLDS_TEST || sharp_iterable_object_holds(type, Z_OBJ_P(value));
+		case SHARP_BUILT_IN_CLASS:
+			return sharp_class_value_is(value, type->members[0]);
+		case SHARP_BUILT_IN_NEVER:
+			return false;
+		case SHARP_BUILT_IN_CALLABLE: {
+			/* PHP's is_callable loads the class a callable names, so a check that only looks classes up leaves it to
+			 * one that loads them. */
+			if (SHARP_G(looking_up)) {
+				return false;
+			}
+			zval tested;
+			ZVAL_COPY_VALUE(&tested, value);
+			return zend_is_callable(&tested, 0, NULL);
+		}
+		default:
+			return true;
+	}
+}
+
 /* Whether `value` is of `type`, as `mode` takes it. With `problems`, it adds a problem for each bad value: an element of
  * a collection or a tuple at its own path, any other value at the path the walk is at. */
 static bool sharp_type_holds(
@@ -9861,51 +9911,7 @@ static bool sharp_type_holds(
 	if (type->class_name) {
 		return Z_TYPE_P(value) == IS_OBJECT && sharp_object_is(Z_OBJ_P(value), type);
 	}
-	switch (type->built_in) {
-		case SHARP_BUILT_IN_INT:
-			return Z_TYPE_P(value) == IS_LONG;
-		case SHARP_BUILT_IN_FLOAT:
-			return Z_TYPE_P(value) == IS_DOUBLE || (mode == SHARP_HOLDS_ENTRY_INT_AS_FLOAT && Z_TYPE_P(value) == IS_LONG);
-		case SHARP_BUILT_IN_BOOL:
-			return Z_TYPE_P(value) == IS_TRUE || Z_TYPE_P(value) == IS_FALSE;
-		case SHARP_BUILT_IN_STRING:
-			return Z_TYPE_P(value) == IS_STRING;
-		case SHARP_BUILT_IN_NULL:
-			return Z_TYPE_P(value) == IS_NULL;
-		case SHARP_BUILT_IN_ANY:
-			return Z_TYPE_P(value) != IS_NULL;
-		case SHARP_BUILT_IN_OBJECT:
-			return Z_TYPE_P(value) == IS_OBJECT;
-		case SHARP_BUILT_IN_LIST:
-		case SHARP_BUILT_IN_MAP:
-		case SHARP_BUILT_IN_SET:
-			return sharp_type_collects(type, value) && sharp_type_collection_holds(type, value, mode, NULL);
-		case SHARP_BUILT_IN_ITERABLE:
-			if (sharp_type_collects(type, value)) {
-				return sharp_type_collection_holds(type, value, mode, NULL);
-			}
-			if (Z_TYPE_P(value) != IS_OBJECT || !instanceof_function(Z_OBJCE_P(value), zend_ce_traversable)) {
-				return false;
-			}
-			/* A crossing takes any other Traversable, and checks each element as it is read. */
-			return mode != SHARP_HOLDS_TEST || sharp_iterable_object_holds(type, Z_OBJ_P(value));
-		case SHARP_BUILT_IN_CLASS:
-			return sharp_class_value_is(value, type->members[0]);
-		case SHARP_BUILT_IN_NEVER:
-			return false;
-		case SHARP_BUILT_IN_CALLABLE: {
-			/* PHP's is_callable loads the class a callable names, so a check that only looks classes up leaves it to
-			 * one that loads them. */
-			if (SHARP_G(looking_up)) {
-				return false;
-			}
-			zval tested;
-			ZVAL_COPY_VALUE(&tested, value);
-			return zend_is_callable(&tested, 0, NULL);
-		}
-		default:
-			return true;
-	}
+	return sharp_type_built_in_holds(type, value, mode);
 }
 
 /* The member of `type` an int in `value` is converted by once sharp_type_holds took `value` with ints as floats: the type
@@ -10433,6 +10439,7 @@ static bool sharp_type_enters_unchanged(const sharp_type *type, const zval *valu
 	/* `Any?` takes every key, so only another key type is checked, as sharp_type_collection_holds checks it. */
 	const sharp_type *keys = sharp_type_text_keys(place);
 	const sharp_type *elements = sharp_type_elements(place);
+	bool built_in_elements = elements->kind == SHARP_TYPE_NAMED && !elements->class_name;
 	bool text_keys = keys && sharp_type_takes_text(keys);
 	bool checked_keys = keys && !sharp_type_is_any_value(keys);
 	zend_ulong index;
@@ -10445,6 +10452,7 @@ static bool sharp_type_enters_unchanged(const sharp_type *type, const zval *valu
 		if ((text_keys && name && !sharp_text_is_valid(name))
 			|| (checked_keys && !sharp_type_holds_key(keys, index, name))
 			|| (changes ? !sharp_type_enters_unchanged(elements, element)
+				: built_in_elements ? !sharp_type_built_in_holds(elements, element, SHARP_HOLDS_ENTRY)
 				: !sharp_type_holds(elements, element, SHARP_HOLDS_ENTRY, NULL))) {
 			return false;
 		}
