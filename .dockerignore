@@ -1,13 +1,22 @@
 # The runtime image builds from the checkout, as sharp/README.md shows. Its source stage copies the whole context into
-# the image's source tarball, so this leaves out the checkout's own build output, which the image builds anew or never
-# reads: git's folder, the lanes' worktrees, what sharp/bin builds in sharp/build, and the packages and compiled files
-# the test fixtures install.
+# the image's source tarball, which the image ships as PHP's release tarball, so the context holds what PHP's own
+# tarball holds: the engine's sources and tests. It leaves out git's folder, the lanes' worktrees, the docs, the
+# benchmarks, the packages and compiled files the test fixtures install, and the trees of PHP# itself, which the
+# image's build reads none of, but for the files it names below: configure-options, the scripts its COPY lines take,
+# Mago's Cargo.toml, whose version ext/sharp/Makefile.frag writes into the engine, and the Lean version the -dev image
+# installs (#1627). sapi/http, the server PHP# runs apps in, is no SAPI the image builds.
 .git
 worktrees
-sharp/build
-sharp/agents
+docs
+benchmark
+sapi/http
 **/.sharp
 Zend/tests/sharp/vendor
-sharp/mago/vendor
-sharp/phpunit/vendor
-sharp/hosts/vendor
+sharp
+!sharp/docker/runtime/configure-options
+!sharp/docker/runtime/docker-php-source
+!sharp/docker/runtime/docker-php-ext-*
+!sharp/docker/runtime/zts/docker-php-entrypoint
+!sharp/docker/runtime/frankenphp.Dockerfile
+!sharp/mago/Cargo.toml
+!sharp/mago/crates/sharp-lean/lean/lean-toolchain
