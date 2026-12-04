@@ -339,17 +339,21 @@ build_engine() {
   # content counts, not the time, since a checkout gives every file it rewrites a new time.
   inputs=(configure.ac '*.m4' '*.in' '*Makefile.frag' '*Makefile.global' Zend/zend_modules.h ':(exclude)sharp')
   configured="$(
-    printf '%s\n' "${options[@]}" "CC=${CC:-}" "CXX=${CXX:-}" "MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-}" \
+    printf '%s\n' "${options[@]}" CONFIG_SHELL=/bin/dash "CC=${CC:-}" "CXX=${CXX:-}" "MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-}" \
       "LIBS=${LIBS:-}" "${dependencies[@]}"
     cd "$root"
     git ls-files -- "${inputs[@]}"
     git ls-files -z -- "${inputs[@]}" | xargs -0 git hash-object --
   )"
   stamp="$engine/configured-from"
+  # configure and the libtool it writes run under dash, as Debian's /bin/sh is, where macOS's /bin/sh is bash: libtool's
+  # own shell around each object cost more CPU than the compile it wraps. On the Studio, an empty-folder debug engine
+  # took libtool 450.1 CPU-s under bash and 325.4 under dash, make 629.4 CPU-s in 100.2 s against 487.8 in 77.4 s, and
+  # configure 69.2 s against 56.1 (#1751). The stamp names the shell, so a tree configured under bash configures again.
   if [[ ! -f "$root/configure" || ! -f "$status" || ! -f "$stamp" || "$(< "$stamp")" != "$configured" ]]; then
     (cd "$root" && "$record" buildconf -- ./buildconf --force)
     mkdir -p "$engine"
-    (cd "$engine" && "$record" configure -- "$root/configure" "${options[@]}")
+    (cd "$engine" && CONFIG_SHELL=/bin/dash "$record" configure -- /bin/dash "$root/configure" "${options[@]}")
     printf '%s\n' "$configured" > "$stamp"
   fi
 
