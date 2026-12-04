@@ -969,13 +969,13 @@ fn every_response_carries_a_date() {
     assert!(date.len() == 29 && date.ends_with(" GMT") && date.as_bytes()[3] == b',', "{date:?}");
 }
 
-/// The front controller's folder's style.css, which the tests serve as a file.
-const STYLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/style.css");
+/// The suite project's wwwroot/style.css, which the tests serve as a file.
+const STYLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/wwwroot/style.css");
 
 #[test]
-fn a_file_beside_the_front_controller_is_served_as_itself() {
+fn a_file_under_wwwroot_is_served_as_itself() {
     let server = Server::start();
-    let style = std::fs::read_to_string(STYLE).expect("the front controller's folder holds style.css");
+    let style = std::fs::read_to_string(STYLE).expect("the suite project's wwwroot holds style.css");
 
     let got = server.get("/style.css", &[]);
     let mut headed = send(&server, b"HEAD /style.css HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
@@ -992,6 +992,39 @@ fn a_file_beside_the_front_controller_is_served_as_itself() {
     assert_eq!(head.header("content-length"), got.header("content-length"));
     assert_eq!(head.header("last-modified"), got.header("last-modified"));
     assert!(closed(&mut headed), "a HEAD gets no body");
+}
+
+/// A project whose front controller answers "Hello", with app/notes.txt beside it.
+fn project_with_notes(name: &str) -> Project {
+    let project = project_serving_with(name, "");
+    project.write("app/notes.txt", "secret");
+    project
+}
+
+#[test]
+fn a_file_beside_the_front_controller_is_never_served() {
+    let project = project_with_notes("beside");
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+
+    let beside = server.get("/notes.txt", &[]);
+
+    assert_eq!((beside.status, beside.body.as_str()), (200, "Hello"));
+}
+
+#[test]
+fn a_path_that_leaves_wwwroot_reaches_the_app() {
+    let project = project_with_notes("leaves");
+    std::fs::create_dir(project.root.join("wwwroot")).expect("the project's wwwroot");
+    std::os::unix::fs::symlink(project.root.join("app/notes.txt"), project.root.join("wwwroot/out.txt"))
+        .expect("a link out of wwwroot");
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+
+    let replies = ["/../app/notes.txt", "/out.txt"].map(|target| {
+        let reply = server.get(target, &[]);
+        (reply.status, reply.body)
+    });
+
+    assert_eq!(replies, [(200, "Hello".to_owned()), (200, "Hello".to_owned())]);
 }
 
 #[test]
