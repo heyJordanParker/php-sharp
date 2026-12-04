@@ -10,7 +10,9 @@ description: >-
   it, and the memory the sum of their physical footprints, the memory each one owns, so the clean pages of a file
   they map, which every law checker maps of Lean's library, count in none of them (#1719). The sampler runs while the
   job's Runner.Worker lives, so it ends with its job even when the end step never runs. On Linux the notice also gives
-  steal_seconds, the time the hypervisor ran other machines on the job's CPUs, from /proc/stat, and on each system cpu,
+  steal_seconds, the time the hypervisor ran other machines on the job's CPUs, from /proc/stat. On each system it gives
+  peak_top, the five processes that held the most memory at the sample that set the peak, largest first, each as its
+  command's base name and its MiB: resident set on Linux, physical footprint on the Mac. And on each system cpu,
   the processor's model, as lscpu or sysctl names it: the same Mago tests took 21 to 51 s across the MAGO slices of run
   45025617782, so a slow job shows whether its machine was slower or shared. The job's own record, the build record
   sharp/bin/record writes, lives under $RUNNER_TEMP/state, which the start points XDG_STATE_HOME at for every later
@@ -33,6 +35,7 @@ runs:
         state="$RUNNER_TEMP/usage"
         mkdir -p "$state"
         echo 0 > "$state/peak-kib"
+        : > "$state/peak-top"
         date +%s > "$state/started"
         echo "XDG_STATE_HOME=$RUNNER_TEMP/state" >> "$GITHUB_ENV"
         pid=$$
@@ -51,9 +54,10 @@ runs:
         if [[ $RUNNER_OS == Linux ]]; then
           awk '/^cpu /{print $2 + $3 + $4 + $7 + $8, $9}' /proc/stat > "$state/cpu-start"
           sample='awk "/^MemTotal:/{total = \$2} /^MemAvailable:/{available = \$2} END{print total - available}" /proc/meminfo'
+          top='ps -eo rss=,comm= --sort=-rss | head -n 5 | awk "{rss = \$1; sub(/^ *[0-9]+ +/, \"\"); gsub(/[ ,:]/, \"_\"); printf \"%s%s:%d\", separator, \$0, rss / 1024; separator = \",\"}"'
           # shellcheck disable=SC2016 # The sampler's shell expands its own variables.
-          bash -c 'peak=0; while kill -0 "$3" 2> /dev/null; do used=$(eval "$1"); if ((used > peak)); then peak=$used; echo "$peak" > "$2"; fi; sleep 1; done' \
-            usage "$sample" "$state/peak-kib" "$pid" > /dev/null 2>&1 < /dev/null &
+          bash -c 'peak=0; while kill -0 "$3" 2> /dev/null; do used=$(eval "$1"); if ((used > peak)); then peak=$used; echo "$peak" > "$2"; eval "$4" > "$5"; fi; sleep 1; done' \
+            usage "$sample" "$state/peak-kib" "$pid" "$top" "$state/peak-top" > /dev/null 2>&1 < /dev/null &
         else
           # The job's processes as the kernel reports them, which the sampler and the end step both read: one python
           # process samples each second, through libproc, with no process of its own per sample.
@@ -74,7 +78,7 @@ runs:
         PARENT_OFFSET = 16
 
         def usages(worker):
-            """The rusage_info_v2 of the worker and of every process under it."""
+            """The pid and rusage_info_v2 of the worker and of every process under it."""
             pids = (ctypes.c_int * 8192)()
             count = libproc.proc_listallpids(pids, ctypes.sizeof(pids))
             parent = {}
@@ -88,7 +92,13 @@ runs:
                     node = parent[node]
                 usage = RusageInfoV2()
                 if node == worker and libproc.proc_pid_rusage(pid, 2, ctypes.byref(usage)) == 0:
-                    yield usage
+                    yield pid, usage
+
+        def name(pid):
+            """The base name of the process's command, as proc_name reports it."""
+            buffer = ctypes.create_string_buffer(256)
+            libproc.proc_name(pid, buffer, ctypes.sizeof(buffer))
+            return buffer.value.decode(errors="replace").replace(" ", "_").replace(",", "_").replace(":", "_") or str(pid)
         PYTHON
           /usr/bin/python3 -c '
         import os, sys, time
@@ -102,13 +112,16 @@ runs:
             except ProcessLookupError:
                 return False
         while lives(worker):
-            used = sum(usage.phys_footprint for usage in job.usages(worker)) // 1024
+            footprints = [(usage.phys_footprint, pid) for pid, usage in job.usages(worker)]
+            used = sum(footprint for footprint, pid in footprints) // 1024
             if used > peak:
                 peak = used
                 with open(sys.argv[1], "w") as file:
                     file.write(f"{peak}\n")
+                with open(sys.argv[3], "w") as file:
+                    file.write(",".join(f"{job.name(pid)}:{footprint // 1048576}" for footprint, pid in sorted(footprints, reverse=True)[:5]))
             time.sleep(1)
-        ' "$state/peak-kib" "$pid" > /dev/null 2>&1 < /dev/null &
+        ' "$state/peak-kib" "$pid" "$state/peak-top" > /dev/null 2>&1 < /dev/null &
         fi
         echo $! > "$state/sampler"
     - name: Write the job's CPU-seconds and peak memory
@@ -140,12 +153,12 @@ runs:
         timebase = Timebase()
         ctypes.CDLL("/usr/lib/libc.dylib").mach_timebase_info(ctypes.byref(timebase))
         usages = job.usages(int(sys.argv[2]))
-        ticks = sum(usage.user + usage.system + usage.child_user + usage.child_system for usage in usages)
+        ticks = sum(usage.user + usage.system + usage.child_user + usage.child_system for pid, usage in usages)
         print(round(ticks * timebase.numer / timebase.denom / 1e9))
         PYTHON
           )
         fi
-        echo "::notice title=usage::cpu_seconds=$cpu peak_mib=$(( $(< "$state/peak-kib") / 1024 ))$stolen cpu=$model"
+        echo "::notice title=usage::cpu_seconds=$cpu peak_mib=$(( $(< "$state/peak-kib") / 1024 ))$stolen peak_top=$(< "$state/peak-top") cpu=$model"
         exit_status=1
         if [[ $JOB_STATUS == success ]]; then
           exit_status=0
