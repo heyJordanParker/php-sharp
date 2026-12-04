@@ -141,8 +141,8 @@ unsafe extern "C" {
     fn php_embed_init(argc: c_int, argv: *mut *mut c_char) -> c_int;
     fn http_sapi_init(script: *const c_char) -> c_int;
     fn http_engine_init();
-    fn http_worker_start() -> c_int;
-    fn http_handle(request: *const HttpRequest, response: *mut HttpResponse) -> c_int;
+    fn http_worker_start() -> bool;
+    fn http_handle(request: *const HttpRequest, response: *mut HttpResponse) -> bool;
     fn http_response_free();
 }
 
@@ -817,8 +817,8 @@ fn respond(socket: RawFd, peer: &Peer, buffer: &[u8], head: &Head, body: &[u8]) 
         let mut result =
             HttpResponse { status: 0, headers: std::ptr::null(), headers_len: 0, body: std::ptr::null(), body_len: 0 };
         // SAFETY: `call`, the fields and the body it points into live until http_handle returns, on this worker's PHP
-        // context.
-        let handled = unsafe { http_handle(&raw const call, &raw mut result) };
+        // context. A worker whose PHP request fails to start answers 500 and starts it again on its next request.
+        unsafe { http_handle(&raw const call, &raw mut result) };
         // SAFETY: http_handle points both at its response buffers, which hold their lengths until http_response_free.
         let (headers, rest) = unsafe {
             (
@@ -830,7 +830,6 @@ fn respond(socket: RawFd, peer: &Peer, buffer: &[u8], head: &Head, body: &[u8]) 
         // SAFETY: the response is written or queued above.
         unsafe { http_response_free() };
         fields.clear();
-        assert_eq!(handled, 0, "the worker's PHP request failed to start again");
     });
 }
 
@@ -1117,8 +1116,9 @@ fn main() -> ExitCode {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(workers)
         .on_thread_start(|| {
-            // SAFETY: each runtime thread starts its own PHP context once.
-            assert_eq!(unsafe { http_worker_start() }, 0, "the worker's PHP request failed to start");
+            // SAFETY: each runtime thread starts its own PHP context once. A start that fails, as a unit out of date or
+            // refused makes it, leaves the worker serving: its requests answer 500 until a start succeeds.
+            unsafe { http_worker_start() };
         })
         .enable_io()
         .build();

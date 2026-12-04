@@ -4,6 +4,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -29,13 +30,18 @@ impl Reply {
 }
 
 impl Server {
-    /// php-http on the front controller, on a free port it binds itself, once it accepts connections: the address of
-    /// the `Now listening on:` line it prints first, within 30 s, the time a debug engine takes to start.
+    /// php-http on the suite's front controller.
     fn start() -> Self {
+        Self::serving(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/Front.sharp")))
+    }
+
+    /// php-http on the front controller `front`, on a free port it binds itself, once it accepts connections: the address
+    /// of the `Now listening on:` line it prints first, within 30 s, the time a debug engine takes to start.
+    fn serving(front: &Path) -> Self {
         let binary = std::env::var("PHP_HTTP").expect("PHP_HTTP names the php-http binary under test");
-        let front = concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/Front.sharp");
         let child = Command::new(binary)
-            .args([front, "--listen", "127.0.0.1:0"])
+            .arg(front)
+            .args(["--listen", "127.0.0.1:0"])
             .stdout(Stdio::piped())
             .spawn()
             .expect("php-http starts");
@@ -178,6 +184,189 @@ fn closed(reader: &mut BufReader<TcpStream>) -> bool {
         Ok(read) => read == 0,
         Err(error) => error.kind() == std::io::ErrorKind::ConnectionReset,
     }
+}
+
+/// The folder of the PHP# package a release installs in vendor/heyjordanparker/php-sharp-composer.
+const LIBRARY: &str = "vendor/heyjordanparker/php-sharp-composer";
+
+/// An application of a test's own in the system's temporary folder, removed when the test ends, as
+/// Zend/tests/sharp/program.inc's program_project writes one: the PHP# package as a release installs it, its sources and
+/// the compiled files sharp/bin/build-mago compiles into sharp/composer/.sharp, a Composer loader serving `App\` from
+/// app/, and the test's files. `TEST_MAGO_EXECUTABLE` names the mago that compiles it.
+struct Project {
+    root: PathBuf,
+}
+
+impl Project {
+    fn new(name: &str, files: &[(&str, &str)]) -> Self {
+        let root = std::env::temp_dir().join(format!("php-http-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("the project's folder");
+        let project = Self { root: root.canonicalize().expect("the project's folder") };
+        let package = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../sharp/composer"));
+        for folder in ["library", ".sharp/current/library"] {
+            copy_folder(&package.join(folder), &project.root.join(LIBRARY).join(folder));
+        }
+        for file in [".sharp/library.codex", "autoload.php", "native.php"] {
+            std::fs::copy(package.join(file), project.root.join(LIBRARY).join(file)).expect("the package's file");
+        }
+        project.write(&format!("{LIBRARY}/composer.json"), r#"{"name": "heyjordanparker/php-sharp-composer"}"#);
+        project.write("composer.json", "{\"type\": \"project\", \"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}}\n");
+        project.write("mago.toml", "[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n");
+        project.write("vendor/composer/autoload_sharp.php", "<?php return [];");
+        project.write("vendor/composer/autoload_sharp_exports.php", "<?php\n\ndeclare(strict_types=1);\n");
+        // A dev version names no release, so mago compiles against it.
+        project.write(
+            "vendor/composer/installed.json",
+            r#"{"packages": [{"name": "heyjordanparker/php-sharp-composer", "version": "9.9.x-dev"}]}"#,
+        );
+        project.write(
+            "vendor/composer/autoload_psr4.php",
+            "<?php\n\nreturn [\n    'App\\\\' => [dirname(__DIR__, 2) . '/app'],\n    \
+             'Sharp\\\\' => [dirname(__DIR__) . '/heyjordanparker/php-sharp-composer/library/Sharp'],\n];\n",
+        );
+        // Composer's loader as the PHP# package's autoload.php reads it, and the version Composer reports the package at.
+        project.write("vendor/composer/autoload_real.php", COMPOSER_LOADER);
+        project.write(
+            "vendor/autoload.php",
+            "<?php\n\nrequire_once __DIR__ . '/composer/autoload_real.php';\n\
+             require_once __DIR__ . '/heyjordanparker/php-sharp-composer/autoload.php';\n",
+        );
+        for (path, contents) in files {
+            project.write(path, contents);
+        }
+        project.compile();
+        project
+    }
+
+    fn write(&self, path: &str, contents: &str) {
+        let path = self.root.join(path);
+        std::fs::create_dir_all(path.parent().expect("a file's folder")).expect("the file's folder");
+        std::fs::write(path, contents).expect("the file is written");
+    }
+
+    /// `mago compile` of the project, which succeeds.
+    fn compile(&self) {
+        let mago = std::env::var("TEST_MAGO_EXECUTABLE").expect("TEST_MAGO_EXECUTABLE names the mago that compiles");
+        let output = Command::new(mago)
+            .args(["--no-version-check", "--colors", "never", "--workspace"])
+            .arg(&self.root)
+            .arg("compile")
+            .output()
+            .expect("mago runs");
+        assert!(
+            output.status.success(),
+            "mago compile succeeds: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+/// Copies each file under `from` to the same path under `to`, through the links it holds.
+fn copy_folder(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("the copy's folder");
+    for entry in std::fs::read_dir(from).expect("the folder is read") {
+        let path = entry.expect("a folder entry").path();
+        let target = to.join(path.file_name().expect("an entry's name"));
+        if std::fs::metadata(&path).expect("an entry's metadata").is_dir() {
+            copy_folder(&path, &target);
+        } else {
+            std::fs::copy(&path, &target).expect("the file is copied");
+        }
+    }
+}
+
+const COMPOSER_LOADER: &str = r"<?php
+
+namespace Composer\Autoload {
+    final class ClassLoader
+    {
+        private static array $loaders = [];
+
+        private function __construct(private array $prefixes)
+        {
+        }
+
+        public static function register(string $vendor): void
+        {
+            self::$loaders[$vendor] = new self(require __DIR__ . '/autoload_psr4.php');
+        }
+
+        public static function getRegisteredLoaders(): array
+        {
+            return self::$loaders;
+        }
+
+        public function isClassMapAuthoritative(): bool
+        {
+            return false;
+        }
+
+        public function getPrefixesPsr4(): array
+        {
+            return $this->prefixes;
+        }
+
+        public function getFallbackDirsPsr4(): array
+        {
+            return [];
+        }
+    }
+}
+
+namespace Composer {
+    final class InstalledVersions
+    {
+        public static function isInstalled(string $packageName): bool
+        {
+            return $packageName === 'heyjordanparker/php-sharp-composer';
+        }
+
+        public static function getPrettyVersion(string $packageName): string
+        {
+            return '9.9.x-dev';
+        }
+    }
+}
+
+namespace {
+    Composer\Autoload\ClassLoader::register(dirname(__DIR__));
+}
+";
+
+#[test]
+fn a_worker_that_cannot_start_answers_500_and_serves_after_a_good_compile() {
+    const GREETS: &str = "namespace App;\n\ninternal interface Greets\n{\n    string greeting();\n}\n";
+    let project = Project::new(
+        "cannot-start",
+        &[
+            ("app/Greets.sharp", GREETS),
+            (
+                "app/Index.sharp",
+                "namespace App;\n\nimport Sharp.IO.Console;\n\npublic class Index : Greets\n{\n    \
+                 public Index(private Console console) { }\n\n    \
+                 public string greeting() => \"Hello from Index\";\n\n    \
+                 public void main()\n    {\n        this.console.write(this.greeting());\n    }\n}\n",
+            ),
+        ],
+    );
+    // The front controller implements Greets, so its file loads Greets, which changed since the compile.
+    project.write("app/Greets.sharp", &format!("{GREETS}\n// edited\n"));
+    let server = Server::serving(&project.root.join("app/Index.sharp"));
+
+    let refused = server.get("/", &[]);
+    project.compile();
+    let served = server.get("/", &[]);
+
+    assert_eq!((refused.status, refused.body.as_str()), (500, ""));
+    assert_eq!((served.status, served.body.as_str()), (200, "Hello from Index"));
 }
 
 #[test]
