@@ -210,7 +210,7 @@ impl Autoloader {
         {
             return Ok(Some(file));
         }
-        let metadata = match std::fs::metadata(path) {
+        let metadata = match folders.metadata(path) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(DatabaseError::io(IOAction::ReadFile, path, error)),

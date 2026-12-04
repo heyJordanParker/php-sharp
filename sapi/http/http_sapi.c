@@ -13,6 +13,7 @@
 #include <php_output.h>
 #include <php_variables.h>
 #include <sapi/embed/php_embed.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -72,6 +73,11 @@ static char *script_name;
 static char *autoload;
 /* The project's .sharp folder, the one autoload is in. */
 static char *compiled_folder;
+
+/* How many builds the server took, and the count when the worker's PHP request started: a worker whose count is older
+ * starts a new PHP request before its next HTTP request. */
+static _Atomic uint64_t builds;
+static __thread uint64_t worker_builds;
 
 static struct {
   zend_string *request_method, *request_uri, *query_string, *server_protocol, *remote_addr, *remote_port,
@@ -550,8 +556,9 @@ static void worker_request_shutdown(void) {
 
 /* The server's INI defaults, as sapi_cli_ini_defaults sets display_errors, which an INI file can still override:
  * expose_php off; post_max_size 0, no limit, since the server answers a body past its own limit with 413 before the
- * app runs, so that limit is the one a body meets; and each error report logged, with no error_log, to stderr through
- * the embed SAPI's log_message, and never displayed in a response. */
+ * app runs, so that limit is the one a body meets; each error report logged, with no error_log, to stderr through
+ * the embed SAPI's log_message, and never displayed in a response; and opcache.revalidate_freq 0, so a worker's PHP
+ * request that starts on a new build checks each script's revision as it loads it, once per PHP request. */
 static void http_ini_defaults(HashTable *configuration_hash) {
   zval value;
   ZVAL_NEW_STR(&value, zend_string_init("0", 1, 1));
@@ -562,6 +569,8 @@ static void http_ini_defaults(HashTable *configuration_hash) {
   zend_hash_str_update(configuration_hash, "display_errors", sizeof("display_errors") - 1, &value);
   ZVAL_NEW_STR(&value, zend_string_init("1", 1, 1));
   zend_hash_str_update(configuration_hash, "log_errors", sizeof("log_errors") - 1, &value);
+  ZVAL_NEW_STR(&value, zend_string_init("0", 1, 1));
+  zend_hash_str_update(configuration_hash, "opcache.revalidate_freq", sizeof("opcache.revalidate_freq") - 1, &value);
 }
 
 /* Runs the front controller's program, spec section 27, inside this function's frame, which the unwind exit of a
@@ -614,7 +623,7 @@ int http_sapi_init(const char *script) {
   return FAILURE;
 }
 
-/* A whole number of bytes `text` spells, or 0 when it spells none. */
+/* A whole number of bytes `text`, a line of cgroup v2's memory.max, spells, or 0 when it spells none, as its "max" does. */
 static size_t bytes_of(const char *text) {
   if (!text || *text < '0' || *text > '9') {
     return 0;
@@ -624,18 +633,14 @@ static size_t bytes_of(const char *text) {
   return *end == '\0' || *end == '\n' ? (size_t)bytes : 0;
 }
 
-/* The memory every worker shares: PHP_HTTP_MEMORY_LIMIT bytes when it is set, else three quarters of the container's
- * limit, cgroup v2's memory.max, when it holds a number, else three quarters of the machine's memory: the quarter left
- * holds the engine's own allocations, which no heap counts, and the system's. */
+/* The memory every worker shares when [server] sets no heap-hard-limit: three quarters of the container's limit, cgroup
+ * v2's memory.max, when it holds a number, else three quarters of the machine's memory: the quarter left holds the
+ * engine's own allocations, which no heap counts, and the system's. */
 static size_t memory_budget(void) {
-  size_t bytes = bytes_of(getenv("PHP_HTTP_MEMORY_LIMIT"));
-  if (bytes) {
-    return bytes;
-  }
   FILE *limit = fopen("/sys/fs/cgroup/memory.max", "r");
   if (limit) {
     char text[32] = {0};
-    bytes = fgets(text, sizeof(text), limit) ? bytes_of(text) : 0;
+    size_t bytes = fgets(text, sizeof(text), limit) ? bytes_of(text) : 0;
     fclose(limit);
     if (bytes) {
       return bytes / 4 * 3;
@@ -644,11 +649,12 @@ static size_t memory_budget(void) {
   return (size_t)sysconf(_SC_PHYS_PAGES) * (size_t)sysconf(_SC_PAGESIZE) / 4 * 3;
 }
 
-/* After php_embed_init and before the first worker starts: the process's memory budget, which takes the place of
- * memory_limit, so a request past it ends alone and no heap's hard limit ends the process; the fetch handler on every
- * opcode that reads or writes a variable by name; and the name a trace gives the front controller's frame. */
-void http_engine_init(void) {
-  zend_mm_set_process_budget(memory_budget());
+/* After php_embed_init and before the first worker starts: the process's memory budget, `heap_hard_limit` bytes, [server]'s
+ * heap-hard-limit, or memory_budget's share when it is 0, which takes the place of memory_limit, so a request past it ends
+ * alone and no heap's hard limit ends the process; the fetch handler on every opcode that reads or writes a variable by
+ * name; and the name a trace gives the front controller's frame. */
+void http_engine_init(size_t heap_hard_limit) {
+  zend_mm_set_process_budget(heap_hard_limit ? heap_hard_limit : memory_budget());
   const uint8_t fetches[] = {ZEND_FETCH_R, ZEND_FETCH_W, ZEND_FETCH_RW, ZEND_FETCH_IS, ZEND_FETCH_UNSET, ZEND_FETCH_FUNC_ARG};
   for (size_t i = 0; i < sizeof(fetches); i++) {
     zend_set_user_opcode_handler(fetches[i], fetch_auto_global);
@@ -720,11 +726,21 @@ static int load_front_controller(void) {
 /* Whether the worker's PHP request is open: started, with the front controller loaded. */
 static __thread bool request_open;
 
-/* Starts the worker's PHP request. A start whose load fails ends the PHP request it started, so the next one starts
- * from nothing, and what PHP printed meanwhile, such as the report of a unit out of date or refused, goes to stderr
- * instead of a response. */
+/* Moves what PHP wrote to the response's body past `before` bytes to stderr. */
+static void written_to_stderr(size_t before) {
+  if (response_body.s && ZSTR_LEN(response_body.s) > before) {
+    fwrite(ZSTR_VAL(response_body.s) + before, 1, ZSTR_LEN(response_body.s) - before, stderr);
+    fflush(stderr);
+    ZSTR_LEN(response_body.s) = before;
+  }
+}
+
+/* Starts the worker's PHP request on the build the server took last. A start whose load fails ends the PHP request it
+ * started, so the next one starts from nothing, and what PHP printed meanwhile, such as the report of a unit out of date
+ * or refused, goes to stderr instead of a response. */
 static bool open_request(void) {
   size_t before = response_body.s ? ZSTR_LEN(response_body.s) : 0;
+  uint64_t taking = atomic_load(&builds);
   bool opened = php_request_startup() == SUCCESS;
   if (opened && load_front_controller() == FAILURE) {
     if (EG(exception)) {
@@ -733,16 +749,44 @@ static bool open_request(void) {
     php_request_shutdown(NULL);
     opened = false;
   }
-  if (!opened && response_body.s && ZSTR_LEN(response_body.s) > before) {
-    fwrite(ZSTR_VAL(response_body.s) + before, 1, ZSTR_LEN(response_body.s) - before, stderr);
-    fflush(stderr);
-    ZSTR_LEN(response_body.s) = before;
+  if (opened) {
+    worker_builds = taking;
+  } else {
+    written_to_stderr(before);
   }
   return opened;
 }
 
-/* The project's .sharp folder, whose `current` link names the build the server runs. */
+/* Ends the worker's PHP request between two HTTP requests, so the next one starts on the build the server took since.
+ * The shutdown follows `request`'s startup, so it finds the state of an HTTP request that ended early, which http_handle
+ * ends the same way. What the shutdown writes goes to stderr, and the headers it sends are dropped. */
+static void end_request(const http_request *request) {
+  size_t before = response_body.s ? ZSTR_LEN(response_body.s) : 0;
+  current_request = request;
+  worker_request_startup();
+  current_request = NULL;
+  free_request_context();
+  php_request_shutdown(NULL);
+  request_open = false;
+  written_to_stderr(before);
+  if (response_headers.s) {
+    ZSTR_LEN(response_headers.s) = 0;
+  }
+}
+
+/* The project's .sharp folder, whose `current` link names the build a compile published last. */
 const char *http_compiled_folder(void) { return compiled_folder; }
+
+/* Takes the build `link`, of `length` bytes, which .sharp/current names: trusted, so each worker runs it as compiled,
+ * and each worker's next HTTP request starts a new PHP request on it. */
+void http_take_build(const char *link, size_t length) {
+  size_t folder_length = strlen(compiled_folder) + 1 + length;
+  char *folder = malloc(folder_length + 1);
+  snprintf(folder, folder_length + 1, "%s/%.*s", compiled_folder, (int)length, link);
+  sharp_trust_generation(folder, folder_length);
+  free(folder);
+  atomic_fetch_add(&builds, 1);
+}
 
 /* An empty response of `status`. */
 static void respond_empty(http_response *response, int status) {
@@ -762,14 +806,18 @@ bool http_worker_start(void) {
   return request_open;
 }
 
-/* One HTTP request: the worker's PHP request started first when it isn't open, the last request's superglobals
- * released, the request's startup, the front controller's main in a scope of its own, spec section 32, then the
- * request's shutdown. An exit, an uncaught throw, a fatal error or the memory budget ends the worker's PHP request, so
- * the next request starts a new one and finds clean state. The response is what the request sent, or a 500 when such
- * an end sent nothing, or when the worker's PHP request fails to start. A panic, the uncaught throw, fatal error or
- * memory budget that ends a program with 101 as spec section 27 says, answers 500 with an empty body unless the request
- * flushed its response, and its report goes to stderr only. Returns whether the worker's PHP request is open after it. */
+/* One HTTP request: the worker's PHP request started first when it isn't open, or again when it runs a build older than
+ * the server's last, the last request's superglobals released, the request's startup, the front controller's main in a
+ * scope of its own, spec section 32, then the request's shutdown. An exit, an uncaught throw, a fatal error or the
+ * memory budget ends the worker's PHP request, so the next request starts a new one and finds clean state. The response
+ * is what the request sent, or a 500 when such an end sent nothing, or when the worker's PHP request fails to start. A
+ * panic, the uncaught throw, fatal error or memory budget that ends a program with 101 as spec section 27 says, answers
+ * 500 with an empty body unless the request flushed its response, and its report goes to stderr only. Returns whether
+ * the worker's PHP request is open after it. */
 bool http_handle(const http_request *request, http_response *response) {
+  if (request_open && worker_builds != atomic_load(&builds)) {
+    end_request(request);
+  }
   if (!request_open) {
     request_open = open_request();
     if (!request_open) {

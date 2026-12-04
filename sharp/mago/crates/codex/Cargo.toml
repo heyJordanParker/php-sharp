@@ -55,6 +55,7 @@ rayon = { workspace = true }
 workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
+bincode = { workspace = true }
 criterion = { workspace = true }
 proptest = { workspace = true }
 

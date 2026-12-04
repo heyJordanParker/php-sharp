@@ -10,9 +10,10 @@
 //! its length, and one whose first write went out early goes out in chunks. What the socket doesn't take waits for the
 //! socket to be writable before the connection reads its next request.
 //!
-//! A GET or HEAD whose path names a regular file in the front controller's folder, whose extension is in the
-//! content-type table, gets that file, and every other request runs the front controller. SIGTERM or SIGINT stops the server: it accepts no new
-//! connection, lets each request in flight finish within SHUTDOWN_TIMEOUT, then exits 0, or 1 when one was cut.
+//! A GET or HEAD whose path names a regular file under the project's wwwroot, whose extension is in the content-type
+//! table, gets that file, and every other request runs the front controller. SIGTERM or SIGINT stops the server: it
+//! accepts no new connection, lets each request in flight finish within SHUTDOWN_TIMEOUT, then exits 0, or 1 when one was
+//! cut.
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -74,6 +75,9 @@ struct Settings {
     /// The slowest a client may read a response, Kestrel's `MinResponseDataRate`: slower, its connection closes.
     #[serde(deserialize_with = "data_rate")]
     min_response_data_rate: DataRate,
+    /// The memory every worker shares, in bytes, which takes the place of `memory_limit`: a request past it answers 500.
+    /// None takes http_sapi.c's share of the container's or the machine's memory.
+    heap_hard_limit: Option<usize>,
 }
 
 /// A duration `server.json` gives in seconds.
@@ -110,7 +114,10 @@ impl DataRate {
 /// How long a stop waits for the requests in flight before it cuts them.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// The front controller's folder, canonical, whose files the server serves as themselves.
+/// How often the server reads which build `.sharp/current` names.
+const BUILD_READ: Duration = Duration::from_secs(1);
+
+/// The project's wwwroot, canonical, whose files the server serves as themselves. A project with none serves no file.
 static FOLDER: OnceLock<PathBuf> = OnceLock::new();
 
 /// Whether a stop signal arrived, after which each connection ends once its request does.
@@ -197,11 +204,12 @@ struct HttpResponse {
 unsafe extern "C" {
     fn php_embed_init(argc: c_int, argv: *mut *mut c_char) -> c_int;
     fn http_sapi_init(script: *const c_char) -> c_int;
-    fn http_engine_init();
+    fn http_engine_init(heap_hard_limit: usize);
     fn http_compiled_folder() -> *const c_char;
     fn http_worker_start() -> bool;
     fn http_handle(request: *const HttpRequest, response: *mut HttpResponse) -> bool;
     fn http_response_free();
+    fn http_take_build(link: *const c_char, length: usize);
 }
 
 /// The peer of one connection, and the port of the listener that accepted it, as `$_SERVER` holds them.
@@ -780,8 +788,8 @@ fn percent_decoded(bytes: &[u8]) -> Vec<u8> {
     decoded
 }
 
-/// The file the path of `target` names, with its `content-type`: the path percent-decoded, under the front controller's
-/// folder, once it resolves to a regular file inside that folder, and both its name and what it resolves to have one.
+/// The file the path of `target` names, with its `content-type`: the path percent-decoded, under the project's wwwroot,
+/// once it resolves to a regular file inside that folder, and both its name and what it resolves to have one.
 fn file_of(target: &[u8]) -> Option<(PathBuf, &'static str)> {
     let folder = FOLDER.get()?;
     let path = target.split(|byte| *byte == b'?').next().unwrap_or_default();
@@ -1122,6 +1130,33 @@ async fn connection(stream: TcpStream, peer: &Peer) -> std::io::Result<()> {
     }
 }
 
+/// The build `link`, a project's `.sharp/current`, names, none while it names none.
+fn named_build(link: &Path) -> Option<PathBuf> {
+    std::fs::read_link(link).ok()
+}
+
+/// Has every worker run `build`, a target of `.sharp/current`, from its next request on.
+fn take_build(build: &Path) {
+    let build = build.as_os_str().as_bytes();
+    // SAFETY: http_take_build reads the bytes for the call alone.
+    unsafe { http_take_build(build.as_ptr().cast(), build.len()) };
+}
+
+/// Reads the build `link` names each BUILD_READ, and calls `take` with each one that isn't `running`, the build the
+/// server runs, which it then runs.
+async fn follow_builds(link: PathBuf, mut running: Option<PathBuf>, mut take: impl FnMut(&Path)) {
+    let mut reads = tokio::time::interval(BUILD_READ);
+    reads.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        reads.tick().await;
+        let named = named_build(&link);
+        if let Some(build) = named.as_deref().filter(|_| named != running) {
+            take(build);
+            running = named;
+        }
+    }
+}
+
 /// The exit code a stopped server ends with: 0 once no request is in flight, 1 once one still is SHUTDOWN_TIMEOUT
 /// after the stop, which cuts it, and none before either.
 fn stopped(in_flight: usize, since_stop: Duration) -> Option<i32> {
@@ -1178,8 +1213,9 @@ const USAGE: &str = "usage: php-http <front controller> [--listen <address>]
 
 Serves the PHP# app whose front controller is <front controller> over HTTP/1.1 on <address>, else on the listen of
 mago.toml's [server] table, 127.0.0.1:8080 by default.
-A GET or HEAD of a path that names a file in the front controller's folder gets that file when its extension is a web
-type, such as .css, .js or .png. Every other request runs the front controller.
+A GET or HEAD of a path that names a file under the project's wwwroot gets that file when its extension is a web type,
+such as .css, .js or .png. The project is the folder of the front controller's .sharp. Every other request runs the
+front controller.
 SIGTERM or SIGINT stops it: it accepts no new connection, lets each request in flight finish within 30 s, then exits
 0, or 1 when it cut one.";
 
@@ -1203,10 +1239,7 @@ fn main() -> ExitCode {
         }
     };
     let script = match std::fs::canonicalize(&script) {
-        Ok(script) => {
-            FOLDER.get_or_init(|| script.parent().map(Path::to_path_buf).unwrap_or_default());
-            script.to_string_lossy().into_owned()
-        }
+        Ok(script) => script.to_string_lossy().into_owned(),
         Err(error) => {
             eprintln!("php-http: {script}: {error}");
             return ExitCode::FAILURE;
@@ -1220,20 +1253,15 @@ fn main() -> ExitCode {
     let mut argv = [name.into_raw(), null_mut()];
     let script_text = text(&script);
     // SAFETY: the SAPI's callbacks go in before the engine starts, on the main thread, once.
-    unsafe {
-        if http_sapi_init(script_text.as_ptr()) != 0 {
-            eprintln!("php-http: no folder above {script} holds .sharp/autoload.php: run vendor/bin/mago compile");
-            return ExitCode::FAILURE;
-        }
-        if php_embed_init(1, argv.as_mut_ptr()) != 0 {
-            eprintln!("php-http: the engine failed to start");
-            return ExitCode::FAILURE;
-        }
-        http_engine_init();
+    if unsafe { http_sapi_init(script_text.as_ptr()) } != 0 {
+        eprintln!("php-http: no folder above {script} holds .sharp/autoload.php: run vendor/bin/mago compile");
+        return ExitCode::FAILURE;
     }
     // SAFETY: http_sapi_init found the project's .sharp folder, whose path lives as long as the process.
     let compiled = unsafe { CStr::from_ptr(http_compiled_folder()) };
-    let path = Path::new(OsStr::from_bytes(compiled.to_bytes())).join("current/server.json");
+    let link = Path::new(OsStr::from_bytes(compiled.to_bytes())).join("current");
+    let running = named_build(&link);
+    let path = link.join("server.json");
     let read = std::fs::read(&path).map_err(|error| error.to_string());
     let settings =
         match read.and_then(|bytes| serde_json::from_slice::<Settings>(&bytes).map_err(|error| error.to_string())) {
@@ -1243,11 +1271,26 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
+    // SAFETY: the engine starts on the main thread, once, before any worker.
+    unsafe {
+        if php_embed_init(1, argv.as_mut_ptr()) != 0 {
+            eprintln!("php-http: the engine failed to start");
+            return ExitCode::FAILURE;
+        }
+        http_engine_init(settings.heap_hard_limit.unwrap_or(0));
+    }
+    if let Some(build) = &running {
+        take_build(build);
+    }
     let address = listen.unwrap_or_else(|| settings.listen.clone());
     let Ok(address) = address.parse::<SocketAddr>() else {
         eprintln!("php-http: {address} is no address to listen on, such as 127.0.0.1:8080");
         return ExitCode::from(2);
     };
+    let project = Path::new(OsStr::from_bytes(compiled.to_bytes())).parent();
+    if let Some(wwwroot) = project.and_then(|project| std::fs::canonicalize(project.join("wwwroot")).ok()) {
+        FOLDER.get_or_init(|| wwwroot);
+    }
     let listener = match listener(address) {
         Ok(listener) => listener,
         Err(error) => {
@@ -1273,6 +1316,7 @@ fn main() -> ExitCode {
     let served = runtime.block_on(async move {
         let listener = tokio::net::TcpListener::from_std(listener)?;
         println!("Now listening on: http://{}", listener.local_addr()?);
+        tokio::spawn(follow_builds(link, running, take_build));
         serve(listener).await;
         Ok::<(), std::io::Error>(())
     });
@@ -1299,7 +1343,7 @@ mod tests {
     const DEFAULTS: &str = r#"{"listen": "127.0.0.1:8080", "max-request-body-size": 30000000,
         "max-request-headers-total-size": 32768, "max-request-header-count": 100, "max-request-line-size": 8192,
         "keep-alive-timeout": 130, "request-headers-timeout": 30, "min-request-body-data-rate": 240,
-        "min-response-data-rate": 240, "request-timeout": null}"#;
+        "min-response-data-rate": 240, "request-timeout": null, "heap-hard-limit": null}"#;
 
     /// A connection `connection` serves with [`DEFAULTS`], and the client's end of it.
     fn connected() -> (std::net::TcpStream, tokio::task::JoinHandle<()>) {
@@ -1418,5 +1462,50 @@ mod tests {
             assert_eq!((open_before, open_after), (true, false));
         });
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// Points `link` at `build`, as a compile publishes one: a new link renamed over it.
+    fn publish(link: &Path, build: &str) {
+        let next = link.with_extension("next");
+        std::os::unix::fs::symlink(build, &next).expect("the new link");
+        std::fs::rename(&next, link).expect("the new link takes the link's place");
+    }
+
+    #[test]
+    fn a_published_build_is_taken_at_the_next_read() {
+        let folder = std::env::temp_dir().join(format!("php-http-builds-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("the folder");
+        let link = folder.join("current");
+        publish(&link, "trees/first");
+        let taken: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_time().start_paused(true).build();
+        let runtime = runtime.expect("a runtime on a paused clock");
+
+        let seen = runtime.block_on(async {
+            let taking = Arc::clone(&taken);
+            let follow = follow_builds(link.clone(), Some(PathBuf::from("trees/first")), move |build: &Path| {
+                taking.lock().expect("the builds taken").push(build.to_path_buf());
+            });
+            tokio::spawn(follow);
+            let mut seen = Vec::new();
+            let after = |advance: Duration| {
+                let taken = Arc::clone(&taken);
+                async move {
+                    tokio::time::advance(advance).await;
+                    tokio::task::yield_now().await;
+                    taken.lock().expect("the builds taken").clone()
+                }
+            };
+            seen.push(after(Duration::ZERO).await);
+            publish(&link, "trees/second");
+            seen.push(after(BUILD_READ - Duration::from_millis(1)).await);
+            seen.push(after(Duration::from_millis(1)).await);
+            seen.push(after(BUILD_READ).await);
+            seen
+        });
+        let _ = std::fs::remove_dir_all(&folder);
+
+        let second = vec![PathBuf::from("trees/second")];
+        assert_eq!(seen, [vec![], vec![], second.clone(), second]);
     }
 }

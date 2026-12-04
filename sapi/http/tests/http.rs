@@ -33,13 +33,8 @@ impl Reply {
 impl Server {
     /// php-http on the suite's front controller.
     fn start() -> Self {
-        Self::with_environment(&[])
-    }
-
-    /// php-http on the suite's front controller, with `variables` set.
-    fn with_environment(variables: &[(&str, &str)]) -> Self {
         let front = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/Front.sharp"));
-        Self::serving(front, variables)
+        Self::serving(front, &[])
     }
 
     /// php-http on the front controller `front`, with `variables` set, on a free port it binds itself, once it accepts
@@ -372,29 +367,45 @@ namespace {
 }
 ";
 
+/// The interface the greeting projects' front controller implements, so its file loads this one.
+const GREETS: &str = "namespace App;\n\ninternal interface Greets\n{\n    string greeting();\n}\n";
+
+/// A front controller that answers each request with `greeting`.
+fn greeting_index(greeting: &str) -> String {
+    format!(
+        "namespace App;\n\nimport Sharp.IO.Console;\n\npublic class Index : Greets\n{{\n    \
+         public Index(private Console console) {{ }}\n\n    \
+         public string greeting() => \"{greeting}\";\n\n    \
+         public void main()\n    {{\n        this.console.write(this.greeting());\n    }}\n}}\n"
+    )
+}
+
+/// What `poll` gives once `done` holds of it, polled each 100 ms within 2 s, or what it gave last.
+fn within_two_seconds<T>(mut poll: impl FnMut() -> T, done: impl Fn(&T) -> bool) -> T {
+    let ceiling = Instant::now() + Duration::from_secs(2);
+    let mut polled = poll();
+    while Instant::now() < ceiling && !done(&polled) {
+        // A thread a poll starts unparks this one as it ends, so it parks until the next poll's time comes.
+        let next = Instant::now() + Duration::from_millis(100);
+        while let Some(left) = next.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()) {
+            std::thread::park_timeout(left);
+        }
+        polled = poll();
+    }
+    polled
+}
+
 #[test]
 fn a_worker_that_cannot_start_answers_500_and_serves_after_a_good_compile() {
-    const GREETS: &str = "namespace App;\n\ninternal interface Greets\n{\n    string greeting();\n}\n";
-    let project = Project::new(
-        "cannot-start",
-        &[
-            ("app/Greets.sharp", GREETS),
-            (
-                "app/Index.sharp",
-                "namespace App;\n\nimport Sharp.IO.Console;\n\npublic class Index : Greets\n{\n    \
-                 public Index(private Console console) { }\n\n    \
-                 public string greeting() => \"Hello from Index\";\n\n    \
-                 public void main()\n    {\n        this.console.write(this.greeting());\n    }\n}\n",
-            ),
-        ],
-    );
-    // The front controller implements Greets, so its file loads Greets, which changed since the compile.
-    project.write("app/Greets.sharp", &format!("{GREETS}\n// edited\n"));
+    let home = greeting_index("Hello from Home").replace("Index", "Home");
+    let project = Project::new("cannot-start", &[("app/Greets.sharp", GREETS), ("app/Home.sharp", &home)]);
+    // The front controller is written after the last compile, so the build holds no compiled file of it.
+    project.write("app/Index.sharp", &greeting_index("Hello from Index"));
     let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
 
     let refused = server.get("/", &[]);
     project.compile();
-    let served = server.get("/", &[]);
+    let served = within_two_seconds(|| server.get("/", &[]), |served| served.status == 200);
 
     assert_eq!((refused.status, refused.body.as_str()), (500, ""));
     assert_eq!((served.status, served.body.as_str()), (200, "Hello from Index"));
@@ -438,6 +449,40 @@ fn the_listen_flag_overrides_the_server_table_s_listen() {
 
     assert_ne!(server.address, "127.0.0.1:1");
     assert_eq!((served.status, served.body.as_str()), (200, "Hello"));
+}
+
+#[test]
+fn a_server_started_after_an_edit_that_does_not_compile_serves_the_last_good_build() {
+    let index = greeting_index("Hello from Index");
+    let project = Project::new("last-good-build", &[("app/Greets.sharp", GREETS), ("app/Index.sharp", &index)]);
+    project.write("app/Greets.sharp", "namespace App;\n\ninternal interface Greets\n{\n    string greeting(\n}\n");
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+
+    let served = server.get("/", &[]);
+
+    assert_eq!((served.status, served.body.as_str()), (200, "Hello from Index"));
+}
+
+#[test]
+fn a_good_compile_reaches_every_worker_within_two_seconds() {
+    let index = greeting_index("Hello from Index");
+    let project = Project::new("next-build", &[("app/Greets.sharp", GREETS), ("app/Index.sharp", &index)]);
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let bodies = || -> Vec<String> {
+        std::thread::scope(|scope| {
+            let requests: Vec<_> = (0..workers).map(|_| scope.spawn(|| server.get("/", &[]).body)).collect();
+            requests.into_iter().map(|request| request.join().expect("the request's thread")).collect()
+        })
+    };
+    let before = bodies();
+
+    project.write("app/Index.sharp", &greeting_index("Hello from the next build"));
+    project.compile();
+    let after = within_two_seconds(bodies, |after| after.iter().all(|body| body == "Hello from the next build"));
+
+    assert_eq!(before, vec!["Hello from Index"; workers]);
+    assert_eq!(after, vec!["Hello from the next build"; workers]);
 }
 
 #[test]
@@ -546,18 +591,48 @@ fn a_fatal_error_answers_500_with_an_empty_body() {
     assert!(server.writes_to_stderr("stopped"), "{}", server.stderr.lock().expect("the stderr buffer"));
 }
 
-/// Each `grow` request adds to a list until the process holds more than its 64 MiB budget.
+/// A front controller that answers "Hello", and with `?grow` adds to a list until the process holds more than its budget.
+const GROWING: &str = r#"namespace App;
+
+import Sharp.Interop.PhpGlobals;
+import Sharp.Interop.Superglobal;
+import Sharp.IO.Console;
+
+public class Index
+{
+    public Index(private Console console, private PhpGlobals globals) { }
+
+    public void main()
+    {
+        if (this.globals.read(Superglobal.Get, "grow") is string) {
+            List<string> items = [];
+            while (items.count() >= 0) {
+                items.add("x");
+            }
+        }
+        this.console.write("Hello");
+    }
+}
+"#;
+
+/// Each `grow` request adds to a list until the process holds more than its 64 MiB budget, `[server]`'s
+/// `heap-hard-limit`.
 #[test]
 fn a_request_past_the_memory_budget_answers_500_and_the_server_keeps_serving() {
-    let mut server = Server::with_environment(&[("PHP_HTTP_MEMORY_LIMIT", "67108864")]);
+    let project = Project::new("memory-budget", &[("app/Index.sharp", GROWING)]);
+    project.write(
+        "mago.toml",
+        "[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[server]\nheap-hard-limit = 67108864\n",
+    );
+    project.compile();
+    let mut server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
 
     for round in 0..10 {
-        let grown = server.get("/?do=grow", &[]);
-        let next = server.get("/?do=show&name=next", &[]);
+        let grown = server.get("/?grow", &[]);
+        let next = server.get("/", &[]);
 
         assert_eq!((grown.status, grown.body.as_str()), (500, ""), "round {round}");
-        assert_eq!(next.status, 200, "round {round}");
-        assert!(next.body.starts_with("name: next\n"), "round {round}: {}", next.body);
+        assert_eq!((next.status, next.body.as_str()), (200, "Hello"), "round {round}");
     }
 
     assert!(
@@ -957,13 +1032,13 @@ fn every_response_carries_a_date() {
     assert!(date.len() == 29 && date.ends_with(" GMT") && date.as_bytes()[3] == b',', "{date:?}");
 }
 
-/// The front controller's folder's style.css, which the tests serve as a file.
-const STYLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/style.css");
+/// The suite project's wwwroot/style.css, which the tests serve as a file.
+const STYLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/wwwroot/style.css");
 
 #[test]
-fn a_file_beside_the_front_controller_is_served_as_itself() {
+fn a_file_under_wwwroot_is_served_as_itself() {
     let server = Server::start();
-    let style = std::fs::read_to_string(STYLE).expect("the front controller's folder holds style.css");
+    let style = std::fs::read_to_string(STYLE).expect("the suite project's wwwroot holds style.css");
 
     let got = server.get("/style.css", &[]);
     let mut headed = send(&server, b"HEAD /style.css HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
@@ -980,6 +1055,39 @@ fn a_file_beside_the_front_controller_is_served_as_itself() {
     assert_eq!(head.header("content-length"), got.header("content-length"));
     assert_eq!(head.header("last-modified"), got.header("last-modified"));
     assert!(closed(&mut headed), "a HEAD gets no body");
+}
+
+/// A project whose front controller answers "Hello", with app/notes.txt beside it.
+fn project_with_notes(name: &str) -> Project {
+    let project = project_serving_with(name, "");
+    project.write("app/notes.txt", "secret");
+    project
+}
+
+#[test]
+fn a_file_beside_the_front_controller_is_never_served() {
+    let project = project_with_notes("beside");
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+
+    let beside = server.get("/notes.txt", &[]);
+
+    assert_eq!((beside.status, beside.body.as_str()), (200, "Hello"));
+}
+
+#[test]
+fn a_path_that_leaves_wwwroot_reaches_the_app() {
+    let project = project_with_notes("leaves");
+    std::fs::create_dir(project.root.join("wwwroot")).expect("the project's wwwroot");
+    std::os::unix::fs::symlink(project.root.join("app/notes.txt"), project.root.join("wwwroot/out.txt"))
+        .expect("a link out of wwwroot");
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+
+    let replies = ["/../app/notes.txt", "/out.txt"].map(|target| {
+        let reply = server.get(target, &[]);
+        (reply.status, reply.body)
+    });
+
+    assert_eq!(replies, [(200, "Hello".to_owned()), (200, "Hello".to_owned())]);
 }
 
 #[test]
