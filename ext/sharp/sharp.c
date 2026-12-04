@@ -11016,6 +11016,105 @@ ZEND_FUNCTION(Sharp_Internal_jsonDecode)
 	}
 }
 
+/* The first part of `value` JSON can't hold, for JsonValue.parse, spec section 24: null when JSON can hold all of it,
+ * null, a bool, an int, a finite float, a string, or a List or Map of them, at every depth. Otherwise `held` gets what
+ * the part holds, NAN, INF, -INF, or its type's name in dots, and the result is its path from `value`, one segment a
+ * level written on the way back up, `[1]` in a list and `["key"]` in a map, so valid JSON builds no text. */
+static zend_string *sharp_json_problem(zval *value, zend_string **held)
+{
+	ZVAL_DEREF(value);
+	switch (Z_TYPE_P(value)) {
+		case IS_NULL:
+		case IS_FALSE:
+		case IS_TRUE:
+		case IS_LONG:
+		case IS_STRING:
+			return NULL;
+		case IS_DOUBLE:
+			if (zend_finite(Z_DVAL_P(value))) {
+				return NULL;
+			}
+			*held = zend_string_init(zend_isnan(Z_DVAL_P(value)) ? "NAN" : Z_DVAL_P(value) > 0 ? "INF" : "-INF",
+				zend_isnan(Z_DVAL_P(value)) ? 3 : Z_DVAL_P(value) > 0 ? 3 : 4, false);
+			return ZSTR_EMPTY_ALLOC();
+		case IS_ARRAY: {
+			bool is_list = zend_array_is_list(Z_ARRVAL_P(value));
+			zend_ulong index;
+			zend_string *name;
+			zval *part;
+			ZEND_HASH_FOREACH_KEY_VAL(Z_ARRVAL_P(value), index, name, part) {
+				zend_string *path = sharp_json_problem(part, held);
+				if (path) {
+					zend_string *at = name
+						? zend_strpprintf(0, is_list ? "[%s]%s" : "[\"%s\"]%s", ZSTR_VAL(name), ZSTR_VAL(path))
+						: zend_strpprintf(0, is_list ? "[" ZEND_ULONG_FMT "]%s" : "[\"" ZEND_ULONG_FMT "\"]%s", index, ZSTR_VAL(path));
+					zend_string_release_ex(path, false);
+					return at;
+				}
+			} ZEND_HASH_FOREACH_END();
+			return NULL;
+		}
+		case IS_OBJECT:
+			if (Z_OBJCE_P(value) == sharp_ce_map) {
+				sharp_table *table = sharp_table_of(Z_OBJ_P(value));
+				bool keyed = true, is_list = true;
+				zend_long position = 0;
+				SHARP_TABLE_FOREACH(table, bucket) {
+					if (Z_TYPE(bucket->key) != IS_LONG && Z_TYPE(bucket->key) != IS_STRING) {
+						keyed = false;
+					}
+					if (Z_TYPE(bucket->key) != IS_LONG || Z_LVAL(bucket->key) != position++) {
+						is_list = false;
+					}
+				} SHARP_TABLE_FOREACH_END();
+				if (keyed) {
+					SHARP_TABLE_FOREACH(table, bucket) {
+						zend_string *path = sharp_json_problem(&bucket->value, held);
+						if (path) {
+							zend_string *key = zval_get_string(&bucket->key);
+							zend_string *at = zend_strpprintf(0, is_list ? "[%s]%s" : "[\"%s\"]%s", ZSTR_VAL(key), ZSTR_VAL(path));
+							zend_string_release_ex(key, false);
+							zend_string_release_ex(path, false);
+							return at;
+						}
+					} SHARP_TABLE_FOREACH_END();
+					return NULL;
+				}
+			}
+			*held = zend_string_init(ZSTR_VAL(Z_OBJCE_P(value)->name), strlen(ZSTR_VAL(Z_OBJCE_P(value)->name)), false);
+			for (char *at = ZSTR_VAL(*held); *at; at++) {
+				if (*at == '\\') {
+					*at = '.';
+				}
+			}
+			return ZSTR_EMPTY_ALLOC();
+		default: {
+			const char *type = Z_TYPE_P(value) == IS_RESOURCE ? zend_rsrc_list_get_rsrc_type(Z_RES_P(value)) : NULL;
+			*held = type ? zend_strpprintf(0, "resource (%s)", type) : zend_string_init("resource (closed)", strlen("resource (closed)"), false);
+			return ZSTR_EMPTY_ALLOC();
+		}
+	}
+}
+
+/* Spec section 24: the first part of `value` JSON can't hold, as `[path, held]`, or null, for JsonValue.parse. */
+ZEND_FUNCTION(Sharp_Internal_jsonProblem)
+{
+	zval *value;
+
+	ZEND_PARSE_PARAMETERS_START(1, 1)
+		Z_PARAM_ZVAL(value)
+	ZEND_PARSE_PARAMETERS_END();
+
+	zend_string *held = NULL;
+	zend_string *path = sharp_json_problem(value, &held);
+	if (!path) {
+		RETURN_NULL();
+	}
+	array_init_size(return_value, 2);
+	add_next_index_str(return_value, path);
+	add_next_index_str(return_value, held);
+}
+
 /* Spec section 29: the addresses Sharp.Net.Dns.addresses gives, each as text, once, in the order the system resolver
  * gives them, as .NET's Dns.GetHostAddresses reads them through getaddrinfo, the hosts file included. A host the
  * resolver cannot find throws RuntimeException, as .NET throws SocketException. */

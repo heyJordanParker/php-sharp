@@ -108,6 +108,8 @@ function jsonEncode(mixed $value, int $flags, int $indent): string {}
 
 function jsonDecode(string $json): mixed {}
 
+function jsonProblem(mixed $value): ?array {}
+
 function parseAs(string $type, mixed $value, bool $text, ?string $resultType = null): object {}
 
 function parseVariant(string $family, mixed $value): object {}
