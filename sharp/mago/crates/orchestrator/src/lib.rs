@@ -124,7 +124,7 @@ pub struct Autoloader {
     matcher: WorkspaceMatcher,
     /// The folders of the vendor folder whose plain PHP files only the maps serve: every folder no other `paths`,
     /// `includes` or `patches` entry and no Composer folder lies in, whose own files the database would read.
-    served: Vec<PathBuf>,
+    served: HashSet<PathBuf>,
     /// The folder of each package in a served folder that holds no PHP# sources, which the database leaves out whole.
     plain_packages: Vec<PathBuf>,
     /// Which filesystems record every write in a file's status change time, for the statuses below.
@@ -149,7 +149,7 @@ impl Autoloader {
     #[must_use]
     pub fn serves(&self, path: &Path) -> bool {
         path.extension().is_none_or(|extension| extension != "sharp")
-            && self.served.iter().any(|folder| path.starts_with(folder))
+            && path.ancestors().any(|folder| self.served.contains(folder))
     }
 
     /// The plain PHP file the maps place `class` in, as the database would hold it, or `None` when no map places it in
@@ -353,7 +353,7 @@ impl<'cfg> Orchestrator<'cfg> {
             .filter(|folder| *folder != vendor)
             .chain([vendor.join("composer")])
             .collect();
-        let served = served_folders(&vendor, &held, 2)?;
+        let served: HashSet<PathBuf> = served_folders(&vendor, &held, 2)?.into_iter().collect();
         let plain_packages = plain_php_package_folders(&vendor)
             .into_iter()
             .filter_map(|folder| folder.canonicalize().ok())
@@ -902,6 +902,19 @@ mod tests {
         );
         assert!(!issues.iter().any(|issue| issue.starts_with("non-existent-class")), "{issues:?}");
         assert!(!issues.iter().any(|issue| issue.starts_with("non-existent-method")), "{issues:?}");
+    }
+
+    #[test]
+    fn the_maps_serve_a_plain_php_file_inside_a_served_folder_and_no_other() {
+        let root = project();
+        let mut orchestrator = orchestrator();
+        orchestrator.autoload_vendor(root.path()).unwrap();
+        let autoloader = orchestrator.autoloader().unwrap();
+        let vendor = autoloader.vendor();
+
+        assert!(autoloader.serves(&vendor.join("acme/money/src/Money.php")));
+        assert!(!autoloader.serves(&vendor.join("acmeco/money/src/Money.php")));
+        assert!(!autoloader.serves(&vendor.join("acme/money/src/Money.sharp")));
     }
 
     #[test]
