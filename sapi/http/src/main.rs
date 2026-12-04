@@ -9,22 +9,32 @@
 //! flushes, when the buffer passes 16 KiB, and when the request ends. A response that never flushed goes out whole with
 //! its length, and one whose first write went out early goes out in chunks. What the socket doesn't take waits for the
 //! socket to be writable before the connection reads its next request.
+//!
+//! A GET or HEAD whose path names a regular file in the front controller's folder, whose extension is in the
+//! content-type table, gets that file, and every other request runs the front controller. SIGTERM or SIGINT stops the server: it accepts no new
+//! connection, lets each request in flight finish within SHUTDOWN_TIMEOUT, then exits 0, or 1 when one was cut.
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::ffi::{CStr, CString, c_char, c_int};
-use std::io::Write;
+use std::ffi::{CStr, CString, OsStr, c_char, c_int};
+use std::io::{Read, Write};
 use std::mem::ManuallyDrop;
 use std::net::SocketAddr;
 use std::ops::Range;
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::ptr::null_mut;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::task::Poll;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use http::StatusCode;
 use socket2::{Domain, Socket, Type};
 use tokio::net::TcpStream;
+use tokio::sync::Notify;
 
 // libphp calls ext/sharp's Rust functions, which this rlib holds.
 use sharp as _;
@@ -39,6 +49,48 @@ const MAX_BODY: usize = 30_000_000;
 /// The most header fields a request's head holds, and the most bytes, hyper's limits: past either, 431.
 const MAX_HEADERS: usize = 100;
 const MAX_HEAD: usize = 400 * 1024;
+
+/// How long a stop waits for the requests in flight before it cuts them.
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The front controller's folder, canonical, whose files the server serves as themselves.
+static FOLDER: OnceLock<PathBuf> = OnceLock::new();
+
+/// Whether a stop signal arrived, after which each connection ends once its request does.
+static STOPPING: AtomicBool = AtomicBool::new(false);
+
+/// Ends the accept loop once a stop signal arrives.
+static STOP: Notify = Notify::const_new();
+
+/// How many requests are running, which a stop waits on to reach 0.
+static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+
+/// Wakes a stop's wait as a request ends, which the mutex orders after the wait's last read of IN_FLIGHT.
+static ENDED: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
+
+fn ended() -> MutexGuard<'static, ()> {
+    ENDED.0.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// One request in flight, counted from its start to its last write.
+struct Running;
+
+impl Running {
+    fn start() -> Self {
+        IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+        if STOPPING.load(Ordering::SeqCst) {
+            let _ordered = ended();
+            ENDED.1.notify_all();
+        }
+    }
+}
 
 /// A byte range of the request, as http_sapi.c's `http_bytes`.
 #[repr(C)]
@@ -122,21 +174,26 @@ struct Writing {
     gone: bool,
 }
 
-thread_local! {
-    /// The worker's field array, cleared and refilled for each request it runs.
-    static FIELDS: RefCell<Vec<Field>> = const { RefCell::new(Vec::new()) };
-    static WRITING: RefCell<Writing> = const {
-        RefCell::new(Writing {
+impl Writing {
+    /// A response with nothing written yet, on no socket.
+    const fn new(old: bool, head_only: bool, keep_alive: bool) -> Self {
+        Self {
             socket: -1,
-            old: false,
-            head_only: false,
-            keep_alive: true,
+            old,
+            head_only,
+            keep_alive,
             head_sent: false,
             out: Vec::new(),
             queued: Vec::new(),
             gone: false,
-        })
-    };
+        }
+    }
+}
+
+thread_local! {
+    /// The worker's field array, cleared and refilled for each request it runs.
+    static FIELDS: RefCell<Vec<Field>> = const { RefCell::new(Vec::new()) };
+    static WRITING: RefCell<Writing> = const { RefCell::new(Writing::new(false, false, true)) };
     /// The second the worker last wrote a `date` header in, and its text.
     static DATE: RefCell<(u64, [u8; 29])> = const { RefCell::new((0, [b' '; 29])) };
 }
@@ -174,34 +231,38 @@ fn bodiless(status: StatusCode) -> bool {
     status.is_informational() || status == StatusCode::NO_CONTENT || status == StatusCode::NOT_MODIFIED
 }
 
-/// Writes the `date` header's value for the current second, as `Sun, 06 Nov 1994 08:49:37 GMT`.
+/// The HTTP date of a second since 1970, as `Sun, 06 Nov 1994 08:49:37 GMT`.
+fn http_date(since_1970: u64) -> String {
+    let days = since_1970 / 86_400;
+    let seconds = since_1970 % 86_400;
+    // The civil date of a count of days since 1970-01-01, by Howard Hinnant's days_from_civil inverse.
+    let shifted = days + 719_468;
+    let era = shifted / 146_097;
+    let day_of_era = shifted - era * 146_097;
+    let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 { month_index + 3 } else { month_index - 9 };
+    let year = year_of_era + era * 400 + u64::from(month <= 2);
+    let weekday = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][usize::try_from(days % 7).unwrap_or(0)];
+    let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let month = months[usize::try_from(month - 1).unwrap_or(0)];
+    format!(
+        "{weekday}, {day:02} {month} {year:04} {:02}:{:02}:{:02} GMT",
+        seconds / 3600,
+        seconds % 3600 / 60,
+        seconds % 60
+    )
+}
+
+/// Writes the `date` header's value for the current second.
 fn date(out: &mut Vec<u8>) {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs());
+    let now = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());
     DATE.with(|cell| {
         let mut cell = cell.borrow_mut();
         if cell.0 != now {
-            let days = now / 86_400;
-            let seconds = now % 86_400;
-            // The civil date of a count of days since 1970-01-01, by Howard Hinnant's days_from_civil inverse.
-            let shifted = days + 719_468;
-            let era = shifted / 146_097;
-            let day_of_era = shifted - era * 146_097;
-            let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-            let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-            let month_index = (5 * day_of_year + 2) / 153;
-            let day = day_of_year - (153 * month_index + 2) / 5 + 1;
-            let month = if month_index < 10 { month_index + 3 } else { month_index - 9 };
-            let year = year_of_era + era * 400 + u64::from(month <= 2);
-            let weekday = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][usize::try_from(days % 7).unwrap_or(0)];
-            let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-            let month = months[usize::try_from(month - 1).unwrap_or(0)];
-            let formatted = format!(
-                "{weekday}, {day:02} {month} {year:04} {:02}:{:02}:{:02} GMT",
-                seconds / 3600,
-                seconds % 3600 / 60,
-                seconds % 60
-            );
-            cell.1.copy_from_slice(&formatted.as_bytes()[..29]);
+            cell.1.copy_from_slice(&http_date(now).as_bytes()[..29]);
             cell.0 = now;
         }
         out.extend_from_slice(&cell.1);
@@ -596,18 +657,109 @@ async fn write_all(stream: &TcpStream, mut bytes: &[u8]) -> std::io::Result<()> 
 
 /// The answer to a request the server refuses before the app runs: `status`, no body, and the connection's end.
 fn refusal(status: StatusCode) -> Vec<u8> {
-    let mut writing = Writing {
-        socket: -1,
-        old: false,
-        head_only: false,
-        keep_alive: false,
-        head_sent: false,
-        out: Vec::new(),
-        queued: Vec::new(),
-        gone: false,
-    };
+    let mut writing = Writing::new(false, false, false);
     head(&mut writing, status, b"", Framing::Length(0));
     writing.out
+}
+
+/// The path of a request's target: an origin-form target's own, an absolute-form one's after its authority, `/` for any
+/// other, each with its query.
+fn origin(target: &[u8]) -> &[u8] {
+    if target.starts_with(b"/") {
+        return target;
+    }
+    let after_scheme = target.windows(3).position(|three| three == b"://").map_or(target.len(), |at| at + 3);
+    target[after_scheme..].iter().position(|byte| *byte == b'/').map_or(&b"/"[..], |at| &target[after_scheme + at..])
+}
+
+/// `bytes` with each `%` and two hex digits decoded to the byte they name.
+fn percent_decoded(bytes: &[u8]) -> Vec<u8> {
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let hex = |at: usize| bytes.get(at).and_then(|byte| char::from(*byte).to_digit(16));
+    let mut at = 0;
+    while at < bytes.len() {
+        match (bytes[at], hex(at + 1), hex(at + 2)) {
+            (b'%', Some(high), Some(low)) => {
+                decoded.push(u8::try_from(high * 16 + low).unwrap_or_default());
+                at += 3;
+            }
+            (byte, _, _) => {
+                decoded.push(byte);
+                at += 1;
+            }
+        }
+    }
+    decoded
+}
+
+/// The file the path of `target` names, with its `content-type`: the path percent-decoded, under the front controller's
+/// folder, once it resolves to a regular file inside that folder, and both its name and what it resolves to have one.
+fn file_of(target: &[u8]) -> Option<(PathBuf, &'static str)> {
+    let folder = FOLDER.get()?;
+    let path = target.split(|byte| *byte == b'?').next().unwrap_or_default();
+    let relative = percent_decoded(path.strip_prefix(b"/")?);
+    if relative.is_empty() || relative.ends_with(b"/") || relative.contains(&0) {
+        return None;
+    }
+    let named = folder.join(OsStr::from_bytes(&relative));
+    if !std::fs::metadata(&named).is_ok_and(|metadata| metadata.is_file()) {
+        return None;
+    }
+    let file = std::fs::canonicalize(&named).ok()?;
+    content_type(&named)?;
+    let content_type = content_type(&file)?;
+    file.starts_with(folder).then_some((file, content_type))
+}
+
+/// A file's `content-type`, by its extension, as the web's common types: none for any other extension, such as `.php`
+/// and `.sharp`, or none at all, as a dotfile such as `.env` has, whose request the front controller answers.
+fn content_type(file: &Path) -> Option<&'static str> {
+    let extension = file.extension().and_then(OsStr::to_str)?.to_ascii_lowercase();
+    Some(match extension.as_str() {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "txt" => "text/plain; charset=utf-8",
+        "csv" => "text/csv; charset=utf-8",
+        "xml" => "application/xml",
+        "json" | "map" => "application/json",
+        "webmanifest" => "application/manifest+json",
+        "wasm" => "application/wasm",
+        "pdf" => "application/pdf",
+        "zip" => "application/zip",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "ico" => "image/x-icon",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        "mp3" => "audio/mpeg",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        _ => return None,
+    })
+}
+
+/// A file's response: 200 with its type, length and modified time, and its bytes unless `request` is a HEAD. None when
+/// the file can't be read, which the front controller then answers.
+fn file_response(file: &Path, content_type: &str, request: &Head, head_only: bool) -> Option<Vec<u8>> {
+    let mut handle = std::fs::File::open(file).ok()?;
+    let modified = handle.metadata().and_then(|metadata| metadata.modified()).ok()?;
+    let mut bytes = Vec::new();
+    handle.read_to_end(&mut bytes).ok()?;
+    let modified = modified.duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());
+    let headers = format!("content-type: {content_type}\nlast-modified: {}", http_date(modified));
+    let mut writing = Writing::new(request.old, head_only, request.keep_alive);
+    head(&mut writing, StatusCode::OK, headers.as_bytes(), Framing::Length(bytes.len()));
+    if !head_only {
+        writing.out.extend_from_slice(&bytes);
+    }
+    Some(writing.out)
 }
 
 /// Refuses the connection's request with `status`, then reads what the peer already sent, without waiting, so the
@@ -645,17 +797,7 @@ fn respond(socket: RawFd, peer: &Peer, buffer: &[u8], head: &Head, body: &[u8]) 
             }
             fields.push(Field { name: Slice::of(name), value: Slice::of(value) });
         }
-        // The path and query of an origin-form target, or of an absolute-form one's, `/` for any other.
-        let target = &buffer[head.target.clone()];
-        let target = if target.starts_with(b"/") {
-            target
-        } else {
-            let after_scheme = target.windows(3).position(|three| three == b"://").map_or(target.len(), |at| at + 3);
-            target[after_scheme..]
-                .iter()
-                .position(|byte| *byte == b'/')
-                .map_or(&b"/"[..], |at| &target[after_scheme + at..])
-        };
+        let target = origin(&buffer[head.target.clone()]);
         let query = target.iter().position(|byte| *byte == b'?').map_or(&b""[..], |at| &target[at + 1..]);
         let method = method(&buffer[head.method.clone()]);
         let call = HttpRequest {
@@ -702,11 +844,21 @@ fn listener(address: SocketAddr) -> std::io::Result<std::net::TcpListener> {
     Ok(socket.into())
 }
 
+/// Accepts connections until a stop signal arrives, then drops the listener, which refuses every later one.
 async fn serve(listener: tokio::net::TcpListener) {
     let port = listener.local_addr().map_or(0, |address| address.port());
     let server_port: Arc<CStr> = Arc::from(text(&port.to_string()).as_c_str());
+    let mut stop = std::pin::pin!(STOP.notified());
     loop {
-        let Ok((stream, peer)) = listener.accept().await else { continue };
+        let accepted = std::future::poll_fn(|context| {
+            if stop.as_mut().poll(context).is_ready() {
+                return Poll::Ready(None);
+            }
+            listener.poll_accept(context).map(Some)
+        })
+        .await;
+        let Some(accepted) = accepted else { return };
+        let Ok((stream, peer)) = accepted else { continue };
         let _ = stream.set_nodelay(true);
         let peer = Peer {
             remote_addr: text(&peer.ip().to_string()),
@@ -811,28 +963,108 @@ async fn connection(stream: TcpStream, peer: &Peer) -> std::io::Result<()> {
             Body::Length(_) => &buffer[head.length..consumed],
             Body::Chunked => &chunks.body[..],
         };
-        respond(stream.as_raw_fd(), peer, &buffer, &head, body);
-        let (queued, keep_alive) = WRITING.with(|writing| {
-            let mut writing = writing.borrow_mut();
-            (std::mem::take(&mut writing.queued), writing.keep_alive)
-        });
-        if !queued.is_empty() {
-            write_all(&stream, &queued).await?;
-        }
-        if !keep_alive {
+        let running = Running::start();
+        let method = &buffer[head.method.clone()];
+        let file =
+            if method == b"GET" || method == b"HEAD" { file_of(origin(&buffer[head.target.clone()])) } else { None };
+        let response =
+            file.and_then(|(file, content_type)| file_response(&file, content_type, &head, method == b"HEAD"));
+        let keep_alive = match response {
+            Some(response) => {
+                write_all(&stream, &response).await?;
+                head.keep_alive
+            }
+            None => {
+                respond(stream.as_raw_fd(), peer, &buffer, &head, body);
+                let (queued, keep_alive) = WRITING.with(|writing| {
+                    let mut writing = writing.borrow_mut();
+                    (std::mem::take(&mut writing.queued), writing.keep_alive)
+                });
+                if !queued.is_empty() {
+                    write_all(&stream, &queued).await?;
+                }
+                keep_alive
+            }
+        };
+        drop(running);
+        if !keep_alive || STOPPING.load(Ordering::SeqCst) {
             return Ok(());
         }
         buffer.drain(..consumed);
     }
 }
 
+/// The exit code a stopped server ends with: 0 once no request is in flight, 1 once one still is SHUTDOWN_TIMEOUT
+/// after the stop, which cuts it, and none before either.
+fn stopped(in_flight: usize, since_stop: Duration) -> Option<i32> {
+    if in_flight == 0 {
+        Some(0)
+    } else if since_stop >= SHUTDOWN_TIMEOUT {
+        Some(1)
+    } else {
+        None
+    }
+}
+
+/// Waits for the requests in flight at the stop, `stop` the time it arrived, and gives the exit code `stopped` gives.
+fn finish_in_flight(stop: Instant) -> i32 {
+    let mut guard = ended();
+    loop {
+        let since_stop = stop.elapsed();
+        if let Some(code) = stopped(IN_FLIGHT.load(Ordering::SeqCst), since_stop) {
+            return code;
+        }
+        guard = ENDED
+            .1
+            .wait_timeout(guard, SHUTDOWN_TIMEOUT.saturating_sub(since_stop))
+            .map_or_else(|poisoned| poisoned.into_inner().0, |(guard, _)| guard);
+    }
+}
+
+/// Blocks SIGTERM and SIGINT on this thread, so every thread started after it blocks them too, and starts the one
+/// thread that waits for either, which stops the server.
+fn stop_on_signal() -> std::io::Result<()> {
+    // SAFETY: sigemptyset initializes the set before sigaddset and pthread_sigmask read it.
+    let signals = unsafe {
+        let mut signals: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&raw mut signals);
+        libc::sigaddset(&raw mut signals, libc::SIGTERM);
+        libc::sigaddset(&raw mut signals, libc::SIGINT);
+        let blocked = libc::pthread_sigmask(libc::SIG_BLOCK, &raw const signals, null_mut());
+        if blocked != 0 {
+            return Err(std::io::Error::from_raw_os_error(blocked));
+        }
+        signals
+    };
+    std::thread::Builder::new().name("php-http-signal".to_owned()).spawn(move || {
+        let mut signal = 0;
+        // SAFETY: the set holds the two signals every thread blocks, which sigwait takes off the pending set.
+        while unsafe { libc::sigwait(&raw const signals, &raw mut signal) } != 0 {}
+        STOPPING.store(true, Ordering::SeqCst);
+        STOP.notify_one();
+    })?;
+    Ok(())
+}
+
+const USAGE: &str = "usage: php-http <front controller> [--listen <address>]
+
+Serves the PHP# app whose front controller is <front controller> over HTTP/1.1 on <address>, 127.0.0.1:8080 by default.
+A GET or HEAD of a path that names a file in the front controller's folder gets that file when its extension is a web
+type, such as .css, .js or .png. Every other request runs the front controller.
+SIGTERM or SIGINT stops it: it accepts no new connection, lets each request in flight finish within 30 s, then exits
+0, or 1 when it cut one.";
+
 fn main() -> ExitCode {
     let mut arguments = std::env::args().skip(1);
-    let usage = "usage: php-http <front controller> [--listen <address>]";
+    let usage = USAGE.lines().next().unwrap_or(USAGE);
     let (Some(script), listen) = (arguments.next(), arguments.next()) else {
         eprintln!("{usage}");
         return ExitCode::from(2);
     };
+    if script == "--help" && listen.is_none() {
+        println!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
     let address = match (listen.as_deref(), arguments.next(), arguments.next()) {
         (None, None, None) => DEFAULT_LISTEN.to_owned(),
         (Some("--listen"), Some(address), None) => address,
@@ -846,12 +1078,19 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     };
     let script = match std::fs::canonicalize(&script) {
-        Ok(script) => script.to_string_lossy().into_owned(),
+        Ok(script) => {
+            FOLDER.get_or_init(|| script.parent().map(Path::to_path_buf).unwrap_or_default());
+            script.to_string_lossy().into_owned()
+        }
         Err(error) => {
             eprintln!("php-http: {script}: {error}");
             return ExitCode::FAILURE;
         }
     };
+    if let Err(error) = stop_on_signal() {
+        eprintln!("php-http: the stop signals: {error}");
+        return ExitCode::FAILURE;
+    }
     let name = text("php-http");
     let mut argv = [name.into_raw(), null_mut()];
     let script_text = text(&script);
@@ -897,5 +1136,5 @@ fn main() -> ExitCode {
         eprintln!("php-http: {address}: {error}");
         return ExitCode::FAILURE;
     }
-    ExitCode::SUCCESS
+    std::process::exit(finish_in_flight(Instant::now()))
 }

@@ -76,6 +76,7 @@ dependencies = [
  "cc",
  "http",
  "httparse",
+ "libc",
  "sharp",
  "socket2",
  "tokio",

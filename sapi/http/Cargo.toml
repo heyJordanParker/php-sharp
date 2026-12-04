@@ -10,8 +10,11 @@ description = "Serves a PHP# app over HTTP/1.1 from inside the engine's process,
 http = "1"
 # The HTTP/1.1 request parser hyper uses, which the connection loop runs itself.
 httparse = "1"
+# The SIGTERM and SIGINT a dedicated thread waits for with sigwait, which every other thread blocks.
+libc = "0.2"
 socket2 = "0.6"
-tokio = { version = "1", features = ["rt-multi-thread", "net"] }
+# sync for the Notify that ends the accept loop on a stop signal.
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync"] }
 # The engine's ext/sharp calls Rust functions this rlib holds, so the binary links one Rust standard library, its own,
 # as mago-engine links it, where the libsharp.a a static libphp.a holds would bring a second.
 sharp = { path = "../../ext/sharp" }
