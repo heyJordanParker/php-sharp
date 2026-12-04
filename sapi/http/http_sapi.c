@@ -480,9 +480,41 @@ static int worker_request_startup(void) {
   return retval;
 }
 
+/* Each INI setting the request changed back at its configured value, as zend_ini_deactivate's
+ * zend_restore_ini_entry_cb sets it, then the table of changed settings emptied and kept, so the worker's next request
+ * that changes one, as each request's first silenced call does, finds the table allocated. */
+static void restore_ini_entries(void) {
+  if (!EG(modified_ini_directives)) {
+    return;
+  }
+  zend_ini_entry *ini_entry;
+  ZEND_HASH_MAP_FOREACH_PTR(EG(modified_ini_directives), ini_entry) {
+    if (ini_entry->modified) {
+      if (ini_entry->on_modify) {
+        /* Restoring goes on when on_modify bails out, as zend_restore_ini_entry_cb's does. */
+        zend_try {
+          ini_entry->on_modify(ini_entry, ini_entry->orig_value, ini_entry->mh_arg1, ini_entry->mh_arg2,
+                               ini_entry->mh_arg3, ZEND_INI_STAGE_DEACTIVATE);
+        }
+        zend_end_try();
+      }
+      if (ini_entry->value != ini_entry->orig_value) {
+        zend_string_release(ini_entry->value);
+      }
+      ini_entry->value = ini_entry->orig_value;
+      ini_entry->modifiable = ini_entry->orig_modifiable;
+      ini_entry->modified = 0;
+      ini_entry->orig_value = NULL;
+      ini_entry->orig_modifiable = 0;
+    }
+  }
+  ZEND_HASH_FOREACH_END();
+  zend_hash_clean(EG(modified_ini_directives));
+}
+
 /* frankenphp_worker_request_shutdown, with each INI setting the request changed back at its configured value, as
- * php_request_shutdown's zend_ini_deactivate sets them, and each putenv() undone. A memory limit the request's memory
- * still exceeds is skipped at that stage, which leaves it to the memory manager's shutdown, so it is set here. */
+ * restore_ini_entries sets them, and each putenv() undone. A memory limit the request's memory still exceeds is skipped
+ * at that stage, which leaves it to the memory manager's shutdown, so it is set here. */
 static void worker_request_shutdown(void) {
   php_call_shutdown_functions();
   zend_try { php_output_end_all(); }
@@ -499,7 +531,7 @@ static void worker_request_shutdown(void) {
   zend_try { sapi_deactivate(); }
   zend_end_try();
   free_request_context();
-  zend_ini_deactivate();
+  restore_ini_entries();
   zend_set_memory_limit(PG(memory_limit));
   /* basic_functions.c's request shutdown, whose destructor of each entry undoes a putenv() of the request, so the
    * next request, on any worker, sees the environment the server started with. */

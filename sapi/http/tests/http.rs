@@ -630,6 +630,19 @@ fn a_requests_ini_settings_end_with_it() {
     assert!(bodies.iter().all(|body| settings(body) == settings(&bodies[0])), "{bodies:?}");
 }
 
+/// A silenced call lowers `error_reporting` while it runs, and the request's end puts back the level the next request
+/// starts with.
+#[test]
+fn a_silenced_call_leaves_the_next_request_s_error_reporting_as_configured() {
+    let server = Server::start();
+
+    let replies = server.get_each(&["/?do=level", "/?do=silence", "/?do=level"]);
+
+    assert!(replies[0].body.starts_with("error_reporting "), "{:?}", replies[0].body);
+    assert_eq!(replies[1].body, "missingdisposed\n");
+    assert_eq!(replies[2].body, replies[0].body);
+}
+
 #[test]
 fn every_response_carries_a_date() {
     let server = Server::start();
