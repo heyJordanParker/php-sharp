@@ -1,0 +1,11 @@
+name: Scratch 1681 runner
+on: push
+jobs:
+  FIRST:
+    runs-on: [self-hosted, t1681-scratch]
+    steps:
+      - run: uname -a
+  SECOND:
+    runs-on: [self-hosted, t1681-scratch]
+    steps:
+      - run: uname -a
