@@ -512,6 +512,11 @@ def check(event: dict, verb: str, issue: str | None, text: str) -> None:
     if "## Research brief" in text and "## Agent Brief" not in text and "ready-for-agent" not in text:
         if entry_for(issue or "") is None:
             deny(f"#{issue} has no entry in ~/.claude/orchestrate/php-sharp/intake.md with its `issue:` box. Write it first (TRIAGE.md).")
+        # The limit holds when the part is posted, not only when it is dispatched: on 12-04 #1712's part 4 went out
+        # past it, and only its dispatch was refused, so the lane's builder held a brief it could never get.
+        if research_parts(issue, frozenset({issue})) >= RESEARCH:
+            deny(f"#{issue} already holds {RESEARCH} research briefs since its last Agent Brief, counting the issues it "
+                 "continues. Brief the change its parts located as a whole `## Agent Brief` (TRIAGE.md).")
         return
     if verb == "create":
         deny("A new issue is filed needs-triage. Brief it once its intake entry in ~/.claude/orchestrate/php-sharp/intake.md has every box checked (TRIAGE.md).")
