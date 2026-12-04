@@ -648,21 +648,38 @@ static int sharp_lock_generation(const zend_string *folder)
 	return fd;
 }
 
+/* The generation the process reads from the folder of length bytes, added unchecked the first time, under
+ * SHARP_GENERATIONS_LOCK. */
+static sharp_generation *sharp_generation_at(const char *folder, size_t length)
+{
+	sharp_generation *generation = zend_hash_str_find_ptr(&sharp_generations, folder, length);
+
+	if (!generation) {
+		generation = pemalloc(sizeof(*generation), true);
+		generation->folder = zend_string_init(folder, length, true);
+		generation->lock = -1;
+		generation->readers = 0;
+		generation->verdict = SHARP_GENERATION_UNCHECKED;
+		zend_hash_str_add_new_ptr(&sharp_generations, folder, length, generation);
+	}
+
+	return generation;
+}
+
+ZEND_API void sharp_trust_generation(const char *folder, size_t length)
+{
+	SHARP_GENERATIONS_LOCK();
+	sharp_generation_at(folder, length)->verdict = SHARP_GENERATION_CURRENT;
+	SHARP_GENERATIONS_UNLOCK();
+}
+
 /* The generation the process reads from folder, its lock held for one more request, or NULL when it is gone. */
 static sharp_generation *sharp_hold_generation(const zend_string *folder)
 {
 	sharp_generation *generation;
 
 	SHARP_GENERATIONS_LOCK();
-	generation = zend_hash_str_find_ptr(&sharp_generations, ZSTR_VAL(folder), ZSTR_LEN(folder));
-	if (!generation) {
-		generation = pemalloc(sizeof(*generation), true);
-		generation->folder = zend_string_init(ZSTR_VAL(folder), ZSTR_LEN(folder), true);
-		generation->lock = -1;
-		generation->readers = 0;
-		generation->verdict = SHARP_GENERATION_UNCHECKED;
-		zend_hash_str_add_new_ptr(&sharp_generations, ZSTR_VAL(folder), ZSTR_LEN(folder), generation);
-	}
+	generation = sharp_generation_at(ZSTR_VAL(folder), ZSTR_LEN(folder));
 	if (generation->lock < 0) {
 		generation->lock = sharp_lock_generation(folder);
 	}

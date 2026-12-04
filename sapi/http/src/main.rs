@@ -85,6 +85,9 @@ impl DataRate {
 /// How long a stop waits for the requests in flight before it cuts them.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How often the server reads which build `.sharp/current` names.
+const BUILD_READ: Duration = Duration::from_secs(1);
+
 /// The front controller's folder, canonical, whose files the server serves as themselves.
 static FOLDER: OnceLock<PathBuf> = OnceLock::new();
 
@@ -176,6 +179,8 @@ unsafe extern "C" {
     fn http_worker_start() -> bool;
     fn http_handle(request: *const HttpRequest, response: *mut HttpResponse) -> bool;
     fn http_response_free();
+    fn http_compiled_folder() -> *const c_char;
+    fn http_take_build(link: *const c_char, length: usize);
 }
 
 /// The peer of one connection, and the port of the listener that accepted it, as `$_SERVER` holds them.
@@ -1089,6 +1094,33 @@ async fn connection(stream: TcpStream, peer: &Peer) -> std::io::Result<()> {
     }
 }
 
+/// The build `link`, a project's `.sharp/current`, names, none while it names none.
+fn named_build(link: &Path) -> Option<PathBuf> {
+    std::fs::read_link(link).ok()
+}
+
+/// Has every worker run `build`, a target of `.sharp/current`, from its next request on.
+fn take_build(build: &Path) {
+    let build = build.as_os_str().as_bytes();
+    // SAFETY: http_take_build reads the bytes for the call alone.
+    unsafe { http_take_build(build.as_ptr().cast(), build.len()) };
+}
+
+/// Reads the build `link` names each BUILD_READ, and calls `take` with each one that isn't `running`, the build the
+/// server runs, which it then runs.
+async fn follow_builds(link: PathBuf, mut running: Option<PathBuf>, mut take: impl FnMut(&Path)) {
+    let mut reads = tokio::time::interval(BUILD_READ);
+    reads.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        reads.tick().await;
+        let named = named_build(&link);
+        if let Some(build) = named.as_deref().filter(|_| named != running) {
+            take(build);
+            running = named;
+        }
+    }
+}
+
 /// The exit code a stopped server ends with: 0 once no request is in flight, 1 once one still is SHUTDOWN_TIMEOUT
 /// after the stop, which cuts it, and none before either.
 fn stopped(in_flight: usize, since_stop: Duration) -> Option<i32> {
@@ -1201,6 +1233,13 @@ fn main() -> ExitCode {
         }
         http_engine_init();
     }
+    // SAFETY: http_sapi_init found the project's .sharp folder, whose path lives as long as the process.
+    let compiled = unsafe { CStr::from_ptr(http_compiled_folder()) };
+    let link = Path::new(OsStr::from_bytes(compiled.to_bytes())).join("current");
+    let running = named_build(&link);
+    if let Some(build) = &running {
+        take_build(build);
+    }
     let listener = match listener(address) {
         Ok(listener) => listener,
         Err(error) => {
@@ -1226,6 +1265,7 @@ fn main() -> ExitCode {
     let served = runtime.block_on(async move {
         let listener = tokio::net::TcpListener::from_std(listener)?;
         println!("Now listening on: http://{}", listener.local_addr()?);
+        tokio::spawn(follow_builds(link, running, take_build));
         serve(listener).await;
         Ok::<(), std::io::Error>(())
     });
@@ -1364,5 +1404,50 @@ mod tests {
             assert_eq!((open_before, open_after), (true, false));
         });
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// Points `link` at `build`, as a compile publishes one: a new link renamed over it.
+    fn publish(link: &Path, build: &str) {
+        let next = link.with_extension("next");
+        std::os::unix::fs::symlink(build, &next).expect("the new link");
+        std::fs::rename(&next, link).expect("the new link takes the link's place");
+    }
+
+    #[test]
+    fn a_published_build_is_taken_at_the_next_read() {
+        let folder = std::env::temp_dir().join(format!("php-http-builds-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("the folder");
+        let link = folder.join("current");
+        publish(&link, "trees/first");
+        let taken: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_time().start_paused(true).build();
+        let runtime = runtime.expect("a runtime on a paused clock");
+
+        let seen = runtime.block_on(async {
+            let taking = Arc::clone(&taken);
+            let follow = follow_builds(link.clone(), Some(PathBuf::from("trees/first")), move |build: &Path| {
+                taking.lock().expect("the builds taken").push(build.to_path_buf());
+            });
+            tokio::spawn(follow);
+            let mut seen = Vec::new();
+            let after = |advance: Duration| {
+                let taken = Arc::clone(&taken);
+                async move {
+                    tokio::time::advance(advance).await;
+                    tokio::task::yield_now().await;
+                    taken.lock().expect("the builds taken").clone()
+                }
+            };
+            seen.push(after(Duration::ZERO).await);
+            publish(&link, "trees/second");
+            seen.push(after(BUILD_READ - Duration::from_millis(1)).await);
+            seen.push(after(Duration::from_millis(1)).await);
+            seen.push(after(BUILD_READ).await);
+            seen
+        });
+        let _ = std::fs::remove_dir_all(&folder);
+
+        let second = vec![PathBuf::from("trees/second")];
+        assert_eq!(seen, [vec![], vec![], second.clone(), second]);
     }
 }
