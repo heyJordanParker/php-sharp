@@ -9609,6 +9609,24 @@ static bool sharp_array_needs_renumbering(HashTable *array)
 	return true;
 }
 
+/* Whether the PHP array `array` has the shape of the collection `type`, as `mode` reads it, before its entries are
+ * checked. Spec section 12: a PHP array is a `List` only when it is a list, and a `Set` the list of its elements, which
+ * an array keyed by int alone is too, renumbered. A list arrives as a `List`, so a non-empty one is a `Map` only of keys
+ * that take an int. An array that isn't a list, as `['42' => true]`, whose numeric key PHP stores as an int, is a `Map`
+ * of string keys. `[]` is a list, as `array_is_list([])` says: a test, as `is`, reads it as the empty `List`, a `Map`
+ * only of keys that take an int, while a typed boundary, a parameter, a property or a return, takes plain PHP's `[]` as
+ * the empty collection it declares, a `Map` of any keys too. */
+static bool sharp_type_collection_shaped(const sharp_type *type, HashTable *array, sharp_holds_mode mode)
+{
+	const sharp_type *keys = type->built_in == SHARP_BUILT_IN_MAP ? type->members[0] : NULL;
+	bool is_list = zend_array_is_list(array);
+	bool list_as_map = keys && is_list && (zend_hash_num_elements(array) > 0 || mode == SHARP_HOLDS_TEST)
+		&& !sharp_type_takes_int_keys(keys);
+	bool keyed_as_set = type->built_in == SHARP_BUILT_IN_SET && !is_list && !sharp_array_needs_renumbering(array);
+
+	return !list_as_map && !keyed_as_set && (type->built_in != SHARP_BUILT_IN_LIST || is_list);
+}
+
 /* Whether `value`, an array, or the Sharp\Map or Sharp\Set of a `Map` or a `Set`, is of the collection `type`, each
  * element checked by sharp_type_holds. A collection of `Any?`, as `List<Any?>`, holds each element without a walk. */
 static bool sharp_type_collection_holds(
@@ -9626,19 +9644,7 @@ static bool sharp_type_collection_holds(
 		}
 		return holds;
 	}
-	/* Spec section 12: a PHP array is a `List` only when it is a list, and a `Set` the list of its elements, which an
-	 * array keyed by int alone is too, renumbered. A list arrives as a `List`, so a non-empty one is a `Map` only of
-	 * keys that take an int. An array that isn't a list, as `['42' => true]`, whose numeric key PHP stores as an int, is
-	 * a `Map` of string keys. `[]` is a list, as `array_is_list([])` says: a test, as `is`, reads it as the empty
-	 * `List`, a `Map` only of keys that take an int, while a typed boundary, a parameter, a property or a return,
-	 * takes plain PHP's `[]` as the empty collection it declares, a `Map` of any keys too. */
-	bool is_list = zend_array_is_list(Z_ARRVAL_P(value));
-	bool list_as_map = keys && is_list
-		&& (zend_hash_num_elements(Z_ARRVAL_P(value)) > 0 || mode == SHARP_HOLDS_TEST)
-		&& !sharp_type_takes_int_keys(keys);
-	bool keyed_as_set = type->built_in == SHARP_BUILT_IN_SET && !is_list
-		&& !sharp_array_needs_renumbering(Z_ARRVAL_P(value));
-	if (list_as_map || keyed_as_set || (type->built_in == SHARP_BUILT_IN_LIST && !is_list)) {
+	if (!sharp_type_collection_shaped(type, Z_ARRVAL_P(value), mode)) {
 		if (problems) {
 			sharp_type_problem(problems, "", type, value);
 		}
@@ -10320,17 +10326,14 @@ static bool sharp_type_enters_unchanged(const sharp_type *type, const zval *valu
 			&& sharp_type_holds(type, value, SHARP_HOLDS_ENTRY, NULL);
 	}
 
-	/* The array-wide checks of sharp_type_collection_holds, where a `List` that is no list is renumbered or refused. */
+	/* An array of another shape, as a `List` that is no list, is renumbered or refused by the passes. */
 	HashTable *array = Z_ARRVAL_P(value);
-	const sharp_type *keys = sharp_type_text_keys(place);
-	bool is_list = zend_array_is_list(array);
-	if ((place->built_in == SHARP_BUILT_IN_LIST && !is_list)
-		|| (keys && is_list && zend_hash_num_elements(array) > 0 && !sharp_type_takes_int_keys(keys))
-		|| (place->built_in == SHARP_BUILT_IN_SET && !is_list && !sharp_array_needs_renumbering(array))) {
+	if (!sharp_type_collection_shaped(place, array, SHARP_HOLDS_ENTRY)) {
 		return false;
 	}
 
 	/* `Any?` takes every key, so only another key type is checked, as sharp_type_collection_holds checks it. */
+	const sharp_type *keys = sharp_type_text_keys(place);
 	const sharp_type *elements = sharp_type_elements(place);
 	bool text_keys = keys && sharp_type_takes_text(keys);
 	bool checked_keys = keys && !sharp_type_is_any_value(keys);
