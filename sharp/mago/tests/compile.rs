@@ -79,6 +79,7 @@ fn compile_writes_each_accepted_file_into_the_sharp_folder_at_its_source_path() 
             Path::new("current/generation.inputs"),
             Path::new("current/generation.lock"),
             Path::new("current/registry.json"),
+            Path::new("current/server.json"),
             Path::new("current/vendor/acme/money/src/Money.sharpc"),
             Path::new("exports.php"),
             Path::new("inputs.json"),
@@ -3604,6 +3605,7 @@ fn compile_deletes_the_compiled_file_of_a_renamed_or_removed_source() {
             Path::new("current/generation.inputs"),
             Path::new("current/generation.lock"),
             Path::new("current/registry.json"),
+            Path::new("current/server.json"),
             Path::new("current/vendor/acme/money/src/Money.sharpc"),
             Path::new("exports.php"),
             Path::new("inputs.json"),
@@ -3691,6 +3693,7 @@ fn compile_reports_a_link_to_a_file_outside_the_project_and_writes_no_compiled_f
             Path::new("current/generation.inputs"),
             Path::new("current/generation.lock"),
             Path::new("current/registry.json"),
+            Path::new("current/server.json"),
             Path::new("exports.php"),
             Path::new("inputs.json"),
             Path::new("write.lock")
@@ -4293,6 +4296,33 @@ fn compile_runs_again_after_a_change_of_perform_heuristic_checks() {
     compile_succeeds(root);
 
     assert_ne!(record(), written);
+}
+
+/// php-http's settings change no compiled file, so a compile after an edit of `[server]` alone compiles nothing, and
+/// publishes a build whose `server.json` holds the new settings, each one the table leaves out at its default.
+#[test]
+fn a_server_only_edit_publishes_a_new_server_json_and_compiles_nothing() {
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    let configured = |listen: &str| {
+        format!(
+            "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[server]\nlisten = \"{listen}\"\n"
+        )
+    };
+    let settings = || -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(root.join(".sharp/current/server.json")).unwrap()).unwrap()
+    };
+    write(root, "mago.toml", &configured("127.0.0.1:9000"));
+    compile_succeeds(root);
+    let written = compiled_at(root, "app/Order.sharp");
+
+    write(root, "mago.toml", &configured("127.0.0.1:9001"));
+    compile_succeeds(root);
+
+    assert_eq!(settings()["listen"], "127.0.0.1:9001");
+    assert_eq!(settings()["max-request-line-size"], 8192);
+    assert_eq!(settings()["request-timeout"], serde_json::Value::Null);
+    assert_eq!(compiled_at(root, "app/Order.sharp"), written, "the compile compiled nothing");
 }
 
 /// Another build of the checker lowers to other code, so a record another build wrote makes the compile run and
@@ -5521,6 +5551,7 @@ fn compile_deletes_the_lean_package_once_no_law_remains() {
             Path::new("current/generation.inputs"),
             Path::new("current/generation.lock"),
             Path::new("current/registry.json"),
+            Path::new("current/server.json"),
             Path::new("exports.php"),
             Path::new("inputs.json"),
             Path::new("write.lock")
