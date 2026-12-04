@@ -10,8 +10,8 @@
 //! its length, and one whose first write went out early goes out in chunks. What the socket doesn't take waits for the
 //! socket to be writable before the connection reads its next request.
 //!
-//! A GET or HEAD whose path names a regular file in the front controller's folder, other than a `.php` file, gets that
-//! file, and every other request runs the front controller. SIGTERM or SIGINT stops the server: it accepts no new
+//! A GET or HEAD whose path names a regular file in the front controller's folder, whose extension is in the
+//! content-type table, gets that file, and every other request runs the front controller. SIGTERM or SIGINT stops the server: it accepts no new
 //! connection, lets each request in flight finish within SHUTDOWN_TIMEOUT, then exits 0, or 1 when one was cut.
 
 use std::borrow::Cow;
@@ -1049,8 +1049,8 @@ fn stop_on_signal() -> std::io::Result<()> {
 const USAGE: &str = "usage: php-http <front controller> [--listen <address>]
 
 Serves the PHP# app whose front controller is <front controller> over HTTP/1.1 on <address>, 127.0.0.1:8080 by default.
-A GET or HEAD of a path that names a file in the front controller's folder, other than a .php file, gets that file.
-Every other request runs the front controller.
+A GET or HEAD of a path that names a file in the front controller's folder gets that file when its extension is a web
+type, such as .css, .js or .png. Every other request runs the front controller.
 SIGTERM or SIGINT stops it: it accepts no new connection, lets each request in flight finish within 30 s, then exits
 0, or 1 when it cut one.";
 
