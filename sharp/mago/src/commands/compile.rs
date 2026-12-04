@@ -21,6 +21,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::OnceLock;
 use std::sync::PoisonError;
 use std::time::Duration;
 use std::time::SystemTime;
@@ -1434,20 +1435,45 @@ impl HostsReach {
     }
 }
 
-/// The analysis a compile restored, and the source files it holds as the last compile recorded them, by name.
-#[derive(Clone, Copy)]
+/// The analysis a compile restored, with the last compile's record of the source files it analyzed.
 struct Restored<'a> {
     server: &'a Server,
-    unchanged: &'a HashSet<String>,
+    record: &'a Record,
+    root: &'a Path,
+    sources: &'a BTreeMap<String, Found>,
+    names: OnceLock<RestoredNames>,
+}
+
+/// The names the restored analysis holds each file naming: the targets of its class-likes' references, by the file, and
+/// of its top-level code's, by the file's name.
+struct RestoredNames {
+    by_class_like_file: HashMap<FileId, Vec<Word>>,
+    by_file_name: HashMap<Word, Vec<Word>>,
 }
 
 impl Restored<'_> {
-    /// The names each file of `database` that the restored analysis holds unchanged names, by the file: every target
-    /// of each body and signature reference its class-likes make, their attributes' included, and of each reference
-    /// its top-level code makes.
-    fn names(&self, database: &Database<'_>) -> HashMap<FileId, Vec<Word>> {
+    /// The names `file` names, from the restored analysis, when the last compile recorded the file as it is now and the
+    /// analysis holds it: every target of each body and signature reference its class-likes make, their attributes'
+    /// included, and of each reference its top-level code makes.
+    fn names(&self, file: &File) -> Option<Vec<Word>> {
+        let name = String::from_utf8_lossy(&file.name);
+        let found = self.sources.get(name.as_ref())?;
+        if !the_source_is_current(self.record, self.root, &name, found) {
+            return None;
+        }
+        let names = self.names.get_or_init(|| self.read_names());
+        let of_class_likes = names.by_class_like_file.get(&file.id);
+        let of_file = names.by_file_name.get(&mago_word::word(&file.name[..]));
+        if of_class_likes.is_none() && of_file.is_none() {
+            return None;
+        }
+
+        Some(of_class_likes.into_iter().chain(of_file).flatten().copied().collect())
+    }
+
+    fn read_names(&self) -> RestoredNames {
         let mut by_symbol: HashMap<Word, Vec<Word>> = HashMap::default();
-        let mut by_file: HashMap<Word, Vec<Word>> = HashMap::default();
+        let mut by_file_name: HashMap<Word, Vec<Word>> = HashMap::default();
         self.server.symbol_references().for_each_reference(|origin, (target, _), kind| {
             if !matches!(kind, SymbolReferenceKind::Body | SymbolReferenceKind::Signature) {
                 return;
@@ -1456,28 +1482,16 @@ impl Restored<'_> {
                 ReferenceOrigin::Symbol((symbol, _)) => {
                     by_symbol.entry(ascii_lowercase_word(symbol.as_bytes())).or_default().push(target);
                 }
-                ReferenceOrigin::File(file) => by_file.entry(file).or_default().push(target),
+                ReferenceOrigin::File(file) => by_file_name.entry(file).or_default().push(target),
             }
         });
-        let unchanged: HashMap<FileId, Word> = database
-            .files()
-            .filter(|file| self.unchanged.contains(String::from_utf8_lossy(&file.name).as_ref()))
-            .map(|file| (file.id, mago_word::word(&file.name[..])))
-            .collect();
-        let mut names: HashMap<FileId, Vec<Word>> = HashMap::default();
+        let mut by_class_like_file: HashMap<FileId, Vec<Word>> = HashMap::default();
         for class_like in self.server.codebase().class_likes.values() {
-            if unchanged.contains_key(&class_like.span.file_id) {
-                let held = names.entry(class_like.span.file_id).or_default();
-                held.extend(by_symbol.get(&ascii_lowercase_word(class_like.name.as_bytes())).into_iter().flatten());
-            }
-        }
-        for (id, name) in unchanged {
-            if let Some(targets) = by_file.get(&name) {
-                names.entry(id).or_default().extend(targets);
-            }
+            let names = by_class_like_file.entry(class_like.span.file_id).or_default();
+            names.extend(by_symbol.get(&ascii_lowercase_word(class_like.name.as_bytes())).into_iter().flatten());
         }
 
-        names
+        RestoredNames { by_class_like_file, by_file_name }
     }
 }
 
@@ -1496,10 +1510,9 @@ fn hosts_reach(
     root: &Path,
     hosts: &HostsCompile,
     database: &Database<'_>,
-    restored: Option<Restored<'_>>,
+    restored: Option<&Restored<'_>>,
 ) -> HostsReach {
     let parser = configuration.parser.to_settings();
-    let held = restored.map(|restored| restored.names(database)).unwrap_or_default();
     let files: Vec<Arc<File>> = database.files().filter(|file| file.file_type == FileType::Host).collect();
     let declared = |file: &File| match &file.folder_namespace {
         Some(FolderNamespace::Namespace(namespace)) => {
@@ -1520,8 +1533,8 @@ fn hosts_reach(
         }
     }
     let scan = |file: &File| {
-        if let Some(names) = held.get(&file.id) {
-            return names.clone();
+        if let Some(names) = restored.and_then(|restored| restored.names(file)) {
+            return names;
         }
         let arena = LocalArena::new();
         let program = parse_file_with_settings(&arena, file, parser);
@@ -1659,7 +1672,7 @@ fn write_hosts_reach(
     codex: Option<Arc<LibraryCodex>>,
     verdicts: &Verdicts,
     stamps: &unit::Stamps,
-    restored: Option<Restored<'_>>,
+    restored: Option<&Restored<'_>>,
 ) -> Result<HostsReach, Error> {
     let reach = hosts_reach(configuration, root, hosts, database, restored);
     if holds_compiled(previous, configuration, root, &hosts.folder, sources, database, &reach.files, verdicts, stamps) {
@@ -2724,18 +2737,8 @@ fn compiled(
     // A current hosts' folder lets the hosts start while the compile loads the project. A stale one first gets the files
     // the hosts load as their workers start, once the project is loaded.
     let mut started = hosts.is_none().then(start).flatten();
-    // The source files the last compile recorded as they are now, whose analysis the restored one holds unchanged, which
-    // only the reach of stale hosts reads.
-    let unchanged: HashSet<String> = match (&hosts, &analysis, &last) {
-        (Some(_), Some(_), Some(record)) => sources
-            .iter()
-            .filter(|(name, found)| the_source_is_current(record, &root, name, found))
-            .map(|(name, _)| name.clone())
-            .collect(),
-        _ => HashSet::default(),
-    };
     // The last compile's outputs, which this one keeps unread while their status holds.
-    let outputs = last.map(|mut record| std::mem::take(&mut record.outputs)).unwrap_or_default();
+    let outputs = last.as_mut().map(|record| std::mem::take(&mut record.outputs)).unwrap_or_default();
     // A record the compile can't delete is in a folder it then fails to write its compiled files to.
     let _ = std::fs::remove_file(&record_path);
     // A project with no PHP# file gets no `.sharp` folder to keep a record in.
@@ -2856,7 +2859,7 @@ fn compiled(
         server.scoped_to(is_lowered)
     };
     // The analysis the last compile left, restored, rechecks only what changed since, and gives the hosts' reach the
-    // names of each file it holds unchanged. One it can't restore leaves the server to analyze the whole workspace.
+    // names of each file the last compile recorded as it is now. One it can't restore leaves the server to analyze the whole workspace.
     let restored = match &analysis {
         Some((tree, key)) => {
             let hosts = hosts_key.as_ref().map(<[u8; 16]>::as_slice);
@@ -2879,7 +2882,16 @@ fn compiled(
                 codex.clone(),
                 &verdicts,
                 &stamps,
-                restored.then_some(Restored { server: &server, unchanged: &unchanged }),
+                last.as_ref()
+                    .filter(|_| restored)
+                    .map(|record| Restored {
+                        server: &server,
+                        record,
+                        root: &root,
+                        sources: &sources,
+                        names: OnceLock::new(),
+                    })
+                    .as_ref(),
             )
         })?);
         phase.end();
