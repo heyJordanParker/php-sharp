@@ -898,8 +898,10 @@ jobs:
         with:
           end: true
   # The engine built with AddressSanitizer, so a memory error of the engine fails a test, nightly on master's tip.
-  # sharp/bin/build has no flag for php-src's --enable-address-sanitizer, so it builds as php-src's own CI does: a debug
-  # build whose CFLAGS and LDFLAGS add -fsanitize=address and ZEND_TRACK_ARENA_ALLOC. It builds and tests in the
+  # sharp/bin/build-mago --engine --debug builds the engine the suites run on, with php-http and its tests, as
+  # BUILD_LINUX builds it, so php-http's C runs under ASan too. It has no flag for php-src's --enable-address-sanitizer,
+  # so it builds as php-src's own CI does: a debug build whose CFLAGS and LDFLAGS add -fsanitize=address and
+  # ZEND_TRACK_ARENA_ALLOC. It builds and tests in the
   # sharp/docker image, as every Linux suite does, with each variable passed through `env`, as BUILD_LINUX passes
   # MAGO_ENGINE. On the runner it built on Ubuntu 24.04's packages instead, which failed it three ways in turn: without
   # liblzma-dev every link check of the engine mago links failed, Composer's PHP 8.3 refused the tests' lock, and libzip
@@ -928,7 +930,9 @@ jobs:
       - *log-in-to-ghcr
       # Only this step's CFLAGS, so mago builds without ASan.
       - name: Build with AddressSanitizer
-        run: sharp/docker/run env CFLAGS="-fsanitize=address -DZEND_TRACK_ARENA_ALLOC" LDFLAGS=-fsanitize=address sharp/bin/build
+        run: |
+          sharp/docker/run env CFLAGS="-fsanitize=address -DZEND_TRACK_ARENA_ALLOC" LDFLAGS=-fsanitize=address \
+            sharp/bin/build-mago --engine --debug
       # sharp/bin/test builds mago, and sharp/bin/build-mago the engine it links first.
       - name: Test PHP# with AddressSanitizer
         env:
