@@ -4,7 +4,6 @@
 //! constructs such as variable assignments, class properties, constants, and
 //! array key-value pairs.
 
-use mago_allocator::Arena;
 use mago_span::HasSpan;
 use mago_span::Span;
 use mago_syntax::cst::ClassLikeConstant;
@@ -75,10 +74,7 @@ impl AlignmentRun {
 }
 
 /// Check if there's a blank line between two spans.
-pub fn has_blank_line_between<A>(f: &FormatterState<'_, '_, A>, prev_span: Span, next_span: Span) -> bool
-where
-    A: Arena,
-{
+pub fn has_blank_line_between(f: &FormatterState<'_, '_>, prev_span: Span, next_span: Span) -> bool {
     let source = f.source_text;
     let start = prev_span.end_offset() as usize;
     let end = next_span.start_offset() as usize;
@@ -94,10 +90,7 @@ where
 }
 
 /// Check if there's a comment between two spans.
-pub fn has_comment_between<A>(f: &FormatterState<'_, '_, A>, prev_span: Span, next_span: Span) -> bool
-where
-    A: Arena,
-{
+pub fn has_comment_between(f: &FormatterState<'_, '_>, prev_span: Span, next_span: Span) -> bool {
     f.all_comments.iter().any(|comment| {
         let comment_span = comment.span;
         comment_span.start_offset() >= prev_span.end_offset() && comment_span.end_offset() <= next_span.start_offset()
@@ -222,13 +215,10 @@ where
     runs
 }
 
-pub fn detect_class_member_alignment_runs<'arena, A>(
-    f: &FormatterState<'_, 'arena, A>,
+pub fn detect_class_member_alignment_runs<'arena>(
+    f: &FormatterState<'_, 'arena>,
     members: &'arena [ClassLikeMember<'arena>],
-) -> Vec<AlignmentRun>
-where
-    A: Arena,
-{
+) -> Vec<AlignmentRun> {
     if !f.settings.align_assignment_like || members.is_empty() {
         return Vec::new();
     }
@@ -315,13 +305,10 @@ fn calculate_plain_property_widths(prop: &Property<'_>) -> (usize, usize) {
     }
 }
 
-pub fn detect_statement_ref_alignment_runs<'arena, A>(
-    f: &FormatterState<'_, 'arena, A>,
+pub fn detect_statement_ref_alignment_runs<'arena>(
+    f: &FormatterState<'_, 'arena>,
     statements: &[&'arena Statement<'arena>],
-) -> Vec<AlignmentRun>
-where
-    A: Arena,
-{
+) -> Vec<AlignmentRun> {
     if !f.settings.align_assignment_like || statements.is_empty() {
         return Vec::new();
     }
@@ -363,14 +350,11 @@ where
 }
 
 /// Calculate alignment widths for a slice of statement references.
-fn calculate_statement_ref_widths<A>(
-    f: &FormatterState<'_, '_, A>,
+fn calculate_statement_ref_widths(
+    f: &FormatterState<'_, '_>,
     statements: &[&Statement<'_>],
     kind: AlignableKind,
-) -> AlignmentWidths
-where
-    A: Arena,
-{
+) -> AlignmentWidths {
     let mut max_name_width = 0usize;
 
     for stmt in statements {
@@ -400,10 +384,7 @@ where
 }
 
 /// Check whether a statement should be the last item in its alignment run.
-fn statement_breaks_alignment_run_after<A>(f: &FormatterState<'_, '_, A>, stmt: &Statement<'_>) -> bool
-where
-    A: Arena,
-{
+fn statement_breaks_alignment_run_after(f: &FormatterState<'_, '_>, stmt: &Statement<'_>) -> bool {
     match stmt {
         Statement::Expression(expr_stmt) => {
             let Expression::Assignment(assign) = &expr_stmt.expression else {

@@ -11,10 +11,7 @@ use crate::error::ParseError;
 use crate::parser::Parser;
 use crate::parser::internal::function_like::parameter::ExtensionReceiverPart;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     /// Whether a PHP# class member starts an extension block: `extension` and `(`, a cast the lexer reads from a type
     /// alone in parentheses, as `(string)`, or `<` for its type parameters.
     /// Everywhere else `extension` is a name, such as a return type after a modifier, a member's type before its name,

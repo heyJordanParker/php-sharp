@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_allocator::vec_in;
 use mago_span::HasSpan;
 use mago_syntax::cst::Expression;
@@ -19,13 +18,10 @@ use crate::internal::utils::get_left_side;
 use crate::internal::utils::has_naked_left_side;
 use crate::internal::utils::unwrap_parenthesized;
 
-pub fn format_return_value<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
+pub fn format_return_value<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
     value: &'arena Expression<'arena>,
-) -> Document<'arena, A>
-where
-    A: Arena,
-{
+) -> Document<'arena> {
     let value = unwrap_parenthesized(value);
 
     if return_argument_has_leading_comment(f, value) {
@@ -67,13 +63,10 @@ where
     value.format(f)
 }
 
-fn return_argument_has_leading_comment<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
+fn return_argument_has_leading_comment<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
     argument: &'arena Expression<'arena>,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     if f.has_leading_own_line_comment(argument.span())
         || f.has_comment_with_filter(argument.span(), CommentFlags::LEADING, |comment| {
             has_new_line_in_range(f.source_text, comment.start, comment.end)
@@ -96,10 +89,7 @@ where
     false
 }
 
-fn should_wrap_return_value<'arena, A>(f: &mut FormatterState<'_, 'arena, A>, value: &'arena Expression<'arena>) -> bool
-where
-    A: Arena,
-{
+fn should_wrap_return_value<'arena>(f: &mut FormatterState<'_, 'arena>, value: &'arena Expression<'arena>) -> bool {
     match value {
         Expression::Binary(binary) => {
             if is_simple_expression_or_binary(f, binary.lhs) && is_expandable_expression(binary.rhs, true) {
@@ -125,13 +115,10 @@ where
     }
 }
 
-fn is_simple_expression_or_binary<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
+fn is_simple_expression_or_binary<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
     expr: &'arena Expression<'arena>,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     match expr {
         Expression::Binary(binary) => {
             should_inline_simple_expression(f, binary.lhs) && should_inline_simple_expression(f, binary.rhs)
@@ -140,13 +127,10 @@ where
     }
 }
 
-fn should_inline_simple_expression<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
+fn should_inline_simple_expression<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
     expr: &'arena Expression<'arena>,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     if is_simple_expression(expr) {
         return true;
     }

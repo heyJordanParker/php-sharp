@@ -1,5 +1,3 @@
-use mago_allocator::Arena;
-
 use crate::cst::tag::AssertPattern;
 use crate::cst::tag::AssertSubject;
 use crate::cst::tag::AssertTagValue;
@@ -8,10 +6,7 @@ use crate::parser::PHPDocParser;
 use crate::parser::internal::stream::MAX_RECURSION_DEPTH;
 use crate::token::TokenKind;
 
-impl<'arena, A> PHPDocParser<'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> PHPDocParser<'arena> {
     pub(crate) fn parse_assert_tag_value(&mut self) -> Result<AssertTagValue<'arena>, ParseError> {
         let bang = if self.stream.is_at(TokenKind::Bang) { Some(self.stream.consume_span()?) } else { None };
         let equals = if self.stream.is_at(TokenKind::Equals) { Some(self.stream.consume_span()?) } else { None };

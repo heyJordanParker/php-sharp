@@ -1,5 +1,5 @@
-use mago_allocator::Arena;
 use mago_allocator::CollectIn;
+use mago_allocator::LocalArena;
 use mago_allocator::vec::Vec;
 use mago_allocator::vec_in;
 
@@ -44,18 +44,15 @@ pub enum ArrayLike<'arena> {
 
 impl<'arena> ArrayLike<'arena> {
     #[inline]
-    fn elements<A>(&self, arena: &'arena A) -> Vec<'arena, &'arena ArrayElement<'arena>, A>
-    where
-        A: Arena,
-    {
+    fn elements(&self, arena: &'arena LocalArena) -> Vec<'arena, &'arena ArrayElement<'arena>, LocalArena> {
         let elements_sequence = match self {
             Self::Array(array) => &array.elements,
             Self::LegacyArray(array) => &array.elements,
             Self::List(list) => &list.elements,
         };
 
-        let mut elements: Vec<'arena, &'arena ArrayElement<'arena>, A> =
-            elements_sequence.iter().collect_in::<Vec<'arena, _, A>>(arena);
+        let mut elements: Vec<'arena, &'arena ArrayElement<'arena>, LocalArena> =
+            elements_sequence.iter().collect_in::<Vec<'arena, _, LocalArena>>(arena);
 
         while let Some(ArrayElement::Missing(_)) = elements.last() {
             elements.pop();
@@ -92,10 +89,7 @@ impl<'arena> ArrayLike<'arena> {
         if matches!(self, Self::List(_) | Self::LegacyArray(_)) { b")" } else { b"]" }
     }
 
-    fn prefix<A>(&self, f: &mut FormatterState<'_, 'arena, A>) -> Option<Document<'arena, A>>
-    where
-        A: Arena,
-    {
+    fn prefix(&self, f: &mut FormatterState<'_, 'arena>) -> Option<Document<'arena>> {
         match self {
             Self::List(list) => Some(list.list.format(f)),
             Self::LegacyArray(array) => Some(array.array.format(f)),
@@ -114,13 +108,10 @@ impl HasSpan for ArrayLike<'_> {
     }
 }
 
-pub(super) fn print_array_like<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
+pub(super) fn print_array_like<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
     array_like: ArrayLike<'arena>,
-) -> Document<'arena, A>
-where
-    A: Arena,
-{
+) -> Document<'arena> {
     let group_id = f.next_id();
     let left_delimiter = {
         let mut left_delimiter_content = vec_in![f.arena;];
@@ -136,7 +127,7 @@ where
         Document::Array(left_delimiter_content)
     };
 
-    let get_right_delimiter = |f: &mut FormatterState<'_, 'arena, A>, array_like: &ArrayLike<'arena>| {
+    let get_right_delimiter = |f: &mut FormatterState<'_, 'arena>, array_like: &ArrayLike<'arena>| {
         let mut right_delimiter_content = vec_in![f.arena;];
         right_delimiter_content.push(Document::String(array_like.get_right_delimiter()));
         if let Some(s) = f.print_trailing_comments(array_like.get_right_delimiter_span()) {
@@ -264,10 +255,7 @@ where
 }
 
 #[inline]
-fn has_floating_comments<'arena, A>(f: &mut FormatterState<'_, 'arena, A>, array_like: &ArrayLike<'arena>) -> bool
-where
-    A: Arena,
-{
+fn has_floating_comments<'arena>(f: &mut FormatterState<'_, 'arena>, array_like: &ArrayLike<'arena>) -> bool {
     let has_comments = |prev: &ArrayElement, next: &ArrayElement| {
         f.has_inner_comment(Span::new(prev.span().file_id, prev.end_position(), next.start_position()))
     };
@@ -283,13 +271,10 @@ where
 }
 
 #[inline]
-fn inline_single_element<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
+fn inline_single_element<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
     array_like: &ArrayLike<'arena>,
-) -> Option<Document<'arena, A>>
-where
-    A: Arena,
-{
+) -> Option<Document<'arena>> {
     let elements = array_like.elements(f.arena);
     if elements.len() != 1 {
         return None; // Only inline single-element arrays
@@ -375,14 +360,11 @@ fn has_nested_array_like_value(expression: &Expression<'_>) -> bool {
 }
 
 #[inline]
-fn format_row_with_alignment<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
-    document: Document<'arena, A>,
+fn format_row_with_alignment<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
+    document: Document<'arena>,
     column_widths: &[usize],
-) -> Document<'arena, A>
-where
-    A: Arena,
-{
+) -> Document<'arena> {
     match document {
         Document::Array(mut elements) => {
             let Some(last_element) = elements.pop() else {
@@ -415,17 +397,13 @@ where
     }
 }
 
-type DelimitedArrayElements<'arena, A> =
-    (Document<'arena, A>, Vec<'arena, Document<'arena, A>, A>, Document<'arena, A>);
+type DelimitedArrayElements<'arena> = (Document<'arena>, Vec<'arena, Document<'arena>, LocalArena>, Document<'arena>);
 
 #[inline]
-fn extract_array_elements<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
-    contents: &[Document<'arena, A>],
-) -> Option<DelimitedArrayElements<'arena, A>>
-where
-    A: Arena,
-{
+fn extract_array_elements<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
+    contents: &[Document<'arena>],
+) -> Option<DelimitedArrayElements<'arena>> {
     let mut opening_delimiter = None;
     let mut closing_delimiter = None;
     let mut elements = vec_in![f.arena];
@@ -485,14 +463,11 @@ where
     }
 }
 
-fn format_elements_with_alignment<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
-    elements: Vec<'arena, Document<'arena, A>, A>,
+fn format_elements_with_alignment<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
+    elements: Vec<'arena, Document<'arena>, LocalArena>,
     column_widths: &[usize],
-) -> Vec<'arena, Document<'arena, A>, A>
-where
-    A: Arena,
-{
+) -> Vec<'arena, Document<'arena>, LocalArena> {
     let mut formatted_elements = vec_in![f.arena;];
 
     let len = elements.len();
@@ -524,13 +499,10 @@ where
     formatted_elements
 }
 
-fn get_table_style_column_widths<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
+fn get_table_style_column_widths<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
     array_like: &ArrayLike<'arena>,
-) -> Option<Vec<'arena, usize, A>>
-where
-    A: Arena,
-{
+) -> Option<Vec<'arena, usize, LocalArena>> {
     // Arbitrary limit to prevent excessive column width
     const WIGGLE_ROOM: usize = 20;
 
@@ -546,7 +518,7 @@ where
     let mut row_size = 0;
     let mut sizes = vec_in![f.arena;];
     let mut maximum_width = 0;
-    let mut column_maximum_widths: Vec<'arena, usize, A> = vec_in![f.arena;];
+    let mut column_maximum_widths: Vec<'arena, usize, LocalArena> = vec_in![f.arena;];
 
     // Check if all elements are nested arrays with consistent row sizes
     for element in elements {
@@ -607,13 +579,10 @@ where
 }
 
 /// Detect alignment runs in array elements for key-value pairs.
-fn detect_array_element_alignment_runs<'arena, A>(
-    f: &FormatterState<'_, 'arena, A>,
+fn detect_array_element_alignment_runs<'arena>(
+    f: &FormatterState<'_, 'arena>,
     elements: &[&'arena ArrayElement<'arena>],
-) -> std::vec::Vec<AlignmentRun>
-where
-    A: Arena,
-{
+) -> std::vec::Vec<AlignmentRun> {
     if !f.settings.align_assignment_like || elements.is_empty() {
         return std::vec::Vec::new();
     }
@@ -635,13 +604,10 @@ where
     )
 }
 
-fn calculate_array_element_widths<A>(
-    f: &FormatterState<'_, '_, A>,
+fn calculate_array_element_widths(
+    f: &FormatterState<'_, '_>,
     elements: &[&ArrayElement<'_>],
-) -> Option<AlignmentWidths>
-where
-    A: Arena,
-{
+) -> Option<AlignmentWidths> {
     let mut max_key_width = 0usize;
 
     for element in elements {
@@ -656,14 +622,11 @@ where
     array_element_alignment_fits(f, elements, &widths).then_some(widths)
 }
 
-fn array_element_alignment_fits<A>(
-    f: &FormatterState<'_, '_, A>,
+fn array_element_alignment_fits(
+    f: &FormatterState<'_, '_>,
     elements: &[&ArrayElement<'_>],
     widths: &AlignmentWidths,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     const KEY_VALUE_SEPARATOR_WIDTH: usize = " => ".len();
     const COMMA_WIDTH: usize = 1;
 

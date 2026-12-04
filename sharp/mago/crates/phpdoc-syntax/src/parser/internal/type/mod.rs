@@ -1,5 +1,3 @@
-use mago_allocator::Arena;
-
 use crate::cst::r#type::CallableTypeKind;
 use crate::cst::r#type::PropertiesOfFilter;
 use crate::cst::r#type::ReferenceKind;
@@ -52,10 +50,7 @@ pub(super) fn is_keyword(token: &Token<'_>, keyword: TypeKeyword) -> bool {
     token.kind == TokenKind::Identifier && lookup_keyword(token.value) == Some(keyword)
 }
 
-impl<'arena, A> PHPDocParser<'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> PHPDocParser<'arena> {
     #[inline]
     pub(crate) fn parse_type(&mut self) -> Result<Type<'arena>, ParseError> {
         self.parse_type_with_precedence(TypePrecedence::Lowest)

@@ -4,14 +4,10 @@ use crate::cst::sequence::Sequence;
 use crate::error::ParseError;
 use crate::parser::Parser;
 use crate::token::Token;
-use mago_allocator::prelude::*;
 use mago_database::file::HasFileId;
 use mago_span::Span;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     /// Whether `token` is spec section 5's `internal`, which starts a declaration's or a member's modifiers, as `public`
     /// does.
     pub(crate) fn is_internal(&self, token: Token<'_>) -> bool {

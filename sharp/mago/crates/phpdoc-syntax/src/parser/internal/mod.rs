@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_span::Span;
 use mago_syntax_core::cst::Sequence;
 
@@ -18,10 +17,7 @@ pub(crate) mod text;
 pub(crate) mod r#type;
 pub(crate) mod variable;
 
-impl<'arena, A> PHPDocParser<'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> PHPDocParser<'arena> {
     pub(crate) fn parse_document(&mut self, span: Span) -> Document<'arena> {
         let mut elements = self.new_vec::<Element<'arena>>();
         while !self.stream.has_reached_eof() {

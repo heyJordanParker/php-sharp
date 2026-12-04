@@ -6,12 +6,8 @@ use crate::parser::internal::r#type::TypePrecedence;
 use crate::parser::internal::r#type::is_keyword;
 use crate::parser::internal::r#type::keyword::TypeKeyword;
 use crate::token::TokenKind;
-use mago_allocator::Arena;
 
-impl<'arena, A> PHPDocParser<'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> PHPDocParser<'arena> {
     pub(crate) fn parse_conditional_type(&mut self, subject: &'arena Type<'arena>) -> Result<Type<'arena>, ParseError> {
         let is = self.parse_keyword()?;
         let not = if self.stream.lookahead(0).is_some_and(|t| is_keyword(&t, TypeKeyword::Not)) {

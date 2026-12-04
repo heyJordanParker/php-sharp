@@ -1,4 +1,4 @@
-use mago_allocator::Arena;
+use mago_allocator::LocalArena;
 use mago_allocator::vec::Vec;
 use mago_allocator::vec_in;
 
@@ -40,10 +40,7 @@ pub(super) enum BinaryishOperator<'arena> {
     Elvis(Span),
 }
 
-struct BinaryishOperation<'arena, A>
-where
-    A: Arena,
-{
+struct BinaryishOperation<'arena> {
     left: &'arena Expression<'arena>,
     operator: BinaryishOperator<'arena>,
     right: &'arena Expression<'arena>,
@@ -52,16 +49,13 @@ where
     should_break: bool,
     should_inline: bool,
     rhs_is_parenthesized_lassoc_subchain: bool,
-    right_prefix: Option<Document<'arena, A>>,
+    right_prefix: Option<Document<'arena>>,
 }
 
-enum NullCoalescePart<'arena, A>
-where
-    A: Arena,
-{
+enum NullCoalescePart<'arena> {
     Expression(&'arena Expression<'arena>),
     Operator(BinaryishOperator<'arena>),
-    Leading(Document<'arena, A>),
+    Leading(Document<'arena>),
 }
 
 impl<'arena> BinaryishOperator<'arena> {
@@ -131,15 +125,12 @@ impl<'arena> BinaryishOperator<'arena> {
     }
 }
 
-pub(super) fn print_binaryish_expression<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
+pub(super) fn print_binaryish_expression<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
     left: &'arena Expression<'arena>,
     operator: BinaryishOperator<'arena>,
     right: &'arena Expression<'arena>,
-) -> Document<'arena, A>
-where
-    A: Arena,
-{
+) -> Document<'arena> {
     let original_right = right;
     let left = unwrap_parenthesized(left);
     let right = unwrap_parenthesized(right);
@@ -349,17 +340,14 @@ where
     Document::Group(Group::new(head_parts).with_id(group_id))
 }
 
-fn print_binaryish_expression_parts<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
+fn print_binaryish_expression_parts<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
     left: &'arena Expression<'arena>,
     operator: BinaryishOperator<'arena>,
     right: &'arena Expression<'arena>,
     is_inside_parenthesis: bool,
     is_nested: bool,
-) -> Vec<'arena, Document<'arena, A>, A>
-where
-    A: Arena,
-{
+) -> Vec<'arena, Document<'arena>, LocalArena> {
     let left = unwrap_parenthesized(left);
     let original_right = right;
     let right = unwrap_parenthesized(right);
@@ -455,16 +443,13 @@ where
     parts
 }
 
-fn print_null_coalesce_chain_parts<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
+fn print_null_coalesce_chain_parts<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
     left: &'arena Expression<'arena>,
     operator: BinaryishOperator<'arena>,
     right: &'arena Expression<'arena>,
     is_inside_parenthesis: bool,
-) -> Vec<'arena, Document<'arena, A>, A>
-where
-    A: Arena,
-{
+) -> Vec<'arena, Document<'arena>, LocalArena> {
     let mut pending = vec_in![f.arena;
         NullCoalescePart::Expression(right),
         NullCoalescePart::Operator(operator),
@@ -550,13 +535,11 @@ where
     parts
 }
 
-fn push_binaryish_operation<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
-    parts: &mut Vec<'arena, Document<'arena, A>, A>,
-    operation: BinaryishOperation<'arena, A>,
-) where
-    A: Arena,
-{
+fn push_binaryish_operation<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
+    parts: &mut Vec<'arena, Document<'arena>, LocalArena>,
+    operation: BinaryishOperation<'arena>,
+) {
     if let Some(trailing) = f.take_placed_trailing(operation.left.span()) {
         parts.push(trailing);
     }
@@ -631,10 +614,7 @@ fn push_binaryish_operation<'arena, A>(
     }
 }
 
-pub(super) fn should_inline_binary_expression<A>(f: &FormatterState<'_, '_, A>, expression: &Expression) -> bool
-where
-    A: Arena,
-{
+pub(super) fn should_inline_binary_expression(f: &FormatterState<'_, '_>, expression: &Expression) -> bool {
     match unwrap_parenthesized(expression) {
         Expression::Binary(operation) => {
             if operation.lhs.is_binary() || operation.rhs.is_binary() {
@@ -697,14 +677,11 @@ fn should_flatten<'arena>(operator: &BinaryishOperator<'arena>, parent_op: &Bina
     operator.is_same_as(parent_op)
 }
 
-fn should_inline_binary_rhs_expression<A>(
-    f: &FormatterState<'_, '_, A>,
+fn should_inline_binary_rhs_expression(
+    f: &FormatterState<'_, '_>,
     rhs: &Expression<'_>,
     operator: &BinaryishOperator<'_>,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     if f.is_in_inlined_binary_chain {
         return true;
     }
@@ -729,10 +706,7 @@ where
     }
 }
 
-fn has_placed_leading_comment_in_leftmost<A>(f: &FormatterState<'_, '_, A>, expr: &Expression) -> bool
-where
-    A: Arena,
-{
+fn has_placed_leading_comment_in_leftmost(f: &FormatterState<'_, '_>, expr: &Expression) -> bool {
     let expr = unwrap_parenthesized(expr);
 
     if f.has_placed_leading_own_line_comment(expr.span()) {
@@ -748,10 +722,7 @@ where
     }
 }
 
-fn has_own_line_comment_in_left_chain<A>(f: &FormatterState<'_, '_, A>, expr: &Expression) -> bool
-where
-    A: Arena,
-{
+fn has_own_line_comment_in_left_chain(f: &FormatterState<'_, '_>, expr: &Expression) -> bool {
     let expr = unwrap_parenthesized(expr);
     match expr {
         Expression::Binary(binary) => {

@@ -1,4 +1,4 @@
-use mago_allocator::Arena;
+use mago_allocator::LocalArena;
 use mago_allocator::vec::Vec;
 use mago_allocator::vec_in;
 
@@ -21,17 +21,14 @@ use crate::internal::comment::placement::CommentLinePosition;
 use crate::internal::comment::placement::PlacedComment;
 use crate::internal::comment::placement::Placement;
 
-impl<'arena, A> FormatterState<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> FormatterState<'_, 'arena> {
     #[must_use]
     pub(crate) fn print_comments(
         &mut self,
-        before: Option<Document<'arena, A>>,
-        document: Document<'arena, A>,
-        after: Option<Document<'arena, A>>,
-    ) -> Document<'arena, A> {
+        before: Option<Document<'arena>>,
+        document: Document<'arena>,
+        after: Option<Document<'arena>>,
+    ) -> Document<'arena> {
         match (before, after) {
             (Some(before), Some(after)) => Document::Array(vec_in![self.arena; before, document, after]),
             (Some(before), None) => Document::Array(vec_in![self.arena; before, document]),
@@ -174,12 +171,12 @@ where
     }
 
     #[must_use]
-    pub(crate) fn print_trailing_comments_for_node(&mut self, node: Node<'_, '_>) -> Option<Document<'arena, A>> {
+    pub(crate) fn print_trailing_comments_for_node(&mut self, node: Node<'_, '_>) -> Option<Document<'arena>> {
         self.print_trailing_comments(node.span())
     }
 
     #[must_use]
-    pub(crate) fn print_leading_comments(&mut self, range: Span) -> Option<Document<'arena, A>> {
+    pub(crate) fn print_leading_comments(&mut self, range: Span) -> Option<Document<'arena>> {
         self.print_leading_comments_with(range, false)
     }
 
@@ -187,7 +184,7 @@ where
     /// multi-line block comment (i.e. a docblock). Use this at declaration call
     /// sites — function-like, class-like, property, constant — so docblocks
     /// always end up on their own line, regardless of how the user wrote them.
-    pub(crate) fn print_leading_comments_for_declaration(&mut self, range: Span) -> Option<Document<'arena, A>> {
+    pub(crate) fn print_leading_comments_for_declaration(&mut self, range: Span) -> Option<Document<'arena>> {
         self.print_leading_comments_with(range, true)
     }
 
@@ -195,7 +192,7 @@ where
     /// when the node is a declaration so that attached docblocks always end up
     /// on their own line. Other node kinds preserve the user's spacing as-is.
     #[must_use]
-    pub(crate) fn print_leading_comments_for_node(&mut self, node: Node<'_, '_>) -> Option<Document<'arena, A>> {
+    pub(crate) fn print_leading_comments_for_node(&mut self, node: Node<'_, '_>) -> Option<Document<'arena>> {
         if is_declaration_node(node) {
             self.print_leading_comments_for_declaration(node.span())
         } else {
@@ -203,7 +200,7 @@ where
         }
     }
 
-    fn print_leading_comments_with(&mut self, range: Span, force_docblock_break: bool) -> Option<Document<'arena, A>> {
+    fn print_leading_comments_with(&mut self, range: Span, force_docblock_break: bool) -> Option<Document<'arena>> {
         let mut parts = vec_in![self.arena];
 
         while let Some(trivia) = self.all_comments.get(self.next_comment_index) {
@@ -241,7 +238,7 @@ where
     }
 
     #[must_use]
-    pub(crate) fn print_trailing_comments(&mut self, range: Span) -> Option<Document<'arena, A>> {
+    pub(crate) fn print_trailing_comments(&mut self, range: Span) -> Option<Document<'arena>> {
         let mut parts = vec_in![self.arena];
         let mut previous_comment: Option<Comment> = None;
 
@@ -279,9 +276,9 @@ where
 
     fn push_leading_comment_document(
         &mut self,
-        parts: &mut Vec<'arena, Document<'arena, A>, A>,
+        parts: &mut Vec<'arena, Document<'arena>, LocalArena>,
         comment: Comment,
-        printed: Document<'arena, A>,
+        printed: Document<'arena>,
         force_docblock_break: bool,
         always_break_inline: bool,
     ) {
@@ -323,7 +320,7 @@ where
         }
     }
 
-    fn own_line_comment_suffix(&self, start: u32) -> Vec<'arena, Document<'arena, A>, A> {
+    fn own_line_comment_suffix(&self, start: u32) -> Vec<'arena, Document<'arena>, LocalArena> {
         let mut parts = vec_in![self.arena; Document::BreakParent, Document::Line(Line::hard())];
 
         if self.is_previous_line_empty(start) {
@@ -335,7 +332,7 @@ where
 
     fn print_trailing_comment(
         &mut self,
-        parts: &mut Vec<'arena, Document<'arena, A>, A>,
+        parts: &mut Vec<'arena, Document<'arena>, LocalArena>,
         comment: Comment,
         previous: Option<Comment>,
         token_end_offset: u32,
@@ -376,7 +373,11 @@ where
     }
 
     /// Prints a trailing comment that is within an ignore region, preserving its original formatting.
-    fn print_preserved_trailing_comment(&mut self, parts: &mut Vec<'arena, Document<'arena, A>, A>, comment: Comment) {
+    fn print_preserved_trailing_comment(
+        &mut self,
+        parts: &mut Vec<'arena, Document<'arena>, LocalArena>,
+        comment: Comment,
+    ) {
         // Preserve the comment exactly as-is from source
         let preserved = self.get_source_slice(comment.start, comment.end);
 
@@ -394,7 +395,10 @@ where
         }
     }
 
-    fn take_comments_while(&mut self, mut matches: impl FnMut(&Self, Comment) -> bool) -> Vec<'arena, Comment, A> {
+    fn take_comments_while(
+        &mut self,
+        mut matches: impl FnMut(&Self, Comment) -> bool,
+    ) -> Vec<'arena, Comment, LocalArena> {
         let mut comments = vec_in![self.arena];
         let mut consumed_count = 0;
 
@@ -421,7 +425,7 @@ where
     }
 
     #[must_use]
-    pub(crate) fn print_inner_comment(&mut self, range: Span) -> Option<Document<'arena, A>> {
+    pub(crate) fn print_inner_comment(&mut self, range: Span) -> Option<Document<'arena>> {
         let comments = self.take_comments_while(|_, comment| {
             comment.start >= range.start_offset() && comment.end <= range.end_offset()
         });
@@ -448,7 +452,7 @@ where
     }
 
     #[must_use]
-    pub(crate) fn print_dangling_comments(&mut self, range: Span, indented: bool) -> Option<Document<'arena, A>> {
+    pub(crate) fn print_dangling_comments(&mut self, range: Span, indented: bool) -> Option<Document<'arena>> {
         let comments = self.take_comments_while(|_, comment| comment.end <= range.end_offset());
 
         let mut parts = vec_in![self.arena];
@@ -483,7 +487,7 @@ where
         &mut self,
         after: Span,
         before: Span,
-    ) -> Option<Document<'arena, A>> {
+    ) -> Option<Document<'arena>> {
         let comments = self.take_comments_while(|state, comment| {
             comment.start >= after.end_offset()
                 && comment.end <= before.start_offset()
@@ -514,7 +518,7 @@ where
         &mut self,
         after: Span,
         before: Span,
-    ) -> Option<Document<'arena, A>> {
+    ) -> Option<Document<'arena>> {
         let mut parts = vec_in![self.arena];
         let mut previous_comment: Option<Comment> = None;
 
@@ -555,7 +559,7 @@ where
         &mut self,
         after: Span,
         before: Span,
-    ) -> Option<Document<'arena, A>> {
+    ) -> Option<Document<'arena>> {
         let mut collected: std::vec::Vec<usize> = std::vec::Vec::new();
 
         let is_ws = |b: u8| matches!(b, b' ' | b'\t' | b'\n' | b'\r');
@@ -619,7 +623,7 @@ where
     }
 
     #[must_use]
-    fn print_comment(&self, comment: Comment) -> Document<'arena, A> {
+    fn print_comment(&self, comment: Comment) -> Document<'arena> {
         let content = &self.source_text[comment.start as usize..comment.end as usize];
 
         if comment.is_inline_comment() {
@@ -736,7 +740,7 @@ where
 
     /// Take placed leading comments as a Document, consuming them.
     #[must_use]
-    pub(crate) fn take_placed_leading(&mut self, span: Span) -> Option<Document<'arena, A>> {
+    pub(crate) fn take_placed_leading(&mut self, span: Span) -> Option<Document<'arena>> {
         let comments: std::vec::Vec<_> = self.placed_comments.by_placement(span, Placement::Leading).copied().collect();
         if comments.is_empty() {
             return None;
@@ -772,7 +776,7 @@ where
 
     /// Take placed trailing comments as a Document, consuming them.
     #[must_use]
-    pub(crate) fn take_placed_trailing(&mut self, span: Span) -> Option<Document<'arena, A>> {
+    pub(crate) fn take_placed_trailing(&mut self, span: Span) -> Option<Document<'arena>> {
         let comments: std::vec::Vec<_> =
             self.placed_comments.by_placement(span, Placement::Trailing).copied().collect();
         if comments.is_empty() {
@@ -810,10 +814,10 @@ where
     #[must_use]
     pub(crate) fn add_parens_with_placed_leading(
         &mut self,
-        document: Document<'arena, A>,
+        document: Document<'arena>,
         node: Node<'arena, 'arena>,
         has_leading_comments: bool,
-    ) -> Document<'arena, A> {
+    ) -> Document<'arena> {
         let placed = self.take_placed_leading(node.span());
         let (doc, has_leading) = if let Some(p) = placed {
             (Document::Array(vec_in![self.arena; p, document]), true)
@@ -829,8 +833,8 @@ where
     pub(crate) fn prepend_unclaimed_placed_leading(
         &mut self,
         span: Span,
-        document: Document<'arena, A>,
-    ) -> Document<'arena, A> {
+        document: Document<'arena>,
+    ) -> Document<'arena> {
         // Wrapper nodes such as `Expression` share a span with the node they hold.
         // Leave the comments to the outer node, so any parentheses added to it enclose them too.
         if self.nth_parent_kind(1).is_some_and(|parent| parent.span() == span) {

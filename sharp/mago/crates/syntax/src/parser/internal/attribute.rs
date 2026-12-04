@@ -6,13 +6,9 @@ use crate::cst::sequence::Sequence;
 use crate::error::ParseError;
 use crate::parser::Parser;
 use crate::token::TokenKind;
-use mago_allocator::prelude::*;
 use mago_span::HasSpan;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     pub(crate) fn parse_attribute_list_sequence(
         &mut self,
     ) -> Result<Sequence<'arena, AttributeList<'arena>>, ParseError<'arena>> {

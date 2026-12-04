@@ -1,4 +1,4 @@
-use mago_allocator::Arena;
+use mago_allocator::LocalArena;
 use mago_allocator::vec::Vec;
 
 use mago_database::file::FileId;
@@ -20,15 +20,11 @@ struct BufferedToken<'arena> {
     starts_line: bool,
 }
 
-#[derive(Debug)]
-pub struct PHPDocTokenStream<'arena, A>
-where
-    A: Arena,
-{
-    arena: &'arena A,
+pub struct PHPDocTokenStream<'arena> {
+    arena: &'arena LocalArena,
     lexer: DocblockLexer<'arena>,
     buffer: LookaheadBuf<BufferedToken<'arena>, 64>,
-    trivia: Vec<'arena, Trivia<'arena>, A>,
+    trivia: Vec<'arena, Trivia<'arena>, LocalArena>,
     source: &'arena [u8],
     base: u32,
     position: Position,
@@ -47,12 +43,9 @@ fn contains_newline(bytes: &[u8]) -> bool {
     memchr::memchr2(b'\n', b'\r', bytes).is_some()
 }
 
-impl<'arena, A> PHPDocTokenStream<'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> PHPDocTokenStream<'arena> {
     #[must_use]
-    pub fn new(arena: &'arena A, lexer: DocblockLexer<'arena>, source: &'arena [u8], base: Position) -> Self {
+    pub fn new(arena: &'arena LocalArena, lexer: DocblockLexer<'arena>, source: &'arena [u8], base: Position) -> Self {
         let file_id = lexer.file_id();
 
         PHPDocTokenStream {
@@ -105,7 +98,7 @@ where
     }
 
     #[inline]
-    pub fn take_trivia(&mut self) -> Vec<'arena, Trivia<'arena>, A> {
+    pub fn take_trivia(&mut self) -> Vec<'arena, Trivia<'arena>, LocalArena> {
         std::mem::replace(&mut self.trivia, Vec::new_in(self.arena))
     }
 
@@ -325,10 +318,7 @@ where
     }
 }
 
-impl<A> HasFileId for PHPDocTokenStream<'_, A>
-where
-    A: Arena,
-{
+impl HasFileId for PHPDocTokenStream<'_> {
     #[inline]
     fn file_id(&self) -> FileId {
         self.file_id

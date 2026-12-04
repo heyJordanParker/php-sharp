@@ -11,10 +11,7 @@ use crate::parser::Parser;
 use crate::token::Precedence;
 use mago_allocator::prelude::*;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     pub(crate) fn parse_instantiation(&mut self) -> Result<Instantiation<'arena>, ParseError<'arena>> {
         let new = self.expect_keyword(T!["new"])?;
         let class = self.arena.alloc(self.parse_expression_with_precedence(Precedence::New)?);

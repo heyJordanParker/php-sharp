@@ -13,10 +13,7 @@ use crate::error::ParseError;
 use crate::parser::Parser;
 use mago_allocator::prelude::*;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     /// Parses a `for` loop, or a PHP# `for … of` loop when its header declares a loop variable followed by `of`.
     pub(crate) fn parse_for(&mut self) -> Result<Statement<'arena>, ParseError<'arena>> {
         let r#for = self.expect_keyword(T!["for"])?;

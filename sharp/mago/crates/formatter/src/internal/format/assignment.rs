@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_allocator::vec_in;
 
 use mago_span::HasSpan;
@@ -100,17 +99,14 @@ enum Layout {
     Fluid,
 }
 
-pub(super) fn print_assignment_with_alignment<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
+pub(super) fn print_assignment_with_alignment<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
     assignment_node: AssignmentLikeNode<'arena>,
-    lhs: Document<'arena, A>,
-    operator: Document<'arena, A>,
+    lhs: Document<'arena>,
+    operator: Document<'arena>,
     rhs_expression: &'arena Expression<'arena>,
     alignment: Option<AssignmentAlignment>,
-) -> Document<'arena, A>
-where
-    A: Arena,
-{
+) -> Document<'arena> {
     if let Some(align) = alignment {
         let outer_alignment = f.alignment_context();
         let was_in_aligned_assignment_rhs = f.is_in_aligned_assignment_rhs;
@@ -213,15 +209,12 @@ where
     }
 }
 
-fn choose_layout<'arena, A>(
-    f: &FormatterState<'_, 'arena, A>,
-    lhs: &Document<'arena, A>,
+fn choose_layout<'arena>(
+    f: &FormatterState<'_, 'arena>,
+    lhs: &Document<'arena>,
     assignment_like_node: &AssignmentLikeNode<'arena>,
     rhs_expression: &'arena Expression<'arena>,
-) -> Layout
-where
-    A: Arena,
-{
+) -> Layout {
     if let Expression::Parenthesized(parenthesized) = rhs_expression {
         return choose_layout(f, lhs, assignment_like_node, parenthesized.expression);
     }
@@ -302,13 +295,10 @@ where
 }
 
 #[inline]
-fn is_member_chain_or_single_arg_call<'arena, A>(
-    f: &FormatterState<'_, 'arena, A>,
+fn is_member_chain_or_single_arg_call<'arena>(
+    f: &FormatterState<'_, 'arena>,
     expr: &'arena Expression<'arena>,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     let is_chain = |arena, e| collect_member_access_chain(arena, e).is_some_and(|c| c.is_eligible_for_chaining(f));
 
     if is_chain(f.arena, expr) {
@@ -376,13 +366,10 @@ fn is_arrow_function_variable_declarator(assignment_like_node: &AssignmentLikeNo
 const MIN_OVERLAP_FOR_BREAK: usize = 3;
 
 #[inline]
-fn is_property_like_with_short_key<'arena, A>(
-    f: &FormatterState<'_, 'arena, A>,
+fn is_property_like_with_short_key<'arena>(
+    f: &FormatterState<'_, 'arena>,
     assignment_like_node: &AssignmentLikeNode<'arena>,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     let str = match assignment_like_node {
         AssignmentLikeNode::ClassLikeConstantItem(constant_item) => &constant_item.name.value,
         AssignmentLikeNode::ConstantItem(constant_item) => &constant_item.name.value,
@@ -418,14 +405,11 @@ where
 }
 
 #[inline]
-fn should_break_after_operator<'arena, A>(
-    f: &FormatterState<'_, 'arena, A>,
+fn should_break_after_operator<'arena>(
+    f: &FormatterState<'_, 'arena>,
     rhs_expression: &'arena Expression<'arena>,
     has_short_key: bool,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     if let Expression::Parenthesized(parenthesized) = rhs_expression {
         return should_break_after_operator(f, parenthesized.expression, has_short_key);
     }
@@ -480,13 +464,10 @@ where
 }
 
 #[inline]
-fn is_poorly_breakable_member_or_call_chain<'arena, A>(
-    f: &FormatterState<'_, 'arena, A>,
+fn is_poorly_breakable_member_or_call_chain<'arena>(
+    f: &FormatterState<'_, 'arena>,
     rhs_expression: &'arena Expression<'arena>,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     if collect_member_access_chain(f.arena, rhs_expression).is_some_and(|c| c.is_eligible_for_chaining(f)) {
         return false;
     }
@@ -567,13 +548,10 @@ where
 }
 
 #[inline]
-fn is_lone_short_argument_list<'arena, A>(
-    f: &FormatterState<'_, 'arena, A>,
+fn is_lone_short_argument_list<'arena>(
+    f: &FormatterState<'_, 'arena>,
     argument_list: &'arena ArgumentList<'arena>,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     if let Some(first_argument) = argument_list.arguments.first() {
         if argument_list.arguments.len() == 1 {
             return is_lone_short_argument(f, first_argument.value());
@@ -588,13 +566,7 @@ where
 const LONE_SHORT_ARGUMENT_THRESHOLD_RATE: f32 = 0.25;
 
 #[inline]
-fn is_lone_short_argument<'arena, A>(
-    f: &FormatterState<'_, 'arena, A>,
-    argument_value: &'arena Expression<'arena>,
-) -> bool
-where
-    A: Arena,
-{
+fn is_lone_short_argument<'arena>(f: &FormatterState<'_, 'arena>, argument_value: &'arena Expression<'arena>) -> bool {
     let argument_span = argument_value.span();
     if f.has_comment(argument_span, CommentFlags::all()) {
         return false;

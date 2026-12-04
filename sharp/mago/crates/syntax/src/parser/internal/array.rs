@@ -19,10 +19,7 @@ use crate::error::ParseError;
 use crate::parser::Parser;
 use crate::token::Precedence;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     pub(crate) fn parse_array(&mut self) -> Result<Array<'arena>, ParseError<'arena>> {
         if self.dialect.is_sharp() && self.stream.peek_kind(1)? == Some(T![":"]) {
             return Ok(Array {

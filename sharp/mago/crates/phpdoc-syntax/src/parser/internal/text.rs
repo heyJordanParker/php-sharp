@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_span::Position;
 use mago_span::Span;
 
@@ -10,10 +9,7 @@ use crate::error::ParseError;
 use crate::parser::PHPDocParser;
 use crate::token::TokenKind;
 
-impl<'arena, A> PHPDocParser<'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> PHPDocParser<'arena> {
     #[inline]
     fn at_description_boundary(&mut self) -> bool {
         match self.stream.peek_kind(0) {

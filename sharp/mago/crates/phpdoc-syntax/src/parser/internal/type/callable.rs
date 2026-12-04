@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_syntax_core::cst::Sequence;
 
 use crate::cst::r#type::CallableType;
@@ -14,10 +13,7 @@ use crate::parser::PHPDocParser;
 use crate::parser::internal::r#type::TypePrecedence;
 use crate::token::TokenKind;
 
-impl<'arena, A> PHPDocParser<'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> PHPDocParser<'arena> {
     pub(crate) fn parse_callable_type(&mut self, kind: CallableTypeKind) -> Result<Type<'arena>, ParseError> {
         let keyword = self.parse_keyword()?;
         let specification = self.parse_optional_callable_type_specifications()?;

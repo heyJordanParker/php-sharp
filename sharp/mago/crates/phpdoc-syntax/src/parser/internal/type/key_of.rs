@@ -2,12 +2,8 @@ use crate::cst::r#type::KeyOfType;
 use crate::cst::r#type::Type;
 use crate::error::ParseError;
 use crate::parser::PHPDocParser;
-use mago_allocator::Arena;
 
-impl<'arena, A> PHPDocParser<'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> PHPDocParser<'arena> {
     pub(crate) fn parse_key_of_type(&mut self) -> Result<Type<'arena>, ParseError> {
         let keyword = self.parse_keyword()?;
 

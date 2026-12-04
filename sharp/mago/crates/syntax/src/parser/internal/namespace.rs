@@ -5,12 +5,8 @@ use crate::cst::cst::NamespaceImplicitBody;
 use crate::cst::sequence::Sequence;
 use crate::error::ParseError;
 use crate::parser::Parser;
-use mago_allocator::prelude::*;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     pub(crate) fn parse_namespace(&mut self) -> Result<Namespace<'arena>, ParseError<'arena>> {
         let namespace = self.expect_keyword(T!["namespace"])?;
         let name = match self.stream.peek_kind(0)? {

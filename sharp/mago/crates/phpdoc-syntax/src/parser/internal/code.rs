@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_span::Position;
 use mago_span::Span;
 
@@ -12,10 +11,7 @@ const FENCE_MINIMUM: usize = 3;
 
 const FENCE_MAXIMUM: usize = u8::MAX as usize;
 
-impl<'arena, A> PHPDocParser<'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> PHPDocParser<'arena> {
     #[inline]
     pub(crate) fn at_code_block(&mut self) -> bool {
         self.stream.is_at(TokenKind::Backtick)

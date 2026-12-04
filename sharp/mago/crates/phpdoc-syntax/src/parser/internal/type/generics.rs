@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_syntax_core::cst::Sequence;
 
 use crate::cst::keyword::Keyword;
@@ -10,10 +9,7 @@ use crate::error::ParseError;
 use crate::parser::PHPDocParser;
 use crate::token::TokenKind;
 
-impl<'arena, A> PHPDocParser<'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> PHPDocParser<'arena> {
     fn parse_optional_generic_parameter_variance(
         &mut self,
     ) -> Result<Option<GenericParameterVariance<'arena>>, ParseError> {

@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_allocator::vec::Vec;
 use mago_allocator::vec_in;
 
@@ -21,13 +20,10 @@ use crate::internal::format::Format;
 use crate::internal::format::misc;
 use crate::internal::utils::string_width;
 
-pub(super) fn print_function_like_parameters<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
+pub(super) fn print_function_like_parameters<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
     parameter_list: &'arena FunctionLikeParameterList<'arena>,
-) -> Document<'arena, A>
-where
-    A: Arena,
-{
+) -> Document<'arena> {
     if parameter_list.parameters.is_empty() {
         let mut contents = vec_in![f.arena; Document::String(b"(")];
         if let Some(comments) = f.print_inner_comment(parameter_list.span()) {
@@ -152,24 +148,18 @@ where
     }))
 }
 
-pub(super) fn force_break_parameters<'arena, A>(
-    f: &FormatterState<'_, 'arena, A>,
+pub(super) fn force_break_parameters<'arena>(
+    f: &FormatterState<'_, 'arena>,
     parameter_list: &'arena FunctionLikeParameterList<'arena>,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     f.settings.break_promoted_properties_list
         && parameter_list.parameters.iter().any(FunctionLikeParameter::is_promoted_property)
 }
 
-pub(super) fn preserve_break_parameters<'arena, A>(
-    f: &FormatterState<'_, 'arena, A>,
+pub(super) fn preserve_break_parameters<'arena>(
+    f: &FormatterState<'_, 'arena>,
     parameter_list: &'arena FunctionLikeParameterList<'arena>,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     f.settings.preserve_breaking_parameter_list
         && !parameter_list.parameters.is_empty()
         && misc::has_new_line_in_range(
@@ -179,13 +169,10 @@ where
         )
 }
 
-pub(super) fn should_hug_the_only_parameter<'arena, A>(
-    f: &FormatterState<'_, 'arena, A>,
+pub(super) fn should_hug_the_only_parameter<'arena>(
+    f: &FormatterState<'_, 'arena>,
     parameter_list: &'arena FunctionLikeParameterList<'arena>,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     if parameter_list.parameters.len() != 1 {
         return false;
     }
@@ -214,13 +201,10 @@ where
     true
 }
 
-fn should_align_parameters<'arena, A>(
-    f: &FormatterState<'_, 'arena, A>,
+fn should_align_parameters<'arena>(
+    f: &FormatterState<'_, 'arena>,
     parameter_list: &'arena FunctionLikeParameterList<'arena>,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     f.settings.align_parameters
         && parameter_list.parameters.len() >= 2
         && (force_break_parameters(f, parameter_list)
@@ -233,13 +217,10 @@ where
             .all(|(index, parameter)| can_align_parameter(f, parameter_list, index, parameter))
 }
 
-fn parameter_list_exceeds_print_width<'arena, A>(
-    f: &FormatterState<'_, 'arena, A>,
+fn parameter_list_exceeds_print_width<'arena>(
+    f: &FormatterState<'_, 'arena>,
     parameter_list: &'arena FunctionLikeParameterList<'arena>,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     let start = parameter_list.left_parenthesis.start.offset;
     let end = parameter_list.right_parenthesis.end.offset;
 
@@ -296,15 +277,12 @@ fn get_parameter_prefix_width<'arena>(parameter: &'arena FunctionLikeParameter<'
     width
 }
 
-fn can_align_parameter<'arena, A>(
-    f: &FormatterState<'_, 'arena, A>,
+fn can_align_parameter<'arena>(
+    f: &FormatterState<'_, 'arena>,
     parameter_list: &'arena FunctionLikeParameterList<'arena>,
     index: usize,
     parameter: &'arena FunctionLikeParameter<'arena>,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     let gap_start = if index == 0 {
         parameter_list.left_parenthesis.end.offset
     } else {
@@ -315,10 +293,7 @@ where
         && !has_comment_trivia_in_range(f, parameter.start_offset(), parameter.variable.start_offset())
 }
 
-fn has_comment_trivia_in_range<A>(f: &FormatterState<'_, '_, A>, start: u32, end: u32) -> bool
-where
-    A: Arena,
-{
+fn has_comment_trivia_in_range(f: &FormatterState<'_, '_>, start: u32, end: u32) -> bool {
     if start >= end {
         return false;
     }

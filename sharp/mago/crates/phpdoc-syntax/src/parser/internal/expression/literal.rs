@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use ordered_float::OrderedFloat;
 
 use mago_syntax_core::utils::parse_literal_float;
@@ -12,10 +11,7 @@ use crate::error::ParseError;
 use crate::parser::PHPDocParser;
 use crate::token::TokenKind;
 
-impl<'arena, A> PHPDocParser<'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> PHPDocParser<'arena> {
     pub(crate) fn parse_constant_literal(&mut self) -> Result<ConstantExpression<'arena>, ParseError> {
         let file_id = self.file_id();
         let token = self.stream.consume()?;

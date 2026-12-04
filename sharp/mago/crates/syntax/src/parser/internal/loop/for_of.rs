@@ -11,10 +11,7 @@ use crate::cst::cst::Keyword;
 use crate::error::ParseError;
 use crate::parser::Parser;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     /// Whether the `for` header after `(` declares its variables with `let` or `const`, as a PHP# `for … of` loop and
     /// a PHP# counter both do.
     pub(crate) fn is_at_loop_variable_keyword(&mut self) -> Result<bool, ParseError<'arena>> {

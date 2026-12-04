@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_span::Span;
 
 use crate::cst::element::Element;
@@ -8,10 +7,7 @@ use crate::cst::text::TextSegment;
 use crate::parser::PHPDocParser;
 use crate::token::TokenKind;
 
-impl<'arena, A> PHPDocParser<'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> PHPDocParser<'arena> {
     pub(crate) fn parse_element(&mut self) -> Element<'arena> {
         if self.stream.is_at(TokenKind::Tag) {
             match self.parse_tag() {

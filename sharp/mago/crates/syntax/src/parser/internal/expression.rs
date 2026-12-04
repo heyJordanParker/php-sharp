@@ -60,10 +60,7 @@ use crate::token::Precedence;
 use crate::token::Token;
 use crate::token::TokenKind;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     pub(crate) fn parse_expression(&mut self) -> Result<&'arena Expression<'arena>, ParseError<'arena>> {
         self.parse_expression_with_precedence(Precedence::Lowest)
     }

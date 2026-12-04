@@ -1,4 +1,3 @@
-use mago_allocator::prelude::*;
 use mago_database::file::HasFileId;
 use mago_span::HasSpan;
 use mago_span::Span;
@@ -19,10 +18,7 @@ pub struct TokenSeparatedSequenceResult<'arena, T> {
     pub close: Span,
 }
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     /// Parse a comma-separated sequence.
     ///
     /// This method handles common patterns like:
