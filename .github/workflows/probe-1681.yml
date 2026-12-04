@@ -25,3 +25,9 @@ jobs:
           sampler=$(< "$RUNNER_TEMP/usage/sampler")
           if kill -0 "$sampler" 2> /dev/null; then echo "sampler $sampler is alive"; else echo "sampler $sampler is gone"; fi
           ps -o pid,ppid,pgid,stat,command -p "$sampler" || true
+      - name: Sample for three seconds
+        run: sleep 3
+      - uses: ./.github/actions/usage
+        if: always()
+        with:
+          end: true
