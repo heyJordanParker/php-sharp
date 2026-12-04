@@ -714,10 +714,12 @@ fn extern_key((class, member): (Word, Word)) -> Word {
 }
 
 impl IncrementalAnalysisService {
-    /// The law reach of the analysis the service holds, as [`IncrementalAnalysisService::answered`] gives it: a walk
-    /// of [`Reach::new`] reads the declarations and the native references alone.
-    fn reach(&mut self) -> Arc<Reach> {
+    /// The law reach of the analysis the service holds, whose declarations are named `declarations`, as
+    /// [`IncrementalAnalysisService::answered`] gives it: a walk of [`Reach::new`] reads the declarations and the
+    /// native references alone.
+    fn reach(&mut self, declarations: ObjectId) -> Arc<Reach> {
         let held = self.answered(
+            declarations,
             self.reach.as_ref(),
             |store| store.reach,
             Vec::new(),
@@ -759,11 +761,12 @@ impl IncrementalAnalysisService {
         bytes
     }
 
-    /// The files the cascade walk reaches from each file of the analysis the service holds, and from the plugins'
-    /// reads, as [`IncrementalAnalysisService::answered`] gives them: the walk reads the declarations, the native
-    /// references and the plugins' reads alone.
-    fn cascade(&self) -> super::Held<ReachedFiles> {
+    /// The files the cascade walk reaches from each file of the analysis the service holds, whose declarations are
+    /// named `declarations`, and from the plugins' reads, as [`IncrementalAnalysisService::answered`] gives them: the
+    /// walk reads the declarations, the native references and the plugins' reads alone.
+    fn cascade(&self, declarations: ObjectId) -> super::Held<ReachedFiles> {
         self.answered(
+            declarations,
             self.reached_files.as_ref(),
             |store| store.reached_files,
             self.plugin_reads_name(),
@@ -957,7 +960,7 @@ impl IncrementalAnalysisService {
     /// the cascade over the last analysis's references finds them.
     #[must_use]
     pub fn files_reaching(&self, files: &[FileId]) -> Vec<HashSet<FileId>> {
-        let dependencies = Dependencies::new(self);
+        let dependencies = Dependencies::new(self, self.declarations_name());
 
         files.iter().map(|file_id| dependencies.reached_by(*file_id)).collect()
     }
@@ -1058,8 +1061,9 @@ impl IncrementalAnalysisService {
         let mut first = Target::new(folder, errors);
         let session = self.plugin_registry.has_external_analyzer().then(|| self.external_session());
         let (library, rest): (Vec<_>, Vec<_>) = files.iter().partition(|file| file.is_standard_library);
-        let reach = self.reach();
-        let effects = self.effects();
+        let declarations = self.declarations_name();
+        let reach = self.reach(declarations);
+        let effects = self.effects_over(declarations);
         let reads = self.reads(effects);
         let mut lowerings: Vec<Lowering> = Vec::new();
 
@@ -1187,8 +1191,8 @@ impl IncrementalAnalysisService {
         let inputs = Phase::start("inputs");
         let read_by_every_file: HashSet<FileId> =
             self.database.files().filter(|file| file.file_type.is_patch()).map(|file| file.id).collect();
-        self.reached_files = Some(self.cascade());
-        let mut dependencies = Dependencies::new(self);
+        self.reached_files = Some(self.cascade(declarations));
+        let mut dependencies = Dependencies::new(self, declarations);
         // A method whose return comes from its body can return another such method's return, and a body has the
         // effects of each body it calls, so a file's inputs close over the files whose bodies it reads.
         dependencies.follow_bodies(&files.iter().map(|file| file.id).collect::<Vec<FileId>>(), &reads.files);
@@ -2167,10 +2171,19 @@ impl IncrementalAnalysisService {
     /// every later ask reads that solve.
     #[must_use]
     pub fn effects(&self) -> &Effects {
+        match self.effects.get() {
+            Some((_, effects)) => effects,
+            None => self.effects_over(self.declarations_name()),
+        }
+    }
+
+    /// [`Self::effects`], whose first ask names the solve from `declarations`, the name of the declarations the
+    /// service holds.
+    pub(super) fn effects_over(&self, declarations: ObjectId) -> &Effects {
         &self
             .effects
             .get_or_init(|| {
-                let name = self.effects_name();
+                let name = self.effects_name(declarations);
                 let store = self.queries.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 if let Some(effects) = store.as_ref().and_then(|store| store.answer(store.effects, name)) {
                     return (name, effects);
@@ -3093,11 +3106,12 @@ struct Dependencies<'service> {
 }
 
 impl<'service> Dependencies<'service> {
-    /// The dependencies of the analysis `service` holds, by the files the cascade walk reaches it gives.
-    fn new(service: &'service IncrementalAnalysisService) -> Self {
+    /// The dependencies of the analysis `service` holds, whose declarations are named `declarations`, by the files the
+    /// cascade walk reaches it gives.
+    fn new(service: &'service IncrementalAnalysisService, declarations: ObjectId) -> Self {
         Self {
             service,
-            reached: service.cascade().answer,
+            reached: service.cascade(declarations).answer,
             files: Vec::new(),
             places: HashMap::default(),
             bodies: Vec::new(),
@@ -4680,6 +4694,32 @@ mod tests {
         assert_eq!(bodies(&compiled), bodies(&compile(&mut analyzed(&edited), empty_stamp)));
     }
 
+    /// A body edit in a later run names the codebase's declarations once in its recheck, once in its compile and once
+    /// in its persist, and every query of the pass or the persist reads that name.
+    #[test]
+    fn an_edit_names_its_declarations_once_per_persist_and_once_per_pass() {
+        let base = metered_project(true, METERED_ORDER);
+        let edited = metered_project(true, &format!("{METERED_ORDER}\n"));
+        let mut first = analyzed(&base);
+        compile(&mut first, empty_stamp);
+        let store = tempfile::tempdir().unwrap();
+        let objects = mago_objects::Objects::at(store.path());
+        let mut later = restored(&first, &objects, &edited);
+        let named = |service: &IncrementalAnalysisService| {
+            service.declarations_names.swap(0, std::sync::atomic::Ordering::Relaxed)
+        };
+        named(&later);
+
+        later.analyze_incremental(None).expect("the recheck runs");
+        let rechecked = named(&later);
+        compile(&mut later, empty_stamp);
+        let compiled = named(&later);
+        later.persist(b"key", &objects).expect("the state is stored");
+        let persisted = named(&later);
+
+        assert_eq!((rechecked, compiled, persisted), (1, 1, 1), "the recheck's, the compile's and the persist's names");
+    }
+
     /// A body edit in a later run that adds a call of `Digits.keep`, whose class states a law, to `Money.kept`, which
     /// `Money`'s law runs, adds a reference edge, so `Money`'s law reaches `Digits` as a clean compile's does.
     #[test]
@@ -5616,7 +5656,7 @@ mod tests {
         let mut service = analyzed(database);
         let forward = forward_reached_by(&mut service);
 
-        let dependencies = Dependencies::new(&service);
+        let dependencies = Dependencies::new(&service, service.declarations_name());
         let name = |file_id: &FileId| {
             String::from_utf8_lossy(&service.database.get(file_id).expect("a file exists").name).into_owned()
         };
