@@ -1,0 +1,9 @@
+namespace Served;
+
+import Sharp.IO.Console;
+import Sharp.IO.SystemConsole;
+
+module
+{
+    singleton Console = SystemConsole;
+}

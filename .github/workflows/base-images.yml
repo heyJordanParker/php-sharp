@@ -138,8 +138,8 @@ jobs:
             --build-context "tools=oci-layout://$RUNNER_TEMP/tools" \
             --output "type=image,name=$image,push=$PUSH,compression=zstd,compression-level=19,force-compression=true" \
             sharp/docker
-  # The runtime Dockerfiles pin their bases as ${REGISTRY}/name:tag@sha256:digest, and sharp/docker/tools/Dockerfile's
-  # GOLANG_IMAGE default pins the Go they build FrankenPHP with the same way. Each pin moves to the digest of today's
+  # The runtime Dockerfile pins its base as ${REGISTRY}/name:tag@sha256:digest, and sharp/docker/tools/Dockerfile's
+  # GOLANG_IMAGE default pins its Go the same way. Each pin moves to the digest of today's
   # copy. Each source serves the same index digest, so the public default and CI's ghcr.io copy are one
   # image. GITHUB_TOKEN can't push a change to .github/workflows, so sharp.yml's pins of the BuildKit copies, whose
   # release tags don't move, change by hand with their version.
@@ -164,7 +164,7 @@ jobs:
           name=
           for image in debian:trixie-slim golang:1.27-trixie; do
             pin="/${image//./\\.}@sha256:[0-9a-f]{64}"
-            old="$(grep -ohE "$pin" sharp/docker/runtime/*Dockerfile | head -n 1)"
+            old="$(grep -ohE "$pin" sharp/docker/runtime/*Dockerfile sharp/docker/tools/Dockerfile | head -n 1)"
             new="sha256:$(skopeo inspect --raw "docker://ghcr.io/heyjordanparker/$image" | sha256sum | cut -d ' ' -f 1)"
             sed -i -E "s#$pin#/$image@$new#g" sharp/docker/runtime/*Dockerfile sharp/docker/tools/Dockerfile
             name+="-${image//:/-}-${new:7:12}"

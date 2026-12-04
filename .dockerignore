@@ -4,12 +4,12 @@
 # benchmarks, the packages and compiled files the test fixtures install, and the trees of PHP# itself, which the
 # image's build reads none of, but for the files it names below: configure-options, the scripts its COPY lines take,
 # Mago's Cargo.toml, whose version ext/sharp/Makefile.frag writes into the engine, and the Lean version the -dev image
-# installs (#1627). sapi/http, the server PHP# runs apps in, is no SAPI the image builds.
+# installs (#1627). sapi/http, the server the image runs apps with, builds in the image without its cargo target folder.
 .git
 worktrees
 docs
 benchmark
-sapi/http
+sapi/http/target
 **/.sharp
 Zend/tests/sharp/vendor
 sharp
@@ -17,6 +17,6 @@ sharp
 !sharp/docker/runtime/docker-php-source
 !sharp/docker/runtime/docker-php-ext-*
 !sharp/docker/runtime/zts/docker-php-entrypoint
-!sharp/docker/runtime/frankenphp.Dockerfile
+!sharp/docker/runtime/runtime.Dockerfile
 !sharp/mago/Cargo.toml
 !sharp/mago/crates/sharp-lean/lean/lean-toolchain

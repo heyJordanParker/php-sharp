@@ -820,6 +820,90 @@ jobs:
         uses: ./.github/actions/usage
         with:
           end: true
+  # Each platform's release mago and its staging runtime image, tested together before PUBLISH tags the image: the mago
+  # from RELEASE's draft compiles .github/actions/boot-image's one-class app, an app image built FROM the staging run's
+  # digest for the platform serves its page on 8080, and docker stop ends it with exit 0. IMAGE's matrix uploads
+  # linux/amd64's digest as digest-runtime-0 and linux/arm64's as digest-runtime-1.
+  BOOT:
+    needs: [VERSION, RELEASE]
+    if: ${{ !failure() && !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.RELEASE.result == 'success' && contains(needs.VERSION.outputs.missing, 'images') }}
+    runs-on: ${{ matrix.os }}
+    permissions:
+      actions: read
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { index: 0, os: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
+          - { index: 1, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.VERSION.outputs.version }}
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - name: git checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github/actions
+            sharp/bin
+            sharp/composer
+      - name: Measure the job's CPU-seconds and peak memory
+        uses: ./.github/actions/usage
+      - name: Install PHP
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: "8.3"
+          tools: "composer:v2"
+      # As PUBLISH finds it: LAND moved master to the commit of the staging run that passed.
+      - name: Find the staging run that built the release's images
+        id: run
+        run: |
+          staging=$(sharp/bin/network gh run list --workflow sharp.yml --branch staging --event push --commit "$GITHUB_SHA" \
+            --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          if [[ -z $staging ]]; then
+            echo "::error::No green staging run built commit $GITHUB_SHA's images."
+            exit 1
+          fi
+          echo "staging=$staging" >> "$GITHUB_OUTPUT"
+      - name: Download the platform's digest
+        timeout-minutes: 1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: digest-runtime-${{ matrix.index }}
+          path: ${{ runner.temp }}/digest
+          run-id: ${{ steps.run.outputs.staging }}
+          github-token: ${{ github.token }}
+      - name: Download the platform's mago from the release's draft
+        id: mago
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          sharp/bin/network gh release download "v$VERSION" --pattern "mago-$VERSION-$TARGET.tar.gz" --dir "$RUNNER_TEMP"
+          tar -xzf "$RUNNER_TEMP/mago-$VERSION-$TARGET.tar.gz" -C "$RUNNER_TEMP"
+          echo "mago=$RUNNER_TEMP/mago-$VERSION-$TARGET/mago" >> "$GITHUB_OUTPUT"
+          digest=$(basename "$RUNNER_TEMP"/digest/*)
+          echo "image=ghcr.io/heyjordanparker/php-sharp@sha256:$digest" >> "$GITHUB_OUTPUT"
+      - name: Log in to ghcr.io
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          # shellcheck disable=SC2016 # The login's own shell reads $TOKEN, on each try.
+          sharp/bin/network bash -c 'docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"'
+      - name: Build an app image on the staging image with the release's mago, request its page and stop it
+        uses: ./.github/actions/boot-image
+        with:
+          image: ${{ steps.mago.outputs.image }}
+          mago: ${{ steps.mago.outputs.mago }}
+      - name: Write the job's CPU-seconds and peak memory
+        if: always()
+        uses: ./.github/actions/usage
+        with:
+          end: true
   # Makes the release public once RELEASE filled its draft: one call publishes the draft and creates tag v<version> on
   # this run's commit, which it targets, so the tag and the release go public together. It then tags the runtime image
   # the newest green staging run of this run's commit built and checked at the release's version,
@@ -829,7 +913,7 @@ jobs:
   # then never came. COMPOSER needs it, so Packagist reads a Composer tag only once its release downloads: COMPOSER
   # pushed them 0.5 to 0.9 min before the release went public on every release from v0.7.2 to v0.8.2 (#854).
   PUBLISH:
-    needs: [VERSION, RELEASE]
+    needs: [VERSION, RELEASE, BOOT]
     if: ${{ !failure() && !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.RELEASE.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
@@ -881,7 +965,7 @@ jobs:
         timeout-minutes: 1
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: digest-frankenphp-*
+          pattern: digest-runtime-*
           path: ${{ runner.temp }}/digests/runtime
           merge-multiple: true
           run-id: ${{ steps.run.outputs.staging }}
@@ -891,7 +975,7 @@ jobs:
         timeout-minutes: 1
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: digest-frankenphp-*
+          pattern: digest-runtime-*
           path: ${{ runner.temp }}/digests/runtime
           merge-multiple: true
           run-id: ${{ steps.run.outputs.staging }}
@@ -1033,11 +1117,11 @@ jobs:
 
   # A failed release job cancels no run, since its tree already landed, and opens the issue of a red release from this
   # one job, as .github/actions/red-master-issue explains. failure() is true here when any job it needs failed, so a
-  # failed VERSION, crate_metadata, source_archive, build, sums, RELEASE, PUBLISH or COMPOSER opens it the same way.
+  # failed VERSION, crate_metadata, source_archive, build, sums, RELEASE, BOOT, PUBLISH or COMPOSER opens it the same way.
   red_master_issue:
     name: Open an issue for the failed release
     runs-on: ubuntu-latest
-    needs: [VERSION, crate_metadata, source_archive, build, sums, RELEASE, PUBLISH, COMPOSER]
+    needs: [VERSION, crate_metadata, source_archive, build, sums, RELEASE, BOOT, PUBLISH, COMPOSER]
     if: failure()
     permissions:
       contents: read
