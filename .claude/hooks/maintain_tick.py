@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-import calendar
+import concurrent.futures
+import datetime
 import glob
 import json
 import os
@@ -12,42 +13,36 @@ TICK = "Maintainer tick"
 STATE = os.path.expanduser("~/.claude/orchestrate/php-sharp/state.md")
 SUBAGENTS = os.path.expanduser("~/.claude/projects/-Users-jordan-Developer-php-sharp")
 IDLE = 10
-
-
-def container_mounts():
-    """Every running process's command line and every running container's mounted folders, so a lane whose script or
-    container runs in its worktree counts as working."""
-    commands = subprocess.run(["ps", "-axo", "command="], capture_output=True, text=True).stdout
-    running = subprocess.run(["docker", "ps", "-q"], capture_output=True, text=True).stdout.split()
-    if not running:
-        return commands
-    return commands + subprocess.run(["docker", "inspect", "--format", "{{range .Mounts}}{{.Source}} {{end}}", *running],
-                                     capture_output=True, text=True).stdout
+# A research run ends within 5 minutes and a full build within 15, so a lane waiting longer on its run waits on a hung
+# process: on 12-01 a heap run and an fs_usage trace each held a lane about an hour under the old 30 (retro, 06:2xZ).
+RUN_LIMIT = 15
 
 
 def waits_on_its_run(log):
     """Whether a builder started a background run its transcript has no end notice for. A builder waiting on its own
     suite writes nothing to its transcript, so its idle minutes grow: on 11-25 the laws and engine lanes were flagged
     idle 20 minutes and re-sent their batch while their test suites ran."""
-    with open(log, encoding="utf-8", errors="replace") as fh:
-        text = fh.read()
+    # The transcript's last 32 MB, about four hours of the busiest builder's, holds every run still going: a builder's
+    # transcript reached 227 MB on 11-26, and reading all of it on every report cost seconds per lane.
+    with open(log, "rb") as fh:
+        fh.seek(max(0, os.path.getsize(log) - (32 << 20)))
+        text = fh.read().decode("utf-8", errors="replace")
     started = set(re.findall(r'backgroundTaskId":"(\w+)"', text))
     ended = set(re.findall(r"task-id>(\w+)</task-id>(?:(?!task-id>).){0,600}?<status>(?:completed|failed|killed|stopped)",
                            text, re.S)) | set(re.findall(r"Successfully stopped task: (\w+)", text))
     # A run whose process died without its notice holds no output file open, so only an open one counts.
-    files = {task: path for path, task in re.findall(r"(/[^\s\"']+/tasks/(\w+)\.output)", text)}
-    outputs = {files[task] for task in started - ended if task in files}
-    if outputs and subprocess.run(["lsof", "-t", *outputs], capture_output=True, text=True).stdout.strip():
-        return True
-    # A Monitor writes no output file: it watches until its event, its expiry or its stop.
-    for line in text.splitlines():
-        started = re.search(r"Monitor started \(task (\w+), expires in (\d+)m", line)
-        at = started and re.search(r'"timestamp":"([^"]+)"', line)
-        if (at and f"task-id>{started.group(1)}</task-id>" not in text and f"stopped task: {started.group(1)}" not in text
-                and calendar.timegm(time.strptime(at.group(1)[:19], "%Y-%m-%dT%H:%M:%S"))
-                + int(started.group(2)) * 60 > time.time()):
-            return True
-    return False
+    # Each unended task's path, found from its own `/tasks/<id>.output` anchor: a pattern that starts at every `/` of a
+    # 55 MB transcript backtracked for 13 s per lane on 11-26, and the report took over 2 minutes.
+    outputs = set()
+    for task in started - ended:
+        found = re.search(rf"/tasks/{task}\.output", text)
+        if found:
+            outputs.add(re.search(r"[^\s\"'\\]*$", text[max(0, found.start() - 400):found.start()]).group(0) + found.group(0))
+    # A Monitor is never the builder's run: a builder watches its pull request's checks with one, and a lane whose next
+    # issue never waits on a pull request (SKILL.md section 4) is idle while it only watches. From 02:21Z to 04:26Z on
+    # 12-03 the speed lane read "working, its run is going" through four 30-minute watches of #1511 and #1520, with no
+    # issue to build, and got its batch only at 04:25Z (retro 12-03 06:2xZ, finding 1).
+    return bool(outputs) and bool(subprocess.run(["lsof", "-t", *outputs], capture_output=True, text=True).stdout.strip())
 
 
 def mods_off(session):
@@ -67,8 +62,20 @@ def mods_off(session):
             f"him to restart.\n\n")
 
 
-def free_gib():
-    return int(subprocess.run(["df", "-g", "/System/Volumes/Data"], capture_output=True, text=True).stdout.split("\n")[1].split()[3])
+def free_gb():
+    """The free space Finder shows the language owner, purgeable space included, in decimal GB."""
+    script = 'tell application "Finder" to get free space of startup disk'
+    return int(float(subprocess.run(["osascript", "-e", script], capture_output=True, text=True).stdout) / 1e9)
+
+
+def studio_gb():
+    """The Studio's free space in decimal GB, which census.py writes every 5 minutes, or None when older than 15."""
+    try:
+        with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/studio-disk.json"), encoding="utf-8") as fh:
+            read = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return read["gb"] if time.time() - read["at"] < 900 else None
 
 
 def unrunnable_steps():
@@ -82,6 +89,69 @@ def unrunnable_steps():
         missing += [f"{os.path.relpath(sop, project)} names {script}, which does not exist"
                     for script in sorted(named) if not os.path.exists(os.path.join(project, script))]
     return missing
+
+
+def reviews():
+    """Each open pull request's head that carries no REVIEW status, which the queue waits for (#1328): the maintainer
+    reads its diff against its brief and rules each call the brief didn't make while its run goes, since #1297 landed
+    three unruled calls on 11-29 before its diff was read."""
+    try:
+        prs = json.loads(subprocess.run(
+            ["gh", "pr", "list", "--repo", "heyJordanParker/php-sharp", "--state", "open", "--json",
+             "number,headRefOid,statusCheckRollup"], capture_output=True, text=True, timeout=20).stdout or "[]")
+    except (subprocess.TimeoutExpired, json.JSONDecodeError) as error:
+        return f"REVIEW, ACT FIRST: the open pull requests couldn't be read: {error}.\n\n"
+    waiting = [f"#{pr['number']} at {pr['headRefOid'][:11]}" for pr in prs
+               if not any(check.get("context") == "REVIEW" and check.get("state") == "SUCCESS"
+                          for check in pr.get("statusCheckRollup") or [])]
+    return f"REVIEW, ACT FIRST: read each diff against its brief, then post REVIEW: {', '.join(waiting)}\n\n" if waiting else ""
+
+
+def unread():
+    """Each open issue whose newest comment is a builder's, not the maintainer's triage: a report or research the
+    maintainer hasn't answered. On 11-29 #1322's research sat 2 h and #713's 3 h unread."""
+    try:
+        issues = json.loads(subprocess.run(
+            ["gh", "issue", "list", "--repo", "heyJordanParker/php-sharp", "--state", "open", "--limit", "60",
+             "--search", "sort:updated-desc", "--json", "number,comments"],
+            capture_output=True, text=True, timeout=30).stdout or "[]")
+    except (subprocess.TimeoutExpired, json.JSONDecodeError) as error:
+        return f"UNREAD, ACT FIRST: the open issues couldn't be read: {error}.\n\n"
+    now = datetime.datetime.now(datetime.timezone.utc)
+    waiting = sorted(
+        ((now - datetime.datetime.fromisoformat(issue["comments"][-1]["createdAt"].replace("Z", "+00:00"))).total_seconds()
+         / 3600, issue["number"]) for issue in issues
+        if issue.get("comments")
+        and not issue["comments"][-1]["body"].startswith("> *This was generated by AI during triage.*"))[::-1]
+    if not waiting:
+        return ""
+    # The 11-30 retro: #713's research sat 6 h behind smaller arrivals while this line named it every tick, so an item
+    # older than 2 h is OVERDUE and comes before any new brief or research.
+    overdue = [f"#{number} {hours:.1f} h" for hours, number in waiting if hours > 2]
+    rest = [f"#{number} {hours:.1f} h" for hours, number in waiting if hours <= 2]
+    lines = f"OVERDUE, ACT BEFORE ANY NEW BRIEF: a builder's comment has waited over 2 h on {', '.join(overdue)}\n" if overdue else ""
+    return lines + (f"UNREAD, ACT FIRST: a builder's comment is the newest on {', '.join(rest)}\n" if rest else "") + "\n"
+
+
+def unworked(measured):
+    """Each target `measured`, targets.py's output, shows ROSE with no `target <name>:` line in log.md in the last 60
+    minutes. The 11-30 retro found four ROSE targets with no change in 4 h, against SKILL.md §1 step 7."""
+    rose = re.findall(r"^\s+(.+?): [\d.]+ -> [\d.]+ ROSE$", measured, re.MULTILINE)
+    try:
+        log = open(os.path.expanduser("~/.claude/orchestrate/php-sharp/log.md"), encoding="utf-8").read().splitlines()
+    except OSError as error:
+        return f"UNWORKED: log.md could not be read: {error}.\n\n"
+    now = datetime.datetime.now(datetime.timezone.utc)
+    recent = []
+    for line in log[-200:]:
+        stamp = re.match(r"- (\d\d)-(\d\d) (\d\d):(\d\d)Z ", line)
+        if stamp:
+            at = now.replace(month=int(stamp[1]), day=int(stamp[2]), hour=int(stamp[3]), minute=int(stamp[4]))
+            if 0 <= (now - at).total_seconds() <= 3600:
+                recent.append(line)
+    missing = [name for name in rose if not any(f"target {name}" in line for line in recent)]
+    return (f"UNWORKED, ACT FIRST: ROSE with no `target <name>:` log line in 60 min: {'; '.join(missing)}\n\n"
+            if missing else "")
 
 
 def lanes():
@@ -103,7 +173,13 @@ def lanes():
                 stalled.append(f"{lane} has no builder")
             continue
         agent, kind = match.group(1), match.group(2).rstrip(",|")
-        logs = glob.glob(os.path.join(SUBAGENTS, "*", "subagents", f"agent-{agent}.jsonl"))
+        # A builder is this session's subagent (agent-<id>.jsonl) or, when cmod runs a background agent as a
+        # session of its own, that session (<session id>.jsonl beside the project's other sessions).
+        # A builder resumed by a message runs as a fork whose cwd is its worktree, so its transcript sits in that
+        # worktree's project folder: on 12-01 the engine and CI forks showed "no transcript found" (06:5xZ).
+        logs = glob.glob(os.path.join(SUBAGENTS, "*", "subagents", f"agent-{agent}.jsonl")) + glob.glob(
+            os.path.join(SUBAGENTS + "*", f"{agent}*.jsonl")
+        )
         if not logs:
             rows.append(f"  {lane:<9} {agent} {kind}: no transcript found")
             stalled.append(f"{lane}'s builder has no transcript")
@@ -112,18 +188,54 @@ def lanes():
         # A lane whose batch landed and waits only for its release is marked `| done:` in state.md, so its idle
         # builder holds no batch to send again: on 11-25 the tracer lane was flagged idle after #817 merged.
         done = "| done:" in line
-        running = f"worktrees/{lane.lower()}" in container_mounts() or waits_on_its_run(logs[0])
+        # Only a background task the builder started counts as its run: every build runs on the Studio, and each
+        # builder's own claude process names its lane's worktree, so a process search here marked every lane as
+        # working, and the CI and speed lanes sat idle 157 and 57 minutes unflagged (retro, 11-29).
+        running = waits_on_its_run(logs[0])
+        # A builder whose turn ended on an API error has stopped, whatever background run its transcript still holds
+        # open: from 05:18Z to 06:29Z on 12-02 three lanes read "working, its run is going" through the outage, and the
+        # engine and speed lanes got no batch until 06:43Z (retro 12-02 06:3xZ, finding 1).
+        with open(logs[0], "rb") as fh:
+            fh.seek(max(0, os.path.getsize(logs[0]) - (64 << 10)))
+            tail = [row for row in fh.read().decode("utf-8", errors="replace").splitlines() if '"type":"assistant"' in row]
+        if tail and '"isApiErrorMessage":true' in tail[-1]:
+            running = False
+            stalled.append(f"{lane} stopped on an API error {idle} min ago")
         rows.append(f"  {lane:<9} {agent} {kind:<17} idle {idle} min" + (", done" if done else ", its run is going" if running else ""))
         if idle >= IDLE and not done and not running:
             stalled.append(f"{lane} idle {idle} min")
-        if kind != "claude":
-            stalled.append(f"{lane} runs {kind}, not claude")
+        # Every loop ends within 5 minutes and a full build within 15, so a lane whose run is "going" past RUN_LIMIT
+        # waits on a hung process: a trace that ignored SIGINT held the CI lane 128 minutes and the speed lane 49,
+        # both shown as working (retro, 11-29 22:3xZ).
+        elif idle >= RUN_LIMIT and not done:
+            stalled.append(f"{lane} idle {idle} min, its run going past {RUN_LIMIT} min")
+        # A lane's next batch is briefed before its report returns, so the report gets a dispatch that turn: from 10:20Z
+        # to 14:25Z on 12-03 lanes sat 141 minutes between a report and the next dispatch (retro 14:2xZ, finding 2).
+        # A `next:` that names an issue with no brief stamp passed this check while the brief was unwritten: the engine
+        # lane waited 25 minutes for one at 18:50Z on 12-03 (retro 22:2xZ, finding 1), so each issue carries the stamp of
+        # its posted brief, as a dispatch does.
+        if not done and not re.search(r"next: #\d+@\d\d:\d\d", line):
+            stalled.append(f"{lane} has no next batch briefed: brief it and write `next: #<issue>@<HH:MM>, …` on its state.md line")
+        # Builders run as the php-sharp-builder agent, whose definition declares ssh: enabled (SKILL.md section 4).
+        if kind != "php-sharp-builder":
+            stalled.append(f"{lane} runs {kind}, not php-sharp-builder")
     stalled += [f"{' and '.join(held)} both hold {path}" for path, held in owners.items() if len(held) > 1]
+    # Each tick updates state.md (SKILL.md 1.8), and a tick comes every 30 minutes: on 11-30 it went unwritten from
+    # 15:41Z to 18:4xZ through six ticks while four issues were filed and briefed (retro, 18:3xZ).
+    unchanged = int((time.time() - os.path.getmtime(STATE)) // 60)
+    if unchanged > 45:
+        stalled.append(f"state.md unchanged {unchanged} min: write each lane's batch and the backlog plan")
     # The disk check lives here as well as in SKILL.md step 3: that step was deleted on 11-23 00:48, and on 11-24 the
-    # disk sat at 0.5 to 4 GiB from 06:56 to 10:14 with the lanes stopped (log.md 11-24 10:14).
-    free = free_gib()
+    # disk sat at 0.5 to 4 GB from 06:56 to 10:14 with the lanes stopped (log.md 11-24 10:14). Since builds moved to the
+    # Studio, this MacBook holds the checkout, one worktree per open pull request and the consumer's OrbStack data. On
+    # 11-30 OrbStack filled it to 0 GB and stopped every session for 48 minutes, so both machines share the language
+    # owner's 60 GB line, in the GB Finder shows him.
+    free = free_gb()
     if free < 60:
-        stalled.append(f"disk {free} GiB free: SKILL.md step 3" + (", and no build starts" if free < 20 else ""))
+        stalled.append(f"disk {free} GB free on this MacBook: SKILL.md step 3")
+    studio = studio_gb()
+    if studio is not None and studio < 60:
+        stalled.append(f"disk {studio} GB free on the Studio, no build starts: SKILL.md step 3")
     stalled += unrunnable_steps()
     head = "LANES:"
     act = ("ACT FIRST: " + "; ".join(stalled) + ".") if stalled else "Every builder worked in the last 30 minutes."
@@ -144,8 +256,8 @@ def targets():
 
 # The speed targets, by the name targets.py prints. The language owner set speed as a standing priority on 11-24,
 # triaged like any other problem: each one off its goal is an intake entry headed `## Speed: <name>` (TRIAGE.md).
-SPEED_TARGETS = ("edit CPU", "edit peak memory", "Mac job, last green", "longest CI job, last green",
-                 "longest local loop, last 24 h")
+SPEED_TARGETS = ("edit to feedback", "edit peak memory", "CI run, pull request", "CI run, staging",
+                 "longest local loop, last 24 h", "build folders on the Studio")
 
 
 def speed_entries(measured):
@@ -156,19 +268,22 @@ def speed_entries(measured):
     headings = ["## " + entry.split("\n", 1)[0] for entry in speed]
     # A speed design is checked against the ledger of experiments first, so none is tried twice (TRIAGE.md).
     unsearched = [entry.split("\n", 1)[0] for entry in speed
-                  if "- [x] design:" in entry and "experiments.md" not in entry]
+                  if "- [x] design:" in entry and "benchmark/experiments" not in entry]
     missing = [
         name for name in SPEED_TARGETS
         if re.search(rf"^  {re.escape(name)}: .* x\d", measured, re.M)
         and not any(heading.startswith(f"## Speed: {name}") for heading in headings)
     ]
-    lines = []
+    # A target with no number is off its goal until measured: edit to feedback printed NOT MEASURED from 11-28 to 11-29
+    # 21:5xZ, and this check, which looked only for an `x<n>` off-goal mark, never named it (it was 28.5 s, x94.9).
+    unmeasured = [name for name in SPEED_TARGETS if re.search(rf"^  {re.escape(name)}: NOT MEASURED", measured, re.M)]
+    lines = [f"SPEED, ACT FIRST: {name} is not measured: measure it this tick." for name in unmeasured]
     if missing:
         lines.append("SPEED, ACT FIRST: " + "; ".join(missing) + " off its goal with no intake entry. Enter each as "
                      "`## Speed: <target>` at a consumer defect's rank (TRIAGE.md).")
     if unsearched:
         lines.append("SPEED, ACT FIRST: " + "; ".join(unsearched) + " checks its design box without searching "
-                     "benchmark/experiments.md: name the lines it searched there (TRIAGE.md).")
+                     "benchmark/experiments/: name the lines it searched there (TRIAGE.md).")
     return "\n".join(lines) or "SPEED: every speed target off its goal has its intake entry."
 
 
@@ -177,8 +292,9 @@ def upstream_engine():
 
     The engine takes upstream by merging each patch release's tag, for its security fixes (proposals/engine-8-5-13.md),
     so a newer tag is a problem the tick names until an intake entry merges it."""
-    with open("main/php_version.h", encoding="utf-8") as fh:
-        ours = re.search(r'#define PHP_VERSION "(\d+)\.(\d+)\.(\d+)"', fh.read())
+    # origin/master's header, since this checkout's own branch falls behind what has landed.
+    header = subprocess.run(["git", "show", "origin/master:main/php_version.h"], capture_output=True, text=True).stdout
+    ours = re.search(r'#define PHP_VERSION "(\d+)\.(\d+)\.(\d+)"', header)
     minor = f"{ours.group(1)}.{ours.group(2)}"
     listed = subprocess.run(["git", "ls-remote", "--tags", "https://github.com/php/php-src.git", f"php-{minor}.*"],
                             capture_output=True, text=True, timeout=30).stdout
@@ -204,7 +320,8 @@ def archive_finished():
     intake = os.path.expanduser("~/.claude/orchestrate/php-sharp/intake.md")
     with open(intake, encoding="utf-8") as fh:
         head, *entries = re.split(r"(?m)^(?=## )", fh.read())
-    working = ("(in progress)", "(waiting", "(paused")
+    # Any open-paren state, as "(in progress, waiting on …)": on 12-01 that heading matched none and #1407 was archived.
+    working = ("(in progress", "(waiting", "(paused")
 
     def finished(entry):
         heading, boxes = entry.split("\n", 1)[0], re.findall(r"(?m)^\s*- \[([ x])\]", entry)
@@ -219,13 +336,140 @@ def archive_finished():
         fh.write(head + "".join(entry for entry in entries if not finished(entry)))
 
 
-def report():
-    """The status box and block every reply opens with, whole: disk, both bars, each target and each lane."""
-    # The disk is managed in the background on every report: census.py deletes what the loop made and nobody uses.
-    subprocess.Popen([sys.executable, os.path.expanduser("~/.claude/orchestrate/php-sharp/census.py")],
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+def backlog():
+    """The queue's rot, printed every tick so the maintainer cleans it that tick: an intake entry whose issues are all
+    closed, an issue two entries name, and an open issue no triage reached. The language owner, 11-29: "review your
+    backlog regularly & make sure there's no duplication, redundancy, bullshit", when intake held 112 entries, two of them
+    for #1026, and 22 open issues sat at needs-triage."""
+    intake = os.path.expanduser("~/.claude/orchestrate/php-sharp/intake.md")
+    try:
+        with open(intake, encoding="utf-8") as fh:
+            entries = re.split(r"(?m)^(?=## )", fh.read())[1:]
+        listed = subprocess.run(["gh", "issue", "list", "--repo", "heyJordanParker/php-sharp", "--state", "open",
+                                 "--limit", "500", "--json", "number,labels"], capture_output=True, text=True, timeout=30)
+        issues = {item["number"]: [label["name"] for label in item["labels"]] for item in json.loads(listed.stdout)}
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        return f"BACKLOG: could not be read: {error}."
+    named, lines, closed = {}, [], []
+    for entry in entries:
+        heading = entry.split("\n", 1)[0][3:]
+        # An entry's issues are the ones its `issue:` box names, never every number its heading mentions in passing,
+        # and a target's entry stays while its target is off its goal, whatever issue it last named (11-29: the first
+        # run archived the longest local loop's entry because its old issue had closed).
+        box = re.search(r"(?m)^\s*- \[[ x]\] issue: ([^\n]*)", entry)
+        numbers = {int(n) for n in re.findall(r"#(\d+)", box.group(1))} if box else set()
+        if numbers and not numbers & issues.keys() and not heading.startswith(("Speed:", "Wait:")):
+            closed.append(entry)
+            continue
+        # Each target keeps its own entry, as the speed check reads them by target, so two targets one issue moves are
+        # not duplicates: #1242 moves both edit to feedback and edit peak memory (11-29).
+        if heading.startswith(("Speed:", "Wait:")):
+            continue
+        for number in numbers:
+            named.setdefault(number, []).append(heading[:70])
+    # An entry whose every issue is closed is done, so it moves to the archive as archive_finished moves a checked one.
+    if closed:
+        with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/intake-archive.md"), "a", encoding="utf-8") as fh:
+            fh.write("".join(closed))
+        with open(intake, encoding="utf-8") as fh:
+            head, *current = re.split(r"(?m)^(?=## )", fh.read())
+        with open(intake, "w", encoding="utf-8") as fh:
+            fh.write(head + "".join(entry for entry in current if entry not in closed))
+        lines.append(f"  archived {len(closed)} entries whose issues are all closed")
+    lines += [f"  #{n} named by {len(h)} entries: " + " | ".join(h) for n, h in sorted(named.items()) if len(h) > 1]
+    untriaged = [n for n, labels in sorted(issues.items()) if not {"ready-for-agent", "ready-for-human", "needs-info"} & set(labels)]
+    if untriaged:
+        lines.append("  open with no triage outcome: " + " ".join(f"#{n}" for n in untriaged))
+    if not lines:
+        return "BACKLOG: clean."
+    return ("BACKLOG, ACT FIRST: archive each closed entry, merge each duplicate into one entry, and triage each open issue "
+            "to an outcome or close it, this tick:\n" + "\n".join(lines))
+
+
+def retro():
+    """The 4-hour retro's state: when log.md last recorded one, and each retro entry in intake with a box left
+    unchecked. The language owner, 12-01: "make sure our 4-hour retros are running as instructed & are properly
+    automated", when the 06:2xZ retro's findings 1 to 11 sat unworked for 4 hours with nothing showing it."""
+    lines = []
+    with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/log.md"), encoding="utf-8") as fh:
+        stamps = re.findall(r"^\s*- (\d\d)-(\d\d) (\d\d):(\d\d)Z retro\b", fh.read(), re.MULTILINE)
+    now = datetime.datetime.now(datetime.timezone.utc)
+    if stamps:
+        month, day, hour, minute = map(int, stamps[-1])
+        age = (now - now.replace(month=month, day=day, hour=hour, minute=minute, second=0, microsecond=0)).total_seconds() / 3600
+        if age > 4.5:
+            lines.append(f"RETRO, ACT FIRST: log.md's last retro line is {age:.1f} h old, past the 4-hour cadence. Check "
+                         "CronList for `Maintainer retro` at `17 */4 * * *`, recreate it if missing, and run one now.")
+    else:
+        lines.append("RETRO, ACT FIRST: log.md records no retro. Run one now.")
+    # monitor.sh touches its beat every loop of 3 minutes, so a beat older than 5 minutes is a Monitor that stopped:
+    # the 12-01 10:2xZ retro found it restarted only after it had died, at 08:07Z and 09:08Z.
+    beat = os.path.expanduser("~/.claude/orchestrate/php-sharp/monitor.beat")
+    stale = time.time() - os.path.getmtime(beat) if os.path.exists(beat) else None
+    if stale is None or stale > 300:
+        lines.append("MONITOR, ACT FIRST: monitor.sh's beat is " + ("missing" if stale is None else f"{stale / 60:.0f} min old")
+                     + ". Start the Monitor of ~/.claude/orchestrate/php-sharp/monitor.sh now (SKILL.md section 1 step 4).")
+    with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/intake.md"), encoding="utf-8") as fh:
+        for entry in re.split(r"(?m)^(?=## )", fh.read()):
+            heading = entry.split("\n", 1)[0]
+            open_boxes = len(re.findall(r"(?m)^\s*- \[ \]", entry))
+            if heading.startswith("## Retro") and open_boxes:
+                lines.append(f"RETRO, ACT FIRST: {heading[3:60]} has {open_boxes} unworked box(es): verify and fix each "
+                             "finding at its SOP step this tick (SKILL.md section 4).")
+    return "\n".join(lines) + "\n\n" if lines else ""
+
+
+def runtime():
+    """The runtime table: each server's CPU per HTTP request against the goal server's, from runtime.json, which the
+    maintainer writes from each runtime measurement it rules on. The language owner, 12-01: "your reports should
+    include the runtime speed metrics we're trakcing too", after reports had shown only compile and CI targets."""
+    try:
+        with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/runtime.json"), encoding="utf-8") as fh:
+            read = json.load(fh)
+    except (OSError, ValueError) as error:
+        return ["", f"Runtime  NOT MEASURED: runtime.json unreadable ({error})"]
+    goal_row = next(row for row in read["rows"] if row["server"] == read["goal"]["server"])
+    goal = goal_row["us"]
+    # Beside CPU, each server's total RAM: each of its processes' own peak RSS (`VmHWM`) summed under the same load,
+    # against the goal server's. The language owner, 12-01: "add to our speed metrics not just CPU time but total RAM -
+    # compared vs the same targets too". The cgroup's `memory.peak` was tried first and left out file pages another
+    # cgroup was charged for, unevenly by server (#1413 part 12). A row with no `ram_bytes` prints that it isn't measured.
+    goal_ram = goal_row.get("ram_bytes")
+
+    def ram(row):
+        if not row.get("ram_bytes"):
+            return f"{'RAM not measured':<28}"
+        mb = row["ram_bytes"] / 1e6
+        against = ("goal" if row is goal_row else f"{row['ram_bytes'] / goal_ram:.1f}x the goal" if goal_ram
+                   else "goal not measured")
+        return f"{mb:>9,.1f} MB  {against:<15}"
+
+    # Each row prints its plain `setup`, never its `source`: the language owner, 12-01, of issue and comment numbers in
+    # this table, "those are useless in a review; I don't know what those mean & can't read those references".
+    def cpu(row):
+        return "goal" if row is goal_row else "part of a request" if not row["rps"] else f"{row['us'] / goal:.1f}x the goal"
+
+    rows = [f"  {row['server']:<36} {row['us']:>8.1f} µs  " + (f"{row['rps']:>8,} rps  " if row["rps"] else f"{'':>12}  ")
+            + f"{cpu(row):<17}" + (ram(row) if row["rps"] else "")
+            + f"  ({row['setup']}, {row['measured']})"
+            for row in read["rows"]]
+    ram_goal = f"{goal_ram / 1e6:,.1f} MB" if goal_ram else "not measured yet"
+    return ["", f"Runtime, CPU per request and total RAM, goal {read['goal']['server']}'s {goal} µs and {ram_goal}", *rows]
+
+
+def report(measured=None, lane_rows=None):
+    """The status box and block every reply opens with, whole: disk, both bars, each target and each lane, from
+    `measured`, the tick's own targets() output, so a tick counts its targets once: counting them twice took the
+    tick's hook to 24 s and wrote two history rows a tick (11-30)."""
+    # The disk is managed by the MacBook's launchd agent php-sharp.census, which runs census.py every 5 minutes, since
+    # on 12-01 the lanes moved about 20 GB to the Studio's Trash every 10 minutes, faster than a report's run emptied it.
+    began = time.time()
     archive_finished()
-    out = targets()
+    # targets.py waits on GitHub and git, and lanes() on the disk, so they run at once; a tick passes both in.
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        lanes_f = pool.submit(lanes) if lane_rows is None else None
+        out = measured if measured is not None else targets()
+        lane_rows = lanes_f.result() if lanes_f else lane_rows
     if out.startswith("TICK INPUT MISSING"):
         return out
     lines = out.splitlines()
@@ -233,7 +477,8 @@ def report():
     eta = next((re.match(r"\s*release ETA: (\S+) (\d\d-\d\d \d\d:\d\d)", line) for line in lines
                 if line.strip().startswith("release ETA: ")), None)
     box = f"{eta.group(1)} ships {eta.group(2)}" if eta else "No release in flight"
-    block = [f"Disk  {free_gib()} GiB free", "", "Progress"]
+    studio = studio_gb()
+    block = [f"Disk  {free_gb()} GB free here, {studio if studio is not None else 'unknown'} GB on the Studio", "", "Progress"]
     for line in lines:
         found = re.match(r"\s+(ALL|\S+) (\[[^\]]+\])\s+(.*)", line)
         if found and not line.strip().startswith("#"):
@@ -250,30 +495,39 @@ def report():
              (re.match(r"\s+(.+?): first measured (\d\d-\d\d \d\d:\d\dZ|now)$", line) for line in lines) if m}
     goals = []
     for line in lines[start + 1:]:
-        found = re.match(r"\s+(.+?): ([\d.]+)( ?[A-Za-z]*) / ([\d.]+)( ?[A-Za-z]*) (MET|x([\d.]+))(?:, (?:run \d+ )?(.+))?$", line)
+        # A target the owner has set no goal for shows `/ unset`, and sorts after every target with a goal.
+        found = re.match(r"\s+(.+?): ([\d.]+)( ?[A-Za-z-]*) / (?:([\d.]+)( ?[A-Za-z-]*) (MET|x([\d.]+))|(unset))(?:, (?:run \d+ )?(.+))?$", line)
         if found:
             name = re.sub(r",? (mean|last green)$", "", found.group(1)).replace("->", " to ")
-            off = 0.0 if found.group(6) == "MET" else float(found.group(7))
-            when = f"  ({found.group(8)})" if found.group(8) else ""
+            unset = found.group(8) is not None
+            off = -1.0 if unset else 0.0 if found.group(6) == "MET" else float(found.group(7))
+            when = f"  ({found.group(9)})" if found.group(9) else ""
             before, moved = trend.get(found.group(1), ("", ""))
             since = first.get(found.group(1))
             day = f"{float(before):.1f}{found.group(3)}" if before else f"new {since[6:]}" if since else "none"
             mark = "  ROSE" if moved == "ROSE" else ""
-            goals.append((off, f"  {name:<36} {found.group(2) + found.group(3):>12}  {day:>12}  {found.group(4) + found.group(5):>8}  "
-                                f"{'met' if off == 0 else f'{off:.1f}x off':>9}{mark}{when}"))
-    block += ["", f"  {'Targets, worst first':<36} {'now':>12}  {'24 h ago':>12}  {'goal':>8}  {'':>9}", *[row for _, row in sorted(goals, reverse=True)]]
+            goal = "unset" if unset else found.group(4) + found.group(5)
+            verdict = "no goal" if unset else "met" if off == 0 else f"{off:.1f}x off"
+            goals.append((off, f"  {name:<36} {found.group(2) + found.group(3):>12}  {day:>12}  {goal:>8}  {verdict:>9}{mark}{when}"))
+        # A target with a goal and no reading leads the table, since nothing shows how far off it is.
+        unmeasured = re.match(r"\s+(.+?): NOT MEASURED / (\S+ ?\S*), (.+)$", line)
+        if unmeasured:
+            goals.append((float("inf"), f"  {unmeasured.group(1):<36} {'none':>12}  {'none':>12}  {unmeasured.group(2):>8}  "
+                                        f"{'unmeasured':>9}  ({unmeasured.group(3)})"))
+    block +=["", f"  {'Targets, worst first':<36} {'now':>12}  {'24 h ago':>12}  {'goal':>8}  {'':>9}", *[row for _, row in sorted(goals, reverse=True)]]
     block += [f"  commit to shipped {line.split('by release: ', 1)[1]}" for line in lines if line.strip().startswith("by release: ")]
+    block += [f"  finished to merged, by stage: {line.split(': ', 1)[1]}" for line in lines if line.strip().startswith("stages of finished->merged: ")]
     block += [f"  {line.strip()}" for line in lines if line.strip().startswith("release ETA: ")]
-    mounts = container_mounts()
+    block += runtime()
     block += ["", "Lanes"]
-    for row in lanes().splitlines()[1:-1]:
+    for row in lane_rows.splitlines()[1:-1]:
         parts = row.split()
         lane = parts[0]
         if "no builder" in row:
             state = "no builder"
         elif row.endswith(", done"):
             state = "done, waits for its release"
-        elif row.endswith(", its run is going") or f"worktrees/{lane.lower()}" in mounts:
+        elif row.endswith(", its run is going"):
             state = "working, its run is going"
         elif "idle" in parts:
             minutes = int(parts[parts.index("idle") + 1])
@@ -284,15 +538,84 @@ def report():
         off = target and next((m.group(0) for _, r in goals if target.group(1).strip() in r
                                for m in [re.search(r"\d+\.\dx off|met", r)] if m), "not measured")
         block.append(f"  {lane:<8} {state}; moves " + (f"{target.group(1).strip()}, {off}" if target else "no target"))
+    # The report times itself against 5 s, so its own cost shows on every reply: it grew to over 2 minutes on 11-26
+    # with nothing measuring it.
+    took = time.time() - began
+    block += ["", f"Report  {took:.1f} s / 5 s" + ("" if took <= 5 else f"  {took / 5:.1f}x off")]
+    # The language owner reads the report in a review and can't follow issue numbers, comment ids or research parts
+    # (12-01), so a line that prints one heads the report until the script that wrote it is fixed.
+    references = [line.strip() for line in block if re.search(r"#\d|\bcomment \d|\bpart \d|\b\d{7,}\b", line)]
+    block = [f"REPORT PRINTS A REFERENCE, FIX maintain_tick.py: {line}" for line in references] + block
     width = len(box) + 2
     return "\n".join(["```text", "╔" + "═" * width + "╗", f"║ {box} ║", "╚" + "═" * width + "╝", "```", "",
                       "```text", *block, "", "Now   ", "Next  ", "```"])
+
+
+def status(event, hook, prompt):
+    """The tick's status: the lanes, the targets and every ACT FIRST line, as the hook's context, and the report."""
+    try:
+        with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/bench.md"), encoding="utf-8") as fh:
+            bench = fh.read().strip()
+    except OSError as error:
+        bench = f"SPEED NUMBERS: ~/.claude/orchestrate/php-sharp/bench.md could not be read: {error}."
+    # Each part waits on GitHub, git, cmod or the disk on its own, so they run at once: one after another they took
+    # 44 to 49 s at 16:3xZ on 12-03, past Claude Code's 60 s hook limit under load, and ticks ran with no status (the
+    # language owner: "your maintain ticks are timing out. not acceptable."). backlog() and archive_finished() rewrite
+    # intake.md, so they run before anything that reads it.
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        measured_f = pool.submit(targets)
+        reviews_f, unread_f, lanes_f = pool.submit(reviews), pool.submit(unread), pool.submit(lanes)
+        mods_f = pool.submit(mods_off, event.get("session_id", ""))
+        archive_finished()
+        kept = backlog()
+        upstream_f = pool.submit(upstream_engine)
+        measured, lane_rows = measured_f.result(), lanes_f.result()
+        stale = ("" if prompt == TICK else
+                 "TICK INPUT STALE: this tick's prompt is more than its name. Recreate the tick: `CronList`, "
+                 "`CronDelete` the job, then `CronCreate` at `7,37 * * * *` with exactly what "
+                 "`python3 .claude/hooks/maintain_tick.py cron-prompt` prints.\n\n")
+        # The language owner, 11-29: the status and its bars reach him on every tick by themselves, so the report goes
+        # to him as the hook's systemMessage, which Claude Code shows the person, besides the maintainer's context.
+        shown = report(measured, lane_rows)
+        context = f"{stale}{mods_f.result()}{reviews_f.result()}{unread_f.result()}{retro()}{unworked(measured)}{lane_rows}\n\n{measured}\n\n{speed_entries(measured)}\n{kept}\n{upstream_f.result()}\n\n{bench}"
+    json.dump({"systemMessage": shown, "hookSpecificOutput": {"hookEventName": hook, "additionalContext": context}},
+              sys.stdout)
+    return 0
 
 
 def main():
     # `lanes` prints the lane lines alone, for the maintainer's watcher between ticks, and `report` the status block.
     if sys.argv[1:] == ["lanes"]:
         print(lanes())
+        return 0
+    # The maintainer's turn doesn't end while a lane idles: on 12-03 the engine and CI lanes sat idle on the maintainer's
+    # designs while turns ended on status replies, and the language owner asked "why are you idling if lanes are blocked
+    # then?" (16:0xZ). It blocks the maintainer's session alone, named in state.md, and blocks every stop while a lane is
+    # stalled, the second included: letting the second stop through left the speed lane idle from 18:13Z to 18:52Z, and a
+    # dispatch stuck in cmod's queue showed only as the same lane still idle at the next stop (retro 12-03 18:5xZ,
+    # findings 2 and 5).
+    if sys.argv[1:] == ["stop"]:
+        event = json.load(sys.stdin)
+        with open(STATE, encoding="utf-8") as fh:
+            maintainer = re.search(r"^- maintainer: session ([0-9a-f]{8})", fh.read(), re.M)
+        if not maintainer or not event.get("session_id", "").startswith(maintainer.group(1)):
+            return 0
+        # Only the ACT FIRST list names stalled lanes: with none stalled, the table's rows, as "php-sharp-builder idle 0
+        # min", blocked every turn end as four idle lanes named "builder" (12-03 19:2xZ).
+        _, _, stalled = lanes().partition("ACT FIRST:")
+        idle = re.findall(r"(\w+) idle (\d+) min(?![^;.]*run going)", stalled)
+        if idle:
+            print(json.dumps({"decision": "block", "reason": ", ".join(f"{lane} idle {minutes} min" for lane, minutes in idle)
+                              + ": brief each idle lane's next batch, a research brief where its design lacks a fact, and "
+                              "dispatch it before this turn ends (SKILL.md section 4)."}))
+        return 0
+    # The tick's cron prompt is the whole SOP, since a prompt reaches the session whole on every tick and a hook's
+    # context needn't: this session ran an 11-28 snapshot of its hooks, which /hooks didn't reload (11-29).
+    # The prompt is the tick's name alone: the `sop <n>` hooks below put the whole SOP, read from its files at that
+    # moment, into every tick, so a copy in the prompt only went stale with each SOP commit and cost a 50 KB recreate
+    # (11-29, three in one evening).
+    if sys.argv[1:] == ["cron-prompt"]:
+        print(TICK)
         return 0
     if sys.argv[1:] == ["report"]:
         print(report())
@@ -301,39 +624,87 @@ def main():
         event = json.load(sys.stdin)
     except ValueError:
         return 0
-    if event.get("prompt", "").strip() != TICK:
+    hook = event.get("hook_event_name", "UserPromptSubmit")
+    prompt = event.get("prompt", "").strip()
+    tick = prompt == TICK or prompt.startswith(f"{TICK}\n")
+    # A compaction drops the SOP from the context, so it goes in again whole right after one.
+    if not tick and hook != "SessionStart":
         return 0
-    # Two runs of this hook, `status` and `sop`, each stay under the size Claude Code shows inline.
     if sys.argv[1:] == ["status"]:
+        if not tick:
+            return 0
+        # Each tick's status run leaves its start, end and any error in status-hook.log: on 12-03 the 16:37 and 19:37
+        # ticks reached the session with no LANES or TARGETS while the hook passed when run by hand in 24 to 27 s.
+        log = os.path.expanduser("~/.local/state/php-sharp/status-hook.log")
+        began = time.time()
+        with open(log, "a", encoding="utf-8") as fh:
+            fh.write(f"{datetime.datetime.now(datetime.timezone.utc):%m-%d %H:%M:%SZ} start pid {os.getpid()}\n")
         try:
-            with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/bench.md"), encoding="utf-8") as fh:
-                bench = fh.read().strip()
-        except OSError as error:
-            bench = f"SPEED NUMBERS: ~/.claude/orchestrate/php-sharp/bench.md could not be read: {error}."
-        measured = targets()
-        context = f"{mods_off(event.get('session_id', ''))}{lanes()}\n\n{measured}\n\n{speed_entries(measured)}\n{upstream_engine()}\n\n{bench}"
+            return status(event, hook, prompt)
+        except BaseException as error:
+            with open(log, "a", encoding="utf-8") as fh:
+                fh.write(f"  pid {os.getpid()} failed after {time.time() - began:.1f} s: {error!r}\n")
+            raise
+        finally:
+            with open(log, "a", encoding="utf-8") as fh:
+                fh.write(f"  pid {os.getpid()} ended after {time.time() - began:.1f} s\n")
     else:
-        # `sop <file>` injects one file of the maintain Skill that every tick follows, SKILL.md unless another is named,
-        # so a tick never runs from memory of it.
-        name = sys.argv[2] if len(sys.argv) > 2 else "SKILL.md"
+        # `sop <n>` injects part n of the whole maintain SOP, so a tick never runs from memory of it.
         project = os.environ.get("CLAUDE_PROJECT_DIR") or event.get("cwd", "")
+        if len(sys.argv) < 3 or not sys.argv[2].isdigit():
+            return 0
+        parts = sop_parts(project)
+        number = int(sys.argv[2])
+        if number > len(parts):
+            return 0
+        # Claude Code runs an event's hooks in parallel, so the parts arrive in any order and each one names its place.
+        label = f"=== The maintain SOP, part {number} of {len(parts)}, read in part order ===\n\n"
+        context = parts[number - 1]
+        if number == 1:
+            missing = (f"TICK INPUT MISSING: the SOP is {len(parts)} parts and settings.json runs {SOP_PARTS}. Add hook "
+                       f"commands before any other step.\n\n" if len(parts) > SOP_PARTS else "")
+            # The language owner, 11-25: every tick is told to triage everything, since work another agent sent went
+            # into a brief without its own design.
+            context = (f"{missing}TRIAGE EVERYTHING: every arrival, a builder's report, a review, another agent's request "
+                       f"or proposed change and the language owner's feedback, enters intake and gets the maintainer's own "
+                       f"design, its precedent and its consistency check before it reaches a brief, an update or a reply. A precedent is "
+                       f"one whole system from precedents.md, copied, never a language that happens to have one feature, and every "
+                       f"design leaves the language one consistent whole with its principles and rules.\n\n"
+                       f"{context}")
+        context = f"{label}{context}"
+    json.dump({"hookSpecificOutput": {"hookEventName": hook, "additionalContext": context}}, sys.stdout)
+    return 0
+
+
+# Every file of the maintain Skill, in the order a tick follows them.
+SOP_FILES = ("SKILL.md", "TRIAGE.md", "PROPOSE.md", "AGENT-BRIEF.md", "SHIP.md")
+# Claude Code swaps a hook string over 10,000 characters for a file path and a 2,000-character preview, so the SOP goes
+# in as parts under that size, one hook command each, and settings.json runs SOP_PARTS of them on each event.
+PART_LIMIT = 9_000
+SOP_PARTS = 7
+
+
+def sop_parts(project: str) -> list:
+    """The maintain SOP's files, whole and in order, cut at paragraph breaks into parts of at most PART_LIMIT."""
+    paragraphs = []
+    for name in SOP_FILES:
         path = os.path.join(project, ".claude", "skills", "maintain", name)
         try:
             with open(path, encoding="utf-8") as fh:
                 text = fh.read()
         except OSError as error:
-            text = f"The SOP at {path} could not be read: {error}. Read it before anything else."
+            text = f"TICK INPUT MISSING: {path} could not be read: {error}."
         if text.startswith("---\n"):
             text = text.split("\n---\n", 1)[-1]
-        # The language owner, 11-25: every tick is told to triage everything, since work another agent sent went into a
-        # brief without its own design.
-        context = (f"TRIAGE EVERYTHING: every arrival, a builder's report, a review, another agent's request or proposed "
-                   f"change and the language owner's feedback, enters intake and gets the maintainer's own design, its "
-                   f"precedent and its consistency check before it reaches a brief, an update or a reply.\n\n"
-                   f"Run this tick by .claude/skills/maintain/{name}:\n{text}")
-    json.dump({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
-                                      "additionalContext": context}}, sys.stdout)
-    return 0
+        paragraphs += [f"=== .claude/skills/maintain/{name} ==="] + text.strip().split("\n\n")
+    parts, current = [], ""
+    for paragraph in paragraphs:
+        if current and len(current) + len(paragraph) + 2 > PART_LIMIT:
+            parts.append(current)
+            current = paragraph
+        else:
+            current = f"{current}\n\n{paragraph}" if current else paragraph
+    return parts + [current]
 
 
 if __name__ == "__main__":
