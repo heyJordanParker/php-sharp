@@ -700,6 +700,30 @@ fn a_head_past_400_kib_gets_431_and_the_connection_closes() {
 }
 
 #[test]
+fn a_head_past_32_kib_answers_431() {
+    let server = Server::start();
+    let long = "x".repeat(40 * 1024);
+    let mut reader = send(&server, format!("GET / HTTP/1.1\r\nHost: localhost\r\nX-Long: {long}\r\n\r\n").as_bytes());
+
+    let reply = read_reply(&mut reader);
+
+    assert_eq!(reply.status, 431);
+    assert!(closed(&mut reader), "the connection stays open");
+}
+
+#[test]
+fn a_request_line_past_8_kib_answers_414() {
+    let server = Server::start();
+    let query = "x".repeat(9 * 1024);
+    let mut reader = send(&server, format!("GET /?q={query} HTTP/1.1\r\nHost: localhost\r\n\r\n").as_bytes());
+
+    let reply = read_reply(&mut reader);
+
+    assert_eq!(reply.status, 414);
+    assert!(closed(&mut reader), "the connection stays open");
+}
+
+#[test]
 fn a_malformed_request_gets_400_and_the_connection_closes() {
     let server = Server::start();
     let mut reader = send(&server, b"GET / HTTP/1.1\r\nHost localhost\r\n\r\n");
