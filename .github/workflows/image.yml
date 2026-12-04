@@ -1,6 +1,6 @@
 name: Image
 
-# The runtime image, FrankenPHP on the thread-safe engine. sharp.yml's IMAGE calls it in each staging run as a check of
+# The runtime image, php-http on the thread-safe engine. sharp.yml's IMAGE calls it in each staging run as a check of
 # the tree that lands, at the version that tree releases at: queue.yml writes it into the commit's message as its
 # Version trailer. So the images the staging run built and checked are the ones a release of its commit publishes:
 # release.yml builds none, and its PUBLISH tags the digests this workflow keeps (#1454).
@@ -43,7 +43,7 @@ jobs:
       BUILDKIT: ghcr.io/heyjordanparker/buildkit:v0.34.1@sha256:99368f3e46177c6405b9740e4461d91cee004128daeecca78d4ceac50ec1da5c
       SBOM: generator=ghcr.io/heyjordanparker/buildkit-syft-scanner:1.12.0@sha256:ae4f3b554449e7e25548e7d8ccc029d17357348e30c6e3df01b92bc93654d6a9
     steps:
-      # The builds' context, and .github/actions/boot-image and sharp/bin/php-extensions.
+      # The builds' context, and sharp/bin/php-extensions.
       - name: git checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Measure the job's CPU-seconds and peak memory
@@ -98,7 +98,7 @@ jobs:
         run: &build-image |
           MAGO_RELEASE=$(git log -1 --format='%(trailers:key=Version,valueonly)' "$GITHUB_SHA")
           sharp/bin/network docker buildx build \
-            --file sharp/docker/runtime/frankenphp.Dockerfile \
+            --file sharp/docker/runtime/runtime.Dockerfile \
             ${TARGET:+--target "$TARGET"} \
             --platform "$PLATFORM" \
             --build-arg REGISTRY=ghcr.io/heyjordanparker \
@@ -139,10 +139,6 @@ jobs:
           severity: CRITICAL,HIGH
           ignore-unfixed: true
           exit-code: '1'
-      - name: Start the pushed image on its default command and request a page
-        uses: ./.github/actions/boot-image
-        with:
-          image: ghcr.io/heyjordanparker/php-sharp@${{ steps.build.outputs.digest }}
       # No job runs the PHP# suite on arm64, so this platform's engine shows here that it starts and loads PHP#.
       - name: The image's php prints its version and lists the sharp extension
         env:
@@ -165,18 +161,18 @@ jobs:
           fi
           docker run --rm --user 1000:1000 --env ARCHIVE="$archive" "$IMAGE" \
             sh -c '"$XDG_CACHE_HOME/mago/lean/$ARCHIVE/bin/lake" --version && touch "$XDG_CACHE_HOME/mago/install.lock"'
-      - name: Check that php -m lists each extension, and call into each one from FrankenPHP's php-cli
+      - name: Check that php -m lists each extension, and call into each one
         env:
           IMAGE: ghcr.io/heyjordanparker/php-sharp@${{ steps.build.outputs.digest }}
         run: |
           # shellcheck disable=SC2086 # EXTENSIONS is a list of extensions.
-          docker run --rm --volume "$PWD:/src" --workdir /src "$IMAGE" frankenphp php-cli sharp/bin/php-extensions $EXTENSIONS
+          docker run --rm --volume "$PWD:/src" --workdir /src "$IMAGE" php sharp/bin/php-extensions $EXTENSIONS
       - name: Check that the -dev image's php -m lists each extension and the ones it adds, and call into each one
         env:
           IMAGE: ghcr.io/heyjordanparker/php-sharp@${{ steps.dev.outputs.digest }}
         run: |
           # shellcheck disable=SC2086 # EXTENSIONS and DEV_EXTENSIONS are lists of extensions.
-          docker run --rm --volume "$PWD:/src" --workdir /src "$IMAGE" frankenphp php-cli sharp/bin/php-extensions $EXTENSIONS $DEV_EXTENSIONS
+          docker run --rm --volume "$PWD:/src" --workdir /src "$IMAGE" php sharp/bin/php-extensions $EXTENSIONS $DEV_EXTENSIONS
       # Each file is named by its image's digest and holds the commit the image was built from. release.yml's PUBLISH
       # reads them from the green staging run of the commit it releases.
       - name: Keep the digests for PUBLISH
@@ -187,12 +183,11 @@ jobs:
           mkdir "$RUNNER_TEMP/digests" "$RUNNER_TEMP/dev-digests"
           echo "$GITHUB_SHA" > "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
           echo "$GITHUB_SHA" > "$RUNNER_TEMP/dev-digests/${DEV#sha256:}"
-      # Kept as long as release.yml's assets, as the repository's artifact retention sets. The name keeps the frankenphp
-      # of the runs that also built php-fpm's image, so a tag of their commits tags FrankenPHP's alone.
+      # Kept as long as release.yml's assets, as the repository's artifact retention sets.
       - name: Upload the digest for PUBLISH
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: digest-frankenphp-${{ strategy.job-index }}
+          name: digest-runtime-${{ strategy.job-index }}
           path: ${{ runner.temp }}/digests/*
           if-no-files-found: error
       - name: Upload the -dev digest for PUBLISH

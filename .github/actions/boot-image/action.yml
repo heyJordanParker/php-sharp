@@ -1,38 +1,76 @@
-name: Start an image and request a page
+name: Build an app image on the runtime image and request its page
 description: >-
-  Starts the runtime image on its own default command, as an app's container does, with a page where the app's code
-  goes, and requests that page from FrankenPHP, whose default Caddyfile serves /app/public on https://localhost with its
-  own certificate. A wrong entrypoint, or a server that serves no page in 30 seconds, fails the step and prints the
-  container's log. sharp.yml's IMAGE runs it on each digest it pushes, before a tag can publish it.
+  Compiles app/, a one-class PHP# app whose front controller public/Front.sharp writes "Served by php-http", with the
+  given mago, against sharp/composer's standard library compiled by the same mago, as an app's build does with
+  vendor/bin/mago compile. Then builds app/Dockerfile's image FROM the runtime image, as an app's image is built, starts
+  it on its default command, requests / on 8080, and stops it with docker stop, which must end it with exit 0 within
+  30 seconds. A server that serves no page in 30 seconds, or a stop that fails, fails the step and prints the
+  container's log. release.yml's BOOT runs it on each platform's staging image before PUBLISH tags it.
 
 inputs:
   image:
-    description: The image to start, such as php-sharp or ghcr.io/heyjordanparker/php-sharp@sha256:<digest>.
+    description: The runtime image the app's image is built FROM, such as ghcr.io/heyjordanparker/php-sharp@sha256:<digest>.
+    required: true
+  mago:
+    description: The mago binary that compiles the standard library and the app, of the image's own release.
     required: true
 
 runs:
   using: composite
   steps:
-    - name: Start the image on its default command and request a page from FrankenPHP
+    - name: Compile the app with the given mago, build its image on the runtime image, request its page and stop it
       shell: bash
       env:
         IMAGE: ${{ inputs.image }}
+        MAGO: ${{ inputs.mago }}
       run: |
-        public="$RUNNER_TEMP/public"
-        mkdir -p "$public"
-        echo '<?php echo "Served by ", PHP_SAPI, PHP_EOL;' > "$public/index.php"
-        docker run --detach --name server --publish 8443:443 --volume "$public:/app/public:ro" "$IMAGE"
+        set -euo pipefail
+        app="$RUNNER_TEMP/boot-app"
+        library="$RUNNER_TEMP/php-sharp-composer"
+        cp -R "$GITHUB_ACTION_PATH/app" "$app"
+        # The library's package as a release's php-sharp-composer tag ships it, which release.yml's COMPOSER writes: the
+        # tree's sharp/composer, with the units and the codex the given mago compiled it into as its .sharp folder.
+        mkdir -p "$library/.sharp"
+        git -C "$GITHUB_WORKSPACE" archive HEAD sharp/composer | tar -x -C "$library" --strip-components 2
+        (cd "$GITHUB_WORKSPACE/sharp/composer" && "$MAGO" --no-version-check compile)
+        (cd "$GITHUB_WORKSPACE/sharp/composer/.sharp" && find . -type f \( -name '*.sharpc' -o -name library.codex \) \
+          -exec cp --parents {} "$library/.sharp/" \;)
+        # Copied, not linked, so the app's image holds it.
+        cat > "$app/composer.json" << JSON
+        {
+            "type": "library",
+            "repositories": [
+                { "type": "path", "url": "$library", "options": { "symlink": false } }
+            ],
+            "require": { "heyjordanparker/php-sharp-composer": "@dev" },
+            "config": { "allow-plugins": { "heyjordanparker/php-sharp-composer": true } }
+        }
+        JSON
+        composer install --working-dir="$app" --no-interaction --no-progress
+        (cd "$app" && "$MAGO" --no-version-check compile)
+        docker build --build-arg IMAGE="$IMAGE" --tag boot-app "$app"
+        docker run --detach --name server --publish 8080:8080 boot-app
         for ((second = 1; ; second++)); do
-          if response="$(curl --silent --show-error --fail --insecure https://localhost:8443/ 2>&1)" \
-            && grep -qx "Served by frankenphp" <<< "$response"; then
+          if response="$(curl --silent --show-error --fail http://localhost:8080/ 2>&1)" \
+            && [[ $response == "Served by php-http" ]]; then
             echo "$response"
             break
           fi
           if [[ "$(docker inspect --format '{{.State.Running}}' server)" != true || $second == 30 ]]; then
             docker logs server
-            echo "::error::The image's default command stopped, or served no page in 30 seconds. Its log is above, and the last request printed: $response"
+            echo "::error::The app's image stopped, or served no page in 30 seconds. Its log is above, and the last request printed: $response"
             exit 1
           fi
           sleep 1
         done
-        docker rm --force server
+        start=$(date +%s)
+        docker stop --time 30 server
+        seconds=$(($(date +%s) - start))
+        code="$(docker inspect --format '{{.State.ExitCode}}' server)"
+        if [[ $code != 0 ]]; then
+          docker logs server
+          echo "::error::docker stop ended the app's image with exit $code after $seconds s, not 0."
+          exit 1
+        fi
+        echo "docker stop ended the app's image with exit 0 after $seconds s."
+        docker rm server
