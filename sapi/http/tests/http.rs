@@ -551,6 +551,20 @@ fn a_putenv_ends_with_its_request() {
 /// on the same port. The test waits for each GET 30 s at most.
 #[test]
 fn a_client_that_leaves_aborts_its_request() {
+    assert_eq!(leave_during("abort"), "/1", "connection_aborted() read");
+}
+
+/// The client reads the response's head and nothing more, while the front controller writes and flushes 20 MiB, far
+/// past what the socket takes, before its GET of `/sent`. Then the client leaves, and the front controller flushes 256
+/// KiB at a time until `connection_aborted()` reads 1, or 50 times, and reports what it read.
+#[test]
+fn a_client_that_leaves_a_full_socket_aborts_its_request() {
+    assert_eq!(leave_during("fill"), "/1", "connection_aborted() read");
+}
+
+/// Sends a GET of `action` to the front controller, reads the response's head, and leaves once the front controller
+/// reports it sent what it sends first. Gives the path of the front controller's last report.
+fn leave_during(action: &str) -> String {
     let server = Server::start();
     let reports = std::net::TcpListener::bind("127.0.0.1:0").expect("the test's port for the reports");
     let port = reports.local_addr().expect("the port's address").port();
@@ -569,9 +583,9 @@ fn a_client_that_leaves_aborts_its_request() {
     });
 
     let mut client =
-        send(&server, format!("GET /?do=abort&report={port} HTTP/1.1\r\nHost: localhost\r\n\r\n").as_bytes());
+        send(&server, format!("GET /?do={action}&report={port} HTTP/1.1\r\nHost: localhost\r\n\r\n").as_bytes());
     let (status, _) = read_head(&mut client);
-    let sent = received.recv_timeout(Duration::from_secs(30)).expect("the front controller sent its head within 30 s");
+    let sent = received.recv_timeout(Duration::from_secs(30)).expect("the front controller sent within 30 s");
     drop(client);
     answer.send(()).expect("the report thread waits");
     let report = received.recv_timeout(Duration::from_secs(30)).expect("the front controller reported within 30 s");
@@ -579,7 +593,22 @@ fn a_client_that_leaves_aborts_its_request() {
 
     assert_eq!(status, 200);
     assert_eq!(sent.split(' ').nth(1), Some("/sent"));
-    assert_eq!(report.split(' ').nth(1), Some("/1"), "connection_aborted() read: {report:?}");
+    report.split(' ').nth(1).expect("the report's path").to_owned()
+}
+
+/// Each request counts its worker's visits in a global, which a worker keeps, reads `precision` and `date.timezone`,
+/// then sets both. More requests than workers make some worker serve a second, and every request reads what the first
+/// did.
+#[test]
+fn a_requests_ini_settings_end_with_it() {
+    let server = Server::start();
+    let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+
+    let bodies: Vec<String> = (0..=workers).map(|_| server.get("/?do=settings", &[]).body).collect();
+
+    let settings = |body: &str| body.split_once(": ").map(|(_, settings)| settings.to_owned());
+    assert!(bodies.iter().any(|body| !body.starts_with("visit 1:")), "{bodies:?}");
+    assert!(bodies.iter().all(|body| settings(body) == settings(&bodies[0])), "{bodies:?}");
 }
 
 #[test]
