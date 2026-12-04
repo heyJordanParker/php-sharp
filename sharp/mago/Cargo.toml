@@ -423,10 +423,14 @@ overflow-checks = true
 # tables dhat's stacks read. Line tables and a feature each change every crate's hash, so a profiling build of
 # test-run itself started a new incremental folder for each crate on each switch: the speed lane's test-run held 20 of
 # mago's from 13 builds (#1323). Cargo builds each profile into a folder of its own, so this one shares none of them.
+# It turns off the debug assertions and overflow checks test-run keeps for the tests, so a profile measures the code
+# release runs.
 [profile.profiling]
 inherits = 'test-run'
 debug = 'line-tables-only'
 strip = 'none'
+debug-assertions = false
+overflow-checks = false
 
 # Cargo's default, which a plain `cargo test` or `cargo build` builds and no script of this repository does.
 #
