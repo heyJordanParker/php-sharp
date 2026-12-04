@@ -171,6 +171,9 @@ ZEND_BEGIN_MODULE_GLOBALS(sharp)
 	bool container_disposes;
 	/* The sort that runs now, which sharp_compare_sort_keys reads, or NULL. See sharp_sort. */
 	struct sharp_sort *sort;
+	/* Whether a type check only looks classes up, asking no autoloader: the one walk an argument from plain PHP takes
+	 * before its passes, which load each class the walk found unloaded. See sharp_type_class. */
+	bool looking_up;
 	/* See sharp_equality_operators, NULL until the request compares an object. */
 	HashTable *equality_operators;
 	/* The text of the error the last call inside a ZEND_SHARP_SILENCE raised in this request, or NULL. See
@@ -5303,10 +5306,13 @@ const sharp_type *sharp_type_list_of_frame(const zval *text, zend_object *object
  * Apple, and whether it fits `Harvest<Fruit>` depends on what Apple extends. A loaded class stays in the class table,
  * so the autoloader runs once for it. NULL when the autoloader finds no such class, and NULL with the autoloader's
  * exception left for the check's caller when it throws, which every check then stops for. Once an exception is
- * pending, nothing more runs: the class is only looked up. */
+ * pending, nothing more runs: the class is only looked up. A check that only looks classes up, as SHARP_G(looking_up)
+ * marks it, gets NULL for a class not loaded yet, so its value is checked again by a check that loads the class, and
+ * the autoloader runs as often as it would without that first check. */
 static zend_class_entry *sharp_type_class(zend_string *name)
 {
-	return zend_lookup_class_ex(name, NULL, UNEXPECTED(EG(exception)) ? ZEND_FETCH_CLASS_NO_AUTOLOAD : 0);
+	return zend_lookup_class_ex(name, NULL,
+		UNEXPECTED(EG(exception)) || SHARP_G(looking_up) ? ZEND_FETCH_CLASS_NO_AUTOLOAD : 0);
 }
 
 /* The class `node`, a SHARP_TYPE_NAMED type, names, as sharp_type_class finds it, or NULL for a built-in type. */
@@ -9784,6 +9790,11 @@ static bool sharp_type_holds(
 		case SHARP_BUILT_IN_NEVER:
 			return false;
 		case SHARP_BUILT_IN_CALLABLE: {
+			/* PHP's is_callable loads the class a callable names, so a check that only looks classes up leaves it to
+			 * one that loads them. */
+			if (SHARP_G(looking_up)) {
+				return false;
+			}
 			zval tested;
 			ZVAL_COPY_VALUE(&tested, value);
 			return zend_is_callable(&tested, 0, NULL);
@@ -10286,6 +10297,59 @@ bool sharp_type_accepts(const sharp_type *type, zval *value, sharp_type_problems
 	sharp_type_convert(type, value);
 
 	return !EG(exception);
+}
+
+/* Whether `value`, a value from plain PHP, enters `type` as it is: sharp_type_renumber changes nothing in it, and
+ * sharp_type_accepts takes it without converting an int. Each collection is walked once at its own level, and each of
+ * its entries answers the three questions of those passes in that one walk: whether a string in it becomes text, whether
+ * an array in it is renumbered, and whether it is of the element type. False sends the value to those passes, which
+ * change it or refuse it. */
+static bool sharp_type_enters_unchanged(const sharp_type *type, const zval *value)
+{
+	ZVAL_DEREF(value);
+	if (Z_TYPE_P(value) != IS_ARRAY) {
+		/* Only an array is renumbered, and only a string becomes text or Bytes. */
+		return (Z_TYPE_P(value) != IS_STRING || !sharp_type_takes_strings(type, value))
+			&& sharp_type_holds(type, value, SHARP_HOLDS_ENTRY, NULL);
+	}
+	const sharp_type *place = type->kind == SHARP_TYPE_NULLABLE ? type->members[0] : type;
+	if (place->kind != SHARP_TYPE_NAMED || place->class_name
+		|| (place->built_in != SHARP_BUILT_IN_LIST && place->built_in != SHARP_BUILT_IN_MAP
+			&& place->built_in != SHARP_BUILT_IN_SET)) {
+		return !sharp_type_takes_strings(type, value) && !sharp_type_renumbers(type, value)
+			&& sharp_type_holds(type, value, SHARP_HOLDS_ENTRY, NULL);
+	}
+
+	/* The array-wide checks of sharp_type_collection_holds, where a `List` that is no list is renumbered or refused. */
+	HashTable *array = Z_ARRVAL_P(value);
+	const sharp_type *keys = sharp_type_text_keys(place);
+	bool is_list = zend_array_is_list(array);
+	if ((place->built_in == SHARP_BUILT_IN_LIST && !is_list)
+		|| (keys && is_list && zend_hash_num_elements(array) > 0 && !sharp_type_takes_int_keys(keys))
+		|| (place->built_in == SHARP_BUILT_IN_SET && !is_list && !sharp_array_needs_renumbering(array))) {
+		return false;
+	}
+
+	/* `Any?` takes every key, so only another key type is checked, as sharp_type_collection_holds checks it. */
+	const sharp_type *elements = sharp_type_elements(place);
+	bool text_keys = keys && sharp_type_takes_text(keys);
+	bool checked_keys = keys && !sharp_type_is_any_value(keys);
+	zend_ulong index;
+	zend_string *name;
+	zval *element;
+	ZEND_HASH_FOREACH_KEY_VAL(array, index, name, element) {
+		ZVAL_DEREF(element);
+		/* An element that is no array or string changes in no pass, so only its type is checked. */
+		bool changes = Z_TYPE_P(element) == IS_ARRAY || Z_TYPE_P(element) == IS_STRING;
+		if ((text_keys && name && !sharp_text_is_valid(name))
+			|| (checked_keys && !sharp_type_holds_key(keys, index, name))
+			|| (changes ? !sharp_type_enters_unchanged(elements, element)
+				: !sharp_type_holds(elements, element, SHARP_HOLDS_ENTRY, NULL))) {
+			return false;
+		}
+	} ZEND_HASH_FOREACH_END();
+
+	return true;
 }
 
 /* The type arguments of the generic method `frame` runs, which it keeps in its hidden local, or NULL. */
@@ -11515,12 +11579,28 @@ void sharp_type_check_arguments(zend_execute_data *execute_data, const zval *tex
 
 		/* A PHP# parameter is never by reference, and every call derefs a by-value argument. */
 		ZEND_ASSERT(!Z_ISREF_P(value));
-		sharp_type_renumber(expected->members[i], value);
-		if (!sharp_type_accepts(expected->members[i], value, NULL)) {
-			if (!EG(exception)) {
-				sharp_type_argument_error(execute_data, i + 1, expected->members[i], value);
-			}
+		/* A plain PHP closure crosses into a function type wrapped, which sharp_type_renumber does again unchanged. */
+		sharp_closure_check(expected->members[i], value);
+		if (UNEXPECTED(EG(exception))) {
 			return;
+		}
+		/* A value that enters as it is skips the passes below, which walk a collection once each. The walk only looks
+		 * classes up, so a class it needs that isn't loaded yet sends the value to the passes, which load it. A check
+		 * that runs inside the walk, from a lazy object's initializer, clears the mark, which only lets the walk load. */
+		SHARP_G(looking_up) = true;
+		bool unchanged = sharp_type_enters_unchanged(expected->members[i], value);
+		SHARP_G(looking_up) = false;
+		if (!unchanged) {
+			if (UNEXPECTED(EG(exception))) {
+				return;
+			}
+			sharp_type_renumber(expected->members[i], value);
+			if (!sharp_type_accepts(expected->members[i], value, NULL)) {
+				if (!EG(exception)) {
+					sharp_type_argument_error(execute_data, i + 1, expected->members[i], value);
+				}
+				return;
+			}
 		}
 		const sharp_type *iterable = sharp_type_lazily_checked(expected->members[i], value);
 		if (iterable) {
