@@ -5,13 +5,14 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-/// A php-http process, stopped when the test ends.
+/// A php-http process, stopped when the test ends, and what it wrote to stderr so far.
 struct Server {
     child: Child,
     address: String,
+    stderr: Arc<Mutex<String>>,
 }
 
 /// What a request got back.
@@ -29,17 +30,34 @@ impl Reply {
 }
 
 impl Server {
-    /// php-http on the front controller, on a free port it binds itself, once it accepts connections: the address of
-    /// the `Now listening on:` line it prints first, within 30 s, the time a debug engine takes to start.
+    /// php-http on the front controller.
     fn start() -> Self {
+        Self::with_environment(&[])
+    }
+
+    /// php-http on the front controller, with `variables` set, on a free port it binds itself, once it accepts
+    /// connections: the address of the `Now listening on:` line it prints first, within 30 s, the time a debug engine
+    /// takes to start.
+    fn with_environment(variables: &[(&str, &str)]) -> Self {
         let binary = std::env::var("PHP_HTTP").expect("PHP_HTTP names the php-http binary under test");
         let front = concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/Front.sharp");
         let child = Command::new(binary)
             .args([front, "--listen", "127.0.0.1:0"])
+            .envs(variables.iter().copied())
             .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()
             .expect("php-http starts");
-        let mut server = Self { child, address: String::new() };
+        let mut server = Self { child, address: String::new(), stderr: Arc::default() };
+        let mut errors = BufReader::new(server.child.stderr.take().expect("php-http's standard error"));
+        let written = Arc::clone(&server.stderr);
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            while errors.read_line(&mut line).is_ok_and(|read| read > 0) {
+                written.lock().expect("the stderr buffer").push_str(&line);
+                line.clear();
+            }
+        });
         let mut output = BufReader::new(server.child.stdout.take().expect("php-http's standard output"));
         let (sender, receiver) = mpsc::channel();
         std::thread::spawn(move || {
@@ -52,6 +70,18 @@ impl Server {
         server.address =
             address.unwrap_or_else(|| panic!("php-http's first line names its address: {line:?}")).to_owned();
         server
+    }
+
+    /// Whether php-http writes `text` to stderr within 10 s, polled each 10 ms.
+    fn writes_to_stderr(&self, text: &str) -> bool {
+        let ceiling = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < ceiling {
+            if self.stderr.lock().expect("the stderr buffer").contains(text) {
+                return true;
+            }
+            std::thread::park_timeout(Duration::from_millis(10));
+        }
+        false
     }
 
     /// One GET of `target` with `headers`, on a connection of its own.
@@ -272,8 +302,40 @@ fn a_fatal_error_ends_only_its_request() {
 }
 
 #[test]
-fn the_memory_limit_ends_only_its_request() {
-    ends_only_its_request("memory", 500, "");
+fn a_throw_after_writing_answers_500_with_an_empty_body() {
+    ends_only_its_request("write-then-throw", 500, "");
+}
+
+#[test]
+fn a_fatal_error_answers_500_with_an_empty_body() {
+    let server = Server::start();
+
+    let reply = server.get("/?do=fatal", &[]);
+
+    assert_eq!((reply.status, reply.body.as_str()), (500, ""));
+    assert!(server.writes_to_stderr("stopped"), "{}", server.stderr.lock().expect("the stderr buffer"));
+}
+
+/// Each `grow` request adds to a list until the process holds more than its 64 MiB budget.
+#[test]
+fn a_request_past_the_memory_budget_answers_500_and_the_server_keeps_serving() {
+    let mut server = Server::with_environment(&[("PHP_HTTP_MEMORY_LIMIT", "67108864")]);
+
+    for round in 0..10 {
+        let grown = server.get("/?do=grow", &[]);
+        let next = server.get("/?do=show&name=next", &[]);
+
+        assert_eq!((grown.status, grown.body.as_str()), (500, ""), "round {round}");
+        assert_eq!(next.status, 200, "round {round}");
+        assert!(next.body.starts_with("name: next\n"), "round {round}: {}", next.body);
+    }
+
+    assert!(
+        server.writes_to_stderr("Allowed memory size of 67108864 bytes exhausted"),
+        "{}",
+        server.stderr.lock().expect("the stderr buffer")
+    );
+    assert!(server.child.try_wait().expect("php-http's state").is_none(), "php-http is still running");
 }
 
 #[test]

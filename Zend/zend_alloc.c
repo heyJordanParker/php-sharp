@@ -520,15 +520,53 @@ static ZEND_COLD ZEND_NORETURN void zend_mm_hard_limit_error(zend_mm_heap *heap,
 }
 #endif /* ZEND_MM_LIMIT */
 
+/* The bytes every heap of the process holds from the system, its chunks and huge blocks, and the budget
+ * zend_mm_set_process_budget sets for them, 0 for none. A process that serves its requests on many threads, as
+ * php-http does, holds one budget for them all, where memory_limit bounds each heap on its own. */
+static size_t zend_mm_process_bytes;
+static size_t zend_mm_process_budget;
+
+ZEND_API void zend_mm_set_process_budget(size_t bytes)
+{
+	zend_mm_process_budget = bytes;
+}
+
+static zend_always_inline void zend_mm_process_release(size_t size)
+{
+	__atomic_sub_fetch(&zend_mm_process_bytes, size, __ATOMIC_RELAXED);
+}
+
+/* Counts the first chunk of a heap that is starting, which runs no request yet. */
+static zend_always_inline void zend_mm_process_hold(size_t size)
+{
+	__atomic_add_fetch(&zend_mm_process_bytes, size, __ATOMIC_RELAXED);
+}
+
+/* Counts `size` bytes the heap took from the system. The allocation that takes the process past its budget queues the
+ * delayed error on the heap's thread, as zend_mm_check_limit does past memory_limit, so it ends that thread's request
+ * alone at its next safe point. */
+static zend_always_inline void zend_mm_process_take(size_t size)
+{
+	size_t held = __atomic_add_fetch(&zend_mm_process_bytes, size, __ATOMIC_RELAXED);
+	if (UNEXPECTED(zend_mm_process_budget && held > zend_mm_process_budget) && !ZEND_HAS_OOM()) {
+		zend_mm_delayed_error("Allowed memory size of %zu bytes exhausted (tried to allocate %zu bytes)",
+			zend_mm_process_budget, size);
+	}
+}
+
 /* Returns FAILURE if allocation should fail (in case the heap is fallible).
  * When the soft limit is to be exceeded, a delayed OOM error is queued.
  * When the hard limit is to be exceeded, the function does not return.
+ * A process budget takes the place of both: zend_mm_process_take bounds every heap together.
  */
 static zend_always_inline zend_result zend_mm_check_limit(zend_mm_heap *heap, size_t add_size, bool gc, bool *did_gc ZEND_FILE_LINE_DC)
 {
 #if ZEND_MM_LIMIT
 	/* Is the soft limit exceeded or going to be exceeded? */
 	if (UNEXPECTED(heap->limit < heap->real_size || add_size > heap->limit - heap->real_size)) {
+		if (zend_mm_process_budget) {
+			return SUCCESS;
+		}
 		if (gc && zend_mm_gc(heap)) {
 			if (did_gc) {
 				*did_gc = true;
@@ -944,18 +982,23 @@ static void *zend_mm_chunk_alloc_int(size_t size, size_t alignment)
 
 static void *zend_mm_chunk_alloc(zend_mm_heap *heap, size_t size, size_t alignment)
 {
+	void *ptr;
 #if ZEND_MM_STORAGE
 	if (UNEXPECTED(heap->storage)) {
-		void *ptr = heap->storage->handlers.chunk_alloc(heap->storage, size, alignment);
+		ptr = heap->storage->handlers.chunk_alloc(heap->storage, size, alignment);
 		ZEND_ASSERT(((uintptr_t)((char*)ptr + (alignment-1)) & (alignment-1)) == (uintptr_t)ptr);
-		return ptr;
-	}
+	} else
 #endif
-	return zend_mm_chunk_alloc_int(size, alignment);
+	ptr = zend_mm_chunk_alloc_int(size, alignment);
+	if (EXPECTED(ptr)) {
+		zend_mm_process_take(size);
+	}
+	return ptr;
 }
 
 static void zend_mm_chunk_free(zend_mm_heap *heap, void *addr, size_t size)
 {
+	zend_mm_process_release(size);
 #if ZEND_MM_STORAGE
 	if (UNEXPECTED(heap->storage)) {
 		heap->storage->handlers.chunk_free(heap->storage, addr, size);
@@ -969,22 +1012,35 @@ static int zend_mm_chunk_truncate(zend_mm_heap *heap, void *addr, size_t old_siz
 {
 #if ZEND_MM_STORAGE
 	if (UNEXPECTED(heap->storage)) {
-		if (heap->storage->handlers.chunk_truncate) {
-			return heap->storage->handlers.chunk_truncate(heap->storage, addr, old_size, new_size);
-		} else {
-			return 0;
+		if (heap->storage->handlers.chunk_truncate
+		 && heap->storage->handlers.chunk_truncate(heap->storage, addr, old_size, new_size)) {
+			zend_mm_process_release(old_size - new_size);
+			return 1;
 		}
+		return 0;
 	}
 #endif
 #ifndef _WIN32
 	zend_mm_munmap((char*)addr + new_size, old_size - new_size);
+	zend_mm_process_release(old_size - new_size);
 	return 1;
 #else
 	return 0;
 #endif
 }
 
+static int zend_mm_chunk_extend_int(zend_mm_heap *heap, void *addr, size_t old_size, size_t new_size);
+
 static int zend_mm_chunk_extend(zend_mm_heap *heap, void *addr, size_t old_size, size_t new_size)
+{
+	if (zend_mm_chunk_extend_int(heap, addr, old_size, new_size)) {
+		zend_mm_process_take(new_size - old_size);
+		return 1;
+	}
+	return 0;
+}
+
+static int zend_mm_chunk_extend_int(zend_mm_heap *heap, void *addr, size_t old_size, size_t new_size)
 {
 #if ZEND_MM_STORAGE
 	if (UNEXPECTED(heap->storage)) {
@@ -2193,6 +2249,7 @@ static zend_mm_heap *zend_mm_init(void)
 #endif
 		return NULL;
 	}
+	zend_mm_process_hold(ZEND_MM_CHUNK_SIZE);
 	heap = &chunk->heap_slot;
 	chunk->heap = heap;
 	chunk->next = chunk;
@@ -3882,6 +3939,7 @@ ZEND_API zend_mm_heap *zend_mm_startup_ex(const zend_mm_handlers *handlers, void
 		storage->data = (void*)(((char*)storage + sizeof(zend_mm_storage)));
 		memcpy(storage->data, data, data_size);
 	}
+	zend_mm_process_hold(ZEND_MM_CHUNK_SIZE);
 	heap->storage = storage;
 #if ZEND_DEBUG
 	heap->pid = getpid();
