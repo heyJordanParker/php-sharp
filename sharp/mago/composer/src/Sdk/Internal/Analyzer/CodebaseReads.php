@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Mago\Sdk\Internal\Analyzer;
 
-use function array_fill_keys;
 use function array_keys;
 use function explode;
 use function hash_final;
@@ -38,9 +37,11 @@ final class CodebaseReads
      */
     public function recordAll(int $operation, int $argument, array $names): void
     {
-        $read = array_fill_keys($names, true);
-        $held = $this->reads["{$operation}:{$argument}"] ?? null;
-        $this->reads["{$operation}:{$argument}"] = $held === null ? $read : $held + $read;
+        $query = "{$operation}:{$argument}";
+        $this->reads[$query] ??= [];
+        foreach ($names as $name) {
+            $this->reads[$query][$name] = true;
+        }
     }
 
     /**
