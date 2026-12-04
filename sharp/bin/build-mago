@@ -18,8 +18,8 @@ set -euo pipefail
 # job builds one engine, which mago links too and the suite runs on, and on Linux BUILD_LINUX does too, with the shared
 # libphp.so sharp/bin/hosts builds FrankenPHP against (#955). `--test-run` builds the mago of the test-run
 # profile, which behaves as release's without its fat LTO, as sharp/mago/Cargo.toml explains, into test-run/mago, for
-# sharp/bin/check. `--profiling` builds that mago with the line tables a profiler reads, in a profile of its own, into
-# profiling/mago, with any further cargo arguments, such as `--features dhat-heap`, so a profiling build never starts
+# sharp/bin/check and samply. `--profiling` builds the mago dhat measures, with line tables, in a profile of its own,
+# into profiling/mago, with any further cargo arguments, such as `--features dhat-heap`, so a dhat build never starts
 # new incremental folders in test-run's (#1323). `--cargo-tests` builds and runs the tests cargo builds only as it runs
 # them: the doc tests. `--crate <package>` builds and runs the package's integration test, as `--test` names it, then
 # the package's clippy, so a builder's loop on one crate is in the build record and keeps its units.
