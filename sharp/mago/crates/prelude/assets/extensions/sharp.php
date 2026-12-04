@@ -315,6 +315,16 @@ function jsonEncode(mixed $value, int $flags, int $indent): string {}
 function jsonDecode(string $json): mixed {}
 
 /**
+ * The first part of `$value` JSON can't hold, as its path from `$value` and what it holds, or null when JSON can hold
+ * all of it: null, a bool, an int, a finite float, a string, or a List or Map of them, at every depth. The path writes
+ * a list's position as `[1]` and a map's key as `["key"]`, and what it holds is `NAN`, `INF`, `-INF` or its type's name
+ * in dots. The standard library's `JsonValue.parse` reads by it.
+ *
+ * @return array{string, string}|null
+ */
+function jsonProblem(mixed $value): ?array {}
+
+/**
  * The value of the type the class value `$type` holds that `$value` builds, as a struct's `parse` reads a field of that
  * type, each number and bool read from its text with `$text`, as an `Ok`, or an `Err` whose `ParseError` lists every
  * bad part under its path. A struct's and a class's `parse`, and the standard library's `Json.parse` and

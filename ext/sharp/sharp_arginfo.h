@@ -1,5 +1,5 @@
 /* This is a generated file, edit the .stub.php file instead.
- * Stub hash: 2bdaa04c2c7a24e2d383b98dc09c8bf210a22142 */
+ * Stub hash: f5d02dd25cdd6aae19c595289f6c15429365ced6 */
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_statics, 1, 2, IS_ARRAY, 0)
 	ZEND_ARG_TYPE_INFO(0, class, IS_STRING, 0)
@@ -29,6 +29,10 @@ ZEND_END_ARG_INFO()
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_jsonDecode, 0, 1, IS_MIXED, 0)
 	ZEND_ARG_TYPE_INFO(0, json, IS_STRING, 0)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_jsonProblem, 0, 1, IS_ARRAY, 1)
+	ZEND_ARG_TYPE_INFO(0, value, IS_MIXED, 0)
 ZEND_END_ARG_INFO()
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_parseAs, 0, 3, IS_OBJECT, 0)
@@ -592,6 +596,7 @@ ZEND_FUNCTION(Sharp_Internal_equals);
 ZEND_FUNCTION(Sharp_Internal_storedValue);
 ZEND_FUNCTION(Sharp_Internal_jsonEncode);
 ZEND_FUNCTION(Sharp_Internal_jsonDecode);
+ZEND_FUNCTION(Sharp_Internal_jsonProblem);
 ZEND_FUNCTION(Sharp_Internal_parseAs);
 ZEND_FUNCTION(Sharp_Internal_parseVariant);
 ZEND_FUNCTION(Sharp_Internal_parseHeld);
@@ -731,6 +736,7 @@ static const zend_function_entry ext_functions[] = {
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "storedValue"), zif_Sharp_Internal_storedValue, arginfo_Sharp_Internal_storedValue, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "jsonEncode"), zif_Sharp_Internal_jsonEncode, arginfo_Sharp_Internal_jsonEncode, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "jsonDecode"), zif_Sharp_Internal_jsonDecode, arginfo_Sharp_Internal_jsonDecode, 0, NULL, NULL)
+	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "jsonProblem"), zif_Sharp_Internal_jsonProblem, arginfo_Sharp_Internal_jsonProblem, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "parseAs"), zif_Sharp_Internal_parseAs, arginfo_Sharp_Internal_parseAs, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "parseVariant"), zif_Sharp_Internal_parseVariant, arginfo_Sharp_Internal_parseVariant, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "parseHeld"), zif_Sharp_Internal_parseHeld, arginfo_Sharp_Internal_parseHeld, 0, NULL, NULL)
