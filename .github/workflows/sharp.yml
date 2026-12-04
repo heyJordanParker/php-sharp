@@ -155,7 +155,9 @@ jobs:
       # whether to configure again, and its make reads .gdbinit and run-tests.php. mago builds with the whole sharp/mago
       # workspace, whose tests include sharp/composer's library and a benchmark/laws program. Cargo lists the root
       # package's files through git, which reads each .gitignore above sharp/mago. sharp/docker/run hashes the two
-      # Dockerfiles.
+      # Dockerfiles. No step reads PHP's test folders, the suites' own checkouts hold them: leaving out ext/*/tests and
+      # Zend/tests leaves 24,408 of ext's and Zend's 26,914 files, 46.5 of their 136.8 MB, unfetched (#1638). sapi's
+      # tests stay, as php-http's test binary builds from them.
       - name: git checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -189,9 +191,11 @@ jobs:
             /scripts/
             /pear/
             /Zend/
+            !/Zend/tests/
             /TSRM/
             /main/
             /ext/
+            !/ext/*/tests/
             /sapi/
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
@@ -392,9 +396,11 @@ jobs:
             /scripts/
             /pear/
             /Zend/
+            !/Zend/tests/
             /TSRM/
             /main/
             /ext/
+            !/ext/*/tests/
             /sapi/
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
