@@ -1,5 +1,3 @@
-use mago_allocator::Arena;
-
 use crate::cst::identifier::Identifier;
 use crate::cst::tag::InvalidTagValue;
 use crate::cst::tag::Tag;
@@ -25,10 +23,7 @@ pub(crate) mod where_clause;
 
 const NORMALIZED_NAME_CAPACITY: usize = 48;
 
-impl<'arena, A> PHPDocParser<'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> PHPDocParser<'arena> {
     pub(crate) fn parse_tag(&mut self) -> Result<Tag<'arena>, ParseError> {
         let file_id = self.file_id();
         let token = self.stream.eat(TokenKind::Tag)?;

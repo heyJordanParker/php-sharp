@@ -75,11 +75,16 @@ jobs:
       - name: Merge the ready pull requests onto master and push them to staging
         shell: bash
         run: |
-          # Whether the run's LAND job ended. A request that fails counts as not landed, so the batch waits.
+          # Whether the run's LAND job ended. A request that fails counts as not landed, so the batch waits. It reads the
+          # LAND check run of the run's head commit, kept to that run, never the run's jobs listing, and each read goes
+          # through sharp/bin/network, which reads again on a server error: the listing of staging run 47235176246's
+          # jobs got "HTTP 502: Server Error" on most tries, and queue runs 47237868289, 47242184402 and 47242450973
+          # failed on it (#1635).
           landed() {
-            local ended
-            ended=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$1/jobs?per_page=100" \
-              | jq '[.[].jobs[] | select(.name == "LAND" and .status == "completed")] | length')
+            local sha ended
+            sha=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1" --jq .head_sha) || return 1
+            ended=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs?check_name=LAND&filter=latest" \
+              --jq "[.check_runs[] | select((.details_url | contains(\"/runs/$1/\")) and .status == \"completed\")] | length")
             ((ended > 0))
           }
           # Names a pull request the batch leaves out, and why, in the log and in the run's job summary.
@@ -205,7 +210,15 @@ jobs:
               jq -r '.commits[] | select((.parents | length) == 2 and (.commit.message | startswith("Merge pull request #")))
                 | [(.commit.message | capture("^Merge pull request #(?<n>[0-9]+)").n), .parents[1].sha, .parents[0].sha] | @tsv' \
                 <<< "$compare" | sort -n > failed-batch.tsv
-              gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/${run##*/}/jobs?per_page=100" > jobs.json
+              # The run's jobs come from its head commit's check runs, kept to the run, then each job by its own read,
+              # each through sharp/bin/network, as landed() reads LAND (#1635). jobs.json keeps the shape of a
+              # --paginate --slurp read of the run's jobs listing, which sharp/bin/queue-lost-runner and the reads
+              # below take.
+              ids=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/commits/$staging/check-runs?per_page=100&filter=latest" \
+                --jq ".check_runs[] | select(.details_url | contains(\"/runs/${run##*/}/\")) | .id")
+              for id in $ids; do
+                sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$id"
+              done | jq -s '[{jobs: .}]' > jobs.json
               mkdir -p annotations
               for job in $(jq -r '.[].jobs[] | select(.conclusion == "failure") | .id' jobs.json); do
                 gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/$job/annotations" > "annotations/$job.json"

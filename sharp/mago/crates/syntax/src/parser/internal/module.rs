@@ -21,10 +21,7 @@ use crate::cst::sequence::TokenSeparatedSequence;
 use crate::error::ParseError;
 use crate::parser::Parser;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     /// Parses a PHP# module, spec section 32: `module`, the module it overrides after `:`, and its members in braces.
     /// A member is an `imports` line, a service binding or a law, spec section 28. It reads any other member, a
     /// statement or a class member, drops it, and reports it once at its span.

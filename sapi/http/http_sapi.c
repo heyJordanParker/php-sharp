@@ -39,6 +39,8 @@ typedef struct {
   const char *server_protocol;
   const char *remote_addr;
   const char *remote_port;
+  /* The port of the listener that accepted the connection. */
+  const char *server_port;
   size_t field_count;
   const http_field *fields;
   /* The Content-Type field, empty when the request has none, and the body the server collected whole. */
@@ -70,7 +72,7 @@ static char *autoload;
 
 static struct {
   zend_string *request_method, *request_uri, *query_string, *server_protocol, *remote_addr, *remote_port,
-      *server_name, *script_filename, *script_name, *server_software, *php_http, *memory_limit;
+      *server_port, *server_name, *script_filename, *script_name, *server_software, *php_http, *auth_type;
 } strings;
 
 /* frankenphp_init_persistent_string */
@@ -89,34 +91,42 @@ static void init_strings(void) {
   S(server_protocol, "SERVER_PROTOCOL");
   S(remote_addr, "REMOTE_ADDR");
   S(remote_port, "REMOTE_PORT");
+  S(server_port, "SERVER_PORT");
   S(server_name, "SERVER_NAME");
   S(script_filename, "SCRIPT_FILENAME");
   S(script_name, "SCRIPT_NAME");
   S(server_software, "SERVER_SOFTWARE");
   S(php_http, "php-http");
-  S(memory_limit, "memory_limit");
+  S(auth_type, "AUTH_TYPE");
 #undef S
 }
 
-/* main.rs's write of a flush: the response's head on the first, then what the request wrote since as one chunk. */
-extern void http_connection_flush(int status, const char *headers, size_t headers_len, const char *body,
+/* main.rs's write of a flush: the response's head on the first, then what the request wrote since as one chunk. True
+ * once a write found the client gone. */
+extern bool http_connection_flush(int status, const char *headers, size_t headers_len, const char *body,
                                   size_t body_len);
 /* Whether the request flushed, so its response started before it ended. */
 static __thread bool response_flushed;
 
-/* Sends what the request wrote since its last flush to its connection, and empties the buffer. */
+/* Sends what the request wrote since its last flush to its connection, and empties the buffer. Once the client is
+ * gone, the request learns it as PHP's own servers tell it: connection_aborted() reads 1, and the request ends here
+ * unless it called ignore_user_abort(true). */
 static void flush_to_connection(void) {
   if (!current_request) {
     return;
   }
   smart_str_0(&response_headers);
-  http_connection_flush(response_status, response_headers.s ? ZSTR_VAL(response_headers.s) : "",
-                        response_headers.s ? ZSTR_LEN(response_headers.s) : 0,
-                        response_body.s ? ZSTR_VAL(response_body.s) : "", response_body.s ? ZSTR_LEN(response_body.s) : 0);
+  bool gone = http_connection_flush(
+      response_status, response_headers.s ? ZSTR_VAL(response_headers.s) : "",
+      response_headers.s ? ZSTR_LEN(response_headers.s) : 0, response_body.s ? ZSTR_VAL(response_body.s) : "",
+      response_body.s ? ZSTR_LEN(response_body.s) : 0);
   if (response_body.s) {
     ZSTR_LEN(response_body.s) = 0;
   }
   response_flushed = true;
+  if (gone) {
+    php_handle_aborted_connection();
+  }
 }
 
 /* frankenphp_ub_write: each write of the request's output joins its body, the cork buffer, which goes out once it holds
@@ -245,7 +255,7 @@ static void http_register_variables(zval *track_vars_array) {
   }
   build_request_strings();
   HashTable *ht = Z_ARRVAL_P(track_vars_array);
-  zend_hash_extend(ht, 11 + r->field_count, 0);
+  zend_hash_extend(ht, 13 + r->field_count, 0);
 
   http_bytes server_name = r->host;
   for (size_t i = r->host.len; i > 0; i--) {
@@ -260,12 +270,20 @@ static void http_register_variables(zval *track_vars_array) {
   register_trusted_var(strings.server_protocol, r->server_protocol, strlen(r->server_protocol), ht);
   register_trusted_var(strings.remote_addr, r->remote_addr, strlen(r->remote_addr), ht);
   register_trusted_var(strings.remote_port, r->remote_port, strlen(r->remote_port), ht);
+  register_trusted_var(strings.server_port, r->server_port, strlen(r->server_port), ht);
   register_trusted_var(strings.server_name, server_name.ptr, server_name.len, ht);
   register_trusted_var(strings.script_filename, script_filename, strlen(script_filename), ht);
   register_trusted_var(strings.script_name, script_name, strlen(script_name), ht);
   zval software;
   ZVAL_STR(&software, strings.php_http);
   zend_hash_update_ind(ht, strings.server_software, &software);
+  /* The scheme of the Authorization header php_handle_auth_data read, beside the PHP_AUTH_ variables the engine
+   * registers from it. */
+  if (SG(request_info).auth_user) {
+    register_trusted_var(strings.auth_type, "Basic", sizeof("Basic") - 1, ht);
+  } else if (SG(request_info).auth_digest) {
+    register_trusted_var(strings.auth_type, "Digest", sizeof("Digest") - 1, ht);
+  }
 
   char key[256];
   for (size_t i = 0; i < r->field_count; i++) {
@@ -313,7 +331,19 @@ static void update_request_context(void) {
   SG(request_info).content_length = (zend_long)r->body.len;
   body_read = 0;
   SG(request_info).proto_num = strcmp(r->server_protocol, "HTTP/1.0") == 0 ? 1000 : 1001;
-  php_handle_auth_data(NULL);
+  /* The Authorization field, NUL-terminated, from which the engine fills PHP_AUTH_USER, PHP_AUTH_PW and
+   * PHP_AUTH_DIGEST. */
+  char *authorization = NULL;
+  for (size_t i = 0; i < r->field_count && authorization == NULL; i++) {
+    const http_field *f = &r->fields[i];
+    if (f->name.len == 13 && strncasecmp(f->name.ptr, "authorization", 13) == 0) {
+      authorization = estrndup(f->value.ptr, f->value.len);
+    }
+  }
+  php_handle_auth_data(authorization);
+  if (authorization != NULL) {
+    efree(authorization);
+  }
 }
 
 /* frankenphp_free_request_context */
@@ -450,7 +480,9 @@ static int worker_request_startup(void) {
   return retval;
 }
 
-/* frankenphp_worker_request_shutdown, with memory_limit back at its configured value. */
+/* frankenphp_worker_request_shutdown, with each INI setting the request changed back at its configured value, as
+ * php_request_shutdown's zend_ini_deactivate sets them, and each putenv() undone. A memory limit the request's memory
+ * still exceeds is skipped at that stage, which leaves it to the memory manager's shutdown, so it is set here. */
 static void worker_request_shutdown(void) {
   zend_try { php_output_end_all(); }
   zend_end_try();
@@ -465,8 +497,13 @@ static void worker_request_shutdown(void) {
   zend_try { sapi_deactivate(); }
   zend_end_try();
   free_request_context();
-  zend_restore_ini_entry(strings.memory_limit, ZEND_INI_STAGE_RUNTIME);
+  zend_ini_deactivate();
   zend_set_memory_limit(PG(memory_limit));
+  /* basic_functions.c's request shutdown, whose destructor of each entry undoes a putenv() of the request, so the
+   * next request, on any worker, sees the environment the server started with. */
+  tsrm_env_lock();
+  zend_hash_clean(&BG(putenv_ht));
+  tsrm_env_unlock();
 }
 
 /* The server's INI defaults, as sapi_cli_ini_defaults sets display_errors, which an INI file can still override:

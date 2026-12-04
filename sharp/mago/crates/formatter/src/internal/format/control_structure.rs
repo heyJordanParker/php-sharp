@@ -1,4 +1,4 @@
-use mago_allocator::Arena;
+use mago_allocator::LocalArena;
 use mago_allocator::vec::Vec;
 use mago_allocator::vec_in;
 use mago_span::HasSpan;
@@ -51,11 +51,8 @@ use crate::internal::format::statement::print_statement_sequence;
 use crate::settings::BraceStyle;
 use crate::wrap;
 
-impl<'arena, A> Format<'arena, A> for If<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for If<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, If, {
             Document::Group(Group::new(vec_in![f.arena;
                 self.r#if.format(f),
@@ -71,11 +68,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for IfBody<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for IfBody<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, IfBody, {
             match &self {
                 IfBody::Statement(b) => b.format(f),
@@ -85,11 +79,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for IfStatementBody<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for IfStatementBody<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, IfStatementBody, {
             let mut parts = vec_in![f.arena; misc::print_clause(f, self.statement)];
 
@@ -106,22 +97,16 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for IfStatementBodyElseClause<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for IfStatementBodyElseClause<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, IfStatementBodyElseClause, {
             Document::Group(Group::new(vec_in![f.arena; self.r#else.format(f), misc::print_clause(f, self.statement)]))
         })
     }
 }
 
-impl<'arena, A> Format<'arena, A> for IfStatementBodyElseIfClause<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for IfStatementBodyElseIfClause<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, IfStatementBodyElseIfClause, {
             Document::Group(Group::new(vec_in![f.arena;
                 self.elseif.format(f),
@@ -137,11 +122,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for IfColonDelimitedBody<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for IfColonDelimitedBody<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         {
             let node = mago_syntax::cst::Node::IfColonDelimitedBody(self);
             f.enter_node(node);
@@ -197,11 +179,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for IfColonDelimitedBodyElseIfClause<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for IfColonDelimitedBodyElseIfClause<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, IfColonDelimitedBodyElseIfClause, {
             let mut parts = vec_in![f.arena; self.elseif.format(f)];
 
@@ -230,11 +209,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for IfColonDelimitedBodyElseClause<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for IfColonDelimitedBodyElseClause<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, IfColonDelimitedBodyElseClause, {
             let mut parts = vec_in![f.arena; self.r#else.format(f), Document::String(b":")];
 
@@ -254,11 +230,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for DoWhile<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for DoWhile<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, DoWhile, {
             Document::Group(Group::new(vec_in![f.arena;
                 self.r#do.format(f),
@@ -276,11 +249,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for For<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for For<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, For, {
             let mut contents = vec_in![f.arena;
                 self.r#for.format(f),
@@ -288,13 +258,10 @@ where
                 format_token(f, self.left_parenthesis, b"("),
             ];
 
-            fn format_expressions<'arena, A>(
-                f: &mut FormatterState<'_, 'arena, A>,
+            fn format_expressions<'arena>(
+                f: &mut FormatterState<'_, 'arena>,
                 exprs: &'arena [&'arena Expression<'arena>],
-            ) -> Document<'arena, A>
-            where
-                A: Arena,
-            {
+            ) -> Document<'arena> {
                 let Some(first) = exprs.first() else {
                     return Document::empty();
                 };
@@ -340,22 +307,16 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for ForColonDelimitedBody<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for ForColonDelimitedBody<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, ForColonDelimitedBody, {
             print_colon_delimited_body(f, &self.colon, &self.statements, &self.end_for, &self.terminator)
         })
     }
 }
 
-impl<'arena, A> Format<'arena, A> for ForBody<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for ForBody<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, ForBody, {
             match self {
                 ForBody::Statement(s) => {
@@ -369,11 +330,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for Switch<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for Switch<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, Switch, {
             Document::Array(vec_in![f.arena;
                 self.switch.format(f),
@@ -389,11 +347,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for SwitchBody<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for SwitchBody<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, SwitchBody, {
             match self {
                 SwitchBody::BraceDelimited(b) => Document::Array(vec_in![f.arena;
@@ -415,11 +370,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for SwitchColonDelimitedBody<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for SwitchColonDelimitedBody<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, SwitchColonDelimitedBody, {
             let mut contents = vec_in![f.arena; Document::String(b":")];
             for case in &self.cases {
@@ -440,11 +392,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for SwitchBraceDelimitedBody<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for SwitchBraceDelimitedBody<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, SwitchBraceDelimitedBody, {
             print_block_of_nodes(
                 f,
@@ -457,11 +406,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for SwitchCase<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for SwitchCase<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, SwitchCase, {
             match self {
                 SwitchCase::Expression(c) => c.format(f),
@@ -471,13 +417,11 @@ where
     }
 }
 
-fn push_indented_case_statements<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
-    parts: &mut Vec<'arena, Document<'arena, A>, A>,
+fn push_indented_case_statements<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
+    parts: &mut Vec<'arena, Document<'arena>, LocalArena>,
     statements: &'arena Sequence<'arena, Statement<'arena>>,
-) where
-    A: Arena,
-{
+) {
     let mut printed = print_statement_sequence(f, statements);
     if !printed.is_empty() {
         printed.insert(0, Document::Line(Line::hard()));
@@ -486,11 +430,8 @@ fn push_indented_case_statements<'arena, A>(
     }
 }
 
-impl<'arena, A> Format<'arena, A> for SwitchExpressionCase<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for SwitchExpressionCase<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, SwitchExpressionCase, {
             let mut parts = vec_in![f.arena; self.case.format(f), Document::space(), self.expression.format(f), self.separator.format(f)];
 
@@ -501,11 +442,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for SwitchDefaultCase<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for SwitchDefaultCase<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, SwitchDefaultCase, {
             let mut parts = vec_in![f.arena; self.default.format(f), self.separator.format(f)];
             push_indented_case_statements(f, &mut parts, &self.statements);
@@ -515,11 +453,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for SwitchCaseSeparator
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for SwitchCaseSeparator {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, SwitchCaseSeparator, {
             match self {
                 SwitchCaseSeparator::Colon(_) => Document::String(b":"),
@@ -529,11 +464,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for While<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for While<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, While, {
             Document::Array(vec_in![f.arena;
                 self.r#while.format(f),
@@ -549,11 +481,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for WhileBody<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for WhileBody<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, WhileBody, {
             match self {
                 WhileBody::Statement(s) => misc::print_clause(f, s),
@@ -563,22 +492,16 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for WhileColonDelimitedBody<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for WhileColonDelimitedBody<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, WhileColonDelimitedBody, {
             print_colon_delimited_body(f, &self.colon, &self.statements, &self.end_while, &self.terminator)
         })
     }
 }
 
-impl<'arena, A> Format<'arena, A> for Foreach<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for Foreach<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, Foreach, {
             Document::Array(vec_in![f.arena;
                 self.foreach.format(f),
@@ -596,11 +519,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for ForeachTarget<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for ForeachTarget<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, ForeachTarget, {
             match self {
                 ForeachTarget::Value(t) => t.format(f),
@@ -610,20 +530,14 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for ForeachValueTarget<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for ForeachValueTarget<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, ForeachValueTarget, { self.value.format(f) })
     }
 }
 
-impl<'arena, A> Format<'arena, A> for ForeachKeyValueTarget<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for ForeachKeyValueTarget<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, ForeachKeyValueTarget, {
             Document::Group(Group::new(vec_in![f.arena;
                 self.key.format(f),
@@ -636,11 +550,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for ForeachBody<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for ForeachBody<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, ForeachBody, {
             match self {
                 ForeachBody::Statement(s) => misc::print_clause(f, s),
@@ -650,26 +561,20 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for ForeachColonDelimitedBody<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for ForeachColonDelimitedBody<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, ForeachColonDelimitedBody, {
             print_colon_delimited_body(f, &self.colon, &self.statements, &self.end_foreach, &self.terminator)
         })
     }
 }
 
-fn print_jump_statement<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
-    keyword: Document<'arena, A>,
+fn print_jump_statement<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
+    keyword: Document<'arena>,
     level: Option<&'arena Expression<'arena>>,
     terminator: &'arena Terminator<'arena>,
-) -> Document<'arena, A>
-where
-    A: Arena,
-{
+) -> Document<'arena> {
     Document::Group(Group::new(vec_in![f.arena;
         keyword,
         if let Some(level) = level {
@@ -681,11 +586,8 @@ where
     ]))
 }
 
-impl<'arena, A> Format<'arena, A> for Continue<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for Continue<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, Continue, {
             let keyword = self.r#continue.format(f);
 
@@ -694,11 +596,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for Break<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for Break<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, Break, {
             let keyword = self.r#break.format(f);
 

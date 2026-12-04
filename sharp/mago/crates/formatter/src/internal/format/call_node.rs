@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_allocator::vec_in;
 use mago_span::HasSpan;
 use mago_span::Span;
@@ -130,13 +129,10 @@ impl HasSpan for CallLikeNode<'_> {
     }
 }
 
-pub(super) fn print_call_like_node<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
+pub(super) fn print_call_like_node<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
     node: CallLikeNode<'arena>,
-) -> Document<'arena, A>
-where
-    A: Arena,
-{
+) -> Document<'arena> {
     // format the callee-like expression
     let mut parts = match node {
         CallLikeNode::Call(c) => match c {
@@ -158,13 +154,7 @@ where
     Document::Group(Group::new(parts))
 }
 
-fn print_access_call_node<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
-    node: &'arena Call<'arena>,
-) -> Document<'arena, A>
-where
-    A: Arena,
-{
+fn print_access_call_node<'arena>(f: &mut FormatterState<'_, 'arena>, node: &'arena Call<'arena>) -> Document<'arena> {
     let (base, operator, operator_str, selector) = match node {
         Call::Method(method_call) => (&method_call.object, method_call.arrow, b"->" as &[u8], &method_call.method),
         Call::NullSafeMethod(null_safe_method_call) => (

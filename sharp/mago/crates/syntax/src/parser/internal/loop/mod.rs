@@ -10,7 +10,6 @@ use crate::cst::cst::Statement;
 use crate::cst::cst::While;
 use crate::error::ParseError;
 use crate::parser::Parser;
-use mago_allocator::prelude::*;
 
 pub mod do_while;
 pub mod r#for;
@@ -18,10 +17,7 @@ pub mod for_of;
 pub mod foreach;
 pub mod r#while;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     /// Parses a PHP# loop written with its name, as `orders: for (const order of this.orders) { … }`, spec section 17.
     pub(crate) fn parse_named_loop(&mut self) -> Result<Statement<'arena>, ParseError<'arena>> {
         let label = Some(self.parse_label()?);

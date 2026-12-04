@@ -3,12 +3,8 @@ use crate::cst::r#type::PositedType;
 use crate::cst::r#type::Type;
 use crate::error::ParseError;
 use crate::parser::PHPDocParser;
-use mago_allocator::Arena;
 
-impl<'arena, A> PHPDocParser<'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> PHPDocParser<'arena> {
     pub(crate) fn parse_negated_type(&mut self) -> Result<Type<'arena>, ParseError> {
         let minus = self.stream.consume_span()?;
         let operand = self.parse_primary_type()?;

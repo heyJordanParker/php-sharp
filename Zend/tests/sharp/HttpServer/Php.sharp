@@ -34,4 +34,22 @@ public static class Php
 
     [Import("sleep")]
     public static int sleep(int seconds);
+
+    [Import("session_start")]
+    public static bool sessionStart();
+
+    [Import("session_id")]
+    public static string|bool sessionId();
+
+    [Import("putenv")]
+    public static bool putEnvironment(string assignment);
+
+    [Import("getenv")]
+    public static string|bool environment(string name);
+
+    [Import("ignore_user_abort")]
+    public static int ignoreUserAbort(bool ignore);
+
+    [Import("connection_aborted")]
+    public static int aborted();
 }

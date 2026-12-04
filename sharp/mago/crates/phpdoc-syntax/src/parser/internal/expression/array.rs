@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_span::Span;
 use mago_syntax_core::cst::TokenSeparatedSequence;
 
@@ -10,10 +9,7 @@ use crate::error::ParseError;
 use crate::parser::PHPDocParser;
 use crate::token::TokenKind;
 
-impl<'arena, A> PHPDocParser<'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> PHPDocParser<'arena> {
     pub(crate) fn parse_bracket_array_constant(&mut self) -> Result<ConstantExpression<'arena>, ParseError> {
         let left_delimiter = self.stream.consume_span()?;
 

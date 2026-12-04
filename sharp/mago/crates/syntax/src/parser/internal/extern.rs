@@ -1,5 +1,3 @@
-use mago_allocator::prelude::*;
-
 use crate::T;
 use crate::cst::cst::AttributeList;
 use crate::cst::cst::Extern;
@@ -10,10 +8,7 @@ use crate::cst::sequence::TokenSeparatedSequence;
 use crate::error::ParseError;
 use crate::parser::Parser;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     /// Parses a PHP# `extern` declaration after its `attribute_lists`: `extern`, `event` when the class is an event, its
     /// target, a bare name or `Class.member`, then an optional `uses` clause. A stated signature writes its return type
     /// before the target and its parameters after it, and a generic class's type parameters between the class and the

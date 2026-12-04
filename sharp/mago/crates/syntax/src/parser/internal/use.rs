@@ -1,4 +1,3 @@
-use mago_allocator::prelude::*;
 use mago_database::file::HasFileId;
 use mago_span::HasSpan;
 
@@ -17,10 +16,7 @@ use crate::cst::sequence::TokenSeparatedSequence;
 use crate::error::ParseError;
 use crate::parser::Parser;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     pub(crate) fn parse_use(&mut self) -> Result<Use<'arena>, ParseError<'arena>> {
         Ok(Use {
             r#use: self.expect_php_keyword(T!["use"])?,

@@ -12,7 +12,7 @@
 
 use std::borrow::Cow;
 
-use mago_allocator::Arena;
+use mago_allocator::LocalArena;
 
 use mago_database::file::File;
 use mago_php_version::PHPVersion;
@@ -43,21 +43,14 @@ const FORMAT_IGNORE_MARKERS: [&[u8]; 2] = [b"@mago-format-ignore", b"@mago-forma
 /// the source code into an Concrete Syntax Tree (CST) to printing a well-formatted
 /// string representation. It is configured with a specific PHP version, formatting
 /// settings, and a string interner.
-#[derive(Debug)]
-pub struct Formatter<'arena, A>
-where
-    A: Arena,
-{
-    arena: &'arena A,
+pub struct Formatter<'arena> {
+    arena: &'arena LocalArena,
     php_version: PHPVersion,
     settings: FormatSettings,
     parser_settings: ParserSettings,
 }
 
-impl<'arena, A> Formatter<'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Formatter<'arena> {
     /// Creates a new `Formatter` with the specified configuration.
     ///
     /// # Arguments
@@ -65,7 +58,7 @@ where
     /// * `arena` - A reference to an arena for memory allocation.
     /// * `php_version` - The target PHP version for formatting.
     /// * `settings` - The formatting settings to use.
-    pub fn new(arena: &'arena A, php_version: PHPVersion, settings: FormatSettings) -> Self {
+    pub fn new(arena: &'arena LocalArena, php_version: PHPVersion, settings: FormatSettings) -> Self {
         Self { arena, php_version, settings, parser_settings: ParserSettings::default() }
     }
 
@@ -135,7 +128,7 @@ where
     /// This is a separate step from printing, allowing for potential inspection or
     /// manipulation of the layout before rendering.
     #[must_use]
-    pub fn build(&self, file: &File, program: &'arena Program<'arena>) -> Document<'arena, A> {
+    pub fn build(&self, file: &File, program: &'arena Program<'arena>) -> Document<'arena> {
         // Check for format-ignore directive in comments
         if has_format_ignore_comment(program) {
             return Document::String(program.source_text);
@@ -158,7 +151,7 @@ where
     /// # Returns
     ///
     /// A formatted string representation of the document.
-    pub fn print(&self, document: Document<'arena, A>, capacity_hint: Option<usize>) -> &'arena [u8] {
+    pub fn print(&self, document: Document<'arena>, capacity_hint: Option<usize>) -> &'arena [u8] {
         Printer::new(self.arena, document, capacity_hint.unwrap_or(0), self.settings).build()
     }
 }

@@ -1,14 +1,9 @@
-use mago_allocator::prelude::*;
-
 use crate::T;
 use crate::cst::cst::Emit;
 use crate::error::ParseError;
 use crate::parser::Parser;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     /// Whether a PHP# `emit` statement starts here. Spec section 2 reserves `emit`, so in a `.sharp` file it always
     /// starts one at the start of a statement, as in `emit new OrderPaid(…);` and `emit(paid);`. Plain PHP keeps
     /// `emit` a name.

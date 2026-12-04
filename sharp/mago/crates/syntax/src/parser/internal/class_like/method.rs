@@ -28,10 +28,7 @@ use mago_allocator::prelude::*;
 use mago_span::HasSpan;
 use mago_span::Span;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     pub(crate) fn parse_method_with_attributes_and_modifiers(
         &mut self,
         attributes: Sequence<'arena, AttributeList<'arena>>,

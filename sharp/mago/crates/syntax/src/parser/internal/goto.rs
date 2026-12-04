@@ -3,12 +3,8 @@ use crate::cst::cst::Goto;
 use crate::cst::cst::Label;
 use crate::error::ParseError;
 use crate::parser::Parser;
-use mago_allocator::prelude::*;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     pub(crate) fn parse_goto(&mut self) -> Result<Goto<'arena>, ParseError<'arena>> {
         Ok(Goto {
             goto: self.expect_keyword(T!["goto"])?,

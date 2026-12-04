@@ -502,6 +502,115 @@ fn a_malformed_request_gets_400_and_the_connection_closes() {
     assert!(closed(&mut reader), "the connection stays open");
 }
 
+/// The front controller starts a session before it reads `$_COOKIE`, and the session takes the id the cookie names.
+#[test]
+fn a_session_finds_its_cookie_when_the_app_reads_no_cookie_first() {
+    let server = Server::start();
+
+    let reply = server.get("/?do=session", &[("Cookie", "PHPSESSID=kept0session0id")]);
+
+    assert_eq!((reply.status, reply.body.as_str()), (200, "session: kept0session0iddisposed\n"));
+}
+
+/// `ada:lovelace` in a Basic `Authorization` header.
+#[test]
+fn basic_credentials_reach_php_auth_user() {
+    let server = Server::start();
+
+    let reply = server.get("/?do=auth", &[("Authorization", "Basic YWRhOmxvdmVsYWNl")]);
+    let none = server.get("/?do=auth", &[]);
+
+    assert_eq!(reply.body, "user: ada, password: lovelace, type: Basicdisposed\n");
+    assert_eq!(none.body, "user: -, password: -, type: -disposed\n");
+}
+
+#[test]
+fn server_port_is_the_listeners() {
+    let server = Server::start();
+    let port = server.address.rsplit(':').next().expect("the address ends with its port");
+
+    let reply = server.get("/?do=port", &[]);
+
+    assert_eq!(reply.body, format!("port: {port}disposed\n"));
+}
+
+/// The first request puts a variable in the environment, and the next one, on whichever worker, finds none.
+#[test]
+fn a_putenv_ends_with_its_request() {
+    let server = Server::start();
+
+    let replies = server.get_each(&["/?do=putenv", "/?do=getenv"]);
+
+    assert_eq!(replies[0].body, "env: setdisposed\n");
+    assert_eq!(replies[1].body, "env: -disposed\n");
+}
+
+/// The client reads the response's head and leaves. The front controller, with `ignore_user_abort(true)`, sends the head,
+/// waits on a GET of `/sent` to a port of the test's, which the test answers once the client left, then writes and
+/// flushes a byte at a time until `connection_aborted()` reads 1. It reports what it read by a GET of `/<what it read>`
+/// on the same port. The test waits for each GET 30 s at most.
+#[test]
+fn a_client_that_leaves_aborts_its_request() {
+    assert_eq!(leave_during("abort"), "/1", "connection_aborted() read");
+}
+
+/// The client reads the response's head and nothing more, while the front controller writes and flushes 20 MiB, far
+/// past what the socket takes, before its GET of `/sent`. Then the client leaves, and the front controller flushes 256
+/// KiB at a time until `connection_aborted()` reads 1, or 50 times, and reports what it read.
+#[test]
+fn a_client_that_leaves_a_full_socket_aborts_its_request() {
+    assert_eq!(leave_during("fill"), "/1", "connection_aborted() read");
+}
+
+/// Sends a GET of `action` to the front controller, reads the response's head, and leaves once the front controller
+/// reports it sent what it sends first. Gives the path of the front controller's last report.
+fn leave_during(action: &str) -> String {
+    let server = Server::start();
+    let reports = std::net::TcpListener::bind("127.0.0.1:0").expect("the test's port for the reports");
+    let port = reports.local_addr().expect("the port's address").port();
+    let (lines, received) = mpsc::channel();
+    let (answer, answered) = mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        for _ in 0..2 {
+            let (stream, _) = reports.accept().expect("the front controller reports");
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("the report's request line");
+            let _ = lines.send(line);
+            let _ = answered.recv();
+            let _ = reader.get_mut().write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+        }
+    });
+
+    let mut client =
+        send(&server, format!("GET /?do={action}&report={port} HTTP/1.1\r\nHost: localhost\r\n\r\n").as_bytes());
+    let (status, _) = read_head(&mut client);
+    let sent = received.recv_timeout(Duration::from_secs(30)).expect("the front controller sent within 30 s");
+    drop(client);
+    answer.send(()).expect("the report thread waits");
+    let report = received.recv_timeout(Duration::from_secs(30)).expect("the front controller reported within 30 s");
+    let _ = answer.send(());
+
+    assert_eq!(status, 200);
+    assert_eq!(sent.split(' ').nth(1), Some("/sent"));
+    report.split(' ').nth(1).expect("the report's path").to_owned()
+}
+
+/// Each request counts its worker's visits in a global, which a worker keeps, reads `precision` and `date.timezone`,
+/// then sets both. More requests than workers make some worker serve a second, and every request reads what the first
+/// did.
+#[test]
+fn a_requests_ini_settings_end_with_it() {
+    let server = Server::start();
+    let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+
+    let bodies: Vec<String> = (0..=workers).map(|_| server.get("/?do=settings", &[]).body).collect();
+
+    let settings = |body: &str| body.split_once(": ").map(|(_, settings)| settings.to_owned());
+    assert!(bodies.iter().any(|body| !body.starts_with("visit 1:")), "{bodies:?}");
+    assert!(bodies.iter().all(|body| settings(body) == settings(&bodies[0])), "{bodies:?}");
+}
+
 #[test]
 fn every_response_carries_a_date() {
     let server = Server::start();

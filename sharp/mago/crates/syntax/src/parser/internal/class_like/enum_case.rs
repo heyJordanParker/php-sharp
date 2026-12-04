@@ -12,12 +12,8 @@ use crate::cst::cst::Modifier;
 use crate::cst::sequence::Sequence;
 use crate::error::ParseError;
 use crate::parser::Parser;
-use mago_allocator::prelude::*;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     pub(crate) fn parse_enum_case_with_attributes(
         &mut self,
         attributes: Sequence<'arena, AttributeList<'arena>>,

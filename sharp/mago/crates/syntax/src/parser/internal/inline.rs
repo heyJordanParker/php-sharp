@@ -3,12 +3,8 @@ use crate::cst::cst::Inline;
 use crate::cst::cst::InlineKind;
 use crate::error::ParseError;
 use crate::parser::Parser;
-use mago_allocator::prelude::*;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     pub(crate) fn parse_inline(&mut self) -> Result<Inline<'arena>, ParseError<'arena>> {
         let token = self.expect_one_of_keyword(T![InlineText, InlineShebang])?;
 

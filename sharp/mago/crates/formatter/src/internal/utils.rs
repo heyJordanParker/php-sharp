@@ -1,5 +1,5 @@
-use mago_allocator::Arena;
 use mago_allocator::CollectIn;
+use mago_allocator::LocalArena;
 use mago_allocator::vec::Vec;
 use mago_syntax::cst::Argument;
 use mago_syntax::cst::ArgumentList;
@@ -38,10 +38,7 @@ use super::format::call_arguments::should_expand_first_arg;
 use super::format::call_arguments::should_expand_last_arg;
 
 #[inline]
-pub fn spaces<A>(arena: &A, count: usize) -> &[u8]
-where
-    A: Arena,
-{
+pub fn spaces(arena: &LocalArena, count: usize) -> &[u8] {
     let mut spaces = Vec::with_capacity_in(count, arena);
     spaces.resize(count, b' ');
     spaces.leak()
@@ -97,10 +94,7 @@ pub fn get_left_side<'arena>(expression: &'arena Expression<'arena>) -> Option<&
 }
 
 #[inline]
-pub fn is_at_call_like_expression<A>(f: &FormatterState<'_, '_, A>) -> bool
-where
-    A: Arena,
-{
+pub fn is_at_call_like_expression(f: &FormatterState<'_, '_>) -> bool {
     let Some(grant_parent) = f.grandparent_node() else {
         return false;
     };
@@ -127,10 +121,7 @@ pub fn unwrap_parenthesized<'ast, 'arena>(mut expression: &'ast Expression<'aren
 }
 
 #[inline]
-pub fn is_at_callee<A>(f: &FormatterState<'_, '_, A>) -> bool
-where
-    A: Arena,
-{
+pub fn is_at_callee(f: &FormatterState<'_, '_>) -> bool {
     let Node::Expression(expression) = f.parent_node() else {
         return false;
     };
@@ -152,11 +143,8 @@ where
 }
 
 #[inline]
-pub fn will_break<'arena, A>(document: &'arena Document<'arena, A>) -> bool
-where
-    A: Arena,
-{
-    let check_array = |array: &Vec<'arena, Document<'arena, A>, A>| array.iter().rev().any(|doc| will_break(doc));
+pub fn will_break<'arena>(document: &'arena Document<'arena>) -> bool {
+    let check_array = |array: &Vec<'arena, Document<'arena>, LocalArena>| array.iter().rev().any(|doc| will_break(doc));
 
     match document {
         Document::BreakParent => true,
@@ -205,15 +193,12 @@ pub(crate) fn split_any_newline(text: &[u8]) -> impl Iterator<Item = &[u8]> {
 }
 
 #[inline]
-pub fn replace_end_of_line<'arena, A>(
-    f: &FormatterState<'_, 'arena, A>,
-    document: Document<'arena, A>,
+pub fn replace_end_of_line<'arena>(
+    f: &FormatterState<'_, 'arena>,
+    document: Document<'arena>,
     replacement: Separator,
     halted_compilation: bool,
-) -> Document<'arena, A>
-where
-    A: Arena,
-{
+) -> Document<'arena> {
     let Document::String(text) = document else {
         return document;
     };
@@ -225,20 +210,17 @@ where
 
     Document::Array(Document::join(
         f.arena,
-        split_any_newline(text).map(Document::String).collect_in::<Vec<'arena, _, A>>(f.arena),
+        split_any_newline(text).map(Document::String).collect_in::<Vec<'arena, _, LocalArena>>(f.arena),
         replacement,
     ))
 }
 
 #[inline]
-pub fn could_expand_value<'arena, A>(
-    f: &FormatterState<'_, 'arena, A>,
+pub fn could_expand_value<'arena>(
+    f: &FormatterState<'_, 'arena>,
     value: &'arena Expression<'arena>,
     nested_args: bool,
-) -> bool
-where
-    A: Arena,
-{
+) -> bool {
     match value {
         Expression::Array(expr) => {
             // If empty, we can't expand it.

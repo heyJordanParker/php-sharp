@@ -4,10 +4,7 @@ use crate::error::ParseError;
 use crate::parser::Parser;
 use mago_allocator::prelude::*;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     pub(crate) fn parse_do_while(&mut self) -> Result<DoWhile<'arena>, ParseError<'arena>> {
         Ok(DoWhile {
             label: None,

@@ -2,6 +2,7 @@ use mago_allocator::vec_in;
 use std::cell::RefCell;
 
 use mago_allocator::Arena;
+use mago_allocator::LocalArena;
 use mago_allocator::vec::Vec;
 
 use crate::document::group::GroupIdentifier;
@@ -9,21 +10,18 @@ use crate::document::group::GroupIdentifier;
 pub mod group;
 
 #[derive(Debug, Eq, PartialEq, PartialOrd, Ord)]
-pub enum Document<'arena, A>
-where
-    A: Arena,
-{
+pub enum Document<'arena> {
     String(&'arena [u8]),
-    Array(Vec<'arena, Document<'arena, A>, A>),
+    Array(Vec<'arena, Document<'arena>, LocalArena>),
     /// Increase the level of indentation.
-    Indent(Vec<'arena, Document<'arena, A>, A>),
-    IndentIfBreak(IndentIfBreak<'arena, A>),
+    Indent(Vec<'arena, Document<'arena>, LocalArena>),
+    IndentIfBreak(IndentIfBreak<'arena>),
     /// Mark a group of items which the printer should try to fit on one line.
     /// This is the basic command to tell the printer when to break.
     /// Groups are usually nested, and the printer will try to fit everything on one line,
     /// but if it doesn't fit it will break the outermost group first and try again.
     /// It will continue breaking groups until everything fits (or there are no more groups to break).
-    Group(Group<'arena, A>),
+    Group(Group<'arena>),
     /// Specify a line break.
     /// If an expression fits on one line, the line break will be replaced with a space.
     /// Line breaks always indent the next line with the current level of indentation.
@@ -31,16 +29,16 @@ where
     /// This is used to implement trailing comments.
     /// It's not practical to constantly check where the line ends to avoid accidentally printing some code at the end of a comment.
     /// `lineSuffix` buffers docs passed to it and flushes them before any new line.
-    LineSuffix(Vec<'arena, Document<'arena, A>, A>),
+    LineSuffix(Vec<'arena, Document<'arena>, LocalArena>),
     LineSuffixBoundary,
     /// Print something if the current `group` or the current element of `fill` breaks and something else if it doesn't.
-    IfBreak(IfBreak<'arena, A>),
+    IfBreak(IfBreak<'arena>),
     /// This is an alternative type of group which behaves like text layout:
     /// it's going to add a break whenever the next element doesn't fit in the line anymore.
     /// The difference with `group` is that it's not going to break all the separators, just the ones that are at the end of lines.
     /// Include this anywhere to force all parent groups to break.
     BreakParent,
-    Align(Align<'arena, A>),
+    Align(Align<'arena>),
     /// Trim all newlines from the end of the document.
     Trim(Trim),
     /// Do not perform any trimming before printing the next document.
@@ -49,12 +47,9 @@ where
 }
 
 #[derive(Debug, Eq, PartialEq, PartialOrd, Ord)]
-pub struct Align<'arena, A>
-where
-    A: Arena,
-{
+pub struct Align<'arena> {
     pub alignment: &'arena [u8],
-    pub contents: Vec<'arena, Document<'arena, A>, A>,
+    pub contents: Vec<'arena, Document<'arena>, LocalArena>,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, PartialOrd, Ord)]
@@ -92,32 +87,23 @@ pub enum BreakMode {
 }
 
 #[derive(Debug, Eq, PartialEq, PartialOrd, Ord)]
-pub struct Group<'arena, A>
-where
-    A: Arena,
-{
-    pub contents: Vec<'arena, Document<'arena, A>, A>,
+pub struct Group<'arena> {
+    pub contents: Vec<'arena, Document<'arena>, LocalArena>,
     pub break_mode: RefCell<BreakMode>,
-    pub expanded_states: Option<Vec<'arena, Document<'arena, A>, A>>,
+    pub expanded_states: Option<Vec<'arena, Document<'arena>, LocalArena>>,
     pub id: Option<GroupIdentifier>,
 }
 
 #[derive(Debug, Eq, PartialEq, PartialOrd, Ord)]
-pub struct IndentIfBreak<'arena, A>
-where
-    A: Arena,
-{
+pub struct IndentIfBreak<'arena> {
     pub group_id: GroupIdentifier,
-    pub contents: Vec<'arena, Document<'arena, A>, A>,
+    pub contents: Vec<'arena, Document<'arena>, LocalArena>,
 }
 
 #[derive(Debug, Eq, PartialEq, PartialOrd, Ord, Copy, Clone)]
-pub struct IfBreak<'arena, A>
-where
-    A: Arena,
-{
-    pub break_contents: &'arena Document<'arena, A>,
-    pub flat_content: &'arena Document<'arena, A>,
+pub struct IfBreak<'arena> {
+    pub break_contents: &'arena Document<'arena>,
+    pub flat_content: &'arena Document<'arena>,
     pub group_id: Option<GroupIdentifier>,
 }
 
@@ -161,19 +147,16 @@ impl Space {
     }
 }
 
-impl<'arena, A> Group<'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Group<'arena> {
     #[must_use]
-    pub fn new(contents: Vec<'arena, Document<'arena, A>, A>) -> Self {
+    pub fn new(contents: Vec<'arena, Document<'arena>, LocalArena>) -> Self {
         Self { contents, break_mode: RefCell::new(BreakMode::Auto), id: None, expanded_states: None }
     }
 
     #[must_use]
     pub fn conditional(
-        contents: Vec<'arena, Document<'arena, A>, A>,
-        expanded_states: Vec<'arena, Document<'arena, A>, A>,
+        contents: Vec<'arena, Document<'arena>, LocalArena>,
+        expanded_states: Vec<'arena, Document<'arena>, LocalArena>,
     ) -> Self {
         Self { contents, break_mode: RefCell::new(BreakMode::Auto), id: None, expanded_states: Some(expanded_states) }
     }
@@ -191,25 +174,19 @@ where
     }
 }
 
-impl<'arena, A> IndentIfBreak<'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> IndentIfBreak<'arena> {
     #[must_use]
-    pub fn new(group_id: GroupIdentifier, contents: Vec<'arena, Document<'arena, A>, A>) -> Self {
+    pub fn new(group_id: GroupIdentifier, contents: Vec<'arena, Document<'arena>, LocalArena>) -> Self {
         Self { group_id, contents }
     }
 }
 
-impl<'arena, A> IfBreak<'arena, A>
-where
-    A: Arena,
-{
-    pub fn new(arena: &'arena A, break_contents: Document<'arena, A>, flat_content: Document<'arena, A>) -> Self {
+impl<'arena> IfBreak<'arena> {
+    pub fn new(arena: &'arena LocalArena, break_contents: Document<'arena>, flat_content: Document<'arena>) -> Self {
         Self { break_contents: arena.alloc(break_contents), flat_content: arena.alloc(flat_content), group_id: None }
     }
 
-    pub fn then(arena: &'arena A, break_contents: Document<'arena, A>) -> Self {
+    pub fn then(arena: &'arena LocalArena, break_contents: Document<'arena>) -> Self {
         Self {
             break_contents: arena.alloc(break_contents),
             flat_content: arena.alloc(Document::empty()),
@@ -224,25 +201,22 @@ where
     }
 }
 
-impl<'arena, A> Document<'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Document<'arena> {
     #[inline]
     #[must_use]
-    pub fn empty() -> Document<'arena, A> {
+    pub fn empty() -> Document<'arena> {
         Document::String(b"")
     }
 
     #[inline]
     #[must_use]
-    pub fn space() -> Document<'arena, A> {
+    pub fn space() -> Document<'arena> {
         Document::Space(Space { soft: false })
     }
 
     #[inline]
     #[must_use]
-    pub fn soft_space() -> Document<'arena, A> {
+    pub fn soft_space() -> Document<'arena> {
         Document::Space(Space { soft: true })
     }
 
@@ -252,7 +226,7 @@ where
 
     pub fn any<F>(&self, predicate: F) -> bool
     where
-        F: Fn(&Document<'arena, A>) -> bool,
+        F: Fn(&Document<'arena>) -> bool,
     {
         if predicate(self) {
             return true;
@@ -271,10 +245,10 @@ where
     }
 
     pub fn join(
-        arena: &'arena A,
-        documents: impl IntoIterator<Item = Document<'arena, A>>,
+        arena: &'arena LocalArena,
+        documents: impl IntoIterator<Item = Document<'arena>>,
         separator: Separator,
-    ) -> Vec<'arena, Document<'arena, A>, A> {
+    ) -> Vec<'arena, Document<'arena>, LocalArena> {
         let mut parts = vec_in![arena];
         for (i, document) in documents.into_iter().enumerate() {
             if i != 0 {
@@ -302,13 +276,10 @@ where
 }
 
 /// Recursively clones a `Vec` of `Document`s into the given arena.
-pub fn clone_vec_in_arena<'arena, A>(
-    arena: &'arena A,
-    source_vec: &Vec<'arena, Document<'arena, A>, A>,
-) -> Vec<'arena, Document<'arena, A>, A>
-where
-    A: Arena,
-{
+pub fn clone_vec_in_arena<'arena>(
+    arena: &'arena LocalArena,
+    source_vec: &Vec<'arena, Document<'arena>, LocalArena>,
+) -> Vec<'arena, Document<'arena>, LocalArena> {
     let mut new_vec = Vec::with_capacity_in(source_vec.len(), arena);
     new_vec.extend(source_vec.iter().map(|d| clone_in_arena(arena, d)));
     new_vec
@@ -319,10 +290,7 @@ where
 /// This function is necessary because the arena `Box` does not implement `Clone`.
 /// It manually reconstructs the entire `Document` tree, allocating new `Vec`s and
 /// `Box`es in the provided `arena` to create a fully independent copy.
-pub fn clone_in_arena<'arena, A>(arena: &'arena A, document: &Document<'arena, A>) -> Document<'arena, A>
-where
-    A: Arena,
-{
+pub fn clone_in_arena<'arena>(arena: &'arena LocalArena, document: &Document<'arena>) -> Document<'arena> {
     match document {
         // Trivial `Copy` cases
         Document::String(s) => Document::String(s),

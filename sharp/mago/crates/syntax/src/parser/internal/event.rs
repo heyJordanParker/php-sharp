@@ -1,4 +1,3 @@
-use mago_allocator::prelude::*;
 use mago_span::HasSpan;
 
 use crate::T;
@@ -9,10 +8,7 @@ use crate::cst::sequence::Sequence;
 use crate::error::ParseError;
 use crate::parser::Parser;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     /// Whether a PHP# event starts here: `event`, a name and `(`, or the `<` of type parameters. The name may be a
     /// reserved word, as a class's may, and the checks refuse it there. Everywhere else `event` is a name, such as a
     /// local `event`, a call `event(x)` or an operand `event is (Paid)`.

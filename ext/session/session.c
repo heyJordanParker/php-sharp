@@ -1565,6 +1565,16 @@ static bool should_invalidate_session_for_external_referer(void)
 	return strstr(Z_STRVAL_P(referer_data), PS(extern_referer_chk)) == NULL;
 }
 
+/* The superglobal `name` of the request, built first under a SAPI that builds it only when code first reads it, as
+ * php-http does, as zend_is_auto_global builds one for code that names it. Under the other SAPIs it is built already,
+ * and the build returns at once. */
+static zval *php_session_find_global(const char *name, size_t name_len)
+{
+	zend_is_auto_global_str(name, name_len);
+
+	return zend_hash_str_find(&EG(symbol_table), name, name_len);
+}
+
 static void try_find_session_id_in_global(const char *global_name, size_t global_name_len)
 {
 	zval *global_data, *potential_session_id;
@@ -1573,7 +1583,7 @@ static void try_find_session_id_in_global(const char *global_name, size_t global
 		return;
 	}
 
-	global_data = zend_hash_str_find(&EG(symbol_table), global_name, global_name_len);
+	global_data = php_session_find_global(global_name, global_name_len);
 	if (!global_data) {
 		return;
 	}
@@ -1618,7 +1628,7 @@ static void try_find_session_id_in_cookies(void)
 		return;
 	}
 
-	cookie_data = zend_hash_str_find(&EG(symbol_table), ZEND_STRL("_COOKIE"));
+	cookie_data = php_session_find_global(ZEND_STRL("_COOKIE"));
 	if (!cookie_data) {
 		return;
 	}
@@ -1710,7 +1720,7 @@ PHPAPI zend_result php_session_reset_id(void)
 	if (APPLY_TRANS_SID) {
 		apply_trans_sid = 1;
 		if (PS(use_cookies) &&
-			(data = zend_hash_str_find(&EG(symbol_table), ZEND_STRL("_COOKIE")))) {
+			(data = php_session_find_global(ZEND_STRL("_COOKIE")))) {
 			ZVAL_DEREF(data);
 			if (Z_TYPE_P(data) == IS_ARRAY &&
 				(potential_session_id = zend_hash_find(Z_ARRVAL_P(data), PS(session_name)))) {

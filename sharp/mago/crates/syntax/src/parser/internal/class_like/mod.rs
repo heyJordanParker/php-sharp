@@ -28,10 +28,7 @@ pub mod method;
 pub mod property;
 pub mod trait_use;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     /// A class-like's members up to its `}`. A member that fails to parse is reported and skipped, so the rest still
     /// parse. `members_of` names the owner in the messages, as `A class` or `An enum`, `name` is its name, `None` for
     /// an anonymous class, and `type_parameters_of` the type parameters it declares, as `T` or `TKey, TValue`.

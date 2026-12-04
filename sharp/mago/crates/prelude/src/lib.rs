@@ -12,7 +12,7 @@
 //!
 //! 2.  **At Runtime:** every reader calls `Prelude::decode()` on [`ENCODED`] to reconstruct the prelude in memory.
 //!
-//! The `build` feature gives the crate's own test and bench `Prelude::build()`, the analysis the build script runs.
+//! The `build` feature gives the crate's bench `Prelude::build()`, the analysis the build script runs.
 
 #[cfg(feature = "serde")]
 use bincode::config::standard;
@@ -73,8 +73,7 @@ impl Prelude {
 
     /// (Builder-only) Builds the prelude by parsing and analyzing all embedded PHP stub files.
     ///
-    /// This is the analysis the crate's build script runs, which the crate's own test and bench run with the `build`
-    /// feature.
+    /// This is the analysis the crate's build script runs, which the crate's bench runs with the `build` feature.
     #[cfg(feature = "build")]
     #[must_use]
     pub fn build() -> Self {

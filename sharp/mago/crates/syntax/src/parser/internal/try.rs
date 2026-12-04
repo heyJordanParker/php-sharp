@@ -5,12 +5,8 @@ use crate::cst::cst::TryFinallyClause;
 use crate::cst::sequence::Sequence;
 use crate::error::ParseError;
 use crate::parser::Parser;
-use mago_allocator::prelude::*;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     pub(crate) fn parse_try(&mut self) -> Result<Try<'arena>, ParseError<'arena>> {
         Ok(Try {
             r#try: self.expect_keyword(T!["try"])?,

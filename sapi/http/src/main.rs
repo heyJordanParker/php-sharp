@@ -20,6 +20,7 @@ use std::ops::Range;
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::process::ExitCode;
 use std::ptr::null_mut;
+use std::sync::Arc;
 
 use http::StatusCode;
 use socket2::{Domain, Socket, Type};
@@ -68,6 +69,7 @@ struct HttpRequest {
     server_protocol: *const c_char,
     remote_addr: *const c_char,
     remote_port: *const c_char,
+    server_port: *const c_char,
     field_count: usize,
     fields: *const Field,
     content_type: Slice,
@@ -92,10 +94,11 @@ unsafe extern "C" {
     fn http_response_free();
 }
 
-/// The peer of one connection, as `$_SERVER` holds it.
+/// The peer of one connection, and the port of the listener that accepted it, as `$_SERVER` holds them.
 struct Peer {
     remote_addr: CString,
     remote_port: CString,
+    server_port: Arc<CStr>,
 }
 
 /// The response the worker's current request writes: the connection's socket, how its head frames it, and the bytes its
@@ -115,6 +118,8 @@ struct Writing {
     out: Vec<u8>,
     /// The bytes an earlier write left unsent, which every later write goes behind.
     queued: Vec<u8>,
+    /// Whether a write found the client gone, after which nothing more is written and the connection ends.
+    gone: bool,
 }
 
 thread_local! {
@@ -129,6 +134,7 @@ thread_local! {
             head_sent: false,
             out: Vec::new(),
             queued: Vec::new(),
+            gone: false,
         })
     };
     /// The second the worker last wrote a `date` header in, and its text.
@@ -278,31 +284,54 @@ fn chunk(out: &mut Vec<u8>, data: &[u8]) {
     }
 }
 
-/// Writes `writing.out`, then `extra`, to the connection's socket with non-blocking writes, behind any queued bytes.
-/// What the socket doesn't take joins the queue, which the connection writes once the request ends.
+/// Writes the queued bytes, then `writing.out`, then `extra`, to the connection's socket with non-blocking writes, as
+/// far as the socket takes them. What a full socket doesn't take stays queued, which the next send or the connection,
+/// once the request ends, writes. A write that fails any other way finds the client gone: the rest is dropped, nothing
+/// more is written, and the connection ends after the request.
 fn send(writing: &mut Writing, extra: &[u8]) {
-    let Writing { socket, out, queued, .. } = writing;
-    for bytes in [&out[..], extra] {
-        let mut written = 0;
-        if queued.is_empty() {
-            // SAFETY: the connection holds the socket open while its request runs, and ManuallyDrop never closes it.
-            let mut stream = ManuallyDrop::new(unsafe { std::net::TcpStream::from_raw_fd(*socket) });
-            while written < bytes.len() {
-                match stream.write(&bytes[written..]) {
-                    Ok(0) => break,
-                    Ok(count) => written += count,
-                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                    Err(_) => break,
-                }
+    let Writing { socket, out, queued, gone, keep_alive, .. } = writing;
+    if !*gone {
+        // SAFETY: the connection holds the socket open while its request runs, and ManuallyDrop never closes it.
+        let mut stream = ManuallyDrop::new(unsafe { std::net::TcpStream::from_raw_fd(*socket) });
+        let drained = write_some(&mut stream, queued);
+        *gone = drained.is_none();
+        queued.drain(..drained.unwrap_or(0));
+        for bytes in [&out[..], extra] {
+            if *gone {
+                break;
+            }
+            match if queued.is_empty() { write_some(&mut stream, bytes) } else { Some(0) } {
+                Some(written) => queued.extend_from_slice(&bytes[written..]),
+                None => *gone = true,
             }
         }
-        queued.extend_from_slice(&bytes[written..]);
+    }
+    if *gone {
+        *keep_alive = false;
+        queued.clear();
     }
     out.clear();
 }
 
+/// Writes `bytes` to `stream` until the socket is full, and gives how many it took, or `None` once a write fails any
+/// other way.
+fn write_some(stream: &mut std::net::TcpStream, bytes: &[u8]) -> Option<usize> {
+    let mut written = 0;
+    while written < bytes.len() {
+        match stream.write(&bytes[written..]) {
+            Ok(0) => break,
+            Ok(count) => written += count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(_) => return None,
+        }
+    }
+    Some(written)
+}
+
 /// http_sapi.c's flush, with the response's status, header lines and what the request wrote since its last flush: the
 /// head on the first flush, framed for a body that goes on, then those bytes as one chunk, written to the socket at once.
+/// Gives whether a write found the client gone.
 #[unsafe(no_mangle)]
 extern "C" fn http_connection_flush(
     status_code: c_int,
@@ -310,14 +339,14 @@ extern "C" fn http_connection_flush(
     headers_len: usize,
     body: *const u8,
     body_len: usize,
-) {
+) -> bool {
     // SAFETY: http_sapi.c passes its buffers with their lengths, for the call alone.
     let (headers, body) =
         unsafe { (std::slice::from_raw_parts(headers, headers_len), std::slice::from_raw_parts(body, body_len)) };
     WRITING.with(|writing| {
         let mut writing = writing.borrow_mut();
         if writing.socket < 0 {
-            return;
+            return false;
         }
         let status = status(status_code);
         let without_body = writing.head_only || bodiless(status);
@@ -341,7 +370,8 @@ extern "C" fn http_connection_flush(
             chunk(&mut writing.out, body);
             send(&mut writing, &[]);
         }
-    });
+        writing.gone
+    })
 }
 
 /// The end of a response: after a flush, its last chunk and the chunked body's end; else the whole response with its
@@ -574,6 +604,7 @@ fn refusal(status: StatusCode) -> Vec<u8> {
         head_sent: false,
         out: Vec::new(),
         queued: Vec::new(),
+        gone: false,
     };
     head(&mut writing, status, b"", Framing::Length(0));
     writing.out
@@ -598,6 +629,7 @@ fn respond(socket: RawFd, peer: &Peer, buffer: &[u8], head: &Head, body: &[u8]) 
         writing.head_only = &buffer[head.method.clone()] == b"HEAD";
         writing.keep_alive = head.keep_alive;
         writing.head_sent = false;
+        writing.gone = false;
     });
     FIELDS.with(|cell| {
         let mut fields = cell.borrow_mut();
@@ -634,6 +666,7 @@ fn respond(socket: RawFd, peer: &Peer, buffer: &[u8], head: &Head, body: &[u8]) 
             server_protocol: if head.old { c"HTTP/1.0".as_ptr() } else { c"HTTP/1.1".as_ptr() },
             remote_addr: peer.remote_addr.as_ptr(),
             remote_port: peer.remote_port.as_ptr(),
+            server_port: peer.server_port.as_ptr(),
             field_count: fields.len(),
             fields: fields.as_ptr(),
             content_type: Slice::of(content_type),
@@ -670,10 +703,16 @@ fn listener(address: SocketAddr) -> std::io::Result<std::net::TcpListener> {
 }
 
 async fn serve(listener: tokio::net::TcpListener) {
+    let port = listener.local_addr().map_or(0, |address| address.port());
+    let server_port: Arc<CStr> = Arc::from(text(&port.to_string()).as_c_str());
     loop {
         let Ok((stream, peer)) = listener.accept().await else { continue };
         let _ = stream.set_nodelay(true);
-        let peer = Peer { remote_addr: text(&peer.ip().to_string()), remote_port: text(&peer.port().to_string()) };
+        let peer = Peer {
+            remote_addr: text(&peer.ip().to_string()),
+            remote_port: text(&peer.port().to_string()),
+            server_port: Arc::clone(&server_port),
+        };
         tokio::spawn(async move {
             let _ = connection(stream, &peer).await;
         });
