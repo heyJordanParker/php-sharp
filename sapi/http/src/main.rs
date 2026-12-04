@@ -1262,9 +1262,6 @@ fn main() -> ExitCode {
     let compiled = unsafe { CStr::from_ptr(http_compiled_folder()) };
     let link = Path::new(OsStr::from_bytes(compiled.to_bytes())).join("current");
     let running = named_build(&link);
-    if let Some(build) = &running {
-        take_build(build);
-    }
     let path = link.join("server.json");
     let read = std::fs::read(&path).map_err(|error| error.to_string());
     let settings =
@@ -1282,6 +1279,9 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
         http_engine_init(settings.heap_hard_limit.unwrap_or(0));
+    }
+    if let Some(build) = &running {
+        take_build(build);
     }
     let address = listen.unwrap_or_else(|| settings.listen.clone());
     let Ok(address) = address.parse::<SocketAddr>() else {
