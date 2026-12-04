@@ -243,7 +243,7 @@ jobs:
           path: sharp/build/linux-x86_64/mago/cargo-timings/cargo-timing.html
           if-no-files-found: warn
       # What the suites run: the CLI, phpdbg, which run-tests.php finds beside it for the tests that need it, the install
-      # sharp/bin/hosts builds FrankenPHP against, with php-http in its bin, php-http's test binary, mago, and the
+      # sharp/bin/hosts builds FrankenPHP against, with php-http in its bin, php-http's test binaries, mago, and the
       # standard library that mago compiled into sharp/composer/.sharp, which every project's compile reads. The libphp.a
       # mago linked stays out, since no suite links it. An artifact keeps no file's mode, so the files travel in a tar,
       # compressed here, since Actions would compress them on one thread.
@@ -252,7 +252,7 @@ jobs:
           build="sharp/build/linux-$(uname -m)"
           tar --zstd -cf "$RUNNER_TEMP/build.tar.zst" --exclude="$build/install/lib/libphp.a" \
             "$build/sapi/cli/php" "$build/sapi/phpdbg/phpdbg" "$build/install" "$build/sapi/http/php-http-tests" \
-            "$build/mago/debug/mago" sharp/composer/.sharp
+            "$build/sapi/http/php-http-unit-tests" "$build/mago/debug/mago" sharp/composer/.sharp
       - name: Upload the engine and mago for the suites
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

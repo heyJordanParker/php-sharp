@@ -1562,6 +1562,7 @@ dependencies = [
 name = "mago-codex"
 version = "0.0.0"
 dependencies = [
+ "bincode",
  "codspeed-criterion-compat",
  "foldhash",
  "indexmap",
