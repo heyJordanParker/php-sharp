@@ -62,6 +62,7 @@ use mago_database::loader::Filesystems;
 use mago_database::loader::ListedFolders;
 use mago_database::loader::Listing;
 use mago_database::loader::Status;
+use mago_database::loader::mark_sharp_file;
 use mago_database::loader::plain_php_package_folders;
 use mago_database::loader::read_listed;
 use mago_database::membership::CanonicalFolders;
@@ -219,7 +220,7 @@ impl Autoloader {
         if let Some((_, source_hash, _)) =
             recorded.filter(|(recorded, _, marker)| *recorded == status && status.is_older_than(*marker))
         {
-            return Ok(Some(Arc::new(File::recorded(
+            return Ok(Some(self.marked(File::recorded(
                 Cow::Owned(name),
                 FileType::Vendored,
                 path.to_path_buf(),
@@ -233,12 +234,20 @@ impl Autoloader {
         #[cfg(test)]
         self.reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
-        Ok(Some(Arc::new(File::new(
+        Ok(Some(self.marked(File::new(
             Cow::Owned(name),
             FileType::Vendored,
             Some(path.to_path_buf()),
             Cow::Owned(contents),
         ))))
+    }
+
+    /// `file` marked by its nearest `composer.json`, as the loader marks each file it lists, so a standard library file
+    /// takes the ID its package's manifest gives it whichever path read it.
+    fn marked(&self, mut file: File) -> Arc<File> {
+        mark_sharp_file(&mut file, &self.workspace);
+
+        Arc::new(file)
     }
 
     /// The status [`Self::read`] took of the file at `path` before it read the file's bytes, or `None` when it gave no
@@ -989,6 +998,43 @@ mod tests {
             sharp,
             ["vendor/acme/orders/src/Shared.sharp", "vendor/heyjordanparker/php-sharp-composer/src/Shared.sharp"]
         );
+    }
+
+    #[test]
+    fn a_standard_library_file_the_autoloader_reads_is_the_file_the_loader_lists() {
+        let root = project();
+        let library = "vendor/heyjordanparker/php-sharp-composer";
+        write(root.path(), &format!("{library}/composer.json"), r#"{"name": "heyjordanparker/php-sharp-composer"}"#);
+        write(
+            root.path(),
+            &format!("{library}/library/Sharp/Result.sharp"),
+            "namespace Sharp;\n\npublic class Result {}\n",
+        );
+        write(
+            root.path(),
+            "vendor/composer/installed.json",
+            r#"{"packages": [{"name": "heyjordanparker/php-sharp-composer", "require": {}, "install-path": "../heyjordanparker/php-sharp-composer"}]}"#,
+        );
+        write(
+            root.path(),
+            "vendor/composer/autoload_psr4.php",
+            &format!(
+                "{HEADER}    'Acme\\\\' => array($vendorDir . '/acme/money/src'),\n    'Sharp\\\\' => array($vendorDir . '/heyjordanparker/php-sharp-composer/library/Sharp'),\n);\n"
+            ),
+        );
+        let mut orchestrator = orchestrator();
+        orchestrator.autoload_vendor(root.path()).unwrap();
+        let database = orchestrator.load_database(root.path(), true, None, None).unwrap();
+        let listed: Vec<_> = database
+            .files()
+            .filter(|file| file.name.ends_with(b"library/Sharp/Result.sharp"))
+            .map(|file| file.id)
+            .collect();
+
+        let read =
+            orchestrator.autoloader().unwrap().load(b"Sharp\\Result", &CanonicalFolders::default(), |_| None).unwrap();
+
+        assert_eq!(read.as_ref().map(|file| (file.is_standard_library, file.id)), listed.first().map(|id| (true, *id)));
     }
 
     #[test]
