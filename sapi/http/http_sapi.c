@@ -480,34 +480,39 @@ static int worker_request_startup(void) {
   return retval;
 }
 
-/* Each INI setting the request changed back at its configured value, as zend_ini_deactivate's
- * zend_restore_ini_entry_cb sets it, then the table of changed settings emptied and kept, so the worker's next request
- * that changes one, as each request's first silenced call does, finds the table allocated. */
+/* One INI setting the request changed back at its configured value, as zend_ini_deactivate's
+ * zend_restore_ini_entry_cb sets it, which holds its zend_try in a function of its own, so no setjmp frame holds the
+ * caller's loop. Restoring goes on when on_modify bails out, as zend_restore_ini_entry_cb's does. */
+static void restore_ini_entry(zend_ini_entry *ini_entry) {
+  if (!ini_entry->modified) {
+    return;
+  }
+  if (ini_entry->on_modify) {
+    zend_try {
+      ini_entry->on_modify(ini_entry, ini_entry->orig_value, ini_entry->mh_arg1, ini_entry->mh_arg2,
+                           ini_entry->mh_arg3, ZEND_INI_STAGE_DEACTIVATE);
+    }
+    zend_end_try();
+  }
+  if (ini_entry->value != ini_entry->orig_value) {
+    zend_string_release(ini_entry->value);
+  }
+  ini_entry->value = ini_entry->orig_value;
+  ini_entry->modifiable = ini_entry->orig_modifiable;
+  ini_entry->modified = 0;
+  ini_entry->orig_value = NULL;
+  ini_entry->orig_modifiable = 0;
+}
+
+/* Each INI setting the request changed back at its configured value, then the table of changed settings emptied and
+ * kept, so the worker's next request that changes one, as each request's first silenced call does, finds the table
+ * allocated. */
 static void restore_ini_entries(void) {
   if (!EG(modified_ini_directives)) {
     return;
   }
   zend_ini_entry *ini_entry;
-  ZEND_HASH_MAP_FOREACH_PTR(EG(modified_ini_directives), ini_entry) {
-    if (ini_entry->modified) {
-      if (ini_entry->on_modify) {
-        /* Restoring goes on when on_modify bails out, as zend_restore_ini_entry_cb's does. */
-        zend_try {
-          ini_entry->on_modify(ini_entry, ini_entry->orig_value, ini_entry->mh_arg1, ini_entry->mh_arg2,
-                               ini_entry->mh_arg3, ZEND_INI_STAGE_DEACTIVATE);
-        }
-        zend_end_try();
-      }
-      if (ini_entry->value != ini_entry->orig_value) {
-        zend_string_release(ini_entry->value);
-      }
-      ini_entry->value = ini_entry->orig_value;
-      ini_entry->modifiable = ini_entry->orig_modifiable;
-      ini_entry->modified = 0;
-      ini_entry->orig_value = NULL;
-      ini_entry->orig_modifiable = 0;
-    }
-  }
+  ZEND_HASH_MAP_FOREACH_PTR(EG(modified_ini_directives), ini_entry) { restore_ini_entry(ini_entry); }
   ZEND_HASH_FOREACH_END();
   zend_hash_clean(EG(modified_ini_directives));
 }
