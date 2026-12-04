@@ -2044,7 +2044,8 @@ static zend_array *sharp_table_elements(zend_object *object)
 	return elements;
 }
 
-/* Calls the function a member takes with one element. Returns false when the function threw. */
+/* Calls the function a member takes with one element. Returns false when the function threw or the call failed, which
+ * leaves `result` undefined, so no element reads the thread's state. */
 static bool sharp_call_on_element(zend_fcall_info *fci, zend_fcall_info_cache *fcc, zval *element, zval *result)
 {
 	fci->retval = result;
@@ -2052,7 +2053,7 @@ static bool sharp_call_on_element(zend_fcall_info *fci, zend_fcall_info_cache *f
 	fci->param_count = 1;
 	zend_call_function(fci, fcc);
 
-	return !EG(exception);
+	return !Z_ISUNDEF_P(result);
 }
 
 /* A Map's or a Set's filter: a new one of its kind with the entries whose element the function keeps,
@@ -5020,6 +5021,22 @@ static void sharp_type_union_add(sharp_type_node *node, sharp_type_node *type, b
 	}
 }
 
+/* A copy of `node`'s tree in `reader`'s arena, each node with its text and the class it keeps, which another node can
+ * take as a member and a check can respell in place. */
+static sharp_type_node *sharp_type_node_copy(const sharp_type_node *node, sharp_type_reader *reader)
+{
+	sharp_type_node *copy = sharp_type_node_start(reader, node->kind, node->text);
+
+	*copy = *node;
+	copy->first = copy->last = copy->next = NULL;
+	copy->count = 0;
+	for (const sharp_type_node *member = node->first; member; member = member->next) {
+		sharp_type_node_add(copy, sharp_type_node_copy(member, reader));
+	}
+
+	return copy;
+}
+
 /* `node` with each `$i` in it replaced by member i of `of_class`, a list or a class type, and each `#i` by member i of
  * `of_method`, a list, or by SHARP_TYPE_UNRESOLVED when `unresolved` holds, spelled as code spells the type it becomes:
  * a union flattens a union or a nullable type it is given, `Any` takes in a whole union, an unresolved type parameter
@@ -5045,13 +5062,9 @@ static sharp_type_node *sharp_type_node_substitute(sharp_type_node *node, const 
 		for (uint32_t i = 1; i < parameter; i++) {
 			given = given->next;
 		}
-		/* A copy, since the type it goes into is respelled in place. */
-		sharp_type_reader argument = sharp_type_reader_of(given->text, given->length, reader->arena);
-		sharp_type_node *type = sharp_type_read(&argument);
-		reader->arena = argument.arena;
-		ZEND_ASSERT(type && argument.at == argument.end);
 
-		return type;
+		/* A copy, since the type it goes into is respelled in place. */
+		return sharp_type_node_copy(given, reader);
 	}
 
 	sharp_type_node *members = node->first;
@@ -5138,19 +5151,27 @@ static sharp_type_node *sharp_type_node_list(const zend_string *text, sharp_type
 	return node;
 }
 
-/* The node tree `type`'s text reads to, a list's as a list, read by the request's first check of `type` and kept for the
- * request, so each later check reads no text. A type that lives for the process is shared by every thread and every
- * request, so its tree is the request's: a node keeps the class it names, which each request declares. NULL standing
- * for `Any?`, and NULL for a text that reads as no whole type, as one with SHARP_TYPE_UNRESOLVED in it. */
-static sharp_type_node *sharp_type_tree(const sharp_type *type)
+/* The request's kept trees, by the address of what each was read from, made by the request's first check with the arena
+ * the trees live in. */
+static HashTable *sharp_type_kept_trees(void)
 {
 	if (!SHARP_G(request_type_trees)) {
 		ALLOC_HASHTABLE(SHARP_G(request_type_trees));
 		zend_hash_init(SHARP_G(request_type_trees), 8, NULL, NULL, false);
 		SHARP_G(request_type_arena) = zend_arena_create(4096);
 	}
+
+	return SHARP_G(request_type_trees);
+}
+
+/* The node tree `type`'s text reads to, a list's as a list, read by the request's first check of `type` and kept for the
+ * request, so each later check reads no text. A type that lives for the process is shared by every thread and every
+ * request, so its tree is the request's: a node keeps the class it names, which each request declares. NULL standing
+ * for `Any?`, and NULL for a text that reads as no whole type, as one with SHARP_TYPE_UNRESOLVED in it. */
+static sharp_type_node *sharp_type_tree(const sharp_type *type)
+{
 	zend_ulong key = (zend_ulong) (uintptr_t) type;
-	zval *kept = zend_hash_index_find(SHARP_G(request_type_trees), key);
+	zval *kept = zend_hash_index_find(sharp_type_kept_trees(), key);
 	if (kept) {
 		return Z_PTR_P(kept);
 	}
@@ -5166,6 +5187,31 @@ static sharp_type_node *sharp_type_tree(const sharp_type *type)
 	zend_hash_index_add_new_ptr(SHARP_G(request_type_trees), key, tree);
 
 	return tree;
+}
+
+/* The list `header`, a PHP# class's header, reads to, each entry with the class it names, read by the request's first
+ * walk through the class and kept beside the kept types. */
+static const sharp_type_node *sharp_type_header(const zend_string *header)
+{
+	zend_ulong key = (zend_ulong) (uintptr_t) header;
+	zval *kept = zend_hash_index_find(sharp_type_kept_trees(), key);
+	if (kept) {
+		return Z_PTR_P(kept);
+	}
+
+	sharp_type_reader reader = sharp_type_reader_of(ZSTR_VAL(header), ZSTR_LEN(header), SHARP_G(request_type_arena));
+	sharp_type_node *list = sharp_type_read_list(&reader);
+	SHARP_G(request_type_arena) = reader.arena;
+	ZEND_ASSERT(list != NULL);
+	/* A loaded class has loaded each class it extends or implements. */
+	for (sharp_type_node *entry = list->first; entry; entry = entry->next) {
+		zend_string *name = sharp_type_class_name(entry->name, entry->name_length, false);
+		entry->ce = zend_lookup_class_ex(name, NULL, ZEND_FETCH_CLASS_NO_AUTOLOAD);
+		zend_string_release_ex(name, false);
+	}
+	zend_hash_index_add_new_ptr(SHARP_G(request_type_trees), key, list);
+
+	return list;
 }
 
 /* Ends a check that read with `reader`, freeing the arena its own nodes made, if they made one. */
@@ -5187,17 +5233,14 @@ static sharp_type_node *sharp_type_node_ancestor(const zend_class_entry *ce, sha
 		const zend_class_entry *next = NULL;
 
 		if (sharp_class_is_sharp(ce) && ce->info.user.sharp_header) {
-			sharp_type_node *header = sharp_type_node_list(ce->info.user.sharp_header, reader);
+			const sharp_type_node *header = sharp_type_header(ce->info.user.sharp_header);
 
-			/* A loaded class has loaded each class it extends or implements. */
-			for (sharp_type_node *entry = header->first; entry && !next; entry = entry->next) {
-				zend_string *name = sharp_type_class_name(entry->name, entry->name_length, false);
-				zend_class_entry *named = zend_lookup_class_ex(name, NULL, ZEND_FETCH_CLASS_NO_AUTOLOAD);
-				zend_string_release_ex(name, false);
-
-				if (named && instanceof_function(named, ancestor)) {
-					next = named;
-					arguments = sharp_type_node_substitute(entry, arguments, NULL, false, reader);
+			for (const sharp_type_node *entry = header->first; entry && !next; entry = entry->next) {
+				if (entry->ce && instanceof_function(entry->ce, ancestor)) {
+					next = entry->ce;
+					/* A copy, since the substitution respells the entry in place. */
+					sharp_type_node *leading = sharp_type_node_copy(entry, reader);
+					arguments = sharp_type_node_substitute(leading, arguments, NULL, false, reader);
 				}
 			}
 		}
@@ -9761,6 +9804,56 @@ static bool sharp_type_tuple_holds(
 	return holds;
 }
 
+/* Whether `value`, dereferenced, is of the built-in type `type`, as `mode` takes it. */
+static bool sharp_type_built_in_holds(const sharp_type *type, const zval *value, sharp_holds_mode mode)
+{
+	switch (type->built_in) {
+		case SHARP_BUILT_IN_INT:
+			return Z_TYPE_P(value) == IS_LONG;
+		case SHARP_BUILT_IN_FLOAT:
+			return Z_TYPE_P(value) == IS_DOUBLE || (mode == SHARP_HOLDS_ENTRY_INT_AS_FLOAT && Z_TYPE_P(value) == IS_LONG);
+		case SHARP_BUILT_IN_BOOL:
+			return Z_TYPE_P(value) == IS_TRUE || Z_TYPE_P(value) == IS_FALSE;
+		case SHARP_BUILT_IN_STRING:
+			return Z_TYPE_P(value) == IS_STRING;
+		case SHARP_BUILT_IN_NULL:
+			return Z_TYPE_P(value) == IS_NULL;
+		case SHARP_BUILT_IN_ANY:
+			return Z_TYPE_P(value) != IS_NULL;
+		case SHARP_BUILT_IN_OBJECT:
+			return Z_TYPE_P(value) == IS_OBJECT;
+		case SHARP_BUILT_IN_LIST:
+		case SHARP_BUILT_IN_MAP:
+		case SHARP_BUILT_IN_SET:
+			return sharp_type_collects(type, value) && sharp_type_collection_holds(type, value, mode, NULL);
+		case SHARP_BUILT_IN_ITERABLE:
+			if (sharp_type_collects(type, value)) {
+				return sharp_type_collection_holds(type, value, mode, NULL);
+			}
+			if (Z_TYPE_P(value) != IS_OBJECT || !instanceof_function(Z_OBJCE_P(value), zend_ce_traversable)) {
+				return false;
+			}
+			/* A crossing takes any other Traversable, and checks each element as it is read. */
+			return mode != SHARP_HOLDS_TEST || sharp_iterable_object_holds(type, Z_OBJ_P(value));
+		case SHARP_BUILT_IN_CLASS:
+			return sharp_class_value_is(value, type->members[0]);
+		case SHARP_BUILT_IN_NEVER:
+			return false;
+		case SHARP_BUILT_IN_CALLABLE: {
+			/* PHP's is_callable loads the class a callable names, so a check that only looks classes up leaves it to
+			 * one that loads them. */
+			if (SHARP_G(looking_up)) {
+				return false;
+			}
+			zval tested;
+			ZVAL_COPY_VALUE(&tested, value);
+			return zend_is_callable(&tested, 0, NULL);
+		}
+		default:
+			return true;
+	}
+}
+
 /* Whether `value` is of `type`, as `mode` takes it. With `problems`, it adds a problem for each bad value: an element of
  * a collection or a tuple at its own path, any other value at the path the walk is at. */
 static bool sharp_type_holds(
@@ -9818,51 +9911,7 @@ static bool sharp_type_holds(
 	if (type->class_name) {
 		return Z_TYPE_P(value) == IS_OBJECT && sharp_object_is(Z_OBJ_P(value), type);
 	}
-	switch (type->built_in) {
-		case SHARP_BUILT_IN_INT:
-			return Z_TYPE_P(value) == IS_LONG;
-		case SHARP_BUILT_IN_FLOAT:
-			return Z_TYPE_P(value) == IS_DOUBLE || (mode == SHARP_HOLDS_ENTRY_INT_AS_FLOAT && Z_TYPE_P(value) == IS_LONG);
-		case SHARP_BUILT_IN_BOOL:
-			return Z_TYPE_P(value) == IS_TRUE || Z_TYPE_P(value) == IS_FALSE;
-		case SHARP_BUILT_IN_STRING:
-			return Z_TYPE_P(value) == IS_STRING;
-		case SHARP_BUILT_IN_NULL:
-			return Z_TYPE_P(value) == IS_NULL;
-		case SHARP_BUILT_IN_ANY:
-			return Z_TYPE_P(value) != IS_NULL;
-		case SHARP_BUILT_IN_OBJECT:
-			return Z_TYPE_P(value) == IS_OBJECT;
-		case SHARP_BUILT_IN_LIST:
-		case SHARP_BUILT_IN_MAP:
-		case SHARP_BUILT_IN_SET:
-			return sharp_type_collects(type, value) && sharp_type_collection_holds(type, value, mode, NULL);
-		case SHARP_BUILT_IN_ITERABLE:
-			if (sharp_type_collects(type, value)) {
-				return sharp_type_collection_holds(type, value, mode, NULL);
-			}
-			if (Z_TYPE_P(value) != IS_OBJECT || !instanceof_function(Z_OBJCE_P(value), zend_ce_traversable)) {
-				return false;
-			}
-			/* A crossing takes any other Traversable, and checks each element as it is read. */
-			return mode != SHARP_HOLDS_TEST || sharp_iterable_object_holds(type, Z_OBJ_P(value));
-		case SHARP_BUILT_IN_CLASS:
-			return sharp_class_value_is(value, type->members[0]);
-		case SHARP_BUILT_IN_NEVER:
-			return false;
-		case SHARP_BUILT_IN_CALLABLE: {
-			/* PHP's is_callable loads the class a callable names, so a check that only looks classes up leaves it to
-			 * one that loads them. */
-			if (SHARP_G(looking_up)) {
-				return false;
-			}
-			zval tested;
-			ZVAL_COPY_VALUE(&tested, value);
-			return zend_is_callable(&tested, 0, NULL);
-		}
-		default:
-			return true;
-	}
+	return sharp_type_built_in_holds(type, value, mode);
 }
 
 /* The member of `type` an int in `value` is converted by once sharp_type_holds took `value` with ints as floats: the type
@@ -10390,6 +10439,7 @@ static bool sharp_type_enters_unchanged(const sharp_type *type, const zval *valu
 	/* `Any?` takes every key, so only another key type is checked, as sharp_type_collection_holds checks it. */
 	const sharp_type *keys = sharp_type_text_keys(place);
 	const sharp_type *elements = sharp_type_elements(place);
+	bool built_in_elements = elements->kind == SHARP_TYPE_NAMED && !elements->class_name;
 	bool text_keys = keys && sharp_type_takes_text(keys);
 	bool checked_keys = keys && !sharp_type_is_any_value(keys);
 	zend_ulong index;
@@ -10402,6 +10452,7 @@ static bool sharp_type_enters_unchanged(const sharp_type *type, const zval *valu
 		if ((text_keys && name && !sharp_text_is_valid(name))
 			|| (checked_keys && !sharp_type_holds_key(keys, index, name))
 			|| (changes ? !sharp_type_enters_unchanged(elements, element)
+				: built_in_elements ? !sharp_type_built_in_holds(elements, element, SHARP_HOLDS_ENTRY)
 				: !sharp_type_holds(elements, element, SHARP_HOLDS_ENTRY, NULL))) {
 			return false;
 		}
@@ -11930,17 +11981,6 @@ static bool sharp_type_function_fits(
 static bool sharp_type_node_names(const sharp_type_node *type, const char *name)
 {
 	return !type->name && type->name_length == strlen(name) && memcmp(type->text, name, type->name_length) == 0;
-}
-
-/* A copy of `node`, read from its text into `reader`'s arena, which another node can take as a member. */
-static sharp_type_node *sharp_type_node_copy(const sharp_type_node *node, sharp_type_reader *reader)
-{
-	sharp_type_reader text = sharp_type_reader_of(node->text, node->length, reader->arena);
-	sharp_type_node *copy = sharp_type_read(&text);
-	reader->arena = text.arena;
-	ZEND_ASSERT(copy && text.at == text.end);
-
-	return copy;
 }
 
 /* Whether `type` is within `bound`, a generic built-in type, spec section 12: a collection is a value, so each type

@@ -26,6 +26,7 @@
     "minimum-stability": "dev",
     "prefer-stable": true,
     "autoload": {
+        "classmap": ["harness/Shutdowns.inc"],
         "psr-4": {
             "Aliased\\": "TypeArgumentsAlias/",
             "App\\": "TypeArguments/",

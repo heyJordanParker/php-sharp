@@ -1,0 +1,4 @@
+[source]
+paths = ["public"]
+includes = ["vendor"]
+extensions = ["sharp"]

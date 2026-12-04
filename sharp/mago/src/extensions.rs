@@ -106,8 +106,9 @@ pub(crate) fn initialize_external_analyzer(
     Ok(Some(analyzer))
 }
 
-/// Starts external analyzer initialization without blocking the codebase pipeline, with mago's SDK in the cache folder
-/// `environment` names.
+/// Hands the extension hosts' initialization to the analysis, which runs it on its own thread when it first uses them, so
+/// that thread's PHP context loads the hosts once and runs every hook. mago's SDK is in the cache folder `environment`
+/// names.
 pub(crate) fn start_external_analyzer(
     extension_hosts: &BTreeMap<String, ExtensionHostConfiguration>,
     php_version: PHPVersion,
@@ -125,24 +126,13 @@ pub(crate) fn start_external_analyzer(
     let environment = environment.clone();
     tracing::trace!(
         enabled_hosts = extension_hosts.values().filter(|host| host.enabled).count(),
-        "Starting concurrent external analyzer initialization."
+        "Deferring external analyzer initialization to its first use."
     );
 
-    let initializer = std::thread::Builder::new()
-        .name("mago-external-analyzer-init".to_string())
-        .spawn(move || {
-            let start = tracing::enabled!(tracing::Level::TRACE).then(Instant::now);
-            tracing::trace!("External analyzer initialization thread started.");
-            let analyzer =
-                initialize_external_analyzer(&extension_hosts, php_version, &enabled_plugins, disable_defaults, &environment)?
-                    .ok_or_else(|| ExternalAnalyzerError::protocol("external analyzer has no enabled hosts"));
-            if let Some(start) = start {
-                tracing::trace!(elapsed = ?start.elapsed(), success = analyzer.is_ok(), "External analyzer initialization thread finished.");
-            }
-
-            analyzer
-        })
-        .expect("failed to spawn external analyzer initialization thread");
+    let initializer = Box::new(move || {
+        initialize_external_analyzer(&extension_hosts, php_version, &enabled_plugins, disable_defaults, &environment)?
+            .ok_or_else(|| ExternalAnalyzerError::protocol("external analyzer has no enabled hosts"))
+    });
 
     Some(Arc::new(ExternalAnalyzerHandle::pending(initializer)))
 }

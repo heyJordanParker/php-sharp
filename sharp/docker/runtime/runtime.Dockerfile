@@ -3,8 +3,9 @@
 # one under sharp/docker.
 #
 # docker-library/php 8.5/trixie/zts at f6048b5f6e3c2202ee082665a4ccc0d90de291a3, built from this repository's source
-# instead of the php.net tarball, then FrankenPHP v1.13.5's Dockerfile stages on top of it, as FrankenPHP builds on
-# php:8.5-zts-trixie.
+# instead of the php.net tarball, then a build stage that compiles php-http, PHP#'s server in sapi/http, against that
+# engine, and a runtime stage that runs it. In a container the app listens on plain HTTP on 8080, and a proxy in front
+# of it terminates TLS and compresses, as an app's container behind a load balancer does (#1533).
 #
 
 # The images are pinned by their digests, and .github/workflows/base-images.yml moves the digests on a branch that an
@@ -12,8 +13,6 @@
 # the same digests.
 ARG REGISTRY=public.ecr.aws/docker/library
 ARG BASE_IMAGE=${REGISTRY}/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
-# Go 1.27.4 builds FrankenPHP, which fixes CVE-2026-97054 in 1.27.3's net/http.
-ARG GOLANG_IMAGE=${REGISTRY}/golang:1.27-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28
 
 # The tools image sharp/docker/tools/Dockerfile builds, the one place that pins each file a build would otherwise
 # download from github.com, so the image ships the PHP-Parser and the Lean its tests ran with, and builds from the
@@ -227,42 +226,18 @@ RUN docker-php-ext-enable sodium
 
 ENTRYPOINT ["docker-php-entrypoint"]
 
-FROM ${GOLANG_IMAGE} AS golang-base
-
-#
-# FrankenPHP v1.13.5's Dockerfile, with its source, e-dant/watcher's and install-php-extensions at the fixed releases
-# the tools image's /runtime holds. Its brotli build and the runner's libbrotli copy run only on Bookworm, which ships
-# libbrotli 1.0.9, so they are left out: trixie ships 1.1.0.
-#
-
 FROM php-base AS common
 
 WORKDIR /app
 
 RUN apt-get update && \
-	apt-get -y --no-install-recommends install \
-		mailcap \
-		libcap2-bin \
-	&& \
 	# TODO: remove once the php base images ship the CVE-2026-111497 fix
 	apt-get -y --no-install-recommends install --only-upgrade libbrotli1 && \
 	apt-get clean && \
 	# Remove files with non-deterministic content (embedded timestamps and mtimes) to keep image digests reproducible
 	rm -rf /var/lib/apt/lists/* /var/log/apt /var/log/dpkg.log /var/log/alternatives.log /var/cache/ldconfig/aux-cache
 
-RUN set -eux; \
-	mkdir -p \
-		/app/public \
-		/config/caddy \
-		/data/caddy \
-		/etc/caddy \
-		/etc/frankenphp; \
-	sed -i 's/php/frankenphp run/g' /usr/local/bin/docker-php-entrypoint
-
-COPY --link --from=tools /runtime/frankenphp/caddy/frankenphp/Caddyfile /etc/caddy/Caddyfile
-COPY --link --from=tools /runtime/frankenphp/package/content/index.php /app/public/index.php
 COPY --link --from=tools /runtime/install-php-extensions /usr/local/bin/install-php-extensions
-RUN ln /etc/caddy/Caddyfile /etc/frankenphp/Caddyfile
 
 # PHP#: the extensions beside PHP's own that link outside libraries and that framework images ship, so an app's image
 # builds none of them again on each release: the PostgreSQL drivers, gd, imagick, and redis with igbinary as its
@@ -286,98 +261,37 @@ RUN --mount=type=bind,from=tools,source=/runtime/igbinary,target=/usr/src/igbina
 	# Remove files with non-deterministic content (embedded timestamps and mtimes) to keep image digests reproducible
 	rm -rf /var/lib/apt/lists/* /var/log/apt /var/log/dpkg.log /var/log/alternatives.log /var/cache/ldconfig/aux-cache
 
-CMD ["--config", "/etc/frankenphp/Caddyfile", "--adapter", "caddyfile"]
-HEALTHCHECK CMD curl -f http://localhost:2019/metrics || exit 1
+# php-http, built in release against the engine php-base installed: its build.rs reads MAGO_ENGINE's bin/php-config
+# and links its lib/libphp.so. Its crates come from sapi/http/vendor, so cargo fetches none, and its toolchain is the
+# one sapi/http/rust-toolchain.toml pins, which rustup installs as the engine's step installs ext/sharp's. The stage
+# starts from php-base, so it builds while common builds the extensions.
+FROM php-base AS http
 
-# See https://caddyserver.com/docs/conventions#file-locations for details
-ENV XDG_CONFIG_HOME=/config
-ENV XDG_DATA_HOME=/data
-
-EXPOSE 80
-EXPOSE 443
-EXPOSE 443/udp
-EXPOSE 2019
-
-FROM common AS builder
-
-ARG FRANKENPHP_VERSION='1.13.5'
-SHELL ["/bin/bash", "-o", "pipefail", "-c"]
-
-COPY --from=golang-base /usr/local/go /usr/local/go
-
-ENV PATH=/usr/local/go/bin:$PATH
-ENV GOTOOLCHAIN=local
-
-# This is required to link the FrankenPHP binary to the PHP binary
-RUN apt-get update && \
-	apt-get -y --no-install-recommends install \
-	cmake \
-	git \
-	libargon2-dev \
-	libbrotli-dev \
-	libcurl4-openssl-dev \
-	libicu-dev \
-	libonig-dev \
-	libreadline-dev \
-	libsodium-dev \
-	libsqlite3-dev \
-	libssl-dev \
-	libxml2-dev \
-	libzip-dev \
-	zlib1g-dev \
-	&& \
-	apt-get clean
-
-# Install e-dant/watcher (necessary for file watching), at the release FrankenPHP v1.13.5's go.mod pins, from the
-# tools image's source
-COPY --from=tools /runtime/watcher/ /usr/local/src/watcher/
-WORKDIR /usr/local/src/watcher
+COPY sapi/http /usr/src/php-sharp/sapi/http
+COPY ext/sharp /usr/src/php-sharp/ext/sharp
+WORKDIR /usr/src/php-sharp/sapi/http
 RUN set -eux; \
-	# -Wno-error=use-after-free: GCC 12 on Bookworm i386 emits a spurious warning in libstdc++ basic_string.h
-	cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-Wno-error=use-after-free"; \
-	cmake --build build --parallel "$(nproc)"; \
-	cmake --install build; \
-	ldconfig
-
-WORKDIR /go/src/app
-COPY --link --from=tools /runtime/frankenphp/ ./
-
-# See https://github.com/docker-library/php/blob/master/8.5/trixie/zts/Dockerfile#L57-L59 for PHP values
-ENV CGO_CFLAGS="-DFRANKENPHP_VERSION=$FRANKENPHP_VERSION $PHP_CFLAGS"
-ENV CGO_CPPFLAGS=$PHP_CPPFLAGS
-ENV CGO_LDFLAGS="-L/usr/local/lib -lssl -lcrypto -lreadline -largon2 -lcurl -lonig -lz $PHP_LDFLAGS"
-
-WORKDIR /go/src/app/caddy/frankenphp
-# The build reads FrankenPHP's Go modules from the tools image's module cache, which go.sum checked when the tools image
-# downloaded them, with no proxy and no network, so no image job downloads a module.
-RUN --network=none \
-	--mount=type=bind,from=tools,source=/runtime/gomodcache,target=/go/pkg/mod,rw \
-	GOMODCACHE=/go/pkg/mod GOPROXY=off GOFLAGS=-mod=mod GOBIN=/usr/local/bin \
-	../../go.sh install -ldflags "-w -s -X 'github.com/caddyserver/caddy/v2.CustomVersion=FrankenPHP $FRANKENPHP_VERSION PHP $PHP_VERSION Caddy' -X 'github.com/caddyserver/caddy/v2.CustomBinaryName=frankenphp' -X 'github.com/caddyserver/caddy/v2/modules/caddyhttp.ServerHeader=FrankenPHP Caddy'" -buildvcs=false && \
-	setcap cap_net_bind_service=+ep /usr/local/bin/frankenphp && \
-	cp Caddyfile /etc/frankenphp/Caddyfile && \
-	frankenphp version && \
-	frankenphp build-info
+	apt-get update; \
+	apt-get install -y --no-install-recommends rustup; \
+	rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" --profile minimal; \
+	MAGO_ENGINE=/usr/local cargo build --release --locked \
+		--config 'source.crates-io.replace-with="vendored-sources"' --config 'source.vendored-sources.directory="vendor"'; \
+	install -m 0755 target/release/php-http /usr/local/bin/php-http; \
+	php-http --help
 
 FROM common AS runner
 
-ENV GODEBUG=cgocheck=0
-
-# copy watcher shared library
-COPY --from=builder /usr/local/lib/libwatcher* /usr/local/lib/
-# fix for the file watcher on arm
-RUN apt-get update && \
-	apt-get install -y --no-install-recommends libstdc++6 && \
-	apt-get clean && \
-	ldconfig && \
-	# Remove files with non-deterministic content (embedded timestamps and mtimes) to keep image digests reproducible
-	rm -rf /var/lib/apt/lists/* /var/log/apt /var/log/dpkg.log /var/log/alternatives.log /var/cache/ldconfig/aux-cache
-
-COPY --from=builder /usr/local/bin/frankenphp /usr/local/bin/frankenphp
-RUN setcap cap_net_bind_service=+ep /usr/local/bin/frankenphp && \
-	frankenphp version && \
-	frankenphp build-info && \
+COPY --from=http /usr/local/bin/php-http /usr/local/bin/php-http
+RUN php-http --help && \
 	php --ri sharp
+
+# The image holds php-http and no app. An app's image copies its project, compiled with vendor/bin/mago compile, into
+# /app, and names its front controller, the .sharp class whose main() runs each request, in its own
+# CMD ["php-http", "/app/<folder>/<Front>.sharp", "--listen", "0.0.0.0:8080"], which serves plain HTTP on every address of
+# the container. SIGTERM, which docker stop sends, stops the server: it takes no new connection, lets each request in
+# flight finish within 30 s, then exits 0.
+EXPOSE 8080
+STOPSIGNAL SIGTERM
 
 # Mago's cache folder is /var/cache/mago for every user. A copy into a folder that exists keeps the folder's mode, so a
 # project's image that copies the -dev image's Lean with COPY --from=…-dev /var/cache/mago /var/cache/mago gets a folder

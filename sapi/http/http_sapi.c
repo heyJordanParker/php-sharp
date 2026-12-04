@@ -484,6 +484,7 @@ static int worker_request_startup(void) {
  * php_request_shutdown's zend_ini_deactivate sets them, and each putenv() undone. A memory limit the request's memory
  * still exceeds is skipped at that stage, which leaves it to the memory manager's shutdown, so it is set here. */
 static void worker_request_shutdown(void) {
+  php_call_shutdown_functions();
   zend_try { php_output_end_all(); }
   zend_end_try();
   zend_module_entry *filter = zend_hash_str_find_ptr(&module_registry, ZEND_STRL("filter"));
@@ -492,6 +493,7 @@ static void worker_request_shutdown(void) {
   }
   zend_try { php_output_deactivate(); }
   zend_end_try();
+  php_free_shutdown_functions();
   reset_url_scanner(&BG(url_adapt_session_ex));
   reset_url_scanner(&BG(url_adapt_output_ex));
   zend_try { sapi_deactivate(); }
@@ -642,6 +644,7 @@ static int start_request(void) {
 /* On each worker thread as it starts: its own PHP context, and the PHP request it keeps open. */
 int http_worker_start(void) {
   ts_resource_ex(0, NULL);
+  ZEND_TSRMLS_CACHE_UPDATE();
   return start_request();
 }
 

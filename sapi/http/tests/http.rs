@@ -198,6 +198,25 @@ fn each_request_s_superglobals_hold_only_its_own_values() {
 }
 
 #[test]
+fn a_shutdown_callback_runs_when_its_request_ends() {
+    let server = Server::start();
+    let file = std::env::temp_dir().join(format!("php-http-shutdown-{}", std::process::id()));
+    let _ = std::fs::remove_file(&file);
+    let target = format!("/?do=shutdown&file={}", file.display());
+
+    let mut stream = server.connection();
+    let written: Vec<usize> = (0..3)
+        .map(|_| {
+            assert_eq!(request(&mut stream, "GET", &target, &[], &[]).body, "registereddisposed\n");
+            std::fs::read(&file).map_or(0, |bytes| bytes.len())
+        })
+        .collect();
+    let _ = std::fs::remove_file(&file);
+
+    assert_eq!(written, [1, 2, 3], "each request's callback ran once, before its response");
+}
+
+#[test]
 fn a_scoped_service_is_built_once_per_request_and_disposed_as_it_ends() {
     let server = Server::start();
 

@@ -68,9 +68,9 @@ sharp/bin/check                   # run the checks a pull request's CI runs, on 
 
 ## Runtime images
 
-`sharp/docker/runtime/` builds one image from this repository, with PHP# built in: FrankenPHP's own image on docker-library's `php:8.5-zts-trixie`, since PHP# runs on FrankenPHP and its engine is thread-safe. An app on FrankenPHP's image switches to PHP# by changing only its `FROM` line. Each version tag, such as `v0.1.0`, publishes it as `ghcr.io/heyjordanparker/php-sharp:<version>`.
+`sharp/docker/runtime/` builds one image from this repository, with PHP# built in: php-http, PHP#'s own HTTP server, on Debian, serving plain HTTP on port 8080. The image names no front controller: an app's image copies its compiled project in and names its front controller, the `.sharp` class whose `main()` runs each request, in its own `CMD`. Each version tag, such as `v0.1.0`, publishes it as `ghcr.io/heyjordanparker/php-sharp:<version>`.
 
-A long-running host, such as FrankenPHP's worker mode or Octane, runs each unit of work in `Scope.run`, which plain PHP calls as `\Sharp\Scope::run(fn () => …)`, so each request gets its own `scoped` services ([spec section 32](docs/spec.md#32-modules)).
+A long-running host, such as php-http, FrankenPHP's worker mode or Octane, runs each unit of work in `Scope.run`, which plain PHP calls as `\Sharp\Scope::run(fn () => …)`, so each request gets its own `scoped` services ([spec section 32](docs/spec.md#32-modules)).
 
 ## Composer plugin
 
