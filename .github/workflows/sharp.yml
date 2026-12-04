@@ -210,11 +210,15 @@ jobs:
       # download are smaller, and a panic still names its file and line. Build scripts' dependencies take the same setting,
       # so they are the normal build's units, as sharp/mago/Cargo.toml's [profile.dev.build-override] keeps them locally:
       # with line tables there and none here, cargo compiled 107 crates a second time for build scripts, 109.1 of the
-      # build's 814.9 unit-seconds on run 46230394752 (#1259).
-      - name: Build without debug info in the sharp/docker image
+      # build's 814.9 unit-seconds on run 46230394752 (#1259). Each binary drops its symbol table too, as the release
+      # profile's strip = 'symbols' does, since no suite reads it: without line tables a panic names its file and line from
+      # its location in .rodata, and no step sets RUST_BACKTRACE. The table was 94.5 of mago's 344 MB, 9.3 MB of the
+      # build-linux artifact's 166 (#1633).
+      - name: Build without debug info or symbols in the sharp/docker image
         run: |
           mkdir -p sharp/build/cargo
-          printf '[profile.dev]\ndebug = false\n\n[profile.dev.build-override]\ndebug = false\n' > sharp/build/cargo/config.toml
+          printf '[profile.dev]\ndebug = false\nstrip = "symbols"\n\n[profile.dev.build-override]\ndebug = false\n' \
+            > sharp/build/cargo/config.toml
       # Each library installs from its package, and a staging run publishes the package of each one it built, as
       # BUILD_MAGO_ENGINE's engine step does (#1568).
       - name: Build the engine the suites run on and mago links
