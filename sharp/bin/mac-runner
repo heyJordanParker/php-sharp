@@ -43,7 +43,7 @@ usage() {
 }
 # Each step of a build, in order. `image` runs them all, and `image <step>` runs one, so each runs as a command of its
 # own on the Studio, where every command ends within 5 minutes.
-steps=(clone sip boot sudoers tcc autologin work clt homebrew formulae runner lean path register rename)
+steps=(clone sip boot sudoers tcc autologin work clt homebrew formulae runner lean path register check rename)
 runner=php-sharp-runner
 # The machine each job clones, the one a rebuild builds before it takes that name, and the clone a job runs in.
 built=$runner-image
@@ -153,7 +153,7 @@ sip() {
 }
 
 boot() {
-  # The machine runs on past this step, for the steps after it, until register stops it.
+  # The machine runs on past this step, for the steps after it, until check stops it.
   nohup "$tart" run --no-graphics "$next" > "$logs/image.log" 2>&1 < /dev/null &
   local ip
   ip="$("$tart" ip "$next" --wait 300)"
@@ -324,6 +324,14 @@ register() {
 </dict>
 </plist>
 DAEMON
+}
+
+check() {
+  # The daemon's own command up to run.sh, from launchd's empty environment, so a clone whose jobs would lack Homebrew
+  # or its bash never takes the image's name: on 12-04 a registration made without the path step after it left .path
+  # bare, and two staging MAC_TESTS failed on "brew: command not found" (#1681).
+  # shellcheck disable=SC2016 # The guest's shell expands .path and EPOCHREALTIME.
+  guest 'env -i HOME=/Users/admin /bin/bash -c '\''cd /Users/admin/actions-runner && export PATH="$(cat .path)" && brew --version && bash -c "echo \${EPOCHREALTIME:?}"'\'''
   # The guest shuts itself down, so every file this build wrote reaches its disk: tart stop powers the machine off,
   # and a clone of it lacked the runner's registration and this daemon.
   guest 'sudo shutdown -h now' || true
