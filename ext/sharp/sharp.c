@@ -10288,6 +10288,59 @@ bool sharp_type_accepts(const sharp_type *type, zval *value, sharp_type_problems
 	return !EG(exception);
 }
 
+/* Whether `value`, a value from plain PHP, enters `type` as it is: sharp_type_renumber changes nothing in it, and
+ * sharp_type_accepts takes it without converting an int. Each collection is walked once at its own level, and each of
+ * its entries answers the three questions of those passes in that one walk: whether a string in it becomes text, whether
+ * an array in it is renumbered, and whether it is of the element type. False sends the value to those passes, which
+ * change it or refuse it. */
+static bool sharp_type_enters_unchanged(const sharp_type *type, const zval *value)
+{
+	ZVAL_DEREF(value);
+	if (Z_TYPE_P(value) != IS_ARRAY) {
+		/* Only an array is renumbered, and only a string becomes text or Bytes. */
+		return (Z_TYPE_P(value) != IS_STRING || !sharp_type_takes_strings(type, value))
+			&& sharp_type_holds(type, value, SHARP_HOLDS_ENTRY, NULL);
+	}
+	const sharp_type *place = type->kind == SHARP_TYPE_NULLABLE ? type->members[0] : type;
+	if (place->kind != SHARP_TYPE_NAMED || place->class_name
+		|| (place->built_in != SHARP_BUILT_IN_LIST && place->built_in != SHARP_BUILT_IN_MAP
+			&& place->built_in != SHARP_BUILT_IN_SET)) {
+		return !sharp_type_takes_strings(type, value) && !sharp_type_renumbers(type, value)
+			&& sharp_type_holds(type, value, SHARP_HOLDS_ENTRY, NULL);
+	}
+
+	/* The array-wide checks of sharp_type_collection_holds, where a `List` that is no list is renumbered or refused. */
+	HashTable *array = Z_ARRVAL_P(value);
+	const sharp_type *keys = sharp_type_text_keys(place);
+	bool is_list = zend_array_is_list(array);
+	if ((place->built_in == SHARP_BUILT_IN_LIST && !is_list)
+		|| (keys && is_list && zend_hash_num_elements(array) > 0 && !sharp_type_takes_int_keys(keys))
+		|| (place->built_in == SHARP_BUILT_IN_SET && !is_list && !sharp_array_needs_renumbering(array))) {
+		return false;
+	}
+
+	/* `Any?` takes every key, so only another key type is checked, as sharp_type_collection_holds checks it. */
+	const sharp_type *elements = sharp_type_elements(place);
+	bool text_keys = keys && sharp_type_takes_text(keys);
+	bool checked_keys = keys && !sharp_type_is_any_value(keys);
+	zend_ulong index;
+	zend_string *name;
+	zval *element;
+	ZEND_HASH_FOREACH_KEY_VAL(array, index, name, element) {
+		ZVAL_DEREF(element);
+		/* An element that is no array or string changes in no pass, so only its type is checked. */
+		bool changes = Z_TYPE_P(element) == IS_ARRAY || Z_TYPE_P(element) == IS_STRING;
+		if ((text_keys && name && !sharp_text_is_valid(name))
+			|| (checked_keys && !sharp_type_holds_key(keys, index, name))
+			|| (changes ? !sharp_type_enters_unchanged(elements, element)
+				: !sharp_type_holds(elements, element, SHARP_HOLDS_ENTRY, NULL))) {
+			return false;
+		}
+	} ZEND_HASH_FOREACH_END();
+
+	return true;
+}
+
 /* The type arguments of the generic method `frame` runs, which it keeps in its hidden local, or NULL. */
 static const sharp_type *sharp_frame_method_type_arguments(const zend_execute_data *frame)
 {
@@ -11515,12 +11568,23 @@ void sharp_type_check_arguments(zend_execute_data *execute_data, const zval *tex
 
 		/* A PHP# parameter is never by reference, and every call derefs a by-value argument. */
 		ZEND_ASSERT(!Z_ISREF_P(value));
-		sharp_type_renumber(expected->members[i], value);
-		if (!sharp_type_accepts(expected->members[i], value, NULL)) {
-			if (!EG(exception)) {
-				sharp_type_argument_error(execute_data, i + 1, expected->members[i], value);
-			}
+		/* A plain PHP closure crosses into a function type wrapped, which sharp_type_renumber does again unchanged. */
+		sharp_closure_check(expected->members[i], value);
+		if (UNEXPECTED(EG(exception))) {
 			return;
+		}
+		/* A value that enters as it is skips the passes below, which walk a collection once each. */
+		if (!sharp_type_enters_unchanged(expected->members[i], value)) {
+			if (UNEXPECTED(EG(exception))) {
+				return;
+			}
+			sharp_type_renumber(expected->members[i], value);
+			if (!sharp_type_accepts(expected->members[i], value, NULL)) {
+				if (!EG(exception)) {
+					sharp_type_argument_error(execute_data, i + 1, expected->members[i], value);
+				}
+				return;
+			}
 		}
 		const sharp_type *iterable = sharp_type_lazily_checked(expected->members[i], value);
 		if (iterable) {
