@@ -320,8 +320,8 @@ pub(crate) fn stored_analysis(folder: &Path) -> Option<ObjectId> {
     read_ref(&folder.join(ANALYSIS))
 }
 
-/// Stores the analysis `server` holds under `key` in the store of the hosts' folder `hosts_folder` of the project at
-/// `root`, which it makes as [`make_hosts_folder`] makes it, points the [`ANALYSIS`] ref of the `.sharp` folder
+/// Stores the analysis `server` holds under `key`, with `marker`, the start of the compile `key` names, in the store of
+/// the hosts' folder `hosts_folder` of the project at `root`, which it makes as [`make_hosts_folder`] makes it, points the [`ANALYSIS`] ref of the `.sharp` folder
 /// `compiled_folder` at its tree, unless `stored`, the tree the run read the ref names, is that tree, and then deletes
 /// each object that ref doesn't reach, as `git gc` keeps what each ref reaches. Gives whether it stored one, which the
 /// server leaves out when its analysis holds state no store keeps. A store mago's cache can't take never fails the
@@ -337,12 +337,13 @@ fn store_analysis(
     root: &Path,
     compiled_folder: &Path,
     key: &[u8],
+    marker: i64,
     stored: Option<ObjectId>,
 ) -> Result<bool, Error> {
     make_hosts_folder(hosts_folder, root);
     let path = compiled_folder.join(ANALYSIS);
     let objects = objects(hosts_folder);
-    let root = match server.persist(key, &objects) {
+    let root = match server.persist(key, marker, &objects) {
         Ok(Some(root)) => root,
         Ok(None) => return Ok(false),
         Err(error) => {
@@ -2376,7 +2377,7 @@ fn hosted(
         server.analyze_with_hosts(orchestrator.get_analyzer_plugin_registry(), hosts.to_vec(), folders)?.issues;
     if let Some(Kept { marker, analysis }) = kept {
         let key = analysis_key(configuration, marker);
-        store_analysis(&server, &hosts_folder, &root, &compiled_folder, &key, analysis)?;
+        store_analysis(&server, &hosts_folder, &root, &compiled_folder, &key, marker, analysis)?;
     }
 
     Ok((server, issues))
@@ -3030,7 +3031,7 @@ fn compiled(
             Some(record) if outcomes_kept && matches!(keeping, Keeping::Nothing | Keeping::Files) => {
                 let key = analysis_key(configuration, record.marker);
                 let hosts_folder = hosts_folder_of(configuration, &root)?;
-                store_analysis(&server, &hosts_folder, &root, &compiled_folder, &key, stored_tree)?
+                store_analysis(&server, &hosts_folder, &root, &compiled_folder, &key, record.marker, stored_tree)?
             }
             Some(_) => outcomes_kept && hosts_key.is_some(),
             None => false,
