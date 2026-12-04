@@ -1,4 +1,3 @@
-use mago_allocator::prelude::*;
 use mago_database::file::HasFileId;
 
 use crate::T;
@@ -8,10 +7,7 @@ use crate::error::ParseError;
 use crate::parser::Parser;
 use crate::token::TokenKind;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     pub(crate) fn parse_optional_terminator(&mut self) -> Result<Option<Terminator<'arena>>, ParseError<'arena>> {
         let next = self.stream.lookahead(0)?;
         Ok(match next.map(|t| t.kind) {

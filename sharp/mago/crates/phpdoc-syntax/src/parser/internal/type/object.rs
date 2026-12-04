@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_syntax_core::cst::Sequence;
 
 use crate::cst::r#type::ShapeField;
@@ -10,10 +9,7 @@ use crate::error::ParseError;
 use crate::parser::PHPDocParser;
 use crate::token::TokenKind;
 
-impl<'arena, A> PHPDocParser<'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> PHPDocParser<'arena> {
     pub(crate) fn parse_object_type(&mut self) -> Result<Type<'arena>, ParseError> {
         let keyword = self.parse_keyword()?;
         if !self.stream.is_at(TokenKind::LeftBrace) {

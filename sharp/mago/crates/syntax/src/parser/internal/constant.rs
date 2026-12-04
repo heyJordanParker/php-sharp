@@ -6,12 +6,8 @@ use crate::cst::cst::ConstantItem;
 use crate::cst::sequence::TokenSeparatedSequence;
 use crate::error::ParseError;
 use crate::parser::Parser;
-use mago_allocator::prelude::*;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     pub(crate) fn parse_constant_with_attributes(
         &mut self,
         attribute_lists: Sequence<'arena, AttributeList<'arena>>,

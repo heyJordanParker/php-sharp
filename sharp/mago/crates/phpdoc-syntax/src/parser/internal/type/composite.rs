@@ -10,13 +10,9 @@ use crate::parser::internal::r#type::TypePrecedence;
 use crate::parser::internal::r#type::is_keyword;
 use crate::parser::internal::r#type::keyword::TypeKeyword;
 use crate::token::TokenKind;
-use mago_allocator::Arena;
 use mago_span::HasSpan;
 
-impl<'arena, A> PHPDocParser<'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> PHPDocParser<'arena> {
     pub(crate) fn parse_type_with_precedence(
         &mut self,
         min_precedence: TypePrecedence,

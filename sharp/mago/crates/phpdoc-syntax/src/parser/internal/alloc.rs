@@ -1,15 +1,13 @@
 use mago_allocator::Arena;
+use mago_allocator::LocalArena;
 use mago_allocator::vec::Vec;
 
 use crate::error::ParseError;
 use crate::parser::PHPDocParser;
 
-impl<'arena, A> PHPDocParser<'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> PHPDocParser<'arena> {
     #[inline]
-    pub(crate) fn new_vec<T>(&self) -> Vec<'arena, T, A> {
+    pub(crate) fn new_vec<T>(&self) -> Vec<'arena, T, LocalArena> {
         Vec::new_in(self.arena)
     }
 
@@ -24,7 +22,7 @@ where
     }
 
     #[inline]
-    pub(crate) fn take_errors(&mut self) -> Vec<'arena, ParseError, A> {
+    pub(crate) fn take_errors(&mut self) -> Vec<'arena, ParseError, LocalArena> {
         std::mem::replace(&mut self.errors, Vec::new_in(self.arena))
     }
 }

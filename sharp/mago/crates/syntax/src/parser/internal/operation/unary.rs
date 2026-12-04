@@ -8,10 +8,7 @@ use crate::error::ParseError;
 use crate::parser::Parser;
 use crate::token::GetPrecedence;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     pub(crate) fn parse_unary_prefix_operation(&mut self) -> Result<UnaryPrefix<'arena>, ParseError<'arena>> {
         let token = self.stream.consume()?;
 

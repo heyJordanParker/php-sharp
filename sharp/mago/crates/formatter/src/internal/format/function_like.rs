@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_allocator::vec_in;
 use mago_php_version::feature::Feature;
 use mago_span::HasSpan;
@@ -138,10 +137,7 @@ impl<'arena> FunctionLikeParts<'arena> {
         }
     }
 
-    fn format_attributes<A>(&self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A>
-    where
-        A: Arena,
-    {
+    fn format_attributes(&self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         let mut attributes = vec_in![f.arena];
         for attribute_list in self.attribute_lists {
             attributes.push(attribute_list.format(f));
@@ -156,10 +152,7 @@ impl<'arena> FunctionLikeParts<'arena> {
         Document::Group(Group::new(attributes))
     }
 
-    fn should_use_inlined_braces<A>(&self, f: &FormatterState<'_, 'arena, A>, settings: FunctionLikeSettings) -> bool
-    where
-        A: Arena,
-    {
+    fn should_use_inlined_braces(&self, f: &FormatterState<'_, 'arena>, settings: FunctionLikeSettings) -> bool {
         match &self.body {
             FunctionLikeBody::Abstract(_) => false,
             FunctionLikeBody::Block(block) => {
@@ -168,14 +161,11 @@ impl<'arena> FunctionLikeParts<'arena> {
         }
     }
 
-    fn format_signature<A>(
+    fn format_signature(
         &self,
-        f: &mut FormatterState<'_, 'arena, A>,
+        f: &mut FormatterState<'_, 'arena>,
         space_before_params: bool,
-    ) -> (Document<'arena, A>, GroupIdentifier)
-    where
-        A: Arena,
-    {
+    ) -> (Document<'arena>, GroupIdentifier) {
         let mut signature = vec_in![f.arena];
 
         // Add modifiers (for methods)
@@ -239,17 +229,14 @@ impl<'arena> FunctionLikeParts<'arena> {
         (Document::Group(Group::new(signature)), signature_id)
     }
 
-    fn format_brace_spacing<A>(
+    fn format_brace_spacing(
         &self,
-        f: &mut FormatterState<'_, 'arena, A>,
+        f: &mut FormatterState<'_, 'arena>,
         settings: FunctionLikeSettings,
         signature_id: GroupIdentifier,
         parameter_list_will_break: Option<bool>,
         inlined_braces: bool,
-    ) -> Document<'arena, A>
-    where
-        A: Arena,
-    {
+    ) -> Document<'arena> {
         match settings.brace_style {
             BraceStyle::SameLine => Document::space(),
             BraceStyle::AlwaysNextLine => {
@@ -275,17 +262,14 @@ impl<'arena> FunctionLikeParts<'arena> {
         }
     }
 
-    fn format_body<A>(
+    fn format_body(
         &self,
-        f: &mut FormatterState<'_, 'arena, A>,
+        f: &mut FormatterState<'_, 'arena>,
         settings: FunctionLikeSettings,
         signature_id: GroupIdentifier,
         parameter_list_will_break: Option<bool>,
-        dangling_comments: Option<Document<'arena, A>>,
-    ) -> Document<'arena, A>
-    where
-        A: Arena,
-    {
+        dangling_comments: Option<Document<'arena>>,
+    ) -> Document<'arena> {
         match self.body {
             FunctionLikeBody::Abstract(terminator) => format_token(f, terminator.span(), b";"),
             FunctionLikeBody::Block(block) => {
@@ -311,14 +295,7 @@ impl<'arena> FunctionLikeParts<'arena> {
         }
     }
 
-    pub fn format<A>(
-        &self,
-        f: &mut FormatterState<'_, 'arena, A>,
-        settings: FunctionLikeSettings,
-    ) -> Document<'arena, A>
-    where
-        A: Arena,
-    {
+    pub fn format(&self, f: &mut FormatterState<'_, 'arena>, settings: FunctionLikeSettings) -> Document<'arena> {
         let attributes = self.format_attributes(f);
         let leading_comment_span = self.get_leading_comment_span();
         let leading_comments = f.print_leading_comments(leading_comment_span);
@@ -354,11 +331,8 @@ impl<'arena> FunctionLikeParts<'arena> {
     }
 }
 
-impl<'arena, A> Format<'arena, A> for Function<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for Function<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, Function, {
             let parts = FunctionLikeParts::for_function(self);
             let settings = FunctionLikeSettings {
@@ -372,11 +346,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for Closure<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for Closure<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, Closure, {
             let parts = FunctionLikeParts::for_closure(self);
 
@@ -392,11 +363,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for ClosureUseClauseVariable<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for ClosureUseClauseVariable<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, ClosureUseClauseVariable, {
             if self.ampersand.is_some() {
                 Document::Group(Group::new(vec_in![f.arena; Document::String(b"&"), self.variable.format(f)]))
@@ -407,11 +375,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for ClosureUseClause<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for ClosureUseClause<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, ClosureUseClause, {
             let mut contents = vec_in![f.arena; self.r#use.format(f)];
             if f.settings.space_before_closure_use_clause_parenthesis {
@@ -446,11 +411,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for Method<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for Method<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, Method, {
             let parts = FunctionLikeParts::for_method(self);
 
@@ -470,11 +432,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for MethodBody<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for MethodBody<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, MethodBody, {
             match self {
                 MethodBody::Abstract(b) => b.format(f),
@@ -485,11 +444,8 @@ where
     }
 }
 
-impl<'arena, A> Format<'arena, A> for MethodAbstractBody<'arena>
-where
-    A: Arena,
-{
-    fn format(&'arena self, f: &mut FormatterState<'_, 'arena, A>) -> Document<'arena, A> {
+impl<'arena> Format<'arena> for MethodAbstractBody<'arena> {
+    fn format(&'arena self, f: &mut FormatterState<'_, 'arena>) -> Document<'arena> {
         wrap!(f, self, MethodAbstractBody, { Document::String(b";") })
     }
 }

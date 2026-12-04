@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_span::HasSpan;
 use mago_syntax_core::cst::Sequence;
 
@@ -24,10 +23,7 @@ fn is_static_identifier(r#type: &Type<'_>) -> bool {
         if reference.parameters.is_none() && matches!(reference.kind, ReferenceKind::Static(_)))
 }
 
-impl<'arena, A> PHPDocParser<'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> PHPDocParser<'arena> {
     fn identifier_from_type(&self, r#type: &Type<'arena>) -> Identifier<'arena> {
         if let Type::Reference(reference) = r#type
             && reference.parameters.is_none()

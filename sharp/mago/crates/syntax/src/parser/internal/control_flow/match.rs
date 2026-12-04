@@ -9,10 +9,7 @@ use crate::parser::Parser;
 use crate::token::TokenKind;
 use mago_allocator::prelude::*;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     pub(crate) fn parse_match(&mut self) -> Result<Match<'arena>, ParseError<'arena>> {
         let r#match = self.expect_keyword(T!["match"])?;
         let left_parenthesis = self.stream.eat_span(T!["("])?;

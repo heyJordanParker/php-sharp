@@ -11,10 +11,7 @@ use crate::parser::Parser;
 use crate::token::Precedence;
 use mago_allocator::prelude::*;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     pub(crate) fn parse_foreach(&mut self) -> Result<Foreach<'arena>, ParseError<'arena>> {
         Ok(Foreach {
             label: None,

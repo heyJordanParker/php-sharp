@@ -3,12 +3,8 @@ use crate::cst::cst::Block;
 use crate::cst::sequence::Sequence;
 use crate::error::ParseError;
 use crate::parser::Parser;
-use mago_allocator::prelude::*;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     pub(crate) fn parse_block(&mut self) -> Result<Block<'arena>, ParseError<'arena>> {
         let within_block = std::mem::replace(&mut self.state.within_block, true);
         let block = self.parse_block_statements();

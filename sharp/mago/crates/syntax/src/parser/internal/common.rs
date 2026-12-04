@@ -1,4 +1,3 @@
-use mago_allocator::prelude::*;
 use mago_database::file::HasFileId;
 use mago_span::Span;
 
@@ -12,10 +11,7 @@ use crate::token::Token;
 use crate::token::TokenKind;
 use crate::token::is_sharp_keyword;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     /// Expects and consumes a keyword token. Only the keyword can stand here, so a `.sharp` file's name that spells it
     /// in another case reads as it, as [`Self::read_miscased_keyword`] reads it.
     #[inline]

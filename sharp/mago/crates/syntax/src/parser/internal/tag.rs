@@ -1,4 +1,3 @@
-use mago_allocator::prelude::*;
 use mago_database::file::HasFileId;
 
 use crate::T;
@@ -9,10 +8,7 @@ use crate::cst::cst::ShortOpeningTag;
 use crate::error::ParseError;
 use crate::parser::Parser;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     /// Parses a PHP opening tag. A `.sharp` file has none, spec section 27, so there the tag is an error, and the file
     /// parses on.
     pub(crate) fn parse_opening_tag(&mut self) -> Result<OpeningTag<'arena>, ParseError<'arena>> {

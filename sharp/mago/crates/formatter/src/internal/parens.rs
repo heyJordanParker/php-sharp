@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_allocator::vec_in;
 use mago_php_version::feature::Feature;
 use mago_span::HasSpan;
@@ -23,16 +22,13 @@ use crate::document::Line;
 use crate::internal::FormatterState;
 use crate::internal::utils::unwrap_parenthesized;
 
-impl<'arena, A> FormatterState<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> FormatterState<'_, 'arena> {
     pub(crate) fn add_parens(
         &mut self,
-        document: Document<'arena, A>,
+        document: Document<'arena>,
         node: Node<'arena, 'arena>,
         has_leading_comments: bool,
-    ) -> Document<'arena, A> {
+    ) -> Document<'arena> {
         if has_leading_comments || self.should_indent(node) {
             let group_id = self.next_id();
 

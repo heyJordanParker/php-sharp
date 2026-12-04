@@ -13,12 +13,8 @@ use crate::cst::r#type::WildcardType;
 use crate::error::ParseError;
 use crate::parser::PHPDocParser;
 use crate::token::TokenKind;
-use mago_allocator::Arena;
 
-impl<'arena, A> PHPDocParser<'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> PHPDocParser<'arena> {
     pub(crate) fn parse_reference_type(&mut self) -> Result<Type<'arena>, ParseError> {
         let next = self.stream.peek()?;
         let file_id = self.file_id();

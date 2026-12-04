@@ -38,8 +38,8 @@ serde = [
     "dep:bincode",
     "mago-codex/serde",
 ]
-# The analysis the build script runs, for the crate's own test and bench, which its dev-dependency turns on. No other
-# package names it: every reader decodes ENCODED.
+# The analysis the build script runs, for the crate's bench, which builds only with it, as clippy's --all-features
+# checks it. No other package names it: every reader decodes ENCODED.
 build = ["serde", "mago-allocator", "rust-embed", "mago-syntax", "mago-names", "mago-php-version", "rayon"]
 
 # The build script includes src/build.rs and src/prelude.rs, so it compiles the analysis and the encoder once a build.
@@ -61,8 +61,9 @@ mago-syntax = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
 criterion = { workspace = true }
-# Its own tests and bench build the prelude, which every other package's tests decode.
-mago-prelude = { workspace = true, features = ["build"] }
+# Its test encodes and decodes a prelude, which serde gives, so a workspace test build compiles the library without the
+# analysis the build script already compiles (#1638). The bench, which builds the prelude, needs --features build.
+mago-prelude = { workspace = true, features = ["serde"] }
 
 [[bench]]
 name = "prelude"

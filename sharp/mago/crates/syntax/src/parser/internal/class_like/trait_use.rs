@@ -12,12 +12,8 @@ use crate::cst::sequence::Sequence;
 use crate::cst::sequence::TokenSeparatedSequence;
 use crate::error::ParseError;
 use crate::parser::Parser;
-use mago_allocator::prelude::*;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     /// Parses PHP's `use` of traits in a class body. A PHP# class lists a trait in its header, spec section 22, so the
     /// `use` is an error that names the traits to list there.
     pub(crate) fn parse_trait_use(&mut self) -> Result<TraitUse<'arena>, ParseError<'arena>> {

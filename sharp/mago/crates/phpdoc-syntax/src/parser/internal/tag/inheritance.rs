@@ -8,12 +8,8 @@ use crate::cst::tag::TagValue;
 use crate::cst::tag::UseTagValue;
 use crate::error::ParseError;
 use crate::parser::PHPDocParser;
-use mago_allocator::Arena;
 
-impl<'arena, A> PHPDocParser<'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> PHPDocParser<'arena> {
     pub(crate) fn parse_extends_tag_value(&mut self) -> Result<TagValue<'arena>, ParseError> {
         let r#type = self.parse_type()?;
         let r#type = self.alloc(r#type);

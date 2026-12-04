@@ -1,7 +1,7 @@
 use mago_allocator::vec_in;
 
-use mago_allocator::Arena;
 use mago_allocator::CollectIn;
+use mago_allocator::LocalArena;
 use mago_allocator::vec::Vec;
 
 use mago_span::HasPosition;
@@ -40,25 +40,19 @@ use crate::internal::format::misc::compare_case_insensitive_bytes;
 use crate::internal::format::misc::has_new_line_in_range;
 use crate::settings::SortOrder;
 
-pub fn print_statement_sequence<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
+pub fn print_statement_sequence<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
     stmts: &'arena Sequence<'arena, Statement<'arena>>,
-) -> Vec<'arena, Document<'arena, A>, A>
-where
-    A: Arena,
-{
-    let statements = stmts.nodes.iter().collect_in::<Vec<'arena, _, A>>(f.arena);
+) -> Vec<'arena, Document<'arena>, LocalArena> {
+    let statements = stmts.nodes.iter().collect_in::<Vec<'arena, _, LocalArena>>(f.arena);
 
     print_statement_slice(f, statements.as_slice())
 }
 
-fn print_statement_slice<'ctx, 'arena, A>(
-    f: &mut FormatterState<'ctx, 'arena, A>,
+fn print_statement_slice<'ctx, 'arena>(
+    f: &mut FormatterState<'ctx, 'arena>,
     stmts: &[&'arena Statement<'arena>],
-) -> Vec<'arena, Document<'arena, A>, A>
-where
-    A: Arena,
-{
+) -> Vec<'arena, Document<'arena>, LocalArena> {
     let mut use_statements: std::vec::Vec<&'arena Use<'arena>> = std::vec::Vec::new();
     let mut parts = vec_in![f.arena;];
 
@@ -285,17 +279,14 @@ where
 }
 
 // New function to format statements with spacing and newlines
-fn format_statement_with_spacing<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
+fn format_statement_with_spacing<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
     i: usize,
     stmt: &'arena Statement<'arena>,
     stmts: &[&'arena Statement<'arena>],
     last_statement_index: Option<usize>,
     is_first_statement: bool,
-) -> Vec<'arena, Document<'arena, A>, A>
-where
-    A: Arena,
-{
+) -> Vec<'arena, Document<'arena>, LocalArena> {
     let mut statement_parts = vec_in![f.arena;];
 
     let (should_add_new_line, should_add_space) = should_add_new_line_or_space_after_stmt(f, stmts, i, stmt);
@@ -341,13 +332,7 @@ where
 }
 
 #[inline]
-const fn should_add_empty_line_after<'arena, A>(
-    f: &FormatterState<'_, 'arena, A>,
-    stmt: &'arena Statement<'arena>,
-) -> bool
-where
-    A: Arena,
-{
+const fn should_add_empty_line_after<'arena>(f: &FormatterState<'_, 'arena>, stmt: &'arena Statement<'arena>) -> bool {
     match stmt {
         Statement::OpeningTag(_) => f.settings.empty_line_after_opening_tag,
         Statement::Namespace(_) => f.settings.empty_line_after_namespace,
@@ -371,10 +356,7 @@ where
 }
 
 #[inline]
-fn should_add_empty_line_before<'arena, A>(f: &FormatterState<'_, 'arena, A>, stmt: &'arena Statement<'arena>) -> bool
-where
-    A: Arena,
-{
+fn should_add_empty_line_before<'arena>(f: &FormatterState<'_, 'arena>, stmt: &'arena Statement<'arena>) -> bool {
     match stmt {
         Statement::Return(_) => f.settings.empty_line_before_return,
         _ => false,
@@ -409,15 +391,12 @@ const fn is_same_symbol_type(a: &Statement<'_>, b: &Statement<'_>) -> bool {
     )
 }
 
-fn should_add_new_line_or_space_after_stmt<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
+fn should_add_new_line_or_space_after_stmt<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
     stmts: &[&'arena Statement<'arena>],
     i: usize,
     stmt: &'arena Statement<'arena>,
-) -> (bool, bool)
-where
-    A: Arena,
-{
+) -> (bool, bool) {
     if stmt.terminates_scripting() {
         return (false, false);
     }
@@ -532,15 +511,12 @@ fn count_closing_tags(stmts: &[&Statement<'_>]) -> usize {
     counter.0
 }
 
-fn should_add_new_line_after_use<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
+fn should_add_new_line_after_use<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
     stmts: &[&'arena Statement<'arena>],
     i: usize,
     last_use: &'arena Use<'arena>,
-) -> (bool, bool)
-where
-    A: Arena,
-{
+) -> (bool, bool) {
     let mut should_add_space = false;
     let should_add_line = if last_use.terminator.is_closing_tag() {
         false
@@ -557,21 +533,19 @@ where
     (should_add_line, should_add_space)
 }
 
-fn print_use_statements<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
+fn print_use_statements<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
     stmts: &[&'arena Use<'arena>],
-) -> Vec<'arena, Document<'arena, A>, A>
-where
-    A: Arena,
-{
+) -> Vec<'arena, Document<'arena>, LocalArena> {
     use std::vec::Vec;
 
     use mago_allocator::vec::Vec as BumpVec;
 
-    fn join_item_name<'arena, A>(arena: &'arena A, namespace: &[&'arena [u8]], name: &'arena [u8]) -> &'arena [u8]
-    where
-        A: Arena,
-    {
+    fn join_item_name<'arena>(
+        arena: &'arena LocalArena,
+        namespace: &[&'arena [u8]],
+        name: &'arena [u8],
+    ) -> &'arena [u8] {
         if namespace.is_empty() {
             return name;
         }
@@ -653,7 +627,7 @@ where
         grouped_items.push(all_expanded_items);
     }
 
-    let mut result_docs: BumpVec<'arena, Document<'arena, A>, A> = vec_in![f.arena];
+    let mut result_docs: BumpVec<'arena, Document<'arena>, LocalArena> = vec_in![f.arena];
     let grouped_items_count = grouped_items.len();
     for (index, group) in grouped_items.into_iter().enumerate() {
         let is_last_grouped_items = index + 1 == grouped_items_count;
@@ -716,27 +690,21 @@ struct ExpandedUseItem<'arena> {
     original_node: &'arena Use<'arena>,
 }
 
-fn expand_use<'arena, A>(
-    f: &mut FormatterState<'_, 'arena, A>,
+fn expand_use<'arena>(
+    f: &mut FormatterState<'_, 'arena>,
     use_stmt: &'arena Use<'arena>,
     should_expand: bool,
-) -> std::vec::Vec<ExpandedUseItem<'arena>>
-where
-    A: Arena,
-{
+) -> std::vec::Vec<ExpandedUseItem<'arena>> {
     let mut expanded_items = std::vec::Vec::new();
 
     /// Extract namespace and name from a `UseItem` by splitting its full name path.
-    fn extract_namespace_and_name_from_item<'arena, A>(
-        f: &mut FormatterState<'_, 'arena, A>,
+    fn extract_namespace_and_name_from_item<'arena>(
+        f: &mut FormatterState<'_, 'arena>,
         item: &'arena UseItem<'arena>,
-        mut namespace: Vec<'arena, &'arena [u8], A>,
-    ) -> (Vec<'arena, &'arena [u8], A>, &'arena [u8])
-    where
-        A: Arena,
-    {
-        let mut parts: Vec<'arena, &'arena [u8], A> =
-            item.name.value().split(|&b| b == b'\\').collect_in::<Vec<'arena, _, A>>(f.arena);
+        mut namespace: Vec<'arena, &'arena [u8], LocalArena>,
+    ) -> (Vec<'arena, &'arena [u8], LocalArena>, &'arena [u8]) {
+        let mut parts: Vec<'arena, &'arena [u8], LocalArena> =
+            item.name.value().split(|&b| b == b'\\').collect_in::<Vec<'arena, _, LocalArena>>(f.arena);
         // SAFETY: split always returns at least one element
         let name = unsafe { parts.pop().unwrap_unchecked() };
         namespace.extend(parts);
@@ -744,17 +712,15 @@ where
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn expand_sequence<'arena, A>(
-        f: &mut FormatterState<'_, 'arena, A>,
+    fn expand_sequence<'arena>(
+        f: &mut FormatterState<'_, 'arena>,
         items: impl Iterator<Item = &'arena UseItem<'arena>>,
-        current_namespace: Vec<'arena, &'arena [u8], A>,
+        current_namespace: Vec<'arena, &'arena [u8], LocalArena>,
         use_type: Option<&'arena UseType<'arena>>,
         expanded_items: &mut std::vec::Vec<ExpandedUseItem<'arena>>,
         original_node: &'arena Use<'arena>,
         should_expand: bool,
-    ) where
-        A: Arena,
-    {
+    ) {
         let mut items = items.peekable();
         if should_expand {
             for item in items {
@@ -777,18 +743,16 @@ where
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn expand_grouped<'arena, A>(
-        f: &mut FormatterState<'_, 'arena, A>,
+    fn expand_grouped<'arena>(
+        f: &mut FormatterState<'_, 'arena>,
         list_namespace: &'arena [u8],
         pairs: impl Iterator<Item = (&'arena UseItem<'arena>, Option<&'arena UseType<'arena>>)>,
-        current_namespace: Vec<'arena, &'arena [u8], A>,
+        current_namespace: Vec<'arena, &'arena [u8], LocalArena>,
         else_use_type: Option<&'arena UseType<'arena>>,
         expanded_items: &mut std::vec::Vec<ExpandedUseItem<'arena>>,
         original_node: &'arena Use<'arena>,
         should_expand: bool,
-    ) where
-        A: Arena,
-    {
+    ) {
         let mut pairs = pairs.peekable();
         if should_expand {
             let mut new_namespace = current_namespace;
@@ -811,17 +775,15 @@ where
         }
     }
 
-    fn expand_items<'arena, A>(
-        f: &mut FormatterState<'_, 'arena, A>,
+    fn expand_items<'arena>(
+        f: &mut FormatterState<'_, 'arena>,
         items: &'arena UseItems<'arena>,
-        current_namespace: Vec<'arena, &'arena [u8], A>,
+        current_namespace: Vec<'arena, &'arena [u8], LocalArena>,
         use_type: Option<&'arena UseType<'arena>>,
         expanded_items: &mut std::vec::Vec<ExpandedUseItem<'arena>>,
         original_node: &'arena Use<'arena>,
         should_expand: bool,
-    ) where
-        A: Arena,
-    {
+    ) {
         match items {
             UseItems::Sequence(seq) => expand_sequence(
                 f,
@@ -864,16 +826,14 @@ where
         }
     }
 
-    fn expand_single_item<'arena, A>(
-        f: &mut FormatterState<'_, 'arena, A>,
+    fn expand_single_item<'arena>(
+        f: &mut FormatterState<'_, 'arena>,
         item: &'arena UseItem<'arena>,
-        current_namespace: Vec<'arena, &'arena [u8], A>,
+        current_namespace: Vec<'arena, &'arena [u8], LocalArena>,
         use_type: Option<&'arena UseType<'arena>>,
         expanded_items: &mut std::vec::Vec<ExpandedUseItem<'arena>>,
         original_node: &'arena Use<'arena>,
-    ) where
-        A: Arena,
-    {
+    ) {
         let (namespace, name) = extract_namespace_and_name_from_item(f, item, current_namespace);
 
         expanded_items.push(ExpandedUseItem {
@@ -908,14 +868,11 @@ pub fn sort_maybe_typed_use_items<'arena>(
     items
 }
 
-fn calculate_statement_alignment<A>(
-    f: &mut FormatterState<'_, '_, A>,
+fn calculate_statement_alignment(
+    f: &mut FormatterState<'_, '_>,
     stmt: &Statement<'_>,
     widths: &AlignmentWidths,
-) -> AssignmentAlignment
-where
-    A: Arena,
-{
+) -> AssignmentAlignment {
     let current_name_width = match stmt {
         Statement::Expression(expr_stmt) => {
             if let Expression::Assignment(assign) = &expr_stmt.expression {

@@ -55,26 +55,21 @@ pub struct State<'arena> {
 /// The main parser for PHP source code.
 ///
 /// The parser holds an arena reference, the token stream, and parsing state.
-#[derive(Debug)]
 #[allow(clippy::field_scoped_visibility_modifiers)]
-pub struct Parser<'input, 'arena, A>
+pub struct Parser<'input, 'arena>
 where
     'input: 'arena,
-    A: Arena,
 {
-    pub(crate) arena: &'arena A,
+    pub(crate) arena: &'arena LocalArena,
     pub(crate) dialect: Dialect,
     /// The source text, which a form outside the PHP# grammar is read from to fail as a typo does.
     pub(crate) source: &'input [u8],
     pub(crate) state: State<'arena>,
-    pub(crate) stream: TokenStream<'input, 'arena, A>,
-    pub(crate) errors: Vec<'arena, ParseError<'arena>, A>,
+    pub(crate) stream: TokenStream<'input, 'arena>,
+    pub(crate) errors: Vec<'arena, ParseError<'arena>, LocalArena>,
 }
 
-impl<'input, 'arena, A> Parser<'input, 'arena, A>
-where
-    A: Arena,
-{
+impl<'input, 'arena> Parser<'input, 'arena> {
     /// Creates a new parser for the given PHP content.
     ///
     /// # Parameters
@@ -88,12 +83,12 @@ where
     ///
     /// A new `Parser` instance.
     #[inline]
-    pub fn new(arena: &'arena A, file_id: FileId, content: &'input [u8], settings: ParserSettings) -> Self {
+    pub fn new(arena: &'arena LocalArena, file_id: FileId, content: &'input [u8], settings: ParserSettings) -> Self {
         Self::for_dialect(arena, file_id, content, Dialect::Php, settings)
     }
 
     fn for_dialect(
-        arena: &'arena A,
+        arena: &'arena LocalArena,
         file_id: FileId,
         content: &'input [u8],
         dialect: Dialect,
@@ -120,7 +115,7 @@ where
     /// # Returns
     ///
     /// A new `Parser` instance.
-    pub fn for_file(arena: &'arena A, file: &'input File, settings: ParserSettings) -> Self {
+    pub fn for_file(arena: &'arena LocalArena, file: &'input File, settings: ParserSettings) -> Self {
         Self::for_dialect(arena, file.file_id(), file.contents(), Dialect::of(file), settings)
     }
 
@@ -309,10 +304,7 @@ impl<'ast, 'arena> MutWalker<'ast, 'arena, ()> for Nesting {
 ///
 /// The parsed `Program` CST.
 #[inline]
-pub fn parse_file<'arena, A>(arena: &'arena A, file: &File) -> &'arena Program<'arena>
-where
-    A: Arena,
-{
+pub fn parse_file<'arena>(arena: &'arena LocalArena, file: &File) -> &'arena Program<'arena> {
     parse_file_with_settings(arena, file, ParserSettings::default())
 }
 
@@ -328,14 +320,11 @@ where
 ///
 /// The parsed `Program` CST.
 #[inline]
-pub fn parse_file_with_settings<'arena, A>(
-    arena: &'arena A,
+pub fn parse_file_with_settings<'arena>(
+    arena: &'arena LocalArena,
     file: &File,
     settings: ParserSettings,
-) -> &'arena Program<'arena>
-where
-    A: Arena,
-{
+) -> &'arena Program<'arena> {
     parse_file_with_dialect(arena, file, Dialect::of(file), settings)
 }
 
@@ -354,15 +343,12 @@ where
 /// # Returns
 ///
 /// The parsed `Program` CST.
-pub fn parse_file_with_dialect<'arena, A>(
-    arena: &'arena A,
+pub fn parse_file_with_dialect<'arena>(
+    arena: &'arena LocalArena,
     file: &File,
     dialect: Dialect,
     settings: ParserSettings,
-) -> &'arena Program<'arena>
-where
-    A: Arena,
-{
+) -> &'arena Program<'arena> {
     let file_id = file.file_id();
     let source_text = arena.alloc_slice_copy(file.contents());
     Parser::for_dialect(arena, file_id, source_text, dialect, settings).parse(source_text, file_id)
@@ -379,10 +365,11 @@ where
 /// # Returns
 ///
 /// The parsed `Program` CST.
-pub fn parse_file_content<'arena, A>(arena: &'arena A, file_id: FileId, content: &[u8]) -> &'arena Program<'arena>
-where
-    A: Arena,
-{
+pub fn parse_file_content<'arena>(
+    arena: &'arena LocalArena,
+    file_id: FileId,
+    content: &[u8],
+) -> &'arena Program<'arena> {
     let source_text = arena.alloc_slice_copy(content);
     Parser::new(arena, file_id, source_text, ParserSettings::default()).parse(source_text, file_id)
 }
@@ -399,15 +386,12 @@ where
 /// # Returns
 ///
 /// The parsed `Program` CST.
-pub fn parse_file_content_with_settings<'arena, A>(
-    arena: &'arena A,
+pub fn parse_file_content_with_settings<'arena>(
+    arena: &'arena LocalArena,
     file_id: FileId,
     content: &[u8],
     settings: ParserSettings,
-) -> &'arena Program<'arena>
-where
-    A: Arena,
-{
+) -> &'arena Program<'arena> {
     let source_text = arena.alloc_slice_copy(content);
     Parser::new(arena, file_id, source_text, settings).parse(source_text, file_id)
 }

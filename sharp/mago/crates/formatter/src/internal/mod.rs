@@ -1,5 +1,5 @@
-use mago_allocator::Arena;
 use mago_allocator::CollectIn;
+use mago_allocator::LocalArena;
 use mago_allocator::vec::Vec as BumpVec;
 use mago_database::file::File;
 use mago_database::file::FileId;
@@ -66,14 +66,11 @@ pub struct IgnoreNextMarker {
 }
 
 /// Scans comments to build a list of ignore regions and ignore-next markers.
-fn build_ignore_markers<'arena, A>(
-    arena: &'arena A,
+fn build_ignore_markers<'arena>(
+    arena: &'arena LocalArena,
     comments: &[Trivia<'arena>],
     source_len: u32,
-) -> (&'arena [IgnoreRegion], &'arena [IgnoreNextMarker])
-where
-    A: Arena,
-{
+) -> (&'arena [IgnoreRegion], &'arena [IgnoreNextMarker]) {
     let mut regions = BumpVec::new_in(arena);
     let mut next_markers = BumpVec::new_in(arena);
     let mut current_start: Option<u32> = None;
@@ -105,17 +102,13 @@ where
     (regions.leak(), next_markers.leak())
 }
 
-#[derive(Debug)]
-pub struct FormatterState<'ctx, 'arena, A>
-where
-    A: Arena,
-{
-    arena: &'arena A,
+pub struct FormatterState<'ctx, 'arena> {
+    arena: &'arena LocalArena,
     source_text: &'arena [u8],
     file: &'ctx File,
     php_version: PHPVersion,
     settings: FormatSettings,
-    stack: BumpVec<'arena, Node<'arena, 'arena>, A>,
+    stack: BumpVec<'arena, Node<'arena, 'arena>, LocalArena>,
     all_comments: &'arena [Trivia<'arena>],
     next_comment_index: usize,
     placed_comments: Comments,
@@ -137,12 +130,9 @@ where
     member_access_chain_group_id: Option<GroupIdentifier>,
 }
 
-impl<'ctx, 'arena, A> FormatterState<'ctx, 'arena, A>
-where
-    A: Arena,
-{
+impl<'ctx, 'arena> FormatterState<'ctx, 'arena> {
     pub fn new(
-        arena: &'arena A,
+        arena: &'arena LocalArena,
         program: &'arena Program<'arena>,
         file: &'ctx File,
         php_version: PHPVersion,
@@ -153,7 +143,7 @@ where
             .iter()
             .filter(|t| t.kind.is_comment())
             .copied()
-            .collect_in::<BumpVec<'arena, _, A>>(arena)
+            .collect_in::<BumpVec<'arena, _, LocalArena>>(arena)
             .leak();
 
         let (ignore_regions, ignore_next_markers) =
@@ -497,8 +487,8 @@ where
     }
 
     #[inline]
-    fn split_lines(&self, slice: &'arena [u8]) -> BumpVec<'arena, &'arena [u8], A> {
-        let mut lines = utils::split_any_newline(slice).collect_in::<BumpVec<'arena, _, A>>(self.arena);
+    fn split_lines(&self, slice: &'arena [u8]) -> BumpVec<'arena, &'arena [u8], LocalArena> {
+        let mut lines = utils::split_any_newline(slice).collect_in::<BumpVec<'arena, _, LocalArena>>(self.arena);
         if lines.last().is_some_and(|line| line.is_empty()) {
             lines.pop();
         }
@@ -551,10 +541,7 @@ where
     }
 }
 
-impl<A> HasFileId for FormatterState<'_, '_, A>
-where
-    A: Arena,
-{
+impl HasFileId for FormatterState<'_, '_> {
     fn file_id(&self) -> FileId {
         self.file.id
     }

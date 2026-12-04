@@ -1,4 +1,3 @@
-use mago_allocator::Arena;
 use mago_span::Position;
 use mago_span::Span;
 use mago_syntax_core::utils::parse_literal_integer;
@@ -11,10 +10,7 @@ use crate::token::TokenKind;
 
 const SHAPE_KEY_SCAN_LIMIT: usize = 48;
 
-impl<'arena, A> PHPDocParser<'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> PHPDocParser<'arena> {
     pub(crate) fn scan_for_shape_field_key(&mut self) -> Result<bool, ParseError> {
         let mut depth_angle: u32 = 0;
 

@@ -155,7 +155,9 @@ jobs:
       # whether to configure again, and its make reads .gdbinit and run-tests.php. mago builds with the whole sharp/mago
       # workspace, whose tests include sharp/composer's library and a benchmark/laws program. Cargo lists the root
       # package's files through git, which reads each .gitignore above sharp/mago. sharp/docker/run hashes the two
-      # Dockerfiles.
+      # Dockerfiles. No step reads PHP's test folders, the suites' own checkouts hold them: leaving out ext/*/tests and
+      # Zend/tests leaves 24,408 of ext's and Zend's 26,914 files, 46.5 of their 136.8 MB, unfetched (#1638). sapi's
+      # tests stay, as php-http's test binary builds from them.
       - name: git checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -189,9 +191,11 @@ jobs:
             /scripts/
             /pear/
             /Zend/
+            !/Zend/tests/
             /TSRM/
             /main/
             /ext/
+            !/ext/*/tests/
             /sapi/
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
@@ -396,9 +400,11 @@ jobs:
             /scripts/
             /pear/
             /Zend/
+            !/Zend/tests/
             /TSRM/
             /main/
             /ext/
+            !/ext/*/tests/
             /sapi/
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
@@ -1149,17 +1155,32 @@ jobs:
       # In a staging or push run a job whose step failed cancels its run, as .github/actions/cancel-failed-run explains,
       # so GitHub ends that job as cancelled, and only its step reads failure: run 45507834999 listed only CI_PASSED as
       # failed, where MAGO (3/5) had failed its step 8. So this names each failed step of the run, with its job, before
-      # the needed jobs' results.
+      # the needed jobs' results. It lists the run's jobs from its head commit's check runs, kept to this run, and reads
+      # each failed or cancelled job by its own request, each through sharp/bin/network, which reads again on a server
+      # error: the listing of staging run 47235176246's jobs got "HTTP 502: Server Error" on most tries, and failed the
+      # run, whose jobs had all passed (#1635). A cancelled job with no failed step is named in the summary as cancelled.
       - name: Every step of the run passed
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          # shellcheck disable=SC2016 # The program is jq's, whose $job and $id the shell must not expand.
-          gh run view "$GITHUB_RUN_ID" --json jobs \
-            --jq '.jobs[] | .name as $job | .databaseId as $id | .steps[] | select(.conclusion == "failure")
-              | [$job, .name, ($id | tostring)] | @tsv' \
-            > "$RUNNER_TEMP/failed-steps"
+          sharp/bin/network gh api "repos/$GH_REPO/commits/$HEAD_SHA/check-runs?per_page=100&filter=latest" \
+            --jq ".check_runs[] | select((.details_url | contains(\"/runs/$GITHUB_RUN_ID/\"))
+              and (.conclusion == \"failure\" or .conclusion == \"cancelled\")) | .id" \
+            > "$RUNNER_TEMP/ended-jobs"
+          : > "$RUNNER_TEMP/failed-steps"
+          while read -r id; do
+            job=$(sharp/bin/network gh api "repos/$GH_REPO/actions/jobs/$id")
+            # shellcheck disable=SC2016 # The program is jq's, whose $job and $id the shell must not expand.
+            steps=$(jq -r '.name as $job | .id as $id | .steps[] | select(.conclusion == "failure")
+              | [$job, .name, ($id | tostring)] | @tsv' <<< "$job")
+            if [[ -n $steps ]]; then
+              echo "$steps" >> "$RUNNER_TEMP/failed-steps"
+            elif [[ $(jq -r .conclusion <<< "$job") == cancelled ]]; then
+              echo "- \`$(jq -r .name <<< "$job")\`: cancelled" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done < "$RUNNER_TEMP/ended-jobs"
           while IFS=$'\t' read -r job step _; do
             title=${job//%/%25}
             title=${title//,/%2C}

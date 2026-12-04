@@ -4,12 +4,8 @@ use crate::cst::cst::Function;
 use crate::cst::sequence::Sequence;
 use crate::error::ParseError;
 use crate::parser::Parser;
-use mago_allocator::prelude::*;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     pub(crate) fn parse_function_with_attributes(
         &mut self,
         attributes: Sequence<'arena, AttributeList<'arena>>,

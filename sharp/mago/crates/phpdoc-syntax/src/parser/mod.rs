@@ -1,4 +1,4 @@
-use mago_allocator::Arena;
+use mago_allocator::LocalArena;
 use mago_allocator::vec::Vec;
 
 use mago_database::file::FileId;
@@ -15,24 +15,17 @@ use crate::parser::internal::stream::PHPDocTokenStream;
 
 pub(crate) mod internal;
 
-#[derive(Debug)]
 #[allow(clippy::field_scoped_visibility_modifiers)]
-pub struct PHPDocParser<'arena, A>
-where
-    A: Arena,
-{
-    pub(crate) arena: &'arena A,
-    pub(crate) stream: PHPDocTokenStream<'arena, A>,
-    pub(crate) errors: Vec<'arena, ParseError, A>,
+pub struct PHPDocParser<'arena> {
+    pub(crate) arena: &'arena LocalArena,
+    pub(crate) stream: PHPDocTokenStream<'arena>,
+    pub(crate) errors: Vec<'arena, ParseError, LocalArena>,
     pub(crate) parenthesis_depth: usize,
 }
 
-impl<'arena, A> PHPDocParser<'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> PHPDocParser<'arena> {
     #[must_use]
-    pub fn new(arena: &'arena A, content: &'arena [u8], span: Span) -> Self {
+    pub fn new(arena: &'arena LocalArena, content: &'arena [u8], span: Span) -> Self {
         let input = Input::anchored_at(span.file_id, content, span.start);
         let lexer = DocblockLexer::new(input);
         let stream = PHPDocTokenStream::new(arena, lexer, content, span.start);
@@ -41,14 +34,14 @@ where
     }
 
     #[must_use]
-    pub fn parse_with_span(arena: &'arena A, content: &'arena [u8], span: Span) -> Document<'arena> {
+    pub fn parse_with_span(arena: &'arena LocalArena, content: &'arena [u8], span: Span) -> Document<'arena> {
         let mut parser = Self::new(arena, content, span);
 
         parser.parse_document(span)
     }
 
     #[must_use]
-    pub fn parse(arena: &'arena A, file_id: FileId, content: &'arena [u8]) -> Document<'arena> {
+    pub fn parse(arena: &'arena LocalArena, file_id: FileId, content: &'arena [u8]) -> Document<'arena> {
         let span = Span::new(file_id, Position::new(0), Position::new(content.len() as u32));
 
         Self::parse_with_span(arena, content, span)
@@ -65,10 +58,11 @@ where
 /// # Errors
 ///
 /// Returns a [`ParseError`] if the input is not a well-formed type.
-pub fn parse_type<'arena, A>(arena: &'arena A, content: &'arena [u8], span: Span) -> Result<Type<'arena>, ParseError>
-where
-    A: Arena,
-{
+pub fn parse_type<'arena>(
+    arena: &'arena LocalArena,
+    content: &'arena [u8],
+    span: Span,
+) -> Result<Type<'arena>, ParseError> {
     let mut parser = PHPDocParser::new(arena, content, span);
 
     parser.parse_type()

@@ -11,10 +11,7 @@ use crate::error::ParseError;
 use crate::parser::Parser;
 use crate::token::Token;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     /// Whether a PHP# local declaration starts here: `const`, `let` followed by a name, `using` followed by a name, or
     /// a type, as `is_at_typed_local` reads it.
     pub(crate) fn is_at_local_declaration(&mut self) -> Result<bool, ParseError<'arena>> {

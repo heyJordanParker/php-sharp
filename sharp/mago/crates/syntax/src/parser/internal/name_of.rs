@@ -1,5 +1,3 @@
-use mago_allocator::prelude::*;
-
 use crate::T;
 use crate::cst::cst::DottedIdentifier;
 use crate::cst::cst::Identifier;
@@ -8,10 +6,7 @@ use crate::cst::cst::NameOfMember;
 use crate::error::ParseError;
 use crate::parser::Parser;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     /// Whether PHP# `nameof(` starts here.
     pub(crate) fn is_at_name_of(&mut self) -> Result<bool, ParseError<'arena>> {
         Ok(self.dialect.is_sharp()

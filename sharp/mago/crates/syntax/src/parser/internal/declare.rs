@@ -9,10 +9,7 @@ use crate::error::ParseError;
 use crate::parser::Parser;
 use mago_allocator::prelude::*;
 
-impl<'arena, A> Parser<'_, 'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Parser<'_, 'arena> {
     pub(crate) fn parse_declare(&mut self) -> Result<Declare<'arena>, ParseError<'arena>> {
         Ok(Declare {
             declare: self.expect_keyword(T!["declare"])?,

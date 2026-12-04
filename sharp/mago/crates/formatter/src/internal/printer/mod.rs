@@ -1,4 +1,4 @@
-use mago_allocator::Arena;
+use mago_allocator::LocalArena;
 use mago_allocator::collections::FixedState;
 use mago_allocator::collections::HashMap;
 use mago_allocator::vec::Vec;
@@ -28,30 +28,23 @@ const MAP_PREALLOCATION_THRESHOLD: usize = 4 * 1024;
 const GROUP_MODE_CAPACITY_DIVISOR: usize = 64;
 const PROPAGATED_BREAK_CAPACITY_DIVISOR: usize = 16;
 
-#[derive(Debug)]
-pub struct Printer<'arena, A>
-where
-    A: Arena,
-{
-    arena: &'arena A,
+pub struct Printer<'arena> {
+    arena: &'arena LocalArena,
     settings: FormatSettings,
-    out: Vec<'arena, u8, A>,
+    out: Vec<'arena, u8, LocalArena>,
     position: usize,
-    commands: Vec<'arena, Command<'arena, A>, A>,
-    line_suffix: Vec<'arena, Command<'arena, A>, A>,
-    group_mode_map: HashMap<'arena, GroupIdentifier, Mode, A>,
-    propagated_breaks: HashMap<'arena, usize, bool, A>,
+    commands: Vec<'arena, Command<'arena>, LocalArena>,
+    line_suffix: Vec<'arena, Command<'arena>, LocalArena>,
+    group_mode_map: HashMap<'arena, GroupIdentifier, Mode, LocalArena>,
+    propagated_breaks: HashMap<'arena, usize, bool, LocalArena>,
     new_line: &'static str,
     can_trim: bool,
 }
 
-impl<'arena, A> Printer<'arena, A>
-where
-    A: Arena,
-{
+impl<'arena> Printer<'arena> {
     pub fn new(
-        arena: &'arena A,
-        document: Document<'arena, A>,
+        arena: &'arena LocalArena,
+        document: Document<'arena>,
         capacity_hint: usize,
         settings: FormatSettings,
     ) -> Self {
@@ -153,7 +146,12 @@ where
         self.position += 1;
     }
 
-    fn push_docs(&mut self, indentation: Indentation<'arena>, mode: Mode, docs: Vec<'arena, Document<'arena, A>, A>) {
+    fn push_docs(
+        &mut self,
+        indentation: Indentation<'arena>,
+        mode: Mode,
+        docs: Vec<'arena, Document<'arena>, LocalArena>,
+    ) {
         self.commands.extend(docs.into_iter().rev().map(|doc| Command::new(indentation, mode, doc)));
     }
 
@@ -183,7 +181,7 @@ where
         &mut self,
         indentation: &Indentation<'arena>,
         mode: Mode,
-        doc: Document<'arena, A>,
+        doc: Document<'arena>,
         mut should_remeasure: bool,
     ) -> bool {
         #[allow(clippy::unreachable)]
@@ -248,7 +246,7 @@ where
         should_remeasure
     }
 
-    fn handle_indent_if_break(&mut self, indentation: &Indentation<'arena>, mode: Mode, doc: IndentIfBreak<'arena, A>) {
+    fn handle_indent_if_break(&mut self, indentation: &Indentation<'arena>, mode: Mode, doc: IndentIfBreak<'arena>) {
         let IndentIfBreak { contents, group_id } = doc;
         let group_mode = self.group_mode_map.get(&group_id).copied().unwrap_or(mode);
 
@@ -265,7 +263,7 @@ where
         line: Line,
         indentation: &Indentation<'arena>,
         mode: Mode,
-        doc: Document<'arena, A>,
+        doc: Document<'arena>,
         mut should_remeasure: bool,
     ) -> bool {
         if mode.is_flat() {
@@ -322,7 +320,7 @@ where
         should_remeasure
     }
 
-    fn handle_if_break(&mut self, if_break: IfBreak<'arena, A>, indentation: Indentation<'arena>, mode: Mode) {
+    fn handle_if_break(&mut self, if_break: IfBreak<'arena>, indentation: Indentation<'arena>, mode: Mode) {
         let IfBreak { break_contents, flat_content, group_id } = if_break;
         let group_mode = group_id.map_or(Some(mode), |id| self.group_mode_map.get(&id).copied()).unwrap_or(mode);
 
@@ -369,11 +367,11 @@ where
         self.group_mode_map.insert(id, mode);
     }
 
-    fn fits(&self, next: &Command<'arena, A>, width: isize) -> bool {
+    fn fits(&self, next: &Command<'arena>, width: isize) -> bool {
         let mut remaining_width = width;
         let mut has_line_suffix = false;
         // Use a Vec as a stack. Pre-allocating avoids reallocation churn.
-        let mut stack: Vec<'arena, (Mode, &Document<'arena, A>), A> = Vec::with_capacity_in(128, self.arena);
+        let mut stack: Vec<'arena, (Mode, &Document<'arena>), LocalArena> = Vec::with_capacity_in(128, self.arena);
         let mut cmds = self.commands.iter().rev();
 
         stack.push((next.mode, &next.document));
@@ -464,7 +462,7 @@ where
         true
     }
 
-    fn propagate_breaks(propagated_breaks: &mut HashMap<'arena, usize, bool, A>, doc: &Document<'_, A>) -> bool {
+    fn propagate_breaks(propagated_breaks: &mut HashMap<'arena, usize, bool, LocalArena>, doc: &Document<'_>) -> bool {
         match doc {
             Document::BreakParent => true,
             Document::Group(group) => {
