@@ -433,12 +433,25 @@ def retro():
         lines.append("MONITOR, ACT FIRST: monitor.sh's beat is " + ("missing" if stale is None else f"{stale / 60:.0f} min old")
                      + ". Start the Monitor of ~/.claude/orchestrate/php-sharp/monitor.sh now (SKILL.md section 1 step 4).")
     with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/intake.md"), encoding="utf-8") as fh:
-        for entry in re.split(r"(?m)^(?=## )", fh.read()):
-            heading = entry.split("\n", 1)[0]
-            open_boxes = len(re.findall(r"(?m)^\s*- \[ \]", entry))
-            if heading.startswith("## Retro") and open_boxes:
-                lines.append(f"RETRO, ACT FIRST: {heading[3:60]} has {open_boxes} unworked box(es): verify and fix each "
-                             "finding at its SOP step this tick (SKILL.md section 4).")
+        intake = fh.read()
+    for entry in re.split(r"(?m)^(?=## )", intake):
+        heading = entry.split("\n", 1)[0]
+        open_boxes = len(re.findall(r"(?m)^\s*- \[ \]", entry))
+        if heading.startswith("## Retro") and open_boxes:
+            lines.append(f"RETRO, ACT FIRST: {heading[3:60]} has {open_boxes} unworked box(es): verify and fix each "
+                         "finding at its SOP step this tick (SKILL.md section 4).")
+    # A retro runs as a background session, and its final report can miss this session: the 12-05 02:2xZ retro's 7
+    # findings reached no intake entry, and 6 recurred in the next window (retro 06:3xZ, finding 2). So a retro started
+    # over 30 minutes ago needs a `## Retro MM-DD HH:` entry from its start hour or the next.
+    with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/log.md"), encoding="utf-8") as fh:
+        started = re.findall(r"^\s*- (\d\d)-(\d\d) (\d\d):(\d\d)Z retro (?:agent )?started\b", fh.read(), re.MULTILINE)
+    if started:
+        month, day, hour, minute = map(int, started[-1])
+        at = now.replace(month=month, day=day, hour=hour, minute=minute, second=0, microsecond=0)
+        hours = {(at + datetime.timedelta(hours=offset)).strftime("%m-%d %H") for offset in (0, 1)}
+        if (now - at).total_seconds() > 1800 and not any(f"## Retro {stamp}:" in intake for stamp in hours):
+            lines.append(f"RETRO, ACT FIRST: the retro started {at:%m-%d %H:%M}Z has no `## Retro` entry in intake. "
+                         "Read its report with `cmod sessions read messages <its session>` and enter every finding now.")
     return "\n".join(lines) + "\n\n" if lines else ""
 
 
