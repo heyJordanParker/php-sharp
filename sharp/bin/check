@@ -96,13 +96,18 @@ ci_cost() {
       > "$fetched/nodes-$(printf '%03d' "$batch")") &
     pids+=($!)
   done < <(jq -c '[.[].suite] | range(0; length; 10) as $i | .[$i:$i + 10]' "$fetched/runs")
-  for id in $(jq -r '.[].id' "$fetched/runs"); do
-    (cd "$root" && sharp/bin/network gh api "repos/{owner}/{repo}/actions/runs/$id/jobs?per_page=100" \
-      --jq '[.jobs[] | select(.name != "CI_PASSED" and .name != "LAND") | {created_at, started_at, completed_at}]' \
-      > "$fetched/jobs-$(printf '%03d' "$index")") &
-    pids+=($!)
-    index=$((index + 1))
-  done
+  # One run's jobs after another, as GitHub's REST guide asks a client to make its requests serially: about 85 at once
+  # met its secondary rate limit, and CI_PASSED failed on it (#1911).
+  (
+    cd "$root" || exit 1
+    for id in $(jq -r '.[].id' "$fetched/runs"); do
+      sharp/bin/network gh api "repos/{owner}/{repo}/actions/runs/$id/jobs?per_page=100" \
+        --jq '[.jobs[] | select(.name != "CI_PASSED" and .name != "LAND") | {created_at, started_at, completed_at}]' \
+        > "$fetched/jobs-$(printf '%03d' "$index")"
+      index=$((index + 1))
+    done
+  ) &
+  pids+=($!)
   for pid in "${pids[@]}"; do
     wait "$pid"
   done
