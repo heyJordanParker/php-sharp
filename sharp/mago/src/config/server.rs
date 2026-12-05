@@ -1,8 +1,12 @@
+use std::path::Path;
+use std::path::PathBuf;
+
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::Serialize;
 
-/// The `[server]` table: the address php-http listens on and the limits it serves with. `mago compile` writes it, each
+/// The `[server]` table: the address php-http listens on, the certificate it serves HTTPS with, and the limits it serves
+/// with. `mago compile` writes it, each
 /// default filled in, as `server.json` into the build it publishes, which php-http reads as it starts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, rename_all = "kebab-case", deny_unknown_fields)]
@@ -37,6 +41,21 @@ pub struct ServerConfiguration {
 
     /// How long, in seconds, a request may run, none when no limit applies.
     pub request_timeout: Option<u64>,
+
+    /// The certificate php-http serves HTTPS with on `listen`, none for plain HTTP.
+    pub certificate: Option<CertificateConfiguration>,
+}
+
+/// The `[server.certificate]` table: the PEM files of the certificate chain and its private key, each relative to the
+/// project's root, which `mago compile` writes into `server.json` as absolute paths.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct CertificateConfiguration {
+    /// The certificate chain, leaf first.
+    pub path: PathBuf,
+
+    /// The certificate's private key.
+    pub key_path: PathBuf,
 }
 
 impl Default for ServerConfiguration {
@@ -52,14 +71,20 @@ impl Default for ServerConfiguration {
             min_request_body_data_rate: 240,
             min_response_data_rate: 240,
             request_timeout: None,
+            certificate: None,
         }
     }
 }
 
 impl ServerConfiguration {
     /// Refuses a size, count, duration or data rate of 0, naming its key, as an extension host's `request-timeout-ms`
-    /// of 0 is refused, so php-http reads only positive limits.
-    pub(super) fn normalize(&self) -> Result<(), String> {
+    /// of 0 is refused, so php-http reads only positive limits, and resolves the certificate's files from `workspace`,
+    /// the project's root.
+    pub(super) fn normalize(&mut self, workspace: &Path) -> Result<(), String> {
+        if let Some(certificate) = &mut self.certificate {
+            certificate.path = workspace.join(&certificate.path);
+            certificate.key_path = workspace.join(&certificate.key_path);
+        }
         let limits = [
             ("max-request-body-size", Some(self.max_request_body_size)),
             ("max-request-headers-total-size", Some(self.max_request_headers_total_size)),
