@@ -49,6 +49,7 @@ jobs:
   VERSION:
     runs-on: ubuntu-24.04
     permissions:
+      actions: read
       contents: read
       pull-requests: read
     outputs:
@@ -685,6 +686,7 @@ jobs:
     runs-on: ubuntu-24.04
     concurrency: composer-${{ github.ref }}
     permissions:
+      actions: read
       contents: write
     env:
       VERSION: ${{ needs.RELEASE.outputs.version }}
