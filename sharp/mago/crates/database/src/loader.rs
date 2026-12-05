@@ -2,7 +2,6 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::collections::hash_map::Entry;
 use std::ffi::OsString;
 use std::path::Component;
 use std::path::Path;
@@ -33,16 +32,11 @@ use crate::utils::bytes_to_path;
 use crate::utils::bytes_to_string_lossy;
 use crate::utils::file_from;
 
-/// Holds a file along with the specificity of the pattern that matched it.
-///
-/// Specificity is used to resolve conflicts when a file matches both `paths` and `includes`.
-/// Higher specificity values indicate more specific matches (e.g., exact file paths have higher
-/// specificity than directory patterns).
-#[derive(Debug)]
-struct FileWithSpecificity {
-    file: File,
-    specificity: usize,
-}
+/// A file's highest specificity in each tier whose roots list it, as `(paths, includes, patches)`, scored by
+/// [`calculate_pattern_specificity`], or none in a tier that doesn't list it. The tiers resolve a file matched by more
+/// than one, as [`resolve_file_type`] says, where a higher specificity is a more specific match: an exact file path
+/// over a folder pattern.
+type TierSpecs = (Option<usize>, Option<usize>, Option<usize>);
 
 /// Builder for loading files into a Database from the filesystem and memory.
 pub struct DatabaseLoader<'config> {
@@ -115,23 +109,12 @@ impl<'config> DatabaseLoader<'config> {
             self.configuration.extensions.iter().map(|s| bytes_to_os_str(s.as_ref()).into_owned()).collect();
         let glob_excludes = self.glob_excludes()?;
         let excluded_folders = ExcludedFolders::from_configuration(&self.configuration)?;
-        let list_tier = |roots, file_type| {
-            self.list_paths(roots, file_type, &extensions_set, &glob_excludes, &excluded_folders, last)
-        };
-        let (host, (vendored, patch)) = rayon::join(
-            || list_tier(&self.configuration.paths, FileType::Host),
-            || {
-                rayon::join(
-                    || list_tier(&self.configuration.includes, FileType::Vendored),
-                    || list_tier(&self.configuration.patches, FileType::Patch),
-                )
-            },
-        );
-        let (mut files, mut folders) = host?;
-        for (more_files, more_folders) in [vendored?, patch?] {
-            files.extend(more_files);
-            folders.extend(more_folders);
-        }
+        let roots = [
+            (&self.configuration.paths, FileType::Host),
+            (&self.configuration.includes, FileType::Vendored),
+            (&self.configuration.patches, FileType::Patch),
+        ];
+        let (files, folders) = self.list_paths(&roots, &extensions_set, &glob_excludes, &excluded_folders, last)?;
 
         Ok(Listing { workspace: excluded_folders.workspace, files, folders })
     }
@@ -159,29 +142,14 @@ impl<'config> DatabaseLoader<'config> {
                 Exclusion::Pattern(_) => None,
             })
             .collect();
-        let read = listing
+        // The listing names each file once, so each read file is one of the database's.
+        let mut read = listing
             .files
             .par_iter()
-            .filter_map(|listed| self.read(&listing.workspace, listed))
-            .collect::<Result<Vec<FileWithSpecificity>, DatabaseError>>()?;
-
-        let mut all_files: HashMap<FileId, File> = HashMap::default();
-        // Per-file maximum specificity for each tier the file matched. `None` in a slot means
-        // the file did not match any configured pattern in that tier; otherwise it carries the
-        // best specificity score that tier could offer, scored by `calculate_pattern_specificity`.
-        type TierSpecs = (Option<usize>, Option<usize>, Option<usize>);
-        let mut tier_specs: HashMap<FileId, TierSpecs> = HashMap::default();
-        let (host_files_with_spec, other_files_with_spec): (Vec<_>, Vec<_>) =
-            read.into_iter().partition(|file_with_spec| file_with_spec.file.file_type == FileType::Host);
-
-        // Process host files (from paths)
-        for file_with_spec in host_files_with_spec {
-            let file_id = file_with_spec.file.id;
-            let specificity = file_with_spec.specificity;
-
-            all_files.insert(file_id, file_with_spec.file);
-            bump_spec(&mut tier_specs.entry(file_id).or_insert((None, None, None)).0, specificity);
-        }
+            .filter_map(|listed| {
+                self.read(&listing.workspace, listed).map(|file| file.map(|file| (file, listed.specificities)))
+            })
+            .collect::<Result<Vec<(File, TierSpecs)>, DatabaseError>>()?;
 
         // When stdin override is set, ensure that the file is in the database
         // (covers new/unsaved files, not on disk). Excluded paths are skipped
@@ -211,45 +179,35 @@ impl<'config> DatabaseLoader<'config> {
 
             if !matched_glob && !matched_path {
                 let file = File::ephemeral(Cow::Owned(name.as_ref().to_vec()), Cow::Owned(content.clone()));
-                let file_id = file.id;
-                if let Entry::Vacant(e) = all_files.entry(file_id) {
-                    e.insert(file);
-
-                    bump_spec(&mut tier_specs.entry(file_id).or_insert((None, None, None)).0, usize::MAX);
+                match read.iter_mut().find(|(listed, _)| listed.id == file.id) {
+                    Some((listed, specs)) if specs.0.is_none() => {
+                        *listed = file;
+                        bump_spec(&mut specs.0, usize::MAX);
+                    }
+                    Some(_) => {}
+                    None => read.push((file, (Some(usize::MAX), None, None))),
                 }
             }
         }
 
-        // Process vendored files (from includes), then patch files, in the listing's order.
-        for file_with_spec in other_files_with_spec {
-            let file_id = file_with_spec.file.id;
-            let specificity = file_with_spec.specificity;
-            let specs = tier_specs.entry(file_id).or_insert((None, None, None));
-            let slot = if file_with_spec.file.file_type == FileType::Patch { &mut specs.2 } else { &mut specs.1 };
-            bump_spec(slot, specificity);
-            all_files.entry(file_id).or_insert(file_with_spec.file);
-        }
-
-        db.reserve(tier_specs.len() + self.memory_sources.len());
+        db.reserve(read.len() + self.memory_sources.len());
 
         let mut manifests = Manifests::default();
         let mut names: HashMap<FileId, Cow<'static, [u8]>> = HashMap::default();
-        for (file_id, (host_spec, vendored_spec, patch_spec)) in tier_specs {
-            if let Some(mut file) = all_files.remove(&file_id) {
-                file.file_type = resolve_file_type(host_spec, vendored_spec, patch_spec);
-                mark_package(&mut file, &self.configuration.workspace, &mut manifests);
-                if let Some(other) = names.insert(file.id, file.name.clone())
-                    && other != file.name
-                {
-                    let (first, second) = if other < file.name { (other, file.name) } else { (file.name, other) };
+        for (mut file, (host_spec, vendored_spec, patch_spec)) in read {
+            file.file_type = resolve_file_type(host_spec, vendored_spec, patch_spec);
+            mark_package(&mut file, &self.configuration.workspace, &mut manifests);
+            if let Some(other) = names.insert(file.id, file.name.clone())
+                && other != file.name
+            {
+                let (first, second) = if other < file.name { (other, file.name) } else { (file.name, other) };
 
-                    return Err(DatabaseError::FileReachedTwice(
-                        bytes_to_path(&first).into_owned(),
-                        bytes_to_path(&second).into_owned(),
-                    ));
-                }
-                db.add(file);
+                return Err(DatabaseError::FileReachedTwice(
+                    bytes_to_path(&first).into_owned(),
+                    bytes_to_path(&second).into_owned(),
+                ));
             }
+            db.add(file);
         }
 
         for (name, contents, file_type) in self.memory_sources {
@@ -273,15 +231,14 @@ impl<'config> DatabaseLoader<'config> {
 
     /// The file `listed` names, read as a file of the workspace at `workspace`, or the stdin override's contents when
     /// its name is the override's. None when the file is gone since the listing.
-    fn read(&self, workspace: &Path, listed: &Listed) -> Option<Result<FileWithSpecificity, DatabaseError>> {
-        let Listed { path, file_type, specificity, metadata, exact, .. } = listed;
+    fn read(&self, workspace: &Path, listed: &Listed) -> Option<Result<File, DatabaseError>> {
+        let Listed { path, file_type, metadata, exact, .. } = listed;
         if let Some((override_name, override_content)) = &self.stdin_override
             && override_name.as_ref() == File::logical_name(workspace, path).as_slice()
         {
             let name = Cow::Owned(File::logical_name(workspace, path));
-            let file = File::new(name, *file_type, Some(path.clone()), Cow::Owned(override_content.clone()));
 
-            return Some(Ok(FileWithSpecificity { file, specificity: *specificity }));
+            return Some(Ok(File::new(name, *file_type, Some(path.clone()), Cow::Owned(override_content.clone()))));
         }
         let modified = if *exact { None } else { metadata.modified().ok() };
         if let Some(source_hash) = listed.source_hash {
@@ -289,23 +246,23 @@ impl<'config> DatabaseLoader<'config> {
             let mut file = File::recorded(name, *file_type, path.clone(), metadata.len() as u32, source_hash);
             file.modified_ns = modified.map(nanos_since_epoch);
 
-            return Some(Ok(FileWithSpecificity { file, specificity: *specificity }));
+            return Some(Ok(file));
         }
 
-        read_listed_file(workspace, path, *file_type, modified)
-            .map(|file| file.map(|file| FileWithSpecificity { file, specificity: *specificity }))
+        read_listed_file(workspace, path, *file_type, metadata.len(), modified)
     }
 
-    /// Lists every file under a set of root paths or glob patterns, each as a file of `file_type`, in parallel: a
-    /// root that names a file, whatever its extension, each file of one of `extensions` a root folder holds below a
-    /// folder `excluded_folders` doesn't hold, and each file a glob pattern matches. A file `glob_excludes` matches or
-    /// an `excludes` path holds is left out. Each listed file carries the specificity of its root, for conflict
-    /// resolution, and its metadata, read before any file is. The walk follows links, and gives each folder it reached
-    /// with its entries, kept from `last` while the folder's status is the one `last` holds, as [`Self::list`] says.
+    /// Lists every file under the roots of each tier in `roots`, in parallel: a root that names a file, whatever its
+    /// extension, each file of one of `extensions` a root folder holds below a folder `excluded_folders` doesn't hold,
+    /// and each file a glob pattern matches. A file `glob_excludes` matches or an `excludes` path holds is left out.
+    /// Each folder root is walked once, and none that another root's folder holds is walked again, so each file is
+    /// listed once, read once and has its metadata read once, read before any file is. Each listed file carries, for
+    /// each tier, the highest specificity of that tier's roots that name it or hold it, for conflict resolution. The
+    /// walk follows links, and gives each folder it reached with its entries, kept from `last` while the folder's status
+    /// is the one `last` holds, as [`Self::list`] says.
     fn list_paths(
         &self,
-        roots: &[Cow<'config, [u8]>],
-        file_type: FileType,
+        roots: &[(&Vec<Cow<'config, [u8]>>, FileType)],
         extensions: &HashSet<OsString>,
         glob_excludes: &GlobSet,
         excluded_folders: &ExcludedFolders,
@@ -318,91 +275,122 @@ impl<'config> DatabaseLoader<'config> {
 
         // The bool flags a path that was named exactly (a literal file on disk) rather than
         // discovered by walking a configured directory. Such paths bypass the extension filter.
-        let mut paths_to_process: Vec<(PathBuf, PathBuf, usize, bool)> = Vec::new();
-        let mut directory_roots: Vec<(PathBuf, PathBuf, usize)> = Vec::new();
-        let mut roots_reader = FolderReader::new(last);
+        let mut paths_to_process: Vec<(PathBuf, PathBuf, TierSpecs, bool)> = Vec::new();
+        // Each root that names a folder, canonical, with its tier and specificity.
+        let mut folder_roots: Vec<(PathBuf, FileType, usize)> = Vec::new();
 
-        for root in roots {
-            // Check if this is a glob pattern (contains glob metacharacters).
-            // First check if it's an actual file/directory on disk. if so, treat it
-            // as a literal path even if the name contains glob metacharacters like `[]`.
-            let root_path = bytes_to_path(root.as_ref());
-            let resolved_path = if root_path.is_absolute() {
-                root_path.as_ref().to_path_buf()
-            } else {
-                self.configuration.workspace.join(root_path.as_ref())
-            };
-
-            let is_glob_pattern = !resolved_path.exists()
-                && (root.contains(&b'*') || root.contains(&b'?') || root.contains(&b'[') || root.contains(&b'{'));
-
-            let specificity = calculate_pattern_specificity(root.as_ref());
-            if is_glob_pattern {
-                // Handle as glob pattern
-                let pattern = if root_path.is_absolute() {
-                    bytes_to_string_lossy(root.as_ref()).into_owned()
+        for (tier_roots, file_type) in roots {
+            for root in tier_roots.iter() {
+                // Check if this is a glob pattern (contains glob metacharacters).
+                // First check if it's an actual file/directory on disk. if so, treat it
+                // as a literal path even if the name contains glob metacharacters like `[]`.
+                let root_path = bytes_to_path(root.as_ref());
+                let resolved_path = if root_path.is_absolute() {
+                    root_path.as_ref().to_path_buf()
                 } else {
-                    // Make relative patterns absolute by prepending workspace
-                    self.configuration.workspace.join(root_path.as_ref()).to_string_lossy().to_string()
+                    self.configuration.workspace.join(root_path.as_ref())
                 };
 
-                match glob::glob(&pattern) {
-                    Ok(entries) => {
-                        for entry in entries {
-                            match entry {
-                                Ok(path) => {
-                                    if path.is_file() {
-                                        // Canonicalize so the path shares the same prefix as
-                                        // `canonical_workspace` (important on macOS where
-                                        // TempDir / glob return /var/… but canonicalize gives
-                                        // /private/var/…).  Fall back to the original on error.
-                                        let canonical = path.canonicalize().unwrap_or(path);
-                                        paths_to_process.push((canonical.clone(), canonical, specificity, false));
+                let is_glob_pattern = !resolved_path.exists()
+                    && (root.contains(&b'*') || root.contains(&b'?') || root.contains(&b'[') || root.contains(&b'{'));
+
+                let specificity = calculate_pattern_specificity(root.as_ref());
+                let specs = tier_specs(*file_type, specificity);
+                if is_glob_pattern {
+                    // Handle as glob pattern
+                    let pattern = if root_path.is_absolute() {
+                        bytes_to_string_lossy(root.as_ref()).into_owned()
+                    } else {
+                        // Make relative patterns absolute by prepending workspace
+                        self.configuration.workspace.join(root_path.as_ref()).to_string_lossy().to_string()
+                    };
+
+                    match glob::glob(&pattern) {
+                        Ok(entries) => {
+                            for entry in entries {
+                                match entry {
+                                    Ok(path) => {
+                                        if path.is_file() {
+                                            // Canonicalize so the path shares the same prefix as
+                                            // `canonical_workspace` (important on macOS where
+                                            // TempDir / glob return /var/… but canonicalize gives
+                                            // /private/var/…).  Fall back to the original on error.
+                                            let canonical = path.canonicalize().unwrap_or(path);
+                                            paths_to_process.push((canonical.clone(), canonical, specs, false));
+                                        }
                                     }
-                                }
-                                Err(e) => {
-                                    tracing::warn!("Failed to read glob entry: {}", e);
+                                    Err(e) => {
+                                        tracing::warn!("Failed to read glob entry: {}", e);
+                                    }
                                 }
                             }
                         }
+                        Err(e) => {
+                            return Err(DatabaseError::Glob(e.to_string()));
+                        }
                     }
-                    Err(e) => {
-                        return Err(DatabaseError::Glob(e.to_string()));
-                    }
-                }
-            } else {
-                let canonical_root = resolved_path.canonicalize().unwrap_or(resolved_path);
+                } else {
+                    let canonical_root = resolved_path.canonicalize().unwrap_or(resolved_path);
 
-                // A path that resolves to a regular file was named explicitly rather than
-                // discovered by walking a directory. Honor it verbatim, bypassing the extension
-                // filter so extensionless PHP files (e.g. `bin/console`) can be loaded.
-                if canonical_root.is_file() {
-                    paths_to_process.push((canonical_root.clone(), canonical_root, specificity, true));
+                    // A path that resolves to a regular file was named explicitly rather than
+                    // discovered by walking a directory. Honor it verbatim, bypassing the extension
+                    // filter so extensionless PHP files (e.g. `bin/console`) can be loaded.
+                    if canonical_root.is_file() {
+                        paths_to_process.push((canonical_root.clone(), canonical_root, specs, true));
+                        continue;
+                    }
+
+                    folder_roots.push((canonical_root, *file_type, specificity));
+                }
+            }
+        }
+
+        // The specificities of the folder roots that hold the file at `path`, as each of their walks would list it.
+        let held_by = |path: &Path| {
+            let path = path.as_os_str().as_encoded_bytes();
+            let mut specs = (None, None, None);
+            for (root, file_type, specificity) in &folder_roots {
+                let root = root.as_os_str().as_encoded_bytes();
+                let root = root.strip_suffix(b"/").unwrap_or(root);
+                if path.starts_with(root) && matches!(path.get(root.len()), None | Some(&b'/' | &b'\\')) {
+                    merge_specs(&mut specs, tier_specs(*file_type, *specificity));
+                }
+            }
+            specs
+        };
+        let mut walked_roots: Vec<&PathBuf> = folder_roots
+            .iter()
+            .map(|(root, _, _)| root)
+            .filter(|root| !folder_roots.iter().any(|(other, _, _)| other != *root && root.starts_with(other)))
+            .collect();
+        walked_roots.sort();
+        walked_roots.dedup();
+
+        let mut directory_roots: Vec<(PathBuf, PathBuf)> = Vec::new();
+        let mut roots_reader = FolderReader::new(last);
+        for canonical_root in walked_roots {
+            let entries = match roots_reader.entries(canonical_root) {
+                Ok(entries) => entries,
+                Err(error) => {
+                    warn_walk_error(canonical_root, &error);
                     continue;
                 }
-
-                let entries = match roots_reader.entries(&canonical_root) {
-                    Ok(entries) => entries,
-                    Err(error) => {
-                        warn_walk_error(&canonical_root, &error);
-                        continue;
-                    }
+            };
+            for (path, kind) in entries {
+                let Some(is_folder) = followed_is_folder(&path, kind) else {
+                    continue;
                 };
-                for (path, kind) in entries {
-                    let Some(is_folder) = followed_is_folder(&path, kind) else {
-                        continue;
-                    };
-                    let is_link = kind == EntryKind::Link;
-                    let real = real_path(&path, is_link, &[]);
-                    if is_folder {
-                        if is_link && real == canonical_root {
-                            warn_link_loop(&path, &canonical_root);
-                        } else if !excluded_folders.contains(&path) {
-                            directory_roots.push((path, real, specificity));
-                        }
-                    } else {
-                        paths_to_process.push((path, real, specificity, false));
+                let is_link = kind == EntryKind::Link;
+                let real = real_path(&path, is_link, &[]);
+                if is_folder {
+                    if is_link && real == *canonical_root {
+                        warn_link_loop(&path, canonical_root);
+                    } else if !excluded_folders.contains(&path) {
+                        directory_roots.push((path, real));
                     }
+                } else {
+                    let specs = held_by(&path);
+                    paths_to_process.push((path, real, specs, false));
                 }
             }
         }
@@ -431,12 +419,13 @@ impl<'config> DatabaseLoader<'config> {
                     })
                 })
         };
-        let list_path = |(path, real, specificity, exact): (PathBuf, PathBuf, usize, bool),
+        let list_path = |(path, real, specificities, exact): (PathBuf, PathBuf, TierSpecs, bool),
                          metadata: Option<std::fs::Metadata>| {
             // A file gone since the walk found it is no file, as a read that finds it gone leaves it out.
             let metadata = metadata.or_else(|| std::fs::metadata(&path).ok())?;
+            let file_type = first_tier(specificities);
 
-            Some(Listed { path, real, metadata, file_type, specificity, exact, source_hash: None })
+            Some(Listed { path, real, metadata, file_type, specificities, exact, source_hash: None })
         };
 
         let (direct_files, directory_files) = rayon::join(
@@ -450,7 +439,7 @@ impl<'config> DatabaseLoader<'config> {
             || {
                 directory_roots
                     .into_par_iter()
-                    .map(|(root, real_root, specificity)| {
+                    .map(|(root, real_root)| {
                         let mut reader = FolderReader::new(last);
                         let mut files = Vec::new();
                         reader.walk(&root, real_root, excluded_folders, &mut |path, real, is_link| {
@@ -461,7 +450,8 @@ impl<'config> DatabaseLoader<'config> {
                             // follows links reads it.
                             let metadata =
                                 if is_link { std::fs::metadata(path) } else { std::fs::symlink_metadata(path) }.ok();
-                            if let Some(listed) = list_path((path.to_path_buf(), real, specificity, false), metadata) {
+                            let specs = held_by(path);
+                            if let Some(listed) = list_path((path.to_path_buf(), real, specs, false), metadata) {
                                 files.push(listed);
                             }
                         });
@@ -472,15 +462,84 @@ impl<'config> DatabaseLoader<'config> {
             },
         );
 
-        let mut files = direct_files;
         let mut folders = roots_reader.read;
-        for (walked, read) in directory_files {
-            files.extend(walked);
+        let direct = direct_files.len();
+        let mut listed = direct_files;
+        for (files, read) in directory_files {
+            listed.extend(files);
             folders.extend(read);
         }
+        keep_one_per_path(&mut listed, direct);
 
-        Ok((files, folders))
+        Ok((listed, folders))
     }
+}
+
+/// The specificities of a root of `file_type` at `specificity`, alone in its tier's slot.
+fn tier_specs(file_type: FileType, specificity: usize) -> TierSpecs {
+    match file_type {
+        FileType::Vendored => (None, Some(specificity), None),
+        FileType::Patch => (None, None, Some(specificity)),
+        _ => (Some(specificity), None, None),
+    }
+}
+
+/// Keeps in each of `specs`' tiers the higher of its specificity and `more`'s.
+fn merge_specs(specs: &mut TierSpecs, more: TierSpecs) {
+    for (slot, specificity) in [(&mut specs.0, more.0), (&mut specs.1, more.1), (&mut specs.2, more.2)] {
+        if let Some(specificity) = specificity {
+            bump_spec(slot, specificity);
+        }
+    }
+}
+
+/// The first tier, in the order paths, includes, patches, whose roots list a file of `specs`.
+fn first_tier(specs: TierSpecs) -> FileType {
+    match specs {
+        (Some(_), _, _) | (None, None, None) => FileType::Host,
+        (None, Some(_), _) => FileType::Vendored,
+        (None, None, Some(_)) => FileType::Patch,
+    }
+}
+
+/// Keeps each path of `listed` once, with the specificities of every entry for it, and the rest of the entry of its
+/// first tier, in the order paths, includes, patches, and the listing's order within a tier. Its first `direct` entries
+/// are the files roots name directly, and the rest the walks' files: a walk lists each path once, and no walked root
+/// holds another, so a path repeats only where a root names it directly.
+fn keep_one_per_path(listed: &mut Vec<Listed>, direct: usize) {
+    // Each entry whose path an earlier entry has, with that entry's index.
+    let repeats: Vec<(usize, usize)> = {
+        let mut at: HashMap<&[u8], usize> = HashMap::default();
+        let mut repeats = Vec::new();
+        for (index, entry) in listed.iter().enumerate() {
+            let path = entry.path.as_os_str().as_encoded_bytes();
+            if index < direct {
+                let first = *at.entry(path).or_insert(index);
+                if first != index {
+                    repeats.push((index, first));
+                }
+            } else if at.is_empty() {
+                break;
+            } else if let Some(&first) = at.get(path) {
+                repeats.push((index, first));
+            }
+        }
+        repeats
+    };
+    for &(index, first) in &repeats {
+        let (kept, rest) = listed.split_at_mut(index);
+        let (kept, entry) = (&mut kept[first], &mut rest[0]);
+        if entry.file_type < kept.file_type {
+            std::mem::swap(kept, entry);
+        }
+        merge_specs(&mut kept.specificities, entry.specificities);
+    }
+    let mut repeated = repeats.iter().map(|(index, _)| *index).peekable();
+    let mut index = 0;
+    listed.retain(|_| {
+        index += 1;
+        repeated.next_if_eq(&(index - 1)).is_none()
+    });
 }
 
 /// The real path of the file or folder at `path`, which a walk reached: its own target when it is a link, as the disk
@@ -643,7 +702,7 @@ pub struct Listing {
 }
 
 impl Listing {
-    /// Each file the walk found, once for each root tier that found it.
+    /// Each file the walk found, once, whichever root tiers found it.
     #[must_use]
     pub fn files(&self) -> &[Listed] {
         &self.files
@@ -666,7 +725,7 @@ impl Listing {
 }
 
 /// A file a walk found, before any file was read: the path it is named by, its real path, and its metadata, with the
-/// tier and the specificity of the root that found it.
+/// specificity of the roots of each tier that found it.
 #[derive(Debug, Clone)]
 pub struct Listed {
     /// The path the database names the file by: through a linked folder as the walk reached it, and its real path
@@ -676,8 +735,10 @@ pub struct Listed {
     pub real: PathBuf,
     /// The file's metadata, its link followed, read before any file was read.
     pub metadata: std::fs::Metadata,
+    /// The first tier, in the order paths, includes, patches, whose roots list the file.
     file_type: FileType,
-    specificity: usize,
+    /// The file's highest specificity in each tier whose roots list it.
+    specificities: TierSpecs,
     /// Whether a root names the file itself, which keeps no modification time.
     exact: bool,
     /// The hash of the file's bytes a record of an earlier run holds, which the load takes in place of reading them.
@@ -781,23 +842,49 @@ fn workspace_relative_string(path: &Path, workspace: &Path) -> String {
     }
 }
 
-/// Reads the file at `path`, or none when [`read_listed`] finds it gone. The file keeps `modified`, the modification
-/// time its walk read before the read, which a file a root names by itself has none of.
+/// Reads the file at `path`, of `size` bytes when its walk read its metadata, or none when it is gone. The file keeps
+/// `modified`, the modification time its walk read before the read, which a file a root names by itself has none of.
 fn read_listed_file(
     workspace: &Path,
     path: &Path,
     file_type: FileType,
+    size: u64,
     modified: Option<std::time::SystemTime>,
 ) -> Option<Result<File, DatabaseError>> {
-    let bytes = match read_listed(path) {
-        Ok(bytes) => bytes?,
-        Err(error) => return Some(Err(error)),
+    let bytes = match read_of_size(path, size) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => return Some(Err(DatabaseError::io(IOAction::ReadFile, path, error))),
     };
 
     Some(file_from(workspace, path, file_type, bytes).map(|mut file| {
         file.modified_ns = modified.map(nanos_since_epoch);
         file
     }))
+}
+
+/// The bytes of the file at `path`, read into a buffer of `size` bytes, the size its walk read, and grown only when the
+/// file grew since. It takes no metadata of its own, as `std::fs::read` takes to size its buffer.
+fn read_of_size(path: &Path, size: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+
+    let mut file = std::fs::File::open(path)?;
+    let mut bytes = vec![0; usize::try_from(size).unwrap_or(usize::MAX - 1) + 1];
+    let mut filled = 0;
+    loop {
+        if filled == bytes.len() {
+            bytes.resize(filled * 2, 0);
+        }
+        match file.read(&mut bytes[filled..]) {
+            Ok(0) => break,
+            Ok(read) => filled += read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    bytes.truncate(filled);
+
+    Ok(bytes)
 }
 
 /// The bytes of the file a listing named at `path`, or none when no file is there any more.
@@ -1692,6 +1779,31 @@ mod tests {
         assert!(!names.iter().any(|n| n.ends_with("bin/console")), "extensionless console should be skipped");
     }
 
+    /// A folder that two tiers' roots both hold, here `vendor/` through the workspace root and through `includes`,
+    /// with the package linked in as `composer` installs a path repository, is listed once, so the load reads each of
+    /// its files once, and the file still takes the tier the more specific root gives it.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_two_tiers_list_is_read_once() {
+        let temp_dir = TempDir::new().unwrap();
+        let package = TempDir::new().unwrap();
+        create_test_file(&temp_dir, "src/App.php", "<?php class App {}\n");
+        create_test_file(&package, "src/Library.php", "<?php class Library {}\n");
+        std::fs::create_dir_all(temp_dir.path().join("vendor/acme")).unwrap();
+        std::os::unix::fs::symlink(package.path(), temp_dir.path().join("vendor/acme/library")).unwrap();
+
+        let loader = DatabaseLoader::new(create_test_config(&temp_dir, vec!["."], vec!["vendor"]));
+        let listing = loader.list(&ListedFolders::new()).unwrap();
+        let listed = |name: &str| listing.files().iter().filter(|listed| listed.path.ends_with(name)).count();
+
+        assert_eq!(listed("vendor/acme/library/src/Library.php"), 1);
+        assert_eq!(listed("src/App.php"), 1);
+        let db = loader.load_listed(&listing).unwrap();
+        let file_type = |name: &str| db.files().find(|f| name_str(&f.name).ends_with(name)).unwrap().file_type;
+        assert_eq!(file_type("vendor/acme/library/src/Library.php"), FileType::Vendored);
+        assert_eq!(file_type("src/App.php"), FileType::Host);
+    }
+
     /// A file a walk listed keeps the modification time taken before its read, which a compile stamps it with, and a
     /// file the configuration names exactly, whose name may differ in case from the one on disk, keeps none.
     #[test]
@@ -1715,7 +1827,7 @@ mod tests {
     fn a_listed_file_that_is_gone_when_read_is_left_out() {
         let temp_dir = TempDir::new().unwrap();
         create_test_file(&temp_dir, "src/a.php", "<?php");
-        let read = |name: &str| read_listed_file(temp_dir.path(), &temp_dir.path().join(name), FileType::Host, None);
+        let read = |name: &str| read_listed_file(temp_dir.path(), &temp_dir.path().join(name), FileType::Host, 5, None);
 
         assert!(matches!(read("src/a.php"), Some(Ok(_))));
         assert!(read("src/gone.php").is_none());
