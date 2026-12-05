@@ -10,11 +10,13 @@ FROM ${GOLANG_IMAGE} AS golang
 # The files of the tools image's Lean a law proof reads: the .olean, .olean.private, .olean.server, .ir and .ir.sig
 # modules of its lib/lean, 1,465.3 MB of the toolchain's 3,089.7 on #1644. A proof runs none of its programs, so the
 # test target leaves out bin, include, the rest of lib and the .a, .so and .ilean files, which only the law checker's
-# lake build reads.
+# lake build reads. It leaves out lib/lean/Lake, Lake and LakeMain too, the Lake build tool's modules, which no file
+# of the law checker imports.
 FROM ${BASE_IMAGE} AS lean
 COPY --from=tools /opt/elan/ /opt/elan/
 RUN find /opt/elan ! -type d ! \( -path '/opt/elan/toolchains/*/lib/lean/*' \( -name '*.olean' -o -name '*.olean.private' \
-      -o -name '*.olean.server' -o -name '*.ir' -o -name '*.ir.sig' \) \) -delete
+      -o -name '*.olean.server' -o -name '*.ir' -o -name '*.ir.sig' \) \) -delete \
+    && find /opt/elan/toolchains -path '*/lib/lean/Lake*' -prune -exec rm -r {} +
 
 FROM ${BASE_IMAGE} AS base
 
