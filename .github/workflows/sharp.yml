@@ -215,10 +215,15 @@ jobs:
       # panic names its file and line from its location in .rodata, and no step sets RUST_BACKTRACE. The table was 94.5 of
       # mago's 344 MB, 9.3 MB of the build-linux artifact's 166 (#1633). In test-run, build scripts' dependencies build at
       # release's build-override, apart from the crates' own units, so stripping the crates splits none of them (#1638).
+      # mago-engine links the debug engine's libphp.so, so each binary carries the engine once in place of its 17 MB of
+      # code (#1742), and finds it at the install's lib, where every job that runs one unpacks it: a build script's rpath
+      # reaches its own package's binaries alone.
       - name: Build without symbols in the sharp/docker image
         run: |
           mkdir -p sharp/build/cargo
-          printf '[profile.test-run]\nstrip = "symbols"\n' > sharp/build/cargo/config.toml
+          printf '[build]\nrustflags = ["-C", "link-arg=-Wl,-rpath,/src/sharp/build/linux-%s/install/lib"]\n\n' "$(uname -m)" \
+            > sharp/build/cargo/config.toml
+          printf '[profile.test-run]\nstrip = "symbols"\n' >> sharp/build/cargo/config.toml
       # Each library installs from its package, and a staging run publishes the package of each one it built, as
       # BUILD_MAGO_ENGINE's engine step does (#1568).
       - name: Build the engine the suites run on and mago links
@@ -267,7 +272,8 @@ jobs:
           jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable) | .executable | ltrimstr("/src/")' \
             "$build/build.json" | sort -u > "$RUNNER_TEMP/test-binaries"
           tar -I 'zstd -3 --long=30 -T0' -cf "$RUNNER_TEMP/tests.tar.zst" "$build/build.json" "$build/test-run/mago" \
-            sharp/composer/.sharp --files-from "$RUNNER_TEMP/test-binaries"
+            "sharp/build/linux-$(uname -m)/install/lib/libphp.so" sharp/composer/.sharp \
+            --files-from "$RUNNER_TEMP/test-binaries"
       - name: Upload Mago's test binaries
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -639,7 +645,7 @@ jobs:
       - name: Download what master's newest green push run counted
         env:
           GH_TOKEN: ${{ github.token }}
-        run: sharp/bin/check --speed-baseline sharp/build/speed/baseline
+        run: sharp/bin/check --speed-baseline sharp/build/speed/baseline "${{ github.event.pull_request.head.sha || github.sha }}"
       - name: Count what proving and compiling cost, against master's
         env:
           COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
