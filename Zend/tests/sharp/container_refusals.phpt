@@ -72,7 +72,7 @@ Sharp\Internal\endTest();
 // A module whose compiled file is gone is refused each time the container reads it, never skipped. Panel is loaded
 // before the module's compiled file goes, as an app that already holds it, so only the module's read meets it.
 class_exists('App\Shop\Admin\Panel');
-unlink(realpath("$root/.sharp/current/app/Shop/Admin/Module.sharpc"));
+unlink(realpath(newest_generation($root) . "/app/Shop/Admin/Module.sharpc"));
 foreach ([1, 2] as $attempt) {
     try {
         $container->get('App\Shop\Admin\Panel');
