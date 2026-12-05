@@ -1852,21 +1852,11 @@ static void sharp_run_compile_command(const char *path, size_t root_length)
  * file the compile refused. */
 static void sharp_read_report(const sharp_compiled *compiled)
 {
-	size_t host_root_length;
-	zend_string *host = sharp_host_compiled(ZSTR_VAL(compiled->source), ZSTR_LEN(compiled->source), &host_root_length);
-	bool hosted = host && host_root_length == compiled->root_length;
-	zend_string *folder;
+	zend_string *folder = sharp_compiled_folder(ZSTR_VAL(compiled->source), ZSTR_LEN(compiled->source),
+		compiled->root_length, NULL);
 	zend_string *path;
 	php_stream *report;
 
-	if (host) {
-		zend_string_release(host);
-	}
-	/* A process with sharp.compile_command gets its refusals from the report of the command it runs. */
-	if (!hosted && SHARP_G(compile_command) && *SHARP_G(compile_command)) {
-		return;
-	}
-	folder = sharp_compiled_folder(ZSTR_VAL(compiled->source), ZSTR_LEN(compiled->source), compiled->root_length, NULL);
 	ZVAL_NULL(&SHARP_G(compile_command_report));
 	path = zend_string_concat2(ZSTR_VAL(folder), ZSTR_LEN(folder), "/report.json", sizeof("/report.json") - 1);
 	report = php_stream_open_wrapper(ZSTR_VAL(path), "rb", STREAM_DISABLE_OPEN_BASEDIR, NULL);
