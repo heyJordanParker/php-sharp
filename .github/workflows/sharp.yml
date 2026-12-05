@@ -170,6 +170,9 @@ jobs:
             /sharp/docker/run
             /sharp/docker/Dockerfile
             /sharp/docker/tools/Dockerfile
+            /sharp/docker/lean-imports
+            /sharp/docker/closure.lean
+            /sharp/mago/crates/sharp-lean/lean/Sharp/Lean/
             /sharp/docker/runtime/configure-options
             /sharp/engine-deps/curl-8.11.1.tar.xz
             /sharp/engine-deps/libzip-1.11.2.tar.xz
@@ -627,6 +630,9 @@ jobs:
             /sharp/docker/run
             /sharp/docker/Dockerfile
             /sharp/docker/tools/Dockerfile
+            /sharp/docker/lean-imports
+            /sharp/docker/closure.lean
+            /sharp/mago/crates/sharp-lean/lean/Sharp/Lean/
             /sharp/mago/Cargo.toml
             /sharp/composer/
             /benchmark/speed.php
@@ -779,6 +785,8 @@ jobs:
             /sharp/docker/run
             /sharp/docker/Dockerfile
             /sharp/docker/tools/Dockerfile
+            /sharp/docker/lean-imports
+            /sharp/docker/closure.lean
             /sharp/mago/
             /sharp/composer/
             /Zend/tests/sharp/Generics/Catalog.sharp
@@ -1013,6 +1021,7 @@ jobs:
             /sharp/bin/
             /sharp/docker/
             /sharp/mago/Cargo.toml
+            /sharp/mago/crates/sharp-lean/lean/Sharp/Lean/
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       # sharp/docker/run pulls the sharp/docker image from ghcr.io, where base-images.yml pushes it.

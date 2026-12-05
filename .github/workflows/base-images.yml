@@ -23,6 +23,9 @@ on:
       - .github/workflows/base-images.yml
       - sharp/docker/Dockerfile
       - sharp/docker/tools/Dockerfile
+      - sharp/docker/lean-imports
+      - sharp/docker/closure.lean
+      - sharp/mago/crates/sharp-lean/lean/Sharp/Lean/*.lean
   pull_request:
     branches:
       - master
@@ -30,6 +33,9 @@ on:
       - .github/workflows/base-images.yml
       - sharp/docker/Dockerfile
       - sharp/docker/tools/Dockerfile
+      - sharp/docker/lean-imports
+      - sharp/docker/closure.lean
+      - sharp/mago/crates/sharp-lean/lean/Sharp/Lean/*.lean
 permissions:
   contents: read
 concurrency:
@@ -127,17 +133,25 @@ jobs:
       # were 1,466.9 MB as gzip and 959.2 MB as zstd -19 --long=27, which decompressed in 4.96 s where gzip took 5.43.
       # Each Linux job pulls one of its two targets: build, php-sharp-linux, which the build jobs run in, and test,
       # php-sharp-linux-test, the Lean a law reads and no Rust or Go, which the test jobs run in. Both are pushed under
-      # one hash, as sharp/docker/run computes it. A pull request's run builds both and pushes nothing.
+      # one hash, as sharp/docker/run computes it. A pull request's run builds both and pushes nothing. A push or pull
+      # request run builds no target whose tag ghcr.io already holds, so an edit to a proof that keeps every import line
+      # builds nothing, and the daily run builds both again, on that day's copies.
       - name: Build sharp/docker's two images from the copies and the tools image, and push each under both Dockerfiles' blob hash
         env:
           PUSH: ${{ github.event_name != 'pull_request' }}
         run: |
           lean_imports=$(sharp/docker/lean-imports)
-          hash=$({ cat sharp/docker/tools/Dockerfile sharp/docker/Dockerfile; printf '%s\n' "$lean_imports"; } | git hash-object --stdin)
+          hash=$({ cat sharp/docker/tools/Dockerfile sharp/docker/Dockerfile sharp/docker/closure.lean
+            printf '%s\n' "$lean_imports"; } | git hash-object --stdin)
           for target in build test; do
             name=php-sharp-linux
             if [[ $target == test ]]; then
               name=php-sharp-linux-test
+            fi
+            if [[ $GITHUB_EVENT_NAME == push || $GITHUB_EVENT_NAME == pull_request ]] \
+              && skopeo inspect --raw "docker://ghcr.io/heyjordanparker/$name:$hash" > /dev/null 2>&1; then
+              echo "ghcr.io/heyjordanparker/$name:$hash exists, so this run builds no $target image."
+              continue
             fi
             docker buildx build --pull \
               --platform linux/amd64 \

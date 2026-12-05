@@ -9,7 +9,7 @@ if [[ -f "$root/.git" ]]; then
   common="$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)"
   volumes+=(--volume "$common:$common")
 fi
-# The image is tagged with the blob hash of its Dockerfile and the tools image's, then the import lines
+# The image is tagged with the blob hash of its Dockerfile, the tools image's and closure.lean, then the import lines
 # sharp/docker/lean-imports prints, which the build takes as LEAN_IMPORTS, so a run whose tag exists uses it with
 # no network call. Otherwise it pulls the build base-images.yml pushes under that hash each day and on each change, and
 # uses it when it is built for the Docker server's architecture. A run that can't pull one, as without a login to
@@ -25,8 +25,8 @@ if [[ $target == test ]]; then
   name="php-sharp-linux-test"
 fi
 lean_imports="$("$root/sharp/docker/lean-imports")"
-hash="$({ cat "$root/sharp/docker/tools/Dockerfile" "$root/sharp/docker/Dockerfile"; printf '%s\n' "$lean_imports"; } \
-  | git -C "$root" hash-object --stdin)"
+hash="$({ cat "$root/sharp/docker/tools/Dockerfile" "$root/sharp/docker/Dockerfile" "$root/sharp/docker/closure.lean"
+  printf '%s\n' "$lean_imports"; } | git -C "$root" hash-object --stdin)"
 image="$name:$hash"
 published="ghcr.io/heyjordanparker/$name:$hash"
 if ! docker image inspect "$image" > /dev/null 2>&1; then
