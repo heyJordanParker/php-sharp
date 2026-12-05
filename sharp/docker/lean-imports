@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# The import lines of the law checker's Lean files, sorted and once each. sharp/docker/run and base-images.yml hash
+# them into the image's tag beside the two Dockerfiles and pass them to its build as LEAN_IMPORTS, so the test image
+# keeps the Lean modules they reach, and an edit to a proof's body leaves the tag as it is.
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+grep -h '^import ' "$root"/sharp/mago/crates/sharp-lean/lean/Sharp/Lean/*.lean | LC_ALL=C sort -u
