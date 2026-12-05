@@ -940,15 +940,17 @@ jobs:
       - *log-in-to-ghcr
       # Only this step's CFLAGS, so mago builds without ASan. rustc's link passes -nodefaultlibs, under which gcc's
       # -fsanitize=address links no libasan, and a -Clink-arg goes after every library, where ASan refuses to start. So
-      # each Rust binary links through a linker that names the image's libasan.so first, as gcc's own link puts it, and
-      # starts with no preload, as readelf shows.
+      # each Rust executable, a build script's included, links through a linker that names the image's libasan.so first,
+      # as gcc's own link puts it, and starts with no preload, as readelf shows. A -shared link, as a proc-macro library
+      # rustc loads into itself, links as cc links it: rustc compiling serde stopped on ASan's "runtime does not come
+      # first" once such a library named libasan first (run 47494498191).
       - name: Build with AddressSanitizer
         run: |
           # shellcheck disable=SC2016 # The container's shell expands them.
           sharp/docker/run sh -c '
             mkdir -p sharp/build &&
-              printf "#!/bin/sh\nexec cc -Wl,--no-as-needed \"%s\" \"\$@\"\n" "$(gcc -print-file-name=libasan.so)" \
-                > sharp/build/asan-cc &&
+              printf "#!/bin/sh\ncase \" \$* \" in *\" -shared \"*) exec cc \"\$@\" ;; esac\nexec cc -Wl,--no-as-needed \"%s\" \"\$@\"\n" \
+                "$(gcc -print-file-name=libasan.so)" > sharp/build/asan-cc &&
               chmod +x sharp/build/asan-cc &&
               RUSTFLAGS="-Clinker=/src/sharp/build/asan-cc" \
                 CFLAGS="-fsanitize=address -DZEND_TRACK_ARENA_ALLOC" LDFLAGS=-fsanitize=address \
