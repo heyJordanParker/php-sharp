@@ -1172,7 +1172,8 @@ fn pipelined_requests_are_answered_in_order() {
 
 /// With every other worker held by a `finish` request, the first connection sends a `stream` request, which runs 1 s,
 /// and its next request in one write. The second connection sends its request once the stream's head arrives, so it
-/// waits while its request is ready, and its response comes before the first connection's second one.
+/// waits while its request is ready, and the free worker serves it before the first connection's second request: each
+/// is a `settings` request, which prints how many requests the worker that ran it has served.
 #[test]
 fn a_connection_with_its_next_request_waiting_lets_another_connection_go_first() {
     let server = Server::start();
@@ -1188,28 +1189,24 @@ fn a_connection_with_its_next_request_waiting_lets_another_connection_go_first()
         .collect();
     let mut first = send(
         &server,
-        b"GET /?do=stream HTTP/1.1\r\nHost: localhost\r\n\r\nGET /?do=show&name=first HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        b"GET /?do=stream HTTP/1.1\r\nHost: localhost\r\n\r\nGET /?do=settings HTTP/1.1\r\nHost: localhost\r\n\r\n",
     );
     let (status, _) = read_head(&mut first);
     assert_eq!(status, 200);
-    second.write_all(b"GET /?do=show&name=second HTTP/1.1\r\nHost: localhost\r\n\r\n").expect("sent");
+    second.write_all(b"GET /?do=settings HTTP/1.1\r\nHost: localhost\r\n\r\n").expect("sent");
 
-    let (sender, receiver) = mpsc::channel();
-    let answered = sender.clone();
-    std::thread::spawn(move || {
-        let reply = read_reply(&mut BufReader::new(second));
-        let _ = answered.send(reply.body);
-    });
-    std::thread::spawn(move || {
-        while read_chunk(&mut first).is_some() {}
-        let reply = read_reply(&mut first);
-        let _ = sender.send(reply.body);
-    });
-    let replies: Vec<_> = (0..2).map(|_| receiver.recv_timeout(Duration::from_secs(30)).expect("a reply")).collect();
+    while read_chunk(&mut first).is_some() {}
+    let first_next = read_reply(&mut first).body;
+    let second_reply = read_reply(&mut BufReader::new(second)).body;
     drop(busy);
 
-    assert!(replies[0].starts_with("name: second\n"), "the first connection's second response came first: {replies:?}");
-    assert!(replies[1].starts_with("name: first\n"), "{replies:?}");
+    let visit = |body: &str| -> u32 {
+        body.strip_prefix("visit ").and_then(|rest| rest.split(':').next()?.parse().ok()).expect("a visit count")
+    };
+    assert!(
+        visit(&second_reply) < visit(&first_next),
+        "the first connection's second request ran first: {first_next:?}, then {second_reply:?}"
+    );
 }
 
 #[test]
