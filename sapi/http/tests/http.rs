@@ -633,17 +633,28 @@ public class Index
 }
 "#;
 
-/// The heartbeat looks at each request once a second, so a request blocked past its 1 s limit ends within 2 s of its
-/// start: a reply any later fails the connection's read.
-#[test]
-fn a_request_blocked_past_request_timeout_answers_504_at_the_limit() {
-    let project = Project::new("request-timeout-blocked", &[("app/Index.sharp", SLEEPING)]);
+/// How long a reply to a request blocked past its 1 s limit may take: the limit and two heartbeat periods of 1 s, since
+/// the heartbeat looks at each request once a period, and so ends it up to one beat past the limit. A reply any later
+/// fails the connection's read.
+const BLOCKED_READ: Duration = Duration::from_secs(3);
+
+/// A project whose front controller is SLEEPING, compiled with `request-timeout = 1`, served on one connection whose
+/// reads wait [`BLOCKED_READ`].
+fn serving_blocked(name: &str) -> (Project, Server, TcpStream) {
+    let project = Project::new(name, &[("app/Index.sharp", SLEEPING)]);
     project
         .write("mago.toml", "[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[server]\nrequest-timeout = 1\n");
     project.compile();
     let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
-    let mut stream = server.connection();
-    stream.set_read_timeout(Some(Duration::from_secs(2))).expect("a read timeout");
+    let stream = server.connection();
+    stream.set_read_timeout(Some(BLOCKED_READ)).expect("a read timeout");
+
+    (project, server, stream)
+}
+
+#[test]
+fn a_request_blocked_past_request_timeout_answers_504_at_the_limit() {
+    let (_project, server, mut stream) = serving_blocked("request-timeout-blocked");
 
     let blocked = request(&mut stream, "GET", "/?sleep", &[], &[]);
     let next = request(&mut stream, "GET", "/", &[], &[]);
@@ -654,6 +665,16 @@ fn a_request_blocked_past_request_timeout_answers_504_at_the_limit() {
         "{}",
         server.stderr.lock().expect("the stderr buffer")
     );
+}
+
+#[test]
+fn each_request_blocked_past_request_timeout_answers_504() {
+    let (_project, _server, mut stream) = serving_blocked("request-timeout-blocked-each");
+
+    let statuses: Vec<u16> = (0..3).map(|_| request(&mut stream, "GET", "/?sleep", &[], &[]).status).collect();
+    let next = request(&mut stream, "GET", "/", &[], &[]);
+
+    assert_eq!((statuses, next.status, next.body.as_str()), (vec![504, 504, 504], 200, "Hello"));
 }
 
 #[test]
