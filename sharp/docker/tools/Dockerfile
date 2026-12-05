@@ -1,7 +1,4 @@
 ARG BASE_IMAGE=public.ecr.aws/docker/library/debian:trixie
-# The Go digest base-images.yml's pin update reads and moves. No stage of this file builds with it since FrankenPHP's
-# modules left the image (#1801).
-ARG GOLANG_IMAGE=public.ecr.aws/docker/library/golang:1.27-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28
 
 # The pinned files a build would otherwise download from github.com, the one place each is pinned, so every image ships
 # the tools its tests ran with and no CI job downloads one mid-run, where a network fault would fail the job. /opt holds
@@ -11,7 +8,7 @@ ARG GOLANG_IMAGE=public.ecr.aws/docker/library/golang:1.27-trixie@sha256:0265811
 # actionlint sharp/bin/check workflows runs, in /opt/actionlint. sharp/docker/Dockerfile copies /opt as its ELAN_HOME,
 # its PHP-Parser and its actionlint, and sharp/docker/runtime/runtime.Dockerfile copies the Lean into Mago's cache
 # folder and links the PHP-Parser where imagick's gen_stub.php reads it. /runtime holds what only runtime.Dockerfile
-# builds from: the PEAR installer, install-php-extensions, e-dant/watcher's source and the sources of the extensions
+# builds from: the PEAR installer, install-php-extensions and the sources of the extensions
 # the image builds. The download runs on the build's own platform for every target platform, so one builder makes the
 # image of both with no emulation. A pin that moves without this file fails the build that reads it: sharp/bin/check
 # and runtime.Dockerfile for PHP-Parser, and sharp/bin/test and runtime.Dockerfile for Lean.
@@ -53,28 +50,21 @@ RUN set -eux; \
 	rm /tmp/php-parser.tar.gz /tmp/lean.tar.zst /tmp/actionlint.tar.gz
 
 # The PEAR installer from the PEAR project's own repository at a fixed commit, which make install reads from PHP's
-# pear/ folder in place of downloading it, and install-php-extensions and e-dant/watcher at the releases
-# runtime.Dockerfile builds with, where FrankenPHP takes the latest: watcher at the one FrankenPHP v1.13.5's go.mod
-# pins. Each is checked against its SHA-256.
+# pear/ folder in place of downloading it, and install-php-extensions at the release runtime.Dockerfile builds with.
+# Each is checked against its SHA-256.
 ARG PEAR_INSTALLER_COMMIT=72aa5f771f56aaf826641b21159453f993e44450
 ARG PEAR_INSTALLER_SHA256=a71349da29f1a6e3f0792695b167e582375a93c70c0e9d35e7c4675697c5f039
 ARG INSTALL_PHP_EXTENSIONS_VERSION=2.13.2
 ARG INSTALL_PHP_EXTENSIONS_SHA256=27fa8d80bd4e22feb9ddcadff1ca40c8f3e8ea942eb2dd8f446ed1afd2f2f0ab
-ARG WATCHER_VERSION=0.14.5
-ARG WATCHER_SHA256=190bbe5e19923083db2beb3aa68f4e99a563c8f685d8037b0536780b0116c4d3
 RUN set -eux; \
-	mkdir -p /runtime/watcher; \
+	mkdir -p /runtime; \
 	curl -fsSL --retry 3 -o /runtime/install-pear-nozlib.phar \
 		"https://raw.githubusercontent.com/pear/pearweb_phars/$PEAR_INSTALLER_COMMIT/install-pear-nozlib.phar"; \
 	echo "$PEAR_INSTALLER_SHA256  /runtime/install-pear-nozlib.phar" | sha256sum -c; \
 	curl -fsSL --retry 3 -o /runtime/install-php-extensions \
 		"https://github.com/mlocati/docker-php-extension-installer/releases/download/$INSTALL_PHP_EXTENSIONS_VERSION/install-php-extensions"; \
 	echo "$INSTALL_PHP_EXTENSIONS_SHA256  /runtime/install-php-extensions" | sha256sum -c; \
-	chmod 0755 /runtime/install-php-extensions; \
-	curl -fsSL --retry 3 -o /tmp/watcher.tar.gz "https://github.com/e-dant/watcher/archive/refs/tags/$WATCHER_VERSION.tar.gz"; \
-	echo "$WATCHER_SHA256  /tmp/watcher.tar.gz" | sha256sum -c; \
-	tar -xzf /tmp/watcher.tar.gz -C /runtime/watcher --strip-components 1 --no-same-owner; \
-	rm /tmp/watcher.tar.gz
+	chmod 0755 /runtime/install-php-extensions
 
 # The PECL extensions the image builds, each fetched by the commit its release tag names, so a moved tag builds nothing
 # else and an outage of pecl.php.net can't stop a release. igbinary 3.2.17RC1 is its first release that builds on PHP
