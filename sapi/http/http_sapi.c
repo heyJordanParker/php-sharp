@@ -842,11 +842,12 @@ static void end_request(const http_request *request) {
   }
 }
 
-/* The project's .sharp folder, whose `current` link names the build a compile published last. */
+/* The project's .sharp folder, whose generations folder holds each build a compile published, the newest the highest
+ * number. */
 const char *http_compiled_folder(void) { return compiled_folder; }
 
-/* Takes the build `link`, of `length` bytes, which .sharp/current names: trusted, so each worker runs it as compiled,
- * and each worker's next HTTP request starts a new PHP request on it. `link` ends in no NUL, so its bytes are copied by
+/* Takes the build `link`, of `length` bytes, below the .sharp folder, the newest in .sharp/generations: trusted, so
+ * each worker runs it as compiled, and each worker's next HTTP request starts a new PHP request on it. `link` ends in no NUL, so its bytes are copied by
  * their length: PHP's snprintf runs strlen on a %.*s argument before it applies the precision. */
 void http_take_build(const char *link, size_t length) {
   size_t compiled_length = strlen(compiled_folder);

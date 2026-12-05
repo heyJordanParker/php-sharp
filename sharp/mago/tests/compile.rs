@@ -9,7 +9,6 @@ use std::process::Stdio;
 use mago_database::clock::WATCH_DEADLINE;
 use mago_database::clock::poll_until;
 use mago_database::process;
-use mago_sharp_bridge::unit::CURRENT_GENERATION;
 use mago_sharp_bridge::unit::GENERATION_INPUTS;
 use mago_sharp_bridge::unit::GENERATION_LOCK;
 use mago_sharp_bridge::unit::Input;
@@ -46,6 +45,7 @@ use crate::common::compiling::issue_lines;
 use crate::common::compiling::lawful_project;
 use crate::common::compiling::library_project;
 use crate::common::compiling::money_and_wallet;
+use crate::common::compiling::newest_generation;
 use crate::common::compiling::printed;
 use crate::common::compiling::project;
 use crate::common::compiling::read;
@@ -75,13 +75,13 @@ fn compile_writes_each_accepted_file_into_the_sharp_folder_at_its_source_path() 
             Path::new("autoload.php"),
             Path::new("classes.php"),
             Path::new("compiled.bin"),
-            Path::new("current/app/Order.sharpc"),
-            Path::new("current/generation.inputs"),
-            Path::new("current/generation.lock"),
-            Path::new("current/registry.json"),
-            Path::new("current/server.json"),
-            Path::new("current/vendor/acme/money/src/Money.sharpc"),
             Path::new("exports.php"),
+            Path::new("generations/app/Order.sharpc"),
+            Path::new("generations/generation.inputs"),
+            Path::new("generations/generation.lock"),
+            Path::new("generations/registry.json"),
+            Path::new("generations/server.json"),
+            Path::new("generations/vendor/acme/money/src/Money.sharpc"),
             Path::new("inputs.json"),
             Path::new("write.lock")
         ]
@@ -634,7 +634,7 @@ fn compile_counting_analyzed(root: &Path) -> (Vec<String>, Vec<usize>) {
 
 /// The compiled files of `root`'s `.sharp` folder, by name, with their bytes.
 fn compiled_files(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
-    let current = root.join(".sharp").join(CURRENT_GENERATION);
+    let current = newest_generation(root);
     files_under(&current).into_iter().map(|name| (name.clone(), std::fs::read(current.join(&name)).unwrap())).collect()
 }
 
@@ -1390,7 +1390,7 @@ fn project_with_a_host_constructing_system_files() -> tempfile::TempDir {
 
 /// The standard library's compiled `SystemFiles`, in the `.sharp` folder of the package the project installs.
 const SYSTEM_FILES: &str =
-    "vendor/heyjordanparker/php-sharp-composer/.sharp/current/library/Sharp/IO/SystemFiles.sharpc";
+    "vendor/heyjordanparker/php-sharp-composer/.sharp/generations/1/library/Sharp/IO/SystemFiles.sharpc";
 
 /// A host loads the standard library's classes from the `.sharp` folder of its package, so a host that constructs one
 /// as it loads starts on a tree `mago --no-extensions compile` compiled.
@@ -3602,12 +3602,12 @@ fn compile_deletes_the_compiled_file_of_a_renamed_or_removed_source() {
             Path::new("autoload.php"),
             Path::new("classes.php"),
             Path::new("compiled.bin"),
-            Path::new("current/generation.inputs"),
-            Path::new("current/generation.lock"),
-            Path::new("current/registry.json"),
-            Path::new("current/server.json"),
-            Path::new("current/vendor/acme/money/src/Money.sharpc"),
             Path::new("exports.php"),
+            Path::new("generations/generation.inputs"),
+            Path::new("generations/generation.lock"),
+            Path::new("generations/registry.json"),
+            Path::new("generations/server.json"),
+            Path::new("generations/vendor/acme/money/src/Money.sharpc"),
             Path::new("inputs.json"),
             Path::new("write.lock")
         ]
@@ -3689,12 +3689,12 @@ fn compile_reports_a_link_to_a_file_outside_the_project_and_writes_no_compiled_f
             Path::new("autoload.php"),
             Path::new("classes.php"),
             Path::new("compiled.bin"),
-            Path::new("current/app/Order.sharpc"),
-            Path::new("current/generation.inputs"),
-            Path::new("current/generation.lock"),
-            Path::new("current/registry.json"),
-            Path::new("current/server.json"),
             Path::new("exports.php"),
+            Path::new("generations/app/Order.sharpc"),
+            Path::new("generations/generation.inputs"),
+            Path::new("generations/generation.lock"),
+            Path::new("generations/registry.json"),
+            Path::new("generations/server.json"),
             Path::new("inputs.json"),
             Path::new("write.lock")
         ]
@@ -3717,7 +3717,11 @@ fn compile_replaces_a_compiled_file_by_rename_so_no_reader_sees_a_partial_file()
     std::io::Read::read_to_end(&mut open, &mut still_open).unwrap();
     assert_eq!(still_open, before, "the old compiled file stays whole for a reader that opened it");
     assert_ne!(std::fs::read(compiled(root, "app/Order.sharp")).unwrap(), before);
-    assert_eq!(files_under(&root.join(".sharp/current/app")), [Path::new("Order.sharpc")], "no temporary file is left");
+    assert_eq!(
+        files_under(&newest_generation(root).join("app")),
+        [Path::new("Order.sharpc")],
+        "no temporary file is left"
+    );
 }
 
 /// A generation lists every input its compiled files record, once each, so the engine checks them at a process's first
@@ -3728,7 +3732,7 @@ fn compile_lists_each_input_of_the_generation_s_compiled_files_once() {
     let root = directory.path();
     compile_succeeds(root);
 
-    let listed = std::fs::read(root.join(".sharp/current").join(GENERATION_INPUTS)).unwrap();
+    let listed = std::fs::read(newest_generation(root).join(GENERATION_INPUTS)).unwrap();
     assert!(header(&listed).is_ok(), "the list is a compiled file this bridge reads");
     let listed = inputs(&listed).unwrap();
     let mut recorded: Vec<Input> = ["app/Order.sharp", MONEY_PATH]
@@ -3746,7 +3750,7 @@ fn compile_lists_each_input_of_the_generation_s_compiled_files_once() {
 }
 
 /// A compile writes only the changed files and a new tree of `.sharp/trees` for each folder on their paths, and
-/// switches `.sharp/current` to the new root tree: a folder no change reaches is the last generation's tree, and an
+/// publishes the new root tree as the newest generation: a folder no change reaches is the last generation's tree, and an
 /// unchanged file in a new tree is a hard link to the last generation's. A process that holds the old root tree's lock
 /// reads every compiled file of it unchanged, and the first compile after its lock is let go deletes it.
 #[cfg(unix)]
@@ -3757,7 +3761,7 @@ fn compile_writes_a_tree_for_each_changed_folder_and_keeps_the_old_one_while_a_p
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     compile_succeeds(root);
-    let old = std::fs::canonicalize(root.join(".sharp/current")).unwrap();
+    let old = std::fs::canonicalize(newest_generation(root)).unwrap();
     let inode = |path: &Path| std::fs::metadata(path).unwrap().ino();
     let money = inode(&old.join("vendor/acme/money/src/Money.sharpc"));
     let order = inode(&old.join("app/Order.sharpc"));
@@ -3769,7 +3773,7 @@ fn compile_writes_a_tree_for_each_changed_folder_and_keeps_the_old_one_while_a_p
     write(root, "app/Order.sharp", &ORDER.replace("extra + 1", "extra + 2"));
     compile_succeeds(root);
 
-    let new = std::fs::canonicalize(root.join(".sharp/current")).unwrap();
+    let new = std::fs::canonicalize(newest_generation(root)).unwrap();
     assert_ne!(new, old, "the compile switched the link");
     assert_eq!(
         std::fs::read_link(new.join("vendor")).unwrap(),
@@ -3802,7 +3806,7 @@ fn compile_deletes_a_file_an_unfinished_write_left_in_the_trees_folder() {
     assert!(!leftover.exists(), "the compile deletes the file");
 }
 
-/// After two edits, the collect leaves only the trees `.sharp/current` reaches.
+/// After two edits, the collect leaves only the trees the newest generation reaches.
 #[cfg(unix)]
 #[test]
 fn compile_leaves_no_tree_the_current_generation_does_not_reach() {
@@ -3815,7 +3819,7 @@ fn compile_leaves_no_tree_the_current_generation_does_not_reach() {
     }
 
     let trees = root.join(".sharp/trees");
-    let mut reached = vec![std::fs::canonicalize(root.join(".sharp/current")).unwrap()];
+    let mut reached = vec![std::fs::canonicalize(newest_generation(root)).unwrap()];
     let mut next = 0;
     while next < reached.len() {
         for entry in std::fs::read_dir(&reached[next]).unwrap() {
@@ -3832,6 +3836,36 @@ fn compile_leaves_no_tree_the_current_generation_does_not_reach() {
         std::fs::read_dir(&trees).unwrap().map(|entry| std::fs::canonicalize(entry.unwrap().path()).unwrap()).collect();
     kept.sort();
     assert_eq!(kept, reached);
+}
+
+/// A compile publishes its generation under a new number and replaces no name a reader may be reading, so a process on
+/// a mount that is slow to see a rename always finds a generation, and the collect deletes the older number.
+#[cfg(unix)]
+#[test]
+fn a_publish_creates_a_new_generation_name_and_replaces_none() {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    let generations = root.join(".sharp/generations");
+    let entries = || {
+        let mut names: Vec<String> = std::fs::read_dir(&generations)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    compile_succeeds(root);
+    assert_eq!(entries(), ["1"]);
+    let first = std::fs::symlink_metadata(generations.join("1")).unwrap().ino();
+
+    write(root, "app/Order.sharp", &ORDER.replace("extra + 1", "extra + 2"));
+    compile_succeeds(root);
+
+    assert_eq!(entries(), ["2"], "the compile publishes the next number and collects the older one");
+    let second = std::fs::symlink_metadata(generations.join("2")).unwrap().ino();
+    assert_ne!(second, first, "the new generation is a new entry, never one renamed over");
 }
 
 /// A generation folder an earlier release wrote, a whole copy of the compiled files, stays while a process holds its
@@ -3933,7 +3967,7 @@ fn compile_writes_files_with_the_mode_of_a_new_file() {
 
     let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
     let source = mode(&root.join("app/Order.sharp"));
-    for written in [compiled(root, "app/Order.sharp"), root.join(".sharp/current/registry.json")] {
+    for written in [compiled(root, "app/Order.sharp"), newest_generation(root).join("registry.json")] {
         assert_eq!(mode(&written), source, "{}", written.display());
     }
 }
@@ -4310,7 +4344,7 @@ fn a_server_only_edit_publishes_a_new_server_json_and_compiles_nothing() {
         )
     };
     let settings = || -> serde_json::Value {
-        serde_json::from_slice(&std::fs::read(root.join(".sharp/current/server.json")).unwrap()).unwrap()
+        serde_json::from_slice(&std::fs::read(newest_generation(root).join("server.json")).unwrap()).unwrap()
     };
     write(root, "mago.toml", &configured("127.0.0.1:9000"));
     compile_succeeds(root);
@@ -4594,7 +4628,7 @@ fn compile_names_the_path_below_the_sharp_folder_it_cannot_open() {
     let directory = project(ORDER, MONEY);
     let root = std::fs::canonicalize(directory.path()).unwrap();
     compile_succeeds(&root);
-    let app = root.join(".sharp/current/app");
+    let app = newest_generation(&root).join("app");
     std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o000)).unwrap();
     if std::fs::read_dir(&app).is_ok() {
         std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -4651,7 +4685,7 @@ const NOTICES: &str = "namespace App;\n\npublic class OrderNotices\n{\n    publi
 
 /// The registry `mago compile` wrote in the current generation of the project at `root`.
 fn registry(root: &Path) -> serde_json::Value {
-    serde_json::from_str(&read(root, ".sharp/current/registry.json")).unwrap()
+    serde_json::from_str(&read(&newest_generation(root), "registry.json")).unwrap()
 }
 
 /// The row of the input at `path` in the registry, stamped as the engine reads it.
@@ -5561,12 +5595,12 @@ fn compile_deletes_the_lean_package_once_no_law_remains() {
             Path::new("autoload.php"),
             Path::new("classes.php"),
             Path::new("compiled.bin"),
-            Path::new("current/app/Order.sharpc"),
-            Path::new("current/generation.inputs"),
-            Path::new("current/generation.lock"),
-            Path::new("current/registry.json"),
-            Path::new("current/server.json"),
             Path::new("exports.php"),
+            Path::new("generations/app/Order.sharpc"),
+            Path::new("generations/generation.inputs"),
+            Path::new("generations/generation.lock"),
+            Path::new("generations/registry.json"),
+            Path::new("generations/server.json"),
             Path::new("inputs.json"),
             Path::new("write.lock")
         ]
@@ -6004,7 +6038,7 @@ const CART: &str = "namespace App;\n\npublic class Cart\n{\n    public int sum()
 /// The key of each compiled file under the `.sharp` folder of `root`, by its path there. A compiled file's inputs hold
 /// their modification times, so its key, not its bytes, tells the code it holds.
 fn compiled_keys(root: &Path) -> Vec<(PathBuf, [u8; 16])> {
-    let folder = root.join(".sharp");
+    let folder = newest_generation(root);
     files_under(&folder)
         .into_iter()
         .filter(|path| path.extension().is_some_and(|extension| extension == "sharpc"))
@@ -6389,7 +6423,7 @@ fn compiled_as_the_engine_finds_it(root: &Path, name: &str) -> PathBuf {
     let source = root.join(name);
     let folder = source.ancestors().skip(1).find(|folder| folder.join(".sharp").is_dir()).unwrap();
 
-    folder.join(".sharp/current").join(source.strip_prefix(folder).unwrap()).with_extension("sharpc")
+    newest_generation(folder).join(source.strip_prefix(folder).unwrap()).with_extension("sharpc")
 }
 
 /// The standard library resolves its names when PHP# releases it, so a plain PHP class a package declares in `Sharp`
@@ -6422,7 +6456,7 @@ fn a_plain_php_sharp_value_error_leaves_the_standard_library_throwing_php_s_valu
 fn a_standard_library_compiled_file_of_another_release_is_refused() {
     let directory = library_project(&[("app/Order.sharp", ORDER)]);
     let root = directory.path();
-    let int = root.join("vendor/heyjordanparker/php-sharp-composer/.sharp/current/library/Sharp/Int.sharpc");
+    let int = root.join("vendor/heyjordanparker/php-sharp-composer/.sharp/generations/1/library/Sharp/Int.sharpc");
     let mut bytes = std::fs::read(&int).unwrap();
     bytes[24..40].copy_from_slice(&release_checker("0.0.1"));
     std::fs::write(&int, bytes).unwrap();
