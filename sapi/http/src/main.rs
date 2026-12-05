@@ -17,8 +17,8 @@
 //!
 //! A GET or HEAD whose path names a regular file under the project's wwwroot, whose extension is in the content-type
 //! table, gets that file, and every other request runs the front controller. SIGTERM or SIGINT stops the server: it
-//! accepts no new connection, lets each request in flight finish within SHUTDOWN_TIMEOUT, then exits 0, or 1 when one was
-//! cut.
+//! accepts no new connection, lets each request in flight finish within `[server] shutdown-timeout`, 30 s by default,
+//! then exits 0, or 1 when one was cut.
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -87,6 +87,10 @@ struct Settings {
     /// nothing yet. None times no request.
     #[serde(deserialize_with = "optional_seconds")]
     request_timeout: Option<Duration>,
+    /// How long the requests in flight at a stop may run before the server cuts them and exits 1, ASP.NET Core's
+    /// `HostOptions.ShutdownTimeout`.
+    #[serde(deserialize_with = "seconds")]
+    shutdown_timeout: Duration,
     /// The memory every worker shares, in bytes, which takes the place of `memory_limit`: a request past it answers 500.
     /// None takes http_sapi.c's share of the container's or the machine's memory.
     heap_hard_limit: Option<usize>,
@@ -211,9 +215,6 @@ fn heartbeat(timeout: Duration) {
         });
     }
 }
-
-/// How long a stop waits for the requests in flight before it cuts them.
-const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How often the server reads which build `.sharp/current` names.
 const BUILD_READ: Duration = Duration::from_secs(1);
@@ -1425,29 +1426,30 @@ async fn follow_builds(link: PathBuf, mut running: Option<PathBuf>, mut take: im
     }
 }
 
-/// The exit code a stopped server ends with: 0 once no request is in flight, 1 once one still is SHUTDOWN_TIMEOUT
+/// The exit code a stopped server ends with: 0 once no request is in flight, 1 once one still is `shutdown_timeout`
 /// after the stop, which cuts it, and none before either.
-fn stopped(in_flight: usize, since_stop: Duration) -> Option<i32> {
+fn stopped(in_flight: usize, since_stop: Duration, shutdown_timeout: Duration) -> Option<i32> {
     if in_flight == 0 {
         Some(0)
-    } else if since_stop >= SHUTDOWN_TIMEOUT {
+    } else if since_stop >= shutdown_timeout {
         Some(1)
     } else {
         None
     }
 }
 
-/// Waits for the requests in flight at the stop, `stop` the time it arrived, and gives the exit code `stopped` gives.
-fn finish_in_flight(stop: Instant) -> i32 {
+/// Waits up to `shutdown_timeout` for the requests in flight at the stop, `stop` the time it arrived, and gives the exit
+/// code `stopped` gives.
+fn finish_in_flight(stop: Instant, shutdown_timeout: Duration) -> i32 {
     let mut guard = ended();
     loop {
         let since_stop = stop.elapsed();
-        if let Some(code) = stopped(IN_FLIGHT.load(Ordering::SeqCst), since_stop) {
+        if let Some(code) = stopped(IN_FLIGHT.load(Ordering::SeqCst), since_stop, shutdown_timeout) {
             return code;
         }
         guard = ENDED
             .1
-            .wait_timeout(guard, SHUTDOWN_TIMEOUT.saturating_sub(since_stop))
+            .wait_timeout(guard, shutdown_timeout.saturating_sub(since_stop))
             .map_or_else(|poisoned| poisoned.into_inner().0, |(guard, _)| guard);
     }
 }
@@ -1485,8 +1487,8 @@ mago.toml's [server] table, 127.0.0.1:8080 by default, and over HTTPS alone with
 A GET or HEAD of a path that names a file under the project's wwwroot gets that file when its extension is a web type,
 such as .css, .js or .png. The project is the folder of the front controller's .sharp. Every other request runs the
 front controller.
-SIGTERM or SIGINT stops it: it accepts no new connection, lets each request in flight finish within 30 s, then exits
-0, or 1 when it cut one.";
+SIGTERM or SIGINT stops it: it accepts no new connection, lets each request in flight finish within [server]
+shutdown-timeout, 30 s by default, then exits 0, or 1 when it cut one.";
 
 fn main() -> ExitCode {
     let mut arguments = std::env::args().skip(1);
@@ -1625,7 +1627,7 @@ fn main() -> ExitCode {
     // A stop that let every request finish shuts the engine down: the runtime's threads stop, each ending the PHP
     // request it holds, then the engine's own request and its modules end on this thread, where it started. A stop that
     // cut a request exits at once.
-    let code = finish_in_flight(Instant::now());
+    let code = finish_in_flight(Instant::now(), settings.shutdown_timeout);
     if code == 0 {
         drop(runtime);
         // SAFETY: php_embed_init started the engine on this thread, and every thread that ran PHP has stopped.
