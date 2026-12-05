@@ -38,11 +38,7 @@ Never: a sleep that waits for something to happen, or an assertion on how much w
 
 ## 3. Check only what the change reaches
 
-Merge `origin/master` only to fix a conflict GitHub reports: a run already tests your head on master's tip, and lone merges doubled runs per pull request on 11-29. Then run only what CI can't tell you sooner: the tests the acceptance criteria name, red before the change and green after it, the tests of each module you changed and the integration test file that covers it, run from the test binaries `sharp/bin/build-mago` builds and its `build.json` names, filtered to the module (`cargo test -p <crate>` resolves the crate's features apart from the workspace and compiles units the build already has again), clippy once, `CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-targets --all-features --keep-going`, never with `-p` or `--profile`, each a new folder per crate (#1555), `cargo fmt --check` once in `sharp/mago`, `mago fmt --check`, `mago lint` and `mago analyze` on each PHP file you changed under `sharp/mago`, and `~/.cargo/bin/typos` on every file you changed. A diff that changes the text of an error, warning or help line runs `git grep -l` for the old text under every `tests` folder and `Zend/tests/sharp`, and runs each test it names: on 11-24 and 11-25, six CI runs failed on a test in another file that still expected the old message. CI runs every other check on the tree that lands, on the Mac you build on, so never run another crate's tests, a phpt file, `sharp/bin/spec`, the laws suite or an image build here unless a criterion names it. A red check CI finds in your commit is the first thing you fix, per step 5.
-
-A test you ran that fails is fixed before you push: on 11-29 #1254 went red twice after pushes made over failing local tests.
-
-A run counts only for the tree it built. An edit, or a `Brief update:` that changes what you build, voids every run started before it, so stop that run and start it again after your last edit. The stale-run hook names each one after every edit.
+Before your first check, read [checks.md](references/checks.md): it names the checks you run and the ones CI runs for you.
 
 ## 4. Work in your lane's folders
 
@@ -62,7 +58,7 @@ Every build, test and measurement runs on the Mac Studio, as [studio.md](referen
 
 Commit each issue the moment its acceptance criteria pass, and push it. Each issue's pull request holds only that issue's commits, on its branch made from `origin/master`, since a commit lands or fails with the pull request that carries it.
 1. In your worktree, on `issue/<issue>`, run `git add -- <files only you changed>`, then commit with `git commit -F <message-file>` as a call of its own, the message ending in `Refs #<issue>`, never `Closes`: the commit rule lets this repository commit without `/commit` only when the call is that one command, and refuses a `git commit` inside `export … && …`.
-2. Check that `git status --short` lists none of your files, and that `git log --oneline origin/master..HEAD` lists only this issue's commits.
+2. Check that `git status --short` lists none of your files, and that `git log --oneline origin/master..HEAD` lists only this issue's commits, and the stacked pull request's.
 3. Push with `git push origin issue/<issue>`, then `gh pr create --base master --head issue/<issue> --fill` and `gh pr merge issue/<issue> --auto --merge`: the language owner approved each commit, push and pull request this skill names, so none waits on another approval. A fix to your pull request is a new commit on the same branch, pushed, never a rebase or a force-push. Every commit is signed, so never `-c commit.gpgsign=false`. Never open a draft pull request, turn auto-merge off, push while the pull request's batch is on `staging`, push an empty commit, or cancel or rerun a CI run by hand. Then start one `Monitor` of your pull request's runs' failed jobs and build on: a failed job wakes you after your turn ends, and its fix goes first. An issue is done when its pull request merges.
 
 The pull request's `## Changelog`, the release notes, says what a user can do that the last release couldn't. A change no user sees has none, and a `ci`, `test`, `docs`, `build` or `refactor` title, never `feat`, `fix` or `perf`.
