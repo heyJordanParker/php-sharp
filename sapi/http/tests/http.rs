@@ -33,13 +33,8 @@ impl Reply {
 impl Server {
     /// php-http on the suite's front controller.
     fn start() -> Self {
-        Self::with_environment(&[])
-    }
-
-    /// php-http on the suite's front controller, with `variables` set.
-    fn with_environment(variables: &[(&str, &str)]) -> Self {
         let front = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/Front.sharp"));
-        Self::serving(front, variables)
+        Self::serving(front, &[])
     }
 
     /// php-http on the front controller `front`, with `variables` set, on a free port it binds itself, once it accepts
@@ -654,18 +649,48 @@ fn a_fatal_error_answers_500_with_an_empty_body() {
     assert!(server.writes_to_stderr("stopped"), "{}", server.stderr.lock().expect("the stderr buffer"));
 }
 
-/// Each `grow` request adds to a list until the process holds more than its 64 MiB budget.
+/// A front controller that answers "Hello", and with `?grow` adds to a list until the process holds more than its budget.
+const GROWING: &str = r#"namespace App;
+
+import Sharp.Interop.PhpGlobals;
+import Sharp.Interop.Superglobal;
+import Sharp.IO.Console;
+
+public class Index
+{
+    public Index(private Console console, private PhpGlobals globals) { }
+
+    public void main()
+    {
+        if (this.globals.read(Superglobal.Get, "grow") is string) {
+            List<string> items = [];
+            while (items.count() >= 0) {
+                items.add("x");
+            }
+        }
+        this.console.write("Hello");
+    }
+}
+"#;
+
+/// Each `grow` request adds to a list until the process holds more than its 64 MiB budget, `[server]`'s
+/// `heap-hard-limit`.
 #[test]
 fn a_request_past_the_memory_budget_answers_500_and_the_server_keeps_serving() {
-    let mut server = Server::with_environment(&[("PHP_HTTP_MEMORY_LIMIT", "67108864")]);
+    let project = Project::new("memory-budget", &[("app/Index.sharp", GROWING)]);
+    project.write(
+        "mago.toml",
+        "[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[server]\nheap-hard-limit = 67108864\n",
+    );
+    project.compile();
+    let mut server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
 
     for round in 0..10 {
-        let grown = server.get("/?do=grow", &[]);
-        let next = server.get("/?do=show&name=next", &[]);
+        let grown = server.get("/?grow", &[]);
+        let next = server.get("/", &[]);
 
         assert_eq!((grown.status, grown.body.as_str()), (500, ""), "round {round}");
-        assert_eq!(next.status, 200, "round {round}");
-        assert!(next.body.starts_with("name: next\n"), "round {round}: {}", next.body);
+        assert_eq!((next.status, next.body.as_str()), (200, "Hello"), "round {round}");
     }
 
     assert!(
@@ -1065,13 +1090,13 @@ fn every_response_carries_a_date() {
     assert!(date.len() == 29 && date.ends_with(" GMT") && date.as_bytes()[3] == b',', "{date:?}");
 }
 
-/// The front controller's folder's style.css, which the tests serve as a file.
-const STYLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/style.css");
+/// The suite project's wwwroot/style.css, which the tests serve as a file.
+const STYLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/wwwroot/style.css");
 
 #[test]
-fn a_file_beside_the_front_controller_is_served_as_itself() {
+fn a_file_under_wwwroot_is_served_as_itself() {
     let server = Server::start();
-    let style = std::fs::read_to_string(STYLE).expect("the front controller's folder holds style.css");
+    let style = std::fs::read_to_string(STYLE).expect("the suite project's wwwroot holds style.css");
 
     let got = server.get("/style.css", &[]);
     let mut headed = send(&server, b"HEAD /style.css HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
@@ -1088,6 +1113,39 @@ fn a_file_beside_the_front_controller_is_served_as_itself() {
     assert_eq!(head.header("content-length"), got.header("content-length"));
     assert_eq!(head.header("last-modified"), got.header("last-modified"));
     assert!(closed(&mut headed), "a HEAD gets no body");
+}
+
+/// A project whose front controller answers "Hello", with app/notes.txt beside it.
+fn project_with_notes(name: &str) -> Project {
+    let project = project_serving_with(name, "");
+    project.write("app/notes.txt", "secret");
+    project
+}
+
+#[test]
+fn a_file_beside_the_front_controller_is_never_served() {
+    let project = project_with_notes("beside");
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+
+    let beside = server.get("/notes.txt", &[]);
+
+    assert_eq!((beside.status, beside.body.as_str()), (200, "Hello"));
+}
+
+#[test]
+fn a_path_that_leaves_wwwroot_reaches_the_app() {
+    let project = project_with_notes("leaves");
+    std::fs::create_dir(project.root.join("wwwroot")).expect("the project's wwwroot");
+    std::os::unix::fs::symlink(project.root.join("app/notes.txt"), project.root.join("wwwroot/out.txt"))
+        .expect("a link out of wwwroot");
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+
+    let replies = ["/../app/notes.txt", "/out.txt"].map(|target| {
+        let reply = server.get(target, &[]);
+        (reply.status, reply.body)
+    });
+
+    assert_eq!(replies, [(200, "Hello".to_owned()), (200, "Hello".to_owned())]);
 }
 
 #[test]
