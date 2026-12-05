@@ -233,10 +233,21 @@ impl<'config> DatabaseLoader<'config> {
         db.reserve(tier_specs.len() + self.memory_sources.len());
 
         let mut manifests = Manifests::default();
+        let mut names: HashMap<FileId, Cow<'static, [u8]>> = HashMap::default();
         for (file_id, (host_spec, vendored_spec, patch_spec)) in tier_specs {
             if let Some(mut file) = all_files.remove(&file_id) {
                 file.file_type = resolve_file_type(host_spec, vendored_spec, patch_spec);
                 mark_package(&mut file, &self.configuration.workspace, &mut manifests);
+                if let Some(other) = names.insert(file.id, file.name.clone())
+                    && other != file.name
+                {
+                    let (first, second) = if other < file.name { (other, file.name) } else { (file.name, other) };
+
+                    return Err(DatabaseError::FileReachedTwice(
+                        bytes_to_path(&first).into_owned(),
+                        bytes_to_path(&second).into_owned(),
+                    ));
+                }
                 db.add(file);
             }
         }
@@ -1879,6 +1890,42 @@ mod tests {
                 format!("{library}/library/Sharp/Text/Slug.sharp"),
                 format!("{library}/library/Sharp/Text/Text.sharp"),
             ]
+        );
+    }
+
+    /// A disk that ignores case folds a project's `Vendor/` folder into Composer's `vendor/`, so the standard library
+    /// is reached under two names that resolve to one id. Two copies of the package give the same two names on any disk.
+    #[test]
+    fn a_file_reached_under_two_names_is_refused() {
+        let temp_dir = TempDir::new().unwrap();
+        for package in ["vendor/heyjordanparker/php-sharp-composer", "src/heyjordanparker/php-sharp-composer"] {
+            create_test_file(
+                &temp_dir,
+                &format!("{package}/composer.json"),
+                r#"{"name": "heyjordanparker/php-sharp-composer"}"#,
+            );
+            create_test_file(&temp_dir, &format!("{package}/library/Sharp/Text.sharp"), "");
+        }
+
+        let mut config = create_test_config(&temp_dir, vec!["src"], vec!["vendor"]);
+        config.extensions = vec![Cow::Borrowed(b"php"), Cow::Borrowed(b"sharp")];
+        let error = DatabaseLoader::new(config).load().map(|_| ()).expect_err("one file under two names is refused");
+
+        let DatabaseError::FileReachedTwice(first, second) = &error else {
+            panic!("expected FileReachedTwice, got {error}");
+        };
+        assert_eq!(
+            [first.as_path(), second.as_path()],
+            [
+                Path::new("src/heyjordanparker/php-sharp-composer/library/Sharp/Text.sharp"),
+                Path::new("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text.sharp"),
+            ]
+        );
+        assert_eq!(
+            error.to_string(),
+            "`src/heyjordanparker/php-sharp-composer/library/Sharp/Text.sharp` and \
+             `vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text.sharp` are one file reached under two \
+             names. On a disk that ignores case, a folder named for one also holds the other. Rename one."
         );
     }
 

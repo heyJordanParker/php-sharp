@@ -28,7 +28,7 @@ import PHPUnit.Framework.TestCase;
 import Psr.EventDispatcher.EventDispatcherInterface;
 import Psr.EventDispatcher.ListenerProviderInterface;
 import Sharp.Psr.ListenerProvider;
-import Vendor.Events.EventDispatcher;
+import Acme.Events.EventDispatcher;
 
 extern Audit uses Database;
 extern Connection uses Database;

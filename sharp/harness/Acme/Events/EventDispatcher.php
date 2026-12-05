@@ -1,6 +1,6 @@
 <?php
 
-namespace Vendor\Events;
+namespace Acme\Events;
 
 use Psr\EventDispatcher\EventDispatcherInterface;
 use Psr\EventDispatcher\ListenerProviderInterface;

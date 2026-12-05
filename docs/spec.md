@@ -3640,7 +3640,7 @@ namespace App;
 
 import Psr.EventDispatcher.EventDispatcherInterface;
 import Sharp.Psr.ListenerProvider;
-import Vendor.Events.EventDispatcher;
+import Acme.Events.EventDispatcher;
 
 module
 {

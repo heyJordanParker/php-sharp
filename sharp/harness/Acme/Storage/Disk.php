@@ -1,6 +1,6 @@
 <?php
 
-namespace Vendor\Storage;
+namespace Acme\Storage;
 
 // A plain PHP library's disk, whose save the spec declares with the effect Database (section 29).
 final class Disk
