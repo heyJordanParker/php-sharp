@@ -44,12 +44,30 @@ pub const SHARP_UNIT_MAGIC: [u8; 8] = *b"SHARPC\0\0";
 /// The folder at the workspace root, and at each package root, that holds every compiled file.
 pub const COMPILED_FOLDER: &str = ".sharp";
 
-/// The link in [`COMPILED_FOLDER`] that names the generation every reader reads the compiled files of: the root tree of
-/// the folder's `trees` folder.
+/// The folder in [`COMPILED_FOLDER`] that holds each generation under its number.
 ///
-/// Each compile writes a new tree for each folder its changed files are in, and switches the link to the new root tree,
-/// so a running process keeps the generation it started on.
-pub const CURRENT_GENERATION: &str = "current";
+/// Each entry is named by its number in decimal: a link to a root tree of the folder's `trees` folder, or the plain
+/// folder the standard library's package holds.
+///
+/// Each compile writes a new tree for each folder its changed files are in, and publishes the new root tree under the
+/// next number, so no name is ever replaced and a running process keeps the generation it started on. Every reader
+/// reads the generation [`newest_generation`] gives.
+pub const GENERATIONS: &str = "generations";
+
+/// The newest generation of the `.sharp` folder `compiled_folder`: its [`GENERATIONS`] entry with the highest number,
+/// or the entry numbered 1, which holds no file, while it has none.
+#[must_use]
+pub fn newest_generation(compiled_folder: &Path) -> PathBuf {
+    let generations = compiled_folder.join(GENERATIONS);
+    let newest = std::fs::read_dir(&generations)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u64>().ok())
+        .max()
+        .unwrap_or(1);
+
+    generations.join(newest.to_string())
+}
 
 /// The file in a generation's root tree that each process reading the generation holds a shared `flock` on, so no compile
 /// deletes the generation while it runs.
@@ -807,9 +825,10 @@ fn source_listing(folder: &Path) -> Result<Vec<u8>, DatabaseError> {
 
 /// Where the compiled file of `source` lives, or none when `source` is a link to a file outside `root`.
 ///
-/// The compiled file sits in the current generation of the `.sharp` folder at the canonical `root`, through its
-/// [`CURRENT_GENERATION`] link, at the real path of `source` relative to `root`, with `.sharp` replaced by `.sharpc`. A source gone since the run read it, as one deleted or moved while the
-/// run analyzed it, has no real path, so its compiled file sits at its own path, a stale input the next run picks up.
+/// The compiled file sits in the [`newest_generation`] of the `.sharp` folder at the canonical `root`, at the real path
+/// of `source` relative to `root`, with `.sharp` replaced by `.sharpc`. A source gone since the run read it, as one
+/// deleted or moved while the run analyzed it, has no real path, so its compiled file sits at its own path, a stale
+/// input the next run picks up.
 ///
 /// # Errors
 ///
@@ -832,7 +851,7 @@ pub fn compiled_path(root: &Path, source: &Path) -> Result<Option<PathBuf>, Data
 pub fn compiled_path_of_real(root: &Path, real: &Path) -> Option<PathBuf> {
     real.strip_prefix(root)
         .ok()
-        .map(|relative| root.join(COMPILED_FOLDER).join(CURRENT_GENERATION).join(relative).with_extension("sharpc"))
+        .map(|relative| newest_generation(&root.join(COMPILED_FOLDER)).join(relative).with_extension("sharpc"))
 }
 
 /// Returns `true` when the compiled file `bytes` cannot stand for the code whose key is `key` any more.

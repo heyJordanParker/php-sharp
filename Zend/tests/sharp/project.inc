@@ -28,7 +28,7 @@ function standard_library(string $library): array
 {
     $package = dirname(__DIR__, 3) . '/sharp/composer';
     $files = ["$library/.sharp/library.codex" => file_get_contents("$package/.sharp/library.codex")];
-    foreach (['library', '.sharp/current/library'] as $folder) {
+    foreach (['library', '.sharp/generations/1/library'] as $folder) {
         $found = new RecursiveIteratorIterator(new RecursiveDirectoryIterator("$package/$folder", FilesystemIterator::SKIP_DOTS));
         foreach ($found as $file) {
             $files["$library/" . substr($file->getPathname(), strlen("$package/"))] = file_get_contents($file->getPathname());
@@ -63,13 +63,22 @@ function compile_project(string $name, array $files): string
 // sharp.compile_command, since mago prints GitHub's annotations instead under GitHub Actions.
 putenv('MAGO_REPORTING_FORMAT=emacs');
 
+// The folder of the newest generation of the project at $root, which every reader reads: the entry of its
+// .sharp/generations folder with the highest number.
+function newest_generation(string $root): string
+{
+    $numbers = array_filter(is_dir("$root/.sharp/generations") ? scandir("$root/.sharp/generations") : [], 'ctype_digit');
+
+    return "$root/.sharp/generations/" . max([1, ...array_map('intval', $numbers)]);
+}
+
 function run_mago(string $root): void
 {
     exec(escapeshellarg(getenv('TEST_MAGO_EXECUTABLE')) . ' --no-version-check --workspace ' . escapeshellarg($root) . ' compile 2>&1', $output, $status);
     if ($status !== 0) {
         throw new RuntimeException(implode("\n", $output));
     }
-    // The compile moved .sharp/current to a new generation, which PHP's realpath cache would still resolve to the old one.
+    // The compile published a new generation, which PHP's stat cache would still miss.
     clearstatcache(true);
 }
 

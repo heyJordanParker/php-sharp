@@ -241,7 +241,7 @@ impl Project {
         std::fs::create_dir_all(&root).expect("the project's folder");
         let project = Self { root: root.canonicalize().expect("the project's folder") };
         let package = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../sharp/composer"));
-        for folder in ["library", ".sharp/current/library"] {
+        for folder in ["library", ".sharp/generations/1/library"] {
             copy_folder(&package.join(folder), &project.root.join(LIBRARY).join(folder));
         }
         for file in [".sharp/library.codex", "autoload.php", "native.php"] {

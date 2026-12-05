@@ -7,7 +7,7 @@ require __DIR__ . '/project.inc';
 $root = compile_project('host-compiled', ['Counter.sharp' => COUNTER, 'Shop.sharp' => SHOP]);
 $folder = "$root-hosts";
 remove_project($folder);
-rename(realpath("$root/.sharp/current"), $folder);
+rename(realpath(newest_generation($root)), $folder);
 remove_project("$root/.sharp");
 file_put_contents("$root/Broken.sharp", "namespace Demo;\n\nclass Broken\n{\n    public int run() => \"text\";\n}\n");
 file_put_contents("$root/Later.sharp", "namespace Demo;\n\nclass Later\n{\n}\n");

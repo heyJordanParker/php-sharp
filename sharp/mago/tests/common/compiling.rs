@@ -8,7 +8,6 @@ use std::process::Output;
 
 use mago_database::process;
 use mago_sharp_bridge::unit::COMPILED_FOLDER;
-use mago_sharp_bridge::unit::CURRENT_GENERATION;
 
 pub const ORDER: &str = "namespace App;\n\npublic class Order\n{\n    public int total(int extra)\n    {\n        return extra + 1;\n    }\n}\n";
 pub const MONEY: &str =
@@ -71,7 +70,7 @@ pub fn printed(output: &Output) -> String {
     format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
 }
 
-/// Every file under `folder`, relative to it, in path order, each compiled file once, through `.sharp/current`, and not
+/// Every file under `folder`, relative to it, in path order, each compiled file once, through `.sharp/generations`, and not
 /// again in the `.sharp/trees` folder that holds it.
 pub fn files_under(folder: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
@@ -99,13 +98,28 @@ pub fn files_under(folder: &Path) -> Vec<PathBuf> {
 }
 
 /// Every file of the `.sharp` folder of `root`, relative to it, in path order, but the objects of its store, which their
-/// hashes name.
+/// hashes name, each file of a generation under `generations` without the generation's number, so the files of two
+/// projects compare whatever number each compile reached.
 pub fn sharp_folder_files(root: &Path) -> Vec<PathBuf> {
-    files_under(&root.join(".sharp")).into_iter().filter(|path| !path.starts_with("objects")).collect()
+    let mut files: Vec<PathBuf> = files_under(&root.join(".sharp"))
+        .into_iter()
+        .filter(|path| !path.starts_with("objects"))
+        .map(|path| match path.strip_prefix("generations") {
+            Ok(below) => Path::new("generations").join(below.components().skip(1).collect::<PathBuf>()),
+            Err(_) => path,
+        })
+        .collect();
+    files.sort();
+    files
 }
 
 pub fn compiled(root: &Path, name: &str) -> PathBuf {
-    root.join(".sharp").join(CURRENT_GENERATION).join(name).with_extension("sharpc")
+    newest_generation(root).join(name).with_extension("sharpc")
+}
+
+/// The folder of the newest generation of the `.sharp` folder of `root`, which every reader reads.
+pub fn newest_generation(root: &Path) -> PathBuf {
+    mago_sharp_bridge::unit::newest_generation(&root.join(COMPILED_FOLDER))
 }
 
 pub fn read(root: &Path, name: &str) -> String {

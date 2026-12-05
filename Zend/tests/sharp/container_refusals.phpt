@@ -2,6 +2,7 @@
 Sharp\Container builds only the classes a module binds. It throws its own failures as Sharp\ContainerError: a service no module binds, a concrete class no module binds, a class that needs itself, a parameter with no class type, and a bound class that isn't there. It throws a constructor's exception unchanged and the request goes on, and a module that won't load is refused each time it is read
 --FILE--
 <?php
+require __DIR__ . '/project.inc';
 require __DIR__ . '/Container.inc';
 
 class Egg
@@ -72,7 +73,7 @@ Sharp\Internal\endTest();
 // A module whose compiled file is gone is refused each time the container reads it, never skipped. Panel is loaded
 // before the module's compiled file goes, as an app that already holds it, so only the module's read meets it.
 class_exists('App\Shop\Admin\Panel');
-unlink(realpath("$root/.sharp/current/app/Shop/Admin/Module.sharpc"));
+unlink(realpath(newest_generation($root) . "/app/Shop/Admin/Module.sharpc"));
 foreach ([1, 2] as $attempt) {
     try {
         $container->get('App\Shop\Admin\Panel');
