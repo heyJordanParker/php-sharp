@@ -47,7 +47,7 @@ The maintainer designs every change and plans each builder's batch, so no builde
 Every loop, ours and the user's, has a goal, and a number that grows is a red check that day, never waited out or checked less. A target 3 times or more off its goal gets `proposals/target-<slug>.md` first: a budget per job or phase that sums to the goal, today's cost beside each line, and the change that closes each line. Each brief names its line, the largest gap first (language owner, 12-05: "I don't expect metrics that are 30 times off to get 1% faster").
 
 ### Speed is raw speed
-A speed change, to the compile or to CI, makes each operation cost less. A cache, a skipped or reused check, a test taken off a platform, a swapped benchmark, a resident server, work moved to another machine, or more runners, cores or machines behind the same work is never one; a thread count is the one a sweep finds cheapest at no longer wall. Each speed target off its goal, a user's request runtime among them, is an intake entry briefed to the speed or CI lane; PHP#'s own server leads the speed lane until its image ships (12-04).
+A speed change makes each run cost less, a cold one included, never only an average. Removing waste counts; running work less often, a cache, a skipped or reused check, a test taken off a platform, a swapped benchmark, a resident server, or more machines behind the same work never does (12-05). Each speed target off its goal is an intake entry for the speed or CI lane.
 ### Measure targets one way
 Every target's definition, and each decision behind the loop's scripts, is a comment at its code, read before any change. Changing a target's definition or project is the maintainer's call, logged with its count under both.
 
