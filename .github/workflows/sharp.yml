@@ -985,7 +985,7 @@ jobs:
               printf "#!/bin/sh\ncase \" \$* \" in *\" -shared \"*) exec cc \"\$@\" ;; esac\nexec cc -Wl,--no-as-needed \"%s\" \"\$@\"\n" \
                 "$(gcc -print-file-name=libasan.so)" > sharp/build/asan-cc &&
               chmod +x sharp/build/asan-cc &&
-              RUSTFLAGS="-Clinker=/src/sharp/build/asan-cc" \
+              RUSTFLAGS="-Clinker=/src/sharp/build/asan-cc --cfg tokio_unstable" \
                 CFLAGS="-fsanitize=address -DZEND_TRACK_ARENA_ALLOC" LDFLAGS=-fsanitize=address \
                 sharp/bin/build-mago --engine --debug &&
               readelf -d sharp/build/linux-x86_64/install/bin/php-http | grep NEEDED'

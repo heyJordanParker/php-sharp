@@ -46,15 +46,17 @@ CI_COST_WALL_BAR=1.38
 # moves with its hosted runner's processor. Otherwise it is the job's median on every model times the processor's
 # speed: the median, over every job that processor ran in the history, of its CPU there over that job's every-model
 # median, or 1 for a processor the history never ran. The CPU ratio is the run's jobs' CPU over the sum of their
-# baselines, and the wall ratio its wall, from its start to its last job's end before CI_PASSED, over the history's
-# median. It prints both and the 5 jobs that rose most, and exits 1 when either ratio passes its bar. GraphQL reads the
+# baselines, and the wall ratio its wall over the history's median. A run's wall runs from its start to the latest end
+# of its jobs but CI_PASSED and LAND, each end less that job's own wait for a runner, from its creation to its start,
+# which is the queue's and no cost of the run, so a runner another run holds fails no pull request (#1911). The REST API
+# gives each job's creation, start and end, a call a run, read at once beside the GraphQL batches. It prints both and the 5 jobs that rose most, and exits 1 when either ratio passes its bar. GraphQL reads the
 # runs' jobs and notices 10 runs a query, at once, each read through sharp/bin/network. The run's wall leaves out the
 # seconds of the `image build` notice sharp/docker/publish prints in CHANGES, which every job waits on: that build is
 # paid once per version of sharp/docker's pinned tools and image inputs, and no later run pays it, so it measures no cost
 # of the run's own work. Run 47533034915 built the image once there in 411 s, and its wall came to 1.441 times the
 # history's with it (#1880).
 ci_cost() {
-  local run wanted fetched page batch=0 suites_json suite suites=() status=0 pid pids=()
+  local run wanted fetched page batch=0 index=0 id suites_json suite suites=() status=0 pid pids=()
   fetched="$(mktemp -d)"
   run="$(cd "$root" && sharp/bin/network gh api "repos/{owner}/{repo}/actions/runs/$1")"
   wanted="event=$(jq -r .event <<< "$run")&status=success&per_page=100"
@@ -90,19 +92,28 @@ ci_cost() {
     # shellcheck disable=SC2016 # The query's $ids is GraphQL's, which the shell must not expand.
     (cd "$root" && sharp/bin/network gh api graphql "${suites[@]}" -f query='query($ids: [ID!]!) {
       nodes(ids: $ids) { ... on CheckSuite { checkRuns(first: 100) {
-        nodes { name completedAt annotations(first: 50) { nodes { title message } } } } } } }' \
+        nodes { name annotations(first: 50) { nodes { title message } } } } } } }' \
       > "$fetched/nodes-$(printf '%03d' "$batch")") &
     pids+=($!)
   done < <(jq -c '[.[].suite] | range(0; length; 10) as $i | .[$i:$i + 10]' "$fetched/runs")
+  for id in $(jq -r '.[].id' "$fetched/runs"); do
+    (cd "$root" && sharp/bin/network gh api "repos/{owner}/{repo}/actions/runs/$id/jobs?per_page=100" \
+      --jq '[.jobs[] | select(.name != "CI_PASSED" and .name != "LAND") | {created_at, started_at, completed_at}]' \
+      > "$fetched/jobs-$(printf '%03d' "$index")") &
+    pids+=($!)
+    index=$((index + 1))
+  done
   for pid in "${pids[@]}"; do
     wait "$pid"
   done
   jq -s 'map(.data.nodes) | add' "$fetched"/nodes-* > "$fetched/nodes"
-  jq -n -r --slurpfile runs "$fetched/runs" --slurpfile nodes "$fetched/nodes" --argjson cpu_bar "$CI_COST_CPU_BAR" \
+  jq -s . "$fetched"/jobs-* > "$fetched/jobs"
+  jq -n -r --slurpfile runs "$fetched/runs" --slurpfile nodes "$fetched/nodes" --slurpfile times "$fetched/jobs" --argjson cpu_bar "$CI_COST_CPU_BAR" \
     --argjson wall_bar "$CI_COST_WALL_BAR" -f /dev/stdin <<'JQ' || status=$?
 def median: sort | if length % 2 == 1 then .[length / 2 | floor] else (.[length / 2 - 1] + .[length / 2]) / 2 end;
 def jobs: [.checkRuns.nodes[] | select(.name != "CI_PASSED" and .name != "LAND")];
-def wall($started): ([.[] | .completedAt | select(. != null) | fromdate] | max) - ($started | fromdate);
+def wall($started): ([.[] | select(.completed_at != null and .started_at != null)
+  | (.completed_at | fromdate) - ((.started_at | fromdate) - (.created_at | fromdate))] | max) - ($started | fromdate);
 def usages: [.[] | {name, notice: ([.annotations.nodes[] | select(.title == "usage") | .message][0])}
   | select(.notice != null)
   | {name, cpu: (.notice | capture("cpu_seconds=(?<s>[0-9]+)").s | tonumber), model: (.notice | capture(" cpu=(?<m>.*)$").m)}];
@@ -121,8 +132,8 @@ $runs[0] as $runs
 | (($compared | map(.cpu) | add) / ([$compared[].baseline] | add)) as $cpu_ratio
 | ([$all[0][] | select(.name == "CHANGES") | .annotations.nodes[] | select(.title == "image build")
     | .message | capture("seconds=(?<s>[0-9]+)").s | tonumber] | add // 0) as $image_build
-| (($all[0] | wall($runs[0].started)) - $image_build) as $wall
-| ([range(1; $all | length) as $i | $all[$i] | wall($runs[$i].started)] | median) as $baseline_wall
+| (($times[0][0] | wall($runs[0].started)) - $image_build) as $wall
+| ([range(1; $runs | length) as $i | $times[0][$i] | wall($runs[$i].started)] | median) as $baseline_wall
 | ($wall / $baseline_wall) as $wall_ratio
 | "Run \($runs[0].id) against \($runs | length - 1) green runs: CPU \($compared | map(.cpu) | add) s, \($cpu_ratio * 1000 | round / 1000) times their \([$compared[].baseline] | add | round) s, bar \($cpu_bar); wall \($wall) s\(if $image_build > 0 then " after \($image_build) s of image build" else "" end), \($wall_ratio * 1000 | round / 1000) times their \($baseline_wall) s, bar \($wall_bar).",
   "The 5 jobs that rose most against their baselines:",

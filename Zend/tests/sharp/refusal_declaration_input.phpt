@@ -8,15 +8,14 @@ const MONEY = "namespace Demo;\n\npublic class Money\n{\n    public int amount()
 const LABEL = "namespace Demo;\n\npublic class Label\n{\n    public static string name() => typeof(Money);\n}\n";
 
 $root = compile_project('declaration-input', ['Money.sharp' => MONEY, 'Label.sharp' => LABEL]);
-$label = "$root/.sharp/current/Label.sharpc";
-$compiled = file_get_contents($label);
+$compiled = file_get_contents(newest_generation($root) . "/Label.sharpc");
 refusal("$root/Label.sharp");
 
 file_put_contents("$root/Money.sharp", str_replace('return 1;', 'return 2;', MONEY));
 refusal(["$root/Label.sharp", "$root/Money.sharp"]);
 
 run_mago($root);
-echo file_get_contents($label) === $compiled ? "the compile leaves Label.sharp's compiled file as it was\n" : "the compile rewrote Label.sharp's compiled file\n";
+echo file_get_contents(newest_generation($root) . "/Label.sharpc") === $compiled ? "the compile leaves Label.sharp's compiled file as it was\n" : "the compile rewrote Label.sharp's compiled file\n";
 refusal(["$root/Label.sharp", "$root/Money.sharp"]);
 
 file_put_contents("$root/Money.sharp", str_replace('int amount()', 'int amount(int scale = 1)', MONEY));

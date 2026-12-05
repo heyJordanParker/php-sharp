@@ -498,9 +498,9 @@ ZEND_API void sharp_scope_close(sharp_opened_scope opened);
  * the unwind exit marks, as Sharp\Internal\runProgram's is. */
 ZEND_API void sharp_run_program(zend_string *name);
 
-/* Trusts the generation in `folder`, of `length` bytes, `<root>/.sharp/<what .sharp/current names>`, for the process:
- * each file the process loads from it runs as compiled, never compared with its source or the inputs it records. A
- * server calls it for the build it runs, which a compile wrote whole. */
+/* Trusts the generation in `folder`, of `length` bytes, `<root>/.sharp/generations/<what its newest entry links to>`,
+ * for the process: each file the process loads from it runs as compiled, never compared with its source or the inputs
+ * it records. A server calls it for the build it runs, which a compile wrote whole. */
 ZEND_API void sharp_trust_generation(const char *folder, size_t length);
 
 #endif
