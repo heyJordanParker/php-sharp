@@ -87,10 +87,11 @@ fi
 # the image's Dockerfile is one of them. The content counts, not the time: a checkout of another branch gives
 # every file it rewrites a new time, which says nothing of what the build was configured from, and on the self-hosted
 # Mac, whose jobs of every branch share one build, a configure took 12 of the Mac build's 50.5 minutes on release pull
-# request #395's run.
+# request #395's run. configure and the libtool it writes run under dash, as sharp/bin/build-mago's engine does (#1751,
+# #1801), and the stamp names the shell, so a tree configured under bash configures again.
 inputs=(configure.ac '*.m4' '*.in' '*Makefile.frag' '*Makefile.global' Zend/zend_modules.h ':(exclude)sharp' sharp/docker/Dockerfile)
 configured="$(
-  printf '%s\n' "${flags[@]}" "CC=${CC:-}" "CXX=${CXX:-}"
+  printf '%s\n' "${flags[@]}" CONFIG_SHELL=/bin/dash "CC=${CC:-}" "CXX=${CXX:-}"
   cd "$root"
   git ls-files -- "${inputs[@]}"
   git ls-files -z -- "${inputs[@]}" | xargs -0 git hash-object --
@@ -99,7 +100,7 @@ stamp="$build_dir/configured-from"
 if [[ ! -f "$status" || ! -f "$stamp" || "$(< "$stamp")" != "$configured" ]]; then
   (cd "$root" && "$record" buildconf -- ./buildconf --force)
   mkdir -p "$build_dir"
-  (cd "$build_dir" && "$record" configure -- "$root/configure" "${flags[@]}")
+  (cd "$build_dir" && CONFIG_SHELL=/bin/dash "$record" configure -- /bin/dash "$root/configure" "${flags[@]}")
   printf '%s\n' "$configured" > "$stamp"
 fi
 
