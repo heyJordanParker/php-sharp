@@ -162,6 +162,10 @@ const CLASSES: &str = "classes.php";
 /// section 23, which the PHP# package's `autoload.php` requires as it loads.
 const EXPORTS: &str = "exports.php";
 
+/// The file a generation holds when its compile refused a file, PHP# or plain PHP, so php-http keeps serving the build
+/// it runs and never moves to this one.
+const REFUSED: &str = "refused";
+
 /// The record of everything the last compile read and wrote, in the `.sharp` folder and in the hosts' folder, which the
 /// next compile checks before any analysis: when every input and output is as it was, the compile has nothing to do. A
 /// compile that was interrupted or had a file refused by the law checker leaves none, and so does one whose
@@ -3152,6 +3156,9 @@ fn compiled(
     if let Some(generation) = generation {
         let settings = compiled_folder.join(unit::CURRENT_GENERATION).join(SERVER_SETTINGS);
         generation.write(&settings, &server_json(configuration)?)?;
+        if refused_files > 0 || refused_php_files > 0 {
+            generation.write(&compiled_folder.join(unit::CURRENT_GENERATION).join(REFUSED), b"")?;
+        }
         generation.record_inputs(Some(compiled_files.inputs(kept_files)));
         published.push(generation.publish(&compiled_folder)?);
     } else if releases_library {
