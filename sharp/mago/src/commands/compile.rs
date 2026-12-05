@@ -493,8 +493,8 @@ const HOST_ROOT: &str = "SHARP_ROOT";
 /// compiled files from.
 const HOST_COMPILED: &str = "SHARP_COMPILED";
 
-/// The checker's report of the files a compile refused, in each compiled folder it writes, the hosts' folder and each
-/// build generation, which the engine reads for a request's refusal of such a file.
+/// The checker's report of the files a compile refused, in the hosts' folder and in each build generation whose compile
+/// refused a file, which the engine reads for a request's refusal of such a file.
 const REPORT: &str = "report.json";
 
 /// Compiles every PHP# file of the project for its extension hosts, so a host loads the project's own classes as on
@@ -3192,10 +3192,12 @@ fn compiled(
     if let Some(generation) = generation {
         let settings = current.join(SERVER_SETTINGS);
         generation.write(&settings, &server_json(configuration)?)?;
-        let report = current.join(REPORT);
-        let bytes = refusal_report(read_database, refused.clone())?;
-        generation.write(&report, &bytes)?;
-        published.push((report, unit::source_hash(&bytes)));
+        if !refused.is_empty() {
+            let report = current.join(REPORT);
+            let bytes = refusal_report(read_database, refused.clone())?;
+            generation.write(&report, &bytes)?;
+            published.push((report, unit::source_hash(&bytes)));
+        }
         generation.record_inputs(Some(compiled_files.inputs(kept_files)));
         published.push(generation.publish(&compiled_folder)?);
     } else if releases_library {

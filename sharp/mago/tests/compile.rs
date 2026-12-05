@@ -80,7 +80,6 @@ fn compile_writes_each_accepted_file_into_the_sharp_folder_at_its_source_path() 
             Path::new("generations/generation.inputs"),
             Path::new("generations/generation.lock"),
             Path::new("generations/registry.json"),
-            Path::new("generations/report.json"),
             Path::new("generations/server.json"),
             Path::new("generations/vendor/acme/money/src/Money.sharpc"),
             Path::new("inputs.json"),
@@ -3607,7 +3606,6 @@ fn compile_deletes_the_compiled_file_of_a_renamed_or_removed_source() {
             Path::new("generations/generation.inputs"),
             Path::new("generations/generation.lock"),
             Path::new("generations/registry.json"),
-            Path::new("generations/report.json"),
             Path::new("generations/server.json"),
             Path::new("generations/vendor/acme/money/src/Money.sharpc"),
             Path::new("inputs.json"),
@@ -3696,7 +3694,6 @@ fn compile_reports_a_link_to_a_file_outside_the_project_and_writes_no_compiled_f
             Path::new("generations/generation.inputs"),
             Path::new("generations/generation.lock"),
             Path::new("generations/registry.json"),
-            Path::new("generations/report.json"),
             Path::new("generations/server.json"),
             Path::new("inputs.json"),
             Path::new("write.lock")
@@ -5603,7 +5600,6 @@ fn compile_deletes_the_lean_package_once_no_law_remains() {
             Path::new("generations/generation.inputs"),
             Path::new("generations/generation.lock"),
             Path::new("generations/registry.json"),
-            Path::new("generations/report.json"),
             Path::new("generations/server.json"),
             Path::new("inputs.json"),
             Path::new("write.lock")
