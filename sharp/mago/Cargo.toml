@@ -411,8 +411,12 @@ strip = 'none'
 # It keeps the symbol table release strips, so samply names this mago's functions and a profile needs no build of its
 # own: each lane's cold --profiling build of 2 to 5 minutes ran only to keep it (#1713). It adds no line tables, which
 # would change every crate's hash and start new incremental folders.
+#
+# It builds at opt-level 2: from an empty folder on the Mac Studio, level 2 took 1,047.1 CPU-seconds against level 3's
+# 1,098.4, and its mago's frozen body edit counted 4,863.7 M instructions against 4,844.4 M, medians of three (#1758).
 [profile.test-run]
 inherits = 'release'
+opt-level = 2
 lto = false
 incremental = true
 codegen-units = 256
