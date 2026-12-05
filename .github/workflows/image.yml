@@ -44,10 +44,13 @@ jobs:
       SBOM: generator=ghcr.io/heyjordanparker/buildkit-syft-scanner:1.12.0@sha256:ae4f3b554449e7e25548e7d8ccc029d17357348e30c6e3df01b92bc93654d6a9
     steps:
       # The classic overlay2 store loads no image index, which the attested builds make, so docker switches to its
-      # containerd store before any image is pulled, since the switch hides the classic store's images (#1858).
+      # containerd store before any image is pulled, since the switch hides the classic store's images (#1858). The
+      # key joins the runner image's own settings, and the log shows the file before and after.
       - name: Use docker's containerd image store
         run: |
-          echo '{"features": {"containerd-snapshotter": true}}' | sudo tee /etc/docker/daemon.json > /dev/null
+          sudo cat /etc/docker/daemon.json || true
+          sudo sh -c 'f=/etc/docker/daemon.json; [ -s "$f" ] || echo {} > "$f"; jq ".features[\"containerd-snapshotter\"] = true" "$f" > "$f.new" && mv "$f.new" "$f"'
+          sudo cat /etc/docker/daemon.json
           sudo systemctl restart docker
       # The builds' context, and sharp/bin/php-extensions.
       - name: git checkout
