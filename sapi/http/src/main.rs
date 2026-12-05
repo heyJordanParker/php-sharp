@@ -1662,7 +1662,7 @@ mod tests {
     const DEFAULTS: &str = r#"{"listen": "127.0.0.1:8080", "max-request-body-size": 30000000,
         "max-request-headers-total-size": 32768, "max-request-header-count": 100, "max-request-line-size": 8192,
         "keep-alive-timeout": 130, "request-headers-timeout": 30, "min-request-body-data-rate": 240,
-        "min-response-data-rate": 240, "request-timeout": null, "heap-hard-limit": null}"#;
+        "min-response-data-rate": 240, "request-timeout": null, "shutdown-timeout": 30, "heap-hard-limit": null}"#;
 
     /// A connection `connection` serves with [`DEFAULTS`], and the client's end of it.
     fn connected() -> (std::net::TcpStream, tokio::task::JoinHandle<()>) {
