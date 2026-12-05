@@ -503,9 +503,10 @@ jobs:
         uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
         with:
           tool: typos,cargo-deny@0.20.2,cargo-hakari@0.9.39
-      # BUILD_MAGO_ENGINE's, which mago links as it is.
+      # BUILD_MAGO_ENGINE's, which mago links as it is. sharp/bin/download-artifact's curl drops a transfer that moves
+      # under 1 MB/s for 10 s and starts it again, at most 3 times, so it ends a stalled download, and the step sets no
+      # limit that cuts a slow one still moving (#1816).
       - name: Download the engine mago links
-        timeout-minutes: 1
         env:
           GH_TOKEN: ${{ github.token }}
         run: sharp/bin/download-artifact mago-engine-linux "$RUNNER_TEMP"
@@ -569,11 +570,10 @@ jobs:
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: ${{ needs.CHANGES.outputs.rust }}
-      # Into the target folder sharp/bin/check plain-php reads the test-run mago from. A download that stalls holds its
-      # job until the job's timeout, as one held run 44989865954 for 28 minutes, where a download takes 1 to 38 s. So it
-      # stops after 1 minute, as BUILD_LINUX's engine and mago does.
+      # Into the target folder sharp/bin/check plain-php reads the test-run mago from. sharp/bin/download-artifact's
+      # curl drops a transfer that moves under 1 MB/s for 10 s and starts it again, at most 3 times, so it ends a
+      # stalled download, and the step sets no limit that cuts a slow one still moving (#1816).
       - name: Download the test-run mago MAGO_CHECKS built
-        timeout-minutes: 1
         env:
           GH_TOKEN: ${{ github.token }}
         run: sharp/bin/download-artifact "mago-$RUNNER_OS" "$RUNNER_TEMP/target/test-run"
@@ -638,7 +638,6 @@ jobs:
       - *log-in-to-ghcr
       # As PLAIN_PHP downloads it, into the checkout, which the image's container mounts.
       - name: Download the test-run mago MAGO_CHECKS built
-        timeout-minutes: 1
         env:
           GH_TOKEN: ${{ github.token }}
         run: sharp/bin/download-artifact "mago-$RUNNER_OS" sharp/build/speed/test-run
@@ -706,13 +705,12 @@ jobs:
         uses: ./.github/actions/usage
       # sharp/docker/run pulls the image base-images.yml builds from ghcr.io.
       - *log-in-to-ghcr
-      # A download that stalls holds its job until the job's timeout: MAGO (2/5) of run 44989865954 waited 28 minutes on
-      # one, where a download takes 1 to 38 s. sharp/bin/download-artifact starts a stalled transfer again within
-      # seconds, and the step stops at a limit. Of the day's 628 first tries of this 124 MB artifact, the slowest that
-      # finished took 17 s, so it stops after 1 minute. SPEC and UPSTREAM_AND_HOSTS repeat this step by its anchor.
+      # sharp/bin/download-artifact's curl drops a transfer that moves under 1 MB/s for 10 s and starts it again, at
+      # most 3 times, so it ends a stalled download, and the step sets no limit that cuts a slow one still moving
+      # (#1816). A step limit cut runs 47422268069 and 47372977073 at 2 minutes while their downloads still moved, one
+      # 2.6 ms before its last byte. SPEC and UPSTREAM_AND_HOSTS repeat this step by its anchor.
       - &download-build-linux
         name: Download BUILD_LINUX's engine and mago
-        timeout-minutes: 1
         env:
           GH_TOKEN: ${{ github.token }}
         run: sharp/bin/download-artifact build-linux "$RUNNER_TEMP"
@@ -785,10 +783,8 @@ jobs:
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       - *log-in-to-ghcr
-      # The download starts a stalled transfer again and stops at a limit, as LINUX's explains. Of the day's 365 first
-      # tries of these test binaries, 13 took over 60 s and the slowest 87 s, so it stops after 2 minutes.
+      # As LINUX's download does, curl alone ends a stalled transfer.
       - name: Download BUILD_LINUX's test binaries
-        timeout-minutes: 2
         env:
           GH_TOKEN: ${{ github.token }}
         run: sharp/bin/download-artifact tests-linux "$RUNNER_TEMP"
