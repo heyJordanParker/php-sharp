@@ -168,7 +168,7 @@ ZEND_BEGIN_MODULE_GLOBALS(sharp)
 	 * string, so a class's name is read once a request. NULL until there is one. */
 	HashTable *request_read_class_values;
 	/* Spec section 32: Sharp\Container's bindings, under "namespace id" a list of the modules that bind it, each a
-	 * list of its rows, the base modules' and the environment modules' apart; the paths of the module files it read;
+	 * list of its rows, the base modules' and the environment modules' apart; the classes of the modules it read;
 	 * each test file's module, under the exact name of the one PHP# class the file declares, and the one of the test
 	 * that runs now, or NULL; the services each singleton keeps, by binding row; and the main context's scopes, which
 	 * started in the request's scope. */
@@ -14205,45 +14205,36 @@ static void sharp_container_activations_clear(void)
 	SHARP_G(container_activations_cleared)++;
 }
 
-/* Adds the module whose file is at path, if one is, to bindings once: under each namespace and service id, a list of
- * its rows after those of the modules read before it. A module that throws as it loads is read again next time.
- * Returns false when this read found no file at path. */
-static bool sharp_container_read(const char *path, HashTable *bindings)
+/* Adds the module whose class is named name, length bytes, to bindings once: under each namespace and service id, a
+ * list of the rows its static bindings() gives after those of the modules read before it. The class loads as any class
+ * does, through the autoloaders, so a module file is read once, spec section 27, whether the program or the container
+ * loads its class first. A module that throws as it loads is read again next time. Returns false when no autoloader
+ * finds the class. */
+static bool sharp_container_read(const char *name, size_t length, HashTable *bindings)
 {
-	size_t length = strlen(path);
-	if (zend_hash_str_exists(&SHARP_G(container_modules), path, length)) {
+	if (zend_hash_str_exists(&SHARP_G(container_modules), name, length)) {
 		return true;
 	}
 
 	zval rows;
 	ZVAL_UNDEF(&rows);
-	zend_stat_t status = {0};
-	bool found = VCWD_STAT(path, &status) == 0;
-	if (found) {
-		zend_file_handle handle;
-		zend_stream_init_filename(&handle, path);
-		zend_op_array *op_array = zend_compile_file(&handle, ZEND_REQUIRE);
-		zend_destroy_file_handle(&handle);
-		if (op_array && !EG(exception)) {
-			zval returned;
-			ZVAL_UNDEF(&returned);
-			HashTable symbols;
-			zend_hash_init(&symbols, 8, NULL, ZVAL_PTR_DTOR, false);
-			sharp_execute_file(op_array, &symbols, &returned);
-			zend_hash_destroy(&symbols);
-			if (!EG(exception) && Z_TYPE(returned) == IS_ARRAY) {
-				sharp_copy_literal(&rows, &returned);
-			}
-			zval_ptr_dtor(&returned);
+	zend_string *class_name = zend_string_init(name, length, false);
+	zend_class_entry *ce = zend_lookup_class(class_name);
+	zend_string_release(class_name);
+	bool found = ce || EG(exception);
+	zend_function *bindings_method =
+		ce ? zend_hash_str_find_ptr(&ce->function_table, "bindings", sizeof("bindings") - 1) : NULL;
+	if (bindings_method && !EG(exception)) {
+		zval returned;
+		ZVAL_UNDEF(&returned);
+		zend_call_known_function(bindings_method, NULL, ce, &returned, 0, NULL, NULL);
+		if (!EG(exception) && Z_TYPE(returned) == IS_ARRAY) {
+			sharp_copy_literal(&rows, &returned);
 		}
-		if (op_array) {
-			zend_destroy_static_vars(op_array);
-			destroy_op_array(op_array);
-			efree_size(op_array, sizeof(zend_op_array));
-		}
+		zval_ptr_dtor(&returned);
 	}
 	if (!EG(exception)) {
-		zend_hash_str_add_empty_element(&SHARP_G(container_modules), path, length);
+		zend_hash_str_add_empty_element(&SHARP_G(container_modules), name, length);
 		sharp_container_activations_clear();
 	}
 	if (EG(exception) || Z_TYPE(rows) != IS_ARRAY) {
@@ -14273,19 +14264,20 @@ static bool sharp_container_read(const char *path, HashTable *bindings)
 	return found;
 }
 
-/* Reads the standard library's module, once, before any other module and any binding is read, so a request that
- * resolves no service never needs it compiled. Its first read throws when no file is at its path. */
+/* Reads the standard library's module, its class Sharp\Module, once, before any other module and any binding is read,
+ * so a request that resolves no service never needs it loaded. Once the library's autoloader names its file with
+ * \Sharp\Internal\readModule, its first read throws, naming that file, when no autoloader finds the class. */
 static void sharp_container_read_library(void)
 {
 	zend_string *library = SHARP_G(container_library);
-	if (library && !sharp_container_read(ZSTR_VAL(library), &SHARP_G(container_bindings))) {
+	if (library && !sharp_container_read("Sharp\\Module", sizeof("Sharp\\Module") - 1, &SHARP_G(container_bindings))) {
 		zend_throw_error(NULL, "Sharp\\Internal\\readModule: no module file at %s", ZSTR_VAL(library));
 	}
 }
 
-/* Reads into bindings each module of listed, the list of workspace-relative paths of the listener table's modules
- * under one key, or NULL, under the root, the first root_length bytes of path. It stops at the first that throws. */
-static void sharp_container_read_listed(const char *path, size_t root_length, const zval *listed, HashTable *bindings)
+/* Reads into bindings each module of listed, the list of the classes of the listener table's modules under one key,
+ * or NULL. It stops at the first that throws. */
+static void sharp_container_read_listed(const zval *listed, HashTable *bindings)
 {
 	const zval *module;
 	if (!listed) {
@@ -14295,18 +14287,16 @@ static void sharp_container_read_listed(const char *path, size_t root_length, co
 		if (EG(exception)) {
 			break;
 		}
-		zend_string *module_path = zend_string_concat3(path, root_length, "/", 1, Z_STRVAL_P(module), Z_STRLEN_P(module));
-		sharp_container_read(ZSTR_VAL(module_path), bindings);
-		zend_string_release(module_path);
+		sharp_container_read(Z_STRVAL_P(module), Z_STRLEN_P(module), bindings);
 	} ZEND_HASH_FOREACH_END();
 }
 
 static HashTable *sharp_listener_table(const char *path, size_t root_length);
 
 /* Reads the modules that serve namespace, spec section 32: of namespace and of each namespace above it, wherever their
- * files are, as mago compile records them in the listener table of the project that holds file, each namespace's
- * Module.<SHARP_ENV>.sharp files among the environment modules and its Module.sharp files among the base modules. It
- * stops at the first module that throws. */
+ * files are, as mago compile records their classes in the listener table of the project that holds file, each
+ * namespace's Module«<SHARP_ENV>» classes among the environment modules and its Module classes among the base modules.
+ * It stops at the first module that throws. */
 static void sharp_container_read_modules(const zend_string *file, zend_string *namespace)
 {
 	sharp_container_read_library();
@@ -14325,13 +14315,12 @@ static void sharp_container_read_modules(const zend_string *file, zend_string *n
 	for (size_t length = ZSTR_LEN(lowercase); length > 0 && !EG(exception);) {
 		if (environment && ZSTR_LEN(environment) > 0) {
 			zend_string *key = zend_strpprintf(0, "%.*s %s", (int) length, ZSTR_VAL(lowercase), ZSTR_VAL(environment));
-			sharp_container_read_listed(ZSTR_VAL(file), root, zend_hash_find(Z_ARRVAL_P(modules), key),
-				&SHARP_G(container_environment));
+			sharp_container_read_listed(zend_hash_find(Z_ARRVAL_P(modules), key), &SHARP_G(container_environment));
 			zend_string_release(key);
 		}
 		if (!EG(exception)) {
-			sharp_container_read_listed(ZSTR_VAL(file), root,
-				zend_hash_str_find(Z_ARRVAL_P(modules), ZSTR_VAL(lowercase), length), &SHARP_G(container_bindings));
+			sharp_container_read_listed(zend_hash_str_find(Z_ARRVAL_P(modules), ZSTR_VAL(lowercase), length),
+				&SHARP_G(container_bindings));
 		}
 		const char *end = zend_memrchr(ZSTR_VAL(lowercase), '\\', length);
 		length = end ? (size_t) (end - ZSTR_VAL(lowercase)) : 0;
@@ -14760,8 +14749,9 @@ ZEND_FUNCTION(Sharp_Internal_runScoped)
 }
 
 /* Spec section 32: the standard library's autoloader names the library's module, whose file is at path. The container
- * reads it at its first module lookup, before any other module, so autoload.php loads before anything is compiled and
- * touches no file. */
+ * reads it, its class Sharp\Module, at its first module lookup, before any other module, so autoload.php loads before
+ * anything is compiled and touches no file. The path names the file the container reports when no autoloader finds the
+ * class. */
 ZEND_FUNCTION(Sharp_Internal_readModule)
 {
 	zend_string *path;

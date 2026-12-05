@@ -73,7 +73,7 @@ It walks the graph once for the base modules. It walks it again for each environ
 
 ## Compiler
 
-A file whose base or environment modules bind services returns their binding table, after any class it declares. A module of laws alone returns nothing:
+A file whose base or environment module binds services declares the module's class, `App\Shop\Module` or `App\Shop\Module«Production»`, whose static `bindings()` returns its binding table. The file itself returns nothing, so the class loads through the autoloader like any other, and `.sharp/registry.json`'s `modules` lists it by its class name. A module of laws alone declares no class:
 
 ```php
 return [
@@ -107,11 +107,10 @@ A service's id is its PHP# type in lowercase, as codex's `service_id` writes it 
 
 `Sharp\Container` resolves a service the way the checker does:
 
-- Before it builds a class, it reads the modules of the class's folder and of each folder above it, up to the project root that holds `.sharp/`. It reads each module file once per request, and stops at a module that throws as it loads, which it reads again the next time.
-- With `SHARP_ENV` set, it also reads the `Module.<SHARP_ENV>.sharp` beside each `Module.sharp`, and the environment module wins outside a test.
-- The standard library's `autoload.php` names the library's module through `Sharp\Internal\readModule` whenever the engine runs, inside Composer's own process too. The container reads it once per request, at its first module lookup and before any other module, so `vendor/autoload.php` loads before anything is compiled.
+- Before it builds a class, it reads the modules of the class's namespace and of each namespace above it, as `.sharp/registry.json`'s `modules` lists their classes. It loads each module's class through the autoloaders, as any class loads, and calls its static `bindings()`, so a module file is read once whether the program or the container loads its class first. It reads each module once per request, and stops at a module that throws as it loads, which it reads again the next time.
+- With `SHARP_ENV` set, it also reads each namespace's `Module«<SHARP_ENV>»` class, and the environment module wins outside a test.
+- The standard library's `autoload.php` names the library's module file through `Sharp\Internal\readModule` whenever the engine runs, inside Composer's own process too. The container reads its class, `Sharp\Module`, once per request, at its first module lookup and before any other module, so `vendor/autoload.php` loads before anything is compiled. When no autoloader finds that class, the container reports the file `readModule` named.
 - It builds only what a binding binds, and the class of each listener `emit` runs, a new one for every event whatever lifetime a module gives it (spec section 15). It builds a class through its constructor and calls a binding's closure. Either way, it fills each parameter with the service its `Service` attribute, or else its class, names. It reads the parameters from the function's own argument information, with no reflection.
-- It runs a module file in a symbol table of its own. `zend_execute` would give the PHP code that called the engine one, which a tracing-JIT frame never frees, and `emit` and `Container::get` are both called from PHP code.
 - `emit` resolves one `Sharp.Dispatcher` for the whole app, whoever emits: a running test's module binding first, whatever its namespace, then the app's top module that binds it, which `mago compile` names in `.sharp/registry.json`, then the standard library's `ImmediateDispatcher` (spec section 15). The checker refuses a binding of it in any other app module, and each of two top modules of the same depth.
 - It keeps each `singleton` for as long as the app runs and each `scoped` service for the scope the running fiber runs in. A `transient` service is built every time.
 - It throws its own failures as `Sharp\ContainerError`, which extends `Error`: the service no module binds, the class that needs itself, the parameter with no class type, or the bound class that isn't there. It throws a constructor's own exception unchanged, and the request goes on.
@@ -154,7 +153,7 @@ sharp/mago/crates/
 ├── analyzer/src/statement/class_like/listener.rs   a listener's constructor takes services
 ├── analyzer/src/statement/return.rs    a binding expression's wrong type names the binding
 ├── orchestrator/src/service/incremental_analysis/compile.rs   a compiled file's module files among its inputs
-└── sharp-bridge/src/lower.rs           a module file's binding table, a test file's testModule call and its classes'
+└── sharp-bridge/src/lower.rs           a module class's bindings(), a test file's testModule call and its classes'
                                         __sharpStartTest and __sharpEndTest, the Service attribute
 ext/sharp/
 ├── sharp.c                             Sharp\Container, Sharp\ContainerError,
