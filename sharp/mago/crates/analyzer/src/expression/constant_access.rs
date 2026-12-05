@@ -41,7 +41,6 @@ use crate::resolver::property::resolve_function_value;
 use crate::utils::expression::get_bare_name_variable_id;
 use crate::utils::names::display_value_type;
 use crate::utils::names::display_variable_name;
-use crate::utils::names::namespace_member;
 use mago_bytes::BytesDisplay;
 
 impl<'arena> Analyzable<'_, 'arena> for ConstantAccess<'arena> {
@@ -189,11 +188,12 @@ fn explain_unnarrowed_read(
 }
 
 /// Analyzes the PHP# read `read` of `namespace_name.member`, as `Pdf.DEFAULT_DPI` after `import Vendor.Pdf;`, as a read
-/// of the plain PHP constant `member` of `namespace`, which [`member_namespace`] found, as [`namespace_member`] names it
-/// (spec section 23). A read of a function of that name is the function's value, spec section 14.3, as
-/// `names.map(Pdf.render)` passes it. A read of neither is refused.
+/// of the plain PHP constant `member` of `namespace`, which [`member_namespace`] found, as
+/// [`CodebaseMetadata::namespace_member`] names it (spec section 23). A read of a function of that name is the
+/// function's value, spec section 14.3, as `names.map(Pdf.render)` passes it. A read of neither is refused.
 ///
 /// [`member_namespace`]: crate::utils::names::member_namespace
+/// [`CodebaseMetadata::namespace_member`]: mago_codex::metadata::CodebaseMetadata::namespace_member
 pub(crate) fn analyze_namespace_constant(
     context: &mut Context<'_, '_>,
     block_context: &BlockContext<'_>,
@@ -206,7 +206,7 @@ pub(crate) fn analyze_namespace_constant(
     // A refused read is refused once, so nothing that uses it reports again.
     let refused = || TUnion::from_atomic(TAtomic::Error);
     // The name as the import and the read write it, which PHP finds as the codebase did: its namespace in any case.
-    let full_name = namespace_member(context.codebase, namespace, word(member.value));
+    let full_name = context.codebase.namespace_member(namespace, word(member.value));
     if let Some(constant) = context.codebase.get_constant(full_name) {
         let constant_type =
             read_constant(context, block_context, artifacts, constant, full_name.as_bytes(), read.span());

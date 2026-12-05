@@ -51,7 +51,6 @@ use crate::artifacts::ResolvedMethodCall;
 use crate::plugin::hook::StaticCall;
 use crate::utils::names::member_namespace;
 use crate::utils::names::namespace_function_name;
-use crate::utils::names::namespace_member;
 
 use super::ExternalAnalysisSession;
 use super::ExternalExtension;
@@ -348,7 +347,7 @@ pub(super) fn analyzed_names(
             {
                 let span = class.name.span();
                 names.push((span.start.offset, span.end.offset, namespace.as_bytes().to_vec(), 0));
-                let full_name = namespace_member(codebase, namespace, word(member.value));
+                let full_name = codebase.namespace_member(namespace, word(member.value));
                 names.push((member_span.0, member_span.1, full_name.as_bytes().to_vec(), 0));
             }
         }

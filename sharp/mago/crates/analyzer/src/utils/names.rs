@@ -1062,26 +1062,26 @@ pub(crate) fn display_function_like_identifier(
 
 /// The plain PHP function `member` of the namespace `namespace`, as PHP# calls one: `Pdf.render(html)` after
 /// `import Vendor.Pdf;`, spec section 23, and Laravel's `abort()` in `Foundation.abort(404)` after
-/// `import Illuminate.Foundation;` and `extern namespace Foundation for abort;`, as [`namespace_member`] finds it. The
-/// caller reads a name that is also a class's as the class.
+/// `import Illuminate.Foundation;` and `extern namespace Foundation for abort;`, as
+/// [`CodebaseMetadata::namespace_member`] finds it. The caller reads a name that is also a class's as the class.
 #[must_use]
 pub(crate) fn namespace_function(
     codebase: &CodebaseMetadata,
     namespace: Word,
     member: Word,
 ) -> Option<&FunctionLikeMetadata> {
-    codebase.get_function(namespace_member(codebase, namespace, member))
+    codebase.get_function(codebase.namespace_member(namespace, member))
 }
 
 /// The plain PHP constant `member` of the namespace `namespace`, as PHP# reads one: `Pdf.DEFAULT_DPI` after
-/// `import Vendor.Pdf;`, spec section 23, as [`namespace_member`] finds it.
+/// `import Vendor.Pdf;`, spec section 23, as [`CodebaseMetadata::namespace_member`] finds it.
 #[must_use]
 pub(crate) fn namespace_constant(
     codebase: &CodebaseMetadata,
     namespace: Word,
     member: Word,
 ) -> Option<&ConstantMetadata> {
-    codebase.get_constant(namespace_member(codebase, namespace, member))
+    codebase.get_constant(codebase.namespace_member(namespace, member))
 }
 
 /// Whether `name`, which resolves to `full_name`, names a namespace a file imports, as `Pdf` does after
@@ -1118,28 +1118,15 @@ pub(crate) fn member_namespace(
 
     let namespace = word(resolved_names.get(name));
 
-    is_member_namespace(codebase, namespace, member, resolved_names.is_imported(name)).then_some(namespace)
-}
-
-/// Whether the full name `namespace`, written before `.member` in PHP# code, names a namespace and not a class, spec
-/// section 23: no class has that name, and the file imports it, as `imported` says, or it has a function or a constant
-/// `member`. [`member_namespace`] reads it with the file's names. A reader of scanned metadata, which keeps no names,
-/// passes `imported: false`, so a namespace counts only when it has the member.
-#[must_use]
-pub(crate) fn is_member_namespace(codebase: &CodebaseMetadata, namespace: Word, member: Word, imported: bool) -> bool {
-    if codebase.class_like_exists(namespace) {
-        return false;
-    }
-    let full_name = namespace_member(codebase, namespace, member);
-
-    imported || codebase.function_exists(full_name) || codebase.constant_exists(full_name)
+    codebase.is_member_namespace(namespace, member, resolved_names.is_imported(name)).then_some(namespace)
 }
 
 /// The plain PHP function a PHP# `Name.member(…)` calls, spec section 23: `Pdf.render(html)` after
 /// `import Vendor.Pdf;` calls the function `render` of that namespace, where no class is named `Vendor\Pdf`, and
 /// `Foundation.abort(404)` after `import Illuminate.Foundation;` Laravel's `abort()` of PHP's root namespace, which
-/// `extern namespace Foundation for abort;` gives that namespace, as [`namespace_member`] finds it. An imported namespace names its function whether or not the function exists, so the
-/// call of a missing one is refused as a missing function. None for any other call, and for every call in a PHP file.
+/// `extern namespace Foundation for abort;` gives that namespace, as [`CodebaseMetadata::namespace_member`] finds it.
+/// An imported namespace names its function whether or not the function exists, so the call of a missing one is refused
+/// as a missing function. None for any other call, and for every call in a PHP file.
 #[must_use]
 pub(crate) fn namespace_function_name(
     resolved_names: &ResolvedNames<'_>,
@@ -1152,30 +1139,5 @@ pub(crate) fn namespace_function_name(
     };
     let namespace = member_namespace(resolved_names, codebase, &name.name, word(member.value))?;
 
-    Some(namespace_member(codebase, namespace, word(member.value)))
-}
-
-/// The full name PHP gives the function or constant `member` of `namespace`, which [`member_namespace`] found, as the
-/// code writes it, spec section 23: the name inside `namespace` when the namespace declares it, else the bare name of
-/// the one of PHP's root namespace an `extern namespace` line gives `namespace`, as `abort` for `Foundation.abort`
-/// after `import Illuminate.Foundation;` and `extern namespace Foundation for abort;`, else the name inside `namespace`,
-/// which names nothing. The empty namespace, the standard library's `global`, gives the bare name.
-#[must_use]
-pub(crate) fn namespace_member(codebase: &CodebaseMetadata, namespace: Word, member: Word) -> Word {
-    if namespace.is_empty() {
-        return word(member);
-    }
-
-    let full_name = word([namespace.as_bytes(), b"\\", member.as_bytes()].concat());
-    if codebase.function_exists(full_name) || codebase.constant_exists(full_name) {
-        return full_name;
-    }
-    if codebase
-        .extern_namespace_of(member)
-        .is_some_and(|given| given.as_bytes().eq_ignore_ascii_case(namespace.as_bytes()))
-    {
-        return word(member);
-    }
-
-    full_name
+    Some(codebase.namespace_member(namespace, word(member.value)))
 }

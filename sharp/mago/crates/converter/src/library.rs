@@ -219,8 +219,8 @@ fn runs_as(codebase: &CodebaseMetadata, function: Word) -> Option<Word> {
         .get_function(function)?
         .attributes
         .iter()
-        .find(|attribute| attribute.name.as_bytes().eq_ignore_ascii_case(RUNS_AS.as_bytes()))?
-        .text_argument(0, b"function")
+        .find(|attribute| attribute.name.as_bytes().eq_ignore_ascii_case(RUNS_AS.as_bytes()))
+        .and_then(|attribute| codebase.attribute_text(attribute, 0, b"function"))
         .map(word)
 }
 

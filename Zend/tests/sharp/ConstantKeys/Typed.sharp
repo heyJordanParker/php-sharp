@@ -1,0 +1,10 @@
+namespace ConstantKeys;
+
+import Sharp.Key;
+
+internal struct Typed
+{
+    private const string TAG = "@type";
+
+    internal Typed([Key(Typed.TAG)] internal string? word { get; } = null) { }
+}

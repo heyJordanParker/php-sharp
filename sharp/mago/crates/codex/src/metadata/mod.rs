@@ -1533,7 +1533,7 @@ impl CodebaseMetadata {
             .iter()
             .chain(&class.all_parent_interfaces)
             .filter_map(|parent| self.get_class_like(*parent))
-            .find(|parent| parent.tag_key().is_some())
+            .find(|parent| parent.tag_key(self).is_some())
     }
 
     /// The name the variant `variant` of a family goes by, spec section 10, by which its family's `parse` and `withTag`
@@ -1541,7 +1541,130 @@ impl CodebaseMetadata {
     /// `[Key("…")]` gives any other variant. None for a variant with neither, which the analyzer refuses.
     #[must_use]
     pub fn variant_name<'codebase>(&'codebase self, variant: &'codebase ClassLikeMetadata) -> Option<&'codebase [u8]> {
-        self.machine_value(variant).or_else(|| variant.attribute_text(b"Sharp\\Key", b"name"))
+        self.machine_value(variant).or_else(|| self.attribute_text(variant.attribute(b"Sharp\\Key")?, 0, b"name"))
+    }
+
+    /// The string the attribute's argument at `position`, or the one `name` names, gives, spec sections 1 and 10: a
+    /// literal string, or the value of the class constant or the namespace's constant it names, as `"return_url"` of
+    /// `Key("return_url")`, `Key(name: "return_url")` and `Key(Order.RETURN_URL)` where `Order.RETURN_URL` is that
+    /// string. None for an argument that gives no string the codebase knows, and for one the attribute leaves out.
+    #[must_use]
+    pub fn attribute_text<'codebase>(
+        &'codebase self,
+        attribute: &'codebase AttributeMetadata,
+        position: usize,
+        name: &[u8],
+    ) -> Option<&'codebase [u8]> {
+        match attribute.argument(position, name)? {
+            ConstantExpression::String(text) => Some(text.as_bytes()),
+            ConstantExpression::MemberRead(class, member, span) => {
+                self.member_value(*class, *member, *span)?.get_literal_string_value()
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the attribute's argument at `position`, or the one `name` names, is `true`: the literal, or a class
+    /// constant or a namespace's constant whose value it is, as `omitNull` of `Key(omitNull: true)` and of
+    /// `Key(omitNull: Order.OMIT)` where `Order.OMIT` is `true`, spec sections 1 and 10.
+    #[must_use]
+    pub fn attribute_flag(&self, attribute: &AttributeMetadata, position: usize, name: &[u8]) -> bool {
+        match attribute.argument(position, name) {
+            Some(ConstantExpression::Bool(value)) => *value,
+            Some(ConstantExpression::MemberRead(class, member, span)) => {
+                self.member_value(*class, *member, *span).is_some_and(TAtomic::is_true)
+            }
+            _ => false,
+        }
+    }
+
+    /// The value, as the type its literal gives, of the class constant or the namespace's constant a PHP#
+    /// `class.member` reads, as [`CodebaseMetadata::member_read`] finds it. None for any other member.
+    fn member_value(&self, class: Word, member: Word, span: Span) -> Option<&TAtomic> {
+        match self.member_read(class, member, span, false) {
+            ConstantExpression::ClassConstant(class, member) => {
+                self.get_class_constant(class, member)?.inferred_type.as_ref()
+            }
+            ConstantExpression::Constant(name) => {
+                let value = self.get_constant(name)?.inferred_type.as_ref()?;
+                value.is_single().then(|| value.get_single())
+            }
+            _ => None,
+        }
+    }
+
+    /// What a PHP# `class.member` in an attribute argument reads, spec sections 20 and 23, in the order the lowering
+    /// finds a member. A case of an enum whose cases carry data runs as an object, `Tier\Free::instance()`, and a
+    /// backed enum's case `as_key` of a map as its value, `Status::Paid->value`, so neither is a constant expression.
+    /// Any other member of a class is `class::member`. Where no class has the name, a namespace's constant, as
+    /// `Pdf.DEFAULT_DPI` after `import Vendor.Pdf;`, is that constant, and its function no constant expression. A name
+    /// that is neither is `class::member`, as its PHP twin is, whose missing class the analyzer reports.
+    #[must_use]
+    pub fn member_read(&self, class: Word, member: Word, span: Span, as_key: bool) -> ConstantExpression {
+        if let Some(class_like) = self.get_class_like(class) {
+            let case_object =
+                self.get_class_like(word([class.as_bytes(), b"\\", member.as_bytes()].concat())).is_some_and(|case| {
+                    case.flags.is_enum_case_class() && case.direct_parent_class == Some(class_like.name)
+                });
+            let backing_value = as_key && class_like.enum_type.is_some() && self.get_enum_case(class, member).is_some();
+
+            return if case_object || backing_value {
+                ConstantExpression::Unsupported(span)
+            } else {
+                ConstantExpression::ClassConstant(class, member)
+            };
+        }
+
+        if self.is_member_namespace(class, member, false) {
+            let full_name = self.namespace_member(class, member);
+
+            return if self.constant_exists(full_name) {
+                ConstantExpression::Constant(full_name)
+            } else {
+                ConstantExpression::Unsupported(span)
+            };
+        }
+
+        ConstantExpression::ClassConstant(class, member)
+    }
+
+    /// Whether the full name `namespace`, written before `.member` in PHP# code, names a namespace and not a class, spec
+    /// section 23: no class has that name, and the file imports it, as `imported` says, or it has a function or a
+    /// constant `member`. A reader of scanned metadata, which keeps no names, passes `imported: false`, so a namespace
+    /// counts only when it has the member.
+    #[must_use]
+    pub fn is_member_namespace(&self, namespace: Word, member: Word, imported: bool) -> bool {
+        if self.class_like_exists(namespace) {
+            return false;
+        }
+        let full_name = self.namespace_member(namespace, member);
+
+        imported || self.function_exists(full_name) || self.constant_exists(full_name)
+    }
+
+    /// The full name PHP gives the function or constant `member` of `namespace`, as the code writes it, spec section 23:
+    /// the name inside `namespace` when the namespace declares it, else the bare name of the one of PHP's root namespace
+    /// an `extern namespace` line gives `namespace`, as `abort` for `Foundation.abort` after
+    /// `import Illuminate.Foundation;` and `extern namespace Foundation for abort;`, else the name inside `namespace`,
+    /// which names nothing. The empty namespace, the standard library's `global`, gives the bare name.
+    #[must_use]
+    pub fn namespace_member(&self, namespace: Word, member: Word) -> Word {
+        if namespace.is_empty() {
+            return word(member);
+        }
+
+        let full_name = word([namespace.as_bytes(), b"\\", member.as_bytes()].concat());
+        if self.function_exists(full_name) || self.constant_exists(full_name) {
+            return full_name;
+        }
+        if self
+            .extern_namespace_of(member)
+            .is_some_and(|given| given.as_bytes().eq_ignore_ascii_case(namespace.as_bytes()))
+        {
+            return word(member);
+        }
+
+        full_name
     }
 
     /// Whether the machine `class` stores as its case's value, as a backed enum does, spec section 20.2: it is backed,
@@ -1556,7 +1679,7 @@ impl CodebaseMetadata {
             return false;
         };
 
-        metadata.tag_key().is_none()
+        metadata.tag_key(self).is_none()
             && machine.cases.iter().all(|case| {
                 case.value.is_some()
                     && self
@@ -1659,7 +1782,7 @@ impl CodebaseMetadata {
                     let r#type = parameter.type_metadata.as_ref().or(parameter.type_declaration_metadata.as_ref())?;
                     let name = parameter.name.0.as_bytes();
                     let name = name.strip_prefix(b"$").unwrap_or(name);
-                    let (key, omits_null) = field_key(&parameter.attributes, name);
+                    let (key, omits_null) = field_key(self, &parameter.attributes, name);
 
                     Some(ParsedField {
                         name,
@@ -1708,7 +1831,7 @@ impl CodebaseMetadata {
                 if set_by_constructor && parameters.iter().any(|parameter| parameter.key == name) {
                     continue;
                 }
-                let (key, omits_null) = field_key(&property.attributes, name);
+                let (key, omits_null) = field_key(self, &property.attributes, name);
 
                 properties.push(ParsedField {
                     name,
@@ -3146,14 +3269,19 @@ impl CodebaseMetadata {
 }
 
 /// The key of the field named `name` whose declaration carries `attributes`, spec section 10, and whether the encoding
-/// leaves it out when null: the name `[Key("…")]` gives, or the field's own, and `[Key(omitNull: true)]`'s flag.
-/// `Sharp\Key` is a PHP# class-like, keyed by its exact name, spec section 24.
-fn field_key<'codebase>(attributes: &'codebase [AttributeMetadata], name: &'codebase [u8]) -> (&'codebase [u8], bool) {
+/// leaves it out when null: the name `[Key("…")]` gives, or the field's own, and `[Key(omitNull: true)]`'s flag, each
+/// read against `codebase`, which gives a constant's value. `Sharp\Key` is a PHP# class-like, keyed by its exact name,
+/// spec section 24.
+fn field_key<'codebase>(
+    codebase: &'codebase CodebaseMetadata,
+    attributes: &'codebase [AttributeMetadata],
+    name: &'codebase [u8],
+) -> (&'codebase [u8], bool) {
     let Some(key) = attributes.iter().find(|attribute| attribute.name.as_bytes() == b"Sharp\\Key") else {
         return (name, false);
     };
 
-    (key.text_argument(0, b"name").unwrap_or(name), key.flag_argument(1, b"omitNull"))
+    (codebase.attribute_text(key, 0, b"name").unwrap_or(name), codebase.attribute_flag(key, 1, b"omitNull"))
 }
 
 /// Whether `method` is static, which its method metadata holds, not its flags.

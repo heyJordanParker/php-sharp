@@ -895,8 +895,11 @@ impl IncrementalAnalysisService {
             .values()
             .filter(|class| class.flags.is_sharp())
             .filter_map(|family| {
-                let key =
-                    word(family.tag_key().or_else(|| self.codebase.stores_as_value(family.name).then_some(&b""[..]))?);
+                let key = word(
+                    family
+                        .tag_key(&self.codebase)
+                        .or_else(|| self.codebase.stores_as_value(family.name).then_some(&b""[..]))?,
+                );
                 let variants = self
                     .codebase
                     .variants(family)

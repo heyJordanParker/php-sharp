@@ -234,7 +234,7 @@ pub(crate) fn record_parse(context: &Context<'_, '_>, artifacts: &mut AnalysisAr
     let parse = Body::Method(class.name, class.method_key(word("parse")));
 
     let mut parsing = summary(parse, b"parse");
-    if class.tag_key().is_some() {
+    if class.tag_key(context.codebase).is_some() {
         for (_, variant) in codebase.variants(class) {
             // A case that carries no data is one object, which the family's `parse` gives as it is. A case is no
             // class the analysis visits, so the enum records the `parse` of each.
