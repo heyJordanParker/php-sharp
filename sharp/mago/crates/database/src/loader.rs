@@ -142,20 +142,14 @@ impl<'config> DatabaseLoader<'config> {
                 Exclusion::Pattern(_) => None,
             })
             .collect();
-        let read = listing
+        // The listing names each file once, so each read file is one of the database's.
+        let mut read = listing
             .files
             .par_iter()
             .filter_map(|listed| {
                 self.read(&listing.workspace, listed).map(|file| file.map(|file| (file, listed.specificities)))
             })
             .collect::<Result<Vec<(File, TierSpecs)>, DatabaseError>>()?;
-
-        let mut all_files: HashMap<FileId, File> = HashMap::default();
-        let mut tier_specs: HashMap<FileId, TierSpecs> = HashMap::default();
-        for (file, specificities) in read {
-            merge_specs(tier_specs.entry(file.id).or_insert((None, None, None)), specificities);
-            all_files.entry(file.id).or_insert(file);
-        }
 
         // When stdin override is set, ensure that the file is in the database
         // (covers new/unsaved files, not on disk). Excluded paths are skipped
@@ -185,36 +179,35 @@ impl<'config> DatabaseLoader<'config> {
 
             if !matched_glob && !matched_path {
                 let file = File::ephemeral(Cow::Owned(name.as_ref().to_vec()), Cow::Owned(content.clone()));
-                let file_id = file.id;
-                let specs = tier_specs.entry(file_id).or_insert((None, None, None));
-                if specs.0.is_none() {
-                    all_files.insert(file_id, file);
-
-                    bump_spec(&mut specs.0, usize::MAX);
+                match read.iter_mut().find(|(listed, _)| listed.id == file.id) {
+                    Some((listed, specs)) if specs.0.is_none() => {
+                        *listed = file;
+                        bump_spec(&mut specs.0, usize::MAX);
+                    }
+                    Some(_) => {}
+                    None => read.push((file, (Some(usize::MAX), None, None))),
                 }
             }
         }
 
-        db.reserve(tier_specs.len() + self.memory_sources.len());
+        db.reserve(read.len() + self.memory_sources.len());
 
         let mut manifests = Manifests::default();
         let mut names: HashMap<FileId, Cow<'static, [u8]>> = HashMap::default();
-        for (file_id, (host_spec, vendored_spec, patch_spec)) in tier_specs {
-            if let Some(mut file) = all_files.remove(&file_id) {
-                file.file_type = resolve_file_type(host_spec, vendored_spec, patch_spec);
-                mark_package(&mut file, &self.configuration.workspace, &mut manifests);
-                if let Some(other) = names.insert(file.id, file.name.clone())
-                    && other != file.name
-                {
-                    let (first, second) = if other < file.name { (other, file.name) } else { (file.name, other) };
+        for (mut file, (host_spec, vendored_spec, patch_spec)) in read {
+            file.file_type = resolve_file_type(host_spec, vendored_spec, patch_spec);
+            mark_package(&mut file, &self.configuration.workspace, &mut manifests);
+            if let Some(other) = names.insert(file.id, file.name.clone())
+                && other != file.name
+            {
+                let (first, second) = if other < file.name { (other, file.name) } else { (file.name, other) };
 
-                    return Err(DatabaseError::FileReachedTwice(
-                        bytes_to_path(&first).into_owned(),
-                        bytes_to_path(&second).into_owned(),
-                    ));
-                }
-                db.add(file);
+                return Err(DatabaseError::FileReachedTwice(
+                    bytes_to_path(&first).into_owned(),
+                    bytes_to_path(&second).into_owned(),
+                ));
             }
+            db.add(file);
         }
 
         for (name, contents, file_type) in self.memory_sources {
@@ -354,9 +347,12 @@ impl<'config> DatabaseLoader<'config> {
 
         // The specificities of the folder roots that hold the file at `path`, as each of their walks would list it.
         let held_by = |path: &Path| {
+            let path = path.as_os_str().as_encoded_bytes();
             let mut specs = (None, None, None);
             for (root, file_type, specificity) in &folder_roots {
-                if path.starts_with(root) {
+                let root = root.as_os_str().as_encoded_bytes();
+                let root = root.strip_suffix(b"/").unwrap_or(root);
+                if path.starts_with(root) && matches!(path.get(root.len()), None | Some(&b'/' | &b'\\')) {
                     merge_specs(&mut specs, tier_specs(*file_type, *specificity));
                 }
             }
@@ -467,13 +463,15 @@ impl<'config> DatabaseLoader<'config> {
         );
 
         let mut folders = roots_reader.read;
-        let mut walked = Vec::new();
+        let direct = direct_files.len();
+        let mut listed = direct_files;
         for (files, read) in directory_files {
-            walked.extend(files);
+            listed.extend(files);
             folders.extend(read);
         }
+        keep_one_per_path(&mut listed, direct);
 
-        Ok((one_per_path(direct_files.into_iter().chain(walked)), folders))
+        Ok((listed, folders))
     }
 }
 
@@ -504,32 +502,44 @@ fn first_tier(specs: TierSpecs) -> FileType {
     }
 }
 
-/// Each path of `listed` once, with the specificities of every entry for it, and the rest of the entry of its first
-/// tier, in the order paths, includes, patches, and the listing's order within a tier.
-fn one_per_path(listed: impl Iterator<Item = Listed>) -> Vec<Listed> {
-    let mut files: Vec<Listed> = Vec::new();
-    let mut at: HashMap<PathBuf, usize> = HashMap::default();
-    for entry in listed {
-        match at.get(&entry.path) {
-            Some(&index) => {
-                let kept = &mut files[index];
-                let specificities = entry.specificities;
-                if entry.file_type < kept.file_type {
-                    let kept_specs = kept.specificities;
-                    *kept = entry;
-                    merge_specs(&mut kept.specificities, kept_specs);
-                } else {
-                    merge_specs(&mut kept.specificities, specificities);
+/// Keeps each path of `listed` once, with the specificities of every entry for it, and the rest of the entry of its
+/// first tier, in the order paths, includes, patches, and the listing's order within a tier. Its first `direct` entries
+/// are the files roots name directly, and the rest the walks' files: a walk lists each path once, and no walked root
+/// holds another, so a path repeats only where a root names it directly.
+fn keep_one_per_path(listed: &mut Vec<Listed>, direct: usize) {
+    // Each entry whose path an earlier entry has, with that entry's index.
+    let repeats: Vec<(usize, usize)> = {
+        let mut at: HashMap<&[u8], usize> = HashMap::default();
+        let mut repeats = Vec::new();
+        for (index, entry) in listed.iter().enumerate() {
+            let path = entry.path.as_os_str().as_encoded_bytes();
+            if index < direct {
+                let first = *at.entry(path).or_insert(index);
+                if first != index {
+                    repeats.push((index, first));
                 }
-            }
-            None => {
-                at.insert(entry.path.clone(), files.len());
-                files.push(entry);
+            } else if at.is_empty() {
+                break;
+            } else if let Some(&first) = at.get(path) {
+                repeats.push((index, first));
             }
         }
+        repeats
+    };
+    for &(index, first) in &repeats {
+        let (kept, rest) = listed.split_at_mut(index);
+        let (kept, entry) = (&mut kept[first], &mut rest[0]);
+        if entry.file_type < kept.file_type {
+            std::mem::swap(kept, entry);
+        }
+        merge_specs(&mut kept.specificities, entry.specificities);
     }
-
-    files
+    let mut repeated = repeats.iter().map(|(index, _)| *index).peekable();
+    let mut index = 0;
+    listed.retain(|_| {
+        index += 1;
+        repeated.next_if_eq(&(index - 1)).is_none()
+    });
 }
 
 /// The real path of the file or folder at `path`, which a walk reached: its own target when it is a link, as the disk
