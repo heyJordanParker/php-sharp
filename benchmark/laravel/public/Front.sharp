@@ -1,0 +1,35 @@
+namespace Served;
+
+import Illuminate.Http.Request;
+import Laravel.Octane.ApplicationFactory;
+import Laravel.Octane.FrankenPhp.FrankenPhpClient;
+import Laravel.Octane.RequestContext;
+import Laravel.Octane.Worker;
+
+extern Request uses any;
+extern ApplicationFactory uses any;
+extern FrankenPhpClient uses any;
+extern RequestContext uses any;
+extern Worker uses any;
+
+// php-http's front controller: one Octane worker per php-http worker, built on its first request as Octane's
+// frankenphp-worker.php builds it, which handles each request.
+public class Front
+{
+    private static Worker? worker = null;
+
+    public void main()
+    {
+        const worker = Front.worker ?? Front.boot();
+        worker.handle(Request.capture(), new RequestContext());
+        worker.operationReleased();
+    }
+
+    private static Worker boot()
+    {
+        const worker = new Worker(new ApplicationFactory("/app"), new FrankenPhpClient());
+        worker.boot();
+        Front.worker = worker;
+        return worker;
+    }
+}
