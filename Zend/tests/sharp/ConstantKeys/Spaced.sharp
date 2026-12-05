@@ -1,0 +1,9 @@
+namespace ConstantKeys;
+
+import Acme.Keys;
+import Sharp.Key;
+
+internal struct Spaced
+{
+    internal Spaced([Key(Keys.KIND)] internal string? word { get; } = null) { }
+}

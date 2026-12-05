@@ -428,7 +428,7 @@ fn check_variant(context: &mut Context<'_, '_>, family: &ClassLikeMetadata, vari
         );
     }
 
-    let Some(key) = family.tag_key() else {
+    let Some(key) = family.tag_key(context.codebase) else {
         unreachable!("a family is the class-like its `[Tag]` gives a key");
     };
     if let Some(field) = codebase.struct_parse_fields(variant.name).iter().find(|field| field.key == key) {
@@ -519,7 +519,7 @@ fn parsed_classes<'codebase, 'arguments>(
     class: &'codebase ClassLikeMetadata,
     type_arguments: &'arguments [TUnion],
 ) -> Vec<(&'codebase ClassLikeMetadata, &'arguments [TUnion])> {
-    if class.tag_key().is_none() {
+    if class.tag_key(codebase).is_none() {
         return vec![(class, type_arguments)];
     }
 

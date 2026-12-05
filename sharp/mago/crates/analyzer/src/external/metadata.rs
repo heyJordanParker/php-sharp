@@ -55,8 +55,6 @@ use crate::external::protocol::snapshot_type_object;
 use crate::external::protocol::span_object;
 use crate::external::reads::hash_values;
 use crate::utils::names::declared_method_name;
-use crate::utils::names::is_member_namespace;
-use crate::utils::names::namespace_member;
 
 pub(super) const CODEBASE_QUERY_REQUEST: u16 = 4;
 pub(super) const CODEBASE_QUERY_RESPONSE: u16 = 0x8004;
@@ -1571,7 +1569,7 @@ fn attributes(
                         Some(ConstantExpression::MemberRead(class, member, span))
                             if session.member_reads(codebase).is_some_and(|members| {
                                 !matches!(
-                                    member_read(members, *class, *member, *span, false),
+                                    members.member_read(*class, *member, *span, false),
                                     ConstantExpression::ClassConstant(..)
                                 )
                             }) =>
@@ -1620,39 +1618,6 @@ fn attributes(
         })
         .collect::<Result<_, _>>()
         .map(Value::List)
-}
-
-/// What a PHP# `class.member` in an attribute argument reads, against `codebase`, the whole codebase, in the order the
-/// lowering finds a member, spec sections 20 and 23. A case of an enum whose cases carry data runs as an object,
-/// `Tier\Free::instance()`, and a backed enum's case `as_key` of a map as its value, `Status::Paid->value`, so neither is
-/// a constant expression. Any other member of a class is `class::member`. Where no class has the name, a namespace's
-/// constant, as `Pdf.DEFAULT_DPI` after `import Vendor.Pdf;`, is that constant, and its function no constant
-/// expression. A name that is neither is `class::member`, as its PHP twin is, whose missing class the analyzer reports.
-fn member_read(codebase: &CodebaseMetadata, class: Word, member: Word, span: Span, as_key: bool) -> ConstantExpression {
-    if let Some(class_like) = codebase.get_class_like(class) {
-        let case_object = codebase
-            .get_class_like(word([class.as_bytes(), b"\\", member.as_bytes()].concat()))
-            .is_some_and(|case| case.flags.is_enum_case_class() && case.direct_parent_class == Some(class_like.name));
-        let backing_value = as_key && class_like.enum_type.is_some() && codebase.get_enum_case(class, member).is_some();
-
-        return if case_object || backing_value {
-            ConstantExpression::Unsupported(span)
-        } else {
-            ConstantExpression::ClassConstant(class, member)
-        };
-    }
-
-    if is_member_namespace(codebase, class, member, false) {
-        let full_name = namespace_member(codebase, class, member);
-
-        return if codebase.constant_exists(full_name) {
-            ConstantExpression::Constant(full_name)
-        } else {
-            ConstantExpression::Unsupported(span)
-        };
-    }
-
-    ConstantExpression::ClassConstant(class, member)
 }
 
 /// The SDK's `ConstantExpression` of `expression`, a key of an array when `as_key`.
@@ -1729,7 +1694,7 @@ fn constant_expression(
         }
         ConstantExpression::MemberRead(class, member, span) => {
             let read = session.member_reads(codebase).map_or(ConstantExpression::Unsupported(*span), |members| {
-                member_read(members, *class, *member, *span, as_key)
+                members.member_read(*class, *member, *span, as_key)
             });
             constant_expression(&read, as_key, codebase, session)?
         }

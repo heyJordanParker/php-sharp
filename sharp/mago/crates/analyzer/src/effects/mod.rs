@@ -281,7 +281,7 @@ fn class_parse_builds(
         return None;
     }
     walked.push(metadata.name);
-    if metadata.tag_key().is_some() {
+    if metadata.tag_key(codebase).is_some() {
         return codebase
             .variants(metadata)
             .into_iter()
