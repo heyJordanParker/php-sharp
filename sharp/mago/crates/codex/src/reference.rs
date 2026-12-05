@@ -485,7 +485,8 @@ impl<'references> SymbolReferenceParts<'references> {
         for (index, part) in self.parts.iter().enumerate() {
             for (source, targets) in map(part).iter() {
                 let held = self.held_before(index, &map, source);
-                for target in targets.targets().filter(|target| !held.iter().any(|earlier| earlier.contains_target(target)))
+                for target in
+                    targets.targets().filter(|target| !held.iter().any(|earlier| earlier.contains_target(target)))
                 {
                     visit(source, target);
                 }
@@ -506,7 +507,10 @@ impl<'references> SymbolReferenceParts<'references> {
                 count += if held.is_empty() {
                     targets.count()
                 } else {
-                    targets.targets().filter(|target| !held.iter().any(|earlier| earlier.contains_target(target))).count()
+                    targets
+                        .targets()
+                        .filter(|target| !held.iter().any(|earlier| earlier.contains_target(target)))
+                        .count()
                 };
             }
         }
