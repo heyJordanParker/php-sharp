@@ -72,3 +72,6 @@ for entry in ${targets[@]+"${targets[@]}"}; do
     --output "type=image,name=$registry/${entry#*:}:$hash,push=true,compression=zstd,compression-level=19,force-compression=true" \
     "$root/sharp/docker"
 done
+# The run's wall leaves this build out, as sharp/bin/check's ci_cost explains, so it prints its own wall, from the
+# script's start.
+echo "::notice title=image build::seconds=$SECONDS"
