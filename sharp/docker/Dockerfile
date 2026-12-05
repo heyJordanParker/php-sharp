@@ -1,7 +1,7 @@
 ARG BASE_IMAGE=public.ecr.aws/docker/library/debian:trixie
 
 # The tools image sharp/docker/tools/Dockerfile builds, which sharp/docker/run builds and tags php-sharp-tools, and
-# base-images.yml's DEVELOPMENT job replaces with --build-context tools=…, the image it builds in the same job.
+# sharp/docker/publish replaces with --build-context tools=…, the image it builds in the same run.
 FROM php-sharp-tools AS tools
 
 # The files of the tools image's Lean a law proof reads: the .olean, .olean.private, .olean.server, .ir and .ir.sig
