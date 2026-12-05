@@ -6120,6 +6120,84 @@ fn a_compile_with_an_extension_host_after_a_body_edit_gives_what_a_full_compile_
     assert_eq!(compiled_keys(seeded.path()), compiled_keys(fresh.path()));
 }
 
+/// An extension host whose before-analysis hook lists the `owner*` methods and reports nothing, so every PHP# file of
+/// the compile it runs in reads that listing.
+const HOST_LISTING_THE_OWNERS_FIRST: &str = r#"<?php
+
+declare(strict_types=1);
+
+use Mago\Sdk\Analyzer\BeforeAnalysisContext;
+use Mago\Sdk\Analyzer\BeforeAnalysisHook;
+use Mago\Sdk\Analyzer\Metadata\MethodFields;
+use Mago\Sdk\Analyzer\Plugin;
+use Mago\Sdk\Analyzer\PluginDefinition;
+use Mago\Sdk\Analyzer\PluginRegistry;
+use Mago\Sdk\Extension;
+use Mago\Sdk\Worker;
+
+final class ListsTheOwnersFirst implements Plugin, BeforeAnalysisHook
+{
+    public function getDefinition(): PluginDefinition
+    {
+        return new PluginDefinition('lists-the-owners-first', 'Lists the owners first', 'Lists the owner methods before the analysis.');
+    }
+
+    public function register(PluginRegistry $registry): void
+    {
+        $registry->registerBeforeAnalysisHook($this);
+    }
+
+    public function beforeAnalysis(BeforeAnalysisContext $context): void
+    {
+        foreach ($context->codebase->findMethods(name: 'owner*', fields: MethodFields::NAMES) as $method) {
+            file_put_contents('host.log', "{$method->method->class}\n", FILE_APPEND);
+        }
+    }
+}
+
+(new Worker(new Extension('owners', 'Owners', '0.0.0', analyzerPlugins: [new ListsTheOwnersFirst()])))->run();
+"#;
+
+/// `app/Cart.sharp`, `App\Cart` with `ownerAccount` and `methods` after it.
+fn cart(methods: &str) -> String {
+    format!("namespace App;\n\npublic class Cart\n{{\n    public static int ownerAccount() => 1;\n{methods}}}\n")
+}
+
+/// `app/Bridge.sharp`, whose method returns what `App\Cart` gives.
+const BRIDGE: &str =
+    "namespace App;\n\npublic class Bridge\n{\n    public static int total() => Cart.ownerAccount();\n}\n";
+
+/// `app/Paced.sharp`, whose `extern` line puts it in what the extension hosts load as they start, and whose method
+/// returns what `App\Bridge` gives.
+const PACED: &str = "namespace App;\n\nimport App.Legacy;\n\nextern Legacy uses none;\n\npublic class Paced\n{\n    public static int total() => Bridge.total();\n}\n";
+
+/// The extension hosts load `app/Paced.sharp` with what it names: `App\Bridge`, which reads `App\Cart`. A compile writes
+/// the hosts' folder for that reach first, without the hosts, then for the whole project with them, whose listing every
+/// file's key reads. So the first compile after a method joins `App\Cart` reads each compiled file of the reach it wrote
+/// itself, and passes.
+#[test]
+fn a_compile_after_an_edit_reads_the_hosts_files_it_wrote_itself() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    write(root, "composer.json", "{\"type\": \"library\", \"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}}\n");
+    write(root, "app/Cart.sharp", &cart(""));
+    write(root, "app/Bridge.sharp", BRIDGE);
+    write(root, "app/Paced.sharp", PACED);
+    write(root, "tools/host.php", HOST_LISTING_THE_OWNERS_FIRST);
+    write(
+        root,
+        "mago.toml",
+        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.owners]\nfile = \"tools/host.php\"\n",
+    );
+    compile_succeeds(root);
+
+    write(root, "app/Cart.sharp", &cart("\n    public static int total() => 2;\n"));
+
+    compile_succeeds(root);
+}
+
 /// An extension host whose before-analysis hook says `App\Entry` reaches `App\Unused`, as a framework that creates a
 /// class by its configuration does.
 const HOST_REACHING_THE_UNUSED_CLASS: &str = r#"<?php

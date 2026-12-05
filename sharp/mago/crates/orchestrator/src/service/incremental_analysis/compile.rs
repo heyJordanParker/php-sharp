@@ -485,6 +485,14 @@ impl CompiledFiles {
         self.refused.retain(|_, refused| matches!(refused, RefusedFile::Errors(_)));
     }
 
+    /// Forgets each of `files`, its compiled file and its refusal, as a compile into the folder that wrote them since
+    /// this record was taken keeps them, so the next compile lowers each of them again.
+    pub fn forget_files(&mut self, files: impl IntoIterator<Item = FileId>) {
+        let files: HashSet<FileId> = files.into_iter().collect();
+        self.files.retain(|name, _| !files.contains(&FileId::new(name)));
+        self.refused.retain(|name, _| !files.contains(&FileId::new(name)));
+    }
+
     /// The files `bytes` hold, or none when a checker build other than `checker` or another `configuration` compiled
     /// them or they hold no record, so every file compiles again.
     #[must_use]
