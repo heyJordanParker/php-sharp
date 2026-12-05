@@ -273,19 +273,35 @@ impl Project {
 
     /// `mago compile` of the project, which succeeds.
     fn compile(&self) {
-        let mago = std::env::var("TEST_MAGO_EXECUTABLE").expect("TEST_MAGO_EXECUTABLE names the mago that compiles");
-        let output = Command::new(mago)
-            .args(["--no-version-check", "--colors", "never", "--workspace"])
-            .arg(&self.root)
-            .arg("compile")
-            .output()
-            .expect("mago runs");
+        let output = self.mago_compile();
         assert!(
             output.status.success(),
             "mago compile succeeds: {}{}",
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    /// `mago compile` of the project, which refuses a file.
+    fn compile_refused(&self) {
+        let output = self.mago_compile();
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "mago compile refuses a file: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    fn mago_compile(&self) -> std::process::Output {
+        let mago = std::env::var("TEST_MAGO_EXECUTABLE").expect("TEST_MAGO_EXECUTABLE names the mago that compiles");
+        Command::new(mago)
+            .args(["--no-version-check", "--colors", "never", "--workspace"])
+            .arg(&self.root)
+            .arg("compile")
+            .output()
+            .expect("mago runs")
     }
 }
 
@@ -461,6 +477,29 @@ fn a_server_started_after_an_edit_that_does_not_compile_serves_the_last_good_bui
     let served = server.get("/", &[]);
 
     assert_eq!((served.status, served.body.as_str()), (200, "Hello from Index"));
+}
+
+#[test]
+fn a_refused_compile_keeps_php_http_serving_the_last_good_build() {
+    let index = greeting_index("Hello from Index");
+    let project = Project::new("refused-compile", &[("app/Greets.sharp", GREETS), ("app/Index.sharp", &index)]);
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    let served = || {
+        let reply = server.get("/", &[]);
+        (reply.status, reply.body)
+    };
+    let before = served();
+
+    project.write("app/Index.sharp", &index.replace("\"Hello from Index\";", "\"Hello from Index\" +;"));
+    project.compile_refused();
+    let refused = within_two_seconds(served, |reply| reply.0 != 200);
+    project.write("app/Index.sharp", &greeting_index("Hello again"));
+    project.compile();
+    let fixed = within_two_seconds(served, |reply| reply.1 == "Hello again");
+
+    assert_eq!(before, (200, "Hello from Index".to_owned()));
+    assert_eq!(refused, (200, "Hello from Index".to_owned()));
+    assert_eq!(fixed, (200, "Hello again".to_owned()));
 }
 
 #[test]
