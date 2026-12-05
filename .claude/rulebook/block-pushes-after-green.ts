@@ -7,8 +7,26 @@ import { defineRule } from '@cmodjs/rulebook'
 // part 2). A pull request GitHub can't merge has a conflict, a red check its lane fixes, so its push passes. So does a
 // head the queue's staging run failed alone, which queue.yml marks `<!-- queue: failed alone at <head> on <master> -->`
 // and leaves out until its head moves: that green run can never land. #1740's image fix was refused on 12-04 18:1xZ
-// after staging failed its head twice on a gcc error the pull request run doesn't build.
+// after staging failed its head twice on a gcc error the pull request run doesn't build. A head whose tree is the tree
+// that staging run tested failed too, though its sha differs: on 12-05 20:20Z the queue merged #1900's old head into
+// master as #1900's lane pushed the same merge the other way round, and the push of its fix was refused.
 const BRANCH = /^(?:[^:]*:)?(?:refs\/heads\/)?((?:issue|blocking)\/[\w.-]+)$/
+const FAILED_RUN = /actions\/runs\/(\d+) failed with only this pull request in its batch/
+
+function api(path: string, jq: string, folder: string): string {
+  const call = Bun.spawnSync(['gh', 'api', path, '--jq', jq], { cwd: folder, env: process.env, timeout: 20_000 })
+  return call.exitCode === 0 ? call.stdout.toString().trim() : ''
+}
+
+function treeFailedInStaging(head: string, comments: { body: string }[], folder: string): boolean {
+  const tree = api(`repos/{owner}/{repo}/commits/${head}`, '.commit.tree.sha', folder)
+  return comments.some((comment) => {
+    const run = FAILED_RUN.exec(comment.body)?.[1]
+    if (run === undefined || tree === '') return false
+    const tested = api(`repos/{owner}/{repo}/actions/runs/${run}`, '.head_sha', folder)
+    return tested !== '' && api(`repos/{owner}/{repo}/commits/${tested}`, '.commit.tree.sha', folder) === tree
+  })
+}
 
 function greenAndMergeable(branch: string, folder: string): number | undefined {
   const view = Bun.spawnSync(
@@ -27,9 +45,9 @@ function greenAndMergeable(branch: string, folder: string): number | undefined {
   const passed = pull.statusCheckRollup.some(
     (check) => (check.name ?? check.context) === 'CI_PASSED' && (check.conclusion ?? check.state) === 'SUCCESS',
   )
-  const failedInStaging = pull.comments.some((comment) =>
-    comment.body.includes(`<!-- queue: failed alone at ${pull.headRefOid} on `),
-  )
+  const failedInStaging =
+    pull.comments.some((comment) => comment.body.includes(`<!-- queue: failed alone at ${pull.headRefOid} on `)) ||
+    (passed && treeFailedInStaging(pull.headRefOid, pull.comments, folder))
   return pull.state === 'OPEN' && pull.mergeable !== 'CONFLICTING' && passed && !failedInStaging
     ? pull.number
     : undefined
