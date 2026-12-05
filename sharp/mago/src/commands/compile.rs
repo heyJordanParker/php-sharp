@@ -3193,7 +3193,7 @@ fn compiled(
         let settings = current.join(SERVER_SETTINGS);
         generation.write(&settings, &server_json(configuration)?)?;
         let report = current.join(REPORT);
-        let bytes = refusal_report(database.read_only(), refused.clone())?;
+        let bytes = refusal_report(read_database, refused.clone())?;
         generation.write(&report, &bytes)?;
         published.push((report, unit::source_hash(&bytes)));
         generation.record_inputs(Some(compiled_files.inputs(kept_files)));
