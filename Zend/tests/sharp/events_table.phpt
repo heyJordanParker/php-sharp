@@ -2,7 +2,6 @@
 emit runs nothing when mago compile wrote no registry, refuses a registry mago compile did not write, its effects and packages included, as the engine refuses a damaged compiled file, and says a registry that lists a listener the code no longer has is out of date
 --FILE--
 <?php
-require __DIR__ . '/project.inc';
 require __DIR__ . '/Container.inc';
 
 $root = container_project('events-table', [

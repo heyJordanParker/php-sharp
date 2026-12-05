@@ -2,7 +2,6 @@
 Sharp\Container builds only the classes a module binds. It throws its own failures as Sharp\ContainerError: a service no module binds, a concrete class no module binds, a class that needs itself, a parameter with no class type, and a bound class that isn't there. It throws a constructor's exception unchanged and the request goes on, and a module that won't load is refused each time it is read
 --FILE--
 <?php
-require __DIR__ . '/project.inc';
 require __DIR__ . '/Container.inc';
 
 class Egg

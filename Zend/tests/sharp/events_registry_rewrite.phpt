@@ -4,7 +4,6 @@ A process that read a registry reads it again on its next request once a compile
 server
 --FILE--
 <?php
-require __DIR__ . '/project.inc';
 require __DIR__ . '/Container.inc';
 include __DIR__ . '/../../../sapi/cli/tests/php_cli_server.inc';
 
