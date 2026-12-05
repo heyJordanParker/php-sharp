@@ -1,0 +1,14 @@
+namespace Served;
+
+// The app's one counter: the module binds it singleton, so a worker builds one and keeps it across its requests.
+public class Counter
+{
+    public int count { get; private set; } = 0;
+
+    public int next()
+    {
+        this.count = this.count + 1;
+
+        return this.count;
+    }
+}

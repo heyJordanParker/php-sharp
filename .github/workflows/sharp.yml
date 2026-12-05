@@ -127,9 +127,8 @@ jobs:
   # with --no-build. Each of the 8 suite jobs built them itself for 2 to 5 minutes on release pull request #363's run,
   # where the bump rebuilt every Mago crate in each, so a run built the same code 8 times. The suites wait for it, so its
   # minutes are on every suite's path. sharp/bin/build-mago --engine --debug builds the one engine in the sharp/docker
-  # image that the suites run on and mago links, as the Mac job builds it, with the libphp.so UPSTREAM_AND_HOSTS builds
-  # FrankenPHP against, so it waits for no other build: it waited 4.8 minutes for BUILD_MAGO_ENGINE's on run
-  # 45834816959 (#955).
+  # image that the suites run on and mago links, as the Mac job builds it, with the libphp.so php-http links, so it
+  # waits for no other build: it waited 4.8 minutes for BUILD_MAGO_ENGINE's on run 45834816959 (#955).
   # sharp/bin/build-mago then builds mago with every test binary, which MAGO's slices run, so Linux
   # builds Mago's dev target once per run, where Mago's own workflow's build job built it a second time for 122 seconds
   # on dfa6e7e2941's run. It also runs the checks of generated files, since one of them reads the header
@@ -146,7 +145,6 @@ jobs:
       packages: read
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
-      GOLANG_IMAGE: ghcr.io/heyjordanparker/golang:1.27-trixie
     steps:
       # As CHANGES' checkout explains. The engine builds from PHP's sources and the archives of the libraries
       # sharp/bin/build-mago builds on Linux, its install runs PEAR's, and ext/sharp reads sharp/mago/Cargo.toml's
@@ -248,8 +246,8 @@ jobs:
           name: mago-build-timings-linux
           path: sharp/build/linux-x86_64/mago/cargo-timings/cargo-timing.html
           if-no-files-found: warn
-      # What the suites run: the CLI, phpdbg, which run-tests.php finds beside it for the tests that need it, the install
-      # sharp/bin/hosts builds FrankenPHP against, with php-http in its bin, php-http's test binaries, mago, and the
+      # What the suites run: the CLI, phpdbg, which run-tests.php finds beside it for the tests that need it, the install,
+      # with php-http in its bin, php-http's test binaries, mago, and the
       # standard library that mago compiled into sharp/composer/.sharp, which every project's compile reads. The libphp.a
       # mago linked stays out, since no suite links it. An artifact keeps no file's mode, so the files travel in a tar,
       # compressed here, since Actions would compress them on one thread.
@@ -611,7 +609,6 @@ jobs:
       packages: read
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
-      GOLANG_IMAGE: ghcr.io/heyjordanparker/golang:1.27-trixie
       # The test target of sharp/docker's image: the Lean a law reads, with no Rust or Go, which no test runs.
       SHARP_IMAGE: test
     steps:
@@ -674,7 +671,7 @@ jobs:
         with:
           end: true
 
-  # LINUX runs the PHP# suite on the thread-safe engine FrankenPHP runs, in two slices, each without opcache, in shared
+  # LINUX runs the PHP# suite on the thread-safe engine php-http runs, in two slices, each without opcache, in shared
   # memory twice per process, and under the tracing JIT production runs with the opcache. The slices balance by the
   # seconds sharp/baseline/seconds lists, and the one that weighs least runs mago convert's whole-project proof, as
   # sharp/bin/test explains. The last slice also runs the census, the differential and PHPUnit. A hosted runner can be
@@ -700,7 +697,6 @@ jobs:
         shard: [1, 2]
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
-      GOLANG_IMAGE: ghcr.io/heyjordanparker/golang:1.27-trixie
       # The test target of sharp/docker's image: the Lean a law reads, with no Rust or Go, which no test runs.
       SHARP_IMAGE: test
     steps:
@@ -773,7 +769,6 @@ jobs:
         shard: [1, 2, 3]
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
-      GOLANG_IMAGE: ghcr.io/heyjordanparker/golang:1.27-trixie
       # The test target of sharp/docker's image: the Lean a law reads, with no Rust or Go, which no test runs.
       SHARP_IMAGE: test
     steps:
@@ -821,9 +816,8 @@ jobs:
         uses: ./.github/actions/usage
         with:
           end: true
-  # The upstream tests without opcache, compared with sharp/baseline/linux, so plain PHP still behaves as before,
-  # sharp/bin/spec's self-test, and the fixture in sharp/hosts, served from FrankenPHP's worker mode, with FrankenPHP
-  # built with Go against BUILD_LINUX's installed engine, and BUILD_LINUX's mago. The upstream tests leave out
+  # The upstream tests without opcache, compared with sharp/baseline/linux, so plain PHP still behaves as before, and
+  # sharp/bin/spec's self-test, with BUILD_LINUX's mago. The upstream tests leave out
   # Zend/tests/sharp, which the LINUX slices run in every mode: with it, its fixtures' compile and the tests took 281 s
   # of UPSTREAM's 361 on run 45051337556, the slowest Linux job. UPSTREAM and HOSTS were two jobs of about 2.7 minutes
   # each, and one job asks for one slot of the 8 the test jobs after BUILD_LINUX take, as LINUX's explain. A failed
@@ -840,7 +834,6 @@ jobs:
       packages: read
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
-      GOLANG_IMAGE: ghcr.io/heyjordanparker/golang:1.27-trixie
     steps:
       - name: git checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -863,8 +856,6 @@ jobs:
         run: |
           build="sharp/build/linux-$(uname -m)"
           sharp/docker/run env TEST_MAGO_EXECUTABLE="/src/$build/mago/debug/mago" "$build/sapi/cli/php" sharp/bin/spec --self-test
-      - name: Serve the fixture from FrankenPHP
-        run: sharp/bin/hosts --linux --no-build
       - *cancel-failed-run
       - name: Write the job's CPU-seconds and peak memory
         if: always()
@@ -893,7 +884,6 @@ jobs:
         shard: [1, 2]
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
-      GOLANG_IMAGE: ghcr.io/heyjordanparker/golang:1.27-trixie
       # The test target of sharp/docker's image: the Lean a law reads, with no Rust or Go, which no test runs.
       SHARP_IMAGE: test
     steps:
@@ -951,7 +941,6 @@ jobs:
       packages: read
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
-      GOLANG_IMAGE: ghcr.io/heyjordanparker/golang:1.27-trixie
     steps:
       - name: git checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1014,7 +1003,6 @@ jobs:
       packages: read
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
-      GOLANG_IMAGE: ghcr.io/heyjordanparker/golang:1.27-trixie
     steps:
       # As CHANGES' checkout explains. The gate reads the workflows and actions with actionlint's configuration,
       # greps sharp/docker's files for a syntax frontend, runs its scripts' fixtures in sharp/bin, and sharp/bin/check
@@ -1048,10 +1036,9 @@ jobs:
   # in release.yml's own run: staging runs 45885782543, 45891373320 and 45896663080 landed at 40.1 to 40.3 min, after
   # the Mac's profile-guided build, where every check had passed by 21.5 (#952). It runs only in a staging run, on the
   # tree that lands, so each landed tree crosses the Mac's tests once, and a pull request's own run is Linux's alone. One engine serves the tests, the debug one: only a debug engine
-  # runs ZEND_ASSERT and reports a leak, so mago's tests run on it as the PHP# suite does. Three Linux checks can't run
-  # on macOS: the JIT, which Apple silicon has no thread-safe build of, as ext/opcache/config.m4 warns, the upstream
-  # tests, whose sharp/baseline/linux holds Linux's results, and sharp/bin/hosts, which builds FrankenPHP in the
-  # sharp/docker image.
+  # runs ZEND_ASSERT and reports a leak, so mago's tests run on it as the PHP# suite does. Two Linux checks can't run
+  # on macOS: the JIT, which Apple silicon has no thread-safe build of, as ext/opcache/config.m4 warns, and the upstream
+  # tests, whose sharp/baseline/linux holds Linux's results.
   MAC_TESTS:
     needs: CHANGES
     if: github.event_name != 'pull_request'

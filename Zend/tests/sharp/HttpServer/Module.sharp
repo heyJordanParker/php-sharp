@@ -3,5 +3,6 @@ namespace Served;
 module
 {
     scoped Visit = Visit;
+    singleton Counter = Counter;
     transient Page = Page;
 }
