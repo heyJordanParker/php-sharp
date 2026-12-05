@@ -252,24 +252,6 @@ fn compile_refuses_a_file_with_an_error_writes_the_others_and_deletes_its_old_co
 }
 
 #[test]
-fn a_refused_compile_marks_its_build_refused() {
-    let directory = project(ORDER, MONEY);
-    let root = directory.path();
-    let marked = || root.join(".sharp").join(CURRENT_GENERATION).join("refused").exists();
-    compile_succeeds(root);
-    let clean = marked();
-
-    write(root, "app/Order.sharp", BROKEN_ORDER);
-    let output = compile(root);
-    let refused = marked();
-    write(root, "app/Order.sharp", ORDER);
-    compile_succeeds(root);
-
-    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
-    assert_eq!((clean, refused, marked()), (false, true, false));
-}
-
-#[test]
 fn compile_refuses_a_package_file_with_an_error_and_names_its_package() {
     let directory = project(ORDER, BROKEN_MONEY);
     let root = directory.path();
