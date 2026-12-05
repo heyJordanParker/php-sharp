@@ -1,5 +1,5 @@
 ARG BASE_IMAGE=public.ecr.aws/docker/library/debian:trixie
-ARG GOLANG_IMAGE=public.ecr.aws/docker/library/golang:1.27-trixie
+ARG GOLANG_IMAGE=public.ecr.aws/docker/library/golang:1.27-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28
 
 # The tools image sharp/docker/tools/Dockerfile builds, which sharp/docker/run builds and tags php-sharp-tools, and
 # base-images.yml's DEVELOPMENT job replaces with --build-context tools=…, the image it builds in the same job.

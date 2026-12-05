@@ -116,7 +116,7 @@ jobs:
           PUSH: ${{ github.event_name != 'pull_request' }}
         run: |
           tools=(--platform 'linux/amd64,linux/arm64' --build-arg BASE_IMAGE=ghcr.io/heyjordanparker/debian:trixie
-            --build-arg GOLANG_IMAGE=ghcr.io/heyjordanparker/golang:1.27-trixie sharp/docker/tools)
+            sharp/docker/tools)
           docker buildx build --pull --output "type=oci,dest=$RUNNER_TEMP/tools,tar=false,compression=zstd,force-compression=true" "${tools[@]}"
           if [[ $PUSH == true ]]; then
             docker buildx build \
@@ -147,8 +147,8 @@ jobs:
               --output "type=image,name=ghcr.io/heyjordanparker/$name:$hash,push=$PUSH,compression=zstd,compression-level=19,force-compression=true" \
               sharp/docker
           done
-  # The runtime Dockerfile pins its base as ${REGISTRY}/name:tag@sha256:digest, and sharp/docker/tools/Dockerfile's
-  # GOLANG_IMAGE default pins its Go the same way. Each pin moves to the digest of today's
+  # The runtime Dockerfile pins its base as ${REGISTRY}/name:tag@sha256:digest, and sharp/docker/Dockerfile's
+  # GOLANG_IMAGE default, the one whose golang stage builds, pins its Go the same way. Each pin moves to the digest of today's
   # copy. Each source serves the same index digest, so the public default and CI's ghcr.io copy are one
   # image. GITHUB_TOKEN can't push a change to .github/workflows, so sharp.yml's pins of the BuildKit copies, whose
   # release tags don't move, change by hand with their version.
@@ -167,15 +167,15 @@ jobs:
     steps:
       - name: git checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Point the runtime Dockerfiles' and the tools Dockerfile's pins at today's copies
+      - name: Point the runtime Dockerfiles' and sharp/docker/Dockerfile's pins at today's copies
         id: pin
         run: |
           name=
           for image in debian:trixie-slim golang:1.27-trixie; do
             pin="/${image//./\\.}@sha256:[0-9a-f]{64}"
-            old="$(grep -ohE "$pin" sharp/docker/runtime/*Dockerfile sharp/docker/tools/Dockerfile | head -n 1)"
+            old="$(grep -ohE "$pin" sharp/docker/runtime/*Dockerfile sharp/docker/Dockerfile | head -n 1)"
             new="sha256:$(skopeo inspect --raw "docker://ghcr.io/heyjordanparker/$image" | sha256sum | cut -d ' ' -f 1)"
-            sed -i -E "s#$pin#/$image@$new#g" sharp/docker/runtime/*Dockerfile sharp/docker/tools/Dockerfile
+            sed -i -E "s#$pin#/$image@$new#g" sharp/docker/runtime/*Dockerfile sharp/docker/Dockerfile
             name+="-${image//:/-}-${new:7:12}"
             echo "| \`$image\` | \`${old#*@}\` | \`$new\` |" >> "$RUNNER_TEMP/digests.md"
           done
