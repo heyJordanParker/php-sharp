@@ -32,6 +32,9 @@ public static class Php
     [Import("flush")]
     public static void flush();
 
+    [Import("fastcgi_finish_request")]
+    public static bool finishRequest();
+
     [Import("sleep")]
     public static int sleep(int seconds);
 

@@ -1,0 +1,5 @@
+{
+    "type": "library",
+    "autoload": {"psr-4": {"Bench\\": ""}},
+    "config": {"allow-plugins": {"heyjordanparker/php-sharp-composer": true, "heyjordanparker/mago-sharp": true}}
+}

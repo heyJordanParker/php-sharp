@@ -1,0 +1,19 @@
+namespace Bench;
+
+import Sharp.Interop.Import;
+import Sharp.IO.Console;
+
+// The plaintext test's front controller: each request answers `Hello, World!` as text/plain.
+public class Plaintext
+{
+    public Plaintext(private Console console) { }
+
+    public void main()
+    {
+        Plaintext.header("Content-Type: text/plain");
+        this.console.write("Hello, World!");
+    }
+
+    [Import("header")]
+    private static void header(string line) uses none;
+}

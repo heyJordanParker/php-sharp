@@ -19,7 +19,10 @@ declare(strict_types=1);
  * --baseline, it exits 1 when any law of the baseline counts more than LAW_HEARTBEAT_NOISE heartbeats above its own
  * or ends unproven where the baseline proved it, when the corpus counts more than CORPUS_GROWTH times its heartbeats,
  * or, when the baseline counted its instructions on this platform, when the edit retires more than INSTRUCTION_GROWTH
- * times them, and names each.
+ * times them or its peak resident set passes MEMORY_GROWTH times the baseline's peak_rss_bytes, and names each. The
+ * edit's counted run sets HEAP_STATS, and the `peak rss` of mimalloc's `process:` line is its peak_rss_bytes, which
+ * --write writes beside the instructions. Under cachegrind it counts valgrind's process, mago in it. A baseline
+ * without peak_rss_bytes compares no memory.
  *
  * With --project, it measures that folder in place of c2ks and the law corpus, so a real project's before and after is
  * counted as the SPEED job counts, and never waits for a quiet machine (#773). It clones the folder, as `cp -cR` on
@@ -46,6 +49,15 @@ declare(strict_types=1);
 const LAW_HEARTBEAT_NOISE = 6;
 const CORPUS_GROWTH = 1.0001;
 const INSTRUCTION_GROWTH = 1.001;
+// MEMORY_GROWTH is twice the largest move of the edit's peak_rss_bytes over 10 runs of c2ks's edit on one commit with
+// HEAP_STATS, on the Mac Studio's test-run mago (#1843): 218.9, 218.2, 218.9, 219.4, 219.1, 219.2, 219.3, 219.2,
+// 218.1 and 219.5 MiB, a move of 0.64%. 20,000,000 more bytes held to exit moved it 16.0 MiB.
+const MEMORY_GROWTH = 1.013;
+/**
+ * What the edit's counted run sets: mimalloc prints its statistics at exit, and purges nothing, so no timer decides
+ * when pages go back.
+ */
+const HEAP_STATS = ['MIMALLOC_SHOW_STATS' => '1', 'MIMALLOC_PURGE_DELAY' => '-1'];
 /** The PHP# standard library's Composer package, which each measured project installs under `vendor/`. */
 const STANDARD_LIBRARY = 'heyjordanparker/php-sharp-composer';
 
@@ -115,6 +127,12 @@ if ($before === []) {
                 $now[$run] / $before[$run], number_format($before[$run]));
         }
     }
+    $before = $baseline['peak_rss_bytes'] ?? null;
+    $now = $measured['peak_rss_bytes'];
+    if ($before !== null && $now !== null && $now > MEMORY_GROWTH * $before) {
+        $failures[] = sprintf("The edit's peak resident set is %s bytes, %.3f times its %s.", number_format($now),
+            $now / $before, number_format($before));
+    }
 }
 foreach ($failures as $failure) {
     fwrite(STDERR, "{$failure}\n");
@@ -127,7 +145,13 @@ exit($failures === [] ? 0 : 1);
  */
 function measure_generated(string $mago, string $root): array
 {
-    $measured = ['commit' => commit(), 'laws' => [], 'corpus_heartbeats' => 0, 'instructions' => []];
+    $measured = [
+        'commit' => commit(),
+        'laws' => [],
+        'corpus_heartbeats' => 0,
+        'instructions' => [],
+        'peak_rss_bytes' => null,
+    ];
     foreach (['c2ks', 'laws'] as $kind) {
         $started = microtime(true);
         $project = "{$root}/{$kind}";
@@ -146,14 +170,17 @@ function measure_generated(string $mago, string $root): array
             run_mago($mago, ['analyze'], $project);
             $score = "{$project}/app/M66/Score.sharp";
             file_put_contents($score, str_replace('line.doubled() * tier.weight()', 'tier.weight() * line.doubled()', file_get_contents($score)));
+            $edit = counted($mago, ['--threads', '1', 'analyze'], $project, HEAP_STATS);
             $measured['instructions'] = [
                 'platform' => PHP_OS_FAMILY . '-' . php_uname('m'),
-                'edit' => counted($mago, ['--threads', '1', 'analyze'], $project)['instructions'],
+                'edit' => $edit['instructions'],
             ];
+            $measured['peak_rss_bytes'] = $edit['peak_rss_bytes'];
         }
         printf("%s: %d laws, %.1f s\n", $kind, count($laws), microtime(true) - $started);
     }
-    printf("edit %s instructions, corpus %s thousand heartbeats\n", number_format($measured['instructions']['edit']),
+    printf("edit %s instructions, %s peak RSS bytes, corpus %s thousand heartbeats\n",
+        number_format($measured['instructions']['edit']), number_format($measured['peak_rss_bytes'] ?? 0),
         number_format($measured['corpus_heartbeats']));
 
     return $measured;
@@ -193,9 +220,10 @@ function measure_project(string $mago, string $folder, string $root): array
     $sharp = first_sharp("{$project}/app");
     file_put_contents($sharp, "\n", FILE_APPEND);
     $started = microtime(true);
-    $edit = counted($mago, ['--threads', '1', 'analyze'], $project, $environment);
-    printf("edit of %s: %s instructions, %s CPU-s, %s MiB peak footprint, %.1f s\n", substr($sharp, strlen($project) + 1),
-        number_format($edit['instructions']), $edit['cpu_s'] ?? 'no', $edit['peak_mib'] ?? 'no', microtime(true) - $started);
+    $edit = counted($mago, ['--threads', '1', 'analyze'], $project, HEAP_STATS + $environment);
+    printf("edit of %s: %s instructions, %s CPU-s, %s MiB peak footprint, %s peak RSS bytes, %.1f s\n",
+        substr($sharp, strlen($project) + 1), number_format($edit['instructions']), $edit['cpu_s'] ?? 'no',
+        $edit['peak_mib'] ?? 'no', number_format($edit['peak_rss_bytes'] ?? 0), microtime(true) - $started);
 
     /** @var list<float> $rounds */
     $wall = feedback($mago, $sharp, $project, $environment);
@@ -212,6 +240,7 @@ function measure_project(string $mago, string $folder, string $root): array
         ],
         'cpu_s' => $edit['cpu_s'],
         'peak_mib' => $edit['peak_mib'],
+        'peak_rss_bytes' => $edit['peak_rss_bytes'],
         'wall_s' => $wall,
     ];
 }
@@ -331,9 +360,10 @@ function run_mago(string $mago, array $arguments, string $folder, array $environ
  * the same report gives the run's user plus system CPU-seconds and its peak memory footprint in MiB, the memory macOS
  * charges the process. The maximum resident set also counts the clean pages mimalloc gave back, which macOS leaves
  * resident until it needs them, and the footprint doesn't. Cachegrind's emulation would distort both, so on Linux both
- * are null.
+ * are null. When `$environment` holds HEAP_STATS, mimalloc prints its statistics at exit on both platforms, and the
+ * `peak rss` of their `process:` line is the run's peak_rss_bytes, else null.
  *
- * @return array{instructions: int, cpu_s: ?float, peak_mib: ?float}
+ * @return array{instructions: int, cpu_s: ?float, peak_mib: ?float, peak_rss_bytes: ?int}
  */
 function counted(string $mago, array $arguments, string $folder, array $environment = []): array
 {
@@ -347,7 +377,16 @@ function counted(string $mago, array $arguments, string $folder, array $environm
         fwrite(STDERR, "No instruction count in:\n{$log}\n");
         exit(1);
     }
-    $measured = ['instructions' => (int) str_replace(',', '', $match[1]), 'cpu_s' => null, 'peak_mib' => null];
+    $measured = [
+        'instructions' => (int) str_replace(',', '', $match[1]),
+        'cpu_s' => null,
+        'peak_mib' => null,
+        'peak_rss_bytes' => null,
+    ];
+    if (preg_match('/peak rss: ([\d.]+) (B|KiB|MiB|GiB|TiB),/', $log, $rss) === 1) {
+        $power = (int) array_search($rss[2], ['B', 'KiB', 'MiB', 'GiB', 'TiB'], true);
+        $measured['peak_rss_bytes'] = (int) round((float) $rss[1] * 1024 ** $power);
+    }
     if (!$linux && preg_match('/([\d.]+)\s+user\s+([\d.]+)\s+sys/', $log, $times) === 1
         && preg_match('/^\s*(\d+)\s+peak memory footprint/m', $log, $footprint) === 1) {
         $measured['cpu_s'] = round((float) $times[1] + (float) $times[2], 2);

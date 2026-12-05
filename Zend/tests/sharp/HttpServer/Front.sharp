@@ -60,6 +60,16 @@ public class Front
             Php.flush();
             Php.sleep(1);
             this.console.write("second\n");
+        } else if (action == "finish") {
+            this.console.write("body");
+            Php.finishRequest();
+            Php.sleep(2);
+        } else if (action == "finish-twice") {
+            this.console.write("body");
+            const first = Php.finishRequest();
+            this.console.write("later");
+            const second = Php.finishRequest();
+            this.console.writeError(`finished: ${first ? "true" : "false"}, then ${second ? "true" : "false"}\n`);
         } else if (action == "large") {
             this.console.write(Php.pad("", 10000000, "0123456789"));
         } else if (action == "session") {

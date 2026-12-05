@@ -116,14 +116,20 @@ static void init_strings(void) {
  * once a write found the client gone. */
 extern bool http_connection_flush(int status, const char *headers, size_t headers_len, const char *body,
                                   size_t body_len);
+/* main.rs's end of a response before its request ends: the head unless a flush sent it, what the request wrote since
+ * its last flush, and the body's end. */
+extern void http_connection_finish(int status, const char *headers, size_t headers_len, const char *body,
+                                   size_t body_len);
 /* Whether the request flushed, so its response started before it ended. */
 static __thread bool response_flushed;
+/* Whether the request ended its response with fastcgi_finish_request(), after which what it writes goes nowhere. */
+static __thread bool response_finished;
 
 /* Sends what the request wrote since its last flush to its connection, and empties the buffer. Once the client is
  * gone, the request learns it as PHP's own servers tell it: connection_aborted() reads 1, and the request ends here
  * unless it called ignore_user_abort(true). */
 static void flush_to_connection(void) {
-  if (!current_request) {
+  if (!current_request || response_finished) {
     return;
   }
   smart_str_0(&response_headers);
@@ -142,8 +148,11 @@ static void flush_to_connection(void) {
 
 /* frankenphp_ub_write: each write of the request's output joins its body, the cork buffer, which goes out once it holds
  * more than 16 KiB. The response's buffers are persistent, since a request that ends early ends the worker's PHP
- * request, which frees the request's memory, before the server writes them out. */
+ * request, which frees the request's memory, before the server writes them out. A finished response takes no more. */
 static size_t http_ub_write(const char *str, size_t str_length) {
+  if (response_finished) {
+    return str_length;
+  }
   smart_str_appendl_ex(&response_body, str, str_length, true);
   if (ZSTR_LEN(response_body.s) > 16 * 1024) {
     flush_to_connection();
@@ -170,6 +179,42 @@ static void http_sapi_flush(void *context) {
   sapi_send_headers();
   flush_to_connection();
 }
+
+/* fastcgi_finish_request(), as FPM's fpm_main.c defines it: the request's output buffers end and its head is sent, then
+ * its response ends with what it wrote, so the client has it whole while the request runs on. True the first time, and
+ * false once the response ended. */
+static ZEND_FUNCTION(fastcgi_finish_request) {
+  ZEND_PARSE_PARAMETERS_NONE();
+  if (response_finished || !current_request) {
+    RETURN_FALSE;
+  }
+  php_output_end_all();
+  php_header();
+  smart_str_0(&response_headers);
+  http_connection_finish(response_status, response_headers.s ? ZSTR_VAL(response_headers.s) : "",
+                         response_headers.s ? ZSTR_LEN(response_headers.s) : 0,
+                         response_body.s ? ZSTR_VAL(response_body.s) : "", response_body.s ? ZSTR_LEN(response_body.s) : 0);
+  if (response_body.s) {
+    ZSTR_LEN(response_body.s) = 0;
+  }
+  response_finished = true;
+  RETURN_TRUE;
+}
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_fastcgi_finish_request, 0, 0, _IS_BOOL, 0)
+ZEND_END_ARG_INFO()
+
+/* The functions php-http gives every request, beside the engine's. */
+static const zend_function_entry http_functions[] = {ZEND_FE(fastcgi_finish_request, arginfo_fastcgi_finish_request)
+                                                         ZEND_FE_END};
+
+/* php-http's module, which carries its functions, as FPM's cgi_module_entry carries fastcgi_finish_request. */
+static zend_module_entry http_module = {
+    STANDARD_MODULE_HEADER, "php-http", http_functions, NULL, NULL, NULL, NULL, NULL, PHP_VERSION,
+    STANDARD_MODULE_PROPERTIES};
+
+/* The embed SAPI's startup, with php-http's module beside the engine's, as FPM's php_cgi_startup starts with its own. */
+static int http_startup(sapi_module_struct *module) { return php_module_startup(module, &http_module); }
 
 /* The cookie string waits for the first superglobal built: see build_request_strings. */
 static char *http_read_cookies(void) { return NULL; }
@@ -591,6 +636,7 @@ static zend_internal_function front_controller = {
  * whose project's autoloader is the .sharp/autoload.php of the nearest folder above it that holds one, as the engine
  * finds a program's. Fails when no folder holds one. */
 int http_sapi_init(const char *script) {
+  php_embed_module.startup = http_startup;
   php_embed_module.ub_write = http_ub_write;
   php_embed_module.flush = http_sapi_flush;
   php_embed_module.send_headers = http_send_headers;
@@ -800,11 +846,16 @@ static void end_request(const http_request *request) {
 const char *http_compiled_folder(void) { return compiled_folder; }
 
 /* Takes the build `link`, of `length` bytes, which .sharp/current names: trusted, so each worker runs it as compiled,
- * and each worker's next HTTP request starts a new PHP request on it. */
+ * and each worker's next HTTP request starts a new PHP request on it. `link` ends in no NUL, so its bytes are copied by
+ * their length: PHP's snprintf runs strlen on a %.*s argument before it applies the precision. */
 void http_take_build(const char *link, size_t length) {
-  size_t folder_length = strlen(compiled_folder) + 1 + length;
+  size_t compiled_length = strlen(compiled_folder);
+  size_t folder_length = compiled_length + 1 + length;
   char *folder = malloc(folder_length + 1);
-  snprintf(folder, folder_length + 1, "%s/%.*s", compiled_folder, (int)length, link);
+  memcpy(folder, compiled_folder, compiled_length);
+  folder[compiled_length] = '/';
+  memcpy(folder + compiled_length + 1, link, length);
+  folder[folder_length] = '\0';
   sharp_trust_generation(folder, folder_length);
   free(folder);
   atomic_fetch_add(&builds, 1);
@@ -898,6 +949,7 @@ bool http_handle(const http_request *request, http_response *response) {
   current_request = request;
   response_status = 200;
   response_flushed = false;
+  response_finished = false;
   EG(exit_status) = 0;
   if (worker_request_startup() == FAILURE) {
     current_request = NULL;
@@ -955,4 +1007,17 @@ bool http_handle(const http_request *request, http_response *response) {
 void http_response_free(void) {
   smart_str_free_ex(&response_headers, true);
   smart_str_free_ex(&response_body, true);
+}
+
+/* On each worker thread as it stops: the PHP request it holds ends as end_request ends one between two HTTP requests,
+ * on a request of no fields, then the buffers that shutdown wrote to are freed, and the thread's own PHP context,
+ * whose globals' destructors read the thread they run on, so the engine's shutdown finds no worker's state left. */
+void http_worker_stop(void) {
+  if (request_open) {
+    static const http_request stopping = {
+        .method = "GET", .server_protocol = "HTTP/1.1", .remote_addr = "", .remote_port = "", .server_port = ""};
+    end_request(&stopping);
+  }
+  http_response_free();
+  ts_free_thread();
 }
