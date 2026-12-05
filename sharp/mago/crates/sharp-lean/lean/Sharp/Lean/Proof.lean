@@ -349,7 +349,8 @@ elab_rules : tactic
     let unfolded : TacticM Unit := do
       for definition in definitions do unfoldOnce definition
       auto laws
-    let outcome ← withinCaseBudget <| firstClosing ([auto laws, unfolded, auto (definitions ++ laws)] ++
+    let outcome ← withinCaseBudget <| firstClosing ([auto laws] ++
+      (if definitions.isEmpty then [] else [unfolded, auto (definitions ++ laws)]) ++
       if reaching.isEmpty then [] else [auto (definitions ++ reaching ++ laws)])
     unless outcome == .closed do report index conditions.getElems outcome
 
