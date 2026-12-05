@@ -58,9 +58,9 @@ extern PHP_JSON_API zend_class_entry *php_json_exception_ce;
 #include "sharp_version.h"
 
 #define SHARP_COMPILED_FOLDER ".sharp"
-/* The link in the compiled folder that names the generation every compiled file is read from, which each compile
- * writes anew and switches the link to: the bridge's unit::CURRENT_GENERATION. */
-#define SHARP_CURRENT_GENERATION "current"
+/* The folder in the compiled folder that holds each generation under its number, each compile's under a new one, and
+ * every compiled file is read from the highest: the bridge's unit::GENERATIONS. */
+#define SHARP_GENERATIONS "generations"
 /* The file of a generation each process reading it holds a shared flock on, so no compile deletes the generation
  * meanwhile: the bridge's unit::GENERATION_LOCK. */
 #define SHARP_GENERATION_LOCK "generation.lock"
@@ -108,8 +108,8 @@ typedef struct {
 ZEND_BEGIN_MODULE_GLOBALS(sharp)
 	HashTable folder_roots;
 	HashTable request_stamps;
-	/* For the request: the generation it reads each project's compiled files from, by the project's root. See
-	 * sharp_request_generation. */
+	/* For the request: the generation it reads each project's compiled files from, with the name of the entry of the
+	 * project's .sharp/generations folder it chose it by, by the project's root. See sharp_request_generation. */
 	HashTable request_generations;
 	/* For the request: each listener table emit read, by its path, and each event class's listeners, by its entry. */
 	HashTable listener_tables;
@@ -424,6 +424,8 @@ typedef struct {
 	bool trusted;
 	/* Whether it comes from a generation with no inputs list this engine reads, which is refused as out of date. */
 	bool unlisted;
+	/* The path of that inputs list relative to the project, which the refusal names. */
+	char inputs_list[64];
 } sharp_compiled;
 
 static int64_t sharp_mtime_ns(const zend_stat_t *status)
@@ -605,6 +607,13 @@ typedef struct {
 	sharp_generation_verdict verdict;
 } sharp_generation;
 
+/* A generation a request holds, and the name of the entry of its project's .sharp/generations folder, its number in
+ * decimal, the request chose it by. */
+typedef struct {
+	sharp_generation *generation;
+	char name[21];
+} sharp_held;
+
 /* Each generation the process has read, by its folder, so a server's process checks a generation once. */
 static HashTable sharp_generations;
 #ifdef ZTS
@@ -709,42 +718,87 @@ static void sharp_let_generation_go(sharp_generation *generation)
 	SHARP_GENERATIONS_UNLOCK();
 }
 
+/* The path of the newest generation of the project at the root, the first root_length bytes of path: the entry of its
+ * .sharp/generations folder with the highest number. NULL when the folder holds none. */
+static zend_string *sharp_newest_generation(const char *path, size_t root_length)
+{
+	zend_string *folder = zend_strpprintf(0, "%.*s/" SHARP_COMPILED_FOLDER "/" SHARP_GENERATIONS, (int) root_length, path);
+	DIR *listed = opendir(ZSTR_VAL(folder));
+	struct dirent *entry;
+	unsigned long long newest = 0;
+	zend_string *generation = NULL;
+
+	while (listed && (entry = readdir(listed)) != NULL) {
+		char *end;
+		unsigned long long number;
+
+		if (entry->d_name[0] < '0' || entry->d_name[0] > '9') {
+			continue;
+		}
+		number = strtoull(entry->d_name, &end, 10);
+		if (*end == '\0' && number > newest) {
+			newest = number;
+		}
+	}
+	if (listed) {
+		closedir(listed);
+	}
+	if (newest > 0) {
+		generation = zend_strpprintf(0, "%s/%llu", ZSTR_VAL(folder), newest);
+	}
+	zend_string_release(folder);
+
+	return generation;
+}
+
 /* The generation the request reads every compiled file of the project at the root, the first root_length bytes of path,
- * from: the one the project's .sharp/current link names when the request first reads one, held until the request ends,
- * so a compile meanwhile changes nothing the request reads. NULL when the link names no generation there is. */
+ * from: the newest one in the project's .sharp/generations folder when the request first reads one, held until the
+ * request ends, so a compile meanwhile changes nothing the request reads. NULL when the newest entry links to no
+ * generation there is. */
 static sharp_generation *sharp_request_generation(const char *path, size_t root_length)
 {
-	sharp_generation *generation = zend_hash_str_find_ptr(&SHARP_G(request_generations), path, root_length);
-	zend_string *link, *tried = NULL;
+	sharp_held *held = zend_hash_str_find_ptr(&SHARP_G(request_generations), path, root_length);
+	sharp_generation *generation = NULL;
+	zend_string *newest, *tried = NULL;
 	char name[MAXPATHLEN];
 	ssize_t length;
 
-	if (generation) {
-		return generation;
+	if (held) {
+		return held->generation;
 	}
-	link = zend_strpprintf(0, "%.*s/" SHARP_COMPILED_FOLDER "/" SHARP_CURRENT_GENERATION, (int) root_length, path);
-	/* A compile switches the link before it deletes the generation it replaced, so a generation gone since the link
-	 * named it leaves the link naming a newer one. */
-	while (!generation && (length = readlink(ZSTR_VAL(link), name, sizeof(name) - 1)) > 0) {
-		zend_string *folder = zend_strpprintf(0, "%.*s/" SHARP_COMPILED_FOLDER "/%.*s", (int) root_length, path,
-			(int) length, name);
-
-		if (tried && zend_string_equals(tried, folder)) {
-			zend_string_release(folder);
+	/* A compile publishes a newer entry before it deletes the generation it replaced, so an entry or a generation gone
+	 * since the listing leaves a newer entry the next listing finds. */
+	while (!generation && (newest = sharp_newest_generation(path, root_length)) != NULL) {
+		if (tried && zend_string_equals(tried, newest)) {
+			zend_string_release(newest);
 			break;
 		}
-		generation = sharp_hold_generation(folder);
+		length = readlink(ZSTR_VAL(newest), name, sizeof(name) - 1);
+		if (length > 0) {
+			zend_string *folder = zend_strpprintf(0, "%.*s/" SHARP_COMPILED_FOLDER "/" SHARP_GENERATIONS "/%.*s",
+				(int) root_length, path, (int) length, name);
+
+			generation = sharp_hold_generation(folder);
+			zend_string_release(folder);
+		} else if (errno != ENOENT) {
+			zend_string_release(newest);
+			break;
+		}
 		if (tried) {
 			zend_string_release(tried);
 		}
-		tried = folder;
+		tried = newest;
+	}
+	if (generation) {
+		const char *name = strrchr(ZSTR_VAL(tried), '/') + 1;
+
+		held = emalloc(sizeof(*held));
+		held->generation = generation;
+		strlcpy(held->name, name, sizeof(held->name));
+		zend_hash_str_add_new_ptr(&SHARP_G(request_generations), path, root_length, held);
 	}
 	if (tried) {
 		zend_string_release(tried);
-	}
-	zend_string_release(link);
-	if (generation) {
-		zend_hash_str_add_new_ptr(&SHARP_G(request_generations), path, root_length, generation);
 	}
 
 	return generation;
@@ -754,33 +808,35 @@ static sharp_generation *sharp_request_generation(const char *path, size_t root_
  * the request reads the one a compile it ran wrote. */
 static void sharp_forget_generation(const char *path, size_t root_length)
 {
-	sharp_generation *generation = zend_hash_str_find_ptr(&SHARP_G(request_generations), path, root_length);
+	sharp_held *held = zend_hash_str_find_ptr(&SHARP_G(request_generations), path, root_length);
 
-	if (generation) {
-		sharp_let_generation_go(generation);
+	if (held) {
+		sharp_let_generation_go(held->generation);
 		zend_hash_str_del(&SHARP_G(request_generations), path, root_length);
 	}
 }
 
 static void sharp_let_generations_go(void)
 {
-	sharp_generation *generation;
+	sharp_held *held;
 
-	ZEND_HASH_FOREACH_PTR(&SHARP_G(request_generations), generation) {
-		sharp_let_generation_go(generation);
+	ZEND_HASH_FOREACH_PTR(&SHARP_G(request_generations), held) {
+		sharp_let_generation_go(held->generation);
 	} ZEND_HASH_FOREACH_END();
 	zend_hash_clean(&SHARP_G(request_generations));
 }
 
 /* The folder that holds the compiled files of the project whose root is the first root_length bytes of the path of
  * length bytes: the host's folder for a worker of an extension host, else the generation of the project's .sharp folder
- * the request reads, which generation gets when it is not NULL, or the current link itself when there is none, which
- * holds no file. */
+ * the request reads, which generation gets when it is not NULL, or else the newest entry of its generations folder,
+ * as the plain folder the standard library's package holds, or that folder itself when it holds none, which holds no
+ * compiled file. */
 static zend_string *sharp_compiled_folder(const char *path, size_t length, size_t root_length,
 	sharp_generation **generation)
 {
 	size_t host_root_length;
 	zend_string *host = sharp_host_compiled(path, length, &host_root_length);
+	zend_string *newest;
 	sharp_generation *read;
 
 	if (generation) {
@@ -797,8 +853,13 @@ static zend_string *sharp_compiled_folder(const char *path, size_t length, size_
 		*generation = read;
 	}
 
-	return read ? zend_string_init(ZSTR_VAL(read->folder), ZSTR_LEN(read->folder), false)
-		: zend_strpprintf(0, "%.*s/" SHARP_COMPILED_FOLDER "/" SHARP_CURRENT_GENERATION, (int) root_length, path);
+	if (read) {
+		return zend_string_init(ZSTR_VAL(read->folder), ZSTR_LEN(read->folder), false);
+	}
+	newest = sharp_newest_generation(path, root_length);
+
+	return newest ? newest
+		: zend_strpprintf(0, "%.*s/" SHARP_COMPILED_FOLDER "/" SHARP_GENERATIONS, (int) root_length, path);
 }
 
 /* The root of the source's project: the nearest folder above it that holds a .sharp folder. For a worker of an extension
@@ -1265,10 +1326,12 @@ static sharp_state sharp_check(sharp_compiled *compiled, const char *source, siz
 		return SHARP_OTHER_LIBRARY;
 	}
 	if (compiled->unlisted) {
-		static const char list[] = SHARP_COMPILED_FOLDER "/" SHARP_CURRENT_GENERATION "/" SHARP_GENERATION_INPUTS;
+		sharp_held *held = zend_hash_str_find_ptr(&SHARP_G(request_generations), ZSTR_VAL(compiled->source),
+			compiled->root_length);
 
-		compiled->changed = list;
-		compiled->changed_length = sizeof(list) - 1;
+		compiled->changed = compiled->inputs_list;
+		compiled->changed_length = (size_t) snprintf(compiled->inputs_list, sizeof(compiled->inputs_list),
+			SHARP_COMPILED_FOLDER "/" SHARP_GENERATIONS "/%s/" SHARP_GENERATION_INPUTS, held->name);
 		return SHARP_OUT_OF_DATE;
 	}
 	if (source && !compiled->trusted) {
@@ -20435,7 +20498,7 @@ static PHP_GSHUTDOWN_FUNCTION(sharp)
 static PHP_RINIT_FUNCTION(sharp)
 {
 	zend_hash_init(&SHARP_G(request_stamps), 8, NULL, sharp_free_pointer, false);
-	zend_hash_init(&SHARP_G(request_generations), 1, NULL, NULL, false);
+	zend_hash_init(&SHARP_G(request_generations), 1, NULL, sharp_free_pointer, false);
 	zend_hash_init(&SHARP_G(listener_tables), 0, NULL, ZVAL_PTR_DTOR, false);
 	zend_hash_init(&SHARP_G(event_listeners), 0, NULL, ZVAL_PTR_DTOR, false);
 	zend_hash_init(&SHARP_G(class_attributes), 0, NULL, sharp_free_attribute_table, false);

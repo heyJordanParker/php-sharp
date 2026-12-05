@@ -5,7 +5,7 @@ With sharp.compile_command set, every load is checked as it loads: a source save
 require __DIR__ . '/project.inc';
 
 $root = compile_project('save-during-run-on-demand', ['Shop.sharp' => SHOP, 'Counter.sharp' => COUNTER]);
-$old = realpath("$root/.sharp/current");
+$old = realpath(newest_generation($root));
 $saved = str_replace('this.count += amount;', 'this.count += amount * 10;', COUNTER);
 $code = 'require ' . var_export("$root/Shop.sharp", true) . '; echo "started\n";'
     . ' file_put_contents(' . var_export("$root/Counter.sharp", true) . ', ' . var_export($saved, true) . ');'
@@ -22,7 +22,7 @@ echo stream_get_contents($pipes[1]);
 fclose($pipes[1]);
 proc_close($process);
 clearstatcache(true);
-echo 'current moved: ', var_export(realpath("$root/.sharp/current") !== $old, true), "\n";
+echo 'current moved: ', var_export(realpath(newest_generation($root)) !== $old, true), "\n";
 remove_project($root);
 ?>
 --EXPECT--

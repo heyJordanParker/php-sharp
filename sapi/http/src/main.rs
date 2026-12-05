@@ -215,7 +215,7 @@ fn heartbeat(timeout: Duration) {
 /// How long a stop waits for the requests in flight before it cuts them.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// How often the server reads which build `.sharp/current` names.
+/// How often the server reads which build is the newest in `.sharp/generations`.
 const BUILD_READ: Duration = Duration::from_secs(1);
 
 /// The project's wwwroot, canonical, whose files the server serves as themselves. A project with none serves no file.
@@ -1394,33 +1394,40 @@ async fn connection(stream: TcpStream, tls: Option<Arc<rustls::ServerConfig>>, p
             return Ok(());
         }
         buffer.drain(..consumed);
+        tokio::task::yield_now().await;
     }
 }
 
-/// The build `link`, a project's `.sharp/current`, names, none while it names none.
-fn named_build(link: &Path) -> Option<PathBuf> {
-    std::fs::read_link(link).ok()
+/// The newest build of a project's `.sharp/generations` folder, `generations`: the highest number among its entries, and
+/// the build its link names, as a path below the `.sharp` folder. None while the folder holds no link.
+fn newest_build(generations: &Path) -> Option<(u64, PathBuf)> {
+    let number = std::fs::read_dir(generations)
+        .ok()?
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u64>().ok())
+        .max()?;
+    let target = std::fs::read_link(generations.join(number.to_string())).ok()?;
+
+    Some((number, Path::new("generations").join(target)))
 }
 
-/// Has every worker run `build`, a target of `.sharp/current`, from its next request on.
+/// Has every worker run `build`, a build [`newest_build`] gives, from its next request on.
 fn take_build(build: &Path) {
     let build = build.as_os_str().as_bytes();
     // SAFETY: http_take_build reads the bytes for the call alone.
     unsafe { http_take_build(build.as_ptr().cast(), build.len()) };
 }
 
-/// Reads the build `link` names each BUILD_READ, and calls `take` with each one that isn't `running`, the build the
-/// server runs, which it then runs. A build whose compile refused a file holds no compiled file for it, so a request
+/// Reads the newest build of `generations` each BUILD_READ, and calls `take` with each one whose number isn't
+/// `running`, the number of the build the server runs, which it then runs. A build whose compile refused a file holds no compiled file for it, so a request
 /// that loads that file gets its refusal, as the CLI does.
-async fn follow_builds(link: PathBuf, mut running: Option<PathBuf>, mut take: impl FnMut(&Path)) {
+async fn follow_builds(generations: PathBuf, mut running: Option<u64>, mut take: impl FnMut(&Path)) {
     let mut reads = tokio::time::interval(BUILD_READ);
     reads.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         reads.tick().await;
-        let named = named_build(&link);
-        if let Some(build) = named.as_deref().filter(|_| named != running) {
-            take(build);
-            running = named;
+        if let Some((number, build)) = newest_build(&generations).filter(|(number, _)| Some(*number) != running) {
+            take(&build);
+            running = Some(number);
         }
     }
 }
@@ -1528,9 +1535,10 @@ fn main() -> ExitCode {
     }
     // SAFETY: http_sapi_init found the project's .sharp folder, whose path lives as long as the process.
     let compiled = unsafe { CStr::from_ptr(http_compiled_folder()) };
-    let link = Path::new(OsStr::from_bytes(compiled.to_bytes())).join("current");
-    let running = named_build(&link);
-    let path = link.join("server.json");
+    let generations = Path::new(OsStr::from_bytes(compiled.to_bytes())).join("generations");
+    let running = newest_build(&generations);
+    let path = running.as_ref().map_or_else(|| generations.clone(), |(number, _)| generations.join(number.to_string()));
+    let path = path.join("server.json");
     let read = std::fs::read(&path).map_err(|error| error.to_string());
     let settings =
         match read.and_then(|bytes| serde_json::from_slice::<Settings>(&bytes).map_err(|error| error.to_string())) {
@@ -1548,7 +1556,7 @@ fn main() -> ExitCode {
         }
         http_engine_init(settings.heap_hard_limit.unwrap_or(0));
     }
-    if let Some(build) = &running {
+    if let Some((_, build)) = &running {
         take_build(build);
     }
     let address = listen.unwrap_or_else(|| settings.listen.clone());
@@ -1606,6 +1614,8 @@ fn main() -> ExitCode {
         .on_thread_stop(|| unsafe { http_worker_stop() })
         .enable_io()
         .enable_time()
+        // A connection that yields after its response wakes behind every connection woken before it, never ahead of them.
+        .disable_lifo_slot()
         .build();
     let Ok(runtime) = runtime else {
         eprintln!("php-http: the server's runtime failed to start");
@@ -1614,7 +1624,7 @@ fn main() -> ExitCode {
     let served = runtime.block_on(async move {
         let listener = tokio::net::TcpListener::from_std(listener)?;
         println!("Now listening on: {scheme}://{}", listener.local_addr()?);
-        tokio::spawn(follow_builds(link, running, take_build));
+        tokio::spawn(follow_builds(generations, running.map(|(number, _)| number), take_build));
         serve(listener, tls).await;
         Ok::<(), std::io::Error>(())
     });
@@ -1790,25 +1800,24 @@ mod tests {
     }
 
     /// Points `link` at `build`, as a compile publishes one: a new link renamed over it.
-    fn publish(link: &Path, build: &str) {
-        let next = link.with_extension("next");
-        std::os::unix::fs::symlink(build, &next).expect("the new link");
-        std::fs::rename(&next, link).expect("the new link takes the link's place");
+    fn publish(generations: &Path, number: u64, build: &str) {
+        std::os::unix::fs::symlink(build, generations.join(number.to_string())).expect("the new link");
     }
 
     #[test]
     fn a_published_build_is_taken_at_the_next_read() {
         let folder = std::env::temp_dir().join(format!("php-http-builds-{}", std::process::id()));
         std::fs::create_dir_all(&folder).expect("the folder");
-        let link = folder.join("current");
-        publish(&link, "trees/first");
+        let generations = folder.join("generations");
+        std::fs::create_dir_all(&generations).expect("the generations folder");
+        publish(&generations, 1, "../trees/first");
         let taken: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_time().start_paused(true).build();
         let runtime = runtime.expect("a runtime on a paused clock");
 
         let seen = runtime.block_on(async {
             let taking = Arc::clone(&taken);
-            let follow = follow_builds(link.clone(), Some(PathBuf::from("trees/first")), move |build: &Path| {
+            let follow = follow_builds(generations.clone(), Some(1), move |build: &Path| {
                 taking.lock().expect("the builds taken").push(build.to_path_buf());
             });
             tokio::spawn(follow);
@@ -1822,7 +1831,7 @@ mod tests {
                 }
             };
             seen.push(after(Duration::ZERO).await);
-            publish(&link, "trees/second");
+            publish(&generations, 2, "../trees/second");
             seen.push(after(BUILD_READ - Duration::from_millis(1)).await);
             seen.push(after(Duration::from_millis(1)).await);
             seen.push(after(BUILD_READ).await);
@@ -1830,7 +1839,7 @@ mod tests {
         });
         let _ = std::fs::remove_dir_all(&folder);
 
-        let second = vec![PathBuf::from("trees/second")];
+        let second = vec![PathBuf::from("generations/../trees/second")];
         assert_eq!(seen, [vec![], vec![], second.clone(), second]);
     }
 }

@@ -21,7 +21,7 @@ $root = container_project('events-table', [
 
         SHARP,
 ]);
-$table = "$root/.sharp/current/registry.json";
+$table = newest_generation($root) . "/registry.json";
 $written = file_get_contents($table);
 $compiled = json_decode($written, true);
 $empty = ['inputs' => [], 'listeners' => [], 'dispatcher' => null, 'packages' => [], 'attributes' => [], 'effects' => [], 'tags' => [], 'modules' => []];

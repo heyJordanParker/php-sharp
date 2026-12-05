@@ -20,6 +20,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::PoisonError;
@@ -1143,11 +1144,12 @@ fn write_hosts_folder(
 
         Ok(input)
     };
+    let generation = stamps.generation();
     let compilations = {
         let (compiled, mut intact, write) = (
-            host_compiled(root, folder, sources),
-            host_intact(root, folder, sources, outputs, verdicts),
-            host_write(root, folder, sources),
+            host_compiled(&generation, root, folder, sources),
+            host_intact(&generation, root, folder, sources, outputs, verdicts),
+            host_write(&generation, root, folder, sources),
         );
         server.compile(
             Folder { last: std::mem::take(last_compiled), compiled: &compiled, intact: &mut intact, write: &write },
@@ -1246,7 +1248,7 @@ fn write_hosts(
     let mut kept = Vec::new();
     for (file_id, compilation) in compilations {
         let file = database.get_ref(&file_id)?;
-        let Some(compiled) = host_compiled_path(root, folder, sources, file)? else {
+        let Some(compiled) = host_compiled_path(&stamps.generation(), root, folder, sources, file)? else {
             continue;
         };
         match compilation {
@@ -1315,7 +1317,7 @@ fn write_hosts(
     written.insert(path);
     if let Some(record) = record.as_mut() {
         for compiled in kept {
-            if let Some(output) = outputs.get(&source_name(root, &compiled)) {
+            if let Some(output) = outputs.get(&output_name(root, &compiled)) {
                 record.unchanged_output(&compiled, *output);
             }
         }
@@ -1345,11 +1347,12 @@ fn write_hosts(
 /// The compiled file of a file in `folder`, the hosts' folder of the project at `root` whose source files are
 /// `sources`, or none when no file is there.
 fn host_compiled<'a>(
+    generation: &'a Path,
     root: &'a Path,
     folder: &'a Path,
     sources: &'a BTreeMap<String, Found>,
 ) -> impl Fn(&File) -> Result<Option<Vec<u8>>, DatabaseError> + Sync + 'a {
-    move |file: &File| match host_compiled_path(root, folder, sources, file)? {
+    move |file: &File| match host_compiled_path(generation, root, folder, sources, file)? {
         Some(compiled) => read_listed(&compiled),
         None => Ok(None),
     }
@@ -1358,24 +1361,28 @@ fn host_compiled<'a>(
 /// Writes the compiled file of a file in `folder`, the hosts' folder of the project at `root` whose source files are
 /// `sources`, as [`write_compiled`] does.
 fn host_write<'a>(
+    generation: &'a Path,
     root: &'a Path,
     folder: &'a Path,
     sources: &'a BTreeMap<String, Found>,
 ) -> impl Fn(&File, Vec<u8>) -> Result<Written, DatabaseError> + Sync + 'a {
-    move |file: &File, bytes: Vec<u8>| write_compiled(host_compiled_path(root, folder, sources, file)?, &bytes)
+    move |file: &File, bytes: Vec<u8>| {
+        write_compiled(host_compiled_path(generation, root, folder, sources, file)?, &bytes)
+    }
 }
 
 /// Whether the compiled file of a file in `folder`, the hosts' folder of the project at `root` whose source files are
 /// `sources`, is the file the last compile wrote, by the status `outputs` holds for it, as the run's `verdicts` find it.
 fn host_intact<'a>(
+    generation: &'a Path,
     root: &'a Path,
     folder: &'a Path,
     sources: &'a BTreeMap<String, Found>,
     outputs: &'a Outputs,
     verdicts: &'a Verdicts,
 ) -> impl FnMut(&File) -> bool + 'a {
-    move |file: &File| match host_compiled_path(root, folder, sources, file) {
-        Ok(Some(compiled)) => is_unchanged(&compiled, outputs.get(&source_name(root, &compiled)), verdicts),
+    move |file: &File| match host_compiled_path(generation, root, folder, sources, file) {
+        Ok(Some(compiled)) => is_unchanged(&compiled, outputs.get(&output_name(root, &compiled)), verdicts),
         _ => false,
     }
 }
@@ -1384,21 +1391,20 @@ fn host_intact<'a>(
 /// compiled file of `file`: where [`compiled_path_of`] puts it in the `.sharp` folder, in `folder` instead, or none
 /// when `file` is a link outside `root`.
 fn host_compiled_path(
+    generation: &Path,
     root: &Path,
     folder: &Path,
     sources: &BTreeMap<String, Found>,
     file: &File,
 ) -> Result<Option<PathBuf>, DatabaseError> {
-    Ok(compiled_path_of(root, sources, file)?.and_then(|compiled| in_hosts_folder(root, folder, &compiled)))
+    Ok(compiled_path_of(generation, root, sources, file)?
+        .and_then(|compiled| in_hosts_folder(generation, folder, &compiled)))
 }
 
-/// Where the hosts' `folder` of the project at `root` keeps the compiled file the project's current generation keeps at
-/// `compiled`, or none when `compiled` is outside that generation.
-fn in_hosts_folder(root: &Path, folder: &Path, compiled: &Path) -> Option<PathBuf> {
-    compiled
-        .strip_prefix(root.join(unit::COMPILED_FOLDER).join(unit::CURRENT_GENERATION))
-        .ok()
-        .map(|relative| folder.join(relative))
+/// Where the hosts' `folder` keeps the compiled file `generation`, a generation of the project's `.sharp` folder, keeps
+/// at `compiled`, or none when `compiled` is outside that generation.
+fn in_hosts_folder(generation: &Path, folder: &Path, compiled: &Path) -> Option<PathBuf> {
+    compiled.strip_prefix(generation).ok().map(|relative| folder.join(relative))
 }
 
 /// What the extension hosts of the project at `root` load as their workers start, before the compile reads what they
@@ -1644,7 +1650,8 @@ fn holds_compiled(
     stamps: &unit::Stamps,
 ) -> bool {
     let held = record.is_some_and(|record| {
-        let mut intact = host_intact(root, folder, sources, &record.outputs, verdicts);
+        let generation = stamps.generation();
+        let mut intact = host_intact(&generation, root, folder, sources, &record.outputs, verdicts);
 
         every_input_but_the_sources_is_current(record, configuration, root, verdicts, stamps)
             && database.files().filter(|file| files.contains(&file.id) && is_lowered(file)).all(|file| {
@@ -1708,7 +1715,9 @@ fn write_hosts_reach(
     server.analyze()?;
     let held = server.database().read_only();
     let folder = &hosts.folder;
-    let (compiled, write) = (host_compiled(root, folder, sources), host_write(root, folder, sources));
+    let generation = stamps.generation();
+    let (compiled, write) =
+        (host_compiled(&generation, root, folder, sources), host_write(&generation, root, folder, sources));
     // A file whose errors the lowering does not survive is refused, whatever panic message its lowering printed, and the
     // compile of the whole project reports it.
     let printing = std::panic::take_hook();
@@ -1880,14 +1889,17 @@ fn source_path(root: &Path, file: &File) -> PathBuf {
 ///
 /// Returns the error of resolving the real path of a file the walk did not list.
 fn compiled_path_of(
+    generation: &Path,
     root: &Path,
     sources: &BTreeMap<String, Found>,
     file: &File,
 ) -> Result<Option<PathBuf>, DatabaseError> {
     let name = String::from_utf8_lossy(&file.name);
     match sources.get(name.as_ref()) {
-        Some(Found(_, real)) => Ok(unit::compiled_path_of_real(root, &root.join(real.as_deref().unwrap_or(&name)))),
-        None => unit::compiled_path(root, &source_path(root, file)),
+        Some(Found(_, real)) => {
+            Ok(unit::compiled_path_of_real(generation, root, &root.join(real.as_deref().unwrap_or(&name))))
+        }
+        None => unit::compiled_path(generation, root, &source_path(root, file)),
     }
 }
 
@@ -1924,7 +1936,7 @@ fn write_unless_held(path: &Path, bytes: &[u8], hash: [u8; 16], held: Option<[u8
 /// last compile's, record it, while [`is_unchanged`] finds the file is the one recorded with the run's `verdicts`, or
 /// none.
 fn recorded_hash(root: &Path, outputs: &Outputs, path: &Path, verdicts: &Verdicts) -> Option<[u8; 16]> {
-    let output = outputs.get(&source_name(root, path));
+    let output = outputs.get(&output_name(root, path));
 
     output.filter(|_| is_unchanged(path, output, verdicts)).map(|(_, hash)| *hash)
 }
@@ -1982,14 +1994,14 @@ fn is_unit(path: &Path) -> bool {
 /// tree of [`TREES`], named by the hash of its entries, and a compile writes only the files that changed and a new tree
 /// for each folder on their paths. A new tree holds an unchanged file as a hard link to the current one and an unchanged
 /// folder as a symbolic link to its tree, as a Nix profile links store paths it shares with the generations before it.
-/// The [`unit::CURRENT_GENERATION`] link moves to the root tree once every tree is written, so a process that is running
-/// keeps reading the generation it started on.
+/// The root tree is published as a new [`unit::GENERATIONS`] link once every tree is written, so a process that is
+/// running keeps reading the generation it started on.
 struct Generation {
     /// The `.sharp` folder's [`TREES`] folder.
     trees: PathBuf,
-    /// The [`unit::CURRENT_GENERATION`] link of the `.sharp` folder, which every reader reads through.
+    /// The newest generation of the `.sharp` folder as the compile starts, which [`unit::newest_generation`] gives.
     current: PathBuf,
-    /// Each file of the generation, by its path under the current link.
+    /// Each file of the generation, by its path under the newest generation.
     files: Mutex<BTreeMap<PathBuf, GenerationFile>>,
     /// Every input the generation's compiled files record, each once, which [`Generation::publish`] lists in its
     /// [`unit::GENERATION_INPUTS`] file.
@@ -2027,18 +2039,18 @@ impl Generation {
 
         Ok(Self {
             trees,
-            current: compiled_folder.join(unit::CURRENT_GENERATION),
+            current: unit::newest_generation(compiled_folder),
             files: Mutex::default(),
             inputs: Mutex::default(),
         })
     }
 
-    /// The path under the current link of `path`, a file readers will find there.
+    /// The path under the newest generation of `path`, a file readers will find there.
     fn relative<'path>(&self, path: &'path Path) -> &'path Path {
         path.strip_prefix(&self.current).unwrap_or(path)
     }
 
-    /// Writes `bytes` as the file readers will find at `path`, under the current link: the current file there when it
+    /// Writes `bytes` as the file readers will find at `path`, under the newest generation: the current file there when it
     /// holds them, else a new file. Returns whether it wrote one.
     ///
     /// # Errors
@@ -2069,7 +2081,7 @@ impl Generation {
         Ok(!unchanged)
     }
 
-    /// Keeps the current file at `path`, under the current link, in the generation, whose inputs the compile's record
+    /// Keeps the current file at `path`, under the newest generation, in the generation, whose inputs the compile's record
     /// gives [`Generation::record_inputs`]. `hash` is the hash of its bytes, which the file is read for when it is none.
     ///
     /// # Errors
@@ -2095,9 +2107,9 @@ impl Generation {
         self.inputs.lock().unwrap_or_else(PoisonError::into_inner).extend(inputs.unwrap_or_default());
     }
 
-    /// Writes the generation's [`unit::GENERATION_INPUTS`] file and the tree of each folder that changed, then makes
-    /// the root tree the current generation, with one rename of a new link over the current link, then deletes each
-    /// tree of `compiled_folder` no generation reaches. Gives the inputs file's path and the hash of its bytes, which the
+    /// Writes the generation's [`unit::GENERATION_INPUTS`] file and the tree of each folder that changed, then publishes
+    /// the root tree as a new link in [`unit::GENERATIONS`], numbered one past the newest, which replaces no name, then
+    /// deletes each generation and tree of `compiled_folder` no process reads. Gives the inputs file's path and the hash of its bytes, which the
     /// record keeps as an output, so a compile with nothing else to do writes it again when it is gone.
     ///
     /// # Errors
@@ -2119,17 +2131,19 @@ impl Generation {
             folder.files.insert(name, file);
         }
         let tree = write_tree(&self.trees, &self.current, Path::new(""), root)?;
-        let link = compiled_folder.join(format!("{}.{}", unit::CURRENT_GENERATION, std::process::id()));
-        let _ = std::fs::remove_file(&link);
-        let target = Path::new(TREES).join(tree);
+        let generations = compiled_folder.join(unit::GENERATIONS);
+        std::fs::create_dir_all(&generations)
+            .map_err(|error| DatabaseError::io(IOAction::CreateFolder, &generations, error))?;
+        let newest = self.current.file_name().and_then(|name| name.to_str()?.parse::<u64>().ok()).unwrap_or(0);
+        let next = if self.current.symlink_metadata().is_ok() { newest + 1 } else { newest };
+        let link = generations.join(next.to_string());
+        let target = Path::new("..").join(TREES).join(tree);
         #[cfg(unix)]
         std::os::unix::fs::symlink(&target, &link)
             .map_err(|error| DatabaseError::io(IOAction::WriteFile, &link, error))?;
         #[cfg(windows)]
         std::os::windows::fs::symlink_dir(&target, &link)
             .map_err(|error| DatabaseError::io(IOAction::WriteFile, &link, error))?;
-        std::fs::rename(&link, &self.current)
-            .map_err(|error| DatabaseError::io(IOAction::WriteFile, &self.current, error))?;
         collect_generations(compiled_folder)?;
 
         Ok((list, unit::source_hash(&listed)))
@@ -2151,14 +2165,14 @@ fn server_json(configuration: &Configuration) -> Result<Vec<u8>, Error> {
 /// Publishes a generation whose [`SERVER_SETTINGS`] are `configuration`'s when the current generation of the `.sharp`
 /// folder `compiled_folder` holds others, as a compile with nothing else to do finds after an edit of `[server]` alone:
 /// every other file of the current generation is kept, with the inputs its [`unit::GENERATION_INPUTS`] lists. A folder
-/// whose [`unit::CURRENT_GENERATION`] is no link to a generation gets none: one with no generation, as a compile that
-/// refused its standard library leaves, and the library's own package, whose `current` is a plain folder.
+/// whose newest generation is no link gets none: one with no generation, as a compile that refused its standard library
+/// leaves, and the library's own package, whose generation is a plain folder.
 ///
 /// # Errors
 ///
 /// Returns the error of serializing the settings, of reading the current generation, or of publishing the new one.
 fn publish_server_settings(compiled_folder: &Path, configuration: &Configuration) -> Result<(), Error> {
-    let current = compiled_folder.join(unit::CURRENT_GENERATION);
+    let current = unit::newest_generation(compiled_folder);
     let settings = server_json(configuration)?;
     let path = current.join(SERVER_SETTINGS);
     let linked = current.is_symlink() && current.is_dir();
@@ -2270,10 +2284,11 @@ fn write_tree(
 }
 
 /// Deletes each entry of the [`TREES`] folder of the `.sharp` folder `compiled_folder` that no generation reaches, as
-/// `git gc` deletes what no ref reaches. A generation reaches its root tree and every tree its symbolic links name. The
-/// generations are the current one and each other root tree whose lock file a process holds shared: one whose
-/// exclusive lock the compile gets without waiting is no generation, and the compile holds that lock while it deletes,
-/// so no process takes the shared one meanwhile. A generation folder an earlier release wrote, which [`old_generations`]
+/// `git gc` deletes what no ref reaches, and before it each [`unit::GENERATIONS`] link to a root tree that is no
+/// generation. A generation reaches its root tree and every tree its symbolic links name. The generations are the
+/// newest one and each other root tree whose lock file a process holds shared: one whose exclusive lock the compile
+/// gets without waiting is no generation, and the compile holds that lock while it deletes, so no process takes the
+/// shared one meanwhile. A generation folder an earlier release wrote, which [`old_generations`]
 /// lists, goes by the same lock check, so a process still reading one keeps its files.
 ///
 /// # Errors
@@ -2299,9 +2314,9 @@ fn collect_generations(compiled_folder: &Path) -> Result<(), DatabaseError> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(DatabaseError::io(IOAction::OpenFolder, &trees, error)),
     };
-    let current = std::fs::read_link(compiled_folder.join(unit::CURRENT_GENERATION))
-        .ok()
-        .and_then(|target| target.file_name().map(std::ffi::OsStr::to_os_string));
+    let newest = unit::newest_generation(compiled_folder);
+    let current =
+        std::fs::read_link(&newest).ok().and_then(|target| target.file_name().map(std::ffi::OsStr::to_os_string));
     let mut entries = Vec::new();
     let mut reaching = Vec::new();
     let mut held = Vec::new();
@@ -2338,6 +2353,20 @@ fn collect_generations(compiled_folder: &Path) -> Result<(), DatabaseError> {
             {
                 reaching.push(inner);
             }
+        }
+    }
+    let generations = compiled_folder.join(unit::GENERATIONS);
+    let links = match std::fs::read_dir(&generations) {
+        Ok(links) => links.collect(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(DatabaseError::io(IOAction::OpenFolder, &generations, error)),
+    };
+    for entry in links {
+        let link = entry.map_err(|error| DatabaseError::io(IOAction::WalkFolder, &generations, error))?.path();
+        let tree =
+            std::fs::read_link(&link).ok().and_then(|target| target.file_name().map(std::ffi::OsStr::to_os_string));
+        if link != newest && tree.is_some_and(|tree| !reached.contains(&tree)) {
+            std::fs::remove_file(&link).map_err(|error| DatabaseError::io(IOAction::DeleteFile, &link, error))?;
         }
     }
     for name in entries.into_iter().filter(|name| !reached.contains(name)) {
@@ -2723,6 +2752,7 @@ fn compiled(
         .then(|| mago_database::lock::exclusive(&compiled_folder.join(WRITE_LOCK)))
         .transpose()?;
     file.read_again(&mut filesystems);
+    stamps.read_generation_again();
     let mut last = file.record;
     // As git takes the hash its index holds for a file whose status matches, the load takes the last compile's hash of
     // each source file whose status that compile recorded, and reads the file only when something needs its bytes.
@@ -2991,21 +3021,21 @@ fn compiled(
         CompiledFiles::decode(last_bytes.as_deref().unwrap_or_default(), BUILD_ID, configuration_hash(configuration));
     let compiled_files_hash = last_bytes.as_deref().map(unit::source_hash);
     drop(last_bytes);
-    let compiled = |file: &File| match compiled_path_of(&root, &sources, file)? {
+    let current = stamps.generation();
+    let compiled = |file: &File| match compiled_path_of(&current, &root, &sources, file)? {
         Some(compiled) => read_listed(&compiled),
         None => Ok(None),
     };
     // The generation of the `.sharp` folder the compile writes, while the project has a PHP# file to compile. The
-    // library's own package writes a plain `current` folder in place of a generation and its link, since a copy of
+    // library's own package writes its generation as a plain folder in place of a tree and its link, since a copy of
     // the package, as Composer's path repository makes, keeps no link.
-    let current = compiled_folder.join(unit::CURRENT_GENERATION);
     if releases_library && current.is_symlink() {
         std::fs::remove_file(&current).map_err(|error| DatabaseError::io(IOAction::DeleteFile, &current, error))?;
     }
     let generation =
         writing.as_ref().filter(|_| !releases_library).map(|_| Generation::start(&compiled_folder)).transpose()?;
     let write = |file: &File, bytes: Vec<u8>| {
-        let wrote = match (compiled_path_of(&root, &sources, file)?, &generation) {
+        let wrote = match (compiled_path_of(&current, &root, &sources, file)?, &generation) {
             (Some(compiled), Some(generation)) => generation.write(&compiled, &bytes)?,
             (Some(compiled), None) if releases_library => write_if_changed(&compiled, &bytes)?,
             _ => false,
@@ -3013,22 +3043,23 @@ fn compiled(
 
         Ok(Written { hash: unit::source_hash(&bytes), wrote })
     };
-    let mut intact = |file: &File| match compiled_path_of(&root, &sources, file) {
-        Ok(Some(compiled)) => is_unchanged(&compiled, outputs.get(&source_name(&root, &compiled)), &verdicts),
+    let mut intact = |file: &File| match compiled_path_of(&current, &root, &sources, file) {
+        Ok(Some(compiled)) => is_unchanged(&compiled, outputs.get(&output_name(&root, &compiled)), &verdicts),
         _ => false,
     };
     let no_outputs = Outputs::new();
     let mut hosts_files = hosts.as_ref().map(|(hosts, previous, ..)| {
         (
-            host_compiled(&root, &hosts.folder, &sources),
+            host_compiled(&current, &root, &hosts.folder, &sources),
             host_intact(
+                &current,
                 &root,
                 &hosts.folder,
                 &sources,
                 previous.as_ref().map_or(&no_outputs, |record| &record.outputs),
                 &verdicts,
             ),
-            host_write(&root, &hosts.folder, &sources),
+            host_write(&current, &root, &hosts.folder, &sources),
         )
     });
     let hosts_folder = hosts_last.zip(hosts_files.as_mut()).map(|(last, (compiled, intact, write))| Folder {
@@ -3091,7 +3122,7 @@ fn compiled(
     for (file_id, compilation) in compilations {
         let file = database.get_ref(&file_id)?;
         let name = String::from_utf8_lossy(&file.name);
-        let Some(compiled) = compiled_path_of(&root, &sources, file)? else {
+        let Some(compiled) = compiled_path_of(&current, &root, &sources, file)? else {
             let source = source_path(&root, file);
             errors.push(format!(
                 "{name} is a link to {}, outside the project, so it was not compiled. Install the package as a copy instead of a link.",
@@ -3110,7 +3141,7 @@ fn compiled(
                 accepted.insert(file_id);
             }
             Compilation::Kept => {
-                let hash = outputs.get(&source_name(&root, &compiled)).map(|(_, hash)| *hash);
+                let hash = outputs.get(&output_name(&root, &compiled)).map(|(_, hash)| *hash);
                 if let Some(generation) = &generation {
                     generation.keep(&compiled, hash)?;
                 }
@@ -3146,7 +3177,7 @@ fn compiled(
         let families: Vec<&Family> = families.iter().filter(|family| tabled(&family.file_id)).collect();
         let accepted: Vec<&Listener> = listeners.iter().filter(|listener| tabled(&listener.file_id)).collect();
         let effects = server.extern_effects();
-        let table = compiled_folder.join(unit::CURRENT_GENERATION).join(LISTENERS);
+        let table = current.join(LISTENERS);
         let dispatcher = server.dispatcher_namespace();
         let modules = server.modules();
         let packages = package_folders(&root);
@@ -3170,7 +3201,7 @@ fn compiled(
         }
     }
     if let Some(generation) = generation {
-        let settings = compiled_folder.join(unit::CURRENT_GENERATION).join(SERVER_SETTINGS);
+        let settings = current.join(SERVER_SETTINGS);
         generation.write(&settings, &server_json(configuration)?)?;
         generation.record_inputs(Some(compiled_files.inputs(kept_files)));
         published.push(generation.publish(&compiled_folder)?);
@@ -3178,8 +3209,9 @@ fn compiled(
         collect_generations(&compiled_folder)?;
     }
     if let Some(record) = record.as_mut() {
+        let newest = unit::newest_generation(&compiled_folder);
         for (path, hash) in &published {
-            record.output(path, *hash);
+            record.output(&in_generation(&root, &newest, path), *hash);
         }
     }
     if compiled_folder.is_dir() {
@@ -3227,7 +3259,7 @@ fn compiled(
             .chain([
                 compiled_folder.join(COMPILE_LOCK),
                 compiled_folder.join(WRITE_LOCK),
-                compiled_folder.join(unit::CURRENT_GENERATION),
+                compiled_folder.join(unit::GENERATIONS),
                 compiled_folder.join(TREES),
             ])
             .chain(old_generations(&compiled_folder)?)
@@ -3686,7 +3718,7 @@ impl Record {
     fn output(&mut self, path: &Path, hash: [u8; 16]) {
         match std::fs::metadata(path) {
             Ok(metadata) => {
-                let name = source_name(&self.root, path);
+                let name = output_name(&self.root, path);
                 let status = Status::of(path, &metadata, &mut self.filesystems);
                 self.files.remove(&name);
                 self.outputs.insert(name, (status, hash));
@@ -3698,7 +3730,7 @@ impl Record {
     /// Keeps the file at `path`, which the compile kept unread, as an output with `output`, the status and hash the last
     /// compile recorded for it, which [`is_unchanged`] found it still has.
     fn unchanged_output(&mut self, path: &Path, output: (Status, [u8; 16])) {
-        let name = source_name(&self.root, path);
+        let name = output_name(&self.root, path);
         self.files.remove(&name);
         self.outputs.insert(name, output);
     }
@@ -3811,11 +3843,13 @@ fn every_input_but_the_sources_is_current(
     verdicts: &Verdicts,
     stamps: &unit::Stamps,
 ) -> bool {
+    let generation = stamps.generation();
+
     record.build == BUILD_ID
         && record.root == root
         && record.configuration == configuration_hash(configuration)
         && record.outputs.iter().all(|(name, output)| {
-            let path = root.join(name);
+            let path = output_path(root, &generation, name);
             is_unchanged(&path, Some(output), verdicts) || hashes_as(&path, &output.1)
         })
         && record.inputs.par_iter().all(|(path, size, hash)| match stamps.stamp(path.as_bytes()) {
@@ -3998,6 +4032,44 @@ fn source_files(
     files
 }
 
+/// The path below a generation of the `.sharp` folder of `root` that `path` names, none when it names no file of one.
+fn below_generation<'path>(root: &Path, path: &'path Path) -> Option<&'path Path> {
+    let below = path.strip_prefix(root.join(unit::COMPILED_FOLDER).join(unit::GENERATIONS)).ok()?;
+    let mut parts = below.components();
+    parts.next()?;
+
+    Some(parts.as_path())
+}
+
+/// The file at `path`, at the same path in `generation` when it is a file of another generation of the `.sharp` folder
+/// of `root`, as a compile's own files are in the generation it published.
+fn in_generation(root: &Path, generation: &Path, path: &Path) -> PathBuf {
+    below_generation(root, path).map_or_else(|| path.to_path_buf(), |below| generation.join(below))
+}
+
+/// The name the record of a compile keeps the output at `path` under: the name [`source_name`] gives, with no
+/// generation's number in it, so each compile finds the outputs of the generation before its own.
+fn output_name(root: &Path, path: &Path) -> String {
+    let mut name = source_name(root, path);
+    if let Some(numbered) = name.strip_prefix(GENERATIONS_PREFIX.as_str()) {
+        let number = numbered.find('/').map_or(numbered.len(), |slash| slash + 1);
+        let start = GENERATIONS_PREFIX.len();
+        name.replace_range(start..start + number, "");
+    }
+
+    name
+}
+
+/// The start of the name [`source_name`] gives each file of a generation of the `.sharp` folder.
+static GENERATIONS_PREFIX: LazyLock<String> =
+    LazyLock::new(|| format!("{}/{}/", unit::COMPILED_FOLDER, unit::GENERATIONS));
+
+/// The file the record of a compile keeps under `name`, an [`output_name`]: in `generation`, a generation of the
+/// `.sharp` folder of `root`, when the name is of a generation's file.
+fn output_path(root: &Path, generation: &Path, name: &str) -> PathBuf {
+    name.strip_prefix(GENERATIONS_PREFIX.as_str()).map_or_else(|| root.join(name), |below| generation.join(below))
+}
+
 /// The name the database gives the file at `path` in the project at `root`, as [`File::logical_name`] gives it.
 fn source_name(root: &Path, path: &Path) -> String {
     String::from_utf8_lossy(&File::logical_name(root, path)).into_owned()
@@ -4110,13 +4182,14 @@ pub(crate) fn library_codex(root: &Path, database: &impl DatabaseReader) -> Resu
     let release = unit::release_checker(VERSION);
     // The release named each library file from the package's folder, and the project names it from its own.
     let mut moved: HashMap<FileId, (FileId, Vec<u8>)> = HashMap::default();
+    let generation = unit::newest_generation(&folder);
     for file in &library {
         let source = source_path(root, file);
         let Ok(relative) = source.strip_prefix(&package) else {
             continue;
         };
         moved.insert(released_id(root, &package, file), (file.id, file.name.to_vec()));
-        let compiled = folder.join(unit::CURRENT_GENERATION).join(relative).with_extension("sharpc");
+        let compiled = generation.join(relative).with_extension("sharpc");
         let Ok(bytes) = std::fs::read(&compiled) else {
             return Err(format!("{} is missing, so {} can't run. {reinstall}", compiled.display(), source.display()));
         };
@@ -4924,7 +4997,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
     /// The bytes of the generation's inputs file of the project at `root`.
     fn generation_inputs(root: &Path) -> Vec<u8> {
         let compiled = root.join(unit::COMPILED_FOLDER);
-        std::fs::read(compiled.join(unit::CURRENT_GENERATION).join(unit::GENERATION_INPUTS)).unwrap()
+        std::fs::read(unit::newest_generation(&compiled).join(unit::GENERATION_INPUTS)).unwrap()
     }
 
     /// `name` with a newline appended, as an edit that changes no declaration leaves it.

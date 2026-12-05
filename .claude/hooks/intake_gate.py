@@ -562,6 +562,29 @@ def precedent_refusal(clause: str) -> str:
             "system's. A better precedent replaces the system's line in precedents.md first.")
 
 
+def require_named_overlap(issue: str, text: str) -> None:
+    """Refuses an Agent Brief whose `**Files it changes:**` share a file with an open pull request of another issue,
+    unless its `**Overlap:**` paragraph names that pull request with the plan for it: which lane builds on whose branch,
+    or which one merges `origin/master` after the other lands. A merge queue tests stacked changes together, so an
+    overlap is merge work planned at the brief, never a conflict found in the queue: on 12-05 #1880's 14:45 brief went to
+    the CI lane on the five files the speed lane's open #1874 held, which waited on it, and #1874 conflicted when #1882
+    landed (retro 18:2xZ, finding 1). A lane lock was tried and dropped: #1891's files sat in both the engine's and the
+    laws' open pull requests, so no lane could take it."""
+    if "## Agent Brief" not in text:
+        return
+    section = text.split("**Files it changes:**", 1)[-1].split("\n**", 1)[0] if "**Files it changes:**" in text else ""
+    files = set(re.findall(r"`([\w.\-]+(?:/[\w.\-]+)+)`", section))
+    overlap = text.split("**Overlap:**", 1)[1].split("\n**", 1)[0] if "**Overlap:**" in text else ""
+    out = subprocess.run(["gh", "pr", "list", "--repo", "heyJordanParker/php-sharp", "--state", "open", "--limit", "100",
+                          "--json", "number,headRefName,files"], capture_output=True, text=True, timeout=30)
+    for pr in json.loads(out.stdout or "[]"):
+        held = sorted(files & {file["path"] for file in pr["files"]})
+        if held and pr["headRefName"] not in (f"issue/{issue}", f"blocking/{issue}") and f"#{pr['number']}" not in overlap:
+            deny(f"#{issue}'s brief changes {', '.join(held)}, which open #{pr['number']} ({pr['headRefName']}) holds. Read "
+                 f"`gh pr diff {pr['number']}` against the change, and name #{pr['number']} in an `**Overlap:**` paragraph "
+                 "with the plan: which lane builds on whose branch, or which merges origin/master after the other lands.")
+
+
 def require_listed_precedent(issue: str, lines: list) -> None:
     """The precedent box and the newest ruling, which the brief rests on, name the system's own precedent. Every clause
     written since 12-03 is checked as it is written, in require_one_in_progress."""
@@ -658,6 +681,7 @@ def check(event: dict, verb: str, issue: str | None, text: str) -> None:
     require_fresh_ruling(issue, 30)
     require_ruling_after_last_post(issue)
     require_tested_paths(issue, text)
+    require_named_overlap(issue, text)
     require_request(issue, entry, lines)
     require_listed_precedent(issue, lines)
     require_experiments_searched(issue, entry)
