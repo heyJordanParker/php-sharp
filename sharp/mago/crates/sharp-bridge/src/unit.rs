@@ -617,6 +617,9 @@ impl Header {
 pub struct Stamps {
     /// The root the inputs' paths are under.
     root: PathBuf,
+    /// The [`newest_generation`] of the root's `.sharp` folder, which holds the compiled files the run reads, as the run
+    /// started or as [`Stamps::read_generation_again`] last found it.
+    generation: Mutex<PathBuf>,
     /// The stamp of each file the run loaded, by its path, once the load ends.
     loaded: OnceLock<HashMap<Vec<u8>, Input>>,
     /// The stamp of each other input path the run asked for, taken from the disk.
@@ -633,6 +636,7 @@ impl Stamps {
     pub fn new(root: &Path) -> Self {
         Self {
             root: root.to_path_buf(),
+            generation: Mutex::new(newest_generation(&root.join(COMPILED_FOLDER))),
             loaded: OnceLock::new(),
             taken: Mutex::default(),
             declarations: Mutex::default(),
@@ -655,6 +659,19 @@ impl Stamps {
     #[must_use]
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// The [`newest_generation`] of the root's `.sharp` folder, which holds the compiled files the run reads.
+    #[must_use]
+    pub fn generation(&self) -> PathBuf {
+        self.generation.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Finds the [`newest_generation`] again, once the run holds the write lock another run's compile may have
+    /// published a newer one under.
+    pub fn read_generation_again(&self) {
+        *self.generation.lock().unwrap_or_else(PoisonError::into_inner) =
+            newest_generation(&self.root.join(COMPILED_FOLDER));
     }
 
     /// The size, modification time and hash of the file at `path`, or none when no file of exactly that name is there,
@@ -692,7 +709,7 @@ impl Stamps {
         if let Some(declarations) = self.declarations.lock().unwrap_or_else(PoisonError::into_inner).get(path) {
             return Ok(*declarations);
         }
-        let declarations = compiled_declarations(&self.root, path)?;
+        let declarations = compiled_declarations(&self.generation(), &self.root, path)?;
         self.declarations.lock().unwrap_or_else(PoisonError::into_inner).insert(path.to_vec(), declarations);
 
         Ok(declarations)
@@ -825,22 +842,22 @@ fn source_listing(folder: &Path) -> Result<Vec<u8>, DatabaseError> {
 
 /// Where the compiled file of `source` lives, or none when `source` is a link to a file outside `root`.
 ///
-/// The compiled file sits in the [`newest_generation`] of the `.sharp` folder at the canonical `root`, at the real path
-/// of `source` relative to `root`, with `.sharp` replaced by `.sharpc`. A source gone since the run read it, as one
+/// The compiled file sits in `generation`, a generation of the `.sharp` folder at the canonical `root`, at the real
+/// path of `source` relative to `root`, with `.sharp` replaced by `.sharpc`. A source gone since the run read it, as one
 /// deleted or moved while the run analyzed it, has no real path, so its compiled file sits at its own path, a stale
 /// input the next run picks up.
 ///
 /// # Errors
 ///
 /// Returns the error of resolving the real path of `source`, other than its absence.
-pub fn compiled_path(root: &Path, source: &Path) -> Result<Option<PathBuf>, DatabaseError> {
+pub fn compiled_path(generation: &Path, root: &Path, source: &Path) -> Result<Option<PathBuf>, DatabaseError> {
     let real = match source.canonicalize() {
         Ok(real) => real,
         Err(error) if error.kind() == io::ErrorKind::NotFound => source.to_path_buf(),
         Err(error) => return Err(DatabaseError::io(IOAction::ResolvePath, source, error)),
     };
 
-    Ok(compiled_path_of_real(root, &real))
+    Ok(compiled_path_of_real(generation, root, &real))
 }
 
 /// Where the compiled file of the source whose real path is `real` lives, or none when `real` is outside `root`.
@@ -848,10 +865,8 @@ pub fn compiled_path(root: &Path, source: &Path) -> Result<Option<PathBuf>, Data
 /// It is where [`compiled_path`] places it. A run that resolved each source's real path when it found the file, as the
 /// walk of its load does, takes the compiled file's path from that real path.
 #[must_use]
-pub fn compiled_path_of_real(root: &Path, real: &Path) -> Option<PathBuf> {
-    real.strip_prefix(root)
-        .ok()
-        .map(|relative| newest_generation(&root.join(COMPILED_FOLDER)).join(relative).with_extension("sharpc"))
+pub fn compiled_path_of_real(generation: &Path, root: &Path, real: &Path) -> Option<PathBuf> {
+    real.strip_prefix(root).ok().map(|relative| generation.join(relative).with_extension("sharpc"))
 }
 
 /// Returns `true` when the compiled file `bytes` cannot stand for the code whose key is `key` any more.
@@ -968,10 +983,10 @@ pub fn generation_inputs(mut inputs: Vec<Input>, checker: [u8; 16]) -> Vec<u8> {
     code.encode([0; 16], &inputs, checker, &Library::default())
 }
 
-/// The `declarations_hash` the compiled file of the source `path`, under `root`, names, or all zero when it has no
+/// The `declarations_hash` the compiled file of the source `path`, under `root`, in `generation` names, or all zero when it has no
 /// compiled file this bridge reads, as the engine reads it from the header alone.
-fn compiled_declarations(root: &Path, path: &[u8]) -> Result<[u8; 16], DatabaseError> {
-    let Some(compiled) = compiled_path(root, &root.join(String::from_utf8_lossy(path).as_ref()))? else {
+fn compiled_declarations(generation: &Path, root: &Path, path: &[u8]) -> Result<[u8; 16], DatabaseError> {
+    let Some(compiled) = compiled_path(generation, root, &root.join(String::from_utf8_lossy(path).as_ref()))? else {
         return Ok([0; 16]);
     };
     let bytes = match std::fs::read(&compiled) {

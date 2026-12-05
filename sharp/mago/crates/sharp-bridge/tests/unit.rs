@@ -520,7 +520,7 @@ fn compiled_path_mirrors_the_real_source_path_under_the_newest_generation() {
     write(&root, "app/Shared/Money.sharp", SOURCE);
 
     assert_eq!(
-        compiled_path(&root, &root.join("app/Shared/Money.sharp")).unwrap(),
+        compiled_path(&newest_generation(&root), &root, &root.join("app/Shared/Money.sharp")).unwrap(),
         Some(newest_generation(&root).join("app/Shared/Money.sharpc"))
     );
 }
@@ -535,7 +535,7 @@ fn compiled_path_is_none_for_a_link_to_a_file_outside_the_root() {
     fs::create_dir_all(root.join("app")).unwrap();
     std::os::unix::fs::symlink(outside.path().join("Money.sharp"), root.join("app/Money.sharp")).unwrap();
 
-    assert_eq!(compiled_path(&root, &root.join("app/Money.sharp")).unwrap(), None);
+    assert_eq!(compiled_path(&newest_generation(&root), &root, &root.join("app/Money.sharp")).unwrap(), None);
 }
 
 /// A source gone since the run read it, as one deleted or moved while the run analyzed it, has its compiled file at its
@@ -547,11 +547,12 @@ fn compiled_path_of_a_source_gone_since_its_read_is_at_its_own_path() {
     write(&root, "app/Money.sharp", SOURCE);
 
     assert_eq!(
-        compiled_path(&root, &root.join("app/Gone.sharp")).unwrap(),
+        compiled_path(&newest_generation(&root), &root, &root.join("app/Gone.sharp")).unwrap(),
         Some(newest_generation(&root).join("app/Gone.sharpc"))
     );
     let under_a_file = root.join("app/Money.sharp/Gone.sharp");
-    let Err(DatabaseError::IOError { action: IOAction::ResolvePath, path, .. }) = compiled_path(&root, &under_a_file)
+    let Err(DatabaseError::IOError { action: IOAction::ResolvePath, path, .. }) =
+        compiled_path(&newest_generation(&root), &root, &under_a_file)
     else {
         panic!("a file is no folder to resolve a path in");
     };
