@@ -607,6 +607,55 @@ fn a_request_past_its_timeout_answers_504() {
     assert_eq!(replies, [(504, ""), (200, "Hello")]);
 }
 
+/// A front controller that answers "Hello", and with `?sleep` first waits 3 s in PHP's `usleep`, one call no opcode
+/// interrupts.
+const SLEEPING: &str = r#"namespace App;
+
+import Sharp.Interop.Import;
+import Sharp.Interop.PhpGlobals;
+import Sharp.Interop.Superglobal;
+import Sharp.IO.Console;
+
+public class Index
+{
+    public Index(private Console console, private PhpGlobals globals) { }
+
+    public void main()
+    {
+        if (this.globals.read(Superglobal.Get, "sleep") is string) {
+            Index.pause(3000000);
+        }
+        this.console.write("Hello");
+    }
+
+    [Import("usleep")]
+    private static void pause(int microseconds);
+}
+"#;
+
+/// The heartbeat looks at each request once a second, so a request blocked past its 1 s limit ends within 2 s of its
+/// start: a reply any later fails the connection's read.
+#[test]
+fn a_request_blocked_past_request_timeout_answers_504_at_the_limit() {
+    let project = Project::new("request-timeout-blocked", &[("app/Index.sharp", SLEEPING)]);
+    project
+        .write("mago.toml", "[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[server]\nrequest-timeout = 1\n");
+    project.compile();
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    let mut stream = server.connection();
+    stream.set_read_timeout(Some(Duration::from_secs(2))).expect("a read timeout");
+
+    let blocked = request(&mut stream, "GET", "/?sleep", &[], &[]);
+    let next = request(&mut stream, "GET", "/", &[], &[]);
+
+    assert_eq!((blocked.status, next.status, next.body.as_str()), (504, 200, "Hello"));
+    assert!(
+        server.writes_to_stderr("Maximum execution time of 1 second exceeded"),
+        "{}",
+        server.stderr.lock().expect("the stderr buffer")
+    );
+}
+
 #[test]
 fn set_time_limit_changes_nothing_in_php_http() {
     let project = project_serving_with("time-limit", "");
