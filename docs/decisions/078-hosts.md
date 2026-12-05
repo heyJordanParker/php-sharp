@@ -1,5 +1,7 @@
 # 78. Hosts
 
+Superseded in part by [decision 101](101-php-http.md): PHP#'s hosts are the CLI and php-http, and php-http starts a new app in each worker when it takes a new compile.
+
 ## Decision
 
 Each lifetime means the same thing under every host: the CLI, php-http, FrankenPHP in and outside worker mode, and Laravel Octane.

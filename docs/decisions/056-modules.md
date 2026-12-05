@@ -1,5 +1,7 @@
 # 56. Modules
 
+Superseded in part by [decision 101](101-php-http.md): PHP#'s hosts are the CLI and php-http, and php-http starts a new app in each worker when it takes a new compile.
+
 Superseded in part by [decision 78](078-hosts.md): a host starts and ends each scope with the standard library's `Scope.run`, and PHP# ships no `php-sharp/laravel` adapter, which this decision first named. Any framework's container can ask PHP#'s container for a PHP# class through PSR-11, as [spec section 32](../spec.md#32-modules) says. A `singleton` and a static live as long as the app runs, which is one request under FrankenPHP outside worker mode and many under a long-running worker.
 
 ## Decision
