@@ -6015,7 +6015,7 @@ mod tests {
         )]);
         let mut service = make_service(&db);
         service.analyze().expect("the analysis runs");
-        let registry = service.plugin_registry.clone();
+        let registry = Arc::clone(&service.plugin_registry);
         service.analyze_with_hosts(registry, b"hosts".to_vec(), &CanonicalFolders::default()).expect("the hosts run");
         let store = tempfile::tempdir().unwrap();
         let objects = Objects::at(store.path());
@@ -6028,7 +6028,7 @@ mod tests {
             objects.read_blob(tree.get(HOSTED).expect("the tree holds the hosts' state").1).expect("the hosts read");
         let hosted = &hosted[b"keyhosts".len()..];
 
-        let tables = [&state[b"key".len()..], &references[..], hosted].map(|blob| {
+        let tables = [&state[b"key".len()..], &*references, hosted].map(|blob| {
             bincode::serde::decode_from_slice::<Vec<Word>, _>(blob, bincode::config::standard())
                 .expect("the blob's table decodes")
                 .0
@@ -6065,7 +6065,7 @@ mod tests {
         ]);
         let mut service = make_service(&db);
         service.analyze().expect("the analysis runs");
-        let registry = service.plugin_registry.clone();
+        let registry = Arc::clone(&service.plugin_registry);
         service.analyze_with_hosts(registry, b"hosts".to_vec(), &CanonicalFolders::default()).expect("the hosts run");
         let store = tempfile::tempdir().unwrap();
         let objects = Objects::at(store.path());
