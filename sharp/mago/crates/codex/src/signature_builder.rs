@@ -1,5 +1,12 @@
+use std::hash::BuildHasher;
+use std::hash::Hash;
+use std::hash::Hasher;
+
+use foldhash::fast::FixedState;
+use foldhash::fast::FoldHasher;
 use mago_fingerprint::FingerprintOptions;
 use mago_fingerprint::Fingerprintable;
+use mago_fingerprint::modifier::fingerprint_modifiers;
 use mago_names::ResolvedNames;
 use mago_names::binding::php_method_name;
 use mago_names::binding::php_operator_name;
@@ -99,6 +106,18 @@ impl<'arena> SignatureBuilder<'arena> {
 
         DefSignatureNode::new(atom_name, is_function, hash, signature_hash)
     }
+
+    /// The `header_hash` of a class-like, the hash of the parts of its header `write` puts into the hasher, each
+    /// fingerprinted as its whole fingerprint takes it, without its members.
+    fn header_hash(
+        &self,
+        write: impl FnOnce(&mut FoldHasher, &ResolvedNames<'arena>, &FingerprintOptions<'arena>),
+    ) -> u64 {
+        let mut hasher = FixedState::default().build_hasher();
+        write(&mut hasher, self.resolved_names, &self.sig_only_options);
+
+        hasher.finish()
+    }
 }
 
 impl<'ast, 'arena> MutWalker<'ast, 'arena, ()> for SignatureBuilder<'arena> {
@@ -106,8 +125,21 @@ impl<'ast, 'arena> MutWalker<'ast, 'arena, ()> for SignatureBuilder<'arena> {
         let name = self.resolved_names.get(&class.name);
         let hash = class.fingerprint(self.resolved_names, &self.fingerprint_options);
         let signature_hash = class.fingerprint(self.resolved_names, &self.sig_only_options);
+        let header_hash = self.header_hash(|hasher, names, options| {
+            "class".hash(hasher);
+            for attribute_list in &class.attribute_lists {
+                attribute_list.fingerprint_with_hasher(hasher, names, options);
+            }
+            fingerprint_modifiers(class.modifiers.iter(), hasher, names, options);
+            class.name.fingerprint_with_hasher(hasher, names, options);
+            class.type_parameters.fingerprint_with_hasher(hasher, names, options);
+            class.extends.fingerprint_with_hasher(hasher, names, options);
+            class.implements.fingerprint_with_hasher(hasher, names, options);
+            class.inheritance.fingerprint_with_hasher(hasher, names, options);
+        });
 
-        let node = self.create_node(name, false, false, false, hash, signature_hash);
+        let node =
+            DefSignatureNode { header_hash, ..self.create_node(name, false, false, false, hash, signature_hash) };
         self.class_stack.push(node);
     }
 
@@ -121,8 +153,21 @@ impl<'ast, 'arena> MutWalker<'ast, 'arena, ()> for SignatureBuilder<'arena> {
         let name = self.resolved_names.get(&interface.name);
         let hash = interface.fingerprint(self.resolved_names, &self.fingerprint_options);
         let signature_hash = interface.fingerprint(self.resolved_names, &self.sig_only_options);
+        let header_hash = self.header_hash(|hasher, names, options| {
+            "interface".hash(hasher);
+            fingerprint_modifiers(interface.modifiers.iter(), hasher, names, options);
+            interface.sealed.is_some().hash(hasher);
+            for attribute_list in &interface.attribute_lists {
+                attribute_list.fingerprint_with_hasher(hasher, names, options);
+            }
+            interface.name.fingerprint_with_hasher(hasher, names, options);
+            interface.type_parameters.fingerprint_with_hasher(hasher, names, options);
+            interface.extends.fingerprint_with_hasher(hasher, names, options);
+            interface.inheritance.fingerprint_with_hasher(hasher, names, options);
+        });
 
-        let node = self.create_node(name, false, false, false, hash, signature_hash);
+        let node =
+            DefSignatureNode { header_hash, ..self.create_node(name, false, false, false, hash, signature_hash) };
         self.class_stack.push(node);
     }
 
@@ -136,8 +181,16 @@ impl<'ast, 'arena> MutWalker<'ast, 'arena, ()> for SignatureBuilder<'arena> {
         let name = self.resolved_names.get(&r#trait.name);
         let hash = r#trait.fingerprint(self.resolved_names, &self.fingerprint_options);
         let signature_hash = r#trait.fingerprint(self.resolved_names, &self.sig_only_options);
+        let header_hash = self.header_hash(|hasher, names, options| {
+            "trait".hash(hasher);
+            for attribute_list in &r#trait.attribute_lists {
+                attribute_list.fingerprint_with_hasher(hasher, names, options);
+            }
+            r#trait.name.fingerprint_with_hasher(hasher, names, options);
+        });
 
-        let node = self.create_node(name, false, false, false, hash, signature_hash);
+        let node =
+            DefSignatureNode { header_hash, ..self.create_node(name, false, false, false, hash, signature_hash) };
         self.class_stack.push(node);
     }
 
@@ -151,8 +204,19 @@ impl<'ast, 'arena> MutWalker<'ast, 'arena, ()> for SignatureBuilder<'arena> {
         let name = self.resolved_names.get(&r#enum.name);
         let hash = r#enum.fingerprint(self.resolved_names, &self.fingerprint_options);
         let signature_hash = r#enum.fingerprint(self.resolved_names, &self.sig_only_options);
+        let header_hash = self.header_hash(|hasher, names, options| {
+            "enum".hash(hasher);
+            for attribute_list in &r#enum.attribute_lists {
+                attribute_list.fingerprint_with_hasher(hasher, names, options);
+            }
+            r#enum.name.fingerprint_with_hasher(hasher, names, options);
+            r#enum.backing_type_hint.fingerprint_with_hasher(hasher, names, options);
+            r#enum.inheritance.fingerprint_with_hasher(hasher, names, options);
+            r#enum.implements.fingerprint_with_hasher(hasher, names, options);
+        });
 
-        let node = self.create_node(name, false, false, false, hash, signature_hash);
+        let node =
+            DefSignatureNode { header_hash, ..self.create_node(name, false, false, false, hash, signature_hash) };
         self.class_stack.push(node);
     }
 

@@ -1954,7 +1954,7 @@ impl IncrementalAnalysisService {
                         declarations.insert(symbol, (*file_id, hash));
                     }
                 };
-                declare((node.name, empty_word()), node.signature_hash);
+                declare((node.name, empty_word()), node.header_hash);
                 for child in &node.children {
                     declare((node.name, super::member_key(&self.codebase, node.name, child)), child.signature_hash);
                 }

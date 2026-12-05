@@ -6526,3 +6526,176 @@ fn a_corrected_codex_clears_the_refusal_incrementally() {
     assert!(printed(&refused).contains(&other_sources_refusal()), "{}", printed(&refused));
     compile_succeeds(root);
 }
+
+/// A project of `files` under `app/` and `tests/`, whose `tests/` folder is `autoload-dev`.
+fn members_project(files: &[(&str, &str)]) -> tempfile::TempDir {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write(
+        root,
+        "mago.toml",
+        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\", \"tests\"]\nincludes = [\"vendor\"]\n",
+    );
+    write(
+        root,
+        "composer.json",
+        "{\"type\": \"library\", \"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}, \"autoload-dev\": {\"psr-4\": {\"Tests\\\\\": \"tests/\"}}}\n",
+    );
+    write(root, "composer.lock", "{}\n");
+    for (name, contents) in files {
+        write(root, name, contents);
+    }
+    directory
+}
+
+/// How many files `mago compile` in `root` lowered again, from its `lowered <n> again` line at the debug level.
+fn lowered_again(root: &Path) -> usize {
+    let output = process::output(command(root, "never").env("MAGO_LOG", "debug")).unwrap();
+    assert!(output.status.success(), "{}", printed(&output));
+
+    logged(&output)
+        .iter()
+        .find_map(|line| line.split(", lowered ").nth(1)?.split(' ').next()?.parse().ok())
+        .unwrap_or_else(|| panic!("no `lowered <n> again` line: {}", printed(&output)))
+}
+
+/// `App.Shared.Runtime`'s `LiveRuntime`, which `app/Module.sharp` binds and a test unit names, gains an `internal`
+/// method nothing reads, so the compile lowers again only `app/Shared/LiveRuntime.sharp`.
+#[test]
+fn a_member_no_file_reads_lowers_only_its_own_file() {
+    let live =
+        |members: &str| format!("namespace App.Shared;\n\npublic class LiveRuntime : Runtime\n{{\n{members}}}\n");
+    let directory = members_project(&[
+        ("app/Shared/Runtime.sharp", "namespace App.Shared;\n\npublic interface Runtime\n{\n}\n"),
+        ("app/Shared/LiveRuntime.sharp", &live("")),
+        (
+            "app/Module.sharp",
+            "namespace App;\n\nimport App.Shared.Runtime;\nimport App.Shared.LiveRuntime;\n\nmodule\n{\n    singleton Runtime = LiveRuntime;\n}\n",
+        ),
+        (
+            "tests/lib/Names.sharp",
+            "namespace App.Testing.Lib;\n\nimport App.Shared.LiveRuntime;\n\npublic class Names\n{\n    public static string runtime() => typeof(LiveRuntime);\n\n    public void main()\n    {\n        Names.runtime();\n    }\n}\n",
+        ),
+    ]);
+    let root = directory.path();
+    lowered_again(root);
+
+    write(root, "app/Shared/LiveRuntime.sharp", &live("    internal int size() => 1;\n"));
+
+    assert_eq!(lowered_again(root), 1);
+}
+
+/// Compiles `files`, writes `edited` at `path`, and gives the issue lines of the compile after it.
+fn refused_after_an_edit(files: &[(&str, &str)], path: &str, edited: &str) -> Vec<String> {
+    let directory = members_project(files);
+    let root = directory.path();
+    compile_succeeds(root);
+    write(root, path, edited);
+
+    issue_lines(&process::output(command(root, "never").env("MAGO_REPORTING_FORMAT", "emacs")).unwrap())
+}
+
+/// A method added to `App.Shape` lowers again `App.Square`, which implements it, and the compile refuses it.
+#[test]
+fn a_method_added_to_an_interface_refuses_a_class_that_implements_it() {
+    let shape = "namespace App;\n\npublic interface Shape\n{\n    int sides();\n}\n";
+    let refused = refused_after_an_edit(
+        &[
+            ("app/Shape.sharp", shape),
+            ("app/Square.sharp", "namespace App;\n\npublic class Square : Shape\n{\n    public int sides() => 4;\n}\n"),
+            (
+                "tests/Main.sharp",
+                "namespace App.Testing;\n\nimport App.Square;\n\npublic class Main\n{\n    public void main()\n    {\n        new Square().sides();\n    }\n}\n",
+            ),
+        ],
+        "app/Shape.sharp",
+        &shape.replace("    int sides();\n", "    int sides();\n\n    string name();\n"),
+    );
+
+    assert!(refused.iter().any(|line| line.starts_with("app/Square.sharp:")), "{refused:?}");
+}
+
+/// An abstract method added to `App.Shape` lowers again `App.Square`, a concrete child, and the compile refuses it.
+#[test]
+fn an_abstract_method_added_to_a_parent_refuses_a_concrete_child() {
+    let shape = "namespace App;\n\npublic abstract class Shape\n{\n    public abstract int sides();\n}\n";
+    let refused = refused_after_an_edit(
+        &[
+            ("app/Shape.sharp", shape),
+            (
+                "app/Square.sharp",
+                "namespace App;\n\npublic class Square : Shape\n{\n    public override int sides() => 4;\n}\n",
+            ),
+            (
+                "tests/Main.sharp",
+                "namespace App.Testing;\n\nimport App.Square;\n\npublic class Main\n{\n    public void main()\n    {\n        new Square().sides();\n    }\n}\n",
+            ),
+        ],
+        "app/Shape.sharp",
+        &shape.replace(
+            "    public abstract int sides();\n",
+            "    public abstract int sides();\n\n    public abstract string name();\n",
+        ),
+    );
+
+    assert!(refused.iter().any(|line| line.starts_with("app/Square.sharp:")), "{refused:?}");
+}
+
+/// A parameter of `App.Scale::times` that changes from `int` to `string` lowers again its caller, which the compile
+/// refuses for the `int` it passes.
+#[test]
+fn a_changed_parameter_type_of_a_method_refuses_its_caller() {
+    let scale = "namespace App;\n\npublic class Scale\n{\n    public static int times(int by) => 2;\n}\n";
+    let refused = refused_after_an_edit(
+        &[
+            ("app/Scale.sharp", scale),
+            (
+                "tests/Main.sharp",
+                "namespace App.Testing;\n\nimport App.Scale;\n\npublic class Main\n{\n    public void main()\n    {\n        Scale.times(3);\n    }\n}\n",
+            ),
+        ],
+        "app/Scale.sharp",
+        &scale.replace("int by", "string by"),
+    );
+
+    assert!(refused.iter().any(|line| line.starts_with("tests/Main.sharp:")), "{refused:?}");
+}
+
+/// A case added to `App.Size` lowers again a `match` over it with no default arm, which the compile refuses.
+#[test]
+fn a_case_added_to_an_enum_refuses_a_match_over_it() {
+    let size = "namespace App;\n\npublic enum Size\n{\n    case Small;\n    case Large;\n}\n";
+    let refused = refused_after_an_edit(
+        &[
+            ("app/Size.sharp", size),
+            (
+                "tests/Main.sharp",
+                "namespace App.Testing;\n\nimport App.Size;\n\npublic class Main\n{\n    public static int width(Size size) => match (size) {\n        Size.Small => 1,\n        Size.Large => 2,\n    };\n\n    public void main()\n    {\n        Main.width(Size.Small);\n    }\n}\n",
+            ),
+        ],
+        "app/Size.sharp",
+        &size.replace("    case Large;\n", "    case Large;\n    case Huge;\n"),
+    );
+
+    assert!(refused.iter().any(|line| line.starts_with("tests/Main.sharp:")), "{refused:?}");
+}
+
+/// A parameter added to `App.Money`'s constructor lowers again a `new` of the class with the old arguments, which the
+/// compile refuses.
+#[test]
+fn a_parameter_added_to_a_constructor_refuses_a_new_of_the_class() {
+    let money = "namespace App;\n\npublic class Money\n{\n    public Money(public int cents { get; }) { }\n}\n";
+    let refused = refused_after_an_edit(
+        &[
+            ("app/Money.sharp", money),
+            (
+                "tests/Main.sharp",
+                "namespace App.Testing;\n\nimport App.Money;\n\npublic class Main\n{\n    public void main()\n    {\n        new Money(3).cents;\n    }\n}\n",
+            ),
+        ],
+        "app/Money.sharp",
+        &money.replace("public int cents { get; })", "public int cents { get; }, public string currency { get; })"),
+    );
+
+    assert!(refused.iter().any(|line| line.starts_with("tests/Main.sharp:")), "{refused:?}");
+}

@@ -26,14 +26,19 @@ pub struct DefSignatureNode {
     /// (signature_hash unchanged), dependents are not invalidated — only the changed
     /// file itself is re-analyzed.
     pub signature_hash: u64,
+
+    /// A class-like's fingerprint without its members: its name, kind, modifiers, attributes, type parameters,
+    /// `extends` and `implements`, which a read of the class-like alone takes, so a member added or changed leaves it.
+    /// Every other node's is its `signature_hash`.
+    pub header_hash: u64,
 }
 
 impl DefSignatureNode {
-    /// Creates a new `DefSignatureNode` with the given parameters.
+    /// Creates a new `DefSignatureNode` with the given parameters, whose `header_hash` is its `signature_hash`.
     #[inline]
     #[must_use]
     pub fn new(name: Word, is_function: bool, hash: u64, signature_hash: u64) -> Self {
-        Self { name, is_function, children: Vec::new(), hash, signature_hash }
+        Self { name, is_function, children: Vec::new(), hash, signature_hash, header_hash: signature_hash }
     }
 }
 
