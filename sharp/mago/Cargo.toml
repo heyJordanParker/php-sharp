@@ -480,15 +480,6 @@ opt-level = 3
 [profile.test-run.package.zstd-sys]
 opt-level = 3
 
-# The converter and the formatter build at opt-level 1 in test-run, as `mago compile`, the one command SPEED counts,
-# runs neither. Their code generation was the test-run build's sixth and seventh largest, 28.5 s and 26.5 s of the
-# Mac Studio's build, at 93 % and 87 % codegen (#1758). The release profile keeps opt-level 3 for both.
-[profile.test-run.package.mago-converter]
-opt-level = 1
-
-[profile.test-run.package.mago-formatter]
-opt-level = 1
-
 [profile.release.package.zstd-sys]
 opt-level = 3
 
