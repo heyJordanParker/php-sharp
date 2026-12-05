@@ -823,14 +823,18 @@ fn source_listing(folder: &Path) -> Result<Vec<u8>, DatabaseError> {
         let entry = entry.map_err(|error| DatabaseError::io(IOAction::WalkFolder, folder, error))?;
         let mut name = entry.file_name().into_encoded_bytes();
         let source = name.len() > b".sharp".len() && name.ends_with(b".sharp");
-        // A link whose target is gone, or a file deleted since the folder was read, is neither, as the loader and the
-        // engine skip it.
-        let Ok(metadata) = std::fs::metadata(entry.path()) else {
-            continue;
+        // The folder's read gives each entry's type, and a link's is its target's. A link whose target is gone is neither,
+        // as the loader and the engine skip it.
+        let kind = match entry.file_type() {
+            Ok(kind) if !kind.is_symlink() => kind,
+            _ => match std::fs::metadata(entry.path()) {
+                Ok(metadata) => metadata.file_type(),
+                Err(_) => continue,
+            },
         };
-        if source && metadata.is_file() {
+        if source && !kind.is_dir() {
             names.push(name);
-        } else if metadata.is_dir() && name.first().is_some_and(u8::is_ascii_uppercase) {
+        } else if kind.is_dir() && name.first().is_some_and(u8::is_ascii_uppercase) {
             name.push(b'/');
             names.push(name);
         }

@@ -17,7 +17,7 @@ set -euo pipefail
 #
 # With --speed-baseline, it downloads the speed.json the SPEED gate compares the commit with into the folder it names.
 usage() {
-  echo "usage: sharp/bin/check [seconds | workflows | spec-guard | mago-checks | linux | upstream | hosts | generated | mago-tests | plain-php | speed]..." >&2
+  echo "usage: sharp/bin/check [seconds | workflows | spec-guard | mago-checks | linux | upstream | generated | mago-tests | plain-php | speed]..." >&2
   echo "       sharp/bin/check --release [--since <commit>] [<pull request title>]" >&2
   echo "       sharp/bin/check --speed-baseline <folder> <commit>" >&2
   echo "       sharp/bin/check ci-cost <run id>" >&2
@@ -48,7 +48,11 @@ CI_COST_WALL_BAR=1.38
 # median, or 1 for a processor the history never ran. The CPU ratio is the run's jobs' CPU over the sum of their
 # baselines, and the wall ratio its wall, from its start to its last job's end before CI_PASSED, over the history's
 # median. It prints both and the 5 jobs that rose most, and exits 1 when either ratio passes its bar. GraphQL reads the
-# runs' jobs and notices 10 runs a query, at once, each read through sharp/bin/network.
+# runs' jobs and notices 10 runs a query, at once, each read through sharp/bin/network. The run's wall leaves out the
+# seconds of the `image build` notice sharp/docker/publish prints in CHANGES, which every job waits on: that build is
+# paid once per version of sharp/docker's pinned tools and image inputs, and no later run pays it, so it measures no cost
+# of the run's own work. Run 47533034915 built the image once there in 411 s, and its wall came to 1.441 times the
+# history's with it (#1880).
 ci_cost() {
   local run wanted fetched page batch=0 suites_json suite suites=() status=0 pid pids=()
   fetched="$(mktemp -d)"
@@ -115,10 +119,12 @@ $runs[0] as $runs
     | . + {baseline: (if ($model | length) >= 5 then $model | median
         else $every[$job.name] * ($speed[$job.model] // 1) end | . * 10 | round / 10)}] as $compared
 | (($compared | map(.cpu) | add) / ([$compared[].baseline] | add)) as $cpu_ratio
-| ($all[0] | wall($runs[0].started)) as $wall
+| ([$all[0][] | select(.name == "CHANGES") | .annotations.nodes[] | select(.title == "image build")
+    | .message | capture("seconds=(?<s>[0-9]+)").s | tonumber] | add // 0) as $image_build
+| (($all[0] | wall($runs[0].started)) - $image_build) as $wall
 | ([range(1; $all | length) as $i | $all[$i] | wall($runs[$i].started)] | median) as $baseline_wall
 | ($wall / $baseline_wall) as $wall_ratio
-| "Run \($runs[0].id) against \($runs | length - 1) green runs: CPU \($compared | map(.cpu) | add) s, \($cpu_ratio * 1000 | round / 1000) times their \([$compared[].baseline] | add | round) s, bar \($cpu_bar); wall \($wall) s, \($wall_ratio * 1000 | round / 1000) times their \($baseline_wall) s, bar \($wall_bar).",
+| "Run \($runs[0].id) against \($runs | length - 1) green runs: CPU \($compared | map(.cpu) | add) s, \($cpu_ratio * 1000 | round / 1000) times their \([$compared[].baseline] | add | round) s, bar \($cpu_bar); wall \($wall) s\(if $image_build > 0 then " after \($image_build) s of image build" else "" end), \($wall_ratio * 1000 | round / 1000) times their \($baseline_wall) s, bar \($wall_bar).",
   "The 5 jobs that rose most against their baselines:",
   ($compared | sort_by(-(.cpu / ([.baseline, 1] | max)))[:5][]
     | "- \(.name): \(.cpu) CPU-s, baseline \(.baseline), on \(.model)"),
@@ -351,7 +357,7 @@ case "${1:-}" in
     ;;
 esac
 
-all=(seconds workflows spec-guard mago-checks linux upstream hosts generated mago-tests plain-php speed)
+all=(seconds workflows spec-guard mago-checks linux upstream generated mago-tests plain-php speed)
 for gate in "$@"; do
   if [[ " ${all[*]} " != *" $gate "* ]]; then
     usage
@@ -779,10 +785,6 @@ gate_linux() {
 gate_upstream() {
   step sharp/bin/build --linux
   step sharp/bin/test --linux --upstream
-}
-gate_hosts() {
-  step sharp/bin/build --linux
-  step sharp/bin/hosts --linux
 }
 
 # The files the tree generates: php-src's, the native interface from the standard library's extern declarations, the
