@@ -67,16 +67,18 @@ def entry_for(issue: str) -> str | None:
     return None
 
 
-def require_fresh_ruling(issue: str) -> None:
+def require_fresh_ruling(issue: str, within: int = 70) -> None:
     """A dispatch follows its issue's ruling in intake (SKILL.md section 5): twice on 12-02 the ruling's Edit and the
-    dispatch went out in one batch of calls, the gate refused the Edit, and the lane got the dispatch with no ruling."""
+    dispatch went out in one batch of calls, the gate refused the Edit, and the lane got the dispatch with no ruling.
+    A brief follows its ruling too, within 20 minutes: on 12-05 #1843's whole new brief was posted while the Edit that
+    held its ruling failed, so the brief went out on no record."""
     entry = entry_for(issue) or ""
     now = datetime.datetime.now(datetime.timezone.utc)
     minutes = now.hour * 60 + now.minute
     ages = [(minutes - (int(hour) * 60 + int(tens) * 10)) % 1440 for hour, tens in re.findall(r"\bruling (\d\d):(\d)x\b", entry)]
-    if not any(age < 70 for age in ages):
-        deny(f"#{issue} has no ruling box stamped in the last hour in its intake entry. Write the ruling on what its lane "
-             "returned, in a call of its own, then dispatch.")
+    if not any(age < within for age in ages):
+        deny(f"#{issue} has no ruling box stamped in the last {within - 10} minutes in its intake entry. Write the "
+             "ruling first, in a call of its own, then post or dispatch.")
 
 
 def in_progress(text: str) -> int:
@@ -591,6 +593,7 @@ def check(event: dict, verb: str, issue: str | None, text: str) -> None:
         if research_parts(issue, frozenset({issue})) >= RESEARCH:
             deny(f"#{issue} already holds {RESEARCH} research briefs since its last Agent Brief, counting the issues it "
                  "continues. Brief the change its parts located as a whole `## Agent Brief` (TRIAGE.md).")
+        require_fresh_ruling(issue, 30)
         return
     if verb == "create":
         deny("A new issue is filed needs-triage. Brief it once its intake entry in ~/.claude/orchestrate/php-sharp/intake.md has every box checked (TRIAGE.md).")
@@ -608,6 +611,7 @@ def check(event: dict, verb: str, issue: str | None, text: str) -> None:
              + (" `- [x] built on:` names each PHP extension, library or engine mechanism the design uses or keeps, against "
                 "the Rust, C or C++ library that does the same job, and why the one chosen serves PHP# better."
                 if "built on" in missing else ""))
+    require_fresh_ruling(issue, 30)
     require_tested_paths(issue, text)
     require_request(issue, entry, lines)
     require_listed_precedent(issue, lines)
