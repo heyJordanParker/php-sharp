@@ -1170,10 +1170,11 @@ fn pipelined_requests_are_answered_in_order() {
     assert!(second.body.starts_with("name: two\n"), "{}", second.body);
 }
 
-/// With every other worker held by a `finish` request, the first connection sends a `stream` request, which runs 1 s,
-/// and its next request in one write. The second connection sends its request once the stream's head arrives, so it
-/// waits while its request is ready, and the free worker serves it before the first connection's second request: each
-/// is a `settings` request, which prints how many requests the worker that ran it has served.
+/// With every other worker held by a `hold` request, which outlasts the test, the first connection sends a `stream`
+/// request, which runs 1 s, and its next request in one write. The second connection sends its request once the
+/// stream's head arrives, so it waits while its request is ready, and the free worker serves it before the first
+/// connection's second request: each is a `settings` request, which prints how many requests the worker that ran it
+/// has served.
 #[test]
 fn a_connection_with_its_next_request_waiting_lets_another_connection_go_first() {
     let server = Server::start();
@@ -1182,8 +1183,8 @@ fn a_connection_with_its_next_request_waiting_lets_another_connection_go_first()
     let busy: Vec<_> = (1..workers)
         .map(|_| {
             let mut stream = server.connection();
-            let finished = request(&mut stream, "GET", "/?do=finish", &[], &[]);
-            assert_eq!(finished.body, "body");
+            let held = request(&mut stream, "GET", "/?do=hold", &[], &[]);
+            assert_eq!(held.body, "body");
             stream
         })
         .collect();
