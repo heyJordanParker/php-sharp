@@ -3,7 +3,7 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: sharp/bin/test [--linux] [--no-build] [--census] [--spec] [--differential] [--phpunit] [--shard <i>/<n> | paths...]" >&2
+  echo "usage: sharp/bin/test [--linux] [--no-build] [--test-run] [--census] [--spec] [--differential] [--phpunit] [--shard <i>/<n> | paths...]" >&2
   echo "       sharp/bin/test [--linux] [--no-build] --bless paths..." >&2
   echo "       sharp/bin/test [--linux] [--no-build] --upstream" >&2
   echo "       sharp/bin/test [--linux] [--no-build] --mago [--shard <i>/<n>]" >&2
@@ -21,6 +21,9 @@ linux=false
 # --no-build runs on the mago and the test binaries an earlier sharp/bin/build-mago made, as CI's suites run on their
 # build job's, and builds nothing but the tests --cargo-built adds, which cargo compiles as they run.
 build=true
+# --test-run runs the PHP# suite, its checks and the examples on the mago of the test-run profile, test-run/mago, which
+# behaves as the release users run, as CI's LINUX runs the one MAGO_CHECKS built. Without it they run the dev build's.
+test_run=false
 census=false
 spec=false
 differential=false
@@ -41,6 +44,7 @@ for ((a = 0; a < ${#args[@]}; a++)); do
   case "$arg" in
     --linux) linux=true; continue ;;
     --no-build) build=false ;;
+    --test-run) test_run=true ;;
     --shard) a=$((a + 1)); shard="${args[a]:-}"; container_command+=(--shard "$shard"); continue ;;
     --census) census=true ;;
     --spec) spec=true ;;
@@ -1248,13 +1252,19 @@ fi
 # The PHP# suite, its checks and the examples run mago alone, which a run of the workspace's tests built with them. A run
 # of 4 .phpt files built every test binary for 2h31m on 11-25, and held the build folder's lock from another lane's
 # cargo test for 61 minutes (#847).
-if $build && ! $mago; then
+if $build && $test_run; then
+  part "sharp/bin/build-mago --test-run"
+  "$root/sharp/bin/build-mago" --test-run --quiet
+elif $build && ! $mago; then
   part "sharp/bin/build-mago --bin"
   "$root/sharp/bin/build-mago" --bin --quiet
 fi
 # The binary's path has a name of its own, so $mago stays the --mago flag add_cargo_tests reads after the pool's units
 # are added: staging run 47064426710 ran the path as that flag's test, which failed, and added no cargo-built unit (#1548).
 mago_executable="$build_dir/mago/debug/mago"
+if $test_run; then
+  mago_executable="$build_dir/mago/test-run/mago"
+fi
 if [[ ! -x $mago_executable ]]; then
   echo "$mago_executable is missing. Run sharp/bin/build-mago first." >&2
   exit 1
