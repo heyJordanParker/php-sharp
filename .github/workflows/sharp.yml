@@ -524,6 +524,12 @@ jobs:
           MAGO_ENGINE: ${{ github.workspace }}/sharp/build/linux-x86_64-engine/install
           MAGO_REPORTING_FORMAT: github
         run: sharp/bin/check mago-checks
+      - name: Upload cargo's timings of the test-run build
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-run-timings
+          path: sharp/build/linux-x86_64/mago/cargo-timings/
       - name: Upload the test-run mago for PLAIN_PHP and SPEED
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
