@@ -4830,14 +4830,19 @@ fn compile_names_the_app_module_that_binds_the_dispatcher() {
 }
 
 /// Spec section 32: a class's services come from the modules of its namespace and of each namespace above it, wherever
-/// its file is, so the listener table records each base module's file under the namespace it serves, and each
-/// environment module's under that namespace and its environment's name, for the engine to read by namespace.
+/// its file is, so the listener table records each base module's class under the namespace it serves, and each
+/// environment module's under that namespace and its environment's name, for the engine to load by namespace.
 #[test]
 fn compile_records_each_module_under_the_namespace_it_serves() {
     let directory = lawful_project(&[
-        ("app/Module.sharp", "namespace App;\n\nmodule\n{\n}\n"),
-        ("app/Shop/Module.sharp", "namespace App.Shop;\n\nmodule\n{\n}\n"),
-        ("app/Shop/Module.Production.sharp", "namespace App.Shop;\n\nmodule : App.Shop\n{\n}\n"),
+        ("app/Ledger.sharp", "namespace App;\n\npublic class Ledger\n{\n}\n"),
+        ("app/Module.sharp", "namespace App;\n\nmodule\n{\n    transient Ledger = Ledger;\n}\n"),
+        ("app/Shop/Cart.sharp", "namespace App.Shop;\n\npublic class Cart\n{\n}\n"),
+        ("app/Shop/Module.sharp", "namespace App.Shop;\n\nmodule\n{\n    transient Cart = Cart;\n}\n"),
+        (
+            "app/Shop/Module.Production.sharp",
+            "namespace App.Shop;\n\nmodule : App.Shop\n{\n    singleton Cart = Cart;\n}\n",
+        ),
     ]);
     let root = directory.path();
 
@@ -4845,9 +4850,9 @@ fn compile_records_each_module_under_the_namespace_it_serves() {
     assert_eq!(
         registry(root)["modules"],
         json!({
-            "app": ["app/Module.sharp"],
-            "app\\shop": ["app/Shop/Module.sharp"],
-            "app\\shop Production": ["app/Shop/Module.Production.sharp"],
+            "app": ["App\\Module"],
+            "app\\shop": ["App\\Shop\\Module"],
+            "app\\shop Production": ["App\\Shop\\Module«Production»"],
         })
     );
 }
@@ -4862,10 +4867,11 @@ fn compile_records_a_module_of_the_standard_library_s_package_under_its_own_name
     write(root, "composer.json", "{\"name\": \"heyjordanparker/php-sharp-composer\"}\n");
     write(root, "mago.toml", "[source]\npaths = [\"src\", \"library\"]\nextensions = [\"sharp\"]\n");
     write(root, "library/Sharp/Module.sharp", "namespace Sharp;\n\nmodule\n{\n}\n");
-    write(root, "src/App/Module.sharp", "namespace App;\n\nmodule\n{\n}\n");
+    write(root, "src/App/Ledger.sharp", "namespace App;\n\npublic class Ledger\n{\n}\n");
+    write(root, "src/App/Module.sharp", "namespace App;\n\nmodule\n{\n    transient Ledger = Ledger;\n}\n");
 
     compile_succeeds(root);
-    assert_eq!(registry(root)["modules"], json!({"app": ["src/App/Module.sharp"]}));
+    assert_eq!(registry(root)["modules"], json!({"app": ["App\\Module"]}));
 }
 
 /// The standard library's own package keeps a plain `current` folder, no generation, so a compile of it with nothing

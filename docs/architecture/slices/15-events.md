@@ -53,7 +53,7 @@ Built and tested. #118, #124 and #102 merged into master and then into this bran
 - `emit` hands the event and one function per listener to the app's `Sharp.Dispatcher`, whoever emits (decision 5). Each function takes the event and creates its listener's object through the container when it runs (ruling 2). `ImmediateDispatcher` is the standard library's binding.
 - `Sharp\Internal\listen` and `Sharp\Listening`, the engine half of `Events.on<T>`, tested from plain PHP.
 - The table's inputs and the development check (ruling 5). `mago compile` writes the table in every project with a PHP# file.
-- The container runs a module file in a symbol table of its own, which ended the tracing-JIT leak the first version of this note named as a risk.
+- The container runs no module file: it loads a module's class through the autoloaders and calls its static `bindings()`, so no calling frame gets a symbol table, the tracing-JIT leak the first version of this note named as a risk.
 - The harness's `extern event JobFailed uses none;` and `RowImported`, so `listeners` left `sharp/baseline/spec/`.
 - Ruling 3: no implementation of `Sharp\Dispatcher::dispatch` is held to its declaration, and `dispatch` declares `uses Events`, so a call of it has the effect `emit` has.
 - "Code without a body allows it with `uses Events`", which #118 built, now has a section 15 test.
@@ -170,7 +170,7 @@ The table, as `mago compile` writes it:
 "tags": {
 },
 "modules": {
-"app": ["app/Module.sharp"]
+"app": ["App\\Module"]
 }}
 ```
 
