@@ -1016,6 +1016,43 @@ fn a_flush_sends_what_the_app_wrote_before_the_request_ends() {
     assert!(ended - first_arrived >= Duration::from_millis(900), "{:?} between them", ended - first_arrived);
 }
 
+/// The longest a finished response may take to reach the client, far below the 2 s its request runs on after it.
+const FINISHED_READ: Duration = Duration::from_millis(500);
+
+/// A GET of the front controller's `finish`, which writes "body", calls `fastcgi_finish_request()`, then sleeps 2 s: the
+/// whole response arrives within FINISHED_READ, while the request runs on, and the connection answers its next request.
+#[test]
+fn a_finished_response_reaches_the_client_before_the_request_ends() {
+    let server = Server::start();
+    let mut stream = server.connection();
+    stream.set_read_timeout(Some(FINISHED_READ)).expect("a read timeout");
+
+    let finished = request(&mut stream, "GET", "/?do=finish", &[], &[]);
+    stream.set_read_timeout(Some(Duration::from_secs(60))).expect("a read timeout");
+    let next = request(&mut stream, "GET", "/?do=port", &[], &[]);
+
+    assert_eq!((finished.status, finished.body.as_str()), (200, "body"));
+    assert_eq!(next.status, 200);
+    assert!(next.body.starts_with("port: "), "{next:?}");
+}
+
+/// A GET of the front controller's `finish-twice`, which writes "body", calls `fastcgi_finish_request()`, writes
+/// "later", calls it again, and writes both results to stderr: the response holds what it wrote before the first call
+/// alone, the first call returns true, and the second false.
+#[test]
+fn a_second_finish_returns_false_and_later_writes_are_dropped() {
+    let server = Server::start();
+
+    let reply = server.get("/?do=finish-twice", &[]);
+
+    assert_eq!((reply.status, reply.body.as_str()), (200, "body"));
+    assert!(
+        server.writes_to_stderr("finished: true, then false"),
+        "{}",
+        server.stderr.lock().expect("the stderr buffer")
+    );
+}
+
 /// A response far larger than the socket's send buffer, read 64 KiB at a time, arrives whole and in order.
 #[test]
 fn a_response_larger_than_the_socket_buffer_reaches_a_slow_reader_whole() {
