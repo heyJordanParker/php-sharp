@@ -1084,6 +1084,21 @@ ini = { memory_limit = "2G" }
     }
 
     #[test]
+    fn a_heap_hard_limit_of_zero_is_refused() {
+        let (_directory, directory) = folder();
+        let configuration_file = directory.join("mago.toml");
+        write_file(&configuration_file, "[server]\nheap-hard-limit = 0\n");
+
+        let error = Configuration::load(
+            CliOverrides { config: Some(configuration_file), ..Default::default() },
+            Environment::new(),
+        )
+        .expect_err("a heap hard limit of 0 should fail to load");
+
+        assert_eq!(error.to_string(), "server `heap-hard-limit` must be greater than zero");
+    }
+
+    #[test]
     fn a_certificate_table_without_a_key_path_is_refused() {
         let (_directory, directory) = folder();
         let configuration_file = directory.join("mago.toml");

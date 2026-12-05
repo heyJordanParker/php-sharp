@@ -36,6 +36,10 @@ fn main() {
         println!("cargo:rustc-link-lib=static=mago_engine");
     }
 
+    if library.join("libphp.so").is_file() {
+        println!("cargo:rustc-link-lib=dylib=php");
+        return;
+    }
     println!("cargo:rustc-link-lib=static=php");
     // libphp.a holds every library the engine's extensions need, and system-libs names those the system provides.
     if let Ok(system) = std::fs::read_to_string(library.join("system-libs")) {
