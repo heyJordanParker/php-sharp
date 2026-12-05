@@ -410,10 +410,20 @@ def require_ruling(issue: str, comments: list) -> None:
     # owner, 12-01, "the agent makes ZERO decisions - you make ALL decisions ... YOU come up with all decisions from first
     # principles & YOUR read, not whatever the agent said". So its `read:` names a command on the code, a diff, a run or
     # the Studio, beside any comment it read.
-    reads_code = whole and re.search(
+    # The newest ruling is the one its stamp places last, wherever the entry holds it: on 12-05 #1809's 05:1x ruling sat
+    # at the top of its entry, as every entry orders its boxes, and the line at the bottom, from 04:1x, was read instead.
+    now = datetime.datetime.now(datetime.timezone.utc)
+    minutes = now.hour * 60 + now.minute
+
+    def age(line: str) -> int:
+        stamp = re.search(r"^- \[x\] ruling (\d\d):(\d)x\b", line)
+        return (minutes - (int(stamp[1]) * 60 + int(stamp[2]) * 10)) % 1440 if stamp else 1440
+
+    newest = min(whole, key=age) if whole else ""
+    reads_code = newest and re.search(
         r"`(trace |gh pr (diff|checks) |gh run |gh api repos/\S+/(commits|actions|compare)|ssh |git )",
-        whole[-1].split("read: ", 1)[-1].split("consistent: ", 1)[0])
-    if len(whole) < needed or "consistent: `" not in whole[-1] or not reads_code:
+        newest.split("read: ", 1)[-1].split("consistent: ", 1)[0])
+    if len(whole) < needed or "consistent: `" not in newest or not reads_code:
         deny(f"#{issue}'s Brief update is ruling number {needed} since its last Agent Brief, and its intake entry holds "
              f"{len(whole)} whole `- [x] ruling <comment id or HH:MM>:` boxes. Add one for this update with `read: \\`<the "
              "command you ran on the code it reaches>\\` <what it showed>` (a `trace`, `gh pr diff`, `gh run`, `git` or "
