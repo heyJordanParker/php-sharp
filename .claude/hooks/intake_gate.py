@@ -327,9 +327,7 @@ def main() -> None:
                  "criterion>, outside the brief: <each call it made, and my ruling, or none>` box in intake. Read the "
                  "diff first (SKILL.md section 5).")
         require_shippable(head)
-    # Each lane's batch holds at least two issues, so a stop on one never idles the lane (SKILL.md section 4): on 12-01
-    # every dispatch named one issue and the lanes sat idle 277 of 960 lane-minutes (retro 18:4xZ). Dispatches go
-    # through `cmod sessions send`, which the SendMessage check above never saw.
+    # Dispatches through `cmod sessions send` meet the same batch rules as SendMessage's.
     for match in re.finditer(r"\bcmod sessions send (\S+) [\"']?/implement([^\"'\n]*)", command):
         if match.group(1)[:8] in builders:
             require_dispatch(match.group(2))
@@ -352,10 +350,11 @@ def main() -> None:
 
 
 def require_dispatch(batch: str) -> None:
-    """Refuses a dispatch that breaks SKILL.md section 4's batch rules."""
-    if len(re.findall(r"#\d+@", batch)) < 2:
-        deny("A lane's batch holds at least two issues (SKILL.md section 4). Brief the lane's next issue by rank, "
-             "then dispatch both as `/implement #<a>@<HH:MM> #<b>@<HH:MM>`.")
+    """Refuses a dispatch that breaks SKILL.md section 4's batch rules. A batch of one issue goes out: on 12-05 the
+    rule of two held a ready brief from an idle lane for an hour and made a red check filler (retro 14:2xZ, findings 1
+    and 4), and the next batch is briefed before this one returns instead."""
+    if not re.findall(r"#\d+@", batch):
+        deny("A dispatch names at least one issue as `/implement #<issue>@<HH:MM>`.")
     # A dispatch names each newest comment's time written out, never a shell variable: twice on 12-02 a brief's post
     # and its dispatch shared one command, the gate refused it whole, and the next command's `$t` read no new comment,
     # so a lane got `#1472@` and `#1476@` with no brief behind them.
