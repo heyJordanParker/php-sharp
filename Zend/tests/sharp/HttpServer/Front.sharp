@@ -41,11 +41,6 @@ public class Front
             throw new RuntimeException("thrown");
         } else if (action == "fatal") {
             Php.fail("stopped", 256);
-        } else if (action == "grow") {
-            List<string> items = [];
-            while (items.count() >= 0) {
-                items.add("x");
-            }
         } else if (action == "raise") {
             Php.set("memory_limit", "256M");
             this.console.write("raised");

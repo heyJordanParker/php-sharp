@@ -1,6 +1,7 @@
 //! php-http on the PHP# suite's front controller, Zend/tests/sharp/HttpServer/Front.sharp, which sharp/bin/test compiles
-//! before it runs these, over real HTTP/1.1. `PHP_HTTP` names the php-http binary under test. Each request's `do`
-//! parameter names what the front controller does, and its scoped Visit writes "disposed" as the request's scope ends.
+//! before it runs these, over real HTTP/1.1, and over HTTPS on projects of their own. `PHP_HTTP` names the php-http
+//! binary under test. Each request's `do` parameter names what the front controller does, and its scoped Visit writes
+//! "disposed" as the request's scope ends.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -8,6 +9,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
+
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, ServerName};
 
 /// A php-http process, stopped when the test ends, and what it wrote to stderr so far.
 struct Server {
@@ -68,7 +72,8 @@ impl Server {
         });
         let line = receiver.recv_timeout(Duration::from_secs(30)).expect("php-http printed its address within 30 s");
         let line = line.expect("php-http's standard output");
-        let address = line.trim_end().strip_prefix("Now listening on: http://");
+        let url = line.trim_end().strip_prefix("Now listening on: ");
+        let address = url.and_then(|url| url.split_once("://")).map(|(_, address)| address);
         server.address =
             address.unwrap_or_else(|| panic!("php-http's first line names its address: {line:?}")).to_owned();
         server
@@ -116,7 +121,13 @@ impl Drop for Server {
     }
 }
 
-fn request(stream: &mut TcpStream, method: &str, target: &str, headers: &[(&str, &str)], body: &[u8]) -> Reply {
+fn request(
+    stream: &mut (impl Read + Write),
+    method: &str,
+    target: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> Reply {
     let mut text = format!("{method} {target} HTTP/1.1\r\nHost: localhost\r\n");
     for (name, value) in headers {
         text.push_str(&format!("{name}: {value}\r\n"));
@@ -478,6 +489,87 @@ fn project_serving_with(name: &str, server: &str) -> Project {
     project.write("mago.toml", &format!("[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[server]\n{server}"));
     project.compile();
     project
+}
+
+/// A project whose front controller's `main` runs `statement`, compiled with `server`, the `[server]` table of its
+/// mago.toml.
+fn project_running(name: &str, statement: &str, server: &str) -> Project {
+    let index = format!(
+        "namespace App;\n\nimport Sharp.IO.Console;\n\npublic class Index\n{{\n    \
+         public Index(private Console console) {{ }}\n\n    \
+         public void main()\n    {{\n        {statement}\n    }}\n}}\n"
+    );
+    let project = Project::new(name, &[("app/Index.sharp", &index)]);
+    project.write("mago.toml", &format!("[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[server]\n{server}"));
+    project.compile();
+    project
+}
+
+/// The test certificate, for 127.0.0.1 and localhost until 2126, and its key.
+const CERTIFICATE: &str = include_str!("fixtures/site.pem");
+const KEY: &str = include_str!("fixtures/site.key");
+
+/// A project whose front controller's `main` runs `statement`, served over HTTPS with the test certificate, which its
+/// `[server.certificate]` names by paths relative to the project.
+fn https_project(name: &str, statement: &str) -> Project {
+    let project = project_running(
+        name,
+        statement,
+        "[server.certificate]\npath = \"certs/site.pem\"\nkey-path = \"certs/site.key\"\n",
+    );
+    project.write("certs/site.pem", CERTIFICATE);
+    project.write("certs/site.key", KEY);
+    project
+}
+
+/// A TLS connection to `server` that trusts the test certificate alone, for 127.0.0.1.
+fn tls_connection(server: &Server) -> rustls::StreamOwned<rustls::ClientConnection, TcpStream> {
+    let mut roots = rustls::RootCertStore::empty();
+    for certificate in CertificateDer::pem_slice_iter(CERTIFICATE.as_bytes()) {
+        roots.add(certificate.expect("the test certificate")).expect("the test certificate is trusted");
+    }
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .expect("TLS 1.2 and 1.3")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let name = ServerName::try_from("127.0.0.1").expect("an IP address");
+    let client = rustls::ClientConnection::new(Arc::new(config), name).expect("a TLS client");
+    rustls::StreamOwned::new(client, server.connection())
+}
+
+#[test]
+fn an_https_request_is_served_with_the_configured_certificate() {
+    let project = https_project("https", "this.console.write(\"Hello\");");
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+
+    let reply = request(&mut tls_connection(&server), "GET", "/", &[], &[]);
+
+    assert_eq!((reply.status, reply.body.as_str()), (200, "Hello"));
+}
+
+#[test]
+fn a_plain_request_to_an_https_endpoint_gets_no_response() {
+    let project = https_project("https-plain", "this.console.write(\"Hello\");");
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    let mut stream = server.connection();
+
+    stream.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n").expect("the request is sent");
+    let mut received = Vec::new();
+    let _ = stream.read_to_end(&mut received);
+
+    assert!(!received.starts_with(b"HTTP/"), "{}", String::from_utf8_lossy(&received));
+}
+
+#[test]
+fn a_large_response_over_https_arrives_whole() {
+    let project = https_project("https-large", "this.console.write(\"\".padEnd(10000000, \"0123456789\"));");
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+
+    let reply = request(&mut tls_connection(&server), "GET", "/", &[], &[]);
+
+    assert_eq!(reply.status, 200);
+    assert!(reply.body == "0123456789".repeat(1_000_000), "a body of {} bytes", reply.body.len());
 }
 
 #[test]
