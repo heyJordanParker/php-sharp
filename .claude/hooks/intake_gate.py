@@ -134,6 +134,8 @@ def require_one_in_progress(event: dict) -> None:
                              given.get("old_string", "") if tool == "Edit" else before)
     require_ran_reads(event, given.get("new_string", "") if tool == "Edit" else after,
                       given.get("old_string", "") if tool == "Edit" else before)
+    require_boxes_in_order(event, given.get("new_string", "") if tool == "Edit" else after,
+                           given.get("old_string", "") if tool == "Edit" else before)
     if proposed_red_checks(after) > proposed_red_checks(before):
         deny("A red check is PHP#'s own build, CI or process, which the maintainer decides: it takes no proposal box. "
              "Only a change to what a PHP# program says or means goes to the language owner (TRIAGE.md).")
@@ -171,29 +173,70 @@ def require_ran_reads(event: dict, added: str, kept: str) -> None:
     arguments of 8 characters or more, as a path, a comment id or a SHA, appears in a Bash call of the session."""
     box = r"^- \[x\] (?:ruling [^:]+|verified|root cause)[^`\n]*?`([^`]+)`"
     new = set(re.findall(box, added, re.MULTILINE)) - set(re.findall(box, kept, re.MULTILINE))
-    transcript = Path(event.get("transcript_path") or "")
-    if not new or not transcript.is_file():
+    if not new:
         return
-    since = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=1)
-    ran = []
-    for line in transcript.read_text(errors="replace").splitlines()[-4000:]:
-        try:
-            record = json.loads(line)
-            at = datetime.datetime.fromisoformat(record.get("timestamp", "").replace("Z", "+00:00"))
-        except ValueError:
-            continue
-        if at < since:
-            continue
-        for part in (record.get("message") or {}).get("content") or []:
-            if isinstance(part, dict) and part.get("type") == "tool_use" and part.get("name") == "Bash":
-                ran.append(part.get("input", {}).get("command", ""))
-    calls = "\n".join(ran)
+    since = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S")
+    calls = "\n".join((result.get("input") or {}).get("command", "") for result in session_results(event)
+                      if result.get("name") == "Bash" and result.get("at", "") >= since)
     for command in new:
         tokens = [word.strip("'\"") for word in command.split()[1:] if len(word.strip("'\"")) >= 8]
         if tokens and not any(token in calls for token in tokens):
             deny(f"The box's command `{command}` ran nowhere in this session in the last hour. Run it, read its output, "
                  "then write the box from what it showed (TRIAGE.md: each box holds the maintainer's own command "
                  "from that turn).")
+
+
+def session_results(event: dict, last: int = 600) -> list:
+    """This session's last tool results, oldest first, from cmod's index: `cmod sessions read messages` gives each with
+    its time, tool name, input and error flag in about 0.3 s, where a raw read of a 767,429-line transcript took 20 s
+    and found no times on its tool calls (12-05). The rules forbid reading ~/.claude/projects transcripts directly."""
+    session = event.get("session_id", "")
+    if not session:
+        return []
+    read = subprocess.run(["cmod", "sessions", "read", "messages", session, "--last", str(last), "--json"],
+                          capture_output=True, text=True, timeout=30)
+    try:
+        messages = json.loads(read.stdout or "[]")
+    except ValueError:
+        return []
+    return [message for message in messages if message.get("type") == "toolResult"]
+
+
+def commands_since_intake_edit(event: dict) -> list:
+    """The Bash commands this session ran after its newest intake edit the tools accepted."""
+    results = session_results(event)
+    edits = [at for at, result in enumerate(results) if result.get("name") in ("Edit", "Write")
+             and (result.get("input") or {}).get("file_path") == str(INTAKE) and not result.get("isError")]
+    start = edits[-1] + 1 if edits else 0
+    return [(result.get("input") or {}).get("command", "") for result in results[start:] if result.get("name") == "Bash"]
+
+
+def require_boxes_in_order(event: dict, added: str, kept: str) -> None:
+    """An entry is the record of triage as it happens, never a form filled to pass this gate. On 12-05 five entries were
+    written after their issues were filed, each with every box checked in one write, and one design box named a
+    mimalloc row no run had printed: the builder stopped on it twice (the language owner: "did you just add a FILLED item
+    to your intake? is that the correct process?"). So a new entry arrives with every box open, an edit checks one box,
+    and a box that cites a command cites one run since the previous intake edit."""
+    new_boxes = [line for line in added.splitlines() if line.startswith("- [x] ")]
+    new_boxes = [line for line in new_boxes if line not in kept]
+    if len(re.findall(r"^## ", added, re.MULTILINE)) > len(re.findall(r"^## ", kept, re.MULTILINE)) and new_boxes:
+        deny("A new intake entry starts with every box open, `- [ ]`, before its issue is filed: check each box in its "
+             "own edit once its command has run (TRIAGE.md, Write it into intake first).")
+    if len(new_boxes) > 1:
+        deny(f"This edit checks {len(new_boxes)} boxes. Check one box per edit, each right after the command it records.")
+    if not new_boxes:
+        return
+    box = new_boxes[0]
+    if not re.match(r"- \[x\] (?:verified|root cause|consistent|design|cheaper|diff )", box):
+        return
+    command = re.search(r"`([^`]+)`", box)
+    if not command:
+        deny("This box records a run: write the command you ran, in backticks, and what it printed.")
+    ran = commands_since_intake_edit(event)
+    tokens = [word.strip("'\"") for word in command.group(1).split()[1:] if len(word.strip("'\"")) >= 8]
+    if tokens and not any(token in "\n".join(ran) for token in tokens):
+        deny(f"The box's command `{command.group(1)}` hasn't run since your last intake edit. Run it now, then check "
+             "the box from what it printed.")
 
 
 def proposed_red_checks(text: str) -> int:
@@ -260,6 +303,14 @@ def main() -> None:
     for match in re.finditer(r"\bcmod sessions send (\S+) [\"']?/implement([^\"'\n]*)", command):
         if match.group(1)[:8] in builders:
             require_dispatch(match.group(2))
+    # An issue is filed from an entry already in intake, its `issue:` box still open (TRIAGE.md, Write it into intake
+    # first): on 12-05 five issues were filed first and their entries written afterwards, filled.
+    for title in re.findall(r"\bgh issue create\b[^\n]*?--title (?:\"([^\"]+)\"|'([^']+)')", command):
+        title = title[0] or title[1]
+        entries = INTAKE.read_text().split("\n## ") if INTAKE.is_file() else []
+        if not any(entry.startswith(title) and re.search(r"^- \[ \] issue:", entry, re.MULTILINE) for entry in entries):
+            deny("File an issue only from its intake entry: write `## <this title>` with every box open, `- [ ] issue:` "
+                 "among them, then file it and check the issue box (TRIAGE.md, Write it into intake first).")
     for match in re.finditer(r"\bgh issue (create|comment|edit)\b(?:\s+(\d+))?", command):
         invocation = re.split(r"\s(?:&&|\|\||;)\s|\n(?!\s)", command[match.start():], maxsplit=1)[0]
         check(event, match.group(1), match.group(2), body_of(invocation))
