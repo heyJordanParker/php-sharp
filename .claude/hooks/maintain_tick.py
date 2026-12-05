@@ -562,6 +562,14 @@ def report(measured=None, lane_rows=None):
             goals.append((float("inf"), f"  {unmeasured.group(1):<36} {'none':>12}  {'none':>12}  {unmeasured.group(2):>8}  "
                                         f"{'unmeasured':>9}  ({unmeasured.group(3)})"))
     block +=["", f"  {'Targets, worst first':<36} {'now':>12}  {'24 h ago':>12}  {'goal':>8}  {'':>9}", *[row for _, row in sorted(goals, reverse=True)]]
+    # A target 3 times or more off its goal is reached by a design of its end state, never by cuts of a few percent:
+    # on 12-05 the language owner found targets 8 to 25 times off that had moved under 10% in a day ("I don't expect
+    # metrics that are 30 times off to get 1% faster"). Each such target names its design, proposals/target-<slug>.md.
+    designs = os.path.expanduser("~/.claude/orchestrate/php-sharp/proposals")
+    missing = [row.split("  ")[1].strip() for off, row in goals if off >= 3
+               and not os.path.isfile(os.path.join(designs, "target-" + re.sub(r"[^a-z0-9]+", "-", row.split("  ")[1].strip().lower()).strip("-") + ".md"))]
+    if missing:
+        block.append(f"  NO TARGET DESIGN, 3x or more off: {'; '.join(missing)}")
     block += [f"  commit to shipped {line.split('by release: ', 1)[1]}" for line in lines if line.strip().startswith("by release: ")]
     block += [f"  finished to merged, by stage: {line.split(': ', 1)[1]}" for line in lines if line.strip().startswith("stages of finished->merged: ")]
     block += [f"  {line.strip()}" for line in lines if line.strip().startswith("release ETA: ")]
@@ -593,6 +601,10 @@ def report(measured=None, lane_rows=None):
     # (12-01), so a line that prints one heads the report until the script that wrote it is fixed.
     references = [line.strip() for line in block if re.search(r"#\d|\bcomment \d|\bpart \d|\b\d{7,}\b", line)]
     block = [f"REPORT PRINTS A REFERENCE, FIX maintain_tick.py: {line}" for line in references] + block
+    # A discussion the language owner asked to be reminded of heads every report until he replies (12-05): each
+    # `- waiting: <what>` line of state.md, which the maintainer deletes once he has answered.
+    waiting = re.findall(r"^- waiting: (.+)$", open(STATE, encoding="utf-8").read(), re.M)
+    block = [f"Waiting on you: {item}" for item in waiting] + ([""] if waiting else []) + block
     width = len(box) + 2
     return "\n".join(["```text", "╔" + "═" * width + "╗", f"║ {box} ║", "╚" + "═" * width + "╝", "```", "",
                       "```text", *block, "", "Now   ", "Next  ", "```"])
