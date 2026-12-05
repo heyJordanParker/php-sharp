@@ -38,9 +38,9 @@ if $release; then
   export CFLAGS=-O2
 fi
 
-# PHP# runs on FrankenPHP alone, so the engine is thread-safe, with the embed SAPI's libphp, which sharp/bin/hosts links
-# FrankenPHP against from Linux's installed build, and without Zend signals, which FrankenPHP refuses, as docker-library's
-# zts images and sharp/docker/runtime/configure-options build it.
+# PHP# serves on php-http, which runs PHP threads in one process, so the engine is thread-safe, with the embed SAPI's
+# libphp, which php-http links, and without Zend signals, as docker-library's zts images and
+# sharp/docker/runtime/configure-options build it.
 flags=(
   --prefix="$build_dir/install"
   --enable-option-checking=fatal
@@ -107,7 +107,7 @@ fi
 # ext/sharp's Rust library, which make builds with cargo, reads CARGO_BUILD_JOBS as its jobs.
 CARGO_BUILD_JOBS="$("$root/sharp/bin/jobs")"
 export CARGO_BUILD_JOBS
-# sharp/bin/hosts links FrankenPHP against the libphp the build installs, so it builds every target and installs.
+# php-http links the libphp the build installs, so it builds every target and installs.
 "$record" make -- make -C "$build_dir" -j"$CARGO_BUILD_JOBS" >/dev/null
 "$record" "make install" -- make -C "$build_dir" install >/dev/null
 "$build_dir/sapi/cli/php" -v

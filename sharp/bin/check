@@ -17,7 +17,7 @@ set -euo pipefail
 #
 # With --speed-baseline, it downloads the speed.json the SPEED gate compares the commit with into the folder it names.
 usage() {
-  echo "usage: sharp/bin/check [seconds | workflows | spec-guard | mago-checks | linux | upstream | hosts | generated | mago-tests | plain-php | speed]..." >&2
+  echo "usage: sharp/bin/check [seconds | workflows | spec-guard | mago-checks | linux | upstream | generated | mago-tests | plain-php | speed]..." >&2
   echo "       sharp/bin/check --release [--since <commit>] [<pull request title>]" >&2
   echo "       sharp/bin/check --speed-baseline <folder> <commit>" >&2
   echo "       sharp/bin/check ci-cost <run id>" >&2
@@ -357,7 +357,7 @@ case "${1:-}" in
     ;;
 esac
 
-all=(seconds workflows spec-guard mago-checks linux upstream hosts generated mago-tests plain-php speed)
+all=(seconds workflows spec-guard mago-checks linux upstream generated mago-tests plain-php speed)
 for gate in "$@"; do
   if [[ " ${all[*]} " != *" $gate "* ]]; then
     usage
@@ -785,10 +785,6 @@ gate_linux() {
 gate_upstream() {
   step sharp/bin/build --linux
   step sharp/bin/test --linux --upstream
-}
-gate_hosts() {
-  step sharp/bin/build --linux
-  step sharp/bin/hosts --linux
 }
 
 # The files the tree generates: php-src's, the native interface from the standard library's extern declarations, the

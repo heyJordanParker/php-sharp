@@ -815,6 +815,33 @@ fn a_scoped_service_is_built_once_per_request_and_disposed_as_it_ends() {
     }
 }
 
+/// More requests than workers make some worker serve a second, whose count goes on from its first.
+fn counts_on_across_a_workers_requests(action: &str) {
+    let server = Server::start();
+    let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+
+    let bodies: Vec<String> = (0..=workers).map(|_| server.get(&format!("/?do={action}"), &[]).body).collect();
+
+    let counts: Vec<u32> = bodies
+        .iter()
+        .map(|body| {
+            let count = body.strip_prefix(&format!("{action}: ")).and_then(|rest| rest.strip_suffix("\ndisposed\n"));
+            count.and_then(|count| count.parse().ok()).unwrap_or_else(|| panic!("{action}: {body:?}"))
+        })
+        .collect();
+    assert!(counts.iter().any(|count| *count > 1), "{action}: {counts:?}");
+}
+
+#[test]
+fn a_singleton_counts_on_across_a_workers_requests() {
+    counts_on_across_a_workers_requests("singleton");
+}
+
+#[test]
+fn a_static_counts_on_across_a_workers_requests() {
+    counts_on_across_a_workers_requests("static");
+}
+
 #[test]
 fn the_response_has_the_status_headers_and_body_the_request_set() {
     let server = Server::start();

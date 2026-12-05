@@ -34,7 +34,7 @@ if ! docker image inspect "$image" > /dev/null 2>&1; then
     && [[ "$(docker image inspect --format '{{.Architecture}}' "$published")" == "$(docker version --format '{{.Server.Arch}}')" ]]; then
     docker tag "$published" "$image"
   elif ! build="$("$root/sharp/bin/network" docker build --quiet --build-arg BASE_IMAGE --tag php-sharp-tools "$root/sharp/docker/tools")" \
-    || ! build="$("$root/sharp/bin/network" docker build --quiet --build-arg BASE_IMAGE --build-arg GOLANG_IMAGE --build-arg LEAN_IMPORTS="$lean_imports" --target "$target" --tag "$image" "$root/sharp/docker")"; then
+    || ! build="$("$root/sharp/bin/network" docker build --quiet --build-arg BASE_IMAGE --build-arg LEAN_IMPORTS="$lean_imports" --target "$target" --tag "$image" "$root/sharp/docker")"; then
     printf '%s\n' "$build" >&2
     exit 1
   fi

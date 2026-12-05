@@ -12,7 +12,16 @@ extern Shutdowns uses any;
 // php-http's front controller in its tests, sapi/http/tests: the `do` query parameter names what the request does.
 public class Front
 {
-    public Front(private Console console, private PhpGlobals globals, private Process process, private Visit visit, private Page page) { }
+    private static int served = 0;
+
+    public Front(
+        private Console console,
+        private PhpGlobals globals,
+        private Process process,
+        private Visit visit,
+        private Page page,
+        private Counter counter
+    ) { }
 
     public void main()
     {
@@ -21,6 +30,11 @@ public class Front
             this.show();
         } else if (action == "scoped") {
             this.console.writeLine(`shared: ${this.page.shares(this.visit)}, disposed before: ${this.visit.disposed}`);
+        } else if (action == "singleton") {
+            this.console.writeLine(`singleton: ${this.counter.next()}`);
+        } else if (action == "static") {
+            Front.served = Front.served + 1;
+            this.console.writeLine(`static: ${Front.served}`);
         } else if (action == "respond") {
             Php.status(201);
             Php.header("X-One: 1");

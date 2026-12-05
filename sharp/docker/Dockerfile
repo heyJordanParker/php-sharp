@@ -1,11 +1,8 @@
 ARG BASE_IMAGE=public.ecr.aws/docker/library/debian:trixie
-ARG GOLANG_IMAGE=public.ecr.aws/docker/library/golang:1.27-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28
 
 # The tools image sharp/docker/tools/Dockerfile builds, which sharp/docker/run builds and tags php-sharp-tools, and
 # sharp/docker/publish replaces with --build-context tools=…, the image it builds in the same run.
 FROM php-sharp-tools AS tools
-
-FROM ${GOLANG_IMAGE} AS golang
 
 # The files of the tools image's Lean a law proof reads: the .olean, .olean.private, .olean.server, .ir and .ir.sig
 # files of each module the law checker's imports reach, which closure.lean lists from LEAN_IMPORTS, the import lines
@@ -98,8 +95,3 @@ RUN "$ELAN_HOME"/toolchains/*/bin/lake --version \
 # so the arm64 build links with that lld too, through the toolchain's gcc-ld wrapper: the mago bin's link took 24.7 s
 # with ld.bfd and 2.4 s with lld, medians of 3 rounds (#1612, #1669).
 ENV CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-Clink-arg=-B$RUSTUP_HOME/toolchains/$RUST_TOOLCHAIN-aarch64-unknown-linux-gnu/lib/rustlib/aarch64-unknown-linux-gnu/bin/gcc-ld -Clink-arg=-fuse-ld=lld"
-
-# sharp/bin/hosts, the one place PHP# builds FrankenPHP, builds it with the Go its v1.13.5 release names.
-COPY --from=golang /usr/local/go /usr/local/go
-ENV PATH=/usr/local/go/bin:$PATH \
-    GOTOOLCHAIN=local
