@@ -1644,7 +1644,7 @@ impl IncrementalAnalysisService {
         let references_held = stored_references.as_ref().is_some_and(|last| last.holds(references));
         let references_id = match &*stored_references {
             Some(last) if references_held => last.id,
-            _ => batch.write_blob(&encode(&ReferenceGraphs::of(references))?).map_err(not_stored)?,
+            _ => batch.write_blob(&encode_part(&ReferenceGraphs::of(references))?).map_err(not_stored)?,
         };
         let stored_answer = |answer: fn(&StoredQueries) -> Option<(ObjectId, ObjectId)>| same_store.and_then(answer);
         #[cfg(not(target_arch = "wasm32"))]
@@ -1708,7 +1708,7 @@ impl IncrementalAnalysisService {
             reached_files: reached_files.map(|(name, _)| *name.as_bytes()),
         };
         let mut bytes = key.to_vec();
-        bytes.extend(encode(&state)?);
+        bytes.extend(encode_part(&state)?);
         let mut tree = Tree::new();
         let mut hosted_bytes = 0;
         if let Some(plain) = plain {
@@ -1740,7 +1740,7 @@ impl IncrementalAnalysisService {
             };
             let mut hosted = key.to_vec();
             hosted.extend(&plain.hosts);
-            hosted.extend(encode(&project)?);
+            hosted.extend(encode_part(&project)?);
             hosted_bytes = hosted.len();
             tree.insert(HOSTED, Kind::Blob, batch.write_blob(&hosted).map_err(not_stored)?);
         }
@@ -1864,24 +1864,16 @@ impl IncrementalAnalysisService {
         let Some(bytes) = tree.get(STATE).and_then(|(_, id)| objects.read_blob(id).ok()) else {
             return Ok(false);
         };
-        let Some(Ok((state, _))) = bytes.strip_prefix(key).map(|encoded| {
-            bincode::serde::decode_from_slice::<Persisted<'static>, _>(encoded, bincode::config::standard())
-        }) else {
+        let Some(Ok(state)) = bytes.strip_prefix(key).map(decode_part::<Persisted<'static>>) else {
             return Ok(false);
         };
         let references = if self.scan_only {
             None
         } else {
-            let Some((id, Ok((references, _)))) =
-                tree.get(REFERENCES).and_then(|(_, id)| Some((id, objects.read_blob(id).ok()?))).map(|(id, bytes)| {
-                    (
-                        id,
-                        bincode::serde::decode_from_slice::<ReferenceGraphs<'static>, _>(
-                            &bytes,
-                            bincode::config::standard(),
-                        ),
-                    )
-                })
+            let Some((id, Ok(references))) = tree
+                .get(REFERENCES)
+                .and_then(|(_, id)| Some((id, objects.read_blob(id).ok()?)))
+                .map(|(id, bytes)| (id, decode_part::<ReferenceGraphs<'static>>(&bytes)))
             else {
                 return Ok(false);
             };
@@ -1890,10 +1882,8 @@ impl IncrementalAnalysisService {
         let project = hosts.and_then(|hosts| {
             let bytes = objects.read_blob(tree.get(HOSTED)?.1).ok()?;
             let encoded = bytes.strip_prefix(key)?.strip_prefix(hosts)?;
-            let config = bincode::config::standard();
-            let (project, _) = bincode::serde::decode_from_slice::<HostedProject<'static>, _>(encoded, config).ok()?;
 
-            Some(project)
+            decode_part::<HostedProject<'static>>(encoded).ok()
         });
         let Some(summaries) = tree.get(EFFECT_SUMMARIES).and_then(|(_, id)| {
             let named = objects.read_tree(id).ok()?;
@@ -6018,6 +6008,42 @@ mod tests {
     }
 
     #[test]
+    fn a_restored_blob_holds_each_of_its_words_once() {
+        let db = make_database(vec![(
+            "src/a.php",
+            "<?php\nclass Value {\n    public function first(Value $value): Value { return $value; }\n    public function second(Value $value): Value { return $value->first($value); }\n}\nfunction make(Value $value): Value { return $value->second($value); }\n",
+        )]);
+        let mut service = make_service(&db);
+        service.analyze().expect("the analysis runs");
+        let registry = Arc::clone(&service.plugin_registry);
+        service.analyze_with_hosts(registry, b"hosts".to_vec(), &CanonicalFolders::default()).expect("the hosts run");
+        let store = tempfile::tempdir().unwrap();
+        let objects = Objects::at(store.path());
+        let root = service.persist(b"key", 0, &objects).expect("the state is stored").expect("the service holds state");
+        let tree = objects.read_tree(root).expect("the tree reads");
+        let state = objects.read_blob(tree.get(STATE).expect("the tree holds the state").1).expect("the state reads");
+        let references =
+            objects.read_blob(tree.get(REFERENCES).expect("the tree holds the graphs").1).expect("the graphs read");
+        let hosted =
+            objects.read_blob(tree.get(HOSTED).expect("the tree holds the hosts' state").1).expect("the hosts read");
+        let hosted = &hosted[b"keyhosts".len()..];
+
+        let tables = [&state[b"key".len()..], &*references, hosted].map(|blob| {
+            bincode::serde::decode_from_slice::<Vec<Word>, _>(blob, bincode::config::standard())
+                .expect("the blob's table decodes")
+                .0
+        });
+
+        assert!(tables[1].iter().any(|word| word.as_bytes().eq_ignore_ascii_case(b"value")));
+        for words in &tables {
+            assert_eq!(words.iter().collect::<HashSet<_>>().len(), words.len());
+        }
+        decode_part::<Persisted<'static>>(&state[b"key".len()..]).expect("the state decodes");
+        decode_part::<ReferenceGraphs<'static>>(&references).expect("the graphs decode");
+        decode_part::<HostedProject<'static>>(hosted).expect("the hosts' state decodes");
+    }
+
+    #[test]
     fn a_stored_part_encodes_to_the_same_bytes_again_and_after_it_is_decoded() {
         use std::fmt::Write;
 
@@ -6039,6 +6065,8 @@ mod tests {
         ]);
         let mut service = make_service(&db);
         service.analyze().expect("the analysis runs");
+        let registry = Arc::clone(&service.plugin_registry);
+        service.analyze_with_hosts(registry, b"hosts".to_vec(), &CanonicalFolders::default()).expect("the hosts run");
         let store = tempfile::tempdir().unwrap();
         let objects = Objects::at(store.path());
         let root = service.persist(b"key", 0, &objects).expect("the state is stored").expect("the service holds state");
@@ -6046,7 +6074,7 @@ mod tests {
 
         let mut differing = Vec::new();
         for (name, _, id) in tree.iter().filter(|(name, ..)| {
-            ![STATE, REFERENCES, EFFECT_SUMMARIES, EFFECTS, REACH, USE_FINDINGS, REACHED_FILES].contains(name)
+            ![STATE, REFERENCES, HOSTED, EFFECT_SUMMARIES, EFFECTS, REACH, USE_FINDINGS, REACHED_FILES].contains(name)
         }) {
             let stored = objects.read_blob(id).expect("the part reads");
             let part = decode_part::<PartBlob>(&stored).expect("the part decodes");
@@ -6056,15 +6084,25 @@ mod tests {
                 differing.push(String::from_utf8_lossy(name).into_owned());
             }
         }
-        let (_, id) = tree.get(REFERENCES).expect("the tree holds the reference graphs");
-        let stored = objects.read_blob(id).expect("the reference graphs read");
-        let (references, _) =
-            bincode::serde::decode_from_slice::<ReferenceGraphs<'static>, _>(&stored, bincode::config::standard())
-                .expect("the reference graphs decode");
-        let once = encode(&references).expect("the reference graphs encode");
-        let twice = encode(&references).expect("the reference graphs encode");
-        if once != stored || twice != stored {
-            differing.push(String::from_utf8_lossy(REFERENCES).into_owned());
+        let blob = |name: &[u8], prefix: &[u8]| {
+            let stored = objects.read_blob(tree.get(name).expect("the tree holds the blob").1).expect("the blob reads");
+
+            stored.strip_prefix(prefix).expect("the blob starts with its key").to_vec()
+        };
+        let state = blob(STATE, b"key");
+        let references = blob(REFERENCES, b"");
+        let hosted = blob(HOSTED, b"keyhosts");
+        let encoded_again = [
+            encode_part(&decode_part::<Persisted<'static>>(&state).expect("the state decodes")),
+            encode_part(&decode_part::<ReferenceGraphs<'static>>(&references).expect("the graphs decode")),
+            encode_part(&decode_part::<HostedProject<'static>>(&hosted).expect("the hosts' state decodes")),
+        ];
+        for ((name, stored), again) in
+            [(STATE, &state), (REFERENCES, &references), (HOSTED, &hosted)].into_iter().zip(encoded_again)
+        {
+            if again.expect("the blob encodes") != *stored {
+                differing.push(String::from_utf8_lossy(name).into_owned());
+            }
         }
 
         assert_eq!(differing, Vec::<String>::new());

@@ -144,7 +144,7 @@ struct _zend_inheritance_cache_entry {
 	zend_class_entry             *traits_and_interfaces[1];
 };
 
-/* PHP#: PHP#'s own class flags, in sharp_flags of zend_class_entry (unused: 7). */
+/* PHP#: PHP#'s own class flags, in sharp_flags of zend_class_entry (unused: none). */
 /* A property of the class, its own or inherited, has ZEND_ACC_SHARP_CROSSING. */
 #define SHARP_CLASS_HAS_CROSSING_PROPS (1 << 0)
 /* A property of the class, its own or inherited, has ZEND_ACC_SHARP_TYPED. */
@@ -162,6 +162,9 @@ struct _zend_inheritance_cache_entry {
 /* A property of the class, its own or inherited, has ZEND_ACC_SHARP_INTERNAL, so a listing of an object's properties
  * that plain PHP makes can leave it out, see zend_std_get_properties_for. */
 #define SHARP_CLASS_HAS_INTERNAL_PROPS (1 << 6)
+/* The class is declared in a .sharp file, set as it compiles and never inherited, so a type test reads whether PHP#
+ * declared it without comparing its file name. */
+#define SHARP_CLASS_SHARP              (1 << 7)
 
 struct _zend_class_entry {
 	char type;

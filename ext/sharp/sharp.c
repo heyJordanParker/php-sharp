@@ -4759,7 +4759,7 @@ static const zend_property_info *sharp_type_arguments_slot(const zend_class_entr
  * type parameters in docblocks only, which the engine never reads. */
 static bool sharp_class_is_sharp(const zend_class_entry *ce)
 {
-	return ce->type == ZEND_USER_CLASS && sharp_is_sharp_file(ce->info.user.filename);
+	return ce->type == ZEND_USER_CLASS && (ce->sharp_flags & SHARP_CLASS_SHARP);
 }
 
 /* The bounds of the type parameters of `ce`, a PHP# class-like, which its objects start with as their type arguments.
@@ -5721,11 +5721,11 @@ const sharp_type *sharp_class_value_type(const zend_string *value)
 }
 
 /* The class the string `value` names, as PHP writes its name, `App\Order`, or as PHP# does, `App.Order`, loaded as
- * sharp_type_class loads it. NULL for a string that names no class. */
-static zend_class_entry *sharp_class_value_class(const zend_string *value)
+ * sharp_type_class loads it. NULL for a string that names no class. `carried` is the type sharp_class_value_type gives
+ * `value`, so a caller that holds it looks it up once. */
+static zend_class_entry *sharp_class_value_carried_class(const zend_string *value, const sharp_type *carried)
 {
 	/* The class value of a type the request interned carries that type, whose kept tree holds its class. */
-	const sharp_type *carried = sharp_class_value_type(value);
 	sharp_type_node *tree = carried ? sharp_type_tree(carried) : NULL;
 	if (tree && tree->kind == SHARP_TYPE_NAMED && tree->name) {
 		return sharp_type_node_class(tree);
@@ -5736,6 +5736,11 @@ static zend_class_entry *sharp_class_value_class(const zend_string *value)
 	zend_string_release_ex(name, false);
 
 	return ce;
+}
+
+static zend_class_entry *sharp_class_value_class(const zend_string *value)
+{
+	return sharp_class_value_carried_class(value, sharp_class_value_type(value));
 }
 
 /* The type the string `value` is the class value of, read with `reader`, whose arena holds it, or NULL for a string that
@@ -9446,7 +9451,8 @@ static bool sharp_class_value_is(const zval *value, const sharp_type *type)
 
 	/* A class value is text, so the class it names may not be loaded yet. That class loads each class it extends or
 	 * implements, so `type`'s class is loaded whenever it is one of them. */
-	zend_class_entry *given = sharp_class_value_class(Z_STR_P(value));
+	const sharp_type *carried = sharp_class_value_type(Z_STR_P(value));
+	zend_class_entry *given = sharp_class_value_carried_class(Z_STR_P(value), carried);
 	zend_class_entry *ce = given ? sharp_type_loaded_class(type) : NULL;
 	if (!ce || !instanceof_function(given, ce)) {
 		return false;
@@ -9455,7 +9461,6 @@ static bool sharp_class_value_is(const zval *value, const sharp_type *type)
 		return true;
 	}
 
-	const sharp_type *carried = sharp_class_value_type(Z_STR_P(value));
 	sharp_type_node *of_ce = sharp_type_closed_ancestor(
 		given, carried, sharp_class_is_sharp(given) ? given->info.user.sharp_bounds : NULL, ce);
 	void *start;
