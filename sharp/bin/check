@@ -794,14 +794,22 @@ composer_install() {
   php -v
   version="${MAGO_RELEASE:-$(awk -F '"' '/^version = /{ print $2; exit }' "$root/sharp/mago/Cargo.toml")}"
   mkdir -p "$package" "$project/src/App"
-  # git stash create writes the working tree's changes to tracked files as a commit and changes nothing, so the package
-  # holds them, as a commit of them would ship them. It prints nothing for a working tree with no change.
-  tree="$(git -C "$root" stash create)" || {
-    status=$?
-    printf 'git -C %s stash create failed with status %s, printing:\n%s\n' "$root" "$status" "$tree" >&2
-    return 1
-  }
-  git -C "$root" archive "${tree:-HEAD}" sharp/mago | tar -x -C "$package" --strip-components 2
+  # The package's tree is HEAD with the working tree's changes to tracked files under sharp/mago, so the package holds
+  # them, as a commit of them would ship them. It is written from an index of this step's own: git stash create wrote
+  # the checkout's shared index under index.lock, so any git another step ran in the checkout that second made it exit 1
+  # with no message (#1769).
+  local index="$TMPDIR/plain-php-index" errors="$TMPDIR/plain-php-git-errors" command
+  for command in 'read-tree HEAD' 'add -u -- sharp/mago' 'write-tree'; do
+    # shellcheck disable=SC2086 # Each command's words split into git's arguments.
+    output="$(GIT_INDEX_FILE="$index" git -C "$root" $command 2> "$errors")" || {
+      status=$?
+      printf 'git -C %s %s failed with status %s, printing:\n%s\n%s\n' "$root" "$command" "$status" "$output" \
+        "$(< "$errors")" >&2
+      return 1
+    }
+  done
+  tree=$output
+  git -C "$root" archive "$tree" sharp/mago | tar -x -C "$package" --strip-components 2
   # The tree's version has no release to download, so the package carries the test-run mago at
   # composer/bin/<triple>/mago, where php-sharp-composer's plugin installs a release's binary for this platform, and the
   # plugin finds it in place.
