@@ -163,9 +163,11 @@ RUN --mount=type=bind,from=tools,source=/runtime/install-pear-nozlib.phar,target
 	esac; \
 	test "$PHP_INI_DIR" != "${PHP_INI_DIR%/php}"; \
 # PHP#: the options are sharp/docker/runtime/configure-options's, one per line, so $options splits into one word each.
-# Its own line, so its failure stops the build.
+# Its own line, so its failure stops the build. configure and the libtool it writes run under dash, as
+# sharp/bin/build-mago's engine does: under bash, libtool's shell around each of the 864 objects took 174.3 of make's
+# 499.9 CPU-s outside the compiler (#1801).
 	options="$(sharp/docker/runtime/configure-options)"; \
-	./configure \
+	CONFIG_SHELL=/bin/dash /bin/dash ./configure \
 		--build="$gnuArch" \
 		--sysconfdir="${PHP_INI_DIR%/php}" \
 		--with-config-file-path="$PHP_INI_DIR" \

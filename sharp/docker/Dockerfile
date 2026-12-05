@@ -93,8 +93,7 @@ RUN "$ELAN_HOME"/toolchains/*/bin/lake --version \
 # with ld.bfd and 2.4 s with lld, medians of 3 rounds (#1612, #1669).
 ENV CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-Clink-arg=-B$RUSTUP_HOME/toolchains/$RUST_TOOLCHAIN-aarch64-unknown-linux-gnu/lib/rustlib/aarch64-unknown-linux-gnu/bin/gcc-ld -Clink-arg=-fuse-ld=lld"
 
-# sharp/bin/hosts builds FrankenPHP with the Go its v1.13.5 release names, as sharp/docker/runtime/frankenphp.Dockerfile
-# does.
+# sharp/bin/hosts, the one place PHP# builds FrankenPHP, builds it with the Go its v1.13.5 release names.
 COPY --from=golang /usr/local/go /usr/local/go
 ENV PATH=/usr/local/go/bin:$PATH \
     GOTOOLCHAIN=local
