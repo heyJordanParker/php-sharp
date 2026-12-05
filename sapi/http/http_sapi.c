@@ -800,11 +800,16 @@ static void end_request(const http_request *request) {
 const char *http_compiled_folder(void) { return compiled_folder; }
 
 /* Takes the build `link`, of `length` bytes, which .sharp/current names: trusted, so each worker runs it as compiled,
- * and each worker's next HTTP request starts a new PHP request on it. */
+ * and each worker's next HTTP request starts a new PHP request on it. `link` ends in no NUL, so its bytes are copied by
+ * their length: PHP's snprintf runs strlen on a %.*s argument before it applies the precision. */
 void http_take_build(const char *link, size_t length) {
-  size_t folder_length = strlen(compiled_folder) + 1 + length;
+  size_t compiled_length = strlen(compiled_folder);
+  size_t folder_length = compiled_length + 1 + length;
   char *folder = malloc(folder_length + 1);
-  snprintf(folder, folder_length + 1, "%s/%.*s", compiled_folder, (int)length, link);
+  memcpy(folder, compiled_folder, compiled_length);
+  folder[compiled_length] = '/';
+  memcpy(folder + compiled_length + 1, link, length);
+  folder[folder_length] = '\0';
   sharp_trust_generation(folder, folder_length);
   free(folder);
   atomic_fetch_add(&builds, 1);
@@ -955,4 +960,17 @@ bool http_handle(const http_request *request, http_response *response) {
 void http_response_free(void) {
   smart_str_free_ex(&response_headers, true);
   smart_str_free_ex(&response_body, true);
+}
+
+/* On each worker thread as it stops: the PHP request it holds ends as end_request ends one between two HTTP requests,
+ * on a request of no fields, then the buffers that shutdown wrote to are freed, and the thread's own PHP context,
+ * whose globals' destructors read the thread they run on, so the engine's shutdown finds no worker's state left. */
+void http_worker_stop(void) {
+  if (request_open) {
+    static const http_request stopping = {
+        .method = "GET", .server_protocol = "HTTP/1.1", .remote_addr = "", .remote_port = "", .server_port = ""};
+    end_request(&stopping);
+  }
+  http_response_free();
+  ts_free_thread();
 }

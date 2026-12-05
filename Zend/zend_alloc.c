@@ -3410,6 +3410,7 @@ static void *tracked_malloc(size_t size ZEND_FILE_LINE_DC ZEND_FILE_LINE_ORIG_DC
 	}
 
 	tracked_add(heap, ptr, size);
+	zend_mm_process_take(size);
 #if ZEND_MM_STAT
 	heap->size += size;
 	heap->real_size = heap->size;
@@ -3424,6 +3425,7 @@ static void tracked_free(void *ptr ZEND_FILE_LINE_DC ZEND_FILE_LINE_ORIG_DC) {
 
 	zend_mm_heap *heap = AG(mm_heap);
 	zval *size_zv = tracked_get_size_zv(heap, ptr);
+	zend_mm_process_release(Z_LVAL_P(size_zv));
 #if ZEND_MM_STAT
 	heap->size -= Z_LVAL_P(size_zv);
 	heap->real_size = heap->size;
@@ -3458,6 +3460,13 @@ static void *tracked_realloc(void *ptr, size_t new_size ZEND_FILE_LINE_DC ZEND_F
 
 	ptr = __zend_realloc(ptr, new_size ZEND_FILE_LINE_RELAY_CC ZEND_FILE_LINE_ORIG_RELAY_CC);
 	tracked_add(heap, ptr, new_size);
+	/* The process budget counts the tracked blocks as it counts the heaps' chunks: a block that grows takes its new
+	 * bytes, and one that shrinks gives its freed bytes back. */
+	if (new_size > old_size) {
+		zend_mm_process_take(new_size - old_size);
+	} else {
+		zend_mm_process_release(old_size - new_size);
+	}
 #if ZEND_MM_STAT
 	heap->size += new_size - old_size;
 	heap->real_size = heap->size;
@@ -3468,8 +3477,10 @@ static void *tracked_realloc(void *ptr, size_t new_size ZEND_FILE_LINE_DC ZEND_F
 static void tracked_free_all(zend_mm_heap *heap) {
 	HashTable *tracked_allocs = heap->tracked_allocs;
 	zend_ulong h;
-	ZEND_HASH_FOREACH_NUM_KEY(tracked_allocs, h) {
+	zval *size_zv;
+	ZEND_HASH_FOREACH_NUM_KEY_VAL(tracked_allocs, h, size_zv) {
 		void *ptr = (void *) (uintptr_t) (h << ZEND_MM_ALIGNMENT_LOG2);
+		zend_mm_process_release(Z_LVAL_P(size_zv));
 		free(ptr);
 	} ZEND_HASH_FOREACH_END();
 }

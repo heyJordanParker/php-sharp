@@ -304,10 +304,12 @@ struct HttpResponse {
 
 unsafe extern "C" {
     fn php_embed_init(argc: c_int, argv: *mut *mut c_char) -> c_int;
+    fn php_embed_shutdown();
     fn http_sapi_init(script: *const c_char) -> c_int;
     fn http_engine_init(heap_hard_limit: usize);
     fn http_compiled_folder() -> *const c_char;
     fn http_worker_start(timeout_seconds: i64) -> bool;
+    fn http_worker_stop();
     fn http_worker_timer() -> *mut c_void;
     fn http_timer_reset();
     fn http_time_out(timer: *mut c_void);
@@ -1572,6 +1574,8 @@ fn main() -> ExitCode {
                 WORKER.set(Some(worker));
             }
         })
+        // SAFETY: each runtime thread ends the PHP request it holds on its own thread, as it stops.
+        .on_thread_stop(|| unsafe { http_worker_stop() })
         .enable_io()
         .enable_time()
         .build();
@@ -1590,7 +1594,16 @@ fn main() -> ExitCode {
         eprintln!("php-http: {address}: {error}");
         return ExitCode::FAILURE;
     }
-    std::process::exit(finish_in_flight(Instant::now()))
+    // A stop that let every request finish shuts the engine down: the runtime's threads stop, each ending the PHP
+    // request it holds, then the engine's own request and its modules end on this thread, where it started. A stop that
+    // cut a request exits at once.
+    let code = finish_in_flight(Instant::now());
+    if code == 0 {
+        drop(runtime);
+        // SAFETY: php_embed_init started the engine on this thread, and every thread that ran PHP has stopped.
+        unsafe { php_embed_shutdown() };
+    }
+    std::process::exit(code)
 }
 
 /// The connection's deadlines, each on tokio's paused clock, which a test advances by hand, so no test waits for real
