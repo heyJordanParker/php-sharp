@@ -47,6 +47,7 @@ jobs:
       actions: read
       checks: read
       contents: read
+      packages: write
       pull-requests: read
     outputs:
       base: ${{ steps.base.outputs.sha }}
@@ -67,7 +68,9 @@ jobs:
             /.github/actions/
             /sharp/bin/
             /sharp/baseline/
+            /sharp/docker/
             /sharp/mago/Cargo.toml
+            /sharp/mago/crates/sharp-lean/lean/Sharp/Lean/*.lean
             /sharp/mago/src/**/*.rs
             /sharp/mago/tests/**/*.rs
             /sharp/mago/crates/analyzer/tests/**/*.rs
@@ -118,6 +121,17 @@ jobs:
       # tree, before any build or Mac job starts, as sharp/bin/check seconds explains.
       - name: Every test sharp/baseline/seconds lists exists
         run: sharp/bin/check seconds
+      # Every Docker job needs CHANGES, so each one's sharp/docker/run pulls the development image this run pushed when
+      # an input of it changed, where on #1874's run each of 20 jobs built it itself (#1880). sharp.yml's login:
+      # sharp/bin/network logs in again when the network drops it.
+      - name: Log in to ghcr.io
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          # shellcheck disable=SC2016 # The login's own shell reads $TOKEN, on each try.
+          sharp/bin/network bash -c 'docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"'
+      - name: Build sharp/docker's images, and push each ghcr.io lacks
+        run: sharp/docker/publish
       - name: Write the job's CPU-seconds and peak memory
         if: always()
         uses: ./.github/actions/usage
