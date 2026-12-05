@@ -170,7 +170,7 @@ function measure_generated(string $mago, string $root): array
             run_mago($mago, ['analyze'], $project);
             $score = "{$project}/app/M66/Score.sharp";
             file_put_contents($score, str_replace('line.doubled() * tier.weight()', 'tier.weight() * line.doubled()', file_get_contents($score)));
-            $edit = counted($mago, ['--threads', '1', 'analyze'], $project, HEAP_STATS);
+            $edit = counted($mago, ['--threads', '1', 'analyze'], $project, 'edit', HEAP_STATS);
             $measured['instructions'] = [
                 'platform' => PHP_OS_FAMILY . '-' . php_uname('m'),
                 'edit' => $edit['instructions'],
@@ -214,13 +214,13 @@ function measure_project(string $mago, string $folder, string $root): array
         microtime(true) - $started);
 
     $started = microtime(true);
-    $unchanged = counted($mago, ['--threads', '1', 'compile'], $project, $environment);
+    $unchanged = counted($mago, ['--threads', '1', 'compile'], $project, 'no-change', $environment);
     printf("no-change compile: %s instructions, %.1f s\n", number_format($unchanged['instructions']), microtime(true) - $started);
 
     $sharp = first_sharp("{$project}/app");
     file_put_contents($sharp, "\n", FILE_APPEND);
     $started = microtime(true);
-    $edit = counted($mago, ['--threads', '1', 'analyze'], $project, HEAP_STATS + $environment);
+    $edit = counted($mago, ['--threads', '1', 'analyze'], $project, 'edit', HEAP_STATS + $environment);
     printf("edit of %s: %s instructions, %s CPU-s, %s MiB peak footprint, %s peak RSS bytes, %.1f s\n",
         substr($sharp, strlen($project) + 1), number_format($edit['instructions']), $edit['cpu_s'] ?? 'no',
         $edit['peak_mib'] ?? 'no', number_format($edit['peak_rss_bytes'] ?? 0), microtime(true) - $started);
@@ -361,15 +361,23 @@ function run_mago(string $mago, array $arguments, string $folder, array $environ
  * charges the process. The maximum resident set also counts the clean pages mimalloc gave back, which macOS leaves
  * resident until it needs them, and the footprint doesn't. Cachegrind's emulation would distort both, so on Linux both
  * are null. When `$environment` holds HEAP_STATS, mimalloc prints its statistics at exit on both platforms, and the
- * `peak rss` of their `process:` line is the run's peak_rss_bytes, else null.
+ * `peak rss` of their `process:` line is the run's peak_rss_bytes, else null. With SPEED_PROFILE set to a folder, as
+ * sharp/bin/check's SPEED_BASELINE names the baseline's, cachegrind writes its per-function counts to
+ * `<folder>/<$label>.cachegrind`, so a count that fails its bar on CI's x86_64 runner is found by `cg_annotate --diff`
+ * against master's, which no aarch64 machine can count (#1890). Without it, they go to /dev/null.
  *
  * @return array{instructions: int, cpu_s: ?float, peak_mib: ?float, peak_rss_bytes: ?int}
  */
-function counted(string $mago, array $arguments, string $folder, array $environment = []): array
+function counted(string $mago, array $arguments, string $folder, string $label, array $environment = []): array
 {
     $linux = PHP_OS_FAMILY === 'Linux';
+    $profile = getenv('SPEED_PROFILE');
+    if ($linux && $profile !== false && $profile !== '' && !is_dir($profile)) {
+        mkdir($profile, 0777, true);
+    }
     $counter = $linux
-        ? ['valgrind', '--tool=cachegrind', '--cache-sim=no', '--cachegrind-out-file=/dev/null']
+        ? ['valgrind', '--tool=cachegrind', '--cache-sim=no', '--cachegrind-out-file='
+            . ($profile !== false && $profile !== '' ? "{$profile}/{$label}.cachegrind" : '/dev/null')]
         : ['/usr/bin/time', '-l'];
     $log = mago($mago, $arguments, $folder, $counter, $environment)[1];
     $pattern = $linux ? '/I\s+refs:\s+([\d,]+)/' : '/^\s*(\d+)\s+instructions retired/m';
