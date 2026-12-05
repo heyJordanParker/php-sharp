@@ -9,9 +9,8 @@ on:
   pull_request:
     branches:
       - master
-  # ASAN alone, nightly on master's tip, or dispatched, as a fix of a red nightly run shows it green.
-  schedule:
-    - cron: '17 2 * * *'
+  # ASAN alone, dispatched on master's tip by release.yml's PUBLISH at most once a day, or by hand, as a fix of a red
+  # ASAN run shows it green.
   workflow_dispatch:
 permissions:
   contents: read
@@ -24,8 +23,8 @@ permissions:
 # run, which can no longer land, so queue.yml's next batch and the Mac take its place, as
 # .github/actions/cancel-failed-run explains. A pull request's run runs every job to its end, so one
 # run reports every failure: each of PR #972's runs reported one failed test, as its cancel stopped the jobs that
-# would have printed the rest, and a newer push still cancels it through this group (#983). Each schedule and dispatch
-# runs in a group of its own.
+# would have printed the rest, and a newer push still cancels it through this group (#983). Each dispatch runs in a
+# group of its own.
 concurrency:
   group: >-
     ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.url || github.run_id }}
@@ -915,7 +914,8 @@ jobs:
         uses: ./.github/actions/usage
         with:
           end: true
-  # The engine built with AddressSanitizer, so a memory error of the engine fails a test, nightly on master's tip.
+  # The engine built with AddressSanitizer, so a memory error of the engine fails a test, on master's tip
+  # once a day that a release ships, as release.yml's PUBLISH dispatches it.
   # sharp/bin/build-mago --engine --debug builds the engine the suites run on, with php-http and its tests, as
   # BUILD_LINUX builds it, so php-http's C runs under ASan too. It has no flag for php-src's --enable-address-sanitizer,
   # so it builds as php-src's own CI does: a debug build whose CFLAGS and LDFLAGS add -fsanitize=address and
@@ -930,7 +930,7 @@ jobs:
   # the stores a PHP# mark passes through, and leave out the upstream tests, whose baseline lists a build without ASan.
   # A failed run opens the red-master issue, as CI_PASSED does for a push.
   ASAN:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
