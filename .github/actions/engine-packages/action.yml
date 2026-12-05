@@ -93,7 +93,11 @@ runs:
         # the runner's libraries: upgrading libsqlite3-dev removed sqlite3, which the image has no newer copy of.
         echo "deb [trusted=yes] file:$debs ./" > "$RUNNER_TEMP/engine-packages.list"
         source=(-o "Dir::Etc::SourceList=$RUNNER_TEMP/engine-packages.list" -o Dir::Etc::SourceParts=- -o APT::Get::List-Cleanup=0)
-        sudo apt-get update "${source[@]}"
+        # After its fetch, apt-get update runs each APT::Update::Post-Invoke-Success hook the runner image installs, such as
+        # command-not-found's database update, which no build reads: 23 s of the step's 41 on run 47453882531, after the
+        # local list was fetched (#1784). The update clears them for itself alone, and the log names each file holding one.
+        grep -l Post-Invoke /etc/apt/apt.conf.d/* || true
+        sudo apt-get update "${source[@]}" -o APT::Update::Post-Invoke-Success::=
         mapfile -t packages < "$GITHUB_ACTION_PATH/packages.txt"
         # apt fetches a file: source's .deb through its file method, which --no-download refuses, and takes one its
         # archive cache holds as fetched, so the files are that cache, as make downloaded them into it. needrestart's apt
