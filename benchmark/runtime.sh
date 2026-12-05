@@ -8,7 +8,8 @@
 # installed and compiled with that release's `mago compile` inside <image>-dev, which carries the same engine. One oha
 # container on the server's network namespace warms it with 1,000 requests on one connection, then sends 100,000 on 64,
 # in each of 3 rounds. A round's CPU a request is the server container's cgroup `usage_usec` after the 100,000 minus
-# before, over the requests it served. It prints the medians of the 3 rounds:
+# before, over the requests it served. The server takes the docker host's first half of CPUs and oha the second, so the
+# load generator never takes CPU from the server it measures. It prints the medians of the 3 rounds:
 #
 #   runtime <image> cpu_us_per_request=<median> requests_per_second=<median>
 set -euo pipefail
@@ -19,6 +20,14 @@ here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 server=runtime-$$
 trap 'docker rm -f "$server" "$server-compile" >/dev/null 2>&1 || true; docker rmi "$server-oha" >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
+
+cpus=$(docker info --format '{{.NCPU}}')
+if [ "$cpus" -lt 4 ]; then
+    echo "The docker host has $cpus CPUs. benchmark/runtime.sh needs 4 or more, to give the server and oha 2 each." >&2
+    exit 1
+fi
+server_cpus=0-$((cpus / 2 - 1))
+oha_cpus=$((cpus / 2))-$((cpus - 1))
 
 case $(docker info --format '{{.Architecture}}') in
     x86_64) oha_asset=oha-linux-amd64 ;;
@@ -39,12 +48,12 @@ docker start -a "$server-compile" >&2
 docker cp -q "$server-compile:/app/." "$work/project"
 docker rm "$server-compile" >/dev/null
 
-docker create --name "$server" -w /app "$image" php-http /app/Plaintext.sharp --listen 0.0.0.0:8080 >/dev/null
+docker create --name "$server" --cpuset-cpus "$server_cpus" -w /app "$image" php-http /app/Plaintext.sharp --listen 0.0.0.0:8080 >/dev/null
 docker cp -q "$work/project/." "$server:/app"
 docker start "$server" >/dev/null
 
 oha() {
-    docker run --rm --network "container:$server" "$server-oha" /oha --no-tui "$@" http://127.0.0.1:8080/
+    docker run --rm --cpuset-cpus "$oha_cpus" --network "container:$server" "$server-oha" /oha --no-tui "$@" http://127.0.0.1:8080/
 }
 cpu() {
     docker exec "$server" cat /sys/fs/cgroup/cpu.stat | awk '/usage_usec/ { print $2 }'
@@ -62,11 +71,12 @@ for try in $(seq 1 100); do
 done
 
 rounds=()
-for round in 1 2 3; do
+for _ in 1 2 3; do
     oha -n 1000 -c 1 >/dev/null
     before=$(cpu)
     oha -n 100000 -c 64 --output-format json >"$work/round.json"
     after=$(cpu)
+    # shellcheck disable=SC2016 # The program is PHP's, whose $run and $argv the shell must not expand.
     rounds+=("$(php -r '
         $run = json_decode(file_get_contents($argv[1]), true);
         $served = array_sum($run["statusCodeDistribution"]);
@@ -78,6 +88,7 @@ for round in 1 2 3; do
     ' "$work/round.json" "$before" "$after")")
 done
 
+# shellcheck disable=SC2016 # The program is PHP's, whose $rounds and $argv the shell must not expand.
 printf '%s\n' "${rounds[@]}" | php -r '
     $rounds = array_map(fn ($line) => explode(" ", trim($line)), file("php://stdin", FILE_SKIP_EMPTY_LINES));
     $median = function (array $values) { sort($values); return $values[1]; };
