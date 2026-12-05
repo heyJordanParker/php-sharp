@@ -404,9 +404,7 @@ strip = 'none'
 #   thin local LTO, 16 units, incremental       134.3 s + 2.0 s +  8.5 s + 109.8 s =  254.5 s
 #   thin local LTO, 256 units, incremental       14.7 s + 2.4 s +  9.2 s + 122.8 s =  149.1 s, this profile
 #
-# The hosted CI runners build it with CARGO_INCREMENTAL=0, because .github/actions/mago-cache saves their target
-# folder, and with incremental state this profile's folder compressed to 1.2 GB on that Mac, where release's took
-# 531 MB. The self-hosted Macs keep their folder, so they build it incrementally.
+# Every CI job builds it from an empty folder, and a local worktree keeps its folder, so it builds incrementally there.
 #
 # It keeps the symbol table release strips, so samply names this mago's functions and a profile needs no build of its
 # own: each lane's cold --profiling build of 2 to 5 minutes ran only to keep it (#1713). It adds no line tables, which
