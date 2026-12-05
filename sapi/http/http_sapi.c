@@ -12,7 +12,9 @@
 #include <php_main.h>
 #include <php_output.h>
 #include <php_variables.h>
+#include <pthread.h>
 #include <sapi/embed/php_embed.h>
+#include <signal.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <string.h>
@@ -725,15 +727,21 @@ static int load_front_controller(void) {
 static __thread bool request_open;
 
 /* The worker's request timer, which the server's heartbeat fires from its own thread once a request runs past
- * request-timeout: whether it fired, and the worker's EG(timed_out) and EG(vm_interrupt), which the engine reads as it
- * reads PHP's own timer, ending the request through zend_timeout. */
+ * request-timeout: whether it fired, the worker's EG(timed_out) and EG(vm_interrupt), which the engine reads as it
+ * reads PHP's own timer, ending the request through zend_timeout, and the worker's thread, which the firing interrupts
+ * out of a blocking call. */
 typedef struct {
   atomic_bool fired;
   zend_atomic_bool *timed_out;
   zend_atomic_bool *vm_interrupt;
+  pthread_t thread;
 } http_timer;
 
 static __thread http_timer timer;
+
+/* request-timeout in seconds, 0 for none, which the worker's PHP request names as its execution time limit when the
+ * timer ends it. */
+static __thread zend_long timeout_seconds;
 
 /* Moves what PHP wrote to the response's body past `before` bytes to stderr. */
 static void written_to_stderr(size_t before) {
@@ -746,11 +754,14 @@ static void written_to_stderr(size_t before) {
 
 /* Starts the worker's PHP request on the build the server took last. A start whose load fails ends the PHP request it
  * started, so the next one starts from nothing, and what PHP printed meanwhile, such as the report of a unit out of date
- * or refused, goes to stderr instead of a response. */
+ * or refused, goes to stderr instead of a response. The startup sets EG(timeout_seconds) from max_execution_time, 0, and
+ * arms PHP's own timer only for a limit it finds there, so request-timeout's seconds go in after it: PHP's timer stays
+ * off, and the error that ends a request past them names them. */
 static bool open_request(void) {
   size_t before = response_body.s ? ZSTR_LEN(response_body.s) : 0;
   uint64_t taking = atomic_load(&builds);
   bool opened = php_request_startup() == SUCCESS;
+  EG(timeout_seconds) = timeout_seconds;
   if (opened && load_front_controller() == FAILURE) {
     if (EG(exception)) {
       zend_clear_exception();
@@ -806,15 +817,32 @@ static void respond_empty(http_response *response, int status) {
   response->body_len = 0;
 }
 
-/* On each worker thread as it starts: its own PHP context, its request timer, and the PHP request it keeps open. The
- * worker's max_execution_time, which the embed SAPI's INI sets to 0, can't change at run time, so set_time_limit and
- * ini_set return false, as on any system-only setting. Whether that request is open: a worker whose start fails starts
- * it again on its next request. */
-bool http_worker_start(void) {
+/* SIGURG's handler, which does nothing: its arrival alone makes the worker's blocking call return EINTR. */
+static void interrupted(int signal) { (void)signal; }
+
+/* Installs SIGURG's handler without SA_RESTART, so a call the signal arrives in returns instead of going on. The signal
+ * is ignored by default, which interrupts no call. */
+static void install_interrupt(void) {
+  struct sigaction action = {0};
+  action.sa_handler = interrupted;
+  sigemptyset(&action.sa_mask);
+  sigaction(SIGURG, &action, NULL);
+}
+
+static pthread_once_t interrupt_installed = PTHREAD_ONCE_INIT;
+
+/* On each worker thread as it starts: its own PHP context, its request timer with request-timeout's `seconds`, 0 for
+ * none, and the PHP request it keeps open. The worker's max_execution_time, which the embed SAPI's INI sets to 0, can't
+ * change at run time, so set_time_limit and ini_set return false, as on any system-only setting. Whether that request is
+ * open: a worker whose start fails starts it again on its next request. */
+bool http_worker_start(int64_t seconds) {
   ts_resource_ex(0, NULL);
   ZEND_TSRMLS_CACHE_UPDATE();
+  pthread_once(&interrupt_installed, install_interrupt);
   timer.timed_out = &EG(timed_out);
   timer.vm_interrupt = &EG(vm_interrupt);
+  timer.thread = pthread_self();
+  timeout_seconds = (zend_long)seconds;
   zend_ini_entry *time_limit = zend_hash_str_find_ptr(EG(ini_directives), ZEND_STRL("max_execution_time"));
   if (time_limit) {
     time_limit->modifiable = ZEND_INI_SYSTEM;
@@ -835,12 +863,15 @@ void http_timer_reset(void) {
 }
 
 /* From the server's heartbeat: fires `worker_timer`, a worker's http_worker_timer, whose request ran past
- * request-timeout, by setting the flags PHP's own timer sets. */
+ * request-timeout, by setting the flags PHP's own timer sets, then sends its worker SIGURG, so a call it waits in
+ * returns and the engine ends the request at its next opcode. The heartbeat fires an overdue request again each beat,
+ * so a signal that arrives before such a call is sent again while it waits. */
 void http_time_out(void *worker_timer) {
   http_timer *fired = worker_timer;
   atomic_store(&fired->fired, true);
   zend_atomic_bool_store(fired->timed_out, true);
   zend_atomic_bool_store(fired->vm_interrupt, true);
+  pthread_kill(fired->thread, SIGURG);
 }
 
 /* One HTTP request: the worker's PHP request started first when it isn't open, or again when it runs a build older than

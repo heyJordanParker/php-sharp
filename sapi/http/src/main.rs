@@ -307,7 +307,7 @@ unsafe extern "C" {
     fn http_sapi_init(script: *const c_char) -> c_int;
     fn http_engine_init(heap_hard_limit: usize);
     fn http_compiled_folder() -> *const c_char;
-    fn http_worker_start() -> bool;
+    fn http_worker_start(timeout_seconds: i64) -> bool;
     fn http_worker_timer() -> *mut c_void;
     fn http_timer_reset();
     fn http_time_out(timer: *mut c_void);
@@ -1559,13 +1559,16 @@ fn main() -> ExitCode {
         }
     }
     let timed = settings.request_timeout.is_some();
+    // The limit a request past request-timeout's error names, 0 for none.
+    let timeout_seconds =
+        settings.request_timeout.map_or(0, |timeout| i64::try_from(timeout.as_secs()).unwrap_or(i64::MAX));
     let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(workers)
         .on_thread_start(move || {
             // SAFETY: each runtime thread starts its own PHP context once. A start that fails, as a unit out of date or
             // refused makes it, leaves the worker serving: its requests answer 500 until a start succeeds.
-            unsafe { http_worker_start() };
+            unsafe { http_worker_start(timeout_seconds) };
             if timed {
                 // SAFETY: the worker's timer lives as long as its thread, which lives as long as the runtime.
                 let timer = unsafe { http_worker_timer() } as usize;
