@@ -748,7 +748,7 @@ impl IncrementalAnalysisService {
     /// byte order.
     fn plugin_reads(&self) -> Vec<SymbolIdentifier> {
         let mut reads: Vec<SymbolIdentifier> =
-            super::code_reads(&self.file_states, &self.pass_reads).symbols.iter().copied().collect();
+            super::code_reads(&self.file_states, &self.pass_reads).symbols.keys().copied().collect();
         reads.sort_unstable_by(|(class, member), (other_class, other_member)| {
             (class.as_bytes(), member.as_bytes()).cmp(&(other_class.as_bytes(), other_member.as_bytes()))
         });
@@ -2038,7 +2038,7 @@ impl IncrementalAnalysisService {
         let extension_reads = super::extension_reads(&self.file_states, &self.pass_reads);
         let mut shared_signatures: Vec<(Read, FileId)> = extension_reads
             .symbols
-            .iter()
+            .keys()
             .flat_map(|&(name, _)| self.with_ancestors(name))
             .filter_map(|symbol| declared((symbol, empty_word())))
             .map(|(target, target_file, hash)| (Read { name: target.0, fingerprint: hash }, target_file))
@@ -5631,26 +5631,7 @@ mod tests {
             service.codebase.safe_symbols.clear();
             service.codebase.safe_symbol_members.clear();
             let unchanged: Vec<FileId> = files.iter().copied().filter(|file_id| *file_id != edited.id).collect();
-            let pass_reads = super::super::pass_reads(&service.pass_reads);
-            let file_reads: Vec<(Word, &HashSet<SymbolIdentifier>)> = unchanged
-                .iter()
-                .filter_map(|file_id| {
-                    Some((
-                        mago_word::word(name(file_id).as_bytes()),
-                        &service.file_states.get(file_id)?.reads.extension,
-                    ))
-                })
-                .flat_map(|(name, reads)| [(name, &*reads.issues.symbols), (name, &*reads.code.symbols)])
-                .collect();
-            let (mut invalid_files, extension_symbol_changed) = service.codebase.mark_safe_symbols(
-                &diff,
-                &service.native_symbol_references,
-                &pass_reads.symbols,
-                &file_reads,
-            );
-            if extension_symbol_changed {
-                invalid_files.extend(unchanged.iter().map(|file_id| mago_word::word(name(file_id).as_bytes())));
-            }
+            let invalid_files = service.codebase.mark_safe_symbols(&diff, &service.native_symbol_references);
 
             let skipped = service.files_to_skip(&service.codebase, &unchanged, &invalid_files);
             for reached in unchanged.iter().filter(|file_id| !skipped.contains(*file_id)) {

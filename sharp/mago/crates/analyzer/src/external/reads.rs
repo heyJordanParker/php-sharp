@@ -15,7 +15,6 @@ use mago_extension::Value;
 use mago_extension::ValueReader;
 use mago_extension::ValueWriter;
 use mago_word::StableMap;
-use mago_word::StableSet;
 use mago_word::Word;
 use mago_word::ascii_lowercase_word;
 use mago_word::empty_word;
@@ -194,7 +193,7 @@ impl RecordedReads {
         let join = |numbers: &HashSet<(u64, u32)>| {
             let mut reads = FileReads::default();
             for list in numbers.iter().filter_map(|key| self.lists.get(key)) {
-                reads.symbols.extend(list.symbols.iter().copied());
+                reads.symbols.extend(&list.symbols);
                 reads.listings.extend(&list.listings);
             }
 
@@ -297,10 +296,10 @@ impl ClassLogs {
 /// What one file's extension hooks and providers read from the codebase, whose sets encode in the order of their items.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FileReads {
-    /// The class-likes, functions, and constants they read, keyed as the reference graph keys
-    /// top-level symbols. A class-like stands for its members too: the invalidation cascade marks a
-    /// class-like invalid when any of its members or ancestors changes signature.
-    pub symbols: StableSet<SymbolIdentifier>,
+    /// The class-likes, functions, and constants they read, keyed as the reference graph keys top-level symbols, each
+    /// with the answer the read got, as [`symbol_answer`] hashes it against the codebase the read was made on. A
+    /// class-like's answer holds its members, parents and attributes, as the worker receives them.
+    pub symbols: StableMap<SymbolIdentifier, u64>,
     /// The sets of names they read whole, each with the answer the read got, as [`Listing::answer`] hashes it against
     /// the codebase the read was made on. A later analysis compares that answer, never one taken after an edit, since
     /// a host can keep what it read in its own memory.
@@ -345,19 +344,24 @@ impl FileReads {
     /// Whether these reads hold every read of `other`.
     #[must_use]
     pub fn includes(&self, other: &FileReads) -> bool {
-        other.symbols.is_subset(&self.symbols)
+        other.symbols.keys().all(|symbol| self.symbols.contains_key(symbol))
             && other.listings.keys().all(|listing| self.listings.contains_key(listing))
     }
 
-    /// Takes the answer of each listing these reads read against `codebase`, the codebase they were made on.
+    /// Takes the answer of each symbol and each listing these reads read against `codebase`, the codebase they were made
+    /// on.
     pub(super) fn answer(&mut self, codebase: &CodebaseMetadata, session: &ExternalAnalysisSession) {
+        for (symbol, answer) in &mut self.symbols {
+            *answer = symbol_answer(*symbol, codebase, session);
+        }
         for (listing, answer) in &mut self.listings {
             *answer = listing.answer(codebase, session);
         }
     }
 
     /// Reads a list of reads as the SDK writes it: a count, then each read's codebase query
-    /// operation, argument, and name. Each listing it reads has no answer until [`FileReads::answer`] takes it.
+    /// operation, argument, and name. Each symbol and listing it reads has no answer until [`FileReads::answer`] takes
+    /// it.
     pub(super) fn decode(reader: &mut ValueReader<'_>) -> Result<Self, ExternalAnalyzerError> {
         let mut reads = Self::default();
         for _ in 0..reader.read_count("codebase reads", MAXIMUM_READS)? {
@@ -374,13 +378,23 @@ impl FileReads {
         match (operation, argument) {
             // A class-like stays as written, which the codebase keys where the read is matched, spec section 24.
             (metadata::GET_CLASS_LIKES, 0) if !name.is_empty() => {
-                self.symbols.insert((word(name), empty_word()));
+                self.symbols.insert((word(name), empty_word()), 0);
             }
             (metadata::GET_FUNCTIONS, 0) if !name.is_empty() => {
-                self.symbols.insert((ascii_lowercase_word(name), empty_word()));
+                self.symbols.insert((ascii_lowercase_word(name), empty_word()), 0);
             }
             (metadata::GET_CONSTANTS, 0) if !name.is_empty() => {
-                self.symbols.insert((word(name), empty_word()));
+                self.symbols.insert((word(name), empty_word()), 0);
+            }
+            (operation, 0) if metadata::MEMBER_QUERIES.contains(&operation) => {
+                let mut parts = name.splitn(2, |byte| *byte == 0);
+                let (Some(class @ [_, ..]), Some(member @ [_, ..])) = (parts.next(), parts.next()) else {
+                    return Err(protocol(format!(
+                        "a worker recorded member read {operation} of `{}` with no class and member",
+                        String::from_utf8_lossy(name)
+                    )));
+                };
+                self.symbols.insert((word(class), word(member)), 0);
             }
             (metadata::LIST_CLASS_LIKES, filter) if filter <= metadata::ENUM => {
                 self.listings.insert(Listing::ClassLikes(filter), 0);
@@ -461,6 +475,39 @@ impl Listing {
 
         hasher.finish()
     }
+}
+
+/// Answers a read of `symbol` against `codebase` as a hash of what the worker receives for it.
+///
+/// Each value is hashed as the codebase query protocol writes it, or null. A top-level read, `(name, "")`, gets the
+/// class-like, the function and the constant of its name, and a member read, `(class, member)`, what each member query
+/// gives for that member. A read is kept by its name alone, so the answer holds each kind the name can stand for. Two
+/// codebases answer it alike exactly when the worker would receive the same values.
+#[must_use]
+pub fn symbol_answer(symbol: SymbolIdentifier, codebase: &CodebaseMetadata, session: &ExternalAnalysisSession) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    let (name, member) = (symbol.0.as_bytes(), symbol.1.as_bytes());
+    let mut types = metadata::TypeObjects::default();
+    let answers: Vec<_> = if member.is_empty() {
+        [metadata::GET_CLASS_LIKES, metadata::GET_FUNCTIONS, metadata::GET_CONSTANTS]
+            .into_iter()
+            .map(|operation| metadata::symbol(operation, name, codebase, session))
+            .collect()
+    } else {
+        metadata::MEMBER_QUERIES
+            .into_iter()
+            .map(|operation| metadata::member(operation, name, member, codebase, session, &mut types))
+            .collect()
+    };
+    for answer in answers {
+        match answer {
+            Ok(value) => hash_values(&mut hasher, &[value.unwrap_or(Value::Null)]),
+            // A read the protocol fails to write answers apart from each value it writes.
+            Err(_) => true.hash(&mut hasher),
+        }
+    }
+
+    hasher.finish()
 }
 
 /// Hashes `values` by their kinds and contents, each float by its bits.
@@ -607,7 +654,7 @@ mod tests {
             .expect("two lists of known reads");
 
         // A class-like read stays as written, without its leading `\`, for the codebase to key.
-        assert_eq!(reads.issues.symbols, StableSet::from_iter([(word(b"App\\Order"), empty_word())]));
+        assert_eq!(reads.issues.symbols, StableMap::from_iter([((word(b"App\\Order"), empty_word()), 0)]));
         assert!(reads.issues.listings.is_empty());
         assert!(reads.code.symbols.is_empty());
         assert_eq!(listed(&reads.code), HashSet::from_iter([Listing::Functions]));
@@ -641,11 +688,11 @@ mod tests {
         assert_eq!(reads.files[&FileId::new(b"a.php")], reads.files[&FileId::new(b"b.php")]);
         assert_eq!(
             reads.files[&FileId::new(b"b.php")].issues.symbols,
-            StableSet::from_iter([(word(b"Order"), empty_word())])
+            StableMap::from_iter([((word(b"Order"), empty_word()), 0)])
         );
         assert_eq!(
             reads.files[&FileId::new(b"c.php")].code.symbols,
-            StableSet::from_iter([(word(b"LIMIT"), empty_word())])
+            StableMap::from_iter([((word(b"LIMIT"), empty_word()), 0)])
         );
         assert_eq!(listed(&reads.files[&FileId::new(b"a.php")].code), HashSet::from_iter([Listing::Functions]));
     }
@@ -693,7 +740,7 @@ mod tests {
         reads.extend(decoded(&[], &[(metadata::GET_CONSTANTS, b"LIMIT")]).expect("a constant"));
 
         assert_eq!(listed(&reads.issues), HashSet::from_iter([Listing::Constants]));
-        assert_eq!(reads.code.symbols, StableSet::from_iter([(word(b"LIMIT"), empty_word())]));
+        assert_eq!(reads.code.symbols, StableMap::from_iter([((word(b"LIMIT"), empty_word()), 0)]));
         assert!(!reads.is_empty());
     }
 

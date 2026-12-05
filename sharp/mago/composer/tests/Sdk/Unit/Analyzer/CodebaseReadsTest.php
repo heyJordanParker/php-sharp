@@ -4,7 +4,12 @@ declare(strict_types=1);
 
 namespace Mago\Tests\Sdk\Unit\Analyzer;
 
+use Mago\Sdk\Analyzer\Codebase;
 use Mago\Sdk\Internal\Analyzer\CodebaseReads;
+use Mago\Sdk\Internal\Analyzer\MetadataCache;
+use Mago\Sdk\Internal\Analyzer\Protocol;
+use Mago\Sdk\Internal\HostClient;
+use Mago\Sdk\PHPVersion;
 use PHPUnit\Framework\TestCase;
 
 final class CodebaseReadsTest extends TestCase
@@ -29,5 +34,29 @@ final class CodebaseReadsTest extends TestCase
         self::assertSame($apart->reads(), $together->reads());
         self::assertSame($apart->key(), $together->key());
         self::assertNotSame($other->key(), $together->key());
+    }
+
+    /**
+     * A member query reads the member it asks for, by its query, its class and its name, and never its whole class, so
+     * a change to another member of the class runs it no more.
+     */
+    public function testAMemberQueryReadsTheMemberNotItsClass(): void
+    {
+        $reads = new CodebaseReads();
+        $cache = new MetadataCache(1);
+        $cache->values[Protocol::GET_METHODS << 4]["App\\Order\0total"] = null;
+        $cache->values[Protocol::GET_PROPERTIES << 4]["App\\Order\0id"] = null;
+        $codebase = new Codebase(new HostClient(), $cache, PHPVersion::fromParts(8, 4), [], $reads);
+
+        $codebase->getMethod('App\Order', 'total');
+        $codebase->getProperty('App\Order', 'id');
+
+        self::assertSame(
+            [
+                [Protocol::GET_METHODS,    0, "App\\Order\0total"],
+                [Protocol::GET_PROPERTIES, 0, "App\\Order\0id"],
+            ],
+            $reads->reads(),
+        );
     }
 }

@@ -66,6 +66,7 @@ pub use reads::Listing;
 use reads::RecordedReads;
 use reads::ResponseReads;
 pub use reads::SessionReads;
+pub use reads::symbol_answer;
 
 mod error;
 mod lifecycle;
