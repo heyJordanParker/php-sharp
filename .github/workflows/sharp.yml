@@ -659,13 +659,23 @@ jobs:
           COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           sharp/docker/run env CARGO_TARGET_DIR=/src/sharp/build/speed SPEED_BASELINE=/src/sharp/build/speed/baseline \
-            SPEED_WRITE=/src/sharp/build/speed/speed.json SPEED_COMMIT="$COMMIT" sharp/bin/check speed
+            SPEED_WRITE=/src/sharp/build/speed/speed.json SPEED_PROFILE=/src/sharp/build/speed/profile \
+            SPEED_COMMIT="$COMMIT" sharp/bin/check speed
       - name: Upload what the run counted, a push run's the baseline of the changes after it
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: speed
           path: sharp/build/speed/speed.json
+          if-no-files-found: ignore
+      # cachegrind's per-function counts of each counted run, so a count that fails its bar is found by diffing them
+      # with master's, as benchmark/speed.php's counted explains (#1890).
+      - name: Upload the counted runs' per-function profiles
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: speed-profile
+          path: sharp/build/speed/profile
           if-no-files-found: ignore
       - *cancel-failed-run
       - name: Write the job's CPU-seconds and peak memory
