@@ -1227,6 +1227,14 @@ jobs:
           if [[ -s $RUNNER_TEMP/failed-steps ]]; then
             exit 1
           fi
+      # A run that costs more CPU or wall than master's last 20 green runs of its event fails, and names the 5 jobs that
+      # rose most, as sharp/bin/check ci-cost explains, so a change that adds a build, a test or a slower step never lands
+      # green (#1845).
+      - name: The run costs no more than master's history
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: sharp/bin/check ci-cost "$GITHUB_RUN_ID"
       # This comments the run, each failed job and each failed step on the pull request, with a test step's Failed
       # lines, which name each failed test, as the queue comments a pull request it leaves out (#943).
       # A push run opens the red-master issue below instead. curl reads each job's log, since gh api refuses a response
