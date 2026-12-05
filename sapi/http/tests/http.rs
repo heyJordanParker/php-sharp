@@ -1170,6 +1170,48 @@ fn pipelined_requests_are_answered_in_order() {
     assert!(second.body.starts_with("name: two\n"), "{}", second.body);
 }
 
+/// With every other worker held by a `finish` request, the first connection sends a `stream` request, which runs 1 s,
+/// and its next request in one write. The second connection sends its request once the stream's head arrives, so it
+/// waits while its request is ready, and its response comes before the first connection's second one.
+#[test]
+fn a_connection_with_its_next_request_waiting_lets_another_connection_go_first() {
+    let server = Server::start();
+    let mut second = server.connection();
+    let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let busy: Vec<_> = (1..workers)
+        .map(|_| {
+            let mut stream = server.connection();
+            let finished = request(&mut stream, "GET", "/?do=finish", &[], &[]);
+            assert_eq!(finished.body, "body");
+            stream
+        })
+        .collect();
+    let mut first = send(
+        &server,
+        b"GET /?do=stream HTTP/1.1\r\nHost: localhost\r\n\r\nGET /?do=show&name=first HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    let (status, _) = read_head(&mut first);
+    assert_eq!(status, 200);
+    second.write_all(b"GET /?do=show&name=second HTTP/1.1\r\nHost: localhost\r\n\r\n").expect("sent");
+
+    let (sender, receiver) = mpsc::channel();
+    let answered = sender.clone();
+    std::thread::spawn(move || {
+        let reply = read_reply(&mut BufReader::new(second));
+        let _ = answered.send(reply.body);
+    });
+    std::thread::spawn(move || {
+        while read_chunk(&mut first).is_some() {}
+        let reply = read_reply(&mut first);
+        let _ = sender.send(reply.body);
+    });
+    let replies: Vec<_> = (0..2).map(|_| receiver.recv_timeout(Duration::from_secs(30)).expect("a reply")).collect();
+    drop(busy);
+
+    assert!(replies[0].starts_with("name: second\n"), "the first connection's second response came first: {replies:?}");
+    assert!(replies[1].starts_with("name: first\n"), "{replies:?}");
+}
+
 #[test]
 fn a_chunked_request_body_reaches_php_input_whole() {
     let server = Server::start();
