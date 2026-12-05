@@ -493,9 +493,9 @@ const HOST_ROOT: &str = "SHARP_ROOT";
 /// compiled files from.
 const HOST_COMPILED: &str = "SHARP_COMPILED";
 
-/// The checker's report of the files the hosts' compile refused, in the hosts' folder, which the engine reads for a
-/// worker's refusal of such a file.
-const HOST_REPORT: &str = "report.json";
+/// The checker's report of the files a compile refused, in each compiled folder it writes, the hosts' folder and each
+/// build generation, which the engine reads for a request's refusal of such a file.
+const REPORT: &str = "report.json";
 
 /// Compiles every PHP# file of the project for its extension hosts, so a host loads the project's own classes as on
 /// plain PHP, on a fresh or read-only tree and after any change. Returns the project's hosts, each enabled one given
@@ -507,7 +507,7 @@ const HOST_REPORT: &str = "report.json";
 ///
 /// The compile runs without the hosts and lowers every file that lowers, whatever the analysis says of it: a host sees
 /// the project as it is, as a Roslyn analyzer gets the compilation with its errors and `tsc` emits despite type errors.
-/// A file that does not lower is in the folder's [`HOST_REPORT`], so a worker that loads it gets the checker's errors.
+/// A file that does not lower is in the folder's [`REPORT`], so a worker that loads it gets the checker's errors.
 /// It runs only when a file is missing from the folder or out of date, and silences its own thread's log: the run with
 /// the hosts that follows reports the project's errors.
 ///
@@ -1301,8 +1301,8 @@ fn write_hosts(
         written.insert(table);
     }
 
-    let report = host_report(database.read_only(), refused)?;
-    let path = folder.join(HOST_REPORT);
+    let report = refusal_report(database.read_only(), refused)?;
+    let path = folder.join(REPORT);
     keep(&path, unit::source_hash(&report), write_if_changed(&path, &report)?);
     written.insert(path);
     if let Some(record) = record.as_mut() {
@@ -1665,7 +1665,7 @@ fn holds_compiled(
 /// holds a current compiled file of each of those files already, as `previous`, the record of the folder's last compile,
 /// says, [`holds_compiled`]: the compiled file of each of those files of
 /// `database`, the project's database as [`with_packages`] gives it, written only when its bytes changed, and the
-/// folder's [`HOST_REPORT`] of those it refuses, so a worker that loads one gets the checker's errors, and no other
+/// folder's [`REPORT`] of those it refuses, so a worker that loads one gets the checker's errors, and no other
 /// file, so the compile of the whole project that follows writes the rest of the folder and its record. Those files name no file outside them, so
 /// their analysis holds them and Composer's packages alone, and runs as the hosts' compile does, without the hosts, on
 /// an orchestrator of its own, since the compile's orchestrator records what the hosts are asked. Each input is
@@ -1738,18 +1738,18 @@ fn write_hosts_reach(
             Compilation::Kept => {}
         }
     }
-    write_if_changed(&folder.join(HOST_REPORT), &host_report(held, refused)?)?;
+    write_if_changed(&folder.join(REPORT), &refusal_report(held, refused)?)?;
 
     Ok(reach)
 }
 
-/// The checker's report of `refused`, the issues of each file a hosts' compile refused, with the files of `database`
-/// they point into, as the folder's [`HOST_REPORT`] holds it.
+/// The checker's report of `refused`, the issues of each file a compile refused, with the files of `database` they
+/// point into, as a compiled folder's [`REPORT`] holds it.
 ///
 /// # Errors
 ///
 /// Returns the error of writing the report.
-fn host_report(database: ReadDatabase, refused: IssueCollection) -> Result<Vec<u8>, Error> {
+fn refusal_report(database: ReadDatabase, refused: IssueCollection) -> Result<Vec<u8>, Error> {
     let (target, report) = ReportingTarget::buffer();
     Reporter::new(
         database,
@@ -3192,6 +3192,10 @@ fn compiled(
     if let Some(generation) = generation {
         let settings = current.join(SERVER_SETTINGS);
         generation.write(&settings, &server_json(configuration)?)?;
+        let report = current.join(REPORT);
+        let bytes = refusal_report(database.read_only(), refused.clone())?;
+        generation.write(&report, &bytes)?;
+        published.push((report, unit::source_hash(&bytes)));
         generation.record_inputs(Some(compiled_files.inputs(kept_files)));
         published.push(generation.publish(&compiled_folder)?);
     } else if releases_library {
@@ -4858,7 +4862,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         let hosts_folder = |root: &Path, configuration: &Configuration| {
             compile(configuration, ColorChoice::Never).unwrap();
             let folder = HostsCompile::new(configuration).unwrap().folder;
-            let report = std::fs::read_to_string(folder.join(HOST_REPORT)).unwrap();
+            let report = std::fs::read_to_string(folder.join(REPORT)).unwrap();
             let compiled: BTreeSet<PathBuf> = files_as_written(&folder)
                 .into_keys()
                 .filter(|path| path.extension().is_some_and(|extension| extension == "sharpc"))
