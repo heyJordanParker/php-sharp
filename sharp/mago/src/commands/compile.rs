@@ -4030,12 +4030,14 @@ fn in_generation(root: &Path, generation: &Path, path: &Path) -> PathBuf {
 /// The name the record of a compile keeps the output at `path` under: the name [`source_name`] gives, with no
 /// generation's number in it, so each compile finds the outputs of the generation before its own.
 fn output_name(root: &Path, path: &Path) -> String {
-    let name = source_name(root, path);
-    match name.strip_prefix(GENERATIONS_PREFIX.as_str()).map(|numbered| numbered.split_once('/')) {
-        Some(Some((_, below))) => format!("{}{below}", *GENERATIONS_PREFIX),
-        Some(None) => GENERATIONS_PREFIX.clone(),
-        None => name,
+    let mut name = source_name(root, path);
+    if let Some(numbered) = name.strip_prefix(GENERATIONS_PREFIX.as_str()) {
+        let number = numbered.find('/').map_or(numbered.len(), |slash| slash + 1);
+        let start = GENERATIONS_PREFIX.len();
+        name.replace_range(start..start + number, "");
     }
+
+    name
 }
 
 /// The start of the name [`source_name`] gives each file of a generation of the `.sharp` folder.
