@@ -144,8 +144,8 @@ ZEND_BEGIN_MODULE_GLOBALS(sharp)
 	HashTable *request_type_trees;
 	zend_arena *request_type_arena;
 	/* The type arguments each class an object or class value with type arguments is takes for a class it extends or
-	 * implements, by a sharp_type_ancestry, read into request_ancestor_arena by the request's first test of the three,
-	 * NULL until there is one. See sharp_type_closed_ancestor. */
+	 * implements, chained under its sharp_type_ancestry_hash, read into request_ancestor_arena by the request's first
+	 * test of the three, NULL until there is one. See sharp_type_closed_ancestor. */
 	HashTable *request_type_ancestors;
 	zend_arena *request_ancestor_arena;
 	/* The arena each check's reader takes its nodes from, released to the check's start when it ends, so a check that
@@ -5296,14 +5296,34 @@ static sharp_type_node *sharp_type_node_ancestor(const zend_class_entry *ce, sha
 	return arguments;
 }
 
-/* What the type arguments sharp_type_closed_ancestor keeps depend on, as the key of the request's table of them. Its
- * padding is zeroed, since the table hashes its bytes. */
+/* What the type arguments sharp_type_closed_ancestor keeps depend on, as the key of the request's table of them. */
 typedef struct {
 	const zend_class_entry *given;
 	const sharp_type *own;
 	const zend_string *bounds;
 	const zend_class_entry *ancestor;
 } sharp_type_ancestry;
+
+/* One kept closed ancestor in request_ancestor_arena, chained under its key's sharp_type_ancestry_hash. */
+typedef struct sharp_kept_ancestor {
+	sharp_type_ancestry key;
+	sharp_type_node *closed;
+	struct sharp_kept_ancestor *next;
+} sharp_kept_ancestor;
+
+/* The key's four pointers mixed into one word. */
+static zend_ulong sharp_type_ancestry_hash(const sharp_type_ancestry *key)
+{
+	const uintptr_t words[] = {
+		(uintptr_t) key->given, (uintptr_t) key->own, (uintptr_t) key->bounds, (uintptr_t) key->ancestor,
+	};
+	uint64_t hash = 0;
+	for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); i++) {
+		hash = (((hash << 5) | (hash >> 59)) ^ (uint64_t) words[i]) * UINT64_C(0x517cc1b727220a95);
+	}
+
+	return (zend_ulong) hash;
+}
 
 /* The type arguments `ancestor`, a class `given` is or extends or implements, takes from `given`, as
  * sharp_type_node_ancestor gives them: from `own`, the interned type arguments a value of `given` holds, or from
@@ -5320,11 +5340,15 @@ static sharp_type_node *sharp_type_closed_ancestor(const zend_class_entry *given
 	key.own = own;
 	key.bounds = own ? NULL : bounds;
 	key.ancestor = ancestor;
+	zend_ulong hash = sharp_type_ancestry_hash(&key);
 	HashTable **ancestors = &SHARP_G(request_type_ancestors);
+	sharp_kept_ancestor *chain = NULL;
 	if (*ancestors) {
-		zval *kept = zend_hash_str_find(*ancestors, (const char *) &key, sizeof(key));
-		if (kept) {
-			return Z_PTR_P(kept);
+		chain = zend_hash_index_find_ptr(*ancestors, hash);
+		for (sharp_kept_ancestor *kept = chain; kept; kept = kept->next) {
+			if (memcmp(&kept->key, &key, sizeof(key)) == 0) {
+				return kept->closed;
+			}
 		}
 	} else {
 		ALLOC_HASHTABLE(*ancestors);
@@ -5341,7 +5365,18 @@ static sharp_type_node *sharp_type_closed_ancestor(const zend_class_entry *given
 	}
 	sharp_type_node *closed = sharp_type_node_ancestor(given, arguments, ancestor, &reader);
 	SHARP_G(request_ancestor_arena) = reader.arena;
-	zend_hash_str_add_new_ptr(*ancestors, (const char *) &key, sizeof(key), closed);
+	sharp_kept_ancestor *kept = zend_arena_alloc(&SHARP_G(request_ancestor_arena), sizeof(*kept));
+	kept->key = key;
+	kept->closed = closed;
+	kept->next = NULL;
+	if (!chain) {
+		zend_hash_index_add_new_ptr(*ancestors, hash, kept);
+	} else {
+		while (chain->next) {
+			chain = chain->next;
+		}
+		chain->next = kept;
+	}
 
 	return closed;
 }
