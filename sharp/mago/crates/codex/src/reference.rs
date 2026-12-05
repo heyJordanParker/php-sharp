@@ -65,7 +65,7 @@ pub enum CascadeEdge {
 }
 
 /// What a recorded reference starts from: a symbol or member, which belongs to a class-like or to none, or a file.
-pub trait Referrer: Copy + Eq + std::hash::Hash {
+pub trait Referrer: Copy + Eq + Ord + std::hash::Hash {
     /// The class-like a member belongs to, or the symbol itself, for a symbol or member, and none for a file.
     fn class(self) -> Option<Word>;
 }
@@ -86,15 +86,17 @@ impl Referrer for Word {
 ///
 /// The invalidation cascade walks back from a change through the edges that reach it alone, in time that grows with
 /// what it invalidates, never with the whole graph. Every change goes through these methods, which keep the three in
-/// step. Only the references themselves are serialized: the indexes are made again from them on load.
+/// step. Only the references themselves are serialized: the indexes are made again from them on load. Each set is a
+/// sorted list without repeats, since most hold a handful of members, and a list costs one allocation where a hash set
+/// costs a table.
 #[derive(Debug, Clone)]
 pub struct References<K: Referrer> {
     /// Each source's targets.
-    to: StableMap<K, StableSet<SymbolIdentifier>>,
+    to: StableMap<K, Vec<SymbolIdentifier>>,
     /// Each target's sources.
-    referrers: HashMap<SymbolIdentifier, HashSet<K>>,
+    referrers: HashMap<SymbolIdentifier, Vec<K>>,
     /// The sources that are a class-like or one of its members, by the class-like.
-    by_class: HashMap<Word, HashSet<K>>,
+    by_class: HashMap<Word, Vec<K>>,
 }
 
 impl<K: Referrer> Default for References<K> {
@@ -133,35 +135,65 @@ where
     where
         D: serde::Deserializer<'de>,
     {
-        let mut to = StableMap::<K, StableSet<SymbolIdentifier>>::deserialize(deserializer)?;
+        let mut to = StableMap::<K, Vec<SymbolIdentifier>>::deserialize(deserializer)?;
         to.retain(|_, targets| !targets.is_empty());
-        let edges = to.values().map(|targets| targets.len()).sum();
-        let mut referrers: HashMap<SymbolIdentifier, HashSet<K>> =
+        let edges = to.values().map(Vec::len).sum();
+        let mut referrers: HashMap<SymbolIdentifier, Vec<K>> =
             HashMap::with_capacity_and_hasher(edges, FixedState::default());
-        let mut by_class: HashMap<Word, HashSet<K>> =
-            HashMap::with_capacity_and_hasher(to.len(), FixedState::default());
-        for (&source, targets) in to.iter() {
+        let mut by_class: HashMap<Word, Vec<K>> = HashMap::with_capacity_and_hasher(to.len(), FixedState::default());
+        for (&source, targets) in to.iter_mut() {
+            targets.sort_unstable();
+            targets.dedup();
+            targets.shrink_to_fit();
             for &target in targets.iter() {
-                referrers.entry(target).or_default().insert(source);
+                referrers.entry(target).or_default().push(source);
             }
             if let Some(class) = source.class() {
-                by_class.entry(class).or_default().insert(source);
+                by_class.entry(class).or_default().push(source);
             }
+        }
+        for sources in referrers.values_mut().chain(by_class.values_mut()) {
+            sources.sort_unstable();
+            sources.shrink_to_fit();
         }
 
         Ok(Self { to, referrers, by_class })
     }
 }
 
+/// Adds `item` to the sorted list `list` where it belongs, and whether it was new.
+fn insert_sorted<T>(list: &mut Vec<T>, item: T) -> bool
+where
+    T: Ord,
+{
+    match list.binary_search(&item) {
+        Ok(_) => false,
+        Err(at) => {
+            list.insert(at, item);
+            true
+        }
+    }
+}
+
+/// Takes `item` out of the sorted list `list`.
+fn remove_sorted<T>(list: &mut Vec<T>, item: &T)
+where
+    T: Ord,
+{
+    if let Ok(at) = list.binary_search(item) {
+        list.remove(at);
+    }
+}
+
 impl<K: Referrer> References<K> {
     /// Records that `source` references `target`, and whether it was new.
     pub fn insert(&mut self, source: K, target: SymbolIdentifier) -> bool {
-        if !self.to.entry(source).or_default().insert(target) {
+        if !insert_sorted(self.to.entry(source).or_default(), target) {
             return false;
         }
-        self.referrers.entry(target).or_default().insert(source);
+        insert_sorted(self.referrers.entry(target).or_default(), source);
         if let Some(class) = source.class() {
-            self.by_class.entry(class).or_default().insert(source);
+            insert_sorted(self.by_class.entry(class).or_default(), source);
         }
 
         true
@@ -180,10 +212,10 @@ impl<K: Referrer> References<K> {
         self.extend_from(source, targets);
     }
 
-    /// What `source` references.
+    /// What `source` references, sorted.
     #[must_use]
-    pub fn get(&self, source: &K) -> Option<&StableSet<SymbolIdentifier>> {
-        self.to.get(source)
+    pub fn get(&self, source: &K) -> Option<&[SymbolIdentifier]> {
+        self.to.get(source).map(Vec::as_slice)
     }
 
     #[must_use]
@@ -191,12 +223,12 @@ impl<K: Referrer> References<K> {
         self.to.contains_key(source)
     }
 
-    /// Forgets every reference `source` makes, and gives them.
-    pub fn remove(&mut self, source: &K) -> Option<StableSet<SymbolIdentifier>> {
+    /// Forgets every reference `source` makes, and gives them, sorted.
+    pub fn remove(&mut self, source: &K) -> Option<Vec<SymbolIdentifier>> {
         let targets = self.to.remove(source)?;
         for target in &targets {
             if let Some(sources) = self.referrers.get_mut(target) {
-                sources.remove(source);
+                remove_sorted(sources, source);
                 if sources.is_empty() {
                     self.referrers.remove(target);
                 }
@@ -205,7 +237,7 @@ impl<K: Referrer> References<K> {
         if let Some(class) = source.class()
             && let Some(sources) = self.by_class.get_mut(&class)
         {
-            sources.remove(source);
+            remove_sorted(sources, source);
             if sources.is_empty() {
                 self.by_class.remove(&class);
             }
@@ -215,7 +247,7 @@ impl<K: Referrer> References<K> {
     }
 
     /// Keeps only the sources `keep` accepts, with their references.
-    pub fn retain(&mut self, mut keep: impl FnMut(&K, &StableSet<SymbolIdentifier>) -> bool) {
+    pub fn retain(&mut self, mut keep: impl FnMut(&K, &[SymbolIdentifier]) -> bool) {
         let dropped: Vec<K> =
             self.to.iter().filter(|(source, targets)| !keep(source, targets)).map(|(source, _)| *source).collect();
         for source in dropped {
@@ -233,12 +265,12 @@ impl<K: Referrer> References<K> {
         self.by_class.get(class).into_iter().flatten()
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = (&K, &StableSet<SymbolIdentifier>)> {
-        self.to.iter()
+    pub fn iter(&self) -> impl Iterator<Item = (&K, &[SymbolIdentifier])> {
+        self.to.iter().map(|(source, targets)| (source, targets.as_slice()))
     }
 
-    pub fn values(&self) -> impl Iterator<Item = &StableSet<SymbolIdentifier>> {
-        self.to.values()
+    pub fn values(&self) -> impl Iterator<Item = &[SymbolIdentifier]> {
+        self.to.values().map(Vec::as_slice)
     }
 
     #[must_use]
@@ -253,7 +285,7 @@ impl<K: Referrer> References<K> {
 }
 
 impl<K: Referrer> std::ops::Index<&K> for References<K> {
-    type Output = StableSet<SymbolIdentifier>;
+    type Output = [SymbolIdentifier];
 
     fn index(&self, source: &K) -> &Self::Output {
         &self.to[source]
@@ -261,17 +293,20 @@ impl<K: Referrer> std::ops::Index<&K> for References<K> {
 }
 
 impl<'references, K: Referrer> IntoIterator for &'references References<K> {
-    type Item = (&'references K, &'references StableSet<SymbolIdentifier>);
-    type IntoIter = std::collections::hash_map::Iter<'references, K, StableSet<SymbolIdentifier>>;
+    type Item = (&'references K, &'references [SymbolIdentifier]);
+    type IntoIter = std::iter::Map<
+        std::collections::hash_map::Iter<'references, K, Vec<SymbolIdentifier>>,
+        fn((&'references K, &'references Vec<SymbolIdentifier>)) -> (&'references K, &'references [SymbolIdentifier]),
+    >;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.to.iter()
+        self.to.iter().map(|(source, targets)| (source, targets.as_slice()))
     }
 }
 
 impl<K: Referrer> IntoIterator for References<K> {
-    type Item = (K, StableSet<SymbolIdentifier>);
-    type IntoIter = std::collections::hash_map::IntoIter<K, StableSet<SymbolIdentifier>>;
+    type Item = (K, Vec<SymbolIdentifier>);
+    type IntoIter = std::collections::hash_map::IntoIter<K, Vec<SymbolIdentifier>>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.to.into_iter()
@@ -356,8 +391,51 @@ pub struct SymbolReferences {
     file_property_read_references: StableMap<Word, StableSet<SymbolIdentifier>>,
 }
 
-/// Each source's targets, as every map of [`SymbolReferences`] holds them.
-type Targets<K, T> = StableMap<K, StableSet<T>>;
+/// Each source's targets, as every map of [`SymbolReferences`] holds them: a [`References`]'s sorted lists, or a set.
+type Targets<K, S> = StableMap<K, S>;
+
+/// The targets one source references, as a sorted list or a set holds them.
+trait TargetSet<T> {
+    fn contains_target(&self, target: &T) -> bool;
+    fn targets<'set>(&'set self) -> impl Iterator<Item = &'set T>
+    where
+        T: 'set;
+    fn count(&self) -> usize;
+}
+
+impl<T: Ord> TargetSet<T> for Vec<T> {
+    fn contains_target(&self, target: &T) -> bool {
+        self.binary_search(target).is_ok()
+    }
+
+    fn targets<'set>(&'set self) -> impl Iterator<Item = &'set T>
+    where
+        T: 'set,
+    {
+        self.iter()
+    }
+
+    fn count(&self) -> usize {
+        self.len()
+    }
+}
+
+impl<T: Eq + Hash> TargetSet<T> for StableSet<T> {
+    fn contains_target(&self, target: &T) -> bool {
+        self.contains(target)
+    }
+
+    fn targets<'set>(&'set self) -> impl Iterator<Item = &'set T>
+    where
+        T: 'set,
+    {
+        self.iter()
+    }
+
+    fn count(&self) -> usize {
+        self.len()
+    }
+}
 
 static NO_REFERENCES: LazyLock<SymbolReferences> = LazyLock::new(SymbolReferences::new);
 
@@ -385,29 +463,30 @@ impl<'references> SymbolReferenceParts<'references> {
     }
 
     /// The targets of `source` in `map` of each part before the `index`th.
-    fn held_before<K, T>(
+    fn held_before<K, S>(
         &self,
         index: usize,
-        map: &impl Fn(&SymbolReferences) -> &Targets<K, T>,
+        map: &impl Fn(&SymbolReferences) -> &Targets<K, S>,
         source: &K,
-    ) -> Vec<&'references StableSet<T>>
+    ) -> Vec<&'references S>
     where
         K: Eq + Hash + 'references,
-        T: Eq + Hash + 'references,
+        S: 'references,
     {
         self.parts[..index].iter().filter_map(|part| map(part).get(source)).collect()
     }
 
     /// Visits each reference `map` holds in one of the parts once.
-    fn for_each_in<K, T>(&self, map: impl Fn(&SymbolReferences) -> &Targets<K, T>, mut visit: impl FnMut(&K, &T))
+    fn for_each_in<K, T, S>(&self, map: impl Fn(&SymbolReferences) -> &Targets<K, S>, mut visit: impl FnMut(&K, &T))
     where
         K: Eq + Hash + 'references,
-        T: Eq + Hash + 'references,
+        S: TargetSet<T> + 'references,
     {
         for (index, part) in self.parts.iter().enumerate() {
             for (source, targets) in map(part).iter() {
                 let held = self.held_before(index, &map, source);
-                for target in targets.iter().filter(|target| !held.iter().any(|earlier| earlier.contains(*target))) {
+                for target in targets.targets().filter(|target| !held.iter().any(|earlier| earlier.contains_target(target)))
+                {
                     visit(source, target);
                 }
             }
@@ -415,19 +494,19 @@ impl<'references> SymbolReferenceParts<'references> {
     }
 
     /// How many references `map` holds in all the parts.
-    fn count_in<K, T>(&self, map: impl Fn(&SymbolReferences) -> &Targets<K, T>) -> usize
+    fn count_in<K, T, S>(&self, map: impl Fn(&SymbolReferences) -> &Targets<K, S>) -> usize
     where
         K: Eq + Hash + 'references,
-        T: Eq + Hash + 'references,
+        S: TargetSet<T> + 'references,
     {
         let mut count = 0;
         for (index, part) in self.parts.iter().enumerate() {
             for (source, targets) in map(part).iter() {
                 let held = self.held_before(index, &map, source);
                 count += if held.is_empty() {
-                    targets.len()
+                    targets.count()
                 } else {
-                    targets.iter().filter(|target| !held.iter().any(|earlier| earlier.contains(*target))).count()
+                    targets.targets().filter(|target| !held.iter().any(|earlier| earlier.contains_target(target))).count()
                 };
             }
         }
@@ -436,7 +515,7 @@ impl<'references> SymbolReferenceParts<'references> {
     }
 
     /// How many sources `map` holds in all the parts.
-    fn sources_in<K, T>(&self, map: impl Fn(&SymbolReferences) -> &Targets<K, T>) -> usize
+    fn sources_in<K, S>(&self, map: impl Fn(&SymbolReferences) -> &Targets<K, S>) -> usize
     where
         K: Eq + Hash,
     {
@@ -517,7 +596,13 @@ impl<'references> SymbolReferenceParts<'references> {
     /// Visits every recorded reference without materializing a copy of the graph.
     pub fn for_each_reference(&self, mut visit: impl FnMut(ReferenceOrigin, SymbolIdentifier, SymbolReferenceKind)) {
         let symbols =
-            |map: fn(&SymbolReferences) -> &Targets<SymbolIdentifier, SymbolIdentifier>,
+            |map: fn(&SymbolReferences) -> &Targets<SymbolIdentifier, Vec<SymbolIdentifier>>,
+             kind,
+             visit: &mut dyn FnMut(ReferenceOrigin, SymbolIdentifier, SymbolReferenceKind)| {
+                self.for_each_in(map, |source, target| visit(ReferenceOrigin::Symbol(*source), *target, kind));
+            };
+        let symbol_sets =
+            |map: fn(&SymbolReferences) -> &Targets<SymbolIdentifier, StableSet<SymbolIdentifier>>,
              kind,
              visit: &mut dyn FnMut(ReferenceOrigin, SymbolIdentifier, SymbolReferenceKind)| {
                 self.for_each_in(map, |source, target| visit(ReferenceOrigin::Symbol(*source), *target, kind));
@@ -526,7 +611,7 @@ impl<'references> SymbolReferenceParts<'references> {
         symbols(|part| &part.attribute_references.to, SymbolReferenceKind::Body, &mut visit);
         symbols(|part| &part.symbol_references_to_symbols_in_signature.to, SymbolReferenceKind::Signature, &mut visit);
         symbols(|part| &part.attribute_references_in_signature.to, SymbolReferenceKind::Signature, &mut visit);
-        symbols(
+        symbol_sets(
             |part| &part.symbol_references_to_overridden_members,
             SymbolReferenceKind::OverriddenMember,
             &mut visit,
@@ -542,17 +627,23 @@ impl<'references> SymbolReferenceParts<'references> {
             },
         );
         let files =
-            |map: fn(&SymbolReferences) -> &Targets<Word, SymbolIdentifier>,
+            |map: fn(&SymbolReferences) -> &Targets<Word, Vec<SymbolIdentifier>>,
+             kind,
+             visit: &mut dyn FnMut(ReferenceOrigin, SymbolIdentifier, SymbolReferenceKind)| {
+                self.for_each_in(map, |source, target| visit(ReferenceOrigin::File(*source), *target, kind));
+            };
+        let file_sets =
+            |map: fn(&SymbolReferences) -> &Targets<Word, StableSet<SymbolIdentifier>>,
              kind,
              visit: &mut dyn FnMut(ReferenceOrigin, SymbolIdentifier, SymbolReferenceKind)| {
                 self.for_each_in(map, |source, target| visit(ReferenceOrigin::File(*source), *target, kind));
             };
         files(|part| &part.file_references_to_symbols.to, SymbolReferenceKind::Body, &mut visit);
         files(|part| &part.file_references_to_symbols_in_signature.to, SymbolReferenceKind::Signature, &mut visit);
-        symbols(|part| &part.property_read_references, SymbolReferenceKind::PropertyRead, &mut visit);
-        symbols(|part| &part.property_write_references, SymbolReferenceKind::PropertyWrite, &mut visit);
-        files(|part| &part.file_property_read_references, SymbolReferenceKind::PropertyRead, &mut visit);
-        files(|part| &part.file_property_write_references, SymbolReferenceKind::PropertyWrite, &mut visit);
+        symbol_sets(|part| &part.property_read_references, SymbolReferenceKind::PropertyRead, &mut visit);
+        symbol_sets(|part| &part.property_write_references, SymbolReferenceKind::PropertyWrite, &mut visit);
+        file_sets(|part| &part.file_property_read_references, SymbolReferenceKind::PropertyRead, &mut visit);
+        file_sets(|part| &part.file_property_write_references, SymbolReferenceKind::PropertyWrite, &mut visit);
     }
 }
 
@@ -1113,7 +1204,7 @@ impl SymbolReferences {
     /// `names` holds, by its lowercase name, or a member of one.
     #[must_use]
     pub fn get_signature_references_to_class_likes(&self, names: &WordSet) -> (HashSet<SymbolIdentifier>, WordSet) {
-        let reaches_one = |references: &StableSet<SymbolIdentifier>| {
+        let reaches_one = |references: &[SymbolIdentifier]| {
             references.iter().any(|(class_like, _)| names.contains(&ascii_lowercase_word(class_like.as_bytes())))
         };
         let symbols = self
@@ -1356,14 +1447,14 @@ impl SymbolReferences {
         // Restore body references for safe symbols
         for (key, refs) in &previous.symbol_references_to_symbols {
             if is_safe(key) && !self.symbol_references_to_symbols.contains_key(key) {
-                self.symbol_references_to_symbols.insert_set(*key, refs.clone().into_inner());
+                self.symbol_references_to_symbols.insert_set(*key, refs.iter().copied());
             }
         }
 
         // Restore the body references of the attributes of safe symbols
         for (key, refs) in &previous.attribute_references {
             if is_safe(key) && !self.attribute_references.contains_key(key) {
-                self.attribute_references.insert_set(*key, refs.clone().into_inner());
+                self.attribute_references.insert_set(*key, refs.iter().copied());
             }
         }
 
