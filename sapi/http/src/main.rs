@@ -42,7 +42,7 @@ use rustls::ServerConnection;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use serde::{Deserialize, Deserializer};
-use socket2::{Domain, Socket, Type};
+use socket2::{Domain, SockRef, Socket, Type};
 use tokio::net::TcpStream;
 use tokio::sync::Notify;
 
@@ -660,11 +660,32 @@ extern "C" fn http_connection_flush(
     })
 }
 
-/// The end of a response: after a flush, its last chunk and the chunked body's end; else the whole response with its
-/// length, in one write, or two for a body past 64 KiB, which goes out from `http_handle`'s buffer uncopied.
+/// http_sapi.c's `fastcgi_finish_request()`, with the response's status, header lines and what the request wrote since
+/// its last flush: the response's end, as `finish` writes it once a request ends, while the request runs on.
+#[unsafe(no_mangle)]
+extern "C" fn http_connection_finish(
+    status_code: c_int,
+    headers: *const u8,
+    headers_len: usize,
+    body: *const u8,
+    body_len: usize,
+) {
+    // SAFETY: http_sapi.c passes its buffers with their lengths, for the call alone.
+    let (headers, body) =
+        unsafe { (std::slice::from_raw_parts(headers, headers_len), std::slice::from_raw_parts(body, body_len)) };
+    finish(status_code, headers, body);
+}
+
+/// The end of a response: after a flush, its last chunk and the chunked body's end, or for HTTP/1.0 the body's end,
+/// which the socket's end of writing marks once the socket took every byte; else the whole response with its length,
+/// in one write, or two for a body past 64 KiB, which goes out from `http_handle`'s buffer uncopied. A response that
+/// `fastcgi_finish_request()` ended already writes nothing more.
 fn finish(status_code: c_int, headers: &[u8], rest: &[u8]) {
     WRITING.with(|writing| {
         let mut writing = writing.borrow_mut();
+        if writing.transport.is_null() {
+            return;
+        }
         let status = status(status_code);
         let without_body = writing.head_only || bodiless(status);
         if writing.head_sent {
@@ -675,6 +696,13 @@ fn finish(status_code: c_int, headers: &[u8], rest: &[u8]) {
                 writing.out.extend_from_slice(b"0\r\n\r\n");
             }
             send(&mut writing, &[]);
+            if !without_body && writing.old && writing.queued.is_empty() && !writing.gone {
+                // SAFETY: respond points `transport` at its connection's, which outlives the request.
+                let transport = unsafe { &*writing.transport };
+                if transport.tls.is_none() {
+                    let _ = SockRef::from(&transport.stream).shutdown(std::net::Shutdown::Write);
+                }
+            }
         } else {
             let framing = if bodiless(status) { Framing::None } else { Framing::Length(rest.len()) };
             head(&mut writing, status, headers, framing);
