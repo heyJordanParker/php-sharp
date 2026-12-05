@@ -43,6 +43,15 @@ jobs:
       BUILDKIT: ghcr.io/heyjordanparker/buildkit:v0.34.1@sha256:99368f3e46177c6405b9740e4461d91cee004128daeecca78d4ceac50ec1da5c
       SBOM: generator=ghcr.io/heyjordanparker/buildkit-syft-scanner:1.12.0@sha256:ae4f3b554449e7e25548e7d8ccc029d17357348e30c6e3df01b92bc93654d6a9
     steps:
+      # The classic overlay2 store loads no image index, which the attested builds make, so docker switches to its
+      # containerd store before any image is pulled, since the switch hides the classic store's images (#1858). The
+      # key joins the runner image's own settings, and the log shows the file before and after.
+      - name: Use docker's containerd image store
+        run: |
+          sudo cat /etc/docker/daemon.json || true
+          sudo sh -c 'f=/etc/docker/daemon.json; [ -s "$f" ] || echo {} > "$f"; jq ".features[\"containerd-snapshotter\"] = true" "$f" > "$f.new" && mv "$f.new" "$f"'
+          sudo cat /etc/docker/daemon.json
+          sudo systemctl restart docker
       # The builds' context, and sharp/bin/php-extensions.
       - name: git checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -91,7 +100,10 @@ jobs:
       # and BuildKit keeps the steps that ended in the job's builder. The flags are the ones docker/build-push-action
       # passed, its builder-id among them. The images name the version of the commit's Version trailer, which the build
       # passes to the Dockerfile as MAGO_RELEASE, and the checkout's one commit holds. A commit with none, as a
-      # pull request's own head, names the tree's 0.0.0.
+      # pull request's own head, names the tree's 0.0.0. The same build loads the image into the runner's docker as
+      # php-sharp-local:runtime, or :dev, which the steps below run, so none downloads back the image it just pushed:
+      # the pull took 43 s on arm64 and 53 s on amd64 in staging run 47500935715 (#1858). The attested build is an image
+      # index, which only the containerd image store the job's first step turns on can load.
       - name: Build and push the image by digest
         id: build
         run: &build-image |
@@ -107,6 +119,7 @@ jobs:
             --provenance "mode=max,builder-id=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT" \
             --sbom "$SBOM" \
             --output type=image,name=ghcr.io/heyjordanparker/php-sharp,push-by-digest=true,name-canonical=true,push=true,compression=zstd,force-compression=true \
+            --output "type=docker,name=php-sharp-local:${TARGET:-runtime}" \
             --metadata-file "$RUNNER_TEMP/$GITHUB_ACTION.json" \
             .
           echo "digest=$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/$GITHUB_ACTION.json")" >> "$GITHUB_OUTPUT"
@@ -117,14 +130,6 @@ jobs:
         env:
           TARGET: dev
         run: *build-image
-      # The steps below run both images, so they pull here, where a dropped connection runs the pull again.
-      - name: Pull the pushed images
-        env:
-          IMAGE: ghcr.io/heyjordanparker/php-sharp@${{ steps.build.outputs.digest }}
-          DEV: ghcr.io/heyjordanparker/php-sharp@${{ steps.dev.outputs.digest }}
-        run: |
-          sharp/bin/network docker pull --quiet "$IMAGE"
-          sharp/bin/network docker pull --quiet "$DEV"
       # A critical or high CVE that a fixed package resolves fails the job, so the digest is never uploaded and
       # PUBLISH tags none. aquasecurity/trivy-action's v0.35.0 and later are immutable releases, made after its tags
       # were rewritten to malware on 2026-03-19, and Trivy's v0.71.1 and later fix GHSA-mcj4-mphf-j9ff.
@@ -133,7 +138,7 @@ jobs:
         env:
           TRIVY_PLATFORM: ${{ matrix.platform }}
         with:
-          image-ref: ghcr.io/heyjordanparker/php-sharp@${{ steps.build.outputs.digest }}
+          image-ref: php-sharp-local:runtime
           version: v0.76.1
           severity: CRITICAL,HIGH
           ignore-unfixed: true
@@ -141,7 +146,7 @@ jobs:
       # No job runs the PHP# suite on arm64, so this platform's engine shows here that it starts and loads PHP#.
       - name: The image's php prints its version and lists the sharp extension
         env:
-          IMAGE: ghcr.io/heyjordanparker/php-sharp@${{ steps.build.outputs.digest }}
+          IMAGE: php-sharp-local:runtime
         run: |
           docker run --rm "$IMAGE" php -v
           if ! docker run --rm "$IMAGE" php -m | grep -qx sharp; then
@@ -152,7 +157,7 @@ jobs:
       # puts in /var/cache/mago, so a compile in the -dev image downloads nothing, run by any user.
       - name: A user other than root runs the -dev image's Lean and writes in Mago's cache folder
         env:
-          IMAGE: ghcr.io/heyjordanparker/php-sharp@${{ steps.dev.outputs.digest }}
+          IMAGE: php-sharp-local:dev
         run: |
           archive="lean-$(sed 's/.*:v//' sharp/mago/crates/sharp-lean/lean/lean-toolchain)-linux"
           if [[ $PLATFORM == linux/arm64 ]]; then
@@ -162,13 +167,13 @@ jobs:
             sh -c '"$XDG_CACHE_HOME/mago/lean/$ARCHIVE/bin/lake" --version && touch "$XDG_CACHE_HOME/mago/install.lock"'
       - name: Check that php -m lists each extension, and call into each one
         env:
-          IMAGE: ghcr.io/heyjordanparker/php-sharp@${{ steps.build.outputs.digest }}
+          IMAGE: php-sharp-local:runtime
         run: |
           # shellcheck disable=SC2086 # EXTENSIONS is a list of extensions.
           docker run --rm --volume "$PWD:/src" --workdir /src "$IMAGE" php sharp/bin/php-extensions $EXTENSIONS
       - name: Check that the -dev image's php -m lists each extension and the ones it adds, and call into each one
         env:
-          IMAGE: ghcr.io/heyjordanparker/php-sharp@${{ steps.dev.outputs.digest }}
+          IMAGE: php-sharp-local:dev
         run: |
           # shellcheck disable=SC2086 # EXTENSIONS and DEV_EXTENSIONS are lists of extensions.
           docker run --rm --volume "$PWD:/src" --workdir /src "$IMAGE" php sharp/bin/php-extensions $EXTENSIONS $DEV_EXTENSIONS
