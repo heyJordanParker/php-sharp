@@ -1367,9 +1367,6 @@ async fn connection(stream: TcpStream, tls: Option<Arc<rustls::ServerConfig>>, p
     }
 }
 
-/// The file of a build's tree that says its compile refused a file, which the server never moves to.
-const REFUSED: &str = "refused";
-
 /// The build `link`, a project's `.sharp/current`, names, none while it names none.
 fn named_build(link: &Path) -> Option<PathBuf> {
     std::fs::read_link(link).ok()
@@ -1383,17 +1380,15 @@ fn take_build(build: &Path) {
 }
 
 /// Reads the build `link` names each BUILD_READ, and calls `take` with each one that isn't `running`, the build the
-/// server runs, and whose compile refused no file, which it then runs. While `link` names a refused build, the server
-/// keeps running its own.
+/// server runs, which it then runs. A build whose compile refused a file holds no compiled file for it, so a request
+/// that loads that file gets its refusal, as the CLI does.
 async fn follow_builds(link: PathBuf, mut running: Option<PathBuf>, mut take: impl FnMut(&Path)) {
-    let folder = link.parent().map(Path::to_path_buf).unwrap_or_default();
     let mut reads = tokio::time::interval(BUILD_READ);
     reads.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         reads.tick().await;
         let named = named_build(&link);
-        let refused = |build: &&Path| folder.join(build).join(REFUSED).exists();
-        if let Some(build) = named.as_deref().filter(|_| named != running).filter(|build| !refused(build)) {
+        if let Some(build) = named.as_deref().filter(|_| named != running) {
             take(build);
             running = named;
         }
@@ -1796,43 +1791,5 @@ mod tests {
 
         let second = vec![PathBuf::from("trees/second")];
         assert_eq!(seen, [vec![], vec![], second.clone(), second]);
-    }
-
-    #[test]
-    fn a_refused_build_is_never_taken() {
-        let folder = std::env::temp_dir().join(format!("php-http-refused-{}", std::process::id()));
-        std::fs::create_dir_all(folder.join("trees/refused")).expect("the refused build's tree");
-        std::fs::write(folder.join("trees/refused/refused"), "").expect("the refused build's mark");
-        let link = folder.join("current");
-        publish(&link, "trees/first");
-        let taken: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_time().start_paused(true).build();
-        let runtime = runtime.expect("a runtime on a paused clock");
-
-        let seen = runtime.block_on(async {
-            let taking = Arc::clone(&taken);
-            let follow = follow_builds(link.clone(), Some(PathBuf::from("trees/first")), move |build: &Path| {
-                taking.lock().expect("the builds taken").push(build.to_path_buf());
-            });
-            tokio::spawn(follow);
-            let after = |advance: Duration| {
-                let taken = Arc::clone(&taken);
-                async move {
-                    tokio::time::advance(advance).await;
-                    tokio::task::yield_now().await;
-                    taken.lock().expect("the builds taken").clone()
-                }
-            };
-            let mut seen = vec![after(Duration::ZERO).await];
-            publish(&link, "trees/refused");
-            seen.push(after(BUILD_READ).await);
-            seen.push(after(BUILD_READ).await);
-            publish(&link, "trees/third");
-            seen.push(after(BUILD_READ).await);
-            seen
-        });
-        let _ = std::fs::remove_dir_all(&folder);
-
-        assert_eq!(seen, [vec![], vec![], vec![], vec![PathBuf::from("trees/third")]]);
     }
 }

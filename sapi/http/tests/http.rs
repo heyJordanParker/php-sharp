@@ -699,10 +699,16 @@ fn a_server_started_after_an_edit_that_does_not_compile_serves_the_last_good_bui
     assert_eq!((served.status, served.body.as_str()), (200, "Hello from Index"));
 }
 
+/// A class no front controller loads, which a program runs through its `main`.
+const UNRELATED: &str = "namespace App;\n\npublic class Unrelated\n{\n    public void main() { }\n}\n";
+
 #[test]
-fn a_refused_compile_keeps_php_http_serving_the_last_good_build() {
+fn a_compile_that_refuses_one_file_still_serves_every_other_files_change() {
     let index = greeting_index("Hello from Index");
-    let project = Project::new("refused-compile", &[("app/Greets.sharp", GREETS), ("app/Index.sharp", &index)]);
+    let project = Project::new(
+        "refused-elsewhere",
+        &[("app/Greets.sharp", GREETS), ("app/Index.sharp", &index), ("app/Unrelated.sharp", UNRELATED)],
+    );
     let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
     let served = || {
         let reply = server.get("/", &[]);
@@ -710,15 +716,33 @@ fn a_refused_compile_keeps_php_http_serving_the_last_good_build() {
     };
     let before = served();
 
-    project.write("app/Index.sharp", &index.replace("\"Hello from Index\";", "\"Hello from Index\" +;"));
-    project.compile_refused();
-    let refused = within_two_seconds(served, |reply| reply.0 != 200);
+    project.write("app/Unrelated.sharp", &UNRELATED.replace("public void main() { }", "public int main() => \"one\";"));
     project.write("app/Index.sharp", &greeting_index("Hello again"));
-    project.compile();
-    let fixed = within_two_seconds(served, |reply| reply.1 == "Hello again");
+    project.compile_refused();
+    let after = within_two_seconds(served, |reply| reply.1 == "Hello again");
 
     assert_eq!(before, (200, "Hello from Index".to_owned()));
-    assert_eq!(refused, (200, "Hello from Index".to_owned()));
+    assert_eq!(after, (200, "Hello again".to_owned()));
+}
+
+#[test]
+fn a_request_that_loads_a_refused_file_answers_500_until_it_compiles() {
+    let index = greeting_index("Hello from Index");
+    let project = Project::new("refused-index", &[("app/Greets.sharp", GREETS), ("app/Index.sharp", &index)]);
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    let served = || {
+        let reply = server.get("/", &[]);
+        (reply.status, reply.body)
+    };
+
+    project.write("app/Index.sharp", &index.replace("\"Hello from Index\";", "\"Hello from Index\" +;"));
+    project.compile_refused();
+    let refused = within_two_seconds(served, |reply| reply.0 == 500);
+    project.write("app/Index.sharp", &greeting_index("Hello again"));
+    project.compile();
+    let fixed = within_two_seconds(served, |reply| reply.0 == 200);
+
+    assert_eq!(refused.0, 500);
     assert_eq!(fixed, (200, "Hello again".to_owned()));
 }
 
