@@ -527,8 +527,7 @@ static void restore_ini_entries(void) {
 }
 
 /* frankenphp_worker_request_shutdown, with each INI setting the request changed back at its configured value, as
- * restore_ini_entries sets them, and each putenv() undone. A memory limit the request's memory still exceeds is skipped
- * at that stage, which leaves it to the memory manager's shutdown, so it is set here. */
+ * restore_ini_entries sets them, and each putenv() undone. */
 static void worker_request_shutdown(void) {
   php_call_shutdown_functions();
   zend_try { php_output_end_all(); }
@@ -546,7 +545,6 @@ static void worker_request_shutdown(void) {
   zend_end_try();
   free_request_context();
   restore_ini_entries();
-  zend_set_memory_limit(PG(memory_limit));
   /* basic_functions.c's request shutdown, whose destructor of each entry undoes a putenv() of the request, so the
    * next request, on any worker, sees the environment the server started with. */
   tsrm_env_lock();
