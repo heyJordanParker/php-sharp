@@ -84,7 +84,7 @@ ARG RUST_TOOLCHAIN=1.97.0
 ENV ELAN_HOME=/opt/elan RUSTUP_HOME=/opt/rustup PATH=/opt/actionlint:$PATH
 COPY --from=tools /opt/ /opt/
 RUN "$ELAN_HOME"/toolchains/*/bin/lake --version \
- && rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy \
+ && rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal \
  && rustup run "$RUST_TOOLCHAIN" cargo --version \
  && chmod -R a+rX,go-w "$RUSTUP_HOME"
 
