@@ -686,7 +686,7 @@ jobs:
   # its 12 failed runs, LINUX the twelfth, and SPEC and UPSTREAM_AND_HOSTS none (#1345).
   LINUX:
     name: LINUX (${{ matrix.shard }}/2)
-    needs: [CHANGES, BUILD_LINUX]
+    needs: [CHANGES, BUILD_LINUX, MAGO_CHECKS]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -721,6 +721,16 @@ jobs:
         run: sharp/bin/download-artifact build-linux "$RUNNER_TEMP"
       - name: Unpack BUILD_LINUX's engine and mago
         run: tar --zstd -xf "$RUNNER_TEMP/build.tar.zst"
+      # The suite compiles with the test-run mago MAGO_CHECKS built, which behaves as the release users run: on 12-01
+      # the spec cost 319.6 CPU-s with BUILD_LINUX's opt-level 0 mago against 165.1 with an optimized one (#1855).
+      # BUILD_LINUX still provides the engine and the test binaries. SPEC repeats this step by its anchor.
+      - &download-test-run-mago
+        name: Download the test-run mago MAGO_CHECKS built
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sharp/bin/download-artifact "mago-$RUNNER_OS" "sharp/build/linux-$(uname -m)/mago/test-run"
+          chmod +x "sharp/build/linux-$(uname -m)/mago/test-run/mago"
       - name: Test PHP#
         env:
           TEST_PARTS: |
@@ -728,7 +738,7 @@ jobs:
             mago compile, built from sharp/mago
             the PHP# suite, slice ${{ matrix.shard }} of 2
         run: >-
-          sharp/bin/test --linux --no-build --shard ${{ matrix.shard }}/2
+          sharp/bin/test --linux --no-build --test-run --shard ${{ matrix.shard }}/2
           ${{ matrix.shard == 2 && '--census --differential --phpunit' || '' }}
       - &upload-shard-test-report
         name: Upload the test report
@@ -863,12 +873,13 @@ jobs:
           end: true
   # Every code example in docs/spec.md, README.md and docs/decisions/, compared with sharp/baseline/spec, in two slices
   # of the examples.
-  # Each slice runs sharp/bin/spec on BUILD_LINUX's engine and mago, as sharp/bin/test --spec does. Four slices checked
+  # Each slice runs sharp/bin/spec on BUILD_LINUX's engine and MAGO_CHECKS's test-run mago, as sharp/bin/test --spec
+  # --test-run does. Four slices checked
   # their examples in 159 s each on average over pull request runs 46054131856 to 46056690187, and two slices, as
   # LINUX's explain (#957). It runs only in a staging run, as LINUX's explain (#1345).
   SPEC:
     name: SPEC (${{ matrix.shard }}/2)
-    needs: [CHANGES, BUILD_LINUX]
+    needs: [CHANGES, BUILD_LINUX, MAGO_CHECKS]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -894,10 +905,11 @@ jobs:
       - *download-build-linux
       - name: Unpack BUILD_LINUX's engine and mago
         run: tar --zstd -xf "$RUNNER_TEMP/build.tar.zst"
+      - *download-test-run-mago
       - name: Check the examples of docs/spec.md, README.md and docs/decisions/
         run: |
           build="sharp/build/linux-$(uname -m)"
-          sharp/docker/run env TEST_MAGO_EXECUTABLE="/src/$build/mago/debug/mago" "$build/sapi/cli/php" sharp/bin/spec --shard ${{ matrix.shard }}/2
+          sharp/docker/run env TEST_MAGO_EXECUTABLE="/src/$build/mago/test-run/mago" "$build/sapi/cli/php" sharp/bin/spec --shard ${{ matrix.shard }}/2
       # mago downloads Lean into lean/lean-<version>-<platform> of its cache folder only when it finds no pinned Lean,
       # beside the law checker's builds, which lean/ holds under their hashes. The sharp/docker image carries the pinned
       # Lean, as sharp/docker/Dockerfile explains.
