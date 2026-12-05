@@ -635,11 +635,11 @@ gate_mago_checks() {
   # a crate's error, so cargo checked no crate that depends on it, and PR #972's run 45879876019 showed one crate's lint
   # of two (#977). It checks in the test-run profile, so the build scripts, proc macros and build dependencies it
   # compiles are the test-run build's below, which compiles each of them once: in the dev profile, clippy compiled
-  # them all again, mago-prelude at opt-level 3 (#1394). Test-run keeps debug assertions on, so clippy lints the code
-  # behind #[cfg(debug_assertions)] too.
+  # them all again, mago-prelude at opt-level 3 (#1394). No code sits behind #[cfg(debug_assertions)], which test-run
+  # compiles out, so clippy lints every line.
   step env CARGO_BUILD_WARNINGS=deny rustup run "$rust" cargo clippy --profile test-run --workspace --all-targets --all-features --keep-going
-  # The test-run binary, the one profile a worktree builds: release without its fat LTO, with the debug assertions and
-  # overflow checks the tests need, which change no output, as sharp/mago/Cargo.toml explains. sharp/bin/build-mago
+  # The test-run binary, the one profile a worktree builds and its tests run in: release without its fat LTO, with
+  # release's debug assertions and overflow checks off, as sharp/mago/Cargo.toml explains. sharp/bin/build-mago
   # --test-run builds it into the checkout's one build folder.
   if "$root/sharp/bin/build-mago" --test-run; then
     # The PHP# standard library, with the sharp/harness interfaces its mago.toml includes, analyzes with no note. mago

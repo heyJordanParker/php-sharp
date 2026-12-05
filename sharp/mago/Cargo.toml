@@ -390,9 +390,10 @@ strip = 'none'
 # sharp/bin/hosts, sharp/bin/check, samply and CI's jobs run that mago. A second profile compiled every crate a second
 # time on each edit: the speed lane's dev folder's deps held 7.88 GB beside its test-run (#1615). It is release with
 # thin local LTO, which `lto = false` means, in place of release's fat LTO, and with incremental builds. Release sets 1
-# codegen unit, and an incremental build reuses work per unit, so it sets Cargo's incremental default of 256. It turns
-# on the debug assertions and overflow checks the tests need, which change no output: no code but one assert reads
-# debug_assertions, and mago logs at INFO in every profile.
+# codegen unit, and an incremental build reuses work per unit, so it sets Cargo's incremental default of 256. It keeps
+# release's debug-assertions and overflow-checks off, so the tests run the code users run, as `cargo test --release`
+# tests the code that ships, and the counts SPEED, plain-php and samply take are the release code's: with them on,
+# SPEED's edit count rose 1.143 times in #1782.
 #
 # After a one-line change in crates/analyzer, on an M2 Max at 2 Cargo jobs, each profile's rebuild, then the time of
 # the fixture compile, sharp/bin/spec --self-test and sharp/bin/spec with that mago:
@@ -416,21 +417,15 @@ lto = false
 incremental = true
 codegen-units = 256
 strip = 'none'
-debug-assertions = true
-overflow-checks = true
 
 # The test-run mago dhat measures, which `sharp/bin/build-mago --profiling --features dhat-heap` builds, with the line
 # tables dhat's stacks read. Line tables and a feature each change every crate's hash, so a profiling build of
 # test-run itself started a new incremental folder for each crate on each switch: the speed lane's test-run held 20 of
 # mago's from 13 builds (#1323). Cargo builds each profile into a folder of its own, so this one shares none of them.
-# It turns off the debug assertions and overflow checks test-run keeps for the tests, so a profile measures the code
-# release runs.
 [profile.profiling]
 inherits = 'test-run'
 debug = 'line-tables-only'
 strip = 'none'
-debug-assertions = false
-overflow-checks = false
 
 # Cargo's default, which a plain `cargo test` or `cargo build` builds and no script of this repository does.
 #
