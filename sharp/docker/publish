@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Builds sharp/docker's two images, build as php-sharp-linux and test as php-sharp-linux-test, and pushes each to
+# ghcr.io under the hash sharp/docker/run computes, the blob hash of both Dockerfiles, closure.lean and the import lines
+# sharp/docker/lean-imports prints, so every sharp/docker/run pulls it. It runs logged in to ghcr.io, in sharp.yml's
+# CHANGES, which every Docker job needs, and in base-images.yml. A pull request pushes too, since the hash names the
+# image's content: on #1874's run each of 20 Docker jobs built the image itself, as nothing had pushed its new hash, and
+# SPEED alone spent 4 min 18 s on it (#1880). A push or pull request run builds no target whose tag ghcr.io already
+# holds, so a run that changes no image input builds nothing, and base-images.yml's daily and dispatched runs build both
+# again, on that day's copies of the base images.
+#
+# The tools image, sharp/docker/tools/Dockerfile, holds the pinned PHP-Parser and Lean the development image and
+# sharp.yml's IMAGE copy. It is built for linux/amd64 and linux/arm64 into a folder the two targets build from, and
+# pushed under its Dockerfile's blob hash, where IMAGE pulls it. Docker's own builder makes an image of one platform, so
+# both build in BuildKit's container, from the copy base-images.yml's MIRROR made. Every layer is zstd: on #1644 the 5
+# layers of 7a75041b were 1,466.9 MB as gzip and 959.2 MB as zstd -19 --long=27, which decompressed in 4.96 s where gzip
+# took 5.43. The tools push is a build of its own, which takes the folder's build and compressed layers from the
+# builder: one build with both outputs wrote an index.json that names an image index the folder lacks.
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+registry=ghcr.io/heyjordanparker
+lean_imports="$("$root/sharp/docker/lean-imports")"
+hash="$({ cat "$root/sharp/docker/tools/Dockerfile" "$root/sharp/docker/Dockerfile" "$root/sharp/docker/closure.lean"
+  printf '%s\n' "$lean_imports"; } | git -C "$root" hash-object --stdin)"
+tools_tag="$registry/php-sharp-tools:$(git -C "$root" hash-object "$root/sharp/docker/tools/Dockerfile")"
+
+# Whether this run builds an image whose tag ghcr.io already holds: only base-images.yml's daily and dispatched runs do.
+missing() {
+  if [[ ${GITHUB_EVENT_NAME:-} == push || ${GITHUB_EVENT_NAME:-} == pull_request ]] \
+    && skopeo inspect --raw "docker://$1" > /dev/null 2>&1; then
+    echo "$1 exists, so this run builds it no more."
+    return 1
+  fi
+}
+targets=()
+for target in build test; do
+  name=php-sharp-linux
+  if [[ $target == test ]]; then
+    name=php-sharp-linux-test
+  fi
+  if missing "$registry/$name:$hash"; then
+    targets+=("$target:$name")
+  fi
+done
+push_tools=false
+if missing "$tools_tag"; then
+  push_tools=true
+fi
+if ((${#targets[@]} == 0)) && ! $push_tools; then
+  exit 0
+fi
+
+docker buildx create --use --name publish --driver docker-container \
+  --driver-opt "image=$registry/buildkit:v0.34.1" > /dev/null
+trap 'docker buildx rm publish > /dev/null' EXIT
+tools_folder="$(mktemp -d)"
+tools=(--platform 'linux/amd64,linux/arm64' --build-arg "BASE_IMAGE=$registry/debian:trixie" "$root/sharp/docker/tools")
+docker buildx build --pull --output "type=oci,dest=$tools_folder,tar=false,compression=zstd,force-compression=true" "${tools[@]}"
+if $push_tools; then
+  docker buildx build \
+    --output "type=image,name=$tools_tag,push=true,compression=zstd,compression-level=19,force-compression=true" \
+    "${tools[@]}"
+fi
+for entry in ${targets[@]+"${targets[@]}"}; do
+  docker buildx build --pull \
+    --platform linux/amd64 \
+    --build-arg "BASE_IMAGE=$registry/debian:trixie" \
+    --build-arg "GOLANG_IMAGE=$registry/golang:1.27-trixie" \
+    --build-arg "LEAN_IMPORTS=$lean_imports" \
+    --build-context "tools=oci-layout://$tools_folder" \
+    --target "${entry%%:*}" \
+    --output "type=image,name=$registry/${entry#*:}:$hash,push=true,compression=zstd,compression-level=19,force-compression=true" \
+    "$root/sharp/docker"
+done
+# The run's wall leaves this build out, as sharp/bin/check's ci_cost explains, so it prints its own wall, from the
+# script's start.
+echo "::notice title=image build::seconds=$SECONDS"
