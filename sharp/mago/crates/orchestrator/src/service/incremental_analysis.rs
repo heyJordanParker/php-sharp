@@ -1593,7 +1593,10 @@ impl IncrementalAnalysisService {
                         (last.id, hosted_entries, false)
                     }
                     _ => {
-                        let part = built.unwrap_or_else(|| parts.part(index));
+                        let part = match built {
+                            Some(shared) => self.without_prelude_copies(shared),
+                            None => parts.part(index),
+                        };
                         let hosted_part = match (&hosted_parts, &hosted_entries) {
                             (Some(hosted_parts), Some(_)) => {
                                 let hosted_part = hosted_parts.part(index);
@@ -1836,6 +1839,17 @@ impl IncrementalAnalysisService {
         (files, parts, entries, only)
     }
 
+    /// `shared`, the class-likes and function-likes no file owns, without each one the service's prelude declares as
+    /// the analysis left it, since [`Self::restore`] takes those from the prelude. A prelude entry the analysis changed,
+    /// as a class whose children it recorded, stays. The prelude it decodes to compare is dropped as it returns.
+    fn without_prelude_copies(&self, mut shared: CodebaseMetadata) -> CodebaseMetadata {
+        let (prelude, _) = (self.prelude)();
+        shared.class_likes.retain(|name, class_like| prelude.class_likes.get(name) != Some(&*class_like));
+        shared.function_likes.retain(|key, function_like| prelude.function_likes.get(key) != Some(&*function_like));
+
+        shared
+    }
+
     /// Takes the state [`Self::persist`] stored in `objects` as the tree `root` as the state its last analysis left:
     /// the analysis's state, its codebase joined again from its parts, with the database the service was made with and
     /// each vendor file the autoloader served then, read again, so [`Self::analyze_incremental`] rechecks each file that
@@ -1941,23 +1955,31 @@ impl IncrementalAnalysisService {
         let mut joined = Vec::with_capacity(parts.len());
         let mut hosted_files = HashMap::default();
         let mut hosted_parts = HashMap::default();
+        // The class-likes and function-likes no file owns: the prelude's, with the shared part's laid over them by name,
+        // which are the entries the shared part was split off from.
+        let (mut prelude, _) = (self.prelude)();
+        let mut shared = prelude.split_off_shared_entries();
+        drop(prelude);
         for (name, id, (file, part, hosted_part)) in parts {
             let hosted_entries = hosted_part.as_ref().map(CodebaseMetadata::shared_entries);
-            let (state, hosted) = match file {
-                Some((file_id, call_targets, mut state, hosted)) => {
-                    state.call_targets = call_targets;
-                    file_states.insert(file_id, Shared::clone(&state));
-                    if let Some(hosted) = &hosted {
-                        hosted_files.insert(file_id, Shared::clone(hosted));
-                    }
-                    if let Some(hosted_part) = hosted_part {
-                        hosted_parts.insert(file_id, hosted_part);
-                    }
-                    (Some(state), hosted)
-                }
-                None => (None, None),
+            let Some((file_id, call_targets, mut state, hosted)) = file else {
+                shared.join(std::iter::once(part));
+                stored.insert(
+                    name,
+                    StoredPart { id, state: None, entries: shared.shared_entries(), hosted: None, hosted_entries },
+                );
+                continue;
             };
-            stored.insert(name, StoredPart { id, state, entries: part.shared_entries(), hosted, hosted_entries });
+            state.call_targets = call_targets;
+            file_states.insert(file_id, Shared::clone(&state));
+            if let Some(hosted) = &hosted {
+                hosted_files.insert(file_id, Shared::clone(hosted));
+            }
+            if let Some(hosted_part) = hosted_part {
+                hosted_parts.insert(file_id, hosted_part);
+            }
+            let entries = part.shared_entries();
+            stored.insert(name, StoredPart { id, state: Some(state), entries, hosted, hosted_entries });
             joined.push(part);
         }
         self.hosted = project.map(|project| HostedLayer { files: hosted_files, parts: hosted_parts, project });
@@ -1966,7 +1988,7 @@ impl IncrementalAnalysisService {
         self.hosted_alone = false;
         self.file_states = file_states;
         let mut codebase = state.codebase.into_owned();
-        codebase.join(joined);
+        codebase.join(std::iter::once(shared).chain(joined));
         codebase.populate_derived_maps();
         self.codebase = codebase;
         self.effects.take();
@@ -5810,6 +5832,67 @@ mod tests {
             assert_eq!(restored.analyzed_files, expected, "{edit}");
             let (only_incremental, only_full) = diff_issues(&incremental.issues, &full.issues);
             assert!(only_incremental.is_empty() && only_full.is_empty(), "{edit}: {only_incremental:?} {only_full:?}");
+        }
+    }
+
+    /// A service over the prelude restores the codebase its analysis stored, every class-like and function-like, while
+    /// the shared part holds only the prelude's entries the analysis changed: none for code that extends, implements or
+    /// backs no prelude type, and `Exception` alone for a class that extends it, whose children the analysis records.
+    #[test]
+    fn a_restored_analysis_equals_the_one_it_stored() {
+        let projects: [(&str, &[&str]); 2] = [
+            (
+                "<?php\nclass Value { public function get(): int { return 42; } }\nfunction make(): Value { return new Value(); }\n",
+                &[],
+            ),
+            (
+                "<?php\nclass Refused extends Exception {}\nfunction refuse(): never { throw new Refused('no'); }\n",
+                &["exception"],
+            ),
+        ];
+        let (declared, _) = prelude();
+        for (code, kept) in projects {
+            let db = make_database(vec![("src/a.php", code)]);
+            let over_prelude = || {
+                IncrementalAnalysisService::new(
+                    db.read_only(),
+                    prelude,
+                    Settings::default(),
+                    ParserSettings::default(),
+                    Arc::clone(&PLUGIN_REGISTRY),
+                )
+            };
+            let mut first = over_prelude();
+            first.analyze().expect("the analysis runs");
+            let store = tempfile::tempdir().unwrap();
+            let objects = Objects::at(store.path());
+            let root =
+                first.persist(b"key", 0, &objects).expect("the state is stored").expect("the service holds state");
+            let tree = objects.read_tree(root).expect("the tree reads");
+            let (_, id) = tree.get(SHARED).expect("the tree holds the shared part");
+            let (_, shared, _) = decode_part::<PartBlob>(&objects.read_blob(id).expect("the shared part reads"))
+                .expect("the shared part decodes");
+            let mut held: Vec<String> = shared
+                .class_likes
+                .keys()
+                .filter(|name| declared.class_likes.contains_key(*name))
+                .map(|name| String::from_utf8_lossy(name.as_bytes()).into_owned())
+                .collect();
+            held.sort_unstable();
+            let held_functions =
+                shared.function_likes.keys().filter(|key| declared.function_likes.contains_key(*key)).count();
+
+            let mut restored = over_prelude();
+            assert!(
+                restored
+                    .restore(&objects, root, b"key", None, &CanonicalFolders::default())
+                    .expect("the state restores"),
+                "{code}"
+            );
+
+            assert_eq!((held, held_functions), (kept.iter().map(ToString::to_string).collect(), 0), "{code}");
+            assert!(restored.codebase.class_likes == first.codebase.class_likes, "{code}: the class-likes differ");
+            assert!(restored.codebase.function_likes == first.codebase.function_likes, "{code}: the functions differ");
         }
     }
 
