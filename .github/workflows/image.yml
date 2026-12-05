@@ -43,6 +43,12 @@ jobs:
       BUILDKIT: ghcr.io/heyjordanparker/buildkit:v0.34.1@sha256:99368f3e46177c6405b9740e4461d91cee004128daeecca78d4ceac50ec1da5c
       SBOM: generator=ghcr.io/heyjordanparker/buildkit-syft-scanner:1.12.0@sha256:ae4f3b554449e7e25548e7d8ccc029d17357348e30c6e3df01b92bc93654d6a9
     steps:
+      # The classic overlay2 store loads no image index, which the attested builds make, so docker switches to its
+      # containerd store before any image is pulled, since the switch hides the classic store's images (#1858).
+      - name: Use docker's containerd image store
+        run: |
+          echo '{"features": {"containerd-snapshotter": true}}' | sudo tee /etc/docker/daemon.json > /dev/null
+          sudo systemctl restart docker
       # The builds' context, and sharp/bin/php-extensions.
       - name: git checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -93,8 +99,8 @@ jobs:
       # passes to the Dockerfile as MAGO_RELEASE, and the checkout's one commit holds. A commit with none, as a
       # pull request's own head, names the tree's 0.0.0. The same build loads the image into the runner's docker as
       # php-sharp-local:runtime, or :dev, which the steps below run, so none downloads back the image it just pushed:
-      # the pull took 43 s on arm64 and 53 s on amd64 in staging run 47500935715 (#1858). A local tag needs no repo
-      # digest, which a load into the runner's overlay2 store may not record.
+      # the pull took 43 s on arm64 and 53 s on amd64 in staging run 47500935715 (#1858). The attested build is an image
+      # index, which only the containerd image store the job's first step turns on can load.
       - name: Build and push the image by digest
         id: build
         run: &build-image |
