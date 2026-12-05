@@ -91,8 +91,12 @@ runs:
         # libraries the build had and removed the 6 packages pinned to them (#1275). --no-upgrade keeps a listed package
         # the runner image has at the runner's version, so the image supplies only what's missing and replaces none of
         # the runner's libraries: upgrading libsqlite3-dev removed sqlite3, which the image has no newer copy of.
+        # The lists folder is the source's own, so apt parses the one small Packages index: in the runner's, it parsed
+        # every Ubuntu list the runner image holds beside it, 22 s on run 47450587712 for 0.2 s of installing (#1784).
         echo "deb [trusted=yes] file:$debs ./" > "$RUNNER_TEMP/engine-packages.list"
-        source=(-o "Dir::Etc::SourceList=$RUNNER_TEMP/engine-packages.list" -o Dir::Etc::SourceParts=- -o APT::Get::List-Cleanup=0)
+        mkdir -p "$RUNNER_TEMP/engine-packages-lists/partial"
+        source=(-o "Dir::Etc::SourceList=$RUNNER_TEMP/engine-packages.list" -o Dir::Etc::SourceParts=- -o APT::Get::List-Cleanup=0
+          -o "Dir::State::Lists=$RUNNER_TEMP/engine-packages-lists")
         sudo apt-get update "${source[@]}"
         mapfile -t packages < "$GITHUB_ACTION_PATH/packages.txt"
         # apt fetches a file: source's .deb through its file method, which --no-download refuses, and takes one its
