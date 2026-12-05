@@ -274,6 +274,17 @@ def main() -> None:
     if path == str(INTAKE):
         require_one_in_progress(event)
         return
+    # An idle lane gets its batch before any SOP or hook work (SKILL.md section 1 step 6): the 12-05 10:4xZ retro found
+    # about 345 of 976 lane-minutes idle, the longest gaps (engine 21 minutes, CI 18) while the maintainer reworked this
+    # gate.
+    if "/.claude/" in path and Path(path).resolve().is_relative_to(Path(__file__).resolve().parents[2]):
+        listed = subprocess.run([sys.executable, str(Path(__file__).with_name("maintain_tick.py")), "lanes"],
+                                capture_output=True, text=True, timeout=30).stdout
+        idle = [f"{lane} {minutes} min" for lane, minutes in re.findall(r"^\s+(\w+)\s+[0-9a-f]{8} .*idle (\d+) min", listed, re.M)
+                if int(minutes) >= 10]
+        if idle:
+            deny(f"Lanes idle: {', '.join(idle)}. Brief and dispatch each idle lane's batch before changing the loop's "
+                 "own files (SKILL.md section 1 step 6).")
     command = event.get("tool_input", {}).get("command", "")
     # An answer to another session's message is triage's outcome, so its message enters intake first (TRIAGE.md): on
     # 11-29 tracer's request to resolve `global.f()` in any namespace was answered with no entry, and the language owner
