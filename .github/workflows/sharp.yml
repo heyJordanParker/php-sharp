@@ -960,6 +960,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
+      actions: read
       contents: read
       issues: write
       packages: read

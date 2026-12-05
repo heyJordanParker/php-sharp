@@ -1409,11 +1409,14 @@ fn in_hosts_folder(generation: &Path, folder: &Path, compiled: &Path) -> Option<
 
 /// What the extension hosts of the project at `root` load as their workers start, before the compile reads what they
 /// register, as [`hosts_reach`] finds it: files of the project's database, and the folder of each enabled host by its
-/// name, from the project's root and ending in `/`.
+/// name, from the project's root and ending in `/`. With them, each of those files [`write_hosts_reach`] compiled and
+/// wrote into the hosts' folder, which the compile of the whole project lowers again: that compile ran without the
+/// hosts, so it keyed each file without what the hosts read.
 struct HostsReach {
     root: PathBuf,
     files: HashSet<FileId>,
     folders: BTreeMap<String, String>,
+    written: Vec<FileId>,
 }
 
 impl HostsReach {
@@ -1621,7 +1624,7 @@ fn hosts_reach(
         wave.clear();
     }
 
-    HostsReach { root: root.to_path_buf(), files: reach, folders }
+    HostsReach { root: root.to_path_buf(), files: reach, folders, written: Vec::new() }
 }
 
 /// Whether `file`'s text holds the word `extern`, as each file with an `extern` line's does, so [`hosts_reach`] takes
@@ -1676,7 +1679,7 @@ fn holds_compiled(
 /// file, so the compile of the whole project that follows writes the rest of the folder and its record. Those files name no file outside them, so
 /// their analysis holds them and Composer's packages alone, and runs as the hosts' compile does, without the hosts, on
 /// an orchestrator of its own, since the compile's orchestrator records what the hosts are asked. Each input is
-/// stamped from the run's `stamps`. Returns that reach.
+/// stamped from the run's `stamps`. Returns that reach, with each file whose compiled file it wrote.
 ///
 /// # Errors
 ///
@@ -1695,7 +1698,7 @@ fn write_hosts_reach(
     stamps: &unit::Stamps,
     restored: Option<&Restored<'_>>,
 ) -> Result<HostsReach, Error> {
-    let reach = hosts_reach(configuration, root, hosts, database, restored);
+    let mut reach = hosts_reach(configuration, root, hosts, database, restored);
     if holds_compiled(previous, configuration, root, &hosts.folder, sources, database, &reach.files, verdicts, stamps) {
         return Ok(reach);
     }
@@ -1734,10 +1737,12 @@ fn write_hosts_reach(
     std::panic::set_hook(printing);
     let ((compilations, _), _) = compilations?;
     let mut refused = IssueCollection::default();
-    for (_, compilation) in compilations {
+    for (file_id, compilation) in compilations {
         match compilation {
             Compilation::Accepted(written) => {
-                written?;
+                if written?.wrote {
+                    reach.written.push(file_id);
+                }
             }
             Compilation::Refused(issues) => refused.extend(issues),
             Compilation::Kept => {}
@@ -2890,7 +2895,7 @@ fn compiled(
 
         ((hosts, previous, record, hashes), last)
     });
-    let (hosts, hosts_last) = hosts.unzip();
+    let (hosts, mut hosts_last) = hosts.unzip();
 
     let database = orchestrator.load_listed(workspace, &listing)?.into_static();
     let loaded_files = (keeping == Keeping::Files).then(|| database.clone());
@@ -2993,6 +2998,10 @@ fn compiled(
         })?);
         phase.end();
         started = start();
+    }
+    // Each file the hosts' reach wrote this run is lowered again for the hosts' folder, as the record holds it no more.
+    if let (Some(last), Some(reach)) = (hosts_last.as_mut(), &reach) {
+        last.forget_files(reach.written.iter().copied());
     }
 
     // A host that fails to load fails the run once the compile wrote both folders without the hosts, so the next run
