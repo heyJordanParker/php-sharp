@@ -601,6 +601,9 @@ pub struct Stamps {
     root: PathBuf,
     /// The stamp of each file the run loaded, by its path, once the load ends.
     loaded: OnceLock<HashMap<Vec<u8>, Input>>,
+    /// The metadata the run's walk read of each file it listed, by its path, which a stamp takes in place of reading it
+    /// again.
+    listed: OnceLock<ListedMetadata>,
     /// The stamp of each other input path the run asked for, taken from the disk.
     taken: Mutex<HashMap<Vec<u8>, Option<Input>>>,
     /// The declarations hash the compiled file of each input path the run asked for names.
@@ -616,6 +619,7 @@ impl Stamps {
         Self {
             root: root.to_path_buf(),
             loaded: OnceLock::new(),
+            listed: OnceLock::new(),
             taken: Mutex::default(),
             declarations: Mutex::default(),
             folders: Mutex::default(),
@@ -630,6 +634,15 @@ impl Stamps {
                 .into_iter()
                 .filter_map(|file| loaded_stamp(file.borrow()).map(|input| (input.path.clone(), input)))
                 .collect()
+        });
+    }
+
+    /// Takes the metadata the run's walk read of each of its `files`, each a listed path with that metadata, under its
+    /// name, so a stamp of a listed file reads no metadata of its own. The table takes the files of its first walk, so
+    /// a run lists them once.
+    pub fn list<'walk>(&self, files: impl IntoIterator<Item = (&'walk Path, &'walk std::fs::Metadata)>) {
+        self.listed.get_or_init(|| {
+            files.into_iter().map(|(path, metadata)| (File::logical_name(&self.root, path), metadata.clone())).collect()
         });
     }
 
@@ -658,7 +671,7 @@ impl Stamps {
         if let Some(stamped) = self.taken.lock().unwrap_or_else(PoisonError::into_inner).get(path) {
             return Ok(stamped.clone());
         }
-        let stamped = stamp_in(&self.root, path, &|full| self.folder_holds_name(full))?;
+        let stamped = stamp_in(&self.root, path, self.listed.get(), &|full| self.folder_holds_name(full))?;
         self.taken.lock().unwrap_or_else(PoisonError::into_inner).insert(path.to_vec(), stamped.clone());
 
         Ok(stamped)
@@ -698,17 +711,21 @@ impl Stamps {
     }
 }
 
-/// The [`Stamps::stamp`] of the input at `path` under `root`, with `folder_holds_name` saying whether the folder of a file
-/// holds a file of exactly its name.
+/// The metadata the run's walk read of each file it listed, by its path under the root.
+type ListedMetadata = HashMap<Vec<u8>, std::fs::Metadata>;
+
+/// The [`Stamps::stamp`] of the input at `path` under `root`, with `listed`, the metadata the run's walk read of each
+/// file it listed, and `folder_holds_name` saying whether the folder of a file holds a file of exactly its name.
 fn stamp_in(
     root: &Path,
     path: &[u8],
+    listed: Option<&ListedMetadata>,
     folder_holds_name: &dyn Fn(&Path) -> Result<bool, DatabaseError>,
 ) -> Result<Option<Input>, DatabaseError> {
     if let Some(folder) = path.strip_suffix(SOURCE_LISTING.as_bytes())
         && (folder.is_empty() || folder.ends_with(b"/"))
     {
-        let listing = source_listing(&root.join(String::from_utf8_lossy(folder).as_ref()))?;
+        let listing = source_listing(root, &root.join(String::from_utf8_lossy(folder).as_ref()), listed)?;
 
         return Ok(Some(Input {
             path: path.to_vec(),
@@ -723,8 +740,12 @@ fn stamp_in(
     // A path no file is at under its name in any case is absent, which a look at the path says without listing the
     // folder, as most of a compile's absent inputs are, a folder's `Module.sharp` among them. The same look gives the
     // modification time, taken before the contents. A write between the two leaves a stamp whose time is older than the
-    // file's, so the engine hashes the file instead of trusting the time and size.
-    let metadata = std::fs::metadata(&full);
+    // file's, so the engine hashes the file instead of trusting the time and size. A file the walk listed takes the
+    // look the walk took, before any file was read.
+    let metadata = match listed.and_then(|listed| listed.get(path)) {
+        Some(metadata) => Ok(metadata.clone()),
+        None => std::fs::metadata(&full),
+    };
     if metadata.as_ref().is_err_and(|error| error.kind() == io::ErrorKind::NotFound) || !folder_holds_name(&full)? {
         return Ok(None);
     }
@@ -776,8 +797,9 @@ fn folder_names(folder: &Path) -> Result<Option<HashSet<OsString>>, DatabaseErro
     Ok(Some(names))
 }
 
-/// The listing of `folder` that [`SOURCE_LISTING`] stamps.
-fn source_listing(folder: &Path) -> Result<Vec<u8>, DatabaseError> {
+/// The listing of `folder` under `root` that [`SOURCE_LISTING`] stamps, with each entry the run's walk listed taking the
+/// metadata it read, from `listed`.
+fn source_listing(root: &Path, folder: &Path, listed: Option<&ListedMetadata>) -> Result<Vec<u8>, DatabaseError> {
     let entries = match std::fs::read_dir(folder) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -790,7 +812,9 @@ fn source_listing(folder: &Path) -> Result<Vec<u8>, DatabaseError> {
         let source = name.len() > b".sharp".len() && name.ends_with(b".sharp");
         // A link whose target is gone, or a file deleted since the folder was read, is neither, as the loader and the
         // engine skip it.
-        let Ok(metadata) = std::fs::metadata(entry.path()) else {
+        let path = entry.path();
+        let walked = listed.and_then(|listed| listed.get(&File::logical_name(root, &path)));
+        let Some(metadata) = walked.cloned().or_else(|| std::fs::metadata(&path).ok()) else {
             continue;
         };
         if source && metadata.is_file() {
