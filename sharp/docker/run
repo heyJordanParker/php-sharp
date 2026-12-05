@@ -9,7 +9,8 @@ if [[ -f "$root/.git" ]]; then
   common="$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)"
   volumes+=(--volume "$common:$common")
 fi
-# The image is tagged with the blob hash of its Dockerfile and the tools image's, so a run whose tag exists uses it with
+# The image is tagged with the blob hash of its Dockerfile and the tools image's, then the import lines
+# sharp/docker/lean-imports prints, which the build takes as LEAN_IMPORTS, so a run whose tag exists uses it with
 # no network call. Otherwise it pulls the build base-images.yml pushes under that hash each day and on each change, and
 # uses it when it is built for the Docker server's architecture. A run that can't pull one, as without a login to
 # ghcr.io, builds the tools image, tagged php-sharp-tools, which the Dockerfile copies the pinned tools from, then the
@@ -23,7 +24,9 @@ name="php-sharp-linux"
 if [[ $target == test ]]; then
   name="php-sharp-linux-test"
 fi
-hash="$(cat "$root/sharp/docker/tools/Dockerfile" "$root/sharp/docker/Dockerfile" | git -C "$root" hash-object --stdin)"
+lean_imports="$("$root/sharp/docker/lean-imports")"
+hash="$({ cat "$root/sharp/docker/tools/Dockerfile" "$root/sharp/docker/Dockerfile"; printf '%s\n' "$lean_imports"; } \
+  | git -C "$root" hash-object --stdin)"
 image="$name:$hash"
 published="ghcr.io/heyjordanparker/$name:$hash"
 if ! docker image inspect "$image" > /dev/null 2>&1; then
@@ -31,7 +34,7 @@ if ! docker image inspect "$image" > /dev/null 2>&1; then
     && [[ "$(docker image inspect --format '{{.Architecture}}' "$published")" == "$(docker version --format '{{.Server.Arch}}')" ]]; then
     docker tag "$published" "$image"
   elif ! build="$("$root/sharp/bin/network" docker build --quiet --build-arg BASE_IMAGE --tag php-sharp-tools "$root/sharp/docker/tools")" \
-    || ! build="$("$root/sharp/bin/network" docker build --quiet --build-arg BASE_IMAGE --build-arg GOLANG_IMAGE --target "$target" --tag "$image" "$root/sharp/docker")"; then
+    || ! build="$("$root/sharp/bin/network" docker build --quiet --build-arg BASE_IMAGE --build-arg GOLANG_IMAGE --build-arg LEAN_IMPORTS="$lean_imports" --target "$target" --tag "$image" "$root/sharp/docker")"; then
     printf '%s\n' "$build" >&2
     exit 1
   fi

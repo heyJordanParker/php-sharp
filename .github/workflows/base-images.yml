@@ -132,7 +132,8 @@ jobs:
         env:
           PUSH: ${{ github.event_name != 'pull_request' }}
         run: |
-          hash=$(cat sharp/docker/tools/Dockerfile sharp/docker/Dockerfile | git hash-object --stdin)
+          lean_imports=$(sharp/docker/lean-imports)
+          hash=$({ cat sharp/docker/tools/Dockerfile sharp/docker/Dockerfile; printf '%s\n' "$lean_imports"; } | git hash-object --stdin)
           for target in build test; do
             name=php-sharp-linux
             if [[ $target == test ]]; then
@@ -142,6 +143,7 @@ jobs:
               --platform linux/amd64 \
               --build-arg BASE_IMAGE=ghcr.io/heyjordanparker/debian:trixie \
               --build-arg GOLANG_IMAGE=ghcr.io/heyjordanparker/golang:1.27-trixie \
+              --build-arg "LEAN_IMPORTS=$lean_imports" \
               --build-context "tools=oci-layout://$RUNNER_TEMP/tools" \
               --target "$target" \
               --output "type=image,name=ghcr.io/heyjordanparker/$name:$hash,push=$PUSH,compression=zstd,compression-level=19,force-compression=true" \

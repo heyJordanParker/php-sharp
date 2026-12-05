@@ -8,15 +8,19 @@ FROM php-sharp-tools AS tools
 FROM ${GOLANG_IMAGE} AS golang
 
 # The files of the tools image's Lean a law proof reads: the .olean, .olean.private, .olean.server, .ir and .ir.sig
-# modules of its lib/lean, 1,465.3 MB of the toolchain's 3,089.7 on #1644. A proof runs none of its programs, so the
-# test target leaves out bin, include, the rest of lib and the .a, .so and .ilean files, which only the law checker's
-# lake build reads. It leaves out lib/lean/Lake, Lake and LakeMain too, the Lake build tool's modules, which no file
-# of the law checker imports.
+# files of each module the law checker's imports reach, which closure.lean lists from LEAN_IMPORTS, the import lines
+# sharp/docker/lean-imports prints. On #1811 that was 9,295 files, 1,477.3 MB, and no law proof read a file outside it.
+# A proof runs none of the toolchain's programs, so the test target keeps no other file. lean runs here from the
+# toolchain's bin, since the lean on PATH is elan's, which names no default toolchain.
 FROM ${BASE_IMAGE} AS lean
+ARG LEAN_IMPORTS
 COPY --from=tools /opt/elan/ /opt/elan/
-RUN find /opt/elan ! -type d ! \( -path '/opt/elan/toolchains/*/lib/lean/*' \( -name '*.olean' -o -name '*.olean.private' \
-      -o -name '*.olean.server' -o -name '*.ir' -o -name '*.ir.sig' \) \) -delete \
-    && find /opt/elan/toolchains -path '*/lib/lean/Lake*' -prune -exec rm -r {} +
+COPY closure.lean /tmp/closure.lean
+RUN test -n "$LEAN_IMPORTS" \
+    && printf '%s\n' "$LEAN_IMPORTS" | sed -n 's/^import //p' | grep -v '^Sharp\.' > /tmp/modules \
+    && PATH="$(echo /opt/elan/toolchains/*)/bin:$PATH" lean --run /tmp/closure.lean $(cat /tmp/modules) > /tmp/closure \
+    && LC_ALL=C sort /tmp/closure > /tmp/keep \
+    && find /opt/elan ! -type d | LC_ALL=C sort | LC_ALL=C comm -23 - /tmp/keep | tr '\n' '\0' | xargs -0 rm -f
 
 FROM ${BASE_IMAGE} AS base
 
