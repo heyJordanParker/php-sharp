@@ -1,6 +1,6 @@
 <?php
 
-namespace Vendor\Outbox;
+namespace Acme\Outbox;
 
 // A plain PHP library's mail, whose send the spec declares with an effect of its own (section 29).
 final class Mail
