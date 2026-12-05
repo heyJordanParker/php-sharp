@@ -56,7 +56,7 @@ CI_COST_WALL_BAR=1.38
 # of the run's own work. Run 47533034915 built the image once there in 411 s, and its wall came to 1.441 times the
 # history's with it (#1880).
 ci_cost() {
-  local run wanted fetched page batch=0 index=0 id suites_json suite suites=() status=0 pid pids=()
+  local run wanted fetched page batch=0 suites_json suite suites=() status=0 pid pids=()
   fetched="$(mktemp -d)"
   run="$(cd "$root" && sharp/bin/network gh api "repos/{owner}/{repo}/actions/runs/$1")"
   wanted="event=$(jq -r .event <<< "$run")&status=success&per_page=100"
@@ -92,33 +92,26 @@ ci_cost() {
     # shellcheck disable=SC2016 # The query's $ids is GraphQL's, which the shell must not expand.
     (cd "$root" && sharp/bin/network gh api graphql "${suites[@]}" -f query='query($ids: [ID!]!) {
       nodes(ids: $ids) { ... on CheckSuite { checkRuns(first: 100) {
-        nodes { name annotations(first: 50) { nodes { title message } } } } } } }' \
+        nodes { name startedAt completedAt annotations(first: 50) { nodes { title message } } } } } } }' \
       > "$fetched/nodes-$(printf '%03d' "$batch")") &
     pids+=($!)
   done < <(jq -c '[.[].suite] | range(0; length; 10) as $i | .[$i:$i + 10]' "$fetched/runs")
-  # One run's jobs after another, as GitHub's REST guide asks a client to make its requests serially: about 85 at once
-  # met its secondary rate limit, and CI_PASSED failed on it (#1911).
-  (
-    cd "$root" || exit 1
-    for id in $(jq -r '.[].id' "$fetched/runs"); do
-      sharp/bin/network gh api "repos/{owner}/{repo}/actions/runs/$id/jobs?per_page=100" \
-        --jq '[.jobs[] | select(.name != "CI_PASSED" and .name != "LAND") | {created_at, started_at, completed_at}]' \
-        > "$fetched/jobs-$(printf '%03d' "$index")"
-      index=$((index + 1))
-    done
-  ) &
-  pids+=($!)
   for pid in "${pids[@]}"; do
     wait "$pid"
   done
   jq -s 'map(.data.nodes) | add' "$fetched"/nodes-* > "$fetched/nodes"
-  jq -s . "$fetched"/jobs-* > "$fetched/jobs"
-  jq -n -r --slurpfile runs "$fetched/runs" --slurpfile nodes "$fetched/nodes" --slurpfile times "$fetched/jobs" --argjson cpu_bar "$CI_COST_CPU_BAR" \
+  jq -n -r --slurpfile runs "$fetched/runs" --slurpfile nodes "$fetched/nodes" --argjson cpu_bar "$CI_COST_CPU_BAR" \
     --argjson wall_bar "$CI_COST_WALL_BAR" -f /dev/stdin <<'JQ' || status=$?
 def median: sort | if length % 2 == 1 then .[length / 2 | floor] else (.[length / 2 - 1] + .[length / 2]) / 2 end;
 def jobs: [.checkRuns.nodes[] | select(.name != "CI_PASSED" and .name != "LAND")];
-def wall($started): ([.[] | select(.completed_at != null and .started_at != null)
-  | (.completed_at | fromdate) - ((.started_at | fromdate) - (.created_at | fromdate))] | max) - ($started | fromdate);
+# A run's wall leaves out each job's wait for a runner: the latest of its jobs' completedAt less the wait_seconds of
+# its usage notice, less the run's start. A run with a job whose notice has no wait_seconds, from before #1911, has no
+# wall, so it leaves the wall history and stays in the CPU history.
+def wall($started): [.[] | {completedAt, notice: ([.annotations.nodes[] | select(.title == "usage") | .message][0])}
+  | select(.notice != null)
+  | ([.notice | capture("wait_seconds=(?<s>[0-9]+)")][0].s | if . == null then null else tonumber end) as $wait
+  | if $wait == null then null else (.completedAt | fromdate) - $wait end]
+  | if length == 0 or any(. == null) then null else max - ($started | fromdate) end;
 def usages: [.[] | {name, notice: ([.annotations.nodes[] | select(.title == "usage") | .message][0])}
   | select(.notice != null)
   | {name, cpu: (.notice | capture("cpu_seconds=(?<s>[0-9]+)").s | tonumber), model: (.notice | capture(" cpu=(?<m>.*)$").m)}];
@@ -137,10 +130,11 @@ $runs[0] as $runs
 | (($compared | map(.cpu) | add) / ([$compared[].baseline] | add)) as $cpu_ratio
 | ([$all[0][] | select(.name == "CHANGES") | .annotations.nodes[] | select(.title == "image build")
     | .message | capture("seconds=(?<s>[0-9]+)").s | tonumber] | add // 0) as $image_build
-| (($times[0][0] | wall($runs[0].started)) - $image_build) as $wall
-| ([range(1; $runs | length) as $i | $times[0][$i] | wall($runs[$i].started)] | median) as $baseline_wall
-| ($wall / $baseline_wall) as $wall_ratio
-| "Run \($runs[0].id) against \($runs | length - 1) green runs: CPU \($compared | map(.cpu) | add) s, \($cpu_ratio * 1000 | round / 1000) times their \([$compared[].baseline] | add | round) s, bar \($cpu_bar); wall \($wall) s\(if $image_build > 0 then " after \($image_build) s of image build" else "" end), \($wall_ratio * 1000 | round / 1000) times their \($baseline_wall) s, bar \($wall_bar).",
+| (($all[0] | wall($runs[0].started)) - $image_build) as $wall
+| [range(1; $runs | length) as $i | $all[$i] | wall($runs[$i].started) | select(. != null)] as $walls
+| (if $walls == [] then null else $walls | median end) as $baseline_wall
+| (if $baseline_wall == null then 0 else $wall / $baseline_wall end) as $wall_ratio
+| "Run \($runs[0].id) against \($runs | length - 1) green runs: CPU \($compared | map(.cpu) | add) s, \($cpu_ratio * 1000 | round / 1000) times their \([$compared[].baseline] | add | round) s, bar \($cpu_bar); wall \($wall) s\(if $image_build > 0 then " after \($image_build) s of image build" else "" end), \(if $baseline_wall == null then "no green run with wait_seconds yet to compare" else "\($wall_ratio * 1000 | round / 1000) times their \($baseline_wall) s over \($walls | length) runs, bar \($wall_bar)" end).",
   "The 5 jobs that rose most against their baselines:",
   ($compared | sort_by(-(.cpu / ([.baseline, 1] | max)))[:5][]
     | "- \(.name): \(.cpu) CPU-s, baseline \(.baseline), on \(.model)"),
