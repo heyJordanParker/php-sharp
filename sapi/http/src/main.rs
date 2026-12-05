@@ -1394,6 +1394,7 @@ async fn connection(stream: TcpStream, tls: Option<Arc<rustls::ServerConfig>>, p
             return Ok(());
         }
         buffer.drain(..consumed);
+        tokio::task::yield_now().await;
     }
 }
 
@@ -1606,6 +1607,8 @@ fn main() -> ExitCode {
         .on_thread_stop(|| unsafe { http_worker_stop() })
         .enable_io()
         .enable_time()
+        // A connection that yields after its response wakes behind every connection woken before it, never ahead of them.
+        .disable_lifo_slot()
         .build();
     let Ok(runtime) = runtime else {
         eprintln!("php-http: the server's runtime failed to start");
