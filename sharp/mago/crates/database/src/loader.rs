@@ -7,6 +7,7 @@ use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::OnceLock;
 
 use globset::GlobSet;
 use mago_hash::HashMap;
@@ -1011,6 +1012,8 @@ pub struct Manifest {
     folders: Vec<Psr4Folder>,
     /// The packages its project installs.
     packages: Vec<InstalledPackage>,
+    /// The dev-only packages of its project, as each production file under it takes them, built from its first one.
+    dev_packages: OnceLock<Arc<[DevPackage]>>,
 }
 
 /// A package a project installs: its name, as `acme/format`, the folder Composer installs it in, from the folder of
@@ -1105,19 +1108,23 @@ pub(crate) fn mark_package(file: &mut File, workspace: &Path, manifests: &mut Ma
         return;
     }
 
-    let depth = path.strip_prefix(&manifest.directory).map_or(0, |relative| relative.components().count());
-    let Some(package_root) = bytes_to_path(&file.name).ancestors().nth(depth).map(Path::to_path_buf) else {
-        return;
-    };
-    file.dev_packages = manifest
-        .packages
-        .iter()
-        .filter(|package| package.is_dev)
-        .map(|package| DevPackage {
-            name: package.name.as_str().into(),
-            folder: folder_name(&package_root.join(&package.folder)),
-        })
-        .collect();
+    let dev_packages = manifest.dev_packages.get_or_init(|| {
+        let depth = path.strip_prefix(&manifest.directory).map_or(0, |relative| relative.components().count());
+        let Some(package_root) = bytes_to_path(&file.name).ancestors().nth(depth).map(Path::to_path_buf) else {
+            return Arc::default();
+        };
+
+        manifest
+            .packages
+            .iter()
+            .filter(|package| package.is_dev)
+            .map(|package| DevPackage {
+                name: package.name.as_str().into(),
+                folder: folder_name(&package_root.join(&package.folder)),
+            })
+            .collect()
+    });
+    file.dev_packages = Arc::clone(dev_packages);
 }
 
 /// The name of `folder`, a folder below the workspace, as a file's name starts with it: its parts, each followed by
@@ -1209,6 +1216,7 @@ fn read_manifest(directory: &Path, package: &serde_json::Value) -> Manifest {
             .into_iter()
             .map(|(name, is_dev)| InstalledPackage { folder: vendor.join(&name), name, is_dev })
             .collect(),
+        dev_packages: OnceLock::new(),
     }
 }
 
@@ -2214,6 +2222,24 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    /// The production `.sharp` files of one project take one list of its dev-only packages, which the load builds once.
+    #[test]
+    fn the_files_of_one_project_share_its_dev_package_list() {
+        let temp_dir = TempDir::new().unwrap();
+        create_test_file(&temp_dir, "composer.json", r#"{"require-dev": {"mockery/mockery": "^1.6"}}"#);
+        create_test_file(&temp_dir, "src/Order.sharp", "");
+        create_test_file(&temp_dir, "src/Billing/Invoice.sharp", "");
+
+        let mut config = create_test_config(&temp_dir, vec!["src"], vec![]);
+        config.extensions = vec![Cow::Borrowed(b"sharp")];
+        let db = DatabaseLoader::new(config).load().unwrap();
+
+        let lists: Vec<Arc<[DevPackage]>> = db.files().map(|file| Arc::clone(&file.dev_packages)).collect();
+        assert_eq!(lists.len(), 2);
+        assert_eq!(lists[0].len(), 1);
+        assert!(Arc::ptr_eq(&lists[0], &lists[1]));
     }
 
     /// A manifest lists the folder Composer installs each package of its project in, dev-only or not, under the
