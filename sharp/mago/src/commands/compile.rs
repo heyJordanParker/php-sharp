@@ -20,6 +20,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::PoisonError;
@@ -4029,17 +4030,22 @@ fn in_generation(root: &Path, generation: &Path, path: &Path) -> PathBuf {
 /// The name the record of a compile keeps the output at `path` under: the name [`source_name`] gives, with no
 /// generation's number in it, so each compile finds the outputs of the generation before its own.
 fn output_name(root: &Path, path: &Path) -> String {
-    below_generation(root, path).map_or_else(
-        || source_name(root, path),
-        |below| source_name(root, &root.join(unit::COMPILED_FOLDER).join(unit::GENERATIONS).join(below)),
-    )
+    let name = source_name(root, path);
+    match name.strip_prefix(GENERATIONS_PREFIX.as_str()).map(|numbered| numbered.split_once('/')) {
+        Some(Some((_, below))) => format!("{}{below}", *GENERATIONS_PREFIX),
+        Some(None) => GENERATIONS_PREFIX.clone(),
+        None => name,
+    }
 }
+
+/// The start of the name [`source_name`] gives each file of a generation of the `.sharp` folder.
+static GENERATIONS_PREFIX: LazyLock<String> =
+    LazyLock::new(|| format!("{}/{}/", unit::COMPILED_FOLDER, unit::GENERATIONS));
 
 /// The file the record of a compile keeps under `name`, an [`output_name`]: in `generation`, a generation of the
 /// `.sharp` folder of `root`, when the name is of a generation's file.
 fn output_path(root: &Path, generation: &Path, name: &str) -> PathBuf {
-    let generations = Path::new(unit::COMPILED_FOLDER).join(unit::GENERATIONS);
-    Path::new(name).strip_prefix(&generations).map_or_else(|_| root.join(name), |below| generation.join(below))
+    name.strip_prefix(GENERATIONS_PREFIX.as_str()).map_or_else(|| root.join(name), |below| generation.join(below))
 }
 
 /// The name the database gives the file at `path` in the project at `root`, as [`File::logical_name`] gives it.
