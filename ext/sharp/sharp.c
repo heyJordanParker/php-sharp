@@ -14666,18 +14666,23 @@ static bool sharp_container_build(zend_class_entry *ce, zval *object)
 	return built;
 }
 
+/* The class named name, or NULL after the ContainerError that says it is not found. */
+static zend_class_entry *sharp_container_class_named(zend_string *name)
+{
+	zend_class_entry *ce = zend_lookup_class(name);
+	if (!ce && !EG(exception)) {
+		zend_throw_error(sharp_ce_container_error, "Class \"%s\" not found", ZSTR_VAL(name));
+	}
+
+	return ce;
+}
+
 /* Builds the class named name. */
 static bool sharp_container_build_named(zend_string *name, zval *object)
 {
-	zend_class_entry *ce = zend_lookup_class(name);
-	if (!ce) {
-		if (!EG(exception)) {
-			zend_throw_error(sharp_ce_container_error, "Class \"%s\" not found", ZSTR_VAL(name));
-		}
-		return false;
-	}
+	zend_class_entry *ce = sharp_container_class_named(name);
 
-	return sharp_container_build(ce, object);
+	return ce && sharp_container_build(ce, object);
 }
 
 /* The service row binds: a class, a list of classes, or the result of its closure over its parameters, which
@@ -15113,7 +15118,7 @@ static bool sharp_program_status(zval *returned, int *status)
 	return true;
 }
 
-/* Spec section 27: the class name names, which declares main, built through the container, as a listener's is, and its
+/* Spec section 27: program_class, which declares main, built through the container, as a listener's is, and its
  * main called. Each way the program ends exits with its code, after Rust's Termination: a void main returns to PHP, as a
  * front controller or auto_prepend_file does, and an ExitCode or Result main ends the run with the status
  * sharp_program_status reads. A throw that escapes main reaches the exception handler a plain PHP caller installed, or
@@ -15122,10 +15127,9 @@ static bool sharp_program_status(zval *returned, int *status)
  * once zend_handle_delayed_oom reports it. Process.exit's own exit passes through with its code. A main that takes the
  * request's HttpContext is called with `context`, and with no context, as the CLI runs it, the program exits 1 before
  * its class is built, after "Error: " and why on stderr, as an Err's does. */
-ZEND_API void sharp_run_program(zend_string *name, zval *context)
+ZEND_API void sharp_run_program(zend_class_entry *program_class, zval *context)
 {
-	zend_class_entry *ce = zend_lookup_class(name);
-	zend_function *main = ce ? zend_hash_str_find_ptr(&ce->function_table, ZEND_STRL("main")) : NULL;
+	zend_function *main = zend_hash_str_find_ptr(&program_class->function_table, ZEND_STRL("main"));
 	bool takes_context = main != NULL && main->common.num_args == 1;
 	if (takes_context && context == NULL) {
 		fprintf(stderr, "Error: main takes an HttpContext, which only php-http gives: run it with php-http\n");
@@ -15135,7 +15139,7 @@ ZEND_API void sharp_run_program(zend_string *name, zval *context)
 		return;
 	}
 	zval program, returned;
-	if (!sharp_container_build_named(name, &program)) {
+	if (!sharp_container_build(program_class, &program)) {
 		return;
 	}
 	ZVAL_UNDEF(&returned);
@@ -15239,8 +15243,12 @@ ZEND_FUNCTION(Sharp_Internal_runProgram)
 		Z_PARAM_STR(name)
 	ZEND_PARSE_PARAMETERS_END();
 
-	if (sharp_runs_as_program(execute_data)) {
-		sharp_run_program(name, NULL);
+	if (!sharp_runs_as_program(execute_data)) {
+		return;
+	}
+	zend_class_entry *ce = sharp_container_class_named(name);
+	if (ce) {
+		sharp_run_program(ce, NULL);
 	}
 }
 
@@ -20295,6 +20303,18 @@ static bool sharp_map_fill_entries(zend_object *map, HashTable *entries)
 }
 
 /* A PHP array's entries, under the keys PHP holds them by, of the type arguments PHP# code passes. */
+ZEND_API zend_object *sharp_map_of(HashTable *entries, zend_string *type_arguments)
+{
+	sharp_table_object *map = sharp_table_object_create(sharp_ce_map, zend_hash_num_elements(entries));
+	if (!sharp_table_made_with(EG(current_execute_data), &map->std, type_arguments, 2)
+			|| !sharp_map_fill_entries(&map->std, entries)) {
+		OBJ_RELEASE(&map->std);
+		return NULL;
+	}
+
+	return &map->std;
+}
+
 ZEND_METHOD(Sharp_Map, from)
 {
 	HashTable *entries;
@@ -20306,12 +20326,11 @@ ZEND_METHOD(Sharp_Map, from)
 		Z_PARAM_STR_OR_NULL(type_arguments)
 	ZEND_PARSE_PARAMETERS_END();
 
-	sharp_table_object *map = sharp_table_object_create(sharp_ce_map, zend_hash_num_elements(entries));
-	RETVAL_OBJ(&map->std);
-	if (!sharp_table_made_with(execute_data, &map->std, type_arguments, 2)
-			|| !sharp_map_fill_entries(&map->std, entries)) {
+	zend_object *map = sharp_map_of(entries, type_arguments);
+	if (!map) {
 		RETURN_THROWS();
 	}
+	RETURN_OBJ(map);
 }
 
 /* An array's elements, each once, in their first order: a PHP# Set literal's, as `new \Sharp\Set([...])` lowers it,
