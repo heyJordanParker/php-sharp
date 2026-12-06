@@ -551,7 +551,16 @@ def runtime():
             + f"  ({row['setup']}, {row['measured']})"
             for row in read["rows"]]
     ram_goal = f"{goal_ram / 1e6:,.1f} MB" if goal_ram else "not measured yet"
-    return ["", f"Runtime, CPU per request and total RAM, goal {read['goal']['server']}'s {goal} µs and {ram_goal}", *rows]
+    # Each release's own server request, counted by measure-release.sh with benchmark/runtime.sh (#1515), so a release
+    # that raises it shows here: #1934 raised it from 12 to 30 µs in v0.13.79 while the row above showed v0.11.7's.
+    try:
+        with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/speed.json"), encoding="utf-8") as fh:
+            measured = json.load(fh)
+    except (OSError, ValueError):
+        measured = {}
+    release = (f"  php-http on {measured['release']}, its own image  {measured['request_us']:>8.1f} µs"
+               if measured.get("request_us") else f"  php-http on each release: not counted yet (newest measured {measured.get('release', 'none')})")
+    return ["", f"Runtime, CPU per request and total RAM, goal {read['goal']['server']}'s {goal} µs and {ram_goal}", *rows, release]
 
 
 def report(measured=None, lane_rows=None):
