@@ -36623,7 +36623,7 @@ fn a_static_member_read_in_an_enum_case_value_is_an_error() {
 const RESULTS: [(&str, &str); 3] = [
     (
         "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Result.sharp",
-        "namespace Sharp;\n\npublic enum Result<T, TError : Error>\n{\n    case Ok(T value);\n    case Err(TError error);\n}\n",
+        "namespace Sharp;\n\npublic enum Result<out T, out TError : Error>\n{\n    case Ok(T value);\n    case Err(TError error);\n}\n",
     ),
     (
         "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Error.sharp",

@@ -1988,7 +1988,7 @@ public List<int|string> values() => [];                            // compiles
 
 ### 11.1 Variance
 
-Variance is declared on the type parameter. Classes and interfaces can both declare it.
+Variance is declared on the type parameter. Classes, interfaces and enums declare it. A case's payload builds the enum's value, so an `out` parameter may appear in it, as in a constructor.
 
 - **`out TItem`:** the type only hands `TItem` out. A `PaginatedList<Order>` can then be used as a `PaginatedList<DatabaseEntity>`.
 - **`in TItem`:** the type only takes `TItem` in. A `Validator<DatabaseEntity>` can then be used as a `Validator<Order>`.
@@ -1996,6 +1996,17 @@ Variance is declared on the type parameter. Classes and interfaces can both decl
 
 The checker enforces the marker on every member. A member that breaks it is a compile error on that member's line.
 A private member may break the marker, and is then reachable only through `this`.
+
+<!-- example enum-variance: alone
+namespace App.EnumVariance;
+-->
+```csharp
+public enum Outcome<out T>
+{
+    case Done(T value);
+    public bool holds(T other) => false;   // compile error: `T` is declared `out`, so `holds` cannot take it in.
+}
+```
 
 When a missing marker blocks a substitution, the error names the marker to add:
 
@@ -9035,7 +9046,7 @@ An expected failure, such as a declined card, is returned as a value. An excepti
 
 <!-- example result-enum: members -->
 ```csharp
-public enum Result<T, TError : Error>
+public enum Result<out T, out TError : Error>
 {
     case Ok(T value);
     case Err(TError error);                       // Err, so the case never shares a name with the Error interface
