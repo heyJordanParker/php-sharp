@@ -53,12 +53,16 @@ fi
 docker buildx create --use --name publish --driver docker-container \
   --driver-opt "image=$registry/buildkit:v0.34.1" > /dev/null
 trap 'docker buildx rm publish > /dev/null' EXIT
+# Every build sets SOURCE_DATE_EPOCH=0 and rewrite-timestamp, as image.yml's do, so a layer whose files are the same bytes
+# keeps its digest from one build to the next (#1936).
 tools_folder="$(mktemp -d)"
-tools=(--platform 'linux/amd64,linux/arm64' --build-arg "BASE_IMAGE=$registry/debian:trixie" "$root/sharp/docker/tools")
-docker buildx build --pull --output "type=oci,dest=$tools_folder,tar=false,compression=zstd,force-compression=true" "${tools[@]}"
+tools=(--platform 'linux/amd64,linux/arm64' --build-arg "BASE_IMAGE=$registry/debian:trixie" --build-arg SOURCE_DATE_EPOCH=0
+  "$root/sharp/docker/tools")
+docker buildx build --pull \
+  --output "type=oci,dest=$tools_folder,tar=false,compression=zstd,force-compression=true,rewrite-timestamp=true" "${tools[@]}"
 if $push_tools; then
   docker buildx build \
-    --output "type=image,name=$tools_tag,push=true,compression=zstd,compression-level=19,force-compression=true" \
+    --output "type=image,name=$tools_tag,push=true,compression=zstd,compression-level=19,force-compression=true,rewrite-timestamp=true" \
     "${tools[@]}"
 fi
 for entry in ${targets[@]+"${targets[@]}"}; do
@@ -66,9 +70,10 @@ for entry in ${targets[@]+"${targets[@]}"}; do
     --platform linux/amd64 \
     --build-arg "BASE_IMAGE=$registry/debian:trixie" \
     --build-arg "LEAN_IMPORTS=$lean_imports" \
+    --build-arg SOURCE_DATE_EPOCH=0 \
     --build-context "tools=oci-layout://$tools_folder" \
     --target "${entry%%:*}" \
-    --output "type=image,name=$registry/${entry#*:}:$hash,push=true,compression=zstd,compression-level=19,force-compression=true" \
+    --output "type=image,name=$registry/${entry#*:}:$hash,push=true,compression=zstd,compression-level=19,force-compression=true,rewrite-timestamp=true" \
     "$root/sharp/docker"
 done
 # The run's wall leaves this build out, as sharp/bin/check's ci_cost explains, so it prints its own wall, from the
