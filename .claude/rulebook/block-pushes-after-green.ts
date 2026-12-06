@@ -45,7 +45,13 @@ function greenAndMergeable(branch: string, folder: string): number | undefined {
   const passed = pull.statusCheckRollup.some(
     (check) => (check.name ?? check.context) === 'CI_PASSED' && (check.conclusion ?? check.state) === 'SUCCESS',
   )
+  // A head whose REVIEW the maintainer set to failure never lands either: on 12-05 23:2xZ #1923's head passed its own run,
+  // failed MAC_TESTS in a staging batch with #1919, and its fix waited on the queue testing it alone again.
+  const reviewFailed = pull.statusCheckRollup.some(
+    (check) => (check.name ?? check.context) === 'REVIEW' && (check.conclusion ?? check.state) === 'FAILURE',
+  )
   const failedInStaging =
+    reviewFailed ||
     pull.comments.some((comment) => comment.body.includes(`<!-- queue: failed alone at ${pull.headRefOid} on `)) ||
     (passed && treeFailedInStaging(pull.headRefOid, pull.comments, folder))
   return pull.state === 'OPEN' && pull.mergeable !== 'CONFLICTING' && passed && !failedInStaging
