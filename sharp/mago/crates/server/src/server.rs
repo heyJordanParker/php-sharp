@@ -348,17 +348,12 @@ impl Server {
     /// # Errors
     ///
     /// Returns [`ServerError`] when no analysis ran yet, or when re-analyzing a file fails.
-    pub fn law_refusals(&self) -> Result<IssueCollection, ServerError> {
+    pub fn law_refusals(&mut self) -> Result<IssueCollection, ServerError> {
+        let refused = self.service.law_refusals()?;
         let in_scope =
             |file_id: &FileId| self.scope.as_ref().is_none_or(|scope| self.database.get_ref(file_id).is_ok_and(scope));
 
-        Ok(self
-            .service
-            .law_refusals()?
-            .into_iter()
-            .filter(|(file_id, _)| in_scope(file_id))
-            .flat_map(|(_, issues)| issues)
-            .collect())
+        Ok(refused.into_iter().filter(|(file_id, _)| in_scope(file_id)).flat_map(|(_, issues)| issues).collect())
     }
 
     /// The standard library's inline forms, which `mago convert` reads to find the library member that runs a PHP
