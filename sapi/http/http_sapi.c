@@ -72,6 +72,14 @@ static __thread int response_status;
 static __thread int server_context;
 static __thread zend_string *front_class;
 
+/* The classes each request's front controller runs on, which open_request resolves once its build has run, so no
+ * request looks a class up: the front class and its main, and the Sharp.Net types of the request's HttpContext. Each is
+ * NULL in a worker whose start failed. */
+static __thread struct {
+  zend_class_entry *front, *method, *request, *writer, *context;
+  zend_function *main;
+} kept;
+
 /* The front controller and the project's autoloader, which every worker loads once. */
 static char *script_filename;
 static char *script_name;
@@ -640,12 +648,9 @@ static void http_ini_defaults(HashTable *configuration_hash) {
   zend_hash_str_update(configuration_hash, "opcache.revalidate_freq", sizeof("opcache.revalidate_freq") - 1, &value);
 }
 
-/* A new object of the class `name` names, built by its constructor from `arguments`, as `new` builds one. False when the
- * class is missing or the constructor throws. */
-static bool built(zval *object, const char *name, uint32_t count, zval *arguments) {
-  zend_string *class_name = zend_string_init(name, strlen(name), false);
-  zend_class_entry *ce = zend_lookup_class(class_name);
-  zend_string_release(class_name);
+/* A new object of `ce`, built by its constructor from `arguments`, as `new` builds one. False when the class is missing
+ * or the constructor throws. */
+static bool built(zval *object, zend_class_entry *ce, uint32_t count, zval *arguments) {
   return ce != NULL && object_init_with_constructor(object, ce, count, arguments, NULL) == SUCCESS;
 }
 
@@ -653,13 +658,10 @@ static bool built(zval *object, const char *name, uint32_t count, zval *argument
  * header fields by name, the fields of one name joined by ", ", and its body as Bytes, or null when it has none. False
  * when its build throws. */
 static bool request_of(const http_request *r, zval *request) {
-  zend_string *enum_name = zend_string_init(ZEND_STRL("Sharp\\Net\\HttpMethod"), false);
-  zend_class_entry *methods = zend_lookup_class(enum_name);
-  zend_string_release(enum_name);
   zend_string *method_name = zend_string_init(r->method, strlen(r->method), false);
   zend_object *method = NULL;
-  if (methods != NULL) {
-    zend_enum_get_case_by_value(&method, methods, 0, method_name, true);
+  if (kept.method != NULL) {
+    zend_enum_get_case_by_value(&method, kept.method, 0, method_name, true);
   }
   zend_string_release(method_name);
   if (method == NULL) {
@@ -674,7 +676,8 @@ static bool request_of(const http_request *r, zval *request) {
   smart_str_appendl(&url, r->host.ptr, r->host.len);
   smart_str_appendl(&url, r->request_uri.ptr, r->request_uri.len);
   ZVAL_STR(&arguments[1], smart_str_extract(&url));
-  array_init_size(&arguments[2], (uint32_t)r->field_count);
+  zval fields;
+  array_init_size(&fields, (uint32_t)r->field_count);
   for (size_t i = 0; i < r->field_count; i++) {
     const http_field *f = &r->fields[i];
     bool seen = false;
@@ -695,15 +698,25 @@ static bool request_of(const http_request *r, zval *request) {
     }
     zval value;
     ZVAL_STR(&value, smart_str_extract(&joined));
-    zend_symtable_str_update(Z_ARRVAL(arguments[2]), f->name.ptr, f->name.len, &value);
+    zend_symtable_str_update(Z_ARRVAL(fields), f->name.ptr, f->name.len, &value);
   }
+  zend_string *types = zend_string_init(ZEND_STRL("string, string"), false);
+  zend_object *headers = sharp_map_of(Z_ARRVAL(fields), types);
+  zend_string_release(types);
+  zval_ptr_dtor(&fields);
+  if (headers == NULL) {
+    zval_ptr_dtor(&arguments[0]);
+    zval_ptr_dtor(&arguments[1]);
+    return false;
+  }
+  ZVAL_OBJ(&arguments[2], headers);
   if (r->body.len > 0) {
     ZVAL_STRINGL(&arguments[3], r->body.ptr, r->body.len);
   } else {
     ZVAL_NULL(&arguments[3]);
   }
 
-  bool made = built(request, "Sharp\\Net\\HttpRequest", 4, arguments);
+  bool made = built(request, kept.request, 4, arguments);
   for (size_t i = 0; i < 4; i++) {
     zval_ptr_dtor(&arguments[i]);
   }
@@ -716,11 +729,11 @@ static bool context_of(const http_request *r, zval *context) {
   if (!request_of(r, &parts[0])) {
     return false;
   }
-  if (!built(&parts[1], "Sharp\\Net\\HttpResponseWriter", 0, NULL)) {
+  if (!built(&parts[1], kept.writer, 0, NULL)) {
     zval_ptr_dtor(&parts[0]);
     return false;
   }
-  bool made = built(context, "Sharp\\Net\\HttpContext", 2, parts);
+  bool made = built(context, kept.context, 2, parts);
   zval_ptr_dtor(&parts[0]);
   zval_ptr_dtor(&parts[1]);
   return made;
@@ -732,10 +745,12 @@ static bool context_of(const http_request *r, zval *context) {
 static ZEND_FUNCTION(http_front_controller) {
   ZEND_PARSE_PARAMETERS_NONE();
   (void)return_value;
-  zend_class_entry *ce = zend_lookup_class(front_class);
-  zend_function *main = ce ? zend_hash_str_find_ptr(&ce->function_table, ZEND_STRL("main")) : NULL;
-  if (main == NULL || main->common.num_args == 0) {
-    sharp_run_program(front_class, NULL);
+  if (kept.front == NULL) {
+    zend_throw_error(NULL, "Class \"%s\" not found", front_class ? ZSTR_VAL(front_class) : script_filename);
+    return;
+  }
+  if (kept.main == NULL || kept.main->common.num_args == 0) {
+    sharp_run_program(kept.front, NULL);
     return;
   }
   zval context;
@@ -745,7 +760,7 @@ static ZEND_FUNCTION(http_front_controller) {
     }
     return;
   }
-  sharp_run_program(front_class, &context);
+  sharp_run_program(kept.front, &context);
   zval_ptr_dtor(&context);
 }
 
@@ -912,6 +927,24 @@ static __thread http_timer timer;
  * timer ends it. */
 static __thread zend_long timeout_seconds;
 
+/* The class `name` names, or NULL when none loads. */
+static zend_class_entry *class_named(const char *name, size_t length) {
+  zend_string *class_name = zend_string_init(name, length, false);
+  zend_class_entry *ce = zend_lookup_class(class_name);
+  zend_string_release(class_name);
+  return ce;
+}
+
+/* Resolves the classes kept for the worker's requests, once the build of the front class has run. */
+static void keep_classes(void) {
+  kept.front = zend_lookup_class(front_class);
+  kept.main = kept.front ? zend_hash_str_find_ptr(&kept.front->function_table, ZEND_STRL("main")) : NULL;
+  kept.method = class_named(ZEND_STRL("Sharp\\Net\\HttpMethod"));
+  kept.request = class_named(ZEND_STRL("Sharp\\Net\\HttpRequest"));
+  kept.writer = class_named(ZEND_STRL("Sharp\\Net\\HttpResponseWriter"));
+  kept.context = class_named(ZEND_STRL("Sharp\\Net\\HttpContext"));
+}
+
 /* Starts the worker's PHP request on the build the server took last: the front controller loaded, and its services
  * built, spec section 27, so no request pays for them. A start whose load or build fails ends the PHP request it
  * started, so the next one starts from nothing. The startup arms PHP's own timer for the limit EG(timeout_seconds)
@@ -919,6 +952,7 @@ static __thread zend_long timeout_seconds;
  * request-timeout, which a timer PHP armed would end first, with no 504. request-timeout's seconds go in after the
  * startup, so the error that ends such a request names them. */
 static bool open_request(void) {
+  memset(&kept, 0, sizeof(kept));
   uint64_t taking = atomic_load(&builds);
   EG(timeout_seconds) = 0;
   bool opened = php_request_startup() == SUCCESS;
@@ -931,6 +965,7 @@ static bool open_request(void) {
     opened = false;
   }
   if (opened) {
+    keep_classes();
     worker_builds = taking;
   }
   return opened;
