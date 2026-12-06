@@ -1520,10 +1520,18 @@ impl IncrementalAnalysisService {
         let mut inputs = Inputs { refused, read_by_declarations: HashMap::default(), input_paths: HashMap::default() };
         // Spec section 27: each file this compile writes a compiled file for whose declarations hash is not all zero is
         // read through its declarations, which its compiled file's header names.
+        let stating_extern: HashSet<FileId> = self
+            .codebase
+            .externs
+            .values()
+            .flatten()
+            .map(|line| line.span.file_id)
+            .chain(self.codebase.extern_namespaces.iter().map(|line| line.span.file_id))
+            .collect();
         let read_by_declarations: HashMap<FileId, [u8; 16]> = files
             .iter()
             .filter(|file| inputs.accepted(target, file, lowerings))
-            .map(|file| (file.id, declarations_hash(&self.codebase, file)))
+            .map(|file| (file.id, declarations_hash(&self.codebase, file, &stating_extern)))
             .filter(|(_, declarations_hash)| *declarations_hash != [0; 16])
             .collect();
         // Whether each path of the folder's last record held, by its place there: its stamp, and the hash of its
@@ -2643,15 +2651,13 @@ fn is_source(file: &File) -> bool {
 /// It is the hash [`unit::declarations_hash`] gives, which the file's compiled file's header names, and each file that
 /// reads its declarations or bodies names for it beside its stamp. It is all zero, so every file that reads
 /// it keeps its stamp, for a file in `vendor/`, which `composer.lock` stands for, a file outside the workspace, a file
-/// that states an `extern` line, and a file whose signature holds no declaration, as one of an event or a struct: no
-/// signature holds an `extern` line, an event or a struct.
-fn declarations_hash(codebase: &CodebaseMetadata, file: &File) -> [u8; 16] {
-    let states_extern = codebase.externs.values().flatten().any(|line| line.span.file_id == file.id)
-        || codebase.extern_namespaces.iter().any(|line| line.span.file_id == file.id);
+/// in `stating_extern`, the files that state an `extern` line, and a file whose signature holds no declaration, as one
+/// of an event or a struct: no signature holds an `extern` line, an event or a struct.
+fn declarations_hash(codebase: &CodebaseMetadata, file: &File, stating_extern: &HashSet<FileId>) -> [u8; 16] {
     if !Dialect::of(file).is_sharp()
         || !is_source(file)
         || Path::new(String::from_utf8_lossy(&file.name).as_ref()).is_absolute()
-        || states_extern
+        || stating_extern.contains(&file.id)
     {
         return [0; 16];
     }
