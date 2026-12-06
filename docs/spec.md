@@ -664,7 +664,7 @@ public class CartTest : TestCase
 
 **A static field or property with storage needs an initial value, whatever its type,** so it holds a value of its type before any code reads it, the static constructor included.
 
-**A static lives as long as the app runs, and its initial value runs once, when the app first uses its class's statics,** so it may be any expression. Under FrankenPHP outside worker mode the app runs for one request. Under a long-running host, such as Octane or FrankenPHP's worker mode, each request sees what the last one left. A host that runs several workers runs one app in each. A get-only static is set only by its initial value and by its class's static constructor. In a class without a static constructor, a throw in an initial value reaches the code that first used the statics and runs nothing again. The static it left unset, and each after it whose initial value runs as code, throws an `Error` when it is read, or written with a compound assignment, `++` or `--`, until a write sets it, in a generic class too.
+**A static lives as long as the app runs, and its initial value runs once, when the app first uses its class's statics,** so it may be any expression. Under the CLI the app runs for one command. Under php-http each worker's app serves request after request, so each request sees what the last one left, until php-http takes a new compile, which starts a new app in each worker. A host that runs several workers runs one app in each. A get-only static is set only by its initial value and by its class's static constructor. In a class without a static constructor, a throw in an initial value reaches the code that first used the statics and runs nothing again. The static it left unset, and each after it whose initial value runs as code, throws an `Error` when it is read, or written with a compound assignment, `++` or `--`, until a write sets it, in a generic class too.
 
 **Plain PHP reaches a static with an accessor body, a computed body or an observer only through a method,** because PHP has no hooks on a static property. Reading or writing it directly from plain PHP is PHP's access error.
 
@@ -3640,7 +3640,7 @@ namespace App;
 
 import Psr.EventDispatcher.EventDispatcherInterface;
 import Sharp.Psr.ListenerProvider;
-import Vendor.Events.EventDispatcher;
+import Acme.Events.EventDispatcher;
 
 module
 {
@@ -7987,7 +7987,7 @@ app/Orders/Order.sharp is out of date (app/Shared/Money.sharp changed). Run vend
 app/Orders/Order.sharp was compiled for a different PHP# engine. Install the mago-sharp release that matches this engine.
 ```
 
-- php-http runs the build `.sharp/current` names, and moves to the next one a compile publishes that refused no file, after each worker's request in flight. It never compares a running build with its sources.
+- php-http runs the newest generation in `.sharp/generations/`, and moves to each next one a compile publishes, after each worker's request in flight. A request that loads a file the compile refused gets that file's refusal, as the CLI does. It never compares a running build with its sources.
 - **An edit that keeps a file's declarations keeps every file that reads it current.** A compiled file names the hash of its file's declarations: each type's and member's name and signature, a method's without its body. A file that reads another `.sharp` file of the project, through its declarations as `typeof(Money)` does or by calling its methods as `money.amount()` does, records that hash beside the other file's stamp. After an edit of a method body, the engine runs it while the other file's compiled file names the hash it recorded, reading that compiled file's header and never the edited source, and the next compile leaves its compiled file as it is, unless a return or an effect it took from the edited body changed. The edited file itself is out of date until it compiles. A file keeps the stamp of each plain PHP file and each file in `vendor/` it reads, of each source its laws reach, and of a `.sharp` file that states an `extern` line or declares an event or a struct, so any change to one makes it out of date.
 - **A deploy** runs `vendor/bin/mago compile` before the code runs.
 - **A compile with nothing to do returns at once.** A compile keeps `.sharp/inputs.json`, a record of everything it read and wrote and of what it printed: each `.php` and `.sharp` file under the configured paths, includes and patches with its real path, but for the folders the configuration excludes and the plain PHP files of the vendor folder, which `composer.lock`, Composer's `installed.json` and its autoload maps stand for, every `composer.json` the loader reads, Composer's `installed.json` and its autoload maps in `vendor/composer`, the baseline, the configuration, the checker build, and each file it wrote. The next compile checks the record before it analyzes anything, and when nothing in it changed, it prints the same outcome, a refused file's errors included, exits as the compile did, and stops. A file whose size, times, inode or device changed is hashed. On a filesystem whose change time records every write, as APFS, ext4 and most others do, that sees a rewrite that keeps the size and sets the time back. On FAT and exFAT, and on a system other than macOS and Linux, the compile hashes every file. A compile that warns keeps no record, so the next one prints the same warnings. A law that isn't proven is a refused file's error like any other, since its heartbeats fix how its proof ends, so the record keeps it. A compile whose law checker couldn't be installed, or whose law a generated module refused, keeps no record, so the next one checks that law again. A project with an extension host enabled compiles every time, because a host doesn't say what it reads. The compile for the hosts keeps the same record in its own folder, whatever it logs, since the run that follows it reports what the project's files hold.
@@ -7999,13 +7999,13 @@ sharp.compile_command = "vendor/bin/mago --no-version-check --no-extensions comp
 ```
 
 - **A request runs the command at most once,** in the project root, waits for it, and loads what it wrote. The root is the nearest folder above the file that holds `.sharp/`, so a project's first compile is by hand.
-- **A project compiles once at a time.** A request holds the lock of `.sharp/compile.lock` while it runs the command. A request that finds a file stale while another compiles waits for it, checks its file again, and runs the command only when the file is still stale, so after a refused compile it gets the refusal from the record.
+- **A project compiles once at a time.** A request holds the lock of `.sharp/compile.lock` while it runs the command. A request that finds a file stale while a compile runs waits for it, checks its file again, and runs the command only when the file is still stale, so after a refused compile it gets the refusal from the record.
 - **Runs of `mago` that write `.sharp/` take turns.** Each holds the lock of `.sharp/write.lock` from before it reads the folder's record to after it deletes what it did not write, so a `mago compile` and a `mago analyze` started together on one tree each pass, and the second reads the record the first wrote. The command a request runs takes this lock while the request holds `.sharp/compile.lock`.
 - **The command ends with the request.** It runs in a process group of its own, and each process of the group still running once the command exits is killed, as is the whole group when the request ends first.
 - **`--no-extensions` leaves the extension hosts' rules out of the compile a request waits for.** They run in `mago analyze` and in CI.
 
 - **`mago analyze` of the whole project compiles it before it analyzes with the hosts.** It writes the `.sharp` folder as `mago --no-extensions compile` writes it, laws proven, and the hosts' folder, from one analysis without the hosts and one lowering, then analyzes with the hosts and reports each issue of both once. So a save needs `mago analyze` alone. A `mago analyze` of named files, of staged files or of standard input, or with `--scan-only`, compiles only the hosts' folder.
-- **A compile never starts another.** The command runs with `SHARP_COMPILING=1`, and so does every process `mago` starts. A process that has it set never runs the command.
+- **A compile never starts another.** The command runs with `SHARP_COMPILING=1`, and so do `mago` itself and every process it starts. A process that has it set never runs the command and never waits for a compile.
 - **A command that fails adds how it ended to the refusal,** with its last lines of stderr:
 
 ```text
@@ -9204,7 +9204,7 @@ module
 
 **The host defines each lifetime.** A `singleton` lives as long as the host runs the app. A `scoped` binding lives for one scope, which the host starts and ends, such as one HTTP request, one queued job or one console command run. A `transient` binding is created each time a class needs one.
 
-**A host starts and ends each scope with `Scope.run(body)`.** While `body` runs, each `scoped` service it builds lives until `body` returns or throws, and is then disposed if it is `Disposable`, newest first. `Scope.run` returns what `body` returns, and has `body`'s effects (section 29). PHP's own request is the default scope, so the CLI and FrankenPHP outside worker mode need no call. A long-running host wraps each unit of work in it, such as an Octane request, a FrankenPHP worker request or a queued job. Plain PHP calls it as `\Sharp\Scope::run(fn () => …)`.
+**A host starts and ends each scope with `Scope.run(body)`.** While `body` runs, each `scoped` service it builds lives until `body` returns or throws, and is then disposed if it is `Disposable`, newest first. `Scope.run` returns what `body` returns, and has `body`'s effects (section 29). PHP's own request is the default scope, so the CLI needs no call. php-http runs each HTTP request in a scope of its own, and a long-running process wraps each other unit of work in it, such as a queued job. Plain PHP calls it as `\Sharp\Scope::run(fn () => …)`.
 
 <!-- example host-scope -->
 ```csharp

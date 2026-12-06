@@ -19,19 +19,26 @@ declare(strict_types=1);
  * --baseline, it exits 1 when any law of the baseline counts more than LAW_HEARTBEAT_NOISE heartbeats above its own
  * or ends unproven where the baseline proved it, when the corpus counts more than CORPUS_GROWTH times its heartbeats,
  * or, when the baseline counted its instructions on this platform, when the edit retires more than INSTRUCTION_GROWTH
- * times them, and names each.
+ * times them or its peak resident set passes MEMORY_GROWTH times the baseline's peak_rss_bytes, and names each. The
+ * edit's counted run sets HEAP_STATS, and the `peak rss` of mimalloc's `process:` line is its peak_rss_bytes, which
+ * --write writes beside the instructions. Under cachegrind it counts valgrind's process, mago in it. A baseline
+ * without peak_rss_bytes compares no memory.
  *
  * With --project, it measures that folder in place of c2ks and the law corpus, so a real project's before and after is
- * counted as the SPEED job counts, and never waits for a quiet machine (#773). It clones the folder, as `cp -cR` on
- * APFS and `cp --reflink=auto` on Linux do, so the copy takes no new space where the file system shares blocks, makes
- * the clone writable, since a measured copy is kept read-only, deletes the clone's .sharp folder, since a clone keeps
- * each file's modification time and so the stamps an earlier compile recorded, and gives mago an empty cache, both
- * deleted at the end. It puts this checkout's `sharp/composer` in place of the standard library package the folder
+ * counted as the SPEED job counts, and never waits for a quiet machine (#773). It measures a working copy kept beside
+ * the folder, `<folder>-speed-<n>`, the first whose lock no other run holds, cloned once as `cp -cR` on APFS and
+ * `cp --reflink=auto` on Linux do, since making and deleting a clone of the frozen project's 105,079 files took 61 s
+ * and about 100 s (#1909). Each run resets its copy with `rsync -a --delete`, which rewrites or deletes only what the
+ * last run changed, makes it writable, since a measured folder is kept read-only, deletes its .sharp folder, since a
+ * copy keeps each file's modification time and so the stamps an earlier compile recorded, and gives mago an empty
+ * cache, deleted at the end. It puts this checkout's `sharp/composer` in place of the standard library package the folder
  * installed, as a path repository installs it, so mago and its library come from one commit, compiles that package, as
- * a release compiles the one it ships, and runs each mago on one thread, so no
- * interleaving decides which check elaborates a theorem first and the heartbeats are exact: a cold `compile` gives each
- * law's heartbeats and their sum, a no-change `compile` and an `analyze` after a newline is appended to the first
- * .sharp file under app/, by sorted path, give the instructions they retire. The edit's run also gives its user plus
+ * a release compiles the one it ships. A cold `compile` on every thread, as the generated projects' cold compiles run,
+ * gives each law's heartbeats and their sum: on the frozen project, eight threads against one moved 22 of 792 laws by
+ * 1 thousand heartbeats and the sum by 0.0009%, inside LAW_HEARTBEAT_NOISE and CORPUS_GROWTH, and cut the laws phase
+ * from 118.8 s to 37.5 s (#1909). A no-change `compile` and an `analyze` after a newline is appended to the first
+ * .sharp file under app/, by sorted path, run on one thread, so no scheduling changes their work, and give the
+ * instructions they retire. The edit's run also gives its user plus
  * system CPU-seconds and its peak memory footprint, from the same `/usr/bin/time -l` on macOS, which --write writes as
  * cpu_s and peak_mib, and the edit targets of the speed loop read. --baseline compares with what the same project
  * wrote, by the thresholds above, the no-change compile's instructions as the edit's. Each run's wall time prints beside the counts,
@@ -46,6 +53,15 @@ declare(strict_types=1);
 const LAW_HEARTBEAT_NOISE = 6;
 const CORPUS_GROWTH = 1.0001;
 const INSTRUCTION_GROWTH = 1.001;
+// MEMORY_GROWTH is twice the largest move of the edit's peak_rss_bytes over 10 runs of c2ks's edit on one commit with
+// HEAP_STATS, on the Mac Studio's test-run mago (#1843): 218.9, 218.2, 218.9, 219.4, 219.1, 219.2, 219.3, 219.2,
+// 218.1 and 219.5 MiB, a move of 0.64%. 20,000,000 more bytes held to exit moved it 16.0 MiB.
+const MEMORY_GROWTH = 1.013;
+/**
+ * What the edit's counted run sets: mimalloc prints its statistics at exit, and purges nothing, so no timer decides
+ * when pages go back.
+ */
+const HEAP_STATS = ['MIMALLOC_SHOW_STATS' => '1', 'MIMALLOC_PURGE_DELAY' => '-1'];
 /** The PHP# standard library's Composer package, which each measured project installs under `vendor/`. */
 const STANDARD_LIBRARY = 'heyjordanparker/php-sharp-composer';
 
@@ -115,6 +131,12 @@ if ($before === []) {
                 $now[$run] / $before[$run], number_format($before[$run]));
         }
     }
+    $before = $baseline['peak_rss_bytes'] ?? null;
+    $now = $measured['peak_rss_bytes'];
+    if ($before !== null && $now !== null && $now > MEMORY_GROWTH * $before) {
+        $failures[] = sprintf("The edit's peak resident set is %s bytes, %.3f times its %s.", number_format($now),
+            $now / $before, number_format($before));
+    }
 }
 foreach ($failures as $failure) {
     fwrite(STDERR, "{$failure}\n");
@@ -127,7 +149,13 @@ exit($failures === [] ? 0 : 1);
  */
 function measure_generated(string $mago, string $root): array
 {
-    $measured = ['commit' => commit(), 'laws' => [], 'corpus_heartbeats' => 0, 'instructions' => []];
+    $measured = [
+        'commit' => commit(),
+        'laws' => [],
+        'corpus_heartbeats' => 0,
+        'instructions' => [],
+        'peak_rss_bytes' => null,
+    ];
     foreach (['c2ks', 'laws'] as $kind) {
         $started = microtime(true);
         $project = "{$root}/{$kind}";
@@ -146,14 +174,17 @@ function measure_generated(string $mago, string $root): array
             run_mago($mago, ['analyze'], $project);
             $score = "{$project}/app/M66/Score.sharp";
             file_put_contents($score, str_replace('line.doubled() * tier.weight()', 'tier.weight() * line.doubled()', file_get_contents($score)));
+            $edit = counted($mago, ['--threads', '1', 'analyze'], $project, 'edit', HEAP_STATS);
             $measured['instructions'] = [
                 'platform' => PHP_OS_FAMILY . '-' . php_uname('m'),
-                'edit' => counted($mago, ['--threads', '1', 'analyze'], $project)['instructions'],
+                'edit' => $edit['instructions'],
             ];
+            $measured['peak_rss_bytes'] = $edit['peak_rss_bytes'];
         }
         printf("%s: %d laws, %.1f s\n", $kind, count($laws), microtime(true) - $started);
     }
-    printf("edit %s instructions, corpus %s thousand heartbeats\n", number_format($measured['instructions']['edit']),
+    printf("edit %s instructions, %s peak RSS bytes, corpus %s thousand heartbeats\n",
+        number_format($measured['instructions']['edit']), number_format($measured['peak_rss_bytes'] ?? 0),
         number_format($measured['corpus_heartbeats']));
 
     return $measured;
@@ -165,18 +196,19 @@ function measure_generated(string $mago, string $root): array
  */
 function measure_project(string $mago, string $folder, string $root): array
 {
-    $project = "{$root}/project";
+    $project = working_copy($folder);
     mkdir($root);
-    $clone = PHP_OS_FAMILY === 'Darwin' ? ['cp', '-cR'] : ['cp', '-R', '--reflink=auto'];
-    run([...$clone, $folder, $project], getcwd());
+    $started = microtime(true);
+    run(['rsync', '-a', '--delete', "{$folder}/", "{$project}/"], getcwd());
     run(['chmod', '-R', 'u+w', $project], getcwd());
+    printf("reset of %s: %.1f s\n", basename($project), microtime(true) - $started);
     remove_tree("{$project}/.sharp");
     install_this_library($project);
     $environment = ['XDG_CACHE_HOME' => "{$root}/cache"];
     run_mago($mago, ['compile'], "{$project}/vendor/" . STANDARD_LIBRARY, $environment);
 
     $started = microtime(true);
-    $log = run_mago($mago, ['--threads', '1', 'compile'], $project, $environment);
+    $log = run_mago($mago, ['compile'], $project, $environment);
     $laws = laws($log);
     if ($laws === []) {
         fwrite(STDERR, "The cold compile of {$folder} logged no law:\n{$log}\n");
@@ -187,15 +219,16 @@ function measure_project(string $mago, string $folder, string $root): array
         microtime(true) - $started);
 
     $started = microtime(true);
-    $unchanged = counted($mago, ['--threads', '1', 'compile'], $project, $environment);
+    $unchanged = counted($mago, ['--threads', '1', 'compile'], $project, 'no-change', $environment);
     printf("no-change compile: %s instructions, %.1f s\n", number_format($unchanged['instructions']), microtime(true) - $started);
 
     $sharp = first_sharp("{$project}/app");
     file_put_contents($sharp, "\n", FILE_APPEND);
     $started = microtime(true);
-    $edit = counted($mago, ['--threads', '1', 'analyze'], $project, $environment);
-    printf("edit of %s: %s instructions, %s CPU-s, %s MiB peak footprint, %.1f s\n", substr($sharp, strlen($project) + 1),
-        number_format($edit['instructions']), $edit['cpu_s'] ?? 'no', $edit['peak_mib'] ?? 'no', microtime(true) - $started);
+    $edit = counted($mago, ['--threads', '1', 'analyze'], $project, 'edit', HEAP_STATS + $environment);
+    printf("edit of %s: %s instructions, %s CPU-s, %s MiB peak footprint, %s peak RSS bytes, %.1f s\n",
+        substr($sharp, strlen($project) + 1), number_format($edit['instructions']), $edit['cpu_s'] ?? 'no',
+        $edit['peak_mib'] ?? 'no', number_format($edit['peak_rss_bytes'] ?? 0), microtime(true) - $started);
 
     /** @var list<float> $rounds */
     $wall = feedback($mago, $sharp, $project, $environment);
@@ -212,8 +245,32 @@ function measure_project(string $mago, string $folder, string $root): array
         ],
         'cpu_s' => $edit['cpu_s'],
         'peak_mib' => $edit['peak_mib'],
+        'peak_rss_bytes' => $edit['peak_rss_bytes'],
         'wall_s' => $wall,
     ];
+}
+
+/**
+ * The first working copy of `$folder` beside it, `<folder>-speed-<n>` from 1, whose `<copy>.lock` this run can lock,
+ * held until the run exits, so two runs never share a copy. A copy that doesn't exist yet is cloned from `$folder`.
+ */
+function working_copy(string $folder): string
+{
+    $folder = realpath($folder);
+    for ($number = 1; ; $number++) {
+        $copy = dirname($folder) . '/' . basename($folder) . "-speed-{$number}";
+        $lock = fopen("{$copy}.lock", 'c');
+        if ($lock !== false && flock($lock, LOCK_EX | LOCK_NB)) {
+            register_shutdown_function(static fn () => flock($lock, LOCK_UN));
+            break;
+        }
+    }
+    if (!is_dir($copy)) {
+        $clone = PHP_OS_FAMILY === 'Darwin' ? ['cp', '-cR'] : ['cp', '-R', '--reflink=auto'];
+        run([...$clone, $folder, $copy], getcwd());
+    }
+
+    return $copy;
 }
 
 /**
@@ -331,15 +388,24 @@ function run_mago(string $mago, array $arguments, string $folder, array $environ
  * the same report gives the run's user plus system CPU-seconds and its peak memory footprint in MiB, the memory macOS
  * charges the process. The maximum resident set also counts the clean pages mimalloc gave back, which macOS leaves
  * resident until it needs them, and the footprint doesn't. Cachegrind's emulation would distort both, so on Linux both
- * are null.
+ * are null. When `$environment` holds HEAP_STATS, mimalloc prints its statistics at exit on both platforms, and the
+ * `peak rss` of their `process:` line is the run's peak_rss_bytes, else null. With SPEED_PROFILE set to a folder, as
+ * sharp/bin/check's SPEED_BASELINE names the baseline's, cachegrind writes its per-function counts to
+ * `<folder>/<$label>.cachegrind`, so a count that fails its bar on CI's x86_64 runner is found by `cg_annotate --diff`
+ * against master's, which no aarch64 machine can count (#1890). Without it, they go to /dev/null.
  *
- * @return array{instructions: int, cpu_s: ?float, peak_mib: ?float}
+ * @return array{instructions: int, cpu_s: ?float, peak_mib: ?float, peak_rss_bytes: ?int}
  */
-function counted(string $mago, array $arguments, string $folder, array $environment = []): array
+function counted(string $mago, array $arguments, string $folder, string $label, array $environment = []): array
 {
     $linux = PHP_OS_FAMILY === 'Linux';
+    $profile = getenv('SPEED_PROFILE');
+    if ($linux && $profile !== false && $profile !== '' && !is_dir($profile)) {
+        mkdir($profile, 0777, true);
+    }
     $counter = $linux
-        ? ['valgrind', '--tool=cachegrind', '--cache-sim=no', '--cachegrind-out-file=/dev/null']
+        ? ['valgrind', '--tool=cachegrind', '--cache-sim=no', '--cachegrind-out-file='
+            . ($profile !== false && $profile !== '' ? "{$profile}/{$label}.cachegrind" : '/dev/null')]
         : ['/usr/bin/time', '-l'];
     $log = mago($mago, $arguments, $folder, $counter, $environment)[1];
     $pattern = $linux ? '/I\s+refs:\s+([\d,]+)/' : '/^\s*(\d+)\s+instructions retired/m';
@@ -347,7 +413,16 @@ function counted(string $mago, array $arguments, string $folder, array $environm
         fwrite(STDERR, "No instruction count in:\n{$log}\n");
         exit(1);
     }
-    $measured = ['instructions' => (int) str_replace(',', '', $match[1]), 'cpu_s' => null, 'peak_mib' => null];
+    $measured = [
+        'instructions' => (int) str_replace(',', '', $match[1]),
+        'cpu_s' => null,
+        'peak_mib' => null,
+        'peak_rss_bytes' => null,
+    ];
+    if (preg_match('/peak rss: ([\d.]+) (B|KiB|MiB|GiB|TiB),/', $log, $rss) === 1) {
+        $power = (int) array_search($rss[2], ['B', 'KiB', 'MiB', 'GiB', 'TiB'], true);
+        $measured['peak_rss_bytes'] = (int) round((float) $rss[1] * 1024 ** $power);
+    }
     if (!$linux && preg_match('/([\d.]+)\s+user\s+([\d.]+)\s+sys/', $log, $times) === 1
         && preg_match('/^\s*(\d+)\s+peak memory footprint/m', $log, $footprint) === 1) {
         $measured['cpu_s'] = round((float) $times[1] + (float) $times[2], 2);

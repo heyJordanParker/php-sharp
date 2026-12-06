@@ -4,12 +4,33 @@ import { defineRule } from '@cmodjs/rulebook'
 // pull request from GitHub's merge queue. Of the 23 extra runs the 54 pull requests merged from 12-02 19:30Z to 12-03
 // 19:30Z took, 13 replaced a green run that needed no change: 6 next cuts pushed onto the open pull request, 5 GitHub
 // update-branch merges of one master commit and 2 merges of master with no conflict, 238.6 runner-minutes (#1608
-// part 2). A pull request GitHub can't merge has a conflict, a red check its lane fixes, so its push passes.
+// part 2). A pull request GitHub can't merge has a conflict, a red check its lane fixes, so its push passes. So does a
+// head the queue's staging run failed alone, which queue.yml marks `<!-- queue: failed alone at <head> on <master> -->`
+// and leaves out until its head moves: that green run can never land. #1740's image fix was refused on 12-04 18:1xZ
+// after staging failed its head twice on a gcc error the pull request run doesn't build. A head whose tree is the tree
+// that staging run tested failed too, though its sha differs: on 12-05 20:20Z the queue merged #1900's old head into
+// master as #1900's lane pushed the same merge the other way round, and the push of its fix was refused.
 const BRANCH = /^(?:[^:]*:)?(?:refs\/heads\/)?((?:issue|blocking)\/[\w.-]+)$/
+const FAILED_RUN = /actions\/runs\/(\d+) failed with only this pull request in its batch/
+
+function api(path: string, jq: string, folder: string): string {
+  const call = Bun.spawnSync(['gh', 'api', path, '--jq', jq], { cwd: folder, env: process.env, timeout: 20_000 })
+  return call.exitCode === 0 ? call.stdout.toString().trim() : ''
+}
+
+function treeFailedInStaging(head: string, comments: { body: string }[], folder: string): boolean {
+  const tree = api(`repos/{owner}/{repo}/commits/${head}`, '.commit.tree.sha', folder)
+  return comments.some((comment) => {
+    const run = FAILED_RUN.exec(comment.body)?.[1]
+    if (run === undefined || tree === '') return false
+    const tested = api(`repos/{owner}/{repo}/actions/runs/${run}`, '.head_sha', folder)
+    return tested !== '' && api(`repos/{owner}/{repo}/commits/${tested}`, '.commit.tree.sha', folder) === tree
+  })
+}
 
 function greenAndMergeable(branch: string, folder: string): number | undefined {
   const view = Bun.spawnSync(
-    ['gh', 'pr', 'view', branch, '--json', 'number,state,mergeable,statusCheckRollup'],
+    ['gh', 'pr', 'view', branch, '--json', 'number,state,mergeable,statusCheckRollup,headRefOid,comments'],
     { cwd: folder, env: process.env, timeout: 20_000 },
   )
   if (view.exitCode !== 0) return undefined
@@ -17,12 +38,25 @@ function greenAndMergeable(branch: string, folder: string): number | undefined {
     number: number
     state: string
     mergeable: string
+    headRefOid: string
+    comments: { body: string }[]
     statusCheckRollup: { name?: string; context?: string; conclusion?: string; state?: string }[]
   }
   const passed = pull.statusCheckRollup.some(
     (check) => (check.name ?? check.context) === 'CI_PASSED' && (check.conclusion ?? check.state) === 'SUCCESS',
   )
-  return pull.state === 'OPEN' && pull.mergeable !== 'CONFLICTING' && passed ? pull.number : undefined
+  // A head whose REVIEW the maintainer set to failure never lands either: on 12-05 23:2xZ #1923's head passed its own run,
+  // failed MAC_TESTS in a staging batch with #1919, and its fix waited on the queue testing it alone again.
+  const reviewFailed = pull.statusCheckRollup.some(
+    (check) => (check.name ?? check.context) === 'REVIEW' && (check.conclusion ?? check.state) === 'FAILURE',
+  )
+  const failedInStaging =
+    reviewFailed ||
+    pull.comments.some((comment) => comment.body.includes(`<!-- queue: failed alone at ${pull.headRefOid} on `)) ||
+    (passed && treeFailedInStaging(pull.headRefOid, pull.comments, folder))
+  return pull.state === 'OPEN' && pull.mergeable !== 'CONFLICTING' && passed && !failedInStaging
+    ? pull.number
+    : undefined
 }
 
 export default defineRule({

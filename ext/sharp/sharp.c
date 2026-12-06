@@ -58,9 +58,9 @@ extern PHP_JSON_API zend_class_entry *php_json_exception_ce;
 #include "sharp_version.h"
 
 #define SHARP_COMPILED_FOLDER ".sharp"
-/* The link in the compiled folder that names the generation every compiled file is read from, which each compile
- * writes anew and switches the link to: the bridge's unit::CURRENT_GENERATION. */
-#define SHARP_CURRENT_GENERATION "current"
+/* The folder in the compiled folder that holds each generation under its number, each compile's under a new one, and
+ * every compiled file is read from the highest: the bridge's unit::GENERATIONS. */
+#define SHARP_GENERATIONS "generations"
 /* The file of a generation each process reading it holds a shared flock on, so no compile deletes the generation
  * meanwhile: the bridge's unit::GENERATION_LOCK. */
 #define SHARP_GENERATION_LOCK "generation.lock"
@@ -108,8 +108,8 @@ typedef struct {
 ZEND_BEGIN_MODULE_GLOBALS(sharp)
 	HashTable folder_roots;
 	HashTable request_stamps;
-	/* For the request: the generation it reads each project's compiled files from, by the project's root. See
-	 * sharp_request_generation. */
+	/* For the request: the generation it reads each project's compiled files from, with the name of the entry of the
+	 * project's .sharp/generations folder it chose it by, by the project's root. See sharp_request_generation. */
 	HashTable request_generations;
 	/* For the request: each listener table emit read, by its path, and each event class's listeners, by its entry. */
 	HashTable listener_tables;
@@ -144,8 +144,8 @@ ZEND_BEGIN_MODULE_GLOBALS(sharp)
 	HashTable *request_type_trees;
 	zend_arena *request_type_arena;
 	/* The type arguments each class an object or class value with type arguments is takes for a class it extends or
-	 * implements, by a sharp_type_ancestry, read into request_ancestor_arena by the request's first test of the three,
-	 * NULL until there is one. See sharp_type_closed_ancestor. */
+	 * implements, chained under its sharp_type_ancestry_hash, read into request_ancestor_arena by the request's first
+	 * test of the three, NULL until there is one. See sharp_type_closed_ancestor. */
 	HashTable *request_type_ancestors;
 	zend_arena *request_ancestor_arena;
 	/* The arena each check's reader takes its nodes from, released to the check's start when it ends, so a check that
@@ -168,7 +168,7 @@ ZEND_BEGIN_MODULE_GLOBALS(sharp)
 	 * string, so a class's name is read once a request. NULL until there is one. */
 	HashTable *request_read_class_values;
 	/* Spec section 32: Sharp\Container's bindings, under "namespace id" a list of the modules that bind it, each a
-	 * list of its rows, the base modules' and the environment modules' apart; the paths of the module files it read;
+	 * list of its rows, the base modules' and the environment modules' apart; the classes of the modules it read;
 	 * each test file's module, under the exact name of the one PHP# class the file declares, and the one of the test
 	 * that runs now, or NULL; the services each singleton keeps, by binding row; and the main context's scopes, which
 	 * started in the request's scope. */
@@ -424,6 +424,8 @@ typedef struct {
 	bool trusted;
 	/* Whether it comes from a generation with no inputs list this engine reads, which is refused as out of date. */
 	bool unlisted;
+	/* The path of that inputs list relative to the project, which the refusal names. */
+	char inputs_list[64];
 } sharp_compiled;
 
 static int64_t sharp_mtime_ns(const zend_stat_t *status)
@@ -605,6 +607,13 @@ typedef struct {
 	sharp_generation_verdict verdict;
 } sharp_generation;
 
+/* A generation a request holds, and the name of the entry of its project's .sharp/generations folder, its number in
+ * decimal, the request chose it by. */
+typedef struct {
+	sharp_generation *generation;
+	char name[21];
+} sharp_held;
+
 /* Each generation the process has read, by its folder, so a server's process checks a generation once. */
 static HashTable sharp_generations;
 #ifdef ZTS
@@ -709,42 +718,87 @@ static void sharp_let_generation_go(sharp_generation *generation)
 	SHARP_GENERATIONS_UNLOCK();
 }
 
+/* The path of the newest generation of the project at the root, the first root_length bytes of path: the entry of its
+ * .sharp/generations folder with the highest number. NULL when the folder holds none. */
+static zend_string *sharp_newest_generation(const char *path, size_t root_length)
+{
+	zend_string *folder = zend_strpprintf(0, "%.*s/" SHARP_COMPILED_FOLDER "/" SHARP_GENERATIONS, (int) root_length, path);
+	DIR *listed = opendir(ZSTR_VAL(folder));
+	struct dirent *entry;
+	unsigned long long newest = 0;
+	zend_string *generation = NULL;
+
+	while (listed && (entry = readdir(listed)) != NULL) {
+		char *end;
+		unsigned long long number;
+
+		if (entry->d_name[0] < '0' || entry->d_name[0] > '9') {
+			continue;
+		}
+		number = strtoull(entry->d_name, &end, 10);
+		if (*end == '\0' && number > newest) {
+			newest = number;
+		}
+	}
+	if (listed) {
+		closedir(listed);
+	}
+	if (newest > 0) {
+		generation = zend_strpprintf(0, "%s/%llu", ZSTR_VAL(folder), newest);
+	}
+	zend_string_release(folder);
+
+	return generation;
+}
+
 /* The generation the request reads every compiled file of the project at the root, the first root_length bytes of path,
- * from: the one the project's .sharp/current link names when the request first reads one, held until the request ends,
- * so a compile meanwhile changes nothing the request reads. NULL when the link names no generation there is. */
+ * from: the newest one in the project's .sharp/generations folder when the request first reads one, held until the
+ * request ends, so a compile meanwhile changes nothing the request reads. NULL when the newest entry links to no
+ * generation there is. */
 static sharp_generation *sharp_request_generation(const char *path, size_t root_length)
 {
-	sharp_generation *generation = zend_hash_str_find_ptr(&SHARP_G(request_generations), path, root_length);
-	zend_string *link, *tried = NULL;
+	sharp_held *held = zend_hash_str_find_ptr(&SHARP_G(request_generations), path, root_length);
+	sharp_generation *generation = NULL;
+	zend_string *newest, *tried = NULL;
 	char name[MAXPATHLEN];
 	ssize_t length;
 
-	if (generation) {
-		return generation;
+	if (held) {
+		return held->generation;
 	}
-	link = zend_strpprintf(0, "%.*s/" SHARP_COMPILED_FOLDER "/" SHARP_CURRENT_GENERATION, (int) root_length, path);
-	/* A compile switches the link before it deletes the generation it replaced, so a generation gone since the link
-	 * named it leaves the link naming a newer one. */
-	while (!generation && (length = readlink(ZSTR_VAL(link), name, sizeof(name) - 1)) > 0) {
-		zend_string *folder = zend_strpprintf(0, "%.*s/" SHARP_COMPILED_FOLDER "/%.*s", (int) root_length, path,
-			(int) length, name);
-
-		if (tried && zend_string_equals(tried, folder)) {
-			zend_string_release(folder);
+	/* A compile publishes a newer entry before it deletes the generation it replaced, so an entry or a generation gone
+	 * since the listing leaves a newer entry the next listing finds. */
+	while (!generation && (newest = sharp_newest_generation(path, root_length)) != NULL) {
+		if (tried && zend_string_equals(tried, newest)) {
+			zend_string_release(newest);
 			break;
 		}
-		generation = sharp_hold_generation(folder);
+		length = readlink(ZSTR_VAL(newest), name, sizeof(name) - 1);
+		if (length > 0) {
+			zend_string *folder = zend_strpprintf(0, "%.*s/" SHARP_COMPILED_FOLDER "/" SHARP_GENERATIONS "/%.*s",
+				(int) root_length, path, (int) length, name);
+
+			generation = sharp_hold_generation(folder);
+			zend_string_release(folder);
+		} else if (errno != ENOENT) {
+			zend_string_release(newest);
+			break;
+		}
 		if (tried) {
 			zend_string_release(tried);
 		}
-		tried = folder;
+		tried = newest;
+	}
+	if (generation) {
+		const char *name = strrchr(ZSTR_VAL(tried), '/') + 1;
+
+		held = emalloc(sizeof(*held));
+		held->generation = generation;
+		strlcpy(held->name, name, sizeof(held->name));
+		zend_hash_str_add_new_ptr(&SHARP_G(request_generations), path, root_length, held);
 	}
 	if (tried) {
 		zend_string_release(tried);
-	}
-	zend_string_release(link);
-	if (generation) {
-		zend_hash_str_add_new_ptr(&SHARP_G(request_generations), path, root_length, generation);
 	}
 
 	return generation;
@@ -754,33 +808,35 @@ static sharp_generation *sharp_request_generation(const char *path, size_t root_
  * the request reads the one a compile it ran wrote. */
 static void sharp_forget_generation(const char *path, size_t root_length)
 {
-	sharp_generation *generation = zend_hash_str_find_ptr(&SHARP_G(request_generations), path, root_length);
+	sharp_held *held = zend_hash_str_find_ptr(&SHARP_G(request_generations), path, root_length);
 
-	if (generation) {
-		sharp_let_generation_go(generation);
+	if (held) {
+		sharp_let_generation_go(held->generation);
 		zend_hash_str_del(&SHARP_G(request_generations), path, root_length);
 	}
 }
 
 static void sharp_let_generations_go(void)
 {
-	sharp_generation *generation;
+	sharp_held *held;
 
-	ZEND_HASH_FOREACH_PTR(&SHARP_G(request_generations), generation) {
-		sharp_let_generation_go(generation);
+	ZEND_HASH_FOREACH_PTR(&SHARP_G(request_generations), held) {
+		sharp_let_generation_go(held->generation);
 	} ZEND_HASH_FOREACH_END();
 	zend_hash_clean(&SHARP_G(request_generations));
 }
 
 /* The folder that holds the compiled files of the project whose root is the first root_length bytes of the path of
  * length bytes: the host's folder for a worker of an extension host, else the generation of the project's .sharp folder
- * the request reads, which generation gets when it is not NULL, or the current link itself when there is none, which
- * holds no file. */
+ * the request reads, which generation gets when it is not NULL, or else the newest entry of its generations folder,
+ * as the plain folder the standard library's package holds, or that folder itself when it holds none, which holds no
+ * compiled file. */
 static zend_string *sharp_compiled_folder(const char *path, size_t length, size_t root_length,
 	sharp_generation **generation)
 {
 	size_t host_root_length;
 	zend_string *host = sharp_host_compiled(path, length, &host_root_length);
+	zend_string *newest;
 	sharp_generation *read;
 
 	if (generation) {
@@ -797,8 +853,13 @@ static zend_string *sharp_compiled_folder(const char *path, size_t length, size_
 		*generation = read;
 	}
 
-	return read ? zend_string_init(ZSTR_VAL(read->folder), ZSTR_LEN(read->folder), false)
-		: zend_strpprintf(0, "%.*s/" SHARP_COMPILED_FOLDER "/" SHARP_CURRENT_GENERATION, (int) root_length, path);
+	if (read) {
+		return zend_string_init(ZSTR_VAL(read->folder), ZSTR_LEN(read->folder), false);
+	}
+	newest = sharp_newest_generation(path, root_length);
+
+	return newest ? newest
+		: zend_strpprintf(0, "%.*s/" SHARP_COMPILED_FOLDER "/" SHARP_GENERATIONS, (int) root_length, path);
 }
 
 /* The root of the source's project: the nearest folder above it that holds a .sharp folder. For a worker of an extension
@@ -1265,10 +1326,12 @@ static sharp_state sharp_check(sharp_compiled *compiled, const char *source, siz
 		return SHARP_OTHER_LIBRARY;
 	}
 	if (compiled->unlisted) {
-		static const char list[] = SHARP_COMPILED_FOLDER "/" SHARP_CURRENT_GENERATION "/" SHARP_GENERATION_INPUTS;
+		sharp_held *held = zend_hash_str_find_ptr(&SHARP_G(request_generations), ZSTR_VAL(compiled->source),
+			compiled->root_length);
 
-		compiled->changed = list;
-		compiled->changed_length = sizeof(list) - 1;
+		compiled->changed = compiled->inputs_list;
+		compiled->changed_length = (size_t) snprintf(compiled->inputs_list, sizeof(compiled->inputs_list),
+			SHARP_COMPILED_FOLDER "/" SHARP_GENERATIONS "/%s/" SHARP_GENERATION_INPUTS, held->name);
 		return SHARP_OUT_OF_DATE;
 	}
 	if (source && !compiled->trusted) {
@@ -1639,6 +1702,38 @@ static bool sharp_lock_compiles(const char *path, size_t root_length)
 	return true;
 }
 
+#define SHARP_WRITE_LOCK "write.lock"
+
+/* Waits while a compile of the project whose root is the first root_length bytes of path holds .sharp/write.lock, which
+ * every mago compile holds while it writes the folder, then lets go of the generation the request reads, so the request
+ * reads the one that compile published. Returns false, waiting for nothing, when no compile ever made the lock, the
+ * request ends while it waits, or the process runs inside a compile, as mago and every process it starts do, since the
+ * compile that holds the lock is its own. */
+static bool sharp_wait_for_compile(const char *path, size_t root_length)
+{
+	if (getenv(SHARP_COMPILING)) {
+		return false;
+	}
+
+	zend_string *lock = zend_strpprintf(0, "%.*s/" SHARP_COMPILED_FOLDER "/" SHARP_WRITE_LOCK, (int) root_length, path);
+	int fd = open(ZSTR_VAL(lock), O_RDONLY | O_CLOEXEC);
+
+	zend_string_release(lock);
+	while (fd >= 0 && flock(fd, LOCK_SH) != 0) {
+		if (errno != EINTR || sharp_request_ending()) {
+			close(fd);
+			fd = -1;
+		}
+	}
+	if (fd < 0) {
+		return false;
+	}
+	close(fd);
+	sharp_forget_generation(path, root_length);
+
+	return true;
+}
+
 /* The script of the process that ends a compile's process group when the process that started the compile ends first,
  * as a FrankenPHP killed mid-compile does: its stdin is a pipe only the engine writes to, which reads its end once no
  * process holds it open. It sends SIGTERM to the group, which mago passes on to the groups it started its own processes
@@ -1784,18 +1879,16 @@ static void sharp_run_compile_command(const char *path, size_t root_length)
 	sharp_forget_generation(path, root_length);
 }
 
-/* For a worker of an extension host, reads report.json, the checker's report mago wrote beside the files it compiled
- * for the hosts, for the refusal of each file it could not compile. */
-static void sharp_read_host_report(const sharp_compiled *compiled)
+/* Reads report.json, the checker's report mago wrote beside the files it compiled, from the compiled folder the
+ * request reads, the hosts' folder for a worker of an extension host and else the generation, for the refusal of each
+ * file the compile refused. */
+static void sharp_read_report(const sharp_compiled *compiled)
 {
-	size_t root_length;
-	zend_string *folder = sharp_host_compiled(ZSTR_VAL(compiled->source), ZSTR_LEN(compiled->source), &root_length);
+	zend_string *folder = sharp_compiled_folder(ZSTR_VAL(compiled->source), ZSTR_LEN(compiled->source),
+		compiled->root_length, NULL);
 	zend_string *path;
 	php_stream *report;
 
-	if (!folder) {
-		return;
-	}
 	ZVAL_NULL(&SHARP_G(compile_command_report));
 	path = zend_string_concat2(ZSTR_VAL(folder), ZSTR_LEN(folder), "/report.json", sizeof("/report.json") - 1);
 	report = php_stream_open_wrapper(ZSTR_VAL(path), "rb", STREAM_DISABLE_OPEN_BASEDIR, NULL);
@@ -1839,8 +1932,13 @@ static int sharp_parse(void)
 		}
 		sharp_unlock_compiles();
 	}
+	/* A compile that no request started publishes the file's edit before it lets its write lock go. */
+	if (state != SHARP_CURRENT && compiled.rooted && !sharp_compiles_on_demand()
+			&& sharp_wait_for_compile(ZSTR_VAL(compiled.source), compiled.root_length)) {
+		state = sharp_check_again(&compiled, filename, source, source_length);
+	}
 	if (state != SHARP_CURRENT && compiled.rooted && Z_ISUNDEF(SHARP_G(compile_command_report))) {
-		sharp_read_host_report(&compiled);
+		sharp_read_report(&compiled);
 	}
 	if (state != SHARP_CURRENT) {
 		sharp_refuse(&compiled, state);
@@ -5296,14 +5394,34 @@ static sharp_type_node *sharp_type_node_ancestor(const zend_class_entry *ce, sha
 	return arguments;
 }
 
-/* What the type arguments sharp_type_closed_ancestor keeps depend on, as the key of the request's table of them. Its
- * padding is zeroed, since the table hashes its bytes. */
+/* What the type arguments sharp_type_closed_ancestor keeps depend on, as the key of the request's table of them. */
 typedef struct {
 	const zend_class_entry *given;
 	const sharp_type *own;
 	const zend_string *bounds;
 	const zend_class_entry *ancestor;
 } sharp_type_ancestry;
+
+/* One kept closed ancestor in request_ancestor_arena, chained under its key's sharp_type_ancestry_hash. */
+typedef struct sharp_kept_ancestor {
+	sharp_type_ancestry key;
+	sharp_type_node *closed;
+	struct sharp_kept_ancestor *next;
+} sharp_kept_ancestor;
+
+/* The key's four pointers mixed into one word. */
+static zend_ulong sharp_type_ancestry_hash(const sharp_type_ancestry *key)
+{
+	const uintptr_t words[] = {
+		(uintptr_t) key->given, (uintptr_t) key->own, (uintptr_t) key->bounds, (uintptr_t) key->ancestor,
+	};
+	uint64_t hash = 0;
+	for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); i++) {
+		hash = (((hash << 5) | (hash >> 59)) ^ (uint64_t) words[i]) * UINT64_C(0x517cc1b727220a95);
+	}
+
+	return (zend_ulong) hash;
+}
 
 /* The type arguments `ancestor`, a class `given` is or extends or implements, takes from `given`, as
  * sharp_type_node_ancestor gives them: from `own`, the interned type arguments a value of `given` holds, or from
@@ -5320,11 +5438,15 @@ static sharp_type_node *sharp_type_closed_ancestor(const zend_class_entry *given
 	key.own = own;
 	key.bounds = own ? NULL : bounds;
 	key.ancestor = ancestor;
+	zend_ulong hash = sharp_type_ancestry_hash(&key);
 	HashTable **ancestors = &SHARP_G(request_type_ancestors);
+	sharp_kept_ancestor *chain = NULL;
 	if (*ancestors) {
-		zval *kept = zend_hash_str_find(*ancestors, (const char *) &key, sizeof(key));
-		if (kept) {
-			return Z_PTR_P(kept);
+		chain = zend_hash_index_find_ptr(*ancestors, hash);
+		for (sharp_kept_ancestor *kept = chain; kept; kept = kept->next) {
+			if (memcmp(&kept->key, &key, sizeof(key)) == 0) {
+				return kept->closed;
+			}
 		}
 	} else {
 		ALLOC_HASHTABLE(*ancestors);
@@ -5341,7 +5463,18 @@ static sharp_type_node *sharp_type_closed_ancestor(const zend_class_entry *given
 	}
 	sharp_type_node *closed = sharp_type_node_ancestor(given, arguments, ancestor, &reader);
 	SHARP_G(request_ancestor_arena) = reader.arena;
-	zend_hash_str_add_new_ptr(*ancestors, (const char *) &key, sizeof(key), closed);
+	sharp_kept_ancestor *kept = zend_arena_alloc(&SHARP_G(request_ancestor_arena), sizeof(*kept));
+	kept->key = key;
+	kept->closed = closed;
+	kept->next = NULL;
+	if (!chain) {
+		zend_hash_index_add_new_ptr(*ancestors, hash, kept);
+	} else {
+		while (chain->next) {
+			chain = chain->next;
+		}
+		chain->next = kept;
+	}
 
 	return closed;
 }
@@ -14107,45 +14240,36 @@ static void sharp_container_activations_clear(void)
 	SHARP_G(container_activations_cleared)++;
 }
 
-/* Adds the module whose file is at path, if one is, to bindings once: under each namespace and service id, a list of
- * its rows after those of the modules read before it. A module that throws as it loads is read again next time.
- * Returns false when this read found no file at path. */
-static bool sharp_container_read(const char *path, HashTable *bindings)
+/* Adds the module whose class is named name, length bytes, to bindings once: under each namespace and service id, a
+ * list of the rows its static bindings() gives after those of the modules read before it. The class loads as any class
+ * does, through the autoloaders, so a module file is read once, spec section 27, whether the program or the container
+ * loads its class first. A module that throws as it loads is read again next time. Returns false when no autoloader
+ * finds the class. */
+static bool sharp_container_read(const char *name, size_t length, HashTable *bindings)
 {
-	size_t length = strlen(path);
-	if (zend_hash_str_exists(&SHARP_G(container_modules), path, length)) {
+	if (zend_hash_str_exists(&SHARP_G(container_modules), name, length)) {
 		return true;
 	}
 
 	zval rows;
 	ZVAL_UNDEF(&rows);
-	zend_stat_t status = {0};
-	bool found = VCWD_STAT(path, &status) == 0;
-	if (found) {
-		zend_file_handle handle;
-		zend_stream_init_filename(&handle, path);
-		zend_op_array *op_array = zend_compile_file(&handle, ZEND_REQUIRE);
-		zend_destroy_file_handle(&handle);
-		if (op_array && !EG(exception)) {
-			zval returned;
-			ZVAL_UNDEF(&returned);
-			HashTable symbols;
-			zend_hash_init(&symbols, 8, NULL, ZVAL_PTR_DTOR, false);
-			sharp_execute_file(op_array, &symbols, &returned);
-			zend_hash_destroy(&symbols);
-			if (!EG(exception) && Z_TYPE(returned) == IS_ARRAY) {
-				sharp_copy_literal(&rows, &returned);
-			}
-			zval_ptr_dtor(&returned);
+	zend_string *class_name = zend_string_init(name, length, false);
+	zend_class_entry *ce = zend_lookup_class(class_name);
+	zend_string_release(class_name);
+	bool found = ce || EG(exception);
+	zend_function *bindings_method =
+		ce ? zend_hash_str_find_ptr(&ce->function_table, "bindings", sizeof("bindings") - 1) : NULL;
+	if (bindings_method && !EG(exception)) {
+		zval returned;
+		ZVAL_UNDEF(&returned);
+		zend_call_known_function(bindings_method, NULL, ce, &returned, 0, NULL, NULL);
+		if (!EG(exception) && Z_TYPE(returned) == IS_ARRAY) {
+			sharp_copy_literal(&rows, &returned);
 		}
-		if (op_array) {
-			zend_destroy_static_vars(op_array);
-			destroy_op_array(op_array);
-			efree_size(op_array, sizeof(zend_op_array));
-		}
+		zval_ptr_dtor(&returned);
 	}
 	if (!EG(exception)) {
-		zend_hash_str_add_empty_element(&SHARP_G(container_modules), path, length);
+		zend_hash_str_add_empty_element(&SHARP_G(container_modules), name, length);
 		sharp_container_activations_clear();
 	}
 	if (EG(exception) || Z_TYPE(rows) != IS_ARRAY) {
@@ -14175,19 +14299,20 @@ static bool sharp_container_read(const char *path, HashTable *bindings)
 	return found;
 }
 
-/* Reads the standard library's module, once, before any other module and any binding is read, so a request that
- * resolves no service never needs it compiled. Its first read throws when no file is at its path. */
+/* Reads the standard library's module, its class Sharp\Module, once, before any other module and any binding is read,
+ * so a request that resolves no service never needs it loaded. Once the library's autoloader names its file with
+ * \Sharp\Internal\readModule, its first read throws, naming that file, when no autoloader finds the class. */
 static void sharp_container_read_library(void)
 {
 	zend_string *library = SHARP_G(container_library);
-	if (library && !sharp_container_read(ZSTR_VAL(library), &SHARP_G(container_bindings))) {
+	if (library && !sharp_container_read("Sharp\\Module", sizeof("Sharp\\Module") - 1, &SHARP_G(container_bindings))) {
 		zend_throw_error(NULL, "Sharp\\Internal\\readModule: no module file at %s", ZSTR_VAL(library));
 	}
 }
 
-/* Reads into bindings each module of listed, the list of workspace-relative paths of the listener table's modules
- * under one key, or NULL, under the root, the first root_length bytes of path. It stops at the first that throws. */
-static void sharp_container_read_listed(const char *path, size_t root_length, const zval *listed, HashTable *bindings)
+/* Reads into bindings each module of listed, the list of the classes of the listener table's modules under one key,
+ * or NULL. It stops at the first that throws. */
+static void sharp_container_read_listed(const zval *listed, HashTable *bindings)
 {
 	const zval *module;
 	if (!listed) {
@@ -14197,18 +14322,16 @@ static void sharp_container_read_listed(const char *path, size_t root_length, co
 		if (EG(exception)) {
 			break;
 		}
-		zend_string *module_path = zend_string_concat3(path, root_length, "/", 1, Z_STRVAL_P(module), Z_STRLEN_P(module));
-		sharp_container_read(ZSTR_VAL(module_path), bindings);
-		zend_string_release(module_path);
+		sharp_container_read(Z_STRVAL_P(module), Z_STRLEN_P(module), bindings);
 	} ZEND_HASH_FOREACH_END();
 }
 
 static HashTable *sharp_listener_table(const char *path, size_t root_length);
 
 /* Reads the modules that serve namespace, spec section 32: of namespace and of each namespace above it, wherever their
- * files are, as mago compile records them in the listener table of the project that holds file, each namespace's
- * Module.<SHARP_ENV>.sharp files among the environment modules and its Module.sharp files among the base modules. It
- * stops at the first module that throws. */
+ * files are, as mago compile records their classes in the listener table of the project that holds file, each
+ * namespace's Module«<SHARP_ENV>» classes among the environment modules and its Module classes among the base modules.
+ * It stops at the first module that throws. */
 static void sharp_container_read_modules(const zend_string *file, zend_string *namespace)
 {
 	sharp_container_read_library();
@@ -14227,13 +14350,12 @@ static void sharp_container_read_modules(const zend_string *file, zend_string *n
 	for (size_t length = ZSTR_LEN(lowercase); length > 0 && !EG(exception);) {
 		if (environment && ZSTR_LEN(environment) > 0) {
 			zend_string *key = zend_strpprintf(0, "%.*s %s", (int) length, ZSTR_VAL(lowercase), ZSTR_VAL(environment));
-			sharp_container_read_listed(ZSTR_VAL(file), root, zend_hash_find(Z_ARRVAL_P(modules), key),
-				&SHARP_G(container_environment));
+			sharp_container_read_listed(zend_hash_find(Z_ARRVAL_P(modules), key), &SHARP_G(container_environment));
 			zend_string_release(key);
 		}
 		if (!EG(exception)) {
-			sharp_container_read_listed(ZSTR_VAL(file), root,
-				zend_hash_str_find(Z_ARRVAL_P(modules), ZSTR_VAL(lowercase), length), &SHARP_G(container_bindings));
+			sharp_container_read_listed(zend_hash_str_find(Z_ARRVAL_P(modules), ZSTR_VAL(lowercase), length),
+				&SHARP_G(container_bindings));
 		}
 		const char *end = zend_memrchr(ZSTR_VAL(lowercase), '\\', length);
 		length = end ? (size_t) (end - ZSTR_VAL(lowercase)) : 0;
@@ -14662,8 +14784,9 @@ ZEND_FUNCTION(Sharp_Internal_runScoped)
 }
 
 /* Spec section 32: the standard library's autoloader names the library's module, whose file is at path. The container
- * reads it at its first module lookup, before any other module, so autoload.php loads before anything is compiled and
- * touches no file. */
+ * reads it, its class Sharp\Module, at its first module lookup, before any other module, so autoload.php loads before
+ * anything is compiled and touches no file. The path names the file the container reports when no autoloader finds the
+ * class. */
 ZEND_FUNCTION(Sharp_Internal_readModule)
 {
 	zend_string *path;
@@ -16221,7 +16344,10 @@ static zval *sharp_input_field(zval *value, zend_string *key, zval *read)
 
 		return bucket ? &bucket->value : NULL;
 	}
-	if (!zend_hash_exists(zend_get_properties_for(value, ZEND_PROP_PURPOSE_ARRAY_CAST), key)) {
+	HashTable *properties = zend_get_properties_for(value, ZEND_PROP_PURPOSE_ARRAY_CAST);
+	bool held = zend_hash_exists(properties, key);
+	zend_release_properties(properties);
+	if (!held) {
 		return NULL;
 	}
 
@@ -20410,7 +20536,7 @@ static PHP_GSHUTDOWN_FUNCTION(sharp)
 static PHP_RINIT_FUNCTION(sharp)
 {
 	zend_hash_init(&SHARP_G(request_stamps), 8, NULL, sharp_free_pointer, false);
-	zend_hash_init(&SHARP_G(request_generations), 1, NULL, NULL, false);
+	zend_hash_init(&SHARP_G(request_generations), 1, NULL, sharp_free_pointer, false);
 	zend_hash_init(&SHARP_G(listener_tables), 0, NULL, ZVAL_PTR_DTOR, false);
 	zend_hash_init(&SHARP_G(event_listeners), 0, NULL, ZVAL_PTR_DTOR, false);
 	zend_hash_init(&SHARP_G(class_attributes), 0, NULL, sharp_free_attribute_table, false);

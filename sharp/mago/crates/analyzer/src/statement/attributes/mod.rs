@@ -392,7 +392,7 @@ fn is_keyed_place(codebase: &CodebaseMetadata, block_context: &BlockContext<'_>,
     match target {
         AttributeTarget::ClassLike | AttributeTarget::ExternProperty => true,
         AttributeTarget::ClassLikeConstant => {
-            class.is_some_and(|class| class.tag_key().is_some() && !data_cases(codebase, class).is_empty())
+            class.is_some_and(|class| class.tag_key(codebase).is_some() && !data_cases(codebase, class).is_empty())
         }
         AttributeTarget::Parameter | AttributeTarget::PromotedProperty => {
             class.is_some_and(|class| codebase.parses(class.name))

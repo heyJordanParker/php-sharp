@@ -163,9 +163,11 @@ RUN --mount=type=bind,from=tools,source=/runtime/install-pear-nozlib.phar,target
 	esac; \
 	test "$PHP_INI_DIR" != "${PHP_INI_DIR%/php}"; \
 # PHP#: the options are sharp/docker/runtime/configure-options's, one per line, so $options splits into one word each.
-# Its own line, so its failure stops the build.
+# Its own line, so its failure stops the build. configure and the libtool it writes run under dash, as
+# sharp/bin/build-mago's engine does: under bash, libtool's shell around each of the 864 objects took 174.3 of make's
+# 499.9 CPU-s outside the compiler (#1801).
 	options="$(sharp/docker/runtime/configure-options)"; \
-	./configure \
+	CONFIG_SHELL=/bin/dash /bin/dash ./configure \
 		--build="$gnuArch" \
 		--sysconfdir="${PHP_INI_DIR%/php}" \
 		--with-config-file-path="$PHP_INI_DIR" \
@@ -263,17 +265,18 @@ RUN --mount=type=bind,from=tools,source=/runtime/igbinary,target=/usr/src/igbina
 
 # php-http, built in release against the engine php-base installed: its build.rs reads MAGO_ENGINE's bin/php-config
 # and links its lib/libphp.so. Its crates come from sapi/http/vendor, so cargo fetches none, and its toolchain is the
-# one sapi/http/rust-toolchain.toml pins, which rustup installs as the engine's step installs ext/sharp's. The stage
+# one the repository's rust-toolchain.toml pins, which rustup installs as the engine's step does. The stage
 # starts from php-base, so it builds while common builds the extensions.
 FROM php-base AS http
 
 COPY sapi/http /usr/src/php-sharp/sapi/http
 COPY ext/sharp /usr/src/php-sharp/ext/sharp
+COPY rust-toolchain.toml /usr/src/php-sharp/rust-toolchain.toml
 WORKDIR /usr/src/php-sharp/sapi/http
 RUN set -eux; \
 	apt-get update; \
 	apt-get install -y --no-install-recommends rustup; \
-	rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" --profile minimal; \
+	rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"$/\1/p' ../../rust-toolchain.toml)" --profile minimal --component clippy --component rustfmt; \
 	MAGO_ENGINE=/usr/local cargo build --release --locked \
 		--config 'source.crates-io.replace-with="vendored-sources"' --config 'source.vendored-sources.directory="vendor"'; \
 	install -m 0755 target/release/php-http /usr/local/bin/php-http; \

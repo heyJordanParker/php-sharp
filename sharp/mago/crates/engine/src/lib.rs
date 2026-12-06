@@ -329,6 +329,12 @@ impl Engine {
         Deadlines::get().restart();
     }
 
+    /// The CPU time the calling thread has used, in user and system mode, as a call's deadline counts it.
+    #[must_use]
+    pub fn cpu_time() -> Duration {
+        ThreadClock::of_this_thread().time()
+    }
+
     /// Calls the PHP function `function`, such as `name` or `Class::method`, with `arguments` in the calling thread's
     /// interpreter, and returns what it returns. While it runs, `answer` answers each `\Mago\Engine\ask()` it makes. A
     /// thread that runs no interpreter starts one before the call, outside both its limits. A call whose thread uses

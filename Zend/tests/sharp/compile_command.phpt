@@ -158,7 +158,8 @@ CompileError: Torn.sharp isn't compiled. Run vendor/bin/mago compile.
 run
 CompileError: Torn.sharp isn't compiled. Run vendor/bin/mago compile.
 compiling=1
-CompileError: Torn.sharp isn't compiled. Run vendor/bin/mago compile.
+CompileError: Torn.sharp has 1 error:
+line 5: Unexpected `=>`
 bool(false)
 CompileError: Torn.sharp isn't compiled. Run vendor/bin/mago compile. `for n in 1 2 3 4 5; do echo line $n >&2; done; exit 3` failed with exit 3: line 3
   line 4

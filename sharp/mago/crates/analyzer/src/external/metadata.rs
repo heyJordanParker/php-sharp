@@ -55,8 +55,6 @@ use crate::external::protocol::snapshot_type_object;
 use crate::external::protocol::span_object;
 use crate::external::reads::hash_values;
 use crate::utils::names::declared_method_name;
-use crate::utils::names::is_member_namespace;
-use crate::utils::names::namespace_member;
 
 pub(super) const CODEBASE_QUERY_REQUEST: u16 = 4;
 pub(super) const CODEBASE_QUERY_RESPONSE: u16 = 0x8004;
@@ -150,90 +148,79 @@ pub(super) fn handle_query(
     writer.write_u8(operation);
     match operation {
         GET_CLASS_LIKES => query_class_likes(reader, writer, codebase, session),
-        GET_FUNCTIONS => answer_names(reader, writer, |name| {
-            codebase
-                .get_function(word(name))
-                .map(|metadata| {
-                    function_like(FunctionLikeIdentifier::Function(metadata.original_name), metadata, codebase, session)
-                })
-                .transpose()
-        }),
-        GET_METHODS => answer_members(reader, writer, |class, member| {
-            codebase
-                .get_method(word(class), word(member))
-                .map(|metadata| {
-                    function_like(method_identifier(codebase, class, member, metadata), metadata, codebase, session)
-                })
-                .transpose()
-        }),
-        GET_CONSTANTS => answer_names(reader, writer, |name| {
-            codebase.get_constant(word(name)).map(|metadata| constant(metadata, codebase, session)).transpose()
-        }),
-        GET_PROPERTIES => {
-            let mut types = TypeObjects::default();
-            answer_members(reader, writer, |class, member| {
-                codebase
-                    .get_property(word(class), word(member))
-                    .map(|metadata| property(metadata, codebase, session, Some(&mut types)))
-                    .transpose()
-            })
+        GET_FUNCTIONS | GET_CONSTANTS => {
+            answer_names(reader, writer, |name| symbol(operation, name, codebase, session))
         }
-        GET_CLASS_CONSTANTS => answer_members(reader, writer, |class, member| {
-            codebase
-                .get_class_constant(word(class), word(member))
-                .map(|metadata| class_constant(metadata, codebase, session))
-                .transpose()
-        }),
-        GET_ENUM_CASES => answer_members(reader, writer, |class, member| {
-            codebase
-                .get_enum_case(word(class), word(member))
-                .map(|metadata| enum_case(metadata, codebase, session))
-                .transpose()
-        }),
         LIST_CLASS_LIKES => list_class_likes(reader, writer, codebase),
         LIST_FUNCTIONS => list_functions(reader, writer, codebase),
         LIST_CONSTANTS => list_constants(reader, writer, codebase),
-        GET_DECLARING_METHODS => answer_members(reader, writer, |class, member| {
-            codebase
-                .get_declaring_method(word(class), word(member))
-                .map(|metadata| {
-                    function_like(method_identifier(codebase, class, member, metadata), metadata, codebase, session)
-                })
-                .transpose()
-        }),
-        GET_DECLARING_PROPERTIES => {
-            let mut types = TypeObjects::default();
-            answer_members(reader, writer, |class, member| {
-                codebase
-                    .get_declaring_property(word(class), word(member))
-                    .map(|metadata| property(metadata, codebase, session, Some(&mut types)))
-                    .transpose()
-            })
-        }
         CHECK_EXISTENCE => check_existence(reader, writer, codebase),
         CHECK_MEMBER_EXISTENCE => check_member_existence(reader, writer, codebase),
         GET_CLASS_LIKE_RELATIONS => get_class_like_relations(reader, writer, codebase),
-        GET_MAGIC_PROPERTIES => {
+        operation if MEMBER_QUERIES.contains(&operation) => {
             let mut types = TypeObjects::default();
-            answer_members(reader, writer, |class, member| {
-                codebase
-                    .get_magic_property(word(class), word(member))
-                    .map(|metadata| property(metadata, codebase, session, Some(&mut types)))
-                    .transpose()
-            })
-        }
-        GET_DECLARING_MAGIC_PROPERTIES => {
-            let mut types = TypeObjects::default();
-            answer_members(reader, writer, |class, member| {
-                codebase
-                    .get_declaring_magic_property(word(class), word(member))
-                    .map(|metadata| property(metadata, codebase, session, Some(&mut types)))
-                    .transpose()
-            })
+            answer_members(reader, writer, |class, name| member(operation, class, name, codebase, session, &mut types))
         }
         GET_FUNCTION_LIKES => query_function_likes(reader, writer, codebase, session),
         FIND_METHODS => find_methods(reader, writer, codebase, session),
         unknown => Err(protocol(format!("unknown codebase query operation {unknown}"))),
+    }
+}
+
+/// The queries that ask for members, each by its class and its name.
+pub(super) const MEMBER_QUERIES: [u8; 8] = [
+    GET_METHODS,
+    GET_PROPERTIES,
+    GET_CLASS_CONSTANTS,
+    GET_ENUM_CASES,
+    GET_DECLARING_METHODS,
+    GET_DECLARING_PROPERTIES,
+    GET_MAGIC_PROPERTIES,
+    GET_DECLARING_MAGIC_PROPERTIES,
+];
+
+/// What a worker receives for one member a query of [`MEMBER_QUERIES`] asks for, by its class and its name, or None
+/// where the codebase has nothing, each type it holds written once in `types`.
+pub(super) fn member(
+    operation: u8,
+    class: &[u8],
+    name: &[u8],
+    codebase: &CodebaseMetadata,
+    session: &ExternalAnalysisSession,
+    types: &mut TypeObjects,
+) -> Result<Option<Value>, ExternalAnalyzerError> {
+    let (class_word, name_word) = (word(class), word(name));
+    let method = |metadata: &FunctionLikeMetadata| {
+        function_like(method_identifier(codebase, class, name, metadata), metadata, codebase, session)
+    };
+    match operation {
+        GET_METHODS => codebase.get_method(class_word, name_word).map(method).transpose(),
+        GET_DECLARING_METHODS => codebase.get_declaring_method(class_word, name_word).map(method).transpose(),
+        GET_PROPERTIES => codebase
+            .get_property(class_word, name_word)
+            .map(|metadata| property(metadata, codebase, session, Some(types)))
+            .transpose(),
+        GET_DECLARING_PROPERTIES => codebase
+            .get_declaring_property(class_word, name_word)
+            .map(|metadata| property(metadata, codebase, session, Some(types)))
+            .transpose(),
+        GET_MAGIC_PROPERTIES => codebase
+            .get_magic_property(class_word, name_word)
+            .map(|metadata| property(metadata, codebase, session, Some(types)))
+            .transpose(),
+        GET_DECLARING_MAGIC_PROPERTIES => codebase
+            .get_declaring_magic_property(class_word, name_word)
+            .map(|metadata| property(metadata, codebase, session, Some(types)))
+            .transpose(),
+        GET_CLASS_CONSTANTS => codebase
+            .get_class_constant(class_word, name_word)
+            .map(|metadata| class_constant(metadata, codebase, session))
+            .transpose(),
+        GET_ENUM_CASES => codebase
+            .get_enum_case(class_word, name_word)
+            .map(|metadata| enum_case(metadata, codebase, session))
+            .transpose(),
+        _ => unreachable!(),
     }
 }
 
@@ -786,18 +773,48 @@ fn query_class_likes(
     }
 
     writer.write_u8(filter);
-    answer_names(reader, writer, |name| {
-        let metadata = match filter {
-            ANY_CLASS_LIKE => codebase.get_class_like(word(name)),
-            CLASS => codebase.get_class(word(name)),
-            INTERFACE => codebase.get_interface(word(name)),
-            TRAIT => codebase.get_trait(word(name)),
-            ENUM => codebase.get_enum(word(name)),
-            _ => unreachable!(),
-        };
+    answer_names(reader, writer, |name| class_like_named(filter, name, codebase, session))
+}
 
-        metadata.map(|metadata| class_like(metadata, codebase, session)).transpose()
-    })
+fn class_like_named(
+    filter: u8,
+    name: &[u8],
+    codebase: &CodebaseMetadata,
+    session: &ExternalAnalysisSession,
+) -> Result<Option<Value>, ExternalAnalyzerError> {
+    let metadata = match filter {
+        ANY_CLASS_LIKE => codebase.get_class_like(word(name)),
+        CLASS => codebase.get_class(word(name)),
+        INTERFACE => codebase.get_interface(word(name)),
+        TRAIT => codebase.get_trait(word(name)),
+        ENUM => codebase.get_enum(word(name)),
+        _ => unreachable!(),
+    };
+
+    metadata.map(|metadata| class_like(metadata, codebase, session)).transpose()
+}
+
+/// What a worker receives for one name a `GET_CLASS_LIKES` of any kind, `GET_FUNCTIONS` or `GET_CONSTANTS` query asks
+/// for, or None where the codebase has nothing of that name.
+pub(super) fn symbol(
+    operation: u8,
+    name: &[u8],
+    codebase: &CodebaseMetadata,
+    session: &ExternalAnalysisSession,
+) -> Result<Option<Value>, ExternalAnalyzerError> {
+    match operation {
+        GET_CLASS_LIKES => class_like_named(ANY_CLASS_LIKE, name, codebase, session),
+        GET_FUNCTIONS => codebase
+            .get_function(word(name))
+            .map(|metadata| {
+                function_like(FunctionLikeIdentifier::Function(metadata.original_name), metadata, codebase, session)
+            })
+            .transpose(),
+        GET_CONSTANTS => {
+            codebase.get_constant(word(name)).map(|metadata| constant(metadata, codebase, session)).transpose()
+        }
+        _ => unreachable!(),
+    }
 }
 
 fn query_names<F>(
@@ -1571,7 +1588,7 @@ fn attributes(
                         Some(ConstantExpression::MemberRead(class, member, span))
                             if session.member_reads(codebase).is_some_and(|members| {
                                 !matches!(
-                                    member_read(members, *class, *member, *span, false),
+                                    members.member_read(*class, *member, *span, false),
                                     ConstantExpression::ClassConstant(..)
                                 )
                             }) =>
@@ -1620,39 +1637,6 @@ fn attributes(
         })
         .collect::<Result<_, _>>()
         .map(Value::List)
-}
-
-/// What a PHP# `class.member` in an attribute argument reads, against `codebase`, the whole codebase, in the order the
-/// lowering finds a member, spec sections 20 and 23. A case of an enum whose cases carry data runs as an object,
-/// `Tier\Free::instance()`, and a backed enum's case `as_key` of a map as its value, `Status::Paid->value`, so neither is
-/// a constant expression. Any other member of a class is `class::member`. Where no class has the name, a namespace's
-/// constant, as `Pdf.DEFAULT_DPI` after `import Vendor.Pdf;`, is that constant, and its function no constant
-/// expression. A name that is neither is `class::member`, as its PHP twin is, whose missing class the analyzer reports.
-fn member_read(codebase: &CodebaseMetadata, class: Word, member: Word, span: Span, as_key: bool) -> ConstantExpression {
-    if let Some(class_like) = codebase.get_class_like(class) {
-        let case_object = codebase
-            .get_class_like(word([class.as_bytes(), b"\\", member.as_bytes()].concat()))
-            .is_some_and(|case| case.flags.is_enum_case_class() && case.direct_parent_class == Some(class_like.name));
-        let backing_value = as_key && class_like.enum_type.is_some() && codebase.get_enum_case(class, member).is_some();
-
-        return if case_object || backing_value {
-            ConstantExpression::Unsupported(span)
-        } else {
-            ConstantExpression::ClassConstant(class, member)
-        };
-    }
-
-    if is_member_namespace(codebase, class, member, false) {
-        let full_name = namespace_member(codebase, class, member);
-
-        return if codebase.constant_exists(full_name) {
-            ConstantExpression::Constant(full_name)
-        } else {
-            ConstantExpression::Unsupported(span)
-        };
-    }
-
-    ConstantExpression::ClassConstant(class, member)
 }
 
 /// The SDK's `ConstantExpression` of `expression`, a key of an array when `as_key`.
@@ -1729,7 +1713,7 @@ fn constant_expression(
         }
         ConstantExpression::MemberRead(class, member, span) => {
             let read = session.member_reads(codebase).map_or(ConstantExpression::Unsupported(*span), |members| {
-                member_read(members, *class, *member, *span, as_key)
+                members.member_read(*class, *member, *span, as_key)
             });
             constant_expression(&read, as_key, codebase, session)?
         }
@@ -2176,6 +2160,51 @@ mod tests {
 
         assert_eq!(owner_listing_answer(OWNED_AND_TOTALLED), owned, "a method with no `#[Owner]` leaves it");
         assert_ne!(owner_listing_answer(BOTH_OWNED), owned, "a method that gains `#[Owner]` joins it");
+    }
+
+    /// The answer a worker's read of `name` by `operation` records, read against `files`.
+    fn read_answer(operation: u8, name: &[u8], files: (&'static str, &'static str)) -> u64 {
+        let mut read = ValueWriter::new();
+        read.write_u32(1);
+        read.write_u8(operation);
+        read.write_u8(0);
+        read.write_bytes(name).expect("the name should fit in a frame");
+        let mut reads =
+            crate::external::FileReads::decode(&mut ValueReader::new(&read.finish())).expect("a symbol is a read");
+
+        analyzed(&[files], |analysis| {
+            reads.answer(analysis.codebase, &ExternalAnalysisSession::from_files(analysis.files.iter().cloned()));
+        });
+        *reads.symbols.values().next().expect("the read is one symbol")
+    }
+
+    /// `Holder` takes an `Edited` in a method's signature, and `Child` extends `Base`, each above the class it names.
+    const LINKED: (&str, &str) = (
+        "src/Linked.php",
+        "<?php\n\nfinal class Holder\n{\n    public function take(Edited $edited): void {}\n}\n\nfinal class Child extends Base {}\n\nclass Base\n{\n    public function run(): void {}\n}\n\nfinal class Edited {}\n",
+    );
+
+    /// [`LINKED`] after `Base::run` returns an `int`, and `Base` and `Edited` each gain a method.
+    const LINKED_EDITED: (&str, &str) = (
+        "src/Linked.php",
+        "<?php\n\nfinal class Holder\n{\n    public function take(Edited $edited): void {}\n}\n\nfinal class Child extends Base {}\n\nclass Base\n{\n    public function run(): int\n    {\n        return 1;\n    }\n\n    public function stop(): void {}\n}\n\nfinal class Edited\n{\n    public function added(): void {}\n}\n",
+    );
+
+    /// A read is answered by what its query gives the worker: a method read by the method, so a changed signature
+    /// answers it apart, and a class read by the class as written, so a class two signature links from a change, and a
+    /// class whose parent gained a method, are answered alike.
+    #[test]
+    fn a_read_is_answered_apart_only_when_what_its_query_gives_changed() {
+        let answers = |operation, name: &[u8]| {
+            (read_answer(operation, name, LINKED), read_answer(operation, name, LINKED_EDITED))
+        };
+
+        let (method, method_edited) = answers(GET_METHODS, b"Base\0run");
+        assert_ne!(method, method_edited, "a method whose signature changed");
+        let (holder, holder_edited) = answers(GET_CLASS_LIKES, b"Holder");
+        assert_eq!(holder, holder_edited, "a class two signature links from the change");
+        let (child, child_edited) = answers(GET_CLASS_LIKES, b"Child");
+        assert_eq!(child, child_edited, "a class whose parent gained a method");
     }
 
     /// `Child` extends `Base`, and `Other` stands apart, each with methods.

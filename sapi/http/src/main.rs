@@ -1,8 +1,8 @@
 //! php-http serves a PHP# app over HTTP/1.1 from inside the engine's process: `php-http <front controller> [--listen
 //! <address>]`. Each of the runtime's worker threads, one per CPU, keeps one PHP request open, and runs each HTTP request
 //! it polls inline, through http_sapi.c, which runs the front controller's `main` in a scope of its own. Once it accepts
-//! connections, its first line of standard output is `Now listening on: http://<address>`, so `--listen 127.0.0.1:0`
-//! serves on a free port the kernel picks and says which.
+//! connections, its first line of standard output is `Now listening on: http://<address>`, or `https://` with a
+//! certificate, so `--listen 127.0.0.1:0` serves on a free port the kernel picks and says which.
 //!
 //! The write path is uWebSockets': the thread that polls a connection owns it, parses its HTTP/1.1 with httparse, and
 //! runs its requests. A request's writes join its buffer, which goes out as one non-blocking socket write when the app
@@ -10,10 +10,15 @@
 //! its length, and one whose first write went out early goes out in chunks. What the socket doesn't take waits for the
 //! socket to be writable before the connection reads its next request.
 //!
+//! With `[server.certificate]`, every connection is HTTPS: TLS 1.2 or 1.3 with ALPN's `http/1.1`. Its transport holds a
+//! rustls session, which is sans-I/O, so the same paths go through it: the connection reads TLS records into it and
+//! parses its plaintext, and a worker's writes go into it as plaintext, then out to the socket as far as the socket takes
+//! them. What the socket doesn't take stays in the session, which the connection drains before it reads again.
+//!
 //! A GET or HEAD whose path names a regular file under the project's wwwroot, whose extension is in the content-type
 //! table, gets that file, and every other request runs the front controller. SIGTERM or SIGINT stops the server: it
-//! accepts no new connection, lets each request in flight finish within SHUTDOWN_TIMEOUT, then exits 0, or 1 when one was
-//! cut.
+//! accepts no new connection, lets each request in flight finish within `[server] shutdown-timeout`, 30 s by default,
+//! then exits 0, or 1 when one was cut.
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -22,7 +27,7 @@ use std::io::{Read, Write};
 use std::mem::ManuallyDrop;
 use std::net::SocketAddr;
 use std::ops::Range;
-use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -33,8 +38,11 @@ use std::task::Poll;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use http::StatusCode;
+use rustls::ServerConnection;
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use serde::{Deserialize, Deserializer};
-use socket2::{Domain, Socket, Type};
+use socket2::{Domain, SockRef, Socket, Type};
 use tokio::net::TcpStream;
 use tokio::sync::Notify;
 
@@ -79,9 +87,42 @@ struct Settings {
     /// nothing yet. None times no request.
     #[serde(deserialize_with = "optional_seconds")]
     request_timeout: Option<Duration>,
+    /// How long the requests in flight at a stop may run before the server cuts them and exits 1, ASP.NET Core's
+    /// `HostOptions.ShutdownTimeout`.
+    #[serde(deserialize_with = "seconds")]
+    shutdown_timeout: Duration,
     /// The memory every worker shares, in bytes, which takes the place of `memory_limit`: a request past it answers 500.
     /// None takes http_sapi.c's share of the container's or the machine's memory.
     heap_hard_limit: Option<usize>,
+    /// The certificate the server serves HTTPS with, Kestrel's endpoint `Certificate`: none serves plain HTTP.
+    certificate: Option<Certificate>,
+}
+
+/// `[server.certificate]`'s PEM files, which `mago compile` writes as absolute paths: Kestrel's `Path` and `KeyPath`.
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+struct Certificate {
+    /// The certificate chain, leaf first.
+    path: PathBuf,
+    /// Its private key.
+    key_path: PathBuf,
+}
+
+/// The TLS configuration `certificate`'s files give, on ring's provider: TLS 1.2 and 1.3, ALPN's `http/1.1` alone, and no
+/// client certificate. Its error names the file that failed and why.
+fn tls_config(certificate: &Certificate) -> Result<rustls::ServerConfig, String> {
+    let failed = |file: &Path, error: &dyn std::fmt::Display| format!("{}: {error}", file.display());
+    let chain = CertificateDer::pem_file_iter(&certificate.path)
+        .and_then(Iterator::collect::<Result<Vec<_>, _>>)
+        .map_err(|error| failed(&certificate.path, &error))?;
+    let key =
+        PrivateKeyDer::from_pem_file(&certificate.key_path).map_err(|error| failed(&certificate.key_path, &error))?;
+    let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .and_then(|builder| builder.with_no_client_auth().with_single_cert(chain, key))
+        .map_err(|error| failed(&certificate.path, &error))?;
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(config)
 }
 
 /// A duration `server.json` gives in seconds.
@@ -175,10 +216,7 @@ fn heartbeat(timeout: Duration) {
     }
 }
 
-/// How long a stop waits for the requests in flight before it cuts them.
-const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// How often the server reads which build `.sharp/current` names.
+/// How often the server reads which build is the newest in `.sharp/generations`.
 const BUILD_READ: Duration = Duration::from_secs(1);
 
 /// The project's wwwroot, canonical, whose files the server serves as themselves. A project with none serves no file.
@@ -267,10 +305,12 @@ struct HttpResponse {
 
 unsafe extern "C" {
     fn php_embed_init(argc: c_int, argv: *mut *mut c_char) -> c_int;
+    fn php_embed_shutdown();
     fn http_sapi_init(script: *const c_char) -> c_int;
     fn http_engine_init(heap_hard_limit: usize);
     fn http_compiled_folder() -> *const c_char;
-    fn http_worker_start() -> bool;
+    fn http_worker_start(timeout_seconds: i64) -> bool;
+    fn http_worker_stop();
     fn http_worker_timer() -> *mut c_void;
     fn http_timer_reset();
     fn http_time_out(timer: *mut c_void);
@@ -286,11 +326,37 @@ struct Peer {
     server_port: Arc<CStr>,
 }
 
-/// The response the worker's current request writes: the connection's socket, how its head frames it, and the bytes its
-/// socket hasn't taken yet, which the connection writes once the request ends.
+/// A connection's transport: its socket, and its TLS session when the server serves HTTPS, which every read and write of
+/// the connection and of its requests goes through.
+struct Transport {
+    stream: TcpStream,
+    tls: Option<Mutex<ServerConnection>>,
+}
+
+/// A tokio socket as `std::io` reads and writes it, each without waiting: `WouldBlock` when it isn't ready.
+struct TryStream<'a>(&'a TcpStream);
+
+impl Read for TryStream<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        self.0.try_read(buffer)
+    }
+}
+
+impl Write for TryStream<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.try_write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The response the worker's current request writes: the connection's transport, how its head frames it, and the bytes
+/// its socket hasn't taken yet, which the connection writes once the request ends.
 struct Writing {
-    /// The connection's socket, or -1 while no request runs.
-    socket: RawFd,
+    /// The connection's transport, which outlives the request, or null while no request runs.
+    transport: *const Transport,
     /// An HTTP/1.0 request, whose response goes out with no chunks, as HTTP/1.0 has none.
     old: bool,
     /// A HEAD request, whose response sends its head alone.
@@ -301,17 +367,17 @@ struct Writing {
     head_sent: bool,
     /// The bytes the next write sends.
     out: Vec<u8>,
-    /// The bytes an earlier write left unsent, which every later write goes behind.
+    /// The bytes an earlier write left unsent, which every later write goes behind. A TLS session keeps its own.
     queued: Vec<u8>,
     /// Whether a write found the client gone, after which nothing more is written and the connection ends.
     gone: bool,
 }
 
 impl Writing {
-    /// A response with nothing written yet, on no socket.
+    /// A response with nothing written yet, on no transport.
     const fn new(old: bool, head_only: bool, keep_alive: bool) -> Self {
         Self {
-            socket: -1,
+            transport: std::ptr::null(),
             old,
             head_only,
             keep_alive,
@@ -482,23 +548,32 @@ fn chunk(out: &mut Vec<u8>, data: &[u8]) {
 
 /// Writes the queued bytes, then `writing.out`, then `extra`, to the connection's socket with non-blocking writes, as
 /// far as the socket takes them. What a full socket doesn't take stays queued, which the next send or the connection,
-/// once the request ends, writes. A write that fails any other way finds the client gone: the rest is dropped, nothing
-/// more is written, and the connection ends after the request.
+/// once the request ends, writes. Over TLS, `out` and `extra` go into the session, which writes its records as far as
+/// the socket takes them and keeps the rest. A write that fails any other way finds the client gone: the rest is
+/// dropped, nothing more is written, and the connection ends after the request.
 fn send(writing: &mut Writing, extra: &[u8]) {
-    let Writing { socket, out, queued, gone, keep_alive, .. } = writing;
+    let Writing { transport, out, queued, gone, keep_alive, .. } = writing;
     if !*gone {
+        // SAFETY: respond points `transport` at its connection's, which outlives the request.
+        let transport = unsafe { &**transport };
         // SAFETY: the connection holds the socket open while its request runs, and ManuallyDrop never closes it.
-        let mut stream = ManuallyDrop::new(unsafe { std::net::TcpStream::from_raw_fd(*socket) });
-        let drained = write_some(&mut stream, queued);
-        *gone = drained.is_none();
-        queued.drain(..drained.unwrap_or(0));
-        for bytes in [&out[..], extra] {
-            if *gone {
-                break;
-            }
-            match if queued.is_empty() { write_some(&mut stream, bytes) } else { Some(0) } {
-                Some(written) => queued.extend_from_slice(&bytes[written..]),
-                None => *gone = true,
+        let mut stream = ManuallyDrop::new(unsafe { std::net::TcpStream::from_raw_fd(transport.stream.as_raw_fd()) });
+        if let Some(session) = &transport.tls {
+            let mut session = lock(session);
+            *gone = [&out[..], extra].into_iter().any(|bytes| session.writer().write_all(bytes).is_err())
+                || write_records(&mut session, &mut stream).is_none();
+        } else {
+            let drained = write_some(&mut stream, queued);
+            *gone = drained.is_none();
+            queued.drain(..drained.unwrap_or(0));
+            for bytes in [&out[..], extra] {
+                if *gone {
+                    break;
+                }
+                match if queued.is_empty() { write_some(&mut stream, bytes) } else { Some(0) } {
+                    Some(written) => queued.extend_from_slice(&bytes[written..]),
+                    None => *gone = true,
+                }
             }
         }
     }
@@ -525,6 +600,22 @@ fn write_some(stream: &mut std::net::TcpStream, bytes: &[u8]) -> Option<usize> {
     Some(written)
 }
 
+/// Writes the TLS records `session` holds to `stream` until the socket is full, and gives how many bytes it took, or
+/// `None` once a write fails any other way.
+fn write_records(session: &mut ServerConnection, stream: &mut std::net::TcpStream) -> Option<usize> {
+    let mut written = 0;
+    while session.wants_write() {
+        match session.write_tls(stream) {
+            Ok(0) => break,
+            Ok(count) => written += count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(_) => return None,
+        }
+    }
+    Some(written)
+}
+
 /// http_sapi.c's flush, with the response's status, header lines and what the request wrote since its last flush: the
 /// head on the first flush, framed for a body that goes on, then those bytes as one chunk, written to the socket at once.
 /// Gives whether a write found the client gone.
@@ -541,7 +632,7 @@ extern "C" fn http_connection_flush(
         unsafe { (std::slice::from_raw_parts(headers, headers_len), std::slice::from_raw_parts(body, body_len)) };
     WRITING.with(|writing| {
         let mut writing = writing.borrow_mut();
-        if writing.socket < 0 {
+        if writing.transport.is_null() {
             return false;
         }
         let status = status(status_code);
@@ -570,11 +661,32 @@ extern "C" fn http_connection_flush(
     })
 }
 
-/// The end of a response: after a flush, its last chunk and the chunked body's end; else the whole response with its
-/// length, in one write, or two for a body past 64 KiB, which goes out from `http_handle`'s buffer uncopied.
+/// http_sapi.c's `fastcgi_finish_request()`, with the response's status, header lines and what the request wrote since
+/// its last flush: the response's end, as `finish` writes it once a request ends, while the request runs on.
+#[unsafe(no_mangle)]
+extern "C" fn http_connection_finish(
+    status_code: c_int,
+    headers: *const u8,
+    headers_len: usize,
+    body: *const u8,
+    body_len: usize,
+) {
+    // SAFETY: http_sapi.c passes its buffers with their lengths, for the call alone.
+    let (headers, body) =
+        unsafe { (std::slice::from_raw_parts(headers, headers_len), std::slice::from_raw_parts(body, body_len)) };
+    finish(status_code, headers, body);
+}
+
+/// The end of a response: after a flush, its last chunk and the chunked body's end, or for HTTP/1.0 the body's end,
+/// which the socket's end of writing marks once the socket took every byte; else the whole response with its length,
+/// in one write, or two for a body past 64 KiB, which goes out from `http_handle`'s buffer uncopied. A response that
+/// `fastcgi_finish_request()` ended already writes nothing more.
 fn finish(status_code: c_int, headers: &[u8], rest: &[u8]) {
     WRITING.with(|writing| {
         let mut writing = writing.borrow_mut();
+        if writing.transport.is_null() {
+            return;
+        }
         let status = status(status_code);
         let without_body = writing.head_only || bodiless(status);
         if writing.head_sent {
@@ -585,6 +697,13 @@ fn finish(status_code: c_int, headers: &[u8], rest: &[u8]) {
                 writing.out.extend_from_slice(b"0\r\n\r\n");
             }
             send(&mut writing, &[]);
+            if !without_body && writing.old && writing.queued.is_empty() && !writing.gone {
+                // SAFETY: respond points `transport` at its connection's, which outlives the request.
+                let transport = unsafe { &*writing.transport };
+                if transport.tls.is_none() {
+                    let _ = SockRef::from(&transport.stream).shutdown(std::net::Shutdown::Write);
+                }
+            }
         } else {
             let framing = if bodiless(status) { Framing::None } else { Framing::Length(rest.len()) };
             head(&mut writing, status, headers, framing);
@@ -597,7 +716,7 @@ fn finish(status_code: c_int, headers: &[u8], rest: &[u8]) {
                 send(&mut writing, &[]);
             }
         }
-        writing.socket = -1;
+        writing.transport = std::ptr::null();
     });
 }
 
@@ -773,35 +892,65 @@ fn decode(buffer: &[u8], chunks: &mut Chunks) -> bool {
     }
 }
 
-/// Reads what the socket holds into `buffer`, once it holds anything: 0 when the peer closed it.
-async fn read_more(stream: &TcpStream, buffer: &mut Vec<u8>) -> std::io::Result<usize> {
+/// Reads what the transport holds into `buffer`, once it holds anything: 0 when the peer closed it. Over TLS, it reads
+/// records into the session, writes what the session answers, as the handshake's messages, and gives its plaintext; a
+/// peer that sends no TLS, or breaks it, gets the session's alert and an `InvalidData` error.
+async fn read_more(transport: &Transport, buffer: &mut Vec<u8>) -> std::io::Result<usize> {
+    let stream = &transport.stream;
     loop {
-        stream.readable().await?;
         let filled = buffer.len();
         buffer.resize(filled + 16 * 1024, 0);
-        let read = stream.try_read(&mut buffer[filled..]);
+        let read = match &transport.tls {
+            Some(session) => lock(session).reader().read(&mut buffer[filled..]),
+            None => stream.try_read(&mut buffer[filled..]),
+        };
         buffer.truncate(filled + *read.as_ref().unwrap_or(&0));
         match read {
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
             read => return read,
         }
+        let Some(session) = &transport.tls else {
+            stream.readable().await?;
+            continue;
+        };
+        write_session(stream, session, None).await?;
+        stream.readable().await?;
+        let received = lock(session).read_tls(&mut TryStream(stream));
+        match received {
+            Ok(0) => return Ok(0),
+            Ok(_) => {
+                let processed = lock(session).process_new_packets().map(|_| ());
+                if let Err(error) = processed {
+                    let _ = write_session(stream, session, None).await;
+                    return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, error));
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(error) => return Err(error),
+        }
     }
 }
 
-/// Reads what the socket holds into `buffer`, as read_more does, unless `deadline` passes first: None then.
+/// Reads what the transport holds into `buffer`, as read_more does, unless `deadline` passes first: None then.
 async fn read_by(
-    stream: &TcpStream,
+    transport: &Transport,
     buffer: &mut Vec<u8>,
     deadline: tokio::time::Instant,
 ) -> std::io::Result<Option<usize>> {
-    tokio::time::timeout_at(deadline, read_more(stream, buffer)).await.ok().transpose()
+    tokio::time::timeout_at(deadline, read_more(transport, buffer)).await.ok().transpose()
 }
 
 /// Writes all of `bytes`, waiting for the socket to take more, at `min-response-data-rate` or faster: a client that
-/// reads slower gets a `TimedOut` error, which closes its connection.
-async fn write_all(stream: &TcpStream, bytes: &[u8]) -> std::io::Result<()> {
-    let deadline = settings().min_response_data_rate.deadline(tokio::time::Instant::now(), bytes.len());
-    match tokio::time::timeout_at(deadline, write_each(stream, bytes)).await {
+/// reads slower gets a `TimedOut` error, which closes its connection. Over TLS, `bytes` go into the session, and the
+/// session's records go out, with what a worker's writes left in it, each within the rate of the bytes written so far.
+async fn write_all(transport: &Transport, bytes: &[u8]) -> std::io::Result<()> {
+    let rate = &settings().min_response_data_rate;
+    if let Some(session) = &transport.tls {
+        lock(session).writer().write_all(bytes)?;
+        return write_session(&transport.stream, session, Some(rate)).await;
+    }
+    let deadline = rate.deadline(tokio::time::Instant::now(), bytes.len());
+    match tokio::time::timeout_at(deadline, write_each(&transport.stream, bytes)).await {
         Ok(written) => written,
         Err(_) => Err(std::io::ErrorKind::TimedOut.into()),
     }
@@ -818,6 +967,35 @@ async fn write_each(stream: &TcpStream, mut bytes: &[u8]) -> std::io::Result<()>
         }
     }
     Ok(())
+}
+
+/// Writes the TLS records `session` holds, waiting for the socket to take more: with `rate`, a peer that reads slower
+/// than it, past its grace, gets a `TimedOut` error, as Kestrel's `MinResponseDataRate` counts the bytes written so far.
+async fn write_session(
+    stream: &TcpStream,
+    session: &Mutex<ServerConnection>,
+    rate: Option<&DataRate>,
+) -> std::io::Result<()> {
+    let start = tokio::time::Instant::now();
+    let mut written = 0;
+    loop {
+        let wants = lock(session).wants_write();
+        if !wants {
+            return Ok(());
+        }
+        match rate {
+            Some(rate) => tokio::time::timeout_at(rate.deadline(start, written), stream.writable())
+                .await
+                .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))??,
+            None => stream.writable().await?,
+        }
+        let sent = lock(session).write_tls(&mut TryStream(stream));
+        match sent {
+            Ok(count) => written += count,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 /// The answer to a request the server refuses before the app runs: `status`, no body, and the connection's end.
@@ -929,19 +1107,19 @@ fn file_response(file: &Path, content_type: &str, request: &Head, head_only: boo
 
 /// Refuses the connection's request with `status`, then reads what the peer already sent, without waiting, so the
 /// close doesn't reset the connection before the peer reads the refusal.
-async fn refuse(stream: &TcpStream, status: StatusCode) {
-    if write_all(stream, &refusal(status)).await.is_ok() {
+async fn refuse(transport: &Transport, status: StatusCode) {
+    if write_all(transport, &refusal(status)).await.is_ok() {
         let mut drained = [0; 16 * 1024];
-        while matches!(stream.try_read(&mut drained), Ok(read) if read > 0) {}
+        while matches!(transport.stream.try_read(&mut drained), Ok(read) if read > 0) {}
     }
 }
 
-/// One request, run inline on the worker that polls its connection, its response written to `socket` as the app
+/// One request, run inline on the worker that polls its connection, its response written to `transport` as the app
 /// flushes and as it ends.
-fn respond(socket: RawFd, peer: &Peer, buffer: &[u8], head: &Head, body: &[u8]) {
+fn respond(transport: &Transport, peer: &Peer, buffer: &[u8], head: &Head, body: &[u8]) {
     WRITING.with(|writing| {
         let mut writing = writing.borrow_mut();
-        writing.socket = socket;
+        writing.transport = transport;
         writing.old = head.old;
         writing.head_only = &buffer[head.method.clone()] == b"HEAD";
         writing.keep_alive = head.keep_alive;
@@ -1015,8 +1193,9 @@ fn listener(address: SocketAddr) -> std::io::Result<std::net::TcpListener> {
     Ok(socket.into())
 }
 
-/// Accepts connections until a stop signal arrives, then drops the listener, which refuses every later one.
-async fn serve(listener: tokio::net::TcpListener) {
+/// Accepts connections until a stop signal arrives, then drops the listener, which refuses every later one. With `tls`,
+/// each connection is HTTPS.
+async fn serve(listener: tokio::net::TcpListener, tls: Option<Arc<rustls::ServerConfig>>) {
     let port = listener.local_addr().map_or(0, |address| address.port());
     let server_port: Arc<CStr> = Arc::from(text(&port.to_string()).as_c_str());
     let mut stop = std::pin::pin!(STOP.notified());
@@ -1036,8 +1215,9 @@ async fn serve(listener: tokio::net::TcpListener) {
             remote_port: text(&peer.port().to_string()),
             server_port: Arc::clone(&server_port),
         };
+        let tls = tls.clone();
         tokio::spawn(async move {
-            let _ = connection(stream, &peer).await;
+            let _ = connection(stream, tls, &peer).await;
         });
     }
 }
@@ -1046,8 +1226,20 @@ async fn serve(listener: tokio::net::TcpListener) {
 /// engine reads a form body whole as the request starts: past `max-request-body-size` it gets 413 and the app never runs. The bytes a
 /// response's writes left unsent go out before the next request is read. Each read waits until its stage's deadline:
 /// `keep-alive-timeout` before a request's first byte, `request-headers-timeout` from that byte to the head's end, and
-/// `min-request-body-data-rate` while the body arrives.
-async fn connection(stream: TcpStream, peer: &Peer) -> std::io::Result<()> {
+/// `min-request-body-data-rate` while the body arrives. With `tls`, the connection is a TLS session, whose handshake
+/// completes within the first read.
+async fn connection(stream: TcpStream, tls: Option<Arc<rustls::ServerConfig>>, peer: &Peer) -> std::io::Result<()> {
+    let tls = match tls {
+        Some(config) => {
+            let mut session = ServerConnection::new(config).map_err(std::io::Error::other)?;
+            // A worker's writes stay in the session as Writing.queued holds them on a plain connection, until the
+            // connection writes them.
+            session.set_buffer_limit(None);
+            Some(Mutex::new(session))
+        }
+        None => None,
+    };
+    let transport = Transport { stream, tls };
     let mut buffer = Vec::with_capacity(16 * 1024);
     let mut head = Head {
         method: 0..0,
@@ -1063,7 +1255,7 @@ async fn connection(stream: TcpStream, peer: &Peer) -> std::io::Result<()> {
     loop {
         if buffer.is_empty() {
             let idle = tokio::time::Instant::now() + settings().keep_alive_timeout;
-            match read_by(&stream, &mut buffer, idle).await? {
+            match read_by(&transport, &mut buffer, idle).await? {
                 None | Some(0) => return Ok(()),
                 Some(_) => {}
             }
@@ -1074,21 +1266,21 @@ async fn connection(stream: TcpStream, peer: &Peer) -> std::io::Result<()> {
                 Parsed::Complete => break,
                 Parsed::Partial => {}
                 Parsed::TooLarge => {
-                    refuse(&stream, StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE).await;
+                    refuse(&transport, StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE).await;
                     return Ok(());
                 }
                 Parsed::LineTooLong => {
-                    refuse(&stream, StatusCode::URI_TOO_LONG).await;
+                    refuse(&transport, StatusCode::URI_TOO_LONG).await;
                     return Ok(());
                 }
                 Parsed::Malformed => {
-                    refuse(&stream, StatusCode::BAD_REQUEST).await;
+                    refuse(&transport, StatusCode::BAD_REQUEST).await;
                     return Ok(());
                 }
             }
-            match read_by(&stream, &mut buffer, head_deadline).await? {
+            match read_by(&transport, &mut buffer, head_deadline).await? {
                 None => {
-                    refuse(&stream, StatusCode::REQUEST_TIMEOUT).await;
+                    refuse(&transport, StatusCode::REQUEST_TIMEOUT).await;
                     return Ok(());
                 }
                 Some(0) => return Ok(()),
@@ -1097,7 +1289,7 @@ async fn connection(stream: TcpStream, peer: &Peer) -> std::io::Result<()> {
         }
         let too_large = matches!(head.body, Body::Length(length) if length > settings().max_request_body_size);
         if too_large {
-            write_all(&stream, &refusal(StatusCode::PAYLOAD_TOO_LARGE)).await?;
+            write_all(&transport, &refusal(StatusCode::PAYLOAD_TOO_LARGE)).await?;
             if head.continues {
                 return Ok(());
             }
@@ -1110,7 +1302,7 @@ async fn connection(stream: TcpStream, peer: &Peer) -> std::io::Result<()> {
             buffer.clear();
             while left > 0 {
                 let deadline = settings().min_request_body_data_rate.deadline(started, drained);
-                if !matches!(read_by(&stream, &mut buffer, deadline).await?, Some(read) if read > 0) {
+                if !matches!(read_by(&transport, &mut buffer, deadline).await?, Some(read) if read > 0) {
                     return Ok(());
                 }
                 drained += buffer.len();
@@ -1121,7 +1313,7 @@ async fn connection(stream: TcpStream, peer: &Peer) -> std::io::Result<()> {
         }
         let has_body = matches!(head.body, Body::Chunked) || matches!(head.body, Body::Length(length) if length > 0);
         if head.continues && has_body && !head.old {
-            write_all(&stream, b"HTTP/1.1 100 Continue\r\n\r\n").await?;
+            write_all(&transport, b"HTTP/1.1 100 Continue\r\n\r\n").await?;
         }
         let body_started = tokio::time::Instant::now();
         let consumed = match head.body {
@@ -1129,9 +1321,9 @@ async fn connection(stream: TcpStream, peer: &Peer) -> std::io::Result<()> {
                 while buffer.len() < head.length + length {
                     let deadline =
                         settings().min_request_body_data_rate.deadline(body_started, buffer.len() - head.length);
-                    match read_by(&stream, &mut buffer, deadline).await? {
+                    match read_by(&transport, &mut buffer, deadline).await? {
                         None => {
-                            refuse(&stream, StatusCode::REQUEST_TIMEOUT).await;
+                            refuse(&transport, StatusCode::REQUEST_TIMEOUT).await;
                             return Ok(());
                         }
                         Some(0) => return Ok(()),
@@ -1147,7 +1339,7 @@ async fn connection(stream: TcpStream, peer: &Peer) -> std::io::Result<()> {
                 chunks.ended = false;
                 loop {
                     if !decode(&buffer, &mut chunks) {
-                        refuse(&stream, StatusCode::BAD_REQUEST).await;
+                        refuse(&transport, StatusCode::BAD_REQUEST).await;
                         return Ok(());
                     }
                     if chunks.ended {
@@ -1155,9 +1347,9 @@ async fn connection(stream: TcpStream, peer: &Peer) -> std::io::Result<()> {
                     }
                     let deadline =
                         settings().min_request_body_data_rate.deadline(body_started, buffer.len() - head.length);
-                    match read_by(&stream, &mut buffer, deadline).await? {
+                    match read_by(&transport, &mut buffer, deadline).await? {
                         None => {
-                            refuse(&stream, StatusCode::REQUEST_TIMEOUT).await;
+                            refuse(&transport, StatusCode::REQUEST_TIMEOUT).await;
                             return Ok(());
                         }
                         Some(0) => return Ok(()),
@@ -1165,7 +1357,7 @@ async fn connection(stream: TcpStream, peer: &Peer) -> std::io::Result<()> {
                     }
                 }
                 if chunks.length > settings().max_request_body_size {
-                    write_all(&stream, &refusal(StatusCode::PAYLOAD_TOO_LARGE)).await?;
+                    write_all(&transport, &refusal(StatusCode::PAYLOAD_TOO_LARGE)).await?;
                     return Ok(());
                 }
                 chunks.position
@@ -1183,17 +1375,17 @@ async fn connection(stream: TcpStream, peer: &Peer) -> std::io::Result<()> {
             file.and_then(|(file, content_type)| file_response(&file, content_type, &head, method == b"HEAD"));
         let keep_alive = match response {
             Some(response) => {
-                write_all(&stream, &response).await?;
+                write_all(&transport, &response).await?;
                 head.keep_alive
             }
             None => {
-                respond(stream.as_raw_fd(), peer, &buffer, &head, body);
+                respond(&transport, peer, &buffer, &head, body);
                 let (queued, keep_alive) = WRITING.with(|writing| {
                     let mut writing = writing.borrow_mut();
                     (std::mem::take(&mut writing.queued), writing.keep_alive)
                 });
-                if !queued.is_empty() {
-                    write_all(&stream, &queued).await?;
+                if !queued.is_empty() || transport.tls.is_some() {
+                    write_all(&transport, &queued).await?;
                 }
                 keep_alive
             }
@@ -1203,65 +1395,68 @@ async fn connection(stream: TcpStream, peer: &Peer) -> std::io::Result<()> {
             return Ok(());
         }
         buffer.drain(..consumed);
+        tokio::task::yield_now().await;
     }
 }
 
-/// The file of a build's tree that says its compile refused a file, which the server never moves to.
-const REFUSED: &str = "refused";
+/// The newest build of a project's `.sharp/generations` folder, `generations`: the highest number among its entries, and
+/// the build its link names, as a path below the `.sharp` folder. None while the folder holds no link.
+fn newest_build(generations: &Path) -> Option<(u64, PathBuf)> {
+    let number = std::fs::read_dir(generations)
+        .ok()?
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u64>().ok())
+        .max()?;
+    let target = std::fs::read_link(generations.join(number.to_string())).ok()?;
 
-/// The build `link`, a project's `.sharp/current`, names, none while it names none.
-fn named_build(link: &Path) -> Option<PathBuf> {
-    std::fs::read_link(link).ok()
+    Some((number, Path::new("generations").join(target)))
 }
 
-/// Has every worker run `build`, a target of `.sharp/current`, from its next request on.
+/// Has every worker run `build`, a build [`newest_build`] gives, from its next request on.
 fn take_build(build: &Path) {
     let build = build.as_os_str().as_bytes();
     // SAFETY: http_take_build reads the bytes for the call alone.
     unsafe { http_take_build(build.as_ptr().cast(), build.len()) };
 }
 
-/// Reads the build `link` names each BUILD_READ, and calls `take` with each one that isn't `running`, the build the
-/// server runs, and whose compile refused no file, which it then runs. While `link` names a refused build, the server
-/// keeps running its own.
-async fn follow_builds(link: PathBuf, mut running: Option<PathBuf>, mut take: impl FnMut(&Path)) {
-    let folder = link.parent().map(Path::to_path_buf).unwrap_or_default();
+/// Reads the newest build of `generations` each BUILD_READ, and calls `take` with each one whose number isn't
+/// `running`, the number of the build the server runs, which it then runs. A build whose compile refused a file holds no compiled file for it, so a request
+/// that loads that file gets its refusal, as the CLI does.
+async fn follow_builds(generations: PathBuf, mut running: Option<u64>, mut take: impl FnMut(&Path)) {
     let mut reads = tokio::time::interval(BUILD_READ);
     reads.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         reads.tick().await;
-        let named = named_build(&link);
-        let refused = |build: &&Path| folder.join(build).join(REFUSED).exists();
-        if let Some(build) = named.as_deref().filter(|_| named != running).filter(|build| !refused(build)) {
-            take(build);
-            running = named;
+        if let Some((number, build)) = newest_build(&generations).filter(|(number, _)| Some(*number) != running) {
+            take(&build);
+            running = Some(number);
         }
     }
 }
 
-/// The exit code a stopped server ends with: 0 once no request is in flight, 1 once one still is SHUTDOWN_TIMEOUT
+/// The exit code a stopped server ends with: 0 once no request is in flight, 1 once one still is `shutdown_timeout`
 /// after the stop, which cuts it, and none before either.
-fn stopped(in_flight: usize, since_stop: Duration) -> Option<i32> {
+fn stopped(in_flight: usize, since_stop: Duration, shutdown_timeout: Duration) -> Option<i32> {
     if in_flight == 0 {
         Some(0)
-    } else if since_stop >= SHUTDOWN_TIMEOUT {
+    } else if since_stop >= shutdown_timeout {
         Some(1)
     } else {
         None
     }
 }
 
-/// Waits for the requests in flight at the stop, `stop` the time it arrived, and gives the exit code `stopped` gives.
-fn finish_in_flight(stop: Instant) -> i32 {
+/// Waits up to `shutdown_timeout` for the requests in flight at the stop, `stop` the time it arrived, and gives the exit
+/// code `stopped` gives.
+fn finish_in_flight(stop: Instant, shutdown_timeout: Duration) -> i32 {
     let mut guard = ended();
     loop {
         let since_stop = stop.elapsed();
-        if let Some(code) = stopped(IN_FLIGHT.load(Ordering::SeqCst), since_stop) {
+        if let Some(code) = stopped(IN_FLIGHT.load(Ordering::SeqCst), since_stop, shutdown_timeout) {
             return code;
         }
         guard = ENDED
             .1
-            .wait_timeout(guard, SHUTDOWN_TIMEOUT.saturating_sub(since_stop))
+            .wait_timeout(guard, shutdown_timeout.saturating_sub(since_stop))
             .map_or_else(|poisoned| poisoned.into_inner().0, |(guard, _)| guard);
     }
 }
@@ -1294,12 +1489,13 @@ fn stop_on_signal() -> std::io::Result<()> {
 const USAGE: &str = "usage: php-http <front controller> [--listen <address>]
 
 Serves the PHP# app whose front controller is <front controller> over HTTP/1.1 on <address>, else on the listen of
-mago.toml's [server] table, 127.0.0.1:8080 by default.
+mago.toml's [server] table, 127.0.0.1:8080 by default, and over HTTPS alone with the certificate of its
+[server.certificate] table.
 A GET or HEAD of a path that names a file under the project's wwwroot gets that file when its extension is a web type,
 such as .css, .js or .png. The project is the folder of the front controller's .sharp. Every other request runs the
 front controller.
-SIGTERM or SIGINT stops it: it accepts no new connection, lets each request in flight finish within 30 s, then exits
-0, or 1 when it cut one.";
+SIGTERM or SIGINT stops it: it accepts no new connection, lets each request in flight finish within [server]
+shutdown-timeout, 30 s by default, then exits 0, or 1 when it cut one.";
 
 fn main() -> ExitCode {
     let mut arguments = std::env::args().skip(1);
@@ -1341,9 +1537,10 @@ fn main() -> ExitCode {
     }
     // SAFETY: http_sapi_init found the project's .sharp folder, whose path lives as long as the process.
     let compiled = unsafe { CStr::from_ptr(http_compiled_folder()) };
-    let link = Path::new(OsStr::from_bytes(compiled.to_bytes())).join("current");
-    let running = named_build(&link);
-    let path = link.join("server.json");
+    let generations = Path::new(OsStr::from_bytes(compiled.to_bytes())).join("generations");
+    let running = newest_build(&generations);
+    let path = running.as_ref().map_or_else(|| generations.clone(), |(number, _)| generations.join(number.to_string()));
+    let path = path.join("server.json");
     let read = std::fs::read(&path).map_err(|error| error.to_string());
     let settings =
         match read.and_then(|bytes| serde_json::from_slice::<Settings>(&bytes).map_err(|error| error.to_string())) {
@@ -1361,7 +1558,7 @@ fn main() -> ExitCode {
         }
         http_engine_init(settings.heap_hard_limit.unwrap_or(0));
     }
-    if let Some(build) = &running {
+    if let Some((_, build)) = &running {
         take_build(build);
     }
     let address = listen.unwrap_or_else(|| settings.listen.clone());
@@ -1373,6 +1570,14 @@ fn main() -> ExitCode {
     if let Some(wwwroot) = project.and_then(|project| std::fs::canonicalize(project.join("wwwroot")).ok()) {
         FOLDER.get_or_init(|| wwwroot);
     }
+    let tls = match settings.certificate.as_ref().map(tls_config).transpose() {
+        Ok(tls) => tls.map(Arc::new),
+        Err(error) => {
+            eprintln!("php-http: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let scheme = if tls.is_some() { "https" } else { "http" };
     let listener = match listener(address) {
         Ok(listener) => listener,
         Err(error) => {
@@ -1389,13 +1594,16 @@ fn main() -> ExitCode {
         }
     }
     let timed = settings.request_timeout.is_some();
+    // The limit a request past request-timeout's error names, 0 for none.
+    let timeout_seconds =
+        settings.request_timeout.map_or(0, |timeout| i64::try_from(timeout.as_secs()).unwrap_or(i64::MAX));
     let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(workers)
         .on_thread_start(move || {
             // SAFETY: each runtime thread starts its own PHP context once. A start that fails, as a unit out of date or
             // refused makes it, leaves the worker serving: its requests answer 500 until a start succeeds.
-            unsafe { http_worker_start() };
+            unsafe { http_worker_start(timeout_seconds) };
             if timed {
                 // SAFETY: the worker's timer lives as long as its thread, which lives as long as the runtime.
                 let timer = unsafe { http_worker_timer() } as usize;
@@ -1404,8 +1612,12 @@ fn main() -> ExitCode {
                 WORKER.set(Some(worker));
             }
         })
+        // SAFETY: each runtime thread ends the PHP request it holds on its own thread, as it stops.
+        .on_thread_stop(|| unsafe { http_worker_stop() })
         .enable_io()
         .enable_time()
+        // A connection that yields after its response wakes behind every connection woken before it, never ahead of them.
+        .disable_lifo_slot()
         .build();
     let Ok(runtime) = runtime else {
         eprintln!("php-http: the server's runtime failed to start");
@@ -1413,16 +1625,25 @@ fn main() -> ExitCode {
     };
     let served = runtime.block_on(async move {
         let listener = tokio::net::TcpListener::from_std(listener)?;
-        println!("Now listening on: http://{}", listener.local_addr()?);
-        tokio::spawn(follow_builds(link, running, take_build));
-        serve(listener).await;
+        println!("Now listening on: {scheme}://{}", listener.local_addr()?);
+        tokio::spawn(follow_builds(generations, running.map(|(number, _)| number), take_build));
+        serve(listener, tls).await;
         Ok::<(), std::io::Error>(())
     });
     if let Err(error) = served {
         eprintln!("php-http: {address}: {error}");
         return ExitCode::FAILURE;
     }
-    std::process::exit(finish_in_flight(Instant::now()))
+    // A stop that let every request finish shuts the engine down: the runtime's threads stop, each ending the PHP
+    // request it holds, then the engine's own request and its modules end on this thread, where it started. A stop that
+    // cut a request exits at once.
+    let code = finish_in_flight(Instant::now(), settings.shutdown_timeout);
+    if code == 0 {
+        drop(runtime);
+        // SAFETY: php_embed_init started the engine on this thread, and every thread that ran PHP has stopped.
+        unsafe { php_embed_shutdown() };
+    }
+    std::process::exit(code)
 }
 
 /// The connection's deadlines, each on tokio's paused clock, which a test advances by hand, so no test waits for real
@@ -1441,7 +1662,7 @@ mod tests {
     const DEFAULTS: &str = r#"{"listen": "127.0.0.1:8080", "max-request-body-size": 30000000,
         "max-request-headers-total-size": 32768, "max-request-header-count": 100, "max-request-line-size": 8192,
         "keep-alive-timeout": 130, "request-headers-timeout": 30, "min-request-body-data-rate": 240,
-        "min-response-data-rate": 240, "request-timeout": null, "heap-hard-limit": null}"#;
+        "min-response-data-rate": 240, "request-timeout": null, "shutdown-timeout": 30, "heap-hard-limit": null}"#;
 
     /// A connection `connection` serves with [`DEFAULTS`], and the client's end of it.
     fn connected() -> (std::net::TcpStream, tokio::task::JoinHandle<()>) {
@@ -1454,7 +1675,7 @@ mod tests {
         let server = TcpStream::from_std(server).expect("the server's end on the runtime");
         let peer = Peer { remote_addr: text("127.0.0.1"), remote_port: text("1"), server_port: Arc::from(c"80") };
         let served = tokio::spawn(async move {
-            let _ = connection(server, &peer).await;
+            let _ = connection(server, None, &peer).await;
         });
         (client, served)
     }
@@ -1581,25 +1802,24 @@ mod tests {
     }
 
     /// Points `link` at `build`, as a compile publishes one: a new link renamed over it.
-    fn publish(link: &Path, build: &str) {
-        let next = link.with_extension("next");
-        std::os::unix::fs::symlink(build, &next).expect("the new link");
-        std::fs::rename(&next, link).expect("the new link takes the link's place");
+    fn publish(generations: &Path, number: u64, build: &str) {
+        std::os::unix::fs::symlink(build, generations.join(number.to_string())).expect("the new link");
     }
 
     #[test]
     fn a_published_build_is_taken_at_the_next_read() {
         let folder = std::env::temp_dir().join(format!("php-http-builds-{}", std::process::id()));
         std::fs::create_dir_all(&folder).expect("the folder");
-        let link = folder.join("current");
-        publish(&link, "trees/first");
+        let generations = folder.join("generations");
+        std::fs::create_dir_all(&generations).expect("the generations folder");
+        publish(&generations, 1, "../trees/first");
         let taken: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_time().start_paused(true).build();
         let runtime = runtime.expect("a runtime on a paused clock");
 
         let seen = runtime.block_on(async {
             let taking = Arc::clone(&taken);
-            let follow = follow_builds(link.clone(), Some(PathBuf::from("trees/first")), move |build: &Path| {
+            let follow = follow_builds(generations.clone(), Some(1), move |build: &Path| {
                 taking.lock().expect("the builds taken").push(build.to_path_buf());
             });
             tokio::spawn(follow);
@@ -1613,7 +1833,7 @@ mod tests {
                 }
             };
             seen.push(after(Duration::ZERO).await);
-            publish(&link, "trees/second");
+            publish(&generations, 2, "../trees/second");
             seen.push(after(BUILD_READ - Duration::from_millis(1)).await);
             seen.push(after(Duration::from_millis(1)).await);
             seen.push(after(BUILD_READ).await);
@@ -1621,45 +1841,7 @@ mod tests {
         });
         let _ = std::fs::remove_dir_all(&folder);
 
-        let second = vec![PathBuf::from("trees/second")];
+        let second = vec![PathBuf::from("generations/../trees/second")];
         assert_eq!(seen, [vec![], vec![], second.clone(), second]);
-    }
-
-    #[test]
-    fn a_refused_build_is_never_taken() {
-        let folder = std::env::temp_dir().join(format!("php-http-refused-{}", std::process::id()));
-        std::fs::create_dir_all(folder.join("trees/refused")).expect("the refused build's tree");
-        std::fs::write(folder.join("trees/refused/refused"), "").expect("the refused build's mark");
-        let link = folder.join("current");
-        publish(&link, "trees/first");
-        let taken: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_time().start_paused(true).build();
-        let runtime = runtime.expect("a runtime on a paused clock");
-
-        let seen = runtime.block_on(async {
-            let taking = Arc::clone(&taken);
-            let follow = follow_builds(link.clone(), Some(PathBuf::from("trees/first")), move |build: &Path| {
-                taking.lock().expect("the builds taken").push(build.to_path_buf());
-            });
-            tokio::spawn(follow);
-            let after = |advance: Duration| {
-                let taken = Arc::clone(&taken);
-                async move {
-                    tokio::time::advance(advance).await;
-                    tokio::task::yield_now().await;
-                    taken.lock().expect("the builds taken").clone()
-                }
-            };
-            let mut seen = vec![after(Duration::ZERO).await];
-            publish(&link, "trees/refused");
-            seen.push(after(BUILD_READ).await);
-            seen.push(after(BUILD_READ).await);
-            publish(&link, "trees/third");
-            seen.push(after(BUILD_READ).await);
-            seen
-        });
-        let _ = std::fs::remove_dir_all(&folder);
-
-        assert_eq!(seen, [vec![], vec![], vec![], vec![PathBuf::from("trees/third")]]);
     }
 }

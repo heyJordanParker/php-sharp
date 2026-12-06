@@ -1054,7 +1054,10 @@ function runner(string $folder, array $files, array $harness): string
 
     return "<?php\n"
         . '$classes = ' . var_export($classes, true) . ";\n"
-        . 'spl_autoload_register(static function (string $class) use ($classes): void { if (isset($classes[$class])) { require_once __DIR__ . "/" . $classes[$class]; } });' . "\n"
+        // The class map the example's compile writes, which holds each module's class, comes first, then the classes
+        // the files declare, as sharp/composer/autoload.php reads the compiler's map before Composer's.
+        . '$compiled = is_file(__DIR__ . "/.sharp/classes.php") ? require __DIR__ . "/.sharp/classes.php" : [];' . "\n"
+        . 'spl_autoload_register(static function (string $class) use ($compiled, $classes): void { if (isset($compiled[$class])) { require_once $compiled[$class]; } elseif (isset($classes[$class])) { require_once __DIR__ . "/" . $classes[$class]; } });' . "\n"
         // The standard library's module binds `Environment` and its other services, as its Composer autoload reads it.
         . '\Sharp\Internal\readModule(__DIR__ . ' . var_export('/' . PACKAGE_FOLDER . '/library/Sharp/Module.sharp', true) . ");\n"
         . "function run_entry(string \$class): void\n{\n"

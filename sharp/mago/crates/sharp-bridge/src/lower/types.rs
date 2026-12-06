@@ -1147,7 +1147,7 @@ impl<'analysis> Types<'analysis> {
             .attributes
             .iter()
             .find(|attribute| attribute.name.as_bytes() == b"Sharp\\Key")
-            .and_then(|key| key.text_argument(0, b"name"));
+            .and_then(|key| self.codebase.attribute_text(key, 0, b"name"));
 
         Some(named.unwrap_or(&name.as_bytes()[1..]))
     }
@@ -2199,7 +2199,7 @@ impl<'analysis> Types<'analysis> {
 
     /// Whether the class-like `class` is a family, marked `[Tag]`, whose `parse` builds a variant by its name.
     pub(crate) fn is_family(&self, class: Word) -> bool {
-        self.codebase.get_class_like(class).is_some_and(|class| class.tag_key().is_some())
+        self.codebase.get_class_like(class).is_some_and(|class| class.tag_key(self.codebase).is_some())
     }
 
     /// Whether the machine `class` stores as its case's value, as the codex gives it, spec section 20.2.
@@ -2218,7 +2218,7 @@ impl<'analysis> Types<'analysis> {
     pub(crate) fn variant_tag(&self, class: &[u8]) -> Option<(&'analysis [u8], &'analysis [u8])> {
         let class = self.codebase.get_class_like(word(class))?;
 
-        Some((self.codebase.family_of(class)?.tag_key()?, self.codebase.variant_name(class)?))
+        Some((self.codebase.family_of(class)?.tag_key(self.codebase)?, self.codebase.variant_name(class)?))
     }
 
     /// The fields the `parse` of the struct or PHP# class `class` reads, as the codex gives them.
@@ -2348,7 +2348,7 @@ impl<'analysis> Types<'analysis> {
         };
         let family = self.codebase.get_class_like(*class)?;
 
-        (method.as_bytes() == b"parse" && family.kind.is_interface() && family.tag_key().is_some())
+        (method.as_bytes() == b"parse" && family.kind.is_interface() && family.tag_key(self.codebase).is_some())
             .then_some(family.original_name)
     }
 

@@ -1,20 +1,18 @@
 name: Base images
-# CI builds sharp/docker's Dockerfiles from Debian's and Go's images in this repository's registry,
-# ghcr.io/heyjordanparker/debian and ghcr.io/heyjordanparker/golang: the development image through BASE_IMAGE
-# and GOLANG_IMAGE, and the runtime images through REGISTRY. So it pulls them with its GITHUB_TOKEN. A local build keeps each Dockerfile's default, the public registry's
+# CI builds sharp/docker's Dockerfiles from Debian's images in this repository's registry,
+# ghcr.io/heyjordanparker/debian: the development image through BASE_IMAGE, and the runtime images through REGISTRY. So it pulls them with its GITHUB_TOKEN. A local build keeps each Dockerfile's default, the public registry's
 # image, and needs no login. GitHub's shared runners exhaust the anonymous quota of public registries:
 # Docker Hub answered 429 on 2026-10-09, and ECR Public answered "429 Too Many Requests: Data limit
 # exceeded" on #135, #143 and #136. This workflow is the one place that reads public registries. It
-# copies each image every day, so the copies take Debian's and Go's security updates, and a failed copy
-# leaves the previous day's images for every build. sharp.yml's IMAGE job sets up BuildKit and its SBOM
+# copies each image once a day that a release ships, so the copies take Debian's security updates, and a
+# failed copy leaves the previous day's images for every build. sharp.yml's IMAGE job sets up BuildKit and its SBOM
 # scanner from the copies of moby/buildkit and docker/buildkit-syft-scanner, for the same reason (#86).
 #
 # The runtime images, and IMAGE's BuildKit, take these images at a pinned digest. PIN is the one thing that
 # moves the runtime images' base digests: it pushes a branch that points them at the day's copies, and an issue
 # names that branch, so a new base image arrives as a reviewable change.
 on:
-  schedule:
-    - cron: '17 4 * * *'
+  # release.yml's PUBLISH dispatches it on master once a day that a release ships.
   workflow_dispatch:
   push:
     branches:
@@ -23,6 +21,9 @@ on:
       - .github/workflows/base-images.yml
       - sharp/docker/Dockerfile
       - sharp/docker/tools/Dockerfile
+      - sharp/docker/lean-imports
+      - sharp/docker/closure.lean
+      - sharp/mago/crates/sharp-lean/lean/Sharp/Lean/*.lean
   pull_request:
     branches:
       - master
@@ -30,6 +31,9 @@ on:
       - .github/workflows/base-images.yml
       - sharp/docker/Dockerfile
       - sharp/docker/tools/Dockerfile
+      - sharp/docker/lean-imports
+      - sharp/docker/closure.lean
+      - sharp/mago/crates/sharp-lean/lean/Sharp/Lean/*.lean
 permissions:
   contents: read
 concurrency:
@@ -47,7 +51,6 @@ jobs:
         image:
           - library/debian:trixie
           - library/debian:trixie-slim
-          - library/golang:1.27-trixie
           - moby/buildkit:v0.34.1
           - docker/buildkit-syft-scanner:1.12.0
     steps:
@@ -73,17 +76,9 @@ jobs:
           done
           echo "::error::No source gave $IMAGE, so $copy keeps the previous copy."
           exit 1
-  # The development image, sharp/docker's Dockerfile built from the copies, as CI builds it through BASE_IMAGE and
-  # GOLANG_IMAGE. It is pushed under a blob hash, which sharp/docker/run pulls before it builds the image
-  # itself: every hosted job that ran sharp/docker/run built it, 26 to 55 seconds of each on pull requests #337 and #338,
-  # after 10 to 21 seconds of pulling the copies it builds from. It builds each day after the copies, so it takes their
-  # security updates, and on each change to the Dockerfile. A pull request's run builds it and pushes nothing.
-  #
-  # The same job first builds the tools image, sharp/docker/tools/Dockerfile, the pinned PHP-Parser and Lean the
-  # development image and sharp.yml's IMAGE copy, and the sources and scripts IMAGE builds the runtime image from, for
-  # linux/amd64 and linux/arm64, and pushes it under its Dockerfile's blob hash, where IMAGE pulls it. The development
-  # image copies the tools image this job built, so its tag is the blob hash of both Dockerfiles, as sharp/docker/run
-  # computes it.
+  # The development image and the tools image it copies, which sharp/docker/publish builds and pushes under the hashes
+  # sharp/docker/run and sharp.yml's IMAGE pull. It builds each day after the copies, so they take their security
+  # updates, and on each change to an input, as sharp.yml's CHANGES builds it on each run.
   DEVELOPMENT:
     needs: MIRROR
     if: ${{ !cancelled() }}
@@ -101,54 +96,9 @@ jobs:
         run: |
           # shellcheck disable=SC2016 # The login's own shell reads $TOKEN, on each try.
           sharp/bin/network bash -c 'docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"'
-      # Docker's own builder makes an image of one platform, so the tools image of both builds in BuildKit's container,
-      # from the copy MIRROR made.
-      - name: Set up Buildx with BuildKit from ghcr.io
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        with:
-          driver-opts: image=ghcr.io/heyjordanparker/buildkit:v0.34.1
-          cleanup: false
-      # Its layer is zstd, 767 MB for amd64 where gzip's was 815, and compressed in 103 s where gzip took 539. The push
-      # is a build of its own, which takes the folder's build and compressed layers from the builder: one build with both
-      # outputs wrote an index.json that names an image index the folder lacks.
-      - name: Build the tools image from the copies, and push it under its Dockerfile's blob hash
-        env:
-          PUSH: ${{ github.event_name != 'pull_request' }}
-        run: |
-          tools=(--platform 'linux/amd64,linux/arm64' --build-arg BASE_IMAGE=ghcr.io/heyjordanparker/debian:trixie
-            --build-arg GOLANG_IMAGE=ghcr.io/heyjordanparker/golang:1.27-trixie sharp/docker/tools)
-          docker buildx build --pull --output "type=oci,dest=$RUNNER_TEMP/tools,tar=false,compression=zstd,force-compression=true" "${tools[@]}"
-          if [[ $PUSH == true ]]; then
-            docker buildx build \
-              --output "type=image,name=ghcr.io/heyjordanparker/php-sharp-tools:$(git hash-object sharp/docker/tools/Dockerfile),push=true,compression=zstd,compression-level=19,force-compression=true" \
-              "${tools[@]}"
-          fi
-      # Its layers are zstd, as the tools image's are, where docker push wrote gzip: on #1644 the 5 layers of 7a75041b
-      # were 1,466.9 MB as gzip and 959.2 MB as zstd -19 --long=27, which decompressed in 4.96 s where gzip took 5.43.
-      # Each Linux job pulls one of its two targets: build, php-sharp-linux, which the build jobs run in, and test,
-      # php-sharp-linux-test, the Lean a law reads and no Rust or Go, which the test jobs run in. Both are pushed under
-      # one hash, as sharp/docker/run computes it. A pull request's run builds both and pushes nothing.
-      - name: Build sharp/docker's two images from the copies and the tools image, and push each under both Dockerfiles' blob hash
-        env:
-          PUSH: ${{ github.event_name != 'pull_request' }}
-        run: |
-          hash=$(cat sharp/docker/tools/Dockerfile sharp/docker/Dockerfile | git hash-object --stdin)
-          for target in build test; do
-            name=php-sharp-linux
-            if [[ $target == test ]]; then
-              name=php-sharp-linux-test
-            fi
-            docker buildx build --pull \
-              --platform linux/amd64 \
-              --build-arg BASE_IMAGE=ghcr.io/heyjordanparker/debian:trixie \
-              --build-arg GOLANG_IMAGE=ghcr.io/heyjordanparker/golang:1.27-trixie \
-              --build-context "tools=oci-layout://$RUNNER_TEMP/tools" \
-              --target "$target" \
-              --output "type=image,name=ghcr.io/heyjordanparker/$name:$hash,push=$PUSH,compression=zstd,compression-level=19,force-compression=true" \
-              sharp/docker
-          done
-  # The runtime Dockerfile pins its base as ${REGISTRY}/name:tag@sha256:digest, and sharp/docker/tools/Dockerfile's
-  # GOLANG_IMAGE default pins its Go the same way. Each pin moves to the digest of today's
+      - name: Build sharp/docker's images from the copies, and push each ghcr.io lacks
+        run: sharp/docker/publish
+  # The runtime Dockerfile pins its base as ${REGISTRY}/name:tag@sha256:digest, and the pin moves to the digest of today's
   # copy. Each source serves the same index digest, so the public default and CI's ghcr.io copy are one
   # image. GITHUB_TOKEN can't push a change to .github/workflows, so sharp.yml's pins of the BuildKit copies, whose
   # release tags don't move, change by hand with their version.
@@ -167,15 +117,15 @@ jobs:
     steps:
       - name: git checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Point the runtime Dockerfiles' and the tools Dockerfile's pins at today's copies
+      - name: Point the runtime Dockerfiles' pins at today's copies
         id: pin
         run: |
           name=
-          for image in debian:trixie-slim golang:1.27-trixie; do
+          for image in debian:trixie-slim; do
             pin="/${image//./\\.}@sha256:[0-9a-f]{64}"
-            old="$(grep -ohE "$pin" sharp/docker/runtime/*Dockerfile sharp/docker/tools/Dockerfile | head -n 1)"
+            old="$(grep -ohE "$pin" sharp/docker/runtime/*Dockerfile | head -n 1)"
             new="sha256:$(skopeo inspect --raw "docker://ghcr.io/heyjordanparker/$image" | sha256sum | cut -d ' ' -f 1)"
-            sed -i -E "s#$pin#/$image@$new#g" sharp/docker/runtime/*Dockerfile sharp/docker/tools/Dockerfile
+            sed -i -E "s#$pin#/$image@$new#g" sharp/docker/runtime/*Dockerfile
             name+="-${image//:/-}-${new:7:12}"
             echo "| \`$image\` | \`${old#*@}\` | \`$new\` |" >> "$RUNNER_TEMP/digests.md"
           done

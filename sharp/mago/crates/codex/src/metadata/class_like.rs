@@ -597,10 +597,17 @@ impl ClassLikeMetadata {
     }
 
     /// The key `[Tag("…")]` names on the class-like, a family, spec section 10, whose value names the variant its
-    /// `parse` builds. None without a `Tag`.
+    /// `parse` builds, read against `codebase` as [`CodebaseMetadata::attribute_text`] reads it. None without a `Tag`,
+    /// and for a `Tag` whose key gives no string.
     #[must_use]
-    pub fn tag_key(&self) -> Option<&[u8]> {
-        self.attribute_text(b"Sharp\\Tag", b"key")
+    pub fn tag_key<'codebase>(&'codebase self, codebase: &'codebase CodebaseMetadata) -> Option<&'codebase [u8]> {
+        codebase.attribute_text(self.attribute(b"Sharp\\Tag")?, 0, b"key")
+    }
+
+    /// Whether the class-like carries `[Tag]`, which a scan reads before any constant its key names is known.
+    #[must_use]
+    pub fn is_tagged(&self) -> bool {
+        self.attribute(b"Sharp\\Tag").is_some()
     }
 
     /// Whether the class-like is a variant a family's `parse` can build, spec section 10: a class, a struct or an enum
@@ -610,10 +617,10 @@ impl ClassLikeMetadata {
         self.kind.is_class() && !self.flags.is_abstract()
     }
 
-    /// The literal text the first argument, or the one named `argument`, of the class-like's attribute `attribute`
-    /// gives. `Sharp\Tag` and `Sharp\Key` are PHP# class-likes, named exactly, spec section 24.
-    pub(crate) fn attribute_text(&self, attribute: &[u8], argument: &[u8]) -> Option<&[u8]> {
-        self.attributes.iter().find(|found| found.name.as_bytes() == attribute)?.text_argument(0, argument)
+    /// The class-like's attribute `attribute`. `Sharp\Tag` and `Sharp\Key` are PHP# class-likes, named exactly, spec
+    /// section 24.
+    pub(crate) fn attribute(&self, attribute: &[u8]) -> Option<&AttributeMetadata> {
+        self.attributes.iter().find(|found| found.name.as_bytes() == attribute)
     }
 
     /// Adds or updates the declaring method identifier for a method name.

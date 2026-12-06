@@ -12,7 +12,9 @@
 #include <php_main.h>
 #include <php_output.h>
 #include <php_variables.h>
+#include <pthread.h>
 #include <sapi/embed/php_embed.h>
+#include <signal.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <string.h>
@@ -114,14 +116,20 @@ static void init_strings(void) {
  * once a write found the client gone. */
 extern bool http_connection_flush(int status, const char *headers, size_t headers_len, const char *body,
                                   size_t body_len);
+/* main.rs's end of a response before its request ends: the head unless a flush sent it, what the request wrote since
+ * its last flush, and the body's end. */
+extern void http_connection_finish(int status, const char *headers, size_t headers_len, const char *body,
+                                   size_t body_len);
 /* Whether the request flushed, so its response started before it ended. */
 static __thread bool response_flushed;
+/* Whether the request ended its response with fastcgi_finish_request(), after which what it writes goes nowhere. */
+static __thread bool response_finished;
 
 /* Sends what the request wrote since its last flush to its connection, and empties the buffer. Once the client is
  * gone, the request learns it as PHP's own servers tell it: connection_aborted() reads 1, and the request ends here
  * unless it called ignore_user_abort(true). */
 static void flush_to_connection(void) {
-  if (!current_request) {
+  if (!current_request || response_finished) {
     return;
   }
   smart_str_0(&response_headers);
@@ -140,8 +148,11 @@ static void flush_to_connection(void) {
 
 /* frankenphp_ub_write: each write of the request's output joins its body, the cork buffer, which goes out once it holds
  * more than 16 KiB. The response's buffers are persistent, since a request that ends early ends the worker's PHP
- * request, which frees the request's memory, before the server writes them out. */
+ * request, which frees the request's memory, before the server writes them out. A finished response takes no more. */
 static size_t http_ub_write(const char *str, size_t str_length) {
+  if (response_finished) {
+    return str_length;
+  }
   smart_str_appendl_ex(&response_body, str, str_length, true);
   if (ZSTR_LEN(response_body.s) > 16 * 1024) {
     flush_to_connection();
@@ -168,6 +179,42 @@ static void http_sapi_flush(void *context) {
   sapi_send_headers();
   flush_to_connection();
 }
+
+/* fastcgi_finish_request(), as FPM's fpm_main.c defines it: the request's output buffers end and its head is sent, then
+ * its response ends with what it wrote, so the client has it whole while the request runs on. True the first time, and
+ * false once the response ended. */
+static ZEND_FUNCTION(fastcgi_finish_request) {
+  ZEND_PARSE_PARAMETERS_NONE();
+  if (response_finished || !current_request) {
+    RETURN_FALSE;
+  }
+  php_output_end_all();
+  php_header();
+  smart_str_0(&response_headers);
+  http_connection_finish(response_status, response_headers.s ? ZSTR_VAL(response_headers.s) : "",
+                         response_headers.s ? ZSTR_LEN(response_headers.s) : 0,
+                         response_body.s ? ZSTR_VAL(response_body.s) : "", response_body.s ? ZSTR_LEN(response_body.s) : 0);
+  if (response_body.s) {
+    ZSTR_LEN(response_body.s) = 0;
+  }
+  response_finished = true;
+  RETURN_TRUE;
+}
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_fastcgi_finish_request, 0, 0, _IS_BOOL, 0)
+ZEND_END_ARG_INFO()
+
+/* The functions php-http gives every request, beside the engine's. */
+static const zend_function_entry http_functions[] = {ZEND_FE(fastcgi_finish_request, arginfo_fastcgi_finish_request)
+                                                         ZEND_FE_END};
+
+/* php-http's module, which carries its functions, as FPM's cgi_module_entry carries fastcgi_finish_request. */
+static zend_module_entry http_module = {
+    STANDARD_MODULE_HEADER, "php-http", http_functions, NULL, NULL, NULL, NULL, NULL, PHP_VERSION,
+    STANDARD_MODULE_PROPERTIES};
+
+/* The embed SAPI's startup, with php-http's module beside the engine's, as FPM's php_cgi_startup starts with its own. */
+static int http_startup(sapi_module_struct *module) { return php_module_startup(module, &http_module); }
 
 /* The cookie string waits for the first superglobal built: see build_request_strings. */
 static char *http_read_cookies(void) { return NULL; }
@@ -527,8 +574,7 @@ static void restore_ini_entries(void) {
 }
 
 /* frankenphp_worker_request_shutdown, with each INI setting the request changed back at its configured value, as
- * restore_ini_entries sets them, and each putenv() undone. A memory limit the request's memory still exceeds is skipped
- * at that stage, which leaves it to the memory manager's shutdown, so it is set here. */
+ * restore_ini_entries sets them, and each putenv() undone. */
 static void worker_request_shutdown(void) {
   php_call_shutdown_functions();
   zend_try { php_output_end_all(); }
@@ -546,7 +592,6 @@ static void worker_request_shutdown(void) {
   zend_end_try();
   free_request_context();
   restore_ini_entries();
-  zend_set_memory_limit(PG(memory_limit));
   /* basic_functions.c's request shutdown, whose destructor of each entry undoes a putenv() of the request, so the
    * next request, on any worker, sees the environment the server started with. */
   tsrm_env_lock();
@@ -591,6 +636,7 @@ static zend_internal_function front_controller = {
  * whose project's autoloader is the .sharp/autoload.php of the nearest folder above it that holds one, as the engine
  * finds a program's. Fails when no folder holds one. */
 int http_sapi_init(const char *script) {
+  php_embed_module.startup = http_startup;
   php_embed_module.ub_write = http_ub_write;
   php_embed_module.flush = http_sapi_flush;
   php_embed_module.send_headers = http_send_headers;
@@ -727,15 +773,21 @@ static int load_front_controller(void) {
 static __thread bool request_open;
 
 /* The worker's request timer, which the server's heartbeat fires from its own thread once a request runs past
- * request-timeout: whether it fired, and the worker's EG(timed_out) and EG(vm_interrupt), which the engine reads as it
- * reads PHP's own timer, ending the request through zend_timeout. */
+ * request-timeout: whether it fired, the worker's EG(timed_out) and EG(vm_interrupt), which the engine reads as it
+ * reads PHP's own timer, ending the request through zend_timeout, and the worker's thread, which the firing interrupts
+ * out of a blocking call. */
 typedef struct {
   atomic_bool fired;
   zend_atomic_bool *timed_out;
   zend_atomic_bool *vm_interrupt;
+  pthread_t thread;
 } http_timer;
 
 static __thread http_timer timer;
+
+/* request-timeout in seconds, 0 for none, which the worker's PHP request names as its execution time limit when the
+ * timer ends it. */
+static __thread zend_long timeout_seconds;
 
 /* Moves what PHP wrote to the response's body past `before` bytes to stderr. */
 static void written_to_stderr(size_t before) {
@@ -748,11 +800,16 @@ static void written_to_stderr(size_t before) {
 
 /* Starts the worker's PHP request on the build the server took last. A start whose load fails ends the PHP request it
  * started, so the next one starts from nothing, and what PHP printed meanwhile, such as the report of a unit out of date
- * or refused, goes to stderr instead of a response. */
+ * or refused, goes to stderr instead of a response. The startup arms PHP's own timer for the limit EG(timeout_seconds)
+ * holds, which is set to 0 before it, so PHP's timer stays off: the heartbeat's http_time_out alone ends a request past
+ * request-timeout, which a timer PHP armed would end first, with no 504. request-timeout's seconds go in after the
+ * startup, so the error that ends such a request names them. */
 static bool open_request(void) {
   size_t before = response_body.s ? ZSTR_LEN(response_body.s) : 0;
   uint64_t taking = atomic_load(&builds);
+  EG(timeout_seconds) = 0;
   bool opened = php_request_startup() == SUCCESS;
+  EG(timeout_seconds) = timeout_seconds;
   if (opened && load_front_controller() == FAILURE) {
     if (EG(exception)) {
       zend_clear_exception();
@@ -785,15 +842,21 @@ static void end_request(const http_request *request) {
   }
 }
 
-/* The project's .sharp folder, whose `current` link names the build a compile published last. */
+/* The project's .sharp folder, whose generations folder holds each build a compile published, the newest the highest
+ * number. */
 const char *http_compiled_folder(void) { return compiled_folder; }
 
-/* Takes the build `link`, of `length` bytes, which .sharp/current names: trusted, so each worker runs it as compiled,
- * and each worker's next HTTP request starts a new PHP request on it. */
+/* Takes the build `link`, of `length` bytes, below the .sharp folder, the newest in .sharp/generations: trusted, so
+ * each worker runs it as compiled, and each worker's next HTTP request starts a new PHP request on it. `link` ends in no NUL, so its bytes are copied by
+ * their length: PHP's snprintf runs strlen on a %.*s argument before it applies the precision. */
 void http_take_build(const char *link, size_t length) {
-  size_t folder_length = strlen(compiled_folder) + 1 + length;
+  size_t compiled_length = strlen(compiled_folder);
+  size_t folder_length = compiled_length + 1 + length;
   char *folder = malloc(folder_length + 1);
-  snprintf(folder, folder_length + 1, "%s/%.*s", compiled_folder, (int)length, link);
+  memcpy(folder, compiled_folder, compiled_length);
+  folder[compiled_length] = '/';
+  memcpy(folder + compiled_length + 1, link, length);
+  folder[folder_length] = '\0';
   sharp_trust_generation(folder, folder_length);
   free(folder);
   atomic_fetch_add(&builds, 1);
@@ -808,15 +871,32 @@ static void respond_empty(http_response *response, int status) {
   response->body_len = 0;
 }
 
-/* On each worker thread as it starts: its own PHP context, its request timer, and the PHP request it keeps open. The
- * worker's max_execution_time, which the embed SAPI's INI sets to 0, can't change at run time, so set_time_limit and
- * ini_set return false, as on any system-only setting. Whether that request is open: a worker whose start fails starts
- * it again on its next request. */
-bool http_worker_start(void) {
+/* SIGURG's handler, which does nothing: its arrival alone makes the worker's blocking call return EINTR. */
+static void interrupted(int signal) { (void)signal; }
+
+/* Installs SIGURG's handler without SA_RESTART, so a call the signal arrives in returns instead of going on. The signal
+ * is ignored by default, which interrupts no call. */
+static void install_interrupt(void) {
+  struct sigaction action = {0};
+  action.sa_handler = interrupted;
+  sigemptyset(&action.sa_mask);
+  sigaction(SIGURG, &action, NULL);
+}
+
+static pthread_once_t interrupt_installed = PTHREAD_ONCE_INIT;
+
+/* On each worker thread as it starts: its own PHP context, its request timer with request-timeout's `seconds`, 0 for
+ * none, and the PHP request it keeps open. The worker's max_execution_time, which the embed SAPI's INI sets to 0, can't
+ * change at run time, so set_time_limit and ini_set return false, as on any system-only setting. Whether that request is
+ * open: a worker whose start fails starts it again on its next request. */
+bool http_worker_start(int64_t seconds) {
   ts_resource_ex(0, NULL);
   ZEND_TSRMLS_CACHE_UPDATE();
+  pthread_once(&interrupt_installed, install_interrupt);
   timer.timed_out = &EG(timed_out);
   timer.vm_interrupt = &EG(vm_interrupt);
+  timer.thread = pthread_self();
+  timeout_seconds = (zend_long)seconds;
   zend_ini_entry *time_limit = zend_hash_str_find_ptr(EG(ini_directives), ZEND_STRL("max_execution_time"));
   if (time_limit) {
     time_limit->modifiable = ZEND_INI_SYSTEM;
@@ -837,12 +917,15 @@ void http_timer_reset(void) {
 }
 
 /* From the server's heartbeat: fires `worker_timer`, a worker's http_worker_timer, whose request ran past
- * request-timeout, by setting the flags PHP's own timer sets. */
+ * request-timeout, by setting the flags PHP's own timer sets, then sends its worker SIGURG, so a call it waits in
+ * returns and the engine ends the request at its next opcode. The heartbeat fires an overdue request again each beat,
+ * so a signal that arrives before such a call is sent again while it waits. */
 void http_time_out(void *worker_timer) {
   http_timer *fired = worker_timer;
   atomic_store(&fired->fired, true);
   zend_atomic_bool_store(fired->timed_out, true);
   zend_atomic_bool_store(fired->vm_interrupt, true);
+  pthread_kill(fired->thread, SIGURG);
 }
 
 /* One HTTP request: the worker's PHP request started first when it isn't open, or again when it runs a build older than
@@ -867,6 +950,7 @@ bool http_handle(const http_request *request, http_response *response) {
   current_request = request;
   response_status = 200;
   response_flushed = false;
+  response_finished = false;
   EG(exit_status) = 0;
   if (worker_request_startup() == FAILURE) {
     current_request = NULL;
@@ -924,4 +1008,17 @@ bool http_handle(const http_request *request, http_response *response) {
 void http_response_free(void) {
   smart_str_free_ex(&response_headers, true);
   smart_str_free_ex(&response_body, true);
+}
+
+/* On each worker thread as it stops: the PHP request it holds ends as end_request ends one between two HTTP requests,
+ * on a request of no fields, then the buffers that shutdown wrote to are freed, and the thread's own PHP context,
+ * whose globals' destructors read the thread they run on, so the engine's shutdown finds no worker's state left. */
+void http_worker_stop(void) {
+  if (request_open) {
+    static const http_request stopping = {
+        .method = "GET", .server_protocol = "HTTP/1.1", .remote_addr = "", .remote_port = "", .server_port = ""};
+    end_request(&stopping);
+  }
+  http_response_free();
+  ts_free_thread();
 }

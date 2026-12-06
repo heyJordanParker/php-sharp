@@ -21,7 +21,7 @@ $root = container_project('events-table', [
 
         SHARP,
 ]);
-$table = "$root/.sharp/current/registry.json";
+$table = newest_generation($root) . "/registry.json";
 $written = file_get_contents($table);
 $compiled = json_decode($written, true);
 $empty = ['inputs' => [], 'listeners' => [], 'dispatcher' => null, 'packages' => [], 'attributes' => [], 'effects' => [], 'tags' => [], 'modules' => []];
@@ -50,7 +50,7 @@ foreach ([
     'a registry without its tags' => $without('tags'),
     'a family row that is not a key and its variants' => ['tags' => ['App\Demo\Method' => ['type']]] + $empty,
     'a registry without its modules' => $without('modules'),
-    'modules that are not lists of paths' => ['modules' => ['app' => [1]]] + $empty,
+    'modules that are not lists of classes' => ['modules' => ['app' => [1]]] + $empty,
     'a listener class that is gone' => ['listeners' => [['App\Demo\Gone', 'hear', ['App\Demo\Paid'], true]]] + $compiled,
     'a listener method that is gone' => ['listeners' => [['App\Demo\Notices', 'gone', ['App\Demo\Paid'], true]]] + $compiled,
 ] as $name => $contents) {
@@ -86,6 +86,6 @@ effects that are not lists of names: CompileError: .sharp/registry.json is damag
 a registry without its tags: CompileError: .sharp/registry.json is damaged. Run vendor/bin/mago compile.
 a family row that is not a key and its variants: CompileError: .sharp/registry.json is damaged. Run vendor/bin/mago compile.
 a registry without its modules: CompileError: .sharp/registry.json is damaged. Run vendor/bin/mago compile.
-modules that are not lists of paths: CompileError: .sharp/registry.json is damaged. Run vendor/bin/mago compile.
+modules that are not lists of classes: CompileError: .sharp/registry.json is damaged. Run vendor/bin/mago compile.
 a listener class that is gone: CompileError: .sharp/registry.json is out of date: it lists App.Demo.Gone, which no longer exists. Run vendor/bin/mago compile.
 a listener method that is gone: CompileError: .sharp/registry.json is out of date: it lists App.Demo.Notices.gone, which no longer exists. Run vendor/bin/mago compile.

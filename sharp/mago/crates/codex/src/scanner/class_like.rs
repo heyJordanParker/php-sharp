@@ -192,7 +192,7 @@ pub fn register_class<'arena>(
         scope,
     )?;
     if context.program.dialect.is_sharp()
-        && (!class.modifiers.contains_abstract() || class_like_metadata.tag_key().is_some())
+        && (!class.modifiers.contains_abstract() || class_like_metadata.is_tagged())
         && !class.modifiers.contains_static()
         && leaves_parse_free(&class.members)
     {
@@ -235,10 +235,7 @@ pub fn register_interface<'arena>(
     }
     // Spec section 10: a PHP# interface marked `[Tag]`, a family, gets the `parse` that builds the variant its input's
     // tag names.
-    if context.program.dialect.is_sharp()
-        && class_like_metadata.tag_key().is_some()
-        && leaves_parse_free(&interface.members)
-    {
+    if context.program.dialect.is_sharp() && class_like_metadata.is_tagged() && leaves_parse_free(&interface.members) {
         create_parse_methods(codebase, &mut class_like_metadata, span);
     }
 
@@ -310,7 +307,7 @@ pub fn register_enum<'arena>(
             create_value_equality(codebase, &mut class_like_metadata, span);
         }
         // Spec section 10: an enum marked `[Tag]` is a family, whose `parse` builds the case its input's tag names.
-        if class_like_metadata.tag_key().is_some() && leaves_parse_free(&r#enum.members) {
+        if class_like_metadata.is_tagged() && leaves_parse_free(&r#enum.members) {
             create_parse_methods(codebase, &mut class_like_metadata, span);
         }
     }
@@ -336,7 +333,7 @@ fn register_case_classes<'arena>(
     scope: &NamespaceScope,
 ) {
     enum_metadata.flags |= MetadataFlags::ABSTRACT;
-    let family = enum_metadata.tag_key().is_some();
+    let family = enum_metadata.is_tagged();
     let flags = MetadataFlags::origin_flags(context.file.file_type) | MetadataFlags::SHARP;
     let enum_templates = template_context(&enum_metadata.template_types);
 

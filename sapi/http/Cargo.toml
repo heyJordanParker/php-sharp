@@ -12,6 +12,9 @@ http = "1"
 httparse = "1"
 # The SIGTERM and SIGINT a dedicated thread waits for with sigwait, which every other thread blocks.
 libc = "0.2"
+# The TLS session of each HTTPS connection, on ring's provider, as mago's ureq runs it: sans-I/O, so the connection's
+# reads and its worker's writes both go through it. Its client side is the tests' HTTPS client.
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 # The build's server.json, the settings mago compile writes from mago.toml's [server] table, read into one struct.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -514,7 +514,7 @@ fn unwritable_json(context: &Context<'_, '_>, value: &TUnion, visiting: &mut Vec
             .or_else(|| unwritable_json(context, value, visiting)),
         SharpType::Class(name, _) if !visiting.contains(&name) && !is_sealed_class(name.as_bytes()) => {
             let class = codebase.get_class_like(name).filter(|class| class.flags.is_sharp())?;
-            let written: Vec<&ClassLikeMetadata> = if class.tag_key().is_some() {
+            let written: Vec<&ClassLikeMetadata> = if class.tag_key(context.codebase).is_some() {
                 codebase.variants(class).into_iter().map(|(_, variant)| variant).collect()
             } else {
                 vec![class]
@@ -599,7 +599,7 @@ fn record_parse_fields(
     }
     recorded.push(class.name);
 
-    if class.tag_key().is_some() {
+    if class.tag_key(codebase).is_some() {
         for (_, variant) in codebase.variants(class) {
             record_parse_fields(codebase, block_context, artifacts, variant.name, recorded);
         }

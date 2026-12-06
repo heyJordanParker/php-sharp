@@ -12,7 +12,16 @@ extern Shutdowns uses any;
 // php-http's front controller in its tests, sapi/http/tests: the `do` query parameter names what the request does.
 public class Front
 {
-    public Front(private Console console, private PhpGlobals globals, private Process process, private Visit visit, private Page page) { }
+    private static int served = 0;
+
+    public Front(
+        private Console console,
+        private PhpGlobals globals,
+        private Process process,
+        private Visit visit,
+        private Page page,
+        private Counter counter
+    ) { }
 
     public void main()
     {
@@ -21,6 +30,11 @@ public class Front
             this.show();
         } else if (action == "scoped") {
             this.console.writeLine(`shared: ${this.page.shares(this.visit)}, disposed before: ${this.visit.disposed}`);
+        } else if (action == "singleton") {
+            this.console.writeLine(`singleton: ${this.counter.next()}`);
+        } else if (action == "static") {
+            Front.served = Front.served + 1;
+            this.console.writeLine(`static: ${Front.served}`);
         } else if (action == "respond") {
             Php.status(201);
             Php.header("X-One: 1");
@@ -41,11 +55,6 @@ public class Front
             throw new RuntimeException("thrown");
         } else if (action == "fatal") {
             Php.fail("stopped", 256);
-        } else if (action == "grow") {
-            List<string> items = [];
-            while (items.count() >= 0) {
-                items.add("x");
-            }
         } else if (action == "raise") {
             Php.set("memory_limit", "256M");
             this.console.write("raised");
@@ -65,6 +74,16 @@ public class Front
             Php.flush();
             Php.sleep(1);
             this.console.write("second\n");
+        } else if (action == "finish") {
+            this.console.write("body");
+            Php.finishRequest();
+            Php.sleep(2);
+        } else if (action == "finish-twice") {
+            this.console.write("body");
+            const first = Php.finishRequest();
+            this.console.write("later");
+            const second = Php.finishRequest();
+            this.console.writeError(`finished: ${first ? "true" : "false"}, then ${second ? "true" : "false"}\n`);
         } else if (action == "large") {
             this.console.write(Php.pad("", 10000000, "0123456789"));
         } else if (action == "session") {

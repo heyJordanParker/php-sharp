@@ -927,7 +927,7 @@ fn unseen_reaches(codebase: &CodebaseMetadata, test_files: &[FileId]) -> Vec<Rea
                         .attributes
                         .iter()
                         .filter(|attribute| codebase.class_key(attribute.name) == provider)
-                        .filter_map(|attribute| attribute.text_argument(0, b"methodName"))
+                        .filter_map(|attribute| codebase.attribute_text(attribute, 0, b"methodName"))
                         .map(|provided| (word(provided.to_ascii_lowercase()), ReachedBy::TestRunner)),
                 );
             }

@@ -40,7 +40,7 @@ Each claim below ran on master `02c05cb5f1` in slot 3, or was read from the sour
 3. **A scope is a refcounted table with an ended mark, and each fiber holds its current scope** in a slot of its `zend_fiber_context`, through the fiber observers (section "How ext/sharp keeps the scope stack").
 4. **CI gains a thread-safe Linux job.** `sharp/bin/build --zts` and `sharp/bin/test --zts` build and test in `sharp/build/<os>-<arch>-zts`, beside the NTS build. A `LINUX_ZTS` job in `.github/workflows/sharp.yml` runs `sharp/bin/build --linux --zts` and `sharp/bin/test --linux --zts --opcache --repeat --passes`: every mode. Linux has a thread-safe JIT, so every `*_jit_*` test passes there. Only Apple Silicon has none, so MACOS stays NTS. `CI_PASSED` needs `LINUX_ZTS`.
 5. **The FrankenPHP image** is docker-library's `php:8.5-zts-trixie` recipe at the pin the fpm image keeps, `79320e28b93f`, built from this repository's source, then FrankenPHP's own `Dockerfile` stages on top, as FrankenPHP builds on `php:8.5-zts-trixie`:
-   - File: `sharp/docker/runtime/frankenphp.Dockerfile`, beside `sharp/docker/runtime/Dockerfile`, so both copy the same `docker-php-*` scripts.
+   - File: `sharp/docker/runtime/frankenphp.Dockerfile`, beside `sharp/docker/runtime/Dockerfile`, so both copy the same `docker-php-*` scripts. Today `sharp/bin/hosts` builds FrankenPHP, and the runtime image serves with php-http (#1533).
    - Pins: FrankenPHP `v1.13.0`, fetched as a git source at its tag, Go `1.27`, which FrankenPHP's `docker-bake.hcl` names, and `e-dant/watcher` at a fixed tag where FrankenPHP takes `latest`.
    - Tag: `ghcr.io/heyjordanparker/php-sharp:<version>-frankenphp`, one image name with a suffix as docker-library names `8.5-fpm` and `8.5-zts`.
    - The `IMAGE` job becomes a matrix over the two files and two suffixes, with the same `docker/github-builder` workflow, platforms and `latest=false`.
@@ -264,7 +264,7 @@ sharp/
 ├── spec-self-test.md                         uses-signature expects the error a function parameter in `uses` gets
 ├── bin/build, bin/test                       --zts and the <os>-<arch>-zts build folder; php-fpm in every build
 ├── docker/Dockerfile, docker/run             Go and cgi-fcgi for sharp/bin/hosts
-├── docker/runtime/frankenphp.Dockerfile      new: the FrankenPHP image (decision 5)
+├── bin/hosts                                 builds FrankenPHP against the engine (decision 5)
 ├── harness/app/Jobs/                         new: Job and JobQueue, for the host-scope example
 ├── hosts/                                    new: the fixture app, worker.php, public/index.php, Caddyfile,
 │                                             php-fpm.conf, expected/

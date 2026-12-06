@@ -53,7 +53,7 @@ Built and tested. #118, #124 and #102 merged into master and then into this bran
 - `emit` hands the event and one function per listener to the app's `Sharp.Dispatcher`, whoever emits (decision 5). Each function takes the event and creates its listener's object through the container when it runs (ruling 2). `ImmediateDispatcher` is the standard library's binding.
 - `Sharp\Internal\listen` and `Sharp\Listening`, the engine half of `Events.on<T>`, tested from plain PHP.
 - The table's inputs and the development check (ruling 5). `mago compile` writes the table in every project with a PHP# file.
-- The container runs a module file in a symbol table of its own, which ended the tracing-JIT leak the first version of this note named as a risk.
+- The container runs no module file: it loads a module's class through the autoloaders and calls its static `bindings()`, so no calling frame gets a symbol table, the tracing-JIT leak the first version of this note named as a risk.
 - The harness's `extern event JobFailed uses none;` and `RowImported`, so `listeners` left `sharp/baseline/spec/`.
 - Ruling 3: no implementation of `Sharp\Dispatcher::dispatch` is held to its declaration, and `dispatch` declares `uses Events`, so a call of it has the effect `emit` has.
 - "Code without a body allows it with `uses Events`", which #118 built, now has a section 15 test.
@@ -170,7 +170,7 @@ The table, as `mago compile` writes it:
 "tags": {
 },
 "modules": {
-"app": ["app/Module.sharp"]
+"app": ["App\\Module"]
 }}
 ```
 
@@ -245,7 +245,7 @@ The parameter is `emitted`. `event` is a PHP# keyword, so a parameter takes that
   1. While a test runs, its test module's binding of `Sharp.Dispatcher`, whatever namespace the module's header names: `module : App.Shop { singleton Dispatcher = RecordingDispatcher; }` is "not at all in tests".
   2. Else the app's top module that binds it, which `mago compile` writes in the table as `'dispatcher' => ['app/Module.sharp', 'app']`. The engine reads that module and the modules above it, and resolves `Sharp.Dispatcher` from its namespace. "Once at startup" is `singleton Dispatcher = AfterCommitDispatcher;` in `app/Module.sharp`.
   3. Else the root namespace, which the standard library's module serves with `ImmediateDispatcher`.
-- **Exactly one app module binds `Sharp.Dispatcher`, the top one,** as team-lead ruled: "An app replaces the dispatcher once at startup". `top_dispatcher_namespaces` in `crates/codex/src/metadata/module.rs` gives, of the base and environment modules outside `vendor/` that bind it, the namespaces with the fewest parts. The standard library's module, the one module of the root namespace, never counts, since on a disk that ignores case a project's `Vendor/` folder holds `vendor/`, as `sharp/bin/spec`'s project does with the harness's `Vendor/Events/`. `check_app_dispatcher` in `crates/analyzer/src/statement/module.rs` refuses every other app binding with `invalid-binding`, "Only `app/Module.sharp` binds `Dispatcher`: an app binds it once, in its top module.", and refuses each of two tied top namespaces, "This module and `admin/Module.sharp` each bind `Dispatcher`, and an app binds it once, in its top module.", never picking one by file name. An environment module of the top namespace binds it for its environment, and a test module and a package's module bind it freely.
+- **Exactly one app module binds `Sharp.Dispatcher`, the top one,** as team-lead ruled: "An app replaces the dispatcher once at startup". `top_dispatcher_namespaces` in `crates/codex/src/metadata/module.rs` gives, of the base and environment modules outside `vendor/` that bind it, the namespaces with the fewest parts. The standard library's module, the one module of the root namespace, never counts, since on a disk that ignores case a project's `Vendor/` folder holds `vendor/`. `check_app_dispatcher` in `crates/analyzer/src/statement/module.rs` refuses every other app binding with `invalid-binding`, "Only `app/Module.sharp` binds `Dispatcher`: an app binds it once, in its top module.", and refuses each of two tied top namespaces, "This module and `admin/Module.sharp` each bind `Dispatcher`, and an app binds it once, in its top module.", never picking one by file name. An environment module of the top namespace binds it for its environment, and a test module and a package's module bind it freely.
 - **`mago compile` names that module** with `IncrementalAnalysisService::dispatcher_module` in `crates/orchestrator/src/service/incremental_analysis/compile.rs`: a module of the one top namespace that binds it, or none when no app module binds it or two namespaces tie. A package's module in `vendor/` never replaces the app's dispatcher. The engine reads every module of that module's folder and of each folder above it, so an environment module there binds for its environment, as the container reads any service.
   - Rejected: the emitting class's namespace, which decision 5 first chose. An event a PHP# package in `vendor/` emits resolved from the package's namespace, which no app module serves, so the app's dispatcher missed it.
   - Rejected: the event's namespace. An `extern event` lives in its vendor's namespace, such as `Illuminate\Queue\Events`, which no app module serves.
@@ -285,7 +285,7 @@ namespace App;
 
 import Psr.EventDispatcher.EventDispatcherInterface;
 import Sharp.Psr.ListenerProvider;
-import Vendor.Events.EventDispatcher;
+import Acme.Events.EventDispatcher;
 
 module
 {
@@ -295,7 +295,7 @@ module
 
 A plain PHP bootstrap writes the same, `new EventDispatcher(new \Sharp\Psr\ListenerProvider())`, or adds the provider to an aggregate provider.
 
-- **`sharp/bin/spec` checks the example against harness stand-ins:** psr/event-dispatcher 1.0's two interfaces in `sharp/harness/Psr/EventDispatcher/`, `Vendor\Events\EventDispatcher`, a PSR-14 dispatcher in `sharp/harness/Vendor/Events/`, and a copy of `ListenerProvider.php` in `sharp/harness/Sharp/Psr/`. The copy is there because `write_project` in `sharp/bin/spec` copies only `sharp/composer/library/` into an example's project, and `sharp/bin/spec` is guarded, so this pull request can't change it. Without the copy the example fails with "Class `ListenerProvider` not found.", and with a dispatcher that takes `Countable` it fails with "expected `Countable`, but possibly received `ListenerProvider`".
+- **`sharp/bin/spec` checks the example against harness stand-ins:** psr/event-dispatcher 1.0's two interfaces in `sharp/harness/Psr/EventDispatcher/`, `Acme\Events\EventDispatcher`, a PSR-14 dispatcher in `sharp/harness/Acme/Events/`, and a copy of `ListenerProvider.php` in `sharp/harness/Sharp/Psr/`. The copy is there because `write_project` in `sharp/bin/spec` copies only `sharp/composer/library/` into an example's project, and `sharp/bin/spec` is guarded, so this pull request can't change it. Without the copy the example fails with "Class `ListenerProvider` not found.", and with a dispatcher that takes `Countable` it fails with "expected `Countable`, but possibly received `ListenerProvider`".
 
 - **The class is `Sharp\Psr\ListenerProvider`, a plain PHP adapter beside `Sharp\Psr\Container`,** for the reason that one gives: the engine can't implement an interface Composer loads after the engine starts. It has no constructor parameter, so a framework's container builds it with no configuration.
 - **`sharp/composer/composer.json` requires `psr/event-dispatcher` `^1.0`,** beside `psr/container` `^2.0`. `sharp/phpunit/composer.lock` locks `psr/event-dispatcher` 1.0.0, its only release.
@@ -423,7 +423,7 @@ php-sharp (feat/events-engine)
 │   ├── app/Imports/RowImported.sharp   <- new: public event RowImported(int row);
 │   ├── Psr/EventDispatcher/EventDispatcherInterface.php, ListenerProviderInterface.php
 │   │                           <- new: psr/event-dispatcher 1.0's interfaces
-│   ├── Vendor/Events/EventDispatcher.php   <- new: a plain PHP library's PSR-14 dispatcher
+│   ├── Acme/Events/EventDispatcher.php     <- new: a plain PHP library's PSR-14 dispatcher
 │   └── Sharp/Psr/ListenerProvider.php      <- new: a copy of sharp/composer/src/Psr/ListenerProvider.php
 ├── sharp/baseline/spec/§15/    <- deleted: listeners and scoped-listener pass
 ├── Zend/tests/sharp/

@@ -1,15 +1,14 @@
 name: Fuzz
-# sharp/mago/crates/syntax/fuzz holds libFuzzer targets for the lexer, and for the parser in the PHP and PHP#
-# dialects. PHP and PHP# source is user input, so every day each target runs for 10 minutes, seeded from the
-# fixtures the Justfile's fuzz recipes use, and sharp_parser also from the engine's PHP# tests, the .sharp files
-# under Zend/tests/sharp. Each run starts from those seeds alone and keeps nothing for the next, as every CI run
-# builds and tests from nothing (#721). A panic, an abort, a stack overflow, or an input that runs for more than 10
-# seconds fails the job, and the input that caused it is uploaded as an artifact. No pull request runs it: a finding is
-# a defect no project hit, which the nightly run reports, and on a pull request that changed the fuzz crate the three
-# targets held 11.5 minutes each of every run.
+# sharp/mago/crates/syntax/fuzz holds libFuzzer targets for the lexer, and for the parser in the PHP and PHP# dialects.
+# PHP and PHP# source is user input, so once a day that a release ships each target runs for 10 minutes, seeded from the
+# fixtures the Justfile's fuzz recipes use, and sharp_parser also from the engine's PHP# tests, the .sharp files under
+# Zend/tests/sharp. Each run starts from those seeds alone and keeps nothing for the next, as every CI run builds and
+# tests from nothing (#721). A panic, an abort, a stack overflow, or an input that runs for more than 10 seconds fails
+# the job, and the input that caused it is uploaded as an artifact. No pull request runs it: a finding is a defect no
+# project hit, which the daily run reports, and on a pull request that changed the fuzz crate the three targets held
+# 11.5 minutes each of every run.
+# release.yml's PUBLISH dispatches it on master.
 on:
-  schedule:
-    - cron: '43 3 * * *'
   workflow_dispatch:
 permissions:
   contents: read

@@ -28,7 +28,7 @@ function standard_library(string $library): array
 {
     $package = dirname(__DIR__, 3) . '/sharp/composer';
     $files = ["$library/.sharp/library.codex" => file_get_contents("$package/.sharp/library.codex")];
-    foreach (['library', '.sharp/current/library'] as $folder) {
+    foreach (['library', '.sharp/generations/1/library'] as $folder) {
         $found = new RecursiveIteratorIterator(new RecursiveDirectoryIterator("$package/$folder", FilesystemIterator::SKIP_DOTS));
         foreach ($found as $file) {
             $files["$library/" . substr($file->getPathname(), strlen("$package/"))] = file_get_contents($file->getPathname());
@@ -36,6 +36,101 @@ function standard_library(string $library): array
     }
 
     return $files;
+}
+
+// The PHP# package installed in the Composer vendor folder $vendor as a project installs it: the standard library from
+// standard_library, the package's autoload.php and native.php, and Composer's records of it and of the root package, at a dev version, which
+// names no release, so mago compiles against it and reads the library's codex in place of compiling its sources.
+// Composer's loader serves App\ from app/ and Sharp\ from the package's library. Returns the files, by path.
+function install_library(string $vendor): array
+{
+    $package = dirname(__DIR__, 3) . '/sharp/composer';
+    $library = "$vendor/heyjordanparker/php-sharp-composer";
+
+    return standard_library($library) + [
+        "$library/composer.json" => '{"name": "heyjordanparker/php-sharp-composer"}',
+        "$library/autoload.php" => file_get_contents("$package/autoload.php"),
+        "$library/native.php" => file_get_contents("$package/native.php"),
+        "$vendor/composer/autoload_sharp.php" => '<?php return [];',
+        "$vendor/composer/autoload_sharp_exports.php" => "<?php\n\ndeclare(strict_types=1);\n",
+        "$vendor/composer/installed.json" => '{"packages": [{"name": "heyjordanparker/php-sharp-composer", "version": "9.9.x-dev"}]}',
+        // The root package's folder, as Composer records it, by which the PHP# package's autoload.php finds the class
+        // map mago compile writes, which holds every class the project's files declare, its modules' included.
+        "$vendor/composer/installed.php" => "<?php return ['root' => ['install_path' => __DIR__ . '/../../']];",
+        "$vendor/composer/autoload_psr4.php" => <<<'PHP'
+<?php
+
+return [
+    'App\\' => [dirname(__DIR__, 2) . '/app'],
+    'Sharp\\' => [dirname(__DIR__) . '/heyjordanparker/php-sharp-composer/library/Sharp'],
+];
+PHP,
+        // Composer's loader as the PHP# package's autoload.php reads it, and the version Composer reports the package at.
+        "$vendor/composer/autoload_real.php" => <<<'PHP'
+<?php
+
+namespace Composer\Autoload {
+    final class ClassLoader
+    {
+        private static array $loaders = [];
+
+        private function __construct(private array $prefixes)
+        {
+        }
+
+        public static function register(string $vendor): void
+        {
+            self::$loaders[$vendor] = new self(require __DIR__ . '/autoload_psr4.php');
+        }
+
+        public static function getRegisteredLoaders(): array
+        {
+            return self::$loaders;
+        }
+
+        public function isClassMapAuthoritative(): bool
+        {
+            return false;
+        }
+
+        public function getPrefixesPsr4(): array
+        {
+            return $this->prefixes;
+        }
+
+        public function getFallbackDirsPsr4(): array
+        {
+            return [];
+        }
+    }
+}
+
+namespace Composer {
+    final class InstalledVersions
+    {
+        public static function isInstalled(string $packageName): bool
+        {
+            return $packageName === 'heyjordanparker/php-sharp-composer';
+        }
+
+        public static function getPrettyVersion(string $packageName): string
+        {
+            return '9.9.x-dev';
+        }
+    }
+}
+
+namespace {
+    Composer\Autoload\ClassLoader::register(dirname(__DIR__));
+}
+PHP,
+        "$vendor/autoload.php" => <<<'PHP'
+<?php
+
+require_once __DIR__ . '/composer/autoload_real.php';
+require_once __DIR__ . '/heyjordanparker/php-sharp-composer/autoload.php';
+PHP,
+    ];
 }
 
 // A library unless $files holds a composer.json of its own, so spec section 5's strict rules, which an application's
@@ -63,13 +158,22 @@ function compile_project(string $name, array $files): string
 // sharp.compile_command, since mago prints GitHub's annotations instead under GitHub Actions.
 putenv('MAGO_REPORTING_FORMAT=emacs');
 
+// The folder of the newest generation of the project at $root, which every reader reads: the entry of its
+// .sharp/generations folder with the highest number.
+function newest_generation(string $root): string
+{
+    $numbers = array_filter(is_dir("$root/.sharp/generations") ? scandir("$root/.sharp/generations") : [], 'ctype_digit');
+
+    return "$root/.sharp/generations/" . max([1, ...array_map('intval', $numbers)]);
+}
+
 function run_mago(string $root): void
 {
     exec(escapeshellarg(getenv('TEST_MAGO_EXECUTABLE')) . ' --no-version-check --workspace ' . escapeshellarg($root) . ' compile 2>&1', $output, $status);
     if ($status !== 0) {
         throw new RuntimeException(implode("\n", $output));
     }
-    // The compile moved .sharp/current to a new generation, which PHP's realpath cache would still resolve to the old one.
+    // The compile published a new generation, which PHP's stat cache would still miss.
     clearstatcache(true);
 }
 

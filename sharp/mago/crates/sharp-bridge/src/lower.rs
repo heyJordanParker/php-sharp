@@ -791,10 +791,11 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
     /// so each binding's lambda, and each lambda in it, is code of the module's namespace, as a method of any of its
     /// classes is. A base module's class is its namespace's `Module`, the class-like the codex registers, an environment
     /// module's `Module«Production»`, and a test module's `Module«CheckoutTest»`, after the class its file declares, so
-    /// no class of a program shares its name. The file returns what `bindings()` gives, which `Sharp\Container` reads,
-    /// and a test file hands it to `\Sharp\Internal\testModule('App\Shop\CheckoutTest', …)`, so the container uses it
-    /// while a test of that class runs. A file declares one type, spec section 27, and a test file whose type is no
-    /// class has no test to run its module in, so it declares and calls nothing.
+    /// no class of a program shares its name. `Sharp\Container` loads a base or an environment module's class as any
+    /// class loads, through the autoloader, and calls `bindings()`, so its file only declares the class, spec section
+    /// 27. A test file hands what `bindings()` gives to `\Sharp\Internal\testModule('App\Shop\CheckoutTest', …)`, so
+    /// the container uses it while a test of that class runs. A file declares one type, spec section 27, and a test
+    /// file whose type is no class has no test to run its module in, so it declares and calls nothing.
     fn module_class(&mut self, checked: &CheckedProgram, module: &Module, bindings: &[u32], statements: &mut Vec<u32>) {
         let tested = if self.tested {
             let classes = Node::Program(checked.program()).filter_map(|node| match *node {
@@ -845,17 +846,14 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
             &[NULL, NULL, members, NULL, NULL],
         ));
 
-        let class = self.string(ZEND_NAME_FQ, line, &name);
-        let method = self.string(0, line, b"bindings");
-        let arguments = self.node(SHARP_AST_ARG_LIST, 0, line, &[]);
-        let table = self.node(SHARP_AST_STATIC_CALL, 0, line, &[class, method, arguments]);
-        statements.push(match tested {
-            Some(tested) => {
-                let tested = self.string(0, line, tested);
-                self.global_call(line, b"Sharp\\Internal\\testModule", &[tested, table])
-            }
-            None => self.node(SHARP_AST_RETURN, 0, line, &[table]),
-        });
+        if let Some(tested) = tested {
+            let class = self.string(ZEND_NAME_FQ, line, &name);
+            let method = self.string(0, line, b"bindings");
+            let arguments = self.node(SHARP_AST_ARG_LIST, 0, line, &[]);
+            let table = self.node(SHARP_AST_STATIC_CALL, 0, line, &[class, method, arguments]);
+            let tested = self.string(0, line, tested);
+            statements.push(self.global_call(line, b"Sharp\\Internal\\testModule", &[tested, table]));
+        }
     }
 
     /// Spec section 32: each test of a class a test file declares runs with the file's module, in PHPUnit's own

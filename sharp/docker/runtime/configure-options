@@ -2,7 +2,7 @@
 set -eu
 
 # Prints the runtime image's ./configure options, one per line, in docker-library's zts order, for
-# frankenphp.Dockerfile's thread-safe engine. The Dockerfile passes them after its own --build and paths, so the line
+# runtime.Dockerfile's thread-safe engine. The Dockerfile passes them after its own --build and paths, so the line
 # the image ships is the one sharp/README.md tells a source build to run. The order keeps php -i's "Configure Command"
 # as docker-library's images print it.
 

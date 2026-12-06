@@ -1,20 +1,23 @@
 ARG BASE_IMAGE=public.ecr.aws/docker/library/debian:trixie
-ARG GOLANG_IMAGE=public.ecr.aws/docker/library/golang:1.27-trixie
 
 # The tools image sharp/docker/tools/Dockerfile builds, which sharp/docker/run builds and tags php-sharp-tools, and
-# base-images.yml's DEVELOPMENT job replaces with --build-context tools=…, the image it builds in the same job.
+# sharp/docker/publish replaces with --build-context tools=…, the image it builds in the same run.
 FROM php-sharp-tools AS tools
 
-FROM ${GOLANG_IMAGE} AS golang
-
 # The files of the tools image's Lean a law proof reads: the .olean, .olean.private, .olean.server, .ir and .ir.sig
-# modules of its lib/lean, 1,465.3 MB of the toolchain's 3,089.7 on #1644. A proof runs none of its programs, so the
-# test target leaves out bin, include, the rest of lib and the .a, .so and .ilean files, which only the law checker's
-# lake build reads.
+# files of each module the law checker's imports reach, which closure.lean lists from LEAN_IMPORTS, the import lines
+# sharp/docker/lean-imports prints. On #1811 that was 9,295 files, 1,477.3 MB, and no law proof read a file outside it.
+# A proof runs none of the toolchain's programs, so the test target keeps no other file. lean runs here from the
+# toolchain's bin, since the lean on PATH is elan's, which names no default toolchain.
 FROM ${BASE_IMAGE} AS lean
+ARG LEAN_IMPORTS
 COPY --from=tools /opt/elan/ /opt/elan/
-RUN find /opt/elan ! -type d ! \( -path '/opt/elan/toolchains/*/lib/lean/*' \( -name '*.olean' -o -name '*.olean.private' \
-      -o -name '*.olean.server' -o -name '*.ir' -o -name '*.ir.sig' \) \) -delete
+COPY closure.lean /tmp/closure.lean
+RUN test -n "$LEAN_IMPORTS" \
+    && printf '%s\n' "$LEAN_IMPORTS" | sed -n 's/^import //p' | grep -v '^Sharp\.' > /tmp/modules \
+    && PATH="$(echo /opt/elan/toolchains/*)/bin:$PATH" lean --run /tmp/closure.lean $(cat /tmp/modules) > /tmp/closure \
+    && LC_ALL=C sort /tmp/closure > /tmp/keep \
+    && find /opt/elan ! -type d | LC_ALL=C sort | LC_ALL=C comm -23 - /tmp/keep | tr '\n' '\0' | xargs -0 rm -f
 
 FROM ${BASE_IMAGE} AS base
 
@@ -76,7 +79,7 @@ FROM base AS build
 
 # The pinned tools: the tools image's PHP-Parser, which sharp/bin/check links where gen_stub.php reads it, its
 # actionlint, which sharp/bin/check workflows runs, and its Lean, as elan's toolchain in ELAN_HOME, where mago finds it,
-# and the Rust ext/sharp/rust-toolchain.toml pins, in
+# and the Rust the repository's rust-toolchain.toml pins, in
 # RUSTUP_HOME, which every cargo of the engine and of sharp/bin/build-mago runs. Every user reads and writes ELAN_HOME,
 # and reads RUSTUP_HOME, so a container run with sharp/docker/run's --user finds both. A Rust pin that moves without
 # this file fails rustup, which can't install the new toolchain into a RUSTUP_HOME the run's user can't write.
@@ -84,7 +87,7 @@ ARG RUST_TOOLCHAIN=1.97.0
 ENV ELAN_HOME=/opt/elan RUSTUP_HOME=/opt/rustup PATH=/opt/actionlint:$PATH
 COPY --from=tools /opt/ /opt/
 RUN "$ELAN_HOME"/toolchains/*/bin/lake --version \
- && rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal \
+ && rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy --component rustfmt \
  && rustup run "$RUST_TOOLCHAIN" cargo --version \
  && chmod -R a+rX,go-w "$RUSTUP_HOME"
 
@@ -92,9 +95,3 @@ RUN "$ELAN_HOME"/toolchains/*/bin/lake --version \
 # so the arm64 build links with that lld too, through the toolchain's gcc-ld wrapper: the mago bin's link took 24.7 s
 # with ld.bfd and 2.4 s with lld, medians of 3 rounds (#1612, #1669).
 ENV CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-Clink-arg=-B$RUSTUP_HOME/toolchains/$RUST_TOOLCHAIN-aarch64-unknown-linux-gnu/lib/rustlib/aarch64-unknown-linux-gnu/bin/gcc-ld -Clink-arg=-fuse-ld=lld"
-
-# sharp/bin/hosts builds FrankenPHP with the Go its v1.13.5 release names, as sharp/docker/runtime/frankenphp.Dockerfile
-# does.
-COPY --from=golang /usr/local/go /usr/local/go
-ENV PATH=/usr/local/go/bin:$PATH \
-    GOTOOLCHAIN=local

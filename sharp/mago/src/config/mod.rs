@@ -905,7 +905,7 @@ impl Configuration {
         for (name, host) in &mut self.extension_hosts {
             host.normalize(name, &extension_host_base).map_err(Error::InvalidExtensionHostConfiguration)?;
         }
-        self.server.normalize().map_err(Error::InvalidServerConfiguration)?;
+        self.server.normalize(&self.source.workspace).map_err(Error::InvalidServerConfiguration)?;
 
         if let Some(b) = self.analyzer.baseline.take() {
             let resolved = if b.is_relative() { self.source.workspace.join(&b) } else { b };
@@ -1096,6 +1096,21 @@ ini = { memory_limit = "2G" }
         .expect_err("a heap hard limit of 0 should fail to load");
 
         assert_eq!(error.to_string(), "server `heap-hard-limit` must be greater than zero");
+    }
+
+    #[test]
+    fn a_certificate_table_without_a_key_path_is_refused() {
+        let (_directory, directory) = folder();
+        let configuration_file = directory.join("mago.toml");
+        write_file(&configuration_file, "[server.certificate]\npath = \"certs/site.pem\"\n");
+
+        let error = Configuration::load(
+            CliOverrides { config: Some(configuration_file), ..Default::default() },
+            Environment::new(),
+        )
+        .expect_err("a certificate table without a key path should fail to load");
+
+        assert!(error.to_string().contains("key-path"), "{error}");
     }
 
     #[test]

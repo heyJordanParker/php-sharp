@@ -49,6 +49,7 @@ jobs:
   VERSION:
     runs-on: ubuntu-24.04
     permissions:
+      actions: read
       contents: read
       pull-requests: read
     outputs:
@@ -685,6 +686,7 @@ jobs:
     runs-on: ubuntu-24.04
     concurrency: composer-${{ github.ref }}
     permissions:
+      actions: read
       contents: write
     env:
       VERSION: ${{ needs.RELEASE.outputs.version }}
@@ -917,7 +919,7 @@ jobs:
     if: ${{ !failure() && !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.RELEASE.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
-      actions: read
+      actions: write
       attestations: write
       contents: write
       id-token: write
@@ -1109,6 +1111,24 @@ jobs:
           subject-name: ghcr.io/heyjordanparker/php-sharp
           subject-digest: ${{ steps.tag.outputs.dev }}
           push-to-registry: true
+      # The daily checks run on the release users install: ASAN in sharp.yml, the fuzz targets and the base images'
+      # copies, each dispatched on master once its newest dispatch on master started over 24 hours ago, as queue.yml
+      # dispatches this workflow. A day with no release runs none of them, since master's tree didn't change. They had a
+      # cron of their own, which GitHub started 7.5 to 25 hours late and later each day, so 12-02 and 12-05 had no run
+      # (#1828).
+      - name: Dispatch the daily checks on master
+        run: |
+          since=$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+          for file in sharp.yml fuzz.yml base-images.yml; do
+            started=$(gh run list --workflow "$file" --event workflow_dispatch --branch master --limit 1 \
+              --json startedAt --jq '.[0].startedAt // ""')
+            if [[ -z $started || $started < "$since" ]]; then
+              echo "$file's newest dispatch on master started ${started:-never}, so it runs on this release."
+              gh workflow run "$file" --ref master
+            else
+              echo "$file ran on master at $started, within 24 hours."
+            fi
+          done
       - name: Write the job's CPU-seconds and peak memory
         if: always()
         uses: ./.github/actions/usage

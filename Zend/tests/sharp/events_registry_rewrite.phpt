@@ -24,7 +24,7 @@ $root = container_project('events-registry-rewrite', [
 
         SHARP,
 ]);
-$table = "$root/.sharp/current/registry.json";
+$table = newest_generation($root) . "/registry.json";
 
 php_cli_server_start(
     'require ' . var_export(__DIR__ . '/Container.inc', true) . '; container_load(' . var_export($root, true) . ');'

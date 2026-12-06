@@ -1,6 +1,7 @@
 //! php-http on the PHP# suite's front controller, Zend/tests/sharp/HttpServer/Front.sharp, which sharp/bin/test compiles
-//! before it runs these, over real HTTP/1.1. `PHP_HTTP` names the php-http binary under test. Each request's `do`
-//! parameter names what the front controller does, and its scoped Visit writes "disposed" as the request's scope ends.
+//! before it runs these, over real HTTP/1.1, and over HTTPS on projects of their own. `PHP_HTTP` names the php-http
+//! binary under test. Each request's `do` parameter names what the front controller does, and its scoped Visit writes
+//! "disposed" as the request's scope ends.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -8,6 +9,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
+
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, ServerName};
 
 /// A php-http process, stopped when the test ends, and what it wrote to stderr so far.
 struct Server {
@@ -68,7 +72,8 @@ impl Server {
         });
         let line = receiver.recv_timeout(Duration::from_secs(30)).expect("php-http printed its address within 30 s");
         let line = line.expect("php-http's standard output");
-        let address = line.trim_end().strip_prefix("Now listening on: http://");
+        let url = line.trim_end().strip_prefix("Now listening on: ");
+        let address = url.and_then(|url| url.split_once("://")).map(|(_, address)| address);
         server.address =
             address.unwrap_or_else(|| panic!("php-http's first line names its address: {line:?}")).to_owned();
         server
@@ -116,7 +121,13 @@ impl Drop for Server {
     }
 }
 
-fn request(stream: &mut TcpStream, method: &str, target: &str, headers: &[(&str, &str)], body: &[u8]) -> Reply {
+fn request(
+    stream: &mut (impl Read + Write),
+    method: &str,
+    target: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> Reply {
     let mut text = format!("{method} {target} HTTP/1.1\r\nHost: localhost\r\n");
     for (name, value) in headers {
         text.push_str(&format!("{name}: {value}\r\n"));
@@ -230,7 +241,7 @@ impl Project {
         std::fs::create_dir_all(&root).expect("the project's folder");
         let project = Self { root: root.canonicalize().expect("the project's folder") };
         let package = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../sharp/composer"));
-        for folder in ["library", ".sharp/current/library"] {
+        for folder in ["library", ".sharp/generations/1/library"] {
             copy_folder(&package.join(folder), &project.root.join(LIBRARY).join(folder));
         }
         for file in [".sharp/library.codex", "autoload.php", "native.php"] {
@@ -480,6 +491,87 @@ fn project_serving_with(name: &str, server: &str) -> Project {
     project
 }
 
+/// A project whose front controller's `main` runs `statement`, compiled with `server`, the `[server]` table of its
+/// mago.toml.
+fn project_running(name: &str, statement: &str, server: &str) -> Project {
+    let index = format!(
+        "namespace App;\n\nimport Sharp.IO.Console;\n\npublic class Index\n{{\n    \
+         public Index(private Console console) {{ }}\n\n    \
+         public void main()\n    {{\n        {statement}\n    }}\n}}\n"
+    );
+    let project = Project::new(name, &[("app/Index.sharp", &index)]);
+    project.write("mago.toml", &format!("[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[server]\n{server}"));
+    project.compile();
+    project
+}
+
+/// The test certificate, for 127.0.0.1 and localhost until 2126, and its key.
+const CERTIFICATE: &str = include_str!("fixtures/site.pem");
+const KEY: &str = include_str!("fixtures/site.key");
+
+/// A project whose front controller's `main` runs `statement`, served over HTTPS with the test certificate, which its
+/// `[server.certificate]` names by paths relative to the project.
+fn https_project(name: &str, statement: &str) -> Project {
+    let project = project_running(
+        name,
+        statement,
+        "[server.certificate]\npath = \"certs/site.pem\"\nkey-path = \"certs/site.key\"\n",
+    );
+    project.write("certs/site.pem", CERTIFICATE);
+    project.write("certs/site.key", KEY);
+    project
+}
+
+/// A TLS connection to `server` that trusts the test certificate alone, for 127.0.0.1.
+fn tls_connection(server: &Server) -> rustls::StreamOwned<rustls::ClientConnection, TcpStream> {
+    let mut roots = rustls::RootCertStore::empty();
+    for certificate in CertificateDer::pem_slice_iter(CERTIFICATE.as_bytes()) {
+        roots.add(certificate.expect("the test certificate")).expect("the test certificate is trusted");
+    }
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .expect("TLS 1.2 and 1.3")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let name = ServerName::try_from("127.0.0.1").expect("an IP address");
+    let client = rustls::ClientConnection::new(Arc::new(config), name).expect("a TLS client");
+    rustls::StreamOwned::new(client, server.connection())
+}
+
+#[test]
+fn an_https_request_is_served_with_the_configured_certificate() {
+    let project = https_project("https", "this.console.write(\"Hello\");");
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+
+    let reply = request(&mut tls_connection(&server), "GET", "/", &[], &[]);
+
+    assert_eq!((reply.status, reply.body.as_str()), (200, "Hello"));
+}
+
+#[test]
+fn a_plain_request_to_an_https_endpoint_gets_no_response() {
+    let project = https_project("https-plain", "this.console.write(\"Hello\");");
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    let mut stream = server.connection();
+
+    stream.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n").expect("the request is sent");
+    let mut received = Vec::new();
+    let _ = stream.read_to_end(&mut received);
+
+    assert!(!received.starts_with(b"HTTP/"), "{}", String::from_utf8_lossy(&received));
+}
+
+#[test]
+fn a_large_response_over_https_arrives_whole() {
+    let project = https_project("https-large", "this.console.write(\"\".padEnd(10000000, \"0123456789\"));");
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+
+    let reply = request(&mut tls_connection(&server), "GET", "/", &[], &[]);
+
+    assert_eq!(reply.status, 200);
+    assert!(reply.body == "0123456789".repeat(1_000_000), "a body of {} bytes", reply.body.len());
+}
+
 #[test]
 fn a_server_table_sets_the_limits_php_http_serves_with() {
     let project = project_serving_with("request-line", "max-request-line-size = 100\n");
@@ -515,6 +607,76 @@ fn a_request_past_its_timeout_answers_504() {
     assert_eq!(replies, [(504, ""), (200, "Hello")]);
 }
 
+/// A front controller that answers "Hello", and with `?sleep` first waits 3 s in PHP's `usleep`, one call no opcode
+/// interrupts.
+const SLEEPING: &str = r#"namespace App;
+
+import Sharp.Interop.Import;
+import Sharp.Interop.PhpGlobals;
+import Sharp.Interop.Superglobal;
+import Sharp.IO.Console;
+
+public class Index
+{
+    public Index(private Console console, private PhpGlobals globals) { }
+
+    public void main()
+    {
+        if (this.globals.read(Superglobal.Get, "sleep") is string) {
+            Index.pause(3000000);
+        }
+        this.console.write("Hello");
+    }
+
+    [Import("usleep")]
+    private static void pause(int microseconds);
+}
+"#;
+
+/// How long a reply to a request blocked past its 1 s limit may take: the limit and two heartbeat periods of 1 s, since
+/// the heartbeat looks at each request once a period, and so ends it up to one beat past the limit. A reply any later
+/// fails the connection's read.
+const BLOCKED_READ: Duration = Duration::from_secs(3);
+
+/// A project whose front controller is SLEEPING, compiled with `request-timeout = 1`, served on one connection whose
+/// reads wait [`BLOCKED_READ`].
+fn serving_blocked(name: &str) -> (Project, Server, TcpStream) {
+    let project = Project::new(name, &[("app/Index.sharp", SLEEPING)]);
+    project
+        .write("mago.toml", "[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[server]\nrequest-timeout = 1\n");
+    project.compile();
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    let stream = server.connection();
+    stream.set_read_timeout(Some(BLOCKED_READ)).expect("a read timeout");
+
+    (project, server, stream)
+}
+
+#[test]
+fn a_request_blocked_past_request_timeout_answers_504_at_the_limit() {
+    let (_project, server, mut stream) = serving_blocked("request-timeout-blocked");
+
+    let blocked = request(&mut stream, "GET", "/?sleep", &[], &[]);
+    let next = request(&mut stream, "GET", "/", &[], &[]);
+
+    assert_eq!((blocked.status, next.status, next.body.as_str()), (504, 200, "Hello"));
+    assert!(
+        server.writes_to_stderr("Maximum execution time of 1 second exceeded"),
+        "{}",
+        server.stderr.lock().expect("the stderr buffer")
+    );
+}
+
+#[test]
+fn each_request_blocked_past_request_timeout_answers_504() {
+    let (_project, _server, mut stream) = serving_blocked("request-timeout-blocked-each");
+
+    let statuses: Vec<u16> = (0..3).map(|_| request(&mut stream, "GET", "/?sleep", &[], &[]).status).collect();
+    let next = request(&mut stream, "GET", "/", &[], &[]);
+
+    assert_eq!((statuses, next.status, next.body.as_str()), (vec![504, 504, 504], 200, "Hello"));
+}
+
 #[test]
 fn set_time_limit_changes_nothing_in_php_http() {
     let project = project_serving_with("time-limit", "");
@@ -537,10 +699,16 @@ fn a_server_started_after_an_edit_that_does_not_compile_serves_the_last_good_bui
     assert_eq!((served.status, served.body.as_str()), (200, "Hello from Index"));
 }
 
+/// A class no front controller loads, which a program runs through its `main`.
+const UNRELATED: &str = "namespace App;\n\npublic class Unrelated\n{\n    public void main() { }\n}\n";
+
 #[test]
-fn a_refused_compile_keeps_php_http_serving_the_last_good_build() {
+fn a_compile_that_refuses_one_file_still_serves_every_other_files_change() {
     let index = greeting_index("Hello from Index");
-    let project = Project::new("refused-compile", &[("app/Greets.sharp", GREETS), ("app/Index.sharp", &index)]);
+    let project = Project::new(
+        "refused-elsewhere",
+        &[("app/Greets.sharp", GREETS), ("app/Index.sharp", &index), ("app/Unrelated.sharp", UNRELATED)],
+    );
     let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
     let served = || {
         let reply = server.get("/", &[]);
@@ -548,15 +716,33 @@ fn a_refused_compile_keeps_php_http_serving_the_last_good_build() {
     };
     let before = served();
 
-    project.write("app/Index.sharp", &index.replace("\"Hello from Index\";", "\"Hello from Index\" +;"));
-    project.compile_refused();
-    let refused = within_two_seconds(served, |reply| reply.0 != 200);
+    project.write("app/Unrelated.sharp", &UNRELATED.replace("public void main() { }", "public int main() => \"one\";"));
     project.write("app/Index.sharp", &greeting_index("Hello again"));
-    project.compile();
-    let fixed = within_two_seconds(served, |reply| reply.1 == "Hello again");
+    project.compile_refused();
+    let after = within_two_seconds(served, |reply| reply.1 == "Hello again");
 
     assert_eq!(before, (200, "Hello from Index".to_owned()));
-    assert_eq!(refused, (200, "Hello from Index".to_owned()));
+    assert_eq!(after, (200, "Hello again".to_owned()));
+}
+
+#[test]
+fn a_request_that_loads_a_refused_file_answers_500_until_it_compiles() {
+    let index = greeting_index("Hello from Index");
+    let project = Project::new("refused-index", &[("app/Greets.sharp", GREETS), ("app/Index.sharp", &index)]);
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    let served = || {
+        let reply = server.get("/", &[]);
+        (reply.status, reply.body)
+    };
+
+    project.write("app/Index.sharp", &index.replace("\"Hello from Index\";", "\"Hello from Index\" +;"));
+    project.compile_refused();
+    let refused = within_two_seconds(served, |reply| reply.0 == 500);
+    project.write("app/Index.sharp", &greeting_index("Hello again"));
+    project.compile();
+    let fixed = within_two_seconds(served, |reply| reply.0 == 200);
+
+    assert_eq!(refused.0, 500);
     assert_eq!(fixed, (200, "Hello again".to_owned()));
 }
 
@@ -627,6 +813,33 @@ fn a_scoped_service_is_built_once_per_request_and_disposed_as_it_ends() {
     for reply in replies {
         assert_eq!(reply.body, "shared: true, disposed before: false\ndisposed\n");
     }
+}
+
+/// More requests than workers make some worker serve a second, whose count goes on from its first.
+fn counts_on_across_a_workers_requests(action: &str) {
+    let server = Server::start();
+    let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+
+    let bodies: Vec<String> = (0..=workers).map(|_| server.get(&format!("/?do={action}"), &[]).body).collect();
+
+    let counts: Vec<u32> = bodies
+        .iter()
+        .map(|body| {
+            let count = body.strip_prefix(&format!("{action}: ")).and_then(|rest| rest.strip_suffix("\ndisposed\n"));
+            count.and_then(|count| count.parse().ok()).unwrap_or_else(|| panic!("{action}: {body:?}"))
+        })
+        .collect();
+    assert!(counts.iter().any(|count| *count > 1), "{action}: {counts:?}");
+}
+
+#[test]
+fn a_singleton_counts_on_across_a_workers_requests() {
+    counts_on_across_a_workers_requests("singleton");
+}
+
+#[test]
+fn a_static_counts_on_across_a_workers_requests() {
+    counts_on_across_a_workers_requests("static");
 }
 
 #[test]
@@ -830,6 +1043,43 @@ fn a_flush_sends_what_the_app_wrote_before_the_request_ends() {
     assert!(ended - first_arrived >= Duration::from_millis(900), "{:?} between them", ended - first_arrived);
 }
 
+/// The longest a finished response may take to reach the client, far below the 2 s its request runs on after it.
+const FINISHED_READ: Duration = Duration::from_millis(500);
+
+/// A GET of the front controller's `finish`, which writes "body", calls `fastcgi_finish_request()`, then sleeps 2 s: the
+/// whole response arrives within FINISHED_READ, while the request runs on, and the connection answers its next request.
+#[test]
+fn a_finished_response_reaches_the_client_before_the_request_ends() {
+    let server = Server::start();
+    let mut stream = server.connection();
+    stream.set_read_timeout(Some(FINISHED_READ)).expect("a read timeout");
+
+    let finished = request(&mut stream, "GET", "/?do=finish", &[], &[]);
+    stream.set_read_timeout(Some(Duration::from_secs(60))).expect("a read timeout");
+    let next = request(&mut stream, "GET", "/?do=port", &[], &[]);
+
+    assert_eq!((finished.status, finished.body.as_str()), (200, "body"));
+    assert_eq!(next.status, 200);
+    assert!(next.body.starts_with("port: "), "{next:?}");
+}
+
+/// A GET of the front controller's `finish-twice`, which writes "body", calls `fastcgi_finish_request()`, writes
+/// "later", calls it again, and writes both results to stderr: the response holds what it wrote before the first call
+/// alone, the first call returns true, and the second false.
+#[test]
+fn a_second_finish_returns_false_and_later_writes_are_dropped() {
+    let server = Server::start();
+
+    let reply = server.get("/?do=finish-twice", &[]);
+
+    assert_eq!((reply.status, reply.body.as_str()), (200, "body"));
+    assert!(
+        server.writes_to_stderr("finished: true, then false"),
+        "{}",
+        server.stderr.lock().expect("the stderr buffer")
+    );
+}
+
 /// A response far larger than the socket's send buffer, read 64 KiB at a time, arrives whole and in order.
 #[test]
 fn a_response_larger_than_the_socket_buffer_reaches_a_slow_reader_whole() {
@@ -918,6 +1168,45 @@ fn pipelined_requests_are_answered_in_order() {
 
     assert!(first.body.starts_with("name: one\n"), "{}", first.body);
     assert!(second.body.starts_with("name: two\n"), "{}", second.body);
+}
+
+/// With every other worker held by a `finish` request, the first connection sends a `stream` request, which runs 1 s,
+/// and its next request in one write. The second connection sends its request once the stream's head arrives, so it
+/// waits while its request is ready, and the free worker serves it before the first connection's second request: each
+/// is a `settings` request, which prints how many requests the worker that ran it has served.
+#[test]
+fn a_connection_with_its_next_request_waiting_lets_another_connection_go_first() {
+    let server = Server::start();
+    let mut second = server.connection();
+    let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let busy: Vec<_> = (1..workers)
+        .map(|_| {
+            let mut stream = server.connection();
+            let finished = request(&mut stream, "GET", "/?do=finish", &[], &[]);
+            assert_eq!(finished.body, "body");
+            stream
+        })
+        .collect();
+    let mut first = send(
+        &server,
+        b"GET /?do=stream HTTP/1.1\r\nHost: localhost\r\n\r\nGET /?do=settings HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    let (status, _) = read_head(&mut first);
+    assert_eq!(status, 200);
+    second.write_all(b"GET /?do=settings HTTP/1.1\r\nHost: localhost\r\n\r\n").expect("sent");
+
+    while read_chunk(&mut first).is_some() {}
+    let first_next = read_reply(&mut first).body;
+    let second_reply = read_reply(&mut BufReader::new(second)).body;
+    drop(busy);
+
+    let visit = |body: &str| -> u32 {
+        body.strip_prefix("visit ").and_then(|rest| rest.split(':').next()?.parse().ok()).expect("a visit count")
+    };
+    assert!(
+        visit(&second_reply) < visit(&first_next),
+        "the first connection's second request ran first: {first_next:?}, then {second_reply:?}"
+    );
 }
 
 #[test]
@@ -1232,4 +1521,69 @@ fn sigterm_finishes_the_request_in_flight() {
     assert_eq!(status, 200);
     assert_eq!(String::from_utf8(body).expect("UTF-8"), "first\nsecond\ndisposed\n");
     assert_eq!(exited.expect("php-http's status").code(), Some(0));
+}
+
+/// The PHP functions DRAINING calls.
+const DRAINING_PHP: &str = "namespace App;\n\nimport Sharp.Interop.Import;\n\ninternal static class Php\n{\n    \
+                            [Import(\"flush\")]\n    internal static void flush();\n\n    \
+                            [Import(\"sleep\")]\n    internal static int sleep(int seconds);\n}\n";
+
+/// A front controller that writes and flushes "first", sleeps 2 s, or 5 s with `?long`, then writes "second".
+const DRAINING: &str = r#"namespace App;
+
+import Sharp.Interop.PhpGlobals;
+import Sharp.Interop.Superglobal;
+import Sharp.IO.Console;
+
+public class Index
+{
+    public Index(private Console console, private PhpGlobals globals) { }
+
+    public void main()
+    {
+        this.console.write("first\n");
+        Php.flush();
+        Php.sleep(this.globals.read(Superglobal.Get, "long") is string ? 5 : 2);
+        this.console.write("second\n");
+    }
+}
+"#;
+
+/// With `shutdown-timeout = 3`, SIGTERM once a request's first chunk arrives: a request that sleeps 2 s more arrives
+/// whole and php-http exits 0, and one that sleeps 5 s more is cut, its last chunk never sent, and php-http exits 1.
+#[test]
+fn sigterm_waits_its_shutdown_timeout_for_a_request_in_flight() {
+    let project = Project::new("shutdown-timeout", &[("app/Php.sharp", DRAINING_PHP), ("app/Index.sharp", DRAINING)]);
+    project
+        .write("mago.toml", "[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[server]\nshutdown-timeout = 3\n");
+    project.compile();
+
+    for (target, code) in [("/", 0), ("/?long", 1)] {
+        let mut server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+        let mut reader = send(&server, format!("GET {target} HTTP/1.1\r\nHost: localhost\r\n\r\n").as_bytes());
+        let (status, _) = read_head(&mut reader);
+        let first = read_chunk(&mut reader).expect("the first chunk");
+
+        let pid = server.child.id().to_string();
+        let killed = Command::new("kill").args(["-TERM", &pid]).status().expect("kill runs");
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(server.child.wait());
+            server
+        });
+        let mut after = Vec::new();
+        let _ = reader.read_to_end(&mut after);
+        let exited = receiver.recv_timeout(Duration::from_secs(60)).expect("php-http exits within 60 s of SIGTERM");
+
+        let after = String::from_utf8(after).expect("UTF-8");
+        assert!(killed.success());
+        assert_eq!((status, String::from_utf8(first).expect("UTF-8").as_str()), (200, "first\n"), "{target}");
+        let finished = code == 0;
+        assert_eq!(
+            (after.contains("second"), after.ends_with("0\r\n\r\n")),
+            (finished, finished),
+            "{target}: {after:?}"
+        );
+        assert_eq!(exited.expect("php-http's status").code(), Some(code), "{target}");
+    }
 }

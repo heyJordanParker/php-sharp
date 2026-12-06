@@ -173,8 +173,7 @@ $calls = [
     },
 ];
 
-// FrankenPHP's php-cli puts its own name before the script's in $argv.
-$names = array_slice($argv, array_search($_SERVER['SCRIPT_FILENAME'], $argv, true) + 1);
+$names = array_slice($argv, 1);
 if ($names === []) {
     fwrite(STDERR, "usage: sharp/bin/php-extensions <extension>...\n");
     exit(2);

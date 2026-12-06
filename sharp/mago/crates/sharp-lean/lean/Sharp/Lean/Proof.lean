@@ -332,12 +332,11 @@ elab_rules : tactic
       setGoals [case]
       report index conditions.getElems outcome split
 
-/-- Closes the case `index` of a body with the automatic steps and the laws of the facts in scope: on the claim as the
-facts state it, else with each definition the claim calls unfolded once, else with those definitions as `simp` rewrites,
-else with every definition they reach that does not recurse as a `simp` rewrite too, as a law without a body reads
-them, so a case that knows `role = Owner` reads what `role.level()` computes through the methods it calls. A rewrite of
-a recursive definition reads a call on a value its equation matches, as `total (first :: rest)`, and keeps a call on any
-other value, as `total b`, as the facts state it. -/
+/-- Closes the case `index` of a body with the automatic steps and the laws of the facts in scope, with each definition
+the claim calls and every definition they reach that does not recurse as a `simp` rewrite, as a law without a body
+reads them, so a case that knows `role = Owner` reads what `role.level()` computes through the methods it calls. A
+rewrite of a recursive definition reads a call on a value its equation matches, as `total (first :: rest)`, and keeps
+a call on any other value, as `total b`, as the facts state it. -/
 syntax "sharp_close " num " [" ident,* "]" : tactic
 
 elab_rules : tactic
@@ -346,11 +345,7 @@ elab_rules : tactic
     let reaching ← (← reached #[← getMainTarget]).filterM fun definition => do
       return !definitions.contains definition && !(← isRecursiveDefinition definition)
     let laws ← lawsInScope
-    let unfolded : TacticM Unit := do
-      for definition in definitions do unfoldOnce definition
-      auto laws
-    let outcome ← withinCaseBudget <| firstClosing ([auto laws, unfolded, auto (definitions ++ laws)] ++
-      if reaching.isEmpty then [] else [auto (definitions ++ reaching ++ laws)])
+    let outcome ← withinCaseBudget <| firstClosing [auto (definitions ++ reaching ++ laws)]
     unless outcome == .closed do report index conditions.getElems outcome
 
 /-- Proves the condition of the law the call `index` calls, and the precondition each value the call passes keeps, with

@@ -62,7 +62,6 @@ use crate::utils::names::display_sharp_type;
 use crate::utils::names::display_value_type;
 use crate::utils::names::display_variable_name;
 use crate::utils::names::member_namespace;
-use crate::utils::names::namespace_member;
 use crate::visibility::report_private_self_member;
 use mago_names::short_name;
 
@@ -371,7 +370,7 @@ fn report_full_name_from(
     // `written_parts` counts the parts of `full_name` the code writes: one in `Pdf.render` after `import Vendor.Pdf;`.
     for (written_parts, (index, name)) in (1..).zip(names.iter().enumerate().rev()) {
         let member = [full_name.as_slice(), b"\\", name.value].concat();
-        let reached = namespace_member(context.codebase, word(&full_name), word(name.value));
+        let reached = context.codebase.namespace_member(word(&full_name), word(name.value));
         let reaches_function = context.codebase.function_exists(reached);
         if written_parts == 1
             && index == 0
