@@ -4947,16 +4947,24 @@ fn a_compile_of_the_standard_library_s_package_with_nothing_to_do_succeeds() {
 #[test]
 fn an_edit_to_a_struct_constructor_refuses_a_file_that_calls_it() {
     let settings = |style: &str| {
-        format!("namespace App;\n\ninternal struct Settings\n{{\n    internal Settings(internal {style}? style {{ get; }} = null,) {{ }}\n}}\n")
+        format!(
+            "namespace App;\n\ninternal struct Settings\n{{\n    internal Settings(internal {style}? style {{ get; }} = null,) {{ }}\n}}\n"
+        )
     };
     let directory = library_project(&[
         ("app/Settings.sharp", &settings("string")),
-        ("app/Style.sharp", "namespace App;\n\ninternal enum Style : string\n{\n    case Plain = \"plain\";\n    case Glass = \"glass\";\n}\n"),
+        (
+            "app/Style.sharp",
+            "namespace App;\n\ninternal enum Style : string\n{\n    case Plain = \"plain\";\n    case Glass = \"glass\";\n}\n",
+        ),
         (
             "app/Look.sharp",
             "namespace App;\n\n[Attribute(Attribute.TARGET_CLASS)]\ninternal final class Look\n{\n    internal Look(internal Settings? settings { get; } = null) { }\n}\n",
         ),
-        ("app/Card.sharp", "namespace App;\n\n[Look(settings: new Settings(style: \"glass\"))]\npublic final class Card\n{\n}\n"),
+        (
+            "app/Card.sharp",
+            "namespace App;\n\n[Look(settings: new Settings(style: \"glass\"))]\npublic final class Card\n{\n}\n",
+        ),
     ]);
     let root = directory.path();
     compile_succeeds(root);
