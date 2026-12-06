@@ -395,7 +395,8 @@ jobs:
       actions: write
       contents: write
     steps:
-      # As BUILD_LINUX's checkout explains, for the engine alone.
+      # As BUILD_LINUX's checkout explains, for the engine alone. The engine's sharp crate, in ext/sharp, builds Mago's
+      # objects crate, which reads and writes the generations of a .sharp folder.
       - name: git checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -409,6 +410,7 @@ jobs:
             /sharp/engine-deps/libzip-1.11.2.tar.xz
             /sharp/engine-deps/onig-6.9.10.tar.gz
             /sharp/mago/Cargo.toml
+            /sharp/mago/crates/objects/
             /buildconf
             /configure.ac
             /win32/build/config.w32.h.in
