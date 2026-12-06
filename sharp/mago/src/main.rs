@@ -40,6 +40,9 @@ fn reset_sigpipe() {}
 /// All errors are logged using the [`tracing`] framework with full error context before
 /// exiting with exit code 2.
 pub fn main() -> ExitCode {
+    // SAFETY: no other thread exists yet, so nothing reads the environment while it changes. The engine linked into
+    // mago runs its hosts in this process, so they see the compile they run inside, as every process mago starts does.
+    unsafe { std::env::set_var("SHARP_COMPILING", "1") };
     // Captured before anything else so the elapsed counter spans the whole
     // process lifetime. The logger isn't initialized yet, so the eventual
     // trace event is emitted from inside `run` once tracing is wired up;

@@ -8005,7 +8005,7 @@ sharp.compile_command = "vendor/bin/mago --no-version-check --no-extensions comp
 - **`--no-extensions` leaves the extension hosts' rules out of the compile a request waits for.** They run in `mago analyze` and in CI.
 
 - **`mago analyze` of the whole project compiles it before it analyzes with the hosts.** It writes the `.sharp` folder as `mago --no-extensions compile` writes it, laws proven, and the hosts' folder, from one analysis without the hosts and one lowering, then analyzes with the hosts and reports each issue of both once. So a save needs `mago analyze` alone. A `mago analyze` of named files, of staged files or of standard input, or with `--scan-only`, compiles only the hosts' folder.
-- **A compile never starts another.** The command runs with `SHARP_COMPILING=1`, and so does every process `mago` starts. A process that has it set never runs the command.
+- **A compile never starts another.** The command runs with `SHARP_COMPILING=1`, and so do `mago` itself and every process it starts. A process that has it set never runs the command and never waits for a compile.
 - **A command that fails adds how it ended to the refusal,** with its last lines of stderr:
 
 ```text

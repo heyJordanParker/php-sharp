@@ -1706,10 +1706,15 @@ static bool sharp_lock_compiles(const char *path, size_t root_length)
 
 /* Waits while a compile of the project whose root is the first root_length bytes of path holds .sharp/write.lock, which
  * every mago compile holds while it writes the folder, then lets go of the generation the request reads, so the request
- * reads the one that compile published. Returns false, waiting for nothing, when no compile ever made the lock or the
- * request ends while it waits. */
+ * reads the one that compile published. Returns false, waiting for nothing, when no compile ever made the lock, the
+ * request ends while it waits, or the process runs inside a compile, as mago and every process it starts do, since the
+ * compile that holds the lock is its own. */
 static bool sharp_wait_for_compile(const char *path, size_t root_length)
 {
+	if (getenv(SHARP_COMPILING)) {
+		return false;
+	}
+
 	zend_string *lock = zend_strpprintf(0, "%.*s/" SHARP_COMPILED_FOLDER "/" SHARP_WRITE_LOCK, (int) root_length, path);
 	int fd = open(ZSTR_VAL(lock), O_RDONLY | O_CLOEXEC);
 
