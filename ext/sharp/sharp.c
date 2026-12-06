@@ -15626,19 +15626,20 @@ static bool sharp_listener_table_stale(const char *path, size_t root_length, con
 }
 
 /* The compiled folder the request reads the root, the first root_length bytes of path, from, as sharp_compiled_folder
- * gives it with ref, and the path of its registry, by which the request keeps the registry, or NULL when the project has
- * no generation. */
+ * gives it with ref, and the path of its registry, by which the request keeps the registry. A project with no
+ * generation has no compiled folder, NULL, and its registry's path is the root's .sharp/registry.json. */
 static zend_string *sharp_listener_table_path(const char *path, size_t root_length, zend_string **folder, bool *ref)
 {
 	*folder = sharp_compiled_folder(path, strlen(path), root_length, NULL, ref);
 
 	return *folder ? zend_string_concat2(ZSTR_VAL(*folder), ZSTR_LEN(*folder), "/" SHARP_LISTENERS,
-		sizeof("/" SHARP_LISTENERS) - 1) : NULL;
+		sizeof("/" SHARP_LISTENERS) - 1)
+		: zend_string_concat2(path, root_length, "/" SHARP_LISTENER_TABLE, sizeof("/" SHARP_LISTENER_TABLE) - 1);
 }
 
 /* Reads into table the registry of the root, the first root_length bytes of path, from the compiled folder the request
- * reads it from, as sharp_read_listener_table reads it, and gives table_path its path there, or NULL when the project
- * has no generation. */
+ * reads it from, as sharp_read_listener_table reads it, and gives table_path its path. A project with no generation
+ * has no registry to read, and table stays undefined. */
 static void sharp_read_listener_table_of(const char *path, size_t root_length, zend_string **table_path, zval *table)
 {
 	zend_string *folder;
@@ -15649,7 +15650,7 @@ static void sharp_read_listener_table_of(const char *path, size_t root_length, z
 	}
 	*table_path = sharp_listener_table_path(path, root_length, &folder, &ref);
 	ZVAL_UNDEF(table);
-	if (*table_path) {
+	if (folder) {
 		sharp_read_listener_table(folder, ref, *table_path, table);
 		zend_string_release(folder);
 	}
@@ -15663,7 +15664,7 @@ static void sharp_read_listener_table_of(const char *path, size_t root_length, z
 static HashTable *sharp_listener_table(const char *path, size_t root_length)
 {
 	zend_string *folder, *table_path = sharp_listener_table_path(path, root_length, &folder, &(bool) {false});
-	zval *known = table_path ? zend_hash_find(&SHARP_G(listener_tables), table_path) : NULL;
+	zval *known = zend_hash_find(&SHARP_G(listener_tables), table_path);
 	zval table;
 
 	if (folder) {
