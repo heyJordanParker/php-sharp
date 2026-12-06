@@ -1187,7 +1187,7 @@ fn pipelined_requests_are_answered_in_order() {
 /// With every other worker held by a `finish` request, the first connection sends a `stream` request, which runs 1 s,
 /// and its next request in one write. The second connection sends its request once the stream's head arrives, so it
 /// waits while its request is ready, and the free worker serves it before the first connection's second request: each
-/// is a `settings` request, which prints how many requests the worker that ran it has served.
+/// is a `now` request, which prints the monotonic clock every worker reads, at the request's start.
 #[test]
 fn a_connection_with_its_next_request_waiting_lets_another_connection_go_first() {
     let server = Server::start();
@@ -1203,22 +1203,24 @@ fn a_connection_with_its_next_request_waiting_lets_another_connection_go_first()
         .collect();
     let mut first = send(
         &server,
-        b"GET /?do=stream HTTP/1.1\r\nHost: localhost\r\n\r\nGET /?do=settings HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        b"GET /?do=stream HTTP/1.1\r\nHost: localhost\r\n\r\nGET /?do=now HTTP/1.1\r\nHost: localhost\r\n\r\n",
     );
     let (status, _) = read_head(&mut first);
     assert_eq!(status, 200);
-    second.write_all(b"GET /?do=settings HTTP/1.1\r\nHost: localhost\r\n\r\n").expect("sent");
+    second.write_all(b"GET /?do=now HTTP/1.1\r\nHost: localhost\r\n\r\n").expect("sent");
 
     while read_chunk(&mut first).is_some() {}
     let first_next = read_reply(&mut first).body;
     let second_reply = read_reply(&mut BufReader::new(second)).body;
     drop(busy);
 
-    let visit = |body: &str| -> u32 {
-        body.strip_prefix("visit ").and_then(|rest| rest.split(':').next()?.parse().ok()).expect("a visit count")
+    let now = |body: &str| -> u64 {
+        body.strip_prefix("now ")
+            .and_then(|rest| rest.split("disposed").next()?.parse().ok())
+            .unwrap_or_else(|| panic!("no clock reading: {body:?}"))
     };
     assert!(
-        visit(&second_reply) < visit(&first_next),
+        now(&second_reply) < now(&first_next),
         "the first connection's second request ran first: {first_next:?}, then {second_reply:?}"
     );
 }

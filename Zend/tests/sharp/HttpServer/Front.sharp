@@ -6,6 +6,7 @@ import Sharp.Interop.Superglobal;
 import Sharp.IO.Console;
 import Sharp.System.ExitCode;
 import Sharp.System.Process;
+import Sharp.Time.Clock;
 
 extern Shutdowns uses any;
 
@@ -20,7 +21,8 @@ public class Front
         private Process process,
         private Visit visit,
         private Page page,
-        private Counter counter
+        private Counter counter,
+        private Clock clock
     ) { }
 
     public void main()
@@ -117,6 +119,8 @@ public class Front
             this.console.write(`visit ${visit}: precision ${this.text(Php.setting("precision"))}, timezone ${this.text(Php.setting("date.timezone"))}`);
             Php.set("precision", "5");
             Php.set("date.timezone", "Asia/Tokyo");
+        } else if (action == "now") {
+            this.console.write(`now ${this.clock.timestamp()}`);
         } else if (action == "silence") {
             this.console.write(Words.read("/no/such/file") ?? "missing");
         } else if (action == "level") {
