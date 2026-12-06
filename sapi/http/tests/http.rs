@@ -1362,6 +1362,39 @@ fn pipelined_requests_are_answered_in_order() {
     assert!(second.body.starts_with("name: two\n"), "{}", second.body);
 }
 
+/// Two keep-alive connections are each served once, and stay idle 50 ms, so every worker parks. Then one sends a
+/// `stream` request, which writes a chunk, runs 1 s of PHP and writes its second, and the other sends a `now` request
+/// once the stream's first chunk arrives: its answer comes while the stream's second chunk has not.
+#[test]
+fn a_request_is_read_while_another_connection_runs_php() {
+    let server = Server::start();
+    let mut streaming = server.connection();
+    let mut other = server.connection();
+    assert_eq!(request(&mut streaming, "GET", "/?do=show&name=one", &[], &[]).status, 200);
+    assert_eq!(request(&mut other, "GET", "/?do=show&name=two", &[], &[]).status, 200);
+    let idle = Instant::now() + Duration::from_millis(50);
+    while let Some(left) = idle.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()) {
+        std::thread::park_timeout(left);
+    }
+
+    streaming.write_all(b"GET /?do=stream HTTP/1.1\r\nHost: localhost\r\n\r\n").expect("sent");
+    let mut stream = BufReader::new(streaming);
+    let (status, _) = read_head(&mut stream);
+    let first = read_chunk(&mut stream);
+    let answer = request(&mut other, "GET", "/?do=now", &[], &[]);
+    stream.get_ref().set_nonblocking(true).expect("a nonblocking read");
+    let second = stream.fill_buf().map(|pending| pending.len());
+    stream.get_ref().set_nonblocking(false).expect("a blocking read");
+
+    assert_eq!(status, 200);
+    assert_eq!(first.as_deref(), Some(&b"first\n"[..]));
+    assert!(answer.body.starts_with("now "), "{answer:?}");
+    assert!(
+        matches!(&second, Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
+        "the stream's second chunk came first: {second:?}"
+    );
+}
+
 /// With every other worker running a `hold` request, the first connection sends a `stream` request, which runs 1 s,
 /// and its next request in one write. The second connection sends its request once the stream's head arrives, so it
 /// waits while its request is ready, and the free worker serves it before the first connection's second request: each
