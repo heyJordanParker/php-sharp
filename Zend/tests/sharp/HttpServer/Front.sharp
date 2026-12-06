@@ -77,7 +77,7 @@ public class Front
         } else if (action == "finish") {
             response.write("body");
             response.finish();
-            Php.sleep(2);
+            Words.read(Front.get(request, "fifo"));
         } else if (action == "hold") {
             response.write("held\n");
             response.flush();
