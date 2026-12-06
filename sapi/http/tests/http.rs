@@ -13,10 +13,11 @@ use std::time::{Duration, Instant};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
 
-/// A php-http process, stopped when the test ends, and what it wrote to stderr so far.
+/// A php-http process, stopped when the test ends, and the lines it wrote to standard output and stderr so far.
 struct Server {
     child: Child,
     address: String,
+    stdout: Arc<Mutex<Vec<String>>>,
     stderr: Arc<Mutex<String>>,
 }
 
@@ -42,8 +43,8 @@ impl Server {
     }
 
     /// php-http on the front controller `front`, with `variables` set, on a free port it binds itself, once it accepts
-    /// connections: the address of the `Now listening on:` line it prints first, within 30 s, the time a debug engine
-    /// takes to start.
+    /// connections: the address of the `Now listening on:` line, which comes within 30 s, the time a debug engine takes
+    /// to start, after only what the apps it starts write to standard output.
     fn serving(front: &Path, variables: &[(&str, &str)]) -> Self {
         let binary = std::env::var("PHP_HTTP").expect("PHP_HTTP names the php-http binary under test");
         let child = Command::new(binary)
@@ -54,7 +55,7 @@ impl Server {
             .stderr(Stdio::piped())
             .spawn()
             .expect("php-http starts");
-        let mut server = Self { child, address: String::new(), stderr: Arc::default() };
+        let mut server = Self { child, address: String::new(), stdout: Arc::default(), stderr: Arc::default() };
         let mut errors = BufReader::new(server.child.stderr.take().expect("php-http's standard error"));
         let written = Arc::clone(&server.stderr);
         std::thread::spawn(move || {
@@ -66,12 +67,19 @@ impl Server {
         });
         let mut output = BufReader::new(server.child.stdout.take().expect("php-http's standard output"));
         let (sender, receiver) = mpsc::channel();
+        let lines = Arc::clone(&server.stdout);
         std::thread::spawn(move || {
             let mut line = String::new();
-            let _ = sender.send(output.read_line(&mut line).map(|_| line));
+            while output.read_line(&mut line).is_ok_and(|read| read > 0) {
+                let line = std::mem::take(&mut line);
+                let listening = line.starts_with("Now listening on: ").then(|| line.clone());
+                lines.lock().expect("the stdout lines").push(line);
+                if let Some(listening) = listening {
+                    let _ = sender.send(listening);
+                }
+            }
         });
         let line = receiver.recv_timeout(Duration::from_secs(30)).expect("php-http printed its address within 30 s");
-        let line = line.expect("php-http's standard output");
         let url = line.trim_end().strip_prefix("Now listening on: ");
         let address = url.and_then(|url| url.split_once("://")).map(|(_, address)| address);
         server.address =
@@ -89,6 +97,11 @@ impl Server {
             std::thread::park_timeout(Duration::from_millis(10));
         }
         false
+    }
+
+    /// The lines php-http wrote to standard output so far, each without its line break.
+    fn output(&self) -> Vec<String> {
+        self.stdout.lock().expect("the stdout lines").iter().map(|line| line.trim_end().to_owned()).collect()
     }
 
     /// One GET of `target` with `headers`, on a connection of its own.
@@ -490,6 +503,103 @@ fn a_worker_builds_its_apps_services_before_its_first_request() {
         "{}",
         server.stderr.lock().expect("the stderr buffer")
     );
+}
+
+/// The PHP functions a slow app's singleton calls.
+const SLOW_PHP: &str = "namespace App;\n\nimport Sharp.Interop.Import;\n\ninternal static class Php\n{\n    \
+                        [Import(\"file_put_contents\")]\n    internal static int|bool put(string file, string data);\n\n    \
+                        [Import(\"usleep\")]\n    internal static void pause(int microseconds);\n}\n";
+
+/// The module of a slow app, which binds its one singleton.
+const SLOW_MODULE: &str = "namespace App;\n\nmodule\n{\n    singleton Slow = Slow.make();\n}\n";
+
+/// A slow app's front controller, which answers with its singleton's answer.
+const SLOW_INDEX: &str = "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Index\n{\n    \
+                          public Index(private Slow slow) { }\n\n    \
+                          public void main(HttpContext context)\n    {\n        \
+                          context.response.write(this.slow.answer);\n    }\n}\n";
+
+/// A singleton that builds in 0.2 s, then writes `line` to standard output, and answers `answer`.
+fn slow_singleton(line: &str, answer: &str) -> String {
+    format!(
+        "namespace App;\n\npublic class Slow\n{{\n    public Slow(internal string answer {{ get; }}) {{ }}\n\n    \
+         public static Slow make()\n    {{\n        Php.pause(200000);\n        \
+         Php.put(\"php://stdout\", \"{line}\\n\");\n\n        return new Slow(\"{answer}\");\n    }}\n}}\n"
+    )
+}
+
+/// A project whose app's singleton builds in 0.2 s, writes `built` to standard output, and answers `generation 1`.
+fn slow_project(name: &str) -> Project {
+    Project::new(
+        name,
+        &[
+            ("app/Php.sharp", SLOW_PHP),
+            ("app/Module.sharp", SLOW_MODULE),
+            ("app/Slow.sharp", &slow_singleton("built", "generation 1")),
+            ("app/Index.sharp", SLOW_INDEX),
+        ],
+    )
+}
+
+/// The threads php-http runs PHP on: one per CPU, and one more.
+fn worker_threads() -> usize {
+    std::thread::available_parallelism().map_or(1, std::num::NonZero::get) + 1
+}
+
+/// Spec section 27: each worker builds its app before php-http says it is listening, so a request sent as soon as
+/// `Now listening on:` prints waits for no build.
+#[test]
+fn a_worker_builds_its_app_before_php_http_says_it_is_listening() {
+    let project = slow_project("built-before-listening");
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    let listening = server.output().len() - 1;
+
+    let served = server.get("/", &[]);
+    let output = server.output();
+
+    assert_eq!((served.status, served.body.as_str()), (200, "generation 1"));
+    assert_eq!(output[..listening], vec!["built"; worker_threads()], "{output:?}");
+    assert_eq!(output[listening + 1..], Vec::<String>::new(), "{output:?}");
+}
+
+/// Spec section 27: a compile's new generation gets workers of its own, each of which builds its app before a request
+/// reaches it: by the first reply from generation 2, every one of its workers has written `built 2`. A request that
+/// reaches generation 1 meanwhile is served by it.
+#[test]
+fn a_new_generation_is_built_before_a_request_reaches_it() {
+    let project = slow_project("new-generation");
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+
+    project.write("app/Slow.sharp", &slow_singleton("built 2", "generation 2"));
+    project.compile();
+    let served = within_two_seconds(|| server.get("/", &[]), |reply| reply.body == "generation 2");
+    let built = server.output().iter().filter(|line| *line == "built 2").count();
+
+    assert_eq!((served.status, served.body.as_str()), (200, "generation 2"));
+    assert_eq!(built, worker_threads(), "{:?}", server.output());
+}
+
+/// A connection that generation 1 accepted gets its answer from generation 1 even when its request arrives after
+/// generation 2 took every new connection, and then closes.
+#[test]
+fn a_connection_accepted_before_a_new_generation_gets_its_answer() {
+    let project = slow_project("accepted-before");
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    let mut stream = server.connection();
+
+    project.write("app/Slow.sharp", &slow_singleton("built 2", "generation 2"));
+    project.compile();
+    let built = within_two_seconds(
+        || server.output().iter().filter(|line| *line == "built 2").count(),
+        |built| *built == worker_threads(),
+    );
+    stream.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n").expect("the request is sent");
+    let mut reader = BufReader::new(stream);
+    let served = read_reply(&mut reader);
+
+    assert_eq!(built, worker_threads(), "{:?}", server.output());
+    assert_eq!((served.status, served.body.as_str()), (200, "generation 1"));
+    assert!(closed(&mut reader), "the connection stays open");
 }
 
 /// Plain PHP that installs an exception handler, which writes its line to stderr, then throws while the project's
@@ -1742,6 +1852,20 @@ fn a_path_outside_the_folder_or_to_a_php_file_runs_the_front_controller() {
 
         assert_eq!((reply.status, reply.body.as_str()), (200, "ok"), "{target}");
     }
+}
+
+/// One connection open with nothing sent, then SIGTERM: php-http closes it and exits 0 within 2 s.
+#[test]
+fn a_stop_closes_a_connection_that_sent_no_request() {
+    let mut server = Server::start();
+    let _idle = server.connection();
+
+    let pid = server.child.id().to_string();
+    let killed = Command::new("kill").args(["-TERM", &pid]).status().expect("kill runs");
+    let exited = within_two_seconds(|| server.child.try_wait().expect("php-http's status"), Option::is_some);
+
+    assert!(killed.success());
+    assert_eq!(exited.map(|status| status.code()), Some(Some(0)), "php-http still runs 2 s after SIGTERM");
 }
 
 /// A GET of the front controller's `hold`, then SIGTERM once its `held` chunk arrives, and then the hold's end: the

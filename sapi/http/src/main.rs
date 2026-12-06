@@ -2,9 +2,15 @@
 //! <address>]`. PHP runs inline on the runtime's threads: each keeps one PHP context open for its life, and runs each
 //! HTTP request it polls through http_sapi.c, which runs the front controller's `main` in a scope of its own. The
 //! runtime has one thread more than CPUs and one permit to run PHP per CPU, so one thread is always outside PHP to read
-//! requests, write responses and refuse malformed ones. One thread outside the runtime accepts connections. Once it
-//! accepts connections, its first line of standard output is `Now listening on: http://<address>`, or `https://` with a
-//! certificate, so `--listen 127.0.0.1:0` serves on a free port the kernel picks and says which.
+//! requests, write responses and refuse malformed ones. One thread outside the runtime accepts connections. Once every
+//! worker has run its start, which builds its app, its first line of standard output is `Now listening on:
+//! http://<address>`, or `https://` with a certificate, so `--listen 127.0.0.1:0` serves on a free port the kernel picks
+//! and says which.
+//!
+//! Each runtime is one generation's: its threads run one build of `.sharp/generations` for their life. For each newer
+//! build a compile publishes, the server starts a new generation on it, sends it every new connection once each of its
+//! threads has run its start, and retires the old one: its connections end after their request in flight, and its
+//! runtime stops once none is, ending each thread's PHP request. So no request waits for an app's build.
 //!
 //! The write path is uWebSockets': the thread that polls a connection owns it, parses its HTTP/1.1 with httparse, and
 //! runs its requests. A request's writes join its buffer, which goes out as one non-blocking socket write when the app
@@ -19,8 +25,8 @@
 //!
 //! A GET or HEAD whose path names a regular file under the project's wwwroot, whose extension is in the content-type
 //! table, gets that file, and every other request runs the front controller. SIGTERM or SIGINT stops the server: it
-//! accepts no new connection, lets each request in flight finish within `[server] shutdown-timeout`, 30 s by default,
-//! then exits 0, or 1 when one was cut.
+//! accepts no new connection, closes each connection that waits for a request, lets each request in flight finish
+//! within `[server] shutdown-timeout`, 30 s by default, then exits 0, or 1 when one was cut.
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -184,8 +190,140 @@ impl Worker {
     }
 }
 
-/// Every worker the heartbeat times, which each worker joins as it starts when the settings give a `request-timeout`.
-static WORKERS: Mutex<Vec<Arc<Worker>>> = Mutex::new(Vec::new());
+/// What each generation's workers start with: the permits to run PHP, one per CPU, request-timeout's seconds, which the
+/// error that ends a request past it names, 0 for none, and whether the heartbeat times their requests.
+#[derive(Clone, Copy)]
+struct Workers {
+    permits: usize,
+    timeout_seconds: i64,
+    timed: bool,
+}
+
+/// One build's workers: a runtime whose threads each run their PHP context on that build for their life, the permits to
+/// run PHP on them, and the requests in flight on them.
+struct Generation {
+    /// The runtime, until the generation retires and none of its requests is in flight.
+    runtime: Mutex<Option<tokio::runtime::Runtime>>,
+    handle: OnceLock<tokio::runtime::Handle>,
+    /// The permits to run PHP, one fewer than the runtime's threads, so one thread is always outside PHP.
+    php: Semaphore,
+    /// How many connections it serves, from their spawn until they end, which a stop and a retirement wait on to reach 0.
+    connections: AtomicUsize,
+    /// Wakes a retirement's wait as its last connection ends.
+    idle: Notify,
+    /// Wakes each of its connections that waits for its next request once it retires or the server stops, which then
+    /// ends.
+    closing: Notify,
+    /// Every worker the heartbeat times, which each worker joins as it starts when the settings give a
+    /// `request-timeout`.
+    workers: Mutex<Vec<Arc<Worker>>>,
+    /// One permit for each thread that has run its start, failed or not.
+    started: Semaphore,
+    threads: usize,
+    /// Whether a newer generation took its place, after which its connections end as a stop ends them.
+    retiring: AtomicBool,
+}
+
+impl Generation {
+    /// A generation of `permits` permits to run PHP on `threads` threads, before its runtime starts.
+    fn new(permits: usize, threads: usize) -> Arc<Self> {
+        Arc::new(Self {
+            runtime: Mutex::new(None),
+            handle: OnceLock::new(),
+            php: Semaphore::new(permits),
+            connections: AtomicUsize::new(0),
+            idle: Notify::new(),
+            closing: Notify::new(),
+            workers: Mutex::default(),
+            started: Semaphore::new(0),
+            threads,
+            retiring: AtomicBool::new(false),
+        })
+    }
+
+    /// A generation on the build the server took last: its runtime of one thread more than `workers`' permits, each of
+    /// which starts its PHP context on that build as it starts.
+    fn start(workers: Workers) -> std::io::Result<Arc<Self>> {
+        let generation = Self::new(workers.permits, workers.permits + 1);
+        let starting = Arc::downgrade(&generation);
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(generation.threads)
+            .on_thread_start(move || {
+                // SAFETY: each runtime thread starts its own PHP context once. A start that fails, as a unit out of date
+                // or refused makes it, leaves the worker serving: its requests answer 500 until a start succeeds.
+                unsafe { http_worker_start(workers.timeout_seconds) };
+                let Some(generation) = starting.upgrade() else { return };
+                if workers.timed {
+                    // SAFETY: the worker's timer lives as long as its thread, which the heartbeat times only while its
+                    // generation is in GENERATIONS, before its runtime stops.
+                    let timer = unsafe { http_worker_timer() } as usize;
+                    let worker = Arc::new(Worker { request_start: Mutex::default(), timer });
+                    lock(&generation.workers).push(Arc::clone(&worker));
+                    WORKER.set(Some(worker));
+                }
+                generation.started.add_permits(1);
+            })
+            // SAFETY: each runtime thread ends the PHP request it holds on its own thread, as it stops.
+            .on_thread_stop(|| unsafe { http_worker_stop() })
+            .enable_io()
+            .enable_time()
+            // A connection that yields after its response wakes behind every connection woken before it, never ahead of
+            // them.
+            .disable_lifo_slot()
+            .enable_eager_driver_handoff()
+            .build()?;
+        let _ = generation.handle.set(runtime.handle().clone());
+        *lock(&generation.runtime) = Some(runtime);
+        Ok(generation)
+    }
+
+    /// Whether its connections end: it retires, or the server stops.
+    fn closing(&self) -> bool {
+        self.retiring.load(Ordering::SeqCst) || STOPPING.load(Ordering::SeqCst)
+    }
+
+    /// Ends each of its connections that waits for its next request.
+    fn close(&self) {
+        self.closing.notify_waiters();
+    }
+
+    /// Waits until each of its threads has run its start, whether the start succeeded or failed.
+    async fn started(&self) {
+        let threads = u32::try_from(self.threads).unwrap_or(u32::MAX);
+        if let Ok(permits) = self.started.acquire_many(threads).await {
+            permits.forget();
+        }
+    }
+}
+
+/// Every generation that lives: the last is current and takes every new connection, and each before it retires.
+static GENERATIONS: Mutex<Vec<Arc<Generation>>> = Mutex::new(Vec::new());
+
+/// The threads that stop a retired generation's runtime, which the main thread joins before the engine shuts down.
+static RETIRED: Mutex<Vec<std::thread::JoinHandle<()>>> = Mutex::new(Vec::new());
+
+/// The generation that takes every new connection.
+fn current() -> Option<Arc<Generation>> {
+    lock(&GENERATIONS).last().cloned()
+}
+
+/// Retires `generation`, which a newer one replaced: its connections end as a stop ends them, and once none is left, it
+/// leaves GENERATIONS and its runtime stops on a thread of its own, since a runtime stops only outside every runtime,
+/// ending each thread's PHP request.
+async fn retire(generation: Arc<Generation>) {
+    generation.retiring.store(true, Ordering::SeqCst);
+    generation.close();
+    while generation.connections.load(Ordering::SeqCst) > 0 {
+        generation.idle.notified().await;
+    }
+    lock(&GENERATIONS).retain(|live| !Arc::ptr_eq(live, &generation));
+    let runtime = lock(&generation.runtime).take();
+    let stopping = std::thread::Builder::new().name("php-http-retire".to_owned()).spawn(move || drop(runtime));
+    match stopping {
+        Ok(stopping) => lock(&RETIRED).push(stopping),
+        Err(error) => eprintln!("php-http: the thread that stops a retired generation: {error}"),
+    }
+}
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -207,10 +345,14 @@ fn time_out_overdue(workers: &[Arc<Worker>], now: Instant, timeout: Duration, mu
 fn heartbeat(timeout: Duration) {
     loop {
         std::thread::sleep(HEARTBEAT);
-        time_out_overdue(&lock(&WORKERS), Instant::now(), timeout, |timer| {
-            // SAFETY: the timer is a worker's, which lives as long as the runtime, and its request is in flight.
-            unsafe { http_time_out(timer as *mut c_void) };
-        });
+        let now = Instant::now();
+        for generation in lock(&GENERATIONS).iter() {
+            time_out_overdue(&lock(&generation.workers), now, timeout, |timer| {
+                // SAFETY: the timer is a worker's, whose runtime lives while its generation is in GENERATIONS, and its
+                // request is in flight.
+                unsafe { http_time_out(timer as *mut c_void) };
+            });
+        }
     }
 }
 
@@ -226,33 +368,29 @@ static STOPPING: AtomicBool = AtomicBool::new(false);
 /// Ends the accept loop once a stop signal arrives.
 static STOP: Notify = Notify::const_new();
 
-/// The permits to run PHP, one per CPU, one fewer than the runtime's threads, so one runtime thread is always outside
-/// PHP.
-static PHP: Semaphore = Semaphore::const_new(0);
-
-/// How many requests are running, which a stop waits on to reach 0.
-static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
-
-/// Wakes a stop's wait as a request ends, which the mutex orders after the wait's last read of IN_FLIGHT.
+/// Wakes a stop's wait as a connection ends, which the mutex orders after the wait's last read of the connections.
 static ENDED: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
 
 fn ended() -> MutexGuard<'static, ()> {
     ENDED.0.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// One request in flight, counted from its start to its last write.
-struct Running;
+/// One connection its generation serves, counted from its spawn until it ends.
+struct Connected(Arc<Generation>);
 
-impl Running {
-    fn start() -> Self {
-        IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
-        Self
+impl Connected {
+    fn new(generation: Arc<Generation>) -> Self {
+        generation.connections.fetch_add(1, Ordering::SeqCst);
+        Self(generation)
     }
 }
 
-impl Drop for Running {
+impl Drop for Connected {
     fn drop(&mut self) {
-        IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+        let left = self.0.connections.fetch_sub(1, Ordering::SeqCst) - 1;
+        if left == 0 && self.0.retiring.load(Ordering::SeqCst) {
+            self.0.idle.notify_one();
+        }
         if STOPPING.load(Ordering::SeqCst) {
             let _ordered = ended();
             ENDED.1.notify_all();
@@ -1202,9 +1340,9 @@ fn listener(address: SocketAddr) -> std::io::Result<std::net::TcpListener> {
 }
 
 /// Accepts connections on its own thread, outside the runtime, until a stop signal arrives, then drops the listener,
-/// which refuses every later one. Each connection is spawned through `runtime`, from outside it, so it goes on the
-/// runtime's shared queue, where any idle runtime thread takes it. With `tls`, each connection is HTTPS.
-fn serve(listener: std::net::TcpListener, tls: Option<Arc<rustls::ServerConfig>>, runtime: tokio::runtime::Handle) {
+/// which refuses every later one. Each connection is spawned through the current generation's runtime, from outside it, so it
+/// goes on that runtime's shared queue, where any idle thread of it takes it. With `tls`, each connection is HTTPS.
+fn serve(listener: std::net::TcpListener, tls: Option<Arc<rustls::ServerConfig>>) {
     let port = listener.local_addr().map_or(0, |address| address.port());
     let server_port: Arc<CStr> = Arc::from(text(&port.to_string()).as_c_str());
     loop {
@@ -1223,9 +1361,13 @@ fn serve(listener: std::net::TcpListener, tls: Option<Arc<rustls::ServerConfig>>
             server_port: Arc::clone(&server_port),
         };
         let tls = tls.clone();
+        let Some(generation) = current() else { continue };
+        let Some(runtime) = generation.handle.get().cloned() else { continue };
+        let connected = Connected::new(generation);
         runtime.spawn(async move {
             let Ok(stream) = TcpStream::from_std(stream) else { return };
-            let _ = connection(stream, tls, &peer).await;
+            let _ = connection(stream, tls, &peer, &connected.0).await;
+            drop(connected);
         });
     }
 }
@@ -1235,8 +1377,15 @@ fn serve(listener: std::net::TcpListener, tls: Option<Arc<rustls::ServerConfig>>
 /// response's writes left unsent go out before the next request is read. Each read waits until its stage's deadline:
 /// `keep-alive-timeout` before a request's first byte, `request-headers-timeout` from that byte to the head's end, and
 /// `min-request-body-data-rate` while the body arrives. With `tls`, the connection is a TLS session, whose handshake
-/// completes within the first read.
-async fn connection(stream: TcpStream, tls: Option<Arc<rustls::ServerConfig>>, peer: &Peer) -> std::io::Result<()> {
+/// completes within the first read. Its requests run on `generation`. Once the server stops, it ends after the request
+/// it answers, and at once when it waits for a request. Once only its generation retires, it ends after the request it
+/// answers, at once when it waits for its next request, and after its first request when it has answered none.
+async fn connection(
+    stream: TcpStream,
+    tls: Option<Arc<rustls::ServerConfig>>,
+    peer: &Peer,
+    generation: &Arc<Generation>,
+) -> std::io::Result<()> {
     let tls = match tls {
         Some(config) => {
             let mut session = ServerConnection::new(config).map_err(std::io::Error::other)?;
@@ -1260,10 +1409,29 @@ async fn connection(stream: TcpStream, tls: Option<Arc<rustls::ServerConfig>>, p
         continues: false,
     };
     let mut chunks = Chunks { position: 0, body: Vec::new(), length: 0, ended: false };
+    let mut answered = false;
     loop {
         if buffer.is_empty() {
             let idle = tokio::time::Instant::now() + settings().keep_alive_timeout;
-            match read_by(&transport, &mut buffer, idle).await? {
+            let mut closing = std::pin::pin!(generation.closing.notified());
+            closing.as_mut().enable();
+            if STOPPING.load(Ordering::SeqCst) || (answered && generation.closing()) {
+                return Ok(());
+            }
+            let mut reading = std::pin::pin!(read_by(&transport, &mut buffer, idle));
+            let read = std::future::poll_fn(|context| {
+                while closing.as_mut().poll(context).is_ready() {
+                    if answered || STOPPING.load(Ordering::SeqCst) {
+                        return std::task::Poll::Ready(None);
+                    }
+                    closing.set(generation.closing.notified());
+                    closing.as_mut().enable();
+                }
+                reading.as_mut().poll(context).map(Some)
+            })
+            .await;
+            let Some(read) = read else { return Ok(()) };
+            match read? {
                 None | Some(0) => return Ok(()),
                 Some(_) => {}
             }
@@ -1380,7 +1548,6 @@ async fn connection(stream: TcpStream, tls: Option<Arc<rustls::ServerConfig>>, p
             refuse(&transport, StatusCode::NOT_IMPLEMENTED).await;
             return Ok(());
         }
-        let running = Running::start();
         let file =
             if method == b"GET" || method == b"HEAD" { file_of(origin(&buffer[head.target.clone()])) } else { None };
         let response =
@@ -1392,7 +1559,7 @@ async fn connection(stream: TcpStream, tls: Option<Arc<rustls::ServerConfig>>, p
             }
             None => {
                 {
-                    let _permit = PHP.acquire().await;
+                    let _permit = generation.php.acquire().await;
                     respond(&transport, peer, &buffer, &head, body);
                 }
                 let (queued, keep_alive) = WRITING.with(|writing| {
@@ -1405,8 +1572,8 @@ async fn connection(stream: TcpStream, tls: Option<Arc<rustls::ServerConfig>>, p
                 keep_alive
             }
         };
-        drop(running);
-        if !keep_alive || STOPPING.load(Ordering::SeqCst) {
+        answered = true;
+        if !keep_alive || generation.closing() {
             return Ok(());
         }
         buffer.drain(..consumed);
@@ -1425,32 +1592,59 @@ fn newest_build(generations: &Path) -> Option<(u64, PathBuf)> {
     Some((number, Path::new("generations").join(number.to_string())))
 }
 
-/// Has every worker run `build`, a build [`newest_build`] gives, from its next request on.
+/// Trusts `build`, a build [`newest_build`] gives, so the workers that start on it run it as compiled.
 fn take_build(build: &Path) {
     let build = build.as_os_str().as_bytes();
     // SAFETY: http_take_build reads the bytes for the call alone.
     unsafe { http_take_build(build.as_ptr().cast(), build.len()) };
 }
 
-/// Reads the newest build of `generations` each BUILD_READ, and calls `take` with each one whose number isn't
-/// `running`, the number of the build the server runs, which it then runs. A build whose compile refused a file holds no compiled file for it, so a request
-/// that loads that file gets its refusal, as the CLI does.
-async fn follow_builds(generations: PathBuf, mut running: Option<u64>, mut take: impl FnMut(&Path)) {
+/// Reads the newest build of `generations` each BUILD_READ, and awaits `take` with each one whose number isn't
+/// `running`, the number of the build the server runs, which it then runs. A build whose compile refused a file holds no
+/// compiled file for it, so a request that loads that file gets its refusal, as the CLI does.
+async fn follow_builds<Taken: Future<Output = ()>>(
+    generations: PathBuf,
+    mut running: Option<u64>,
+    mut take: impl FnMut(PathBuf) -> Taken,
+) {
     let mut reads = tokio::time::interval(BUILD_READ);
     reads.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         reads.tick().await;
         if let Some((number, build)) = newest_build(&generations).filter(|(number, _)| Some(*number) != running) {
-            take(&build);
+            take(build).await;
             running = Some(number);
         }
     }
 }
 
-/// The exit code a stopped server ends with: 0 once no request is in flight, 1 once one still is `shutdown_timeout`
-/// after the stop, which cuts it, and none before either.
-fn stopped(in_flight: usize, since_stop: Duration, shutdown_timeout: Duration) -> Option<i32> {
-    if in_flight == 0 {
+/// Starts a generation on `build`, once trusted, and makes it current once each of its threads has run its start,
+/// whether the start succeeded or failed, so no request waits for its app's build. The generation it replaces retires.
+async fn switch(build: PathBuf, workers: Workers) {
+    take_build(&build);
+    let next = match Generation::start(workers) {
+        Ok(next) => next,
+        Err(error) => {
+            eprintln!("php-http: {}: the workers' runtime failed to start: {error}", build.display());
+            return;
+        }
+    };
+    next.started().await;
+    let replaced = {
+        let mut live = lock(&GENERATIONS);
+        let replaced = live.last().cloned();
+        live.push(next);
+        replaced
+    };
+    if let Some(replaced) = replaced {
+        tokio::spawn(retire(replaced));
+    }
+}
+
+/// The exit code a stopped server ends with: 0 once no connection is left, 1 once one still is `shutdown_timeout` after
+/// the stop, which cuts it, and none before either.
+fn stopped(connections: usize, since_stop: Duration, shutdown_timeout: Duration) -> Option<i32> {
+    if connections == 0 {
         Some(0)
     } else if since_stop >= shutdown_timeout {
         Some(1)
@@ -1459,13 +1653,15 @@ fn stopped(in_flight: usize, since_stop: Duration, shutdown_timeout: Duration) -
     }
 }
 
-/// Waits up to `shutdown_timeout` for the requests in flight at the stop, `stop` the time it arrived, and gives the exit
-/// code `stopped` gives.
+/// Waits up to `shutdown_timeout` for the connections every generation serves at the stop, `stop` the time it arrived,
+/// and gives the exit code `stopped` gives.
 fn finish_in_flight(stop: Instant, shutdown_timeout: Duration) -> i32 {
     let mut guard = ended();
     loop {
         let since_stop = stop.elapsed();
-        if let Some(code) = stopped(IN_FLIGHT.load(Ordering::SeqCst), since_stop, shutdown_timeout) {
+        let connections =
+            lock(&GENERATIONS).iter().map(|generation| generation.connections.load(Ordering::SeqCst)).sum();
+        if let Some(code) = stopped(connections, since_stop, shutdown_timeout) {
             return code;
         }
         guard = ENDED
@@ -1495,6 +1691,9 @@ fn stop_on_signal() -> std::io::Result<()> {
         // SAFETY: the set holds the two signals every thread blocks, which sigwait takes off the pending set.
         while unsafe { libc::sigwait(&raw const signals, &raw mut signal) } != 0 {}
         STOPPING.store(true, Ordering::SeqCst);
+        for generation in lock(&GENERATIONS).iter() {
+            generation.close();
+        }
         STOP.notify_one();
     })?;
     Ok(())
@@ -1615,37 +1814,20 @@ fn main() -> ExitCode {
     // The limit a request past request-timeout's error names, 0 for none.
     let timeout_seconds =
         settings.request_timeout.map_or(0, |timeout| i64::try_from(timeout.as_secs()).unwrap_or(i64::MAX));
-    // PHP runs inline on the runtime's threads, one context each. The runtime has one thread more than the permits to
-    // run PHP, so a thread is always free to read, write and refuse while every permit's request runs. The eager driver
-    // handoff makes that free thread poll the I/O driver while the others run PHP.
-    let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-    PHP.add_permits(workers);
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(workers + 1)
-        .on_thread_start(move || {
-            // SAFETY: each runtime thread starts its own PHP context once. A start that fails, as a unit out of date or
-            // refused makes it, leaves the worker serving: its requests answer 500 until a start succeeds.
-            unsafe { http_worker_start(timeout_seconds) };
-            if timed {
-                // SAFETY: the worker's timer lives as long as its thread, which lives as long as the runtime.
-                let timer = unsafe { http_worker_timer() } as usize;
-                let worker = Arc::new(Worker { request_start: Mutex::default(), timer });
-                lock(&WORKERS).push(Arc::clone(&worker));
-                WORKER.set(Some(worker));
-            }
-        })
-        // SAFETY: each runtime thread ends the PHP request it holds on its own thread, as it stops.
-        .on_thread_stop(|| unsafe { http_worker_stop() })
-        .enable_io()
-        .enable_time()
-        // A connection that yields after its response wakes behind every connection woken before it, never ahead of them.
-        .disable_lifo_slot()
-        .enable_eager_driver_handoff()
-        .build();
-    let Ok(runtime) = runtime else {
+    // PHP runs inline on each generation's threads, one context each. Its runtime has one thread more than the permits
+    // to run PHP, so a thread is always free to read, write and refuse while every permit's request runs. The eager
+    // driver handoff makes that free thread poll the I/O driver while the others run PHP.
+    let permits = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let workers = Workers { permits, timeout_seconds, timed };
+    let (Ok(first), Ok(control)) =
+        (Generation::start(workers), tokio::runtime::Builder::new_current_thread().enable_time().build())
+    else {
         eprintln!("php-http: the server's runtime failed to start");
         return ExitCode::FAILURE;
     };
+    lock(&GENERATIONS).push(Arc::clone(&first));
+    control.block_on(first.started());
+    drop(first);
     let local = match listener.set_nonblocking(false).and_then(|()| listener.local_addr()) {
         Ok(local) => local,
         Err(error) => {
@@ -1654,9 +1836,7 @@ fn main() -> ExitCode {
         }
     };
     println!("Now listening on: {scheme}://{local}");
-    let handle = runtime.handle().clone();
-    let accepting =
-        std::thread::Builder::new().name("php-http-accept".to_owned()).spawn(move || serve(listener, tls, handle));
+    let accepting = std::thread::Builder::new().name("php-http-accept".to_owned()).spawn(move || serve(listener, tls));
     let accepting = match accepting {
         Ok(accepting) => accepting,
         Err(error) => {
@@ -1664,8 +1844,11 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    runtime.block_on(async move {
-        tokio::spawn(follow_builds(generations, running.map(|(number, _)| number), take_build));
+    // The follower and the wait for a stop run on the main thread, outside every generation, so retiring one never stops
+    // them.
+    control.block_on(async move {
+        let switching = move |build| switch(build, workers);
+        tokio::spawn(follow_builds(generations, running.map(|(number, _)| number), switching));
         STOP.notified().await;
     });
     let wake = match local.ip() {
@@ -1675,12 +1858,19 @@ fn main() -> ExitCode {
     };
     let _ = std::net::TcpStream::connect(wake);
     let _ = accepting.join();
-    // A stop that let every request finish shuts the engine down: the runtime's threads stop, each ending the PHP
+    // A stop that let every request finish shuts the engine down: every generation's threads stop, each ending the PHP
     // request it holds, then the engine's own request and its modules end on this thread, where it started. A stop that
     // cut a request exits at once.
     let code = finish_in_flight(Instant::now(), settings.shutdown_timeout);
     if code == 0 {
-        drop(runtime);
+        drop(control);
+        for generation in std::mem::take(&mut *lock(&GENERATIONS)) {
+            let runtime = lock(&generation.runtime).take();
+            drop(runtime);
+        }
+        for retired in std::mem::take(&mut *lock(&RETIRED)) {
+            let _ = retired.join();
+        }
         // SAFETY: php_embed_init started the engine on this thread, and every thread that ran PHP has stopped.
         unsafe { php_embed_shutdown() };
     }
@@ -1716,7 +1906,7 @@ mod tests {
         let server = TcpStream::from_std(server).expect("the server's end on the runtime");
         let peer = Peer { remote_addr: text("127.0.0.1"), remote_port: text("1"), server_port: Arc::from(c"80") };
         let served = tokio::spawn(async move {
-            let _ = connection(server, None, &peer).await;
+            let _ = connection(server, None, &peer, &Generation::new(1, 0)).await;
         });
         (client, served)
     }
@@ -1860,8 +2050,9 @@ mod tests {
 
         let seen = runtime.block_on(async {
             let taking = Arc::clone(&taken);
-            let follow = follow_builds(generations.clone(), Some(1), move |build: &Path| {
-                taking.lock().expect("the builds taken").push(build.to_path_buf());
+            let follow = follow_builds(generations.clone(), Some(1), move |build: PathBuf| {
+                taking.lock().expect("the builds taken").push(build);
+                std::future::ready(())
             });
             tokio::spawn(follow);
             let mut seen = Vec::new();

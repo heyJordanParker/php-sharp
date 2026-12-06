@@ -87,11 +87,6 @@ static char *autoload;
 /* The project's .sharp folder, the one autoload is in. */
 static char *compiled_folder;
 
-/* How many builds the server took, and the count when the worker's PHP request started: a worker whose count is older
- * starts a new PHP request before its next HTTP request. */
-static _Atomic uint64_t builds;
-static __thread uint64_t worker_builds;
-
 static struct {
   zend_string *request_method, *request_uri, *query_string, *server_protocol, *remote_addr, *remote_port,
       *server_port, *server_name, *script_filename, *script_name, *server_software, *php_http, *auth_type;
@@ -953,7 +948,6 @@ static void keep_classes(void) {
  * startup, so the error that ends such a request names them. */
 static bool open_request(void) {
   memset(&kept, 0, sizeof(kept));
-  uint64_t taking = atomic_load(&builds);
   EG(timeout_seconds) = 0;
   bool opened = php_request_startup() == SUCCESS;
   EG(timeout_seconds) = timeout_seconds;
@@ -966,13 +960,11 @@ static bool open_request(void) {
   }
   if (opened) {
     keep_classes();
-    worker_builds = taking;
   }
   return opened;
 }
 
-/* Ends the worker's PHP request between two HTTP requests, so the next one starts on the build the server took since.
- * The shutdown follows `request`'s startup, so it finds the state of an HTTP request that ended early, which http_handle
+/* Ends the worker's PHP request as its thread stops. The shutdown follows `request`'s startup, so it finds the state of an HTTP request that ended early, which http_handle
  * ends the same way. The headers it sends are dropped. */
 static void end_request(const http_request *request) {
   current_request = request;
@@ -990,9 +982,8 @@ static void end_request(const http_request *request) {
  * number. */
 const char *http_compiled_folder(void) { return compiled_folder; }
 
-/* Takes the build whose ref is at `ref`, of `length` bytes, below the .sharp folder, the newest in .sharp/generations:
- * trusted, so each worker runs it as compiled, and each worker's next HTTP request starts a new PHP request on it. `ref`
- * ends in no NUL, so its bytes are copied by their length: PHP's snprintf runs strlen on a %.*s argument before it
+/* Trusts the build whose ref is at `ref`, of `length` bytes, below the .sharp folder, the newest in
+ * .sharp/generations, so each worker that starts on it runs it as compiled. `ref` ends in no NUL, so its bytes are copied by their length: PHP's snprintf runs strlen on a %.*s argument before it
  * applies the precision. */
 void http_take_build(const char *ref, size_t length) {
   size_t compiled_length = strlen(compiled_folder);
@@ -1004,7 +995,6 @@ void http_take_build(const char *ref, size_t length) {
   path[path_length] = '\0';
   sharp_trust_generation(path, path_length);
   free(path);
-  atomic_fetch_add(&builds, 1);
 }
 
 /* An empty response of `status`. */
@@ -1073,8 +1063,7 @@ void http_time_out(void *worker_timer) {
   pthread_kill(fired->thread, SIGURG);
 }
 
-/* One HTTP request: the worker's PHP request started first when it isn't open, or again when it runs a build older than
- * the server's last, the last request's superglobals released, the request's startup, the front controller's main in a
+/* One HTTP request: the worker's PHP request started first when it isn't open, the last request's superglobals released, the request's startup, the front controller's main in a
  * scope of its own, spec section 32, then the request's shutdown. An exit, an uncaught throw, a fatal error or the
  * memory budget ends the worker's PHP request, so the next request starts a new one and finds clean state. The response
  * is what the request sent, or a 500 when such an end sent nothing, or when the worker's PHP request fails to start,
@@ -1082,9 +1071,6 @@ void http_time_out(void *worker_timer) {
  * 500 with an empty body unless the request flushed its response, and its report goes to stderr only. Returns whether
  * the worker's PHP request is open after it. */
 bool http_handle(const http_request *request, http_response *response) {
-  if (request_open && worker_builds != atomic_load(&builds)) {
-    end_request(request);
-  }
   if (!request_open) {
     request_open = open_request();
     if (!request_open) {
@@ -1155,7 +1141,7 @@ void http_response_free(void) {
   smart_str_free_ex(&response_body, true);
 }
 
-/* On each worker thread as it stops: the PHP request it holds ends as end_request ends one between two HTTP requests,
+/* On each worker thread as it stops: the PHP request it holds ends through end_request,
  * on a request of no fields, then the buffers that shutdown wrote to are freed, and the thread's own PHP context,
  * whose globals' destructors read the thread they run on, so the engine's shutdown finds no worker's state left. */
 void http_worker_stop(void) {
