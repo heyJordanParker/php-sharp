@@ -7707,12 +7707,14 @@ fn enclosing_iterator_method<'ast, 'arena>(program: &'ast Program<'arena>, span:
     (returns_iterable(method) && !in_lambda).then_some(method)
 }
 
-/// Reports a class's `main` that isn't `public void main()`, `public ExitCode main()` or
-/// `public Result<ExitCode, TError> main()`. Spec section 27: PHP runs the class's file as a program, the engine builds
-/// the class and calls `main` with no arguments, and exits with the code it returns, after Rust's `Termination`.
+/// Reports a class's `main` that isn't `public void main()`, `public ExitCode main()`,
+/// `public Result<ExitCode, TError> main()` or `public void main(HttpContext context)`. Spec section 27: PHP runs the
+/// class's file as a program, the engine builds the class and calls `main` with no arguments, or php-http with the
+/// request's `HttpContext`, and exits with the code it returns, after Rust's `Termination`.
 fn check_program_entry(method: &Method, context: &mut Context<'_, '_, '_>) {
     let is_exit_code = |hint: &Hint| matches!(hint, Hint::Identifier(identifier) if context.names.get(identifier).eq_ignore_ascii_case(EXIT_CODE));
-    let returns_status = match method.return_type_hint.as_ref().map(|returned| &returned.hint) {
+    let returned = method.return_type_hint.as_ref().map(|returned| &returned.hint);
+    let returns_status = match returned {
         Some(Hint::Void(_)) => true,
         Some(hint @ Hint::Identifier(_)) => is_exit_code(hint),
         Some(Hint::Generic(generic)) => {
@@ -7722,27 +7724,41 @@ fn check_program_entry(method: &Method, context: &mut Context<'_, '_, '_>) {
         }
         _ => false,
     };
+    let takes = match method.parameter_list.parameters.as_slice() {
+        [] => returns_status,
+        [parameter] => {
+            matches!(returned, Some(Hint::Void(_)))
+                && matches!(&parameter.hint, Some(Hint::Identifier(identifier)) if context.names.get(identifier).eq_ignore_ascii_case(HTTP_CONTEXT))
+                && parameter.modifiers.is_empty()
+                && parameter.ampersand.is_none()
+                && parameter.ellipsis.is_none()
+                && parameter.default_value.is_none()
+        }
+        _ => false,
+    };
     if method.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Public(_)))
         && !method.modifiers.contains_static()
         && !method.modifiers.contains_abstract()
         && method.type_parameters.is_none()
-        && method.parameter_list.parameters.is_empty()
-        && returns_status
+        && takes
     {
         return;
     }
 
     context.report(
         Issue::error(
-            "A class's `main` runs it as a program: declare it `public void main()`, `public ExitCode main()` or `public Result<ExitCode, TError> main()`.",
+            "A class's `main` runs it as a program: declare it `public void main()`, `public ExitCode main()`, `public Result<ExitCode, TError> main()`, or, for php-http, `public void main(HttpContext context)`.",
         )
         .with_annotation(Annotation::primary(method.name.span).with_message("Declared here."))
-        .with_note("The engine calls `main` with no arguments, and exits with the code it returns: 0 for `void`, the `ExitCode`'s code, and 1 for an `Err`."),
+        .with_note("The engine calls `main` with no arguments, or php-http with the request's `HttpContext`, and exits with the code it returns: 0 for `void`, the `ExitCode`'s code, and 1 for an `Err`."),
     );
 }
 
 /// The `ExitCode` a program's `main` returns, spec section 27.
 const EXIT_CODE: &[u8] = b"Sharp\\System\\ExitCode";
+
+/// The request a web front controller's `main` takes under php-http, spec section 27.
+const HTTP_CONTEXT: &[u8] = b"Sharp\\Net\\HttpContext";
 
 /// The `Result` a program's `main` may return, spec section 31.
 const RESULT: &[u8] = b"Sharp\\Result";

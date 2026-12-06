@@ -281,6 +281,7 @@ struct Field {
 #[repr(C)]
 struct HttpRequest {
     method: *const c_char,
+    scheme: *const c_char,
     request_uri: Slice,
     query_string: Slice,
     host: Slice,
@@ -1027,6 +1028,10 @@ async fn write_session(
     }
 }
 
+/// The methods the front controller serves, `Sharp.Net.HttpMethod`'s cases. The server answers any other with 501, as
+/// RFC 9110 has a server answer a method it doesn't implement.
+const METHODS: [&[u8]; 7] = [b"GET", b"POST", b"PUT", b"PATCH", b"DELETE", b"HEAD", b"OPTIONS"];
+
 /// The answer to a request the server refuses before the app runs: `status`, no body, and the connection's end.
 fn refusal(status: StatusCode) -> Vec<u8> {
     let mut writing = Writing::new(false, false, false);
@@ -1174,6 +1179,7 @@ fn respond(transport: &Transport, peer: &Peer, buffer: &[u8], head: &Head, body:
         let method = method(&buffer[head.method.clone()]);
         let call = HttpRequest {
             method: method.as_ptr(),
+            scheme: if transport.tls.is_some() { c"https".as_ptr() } else { c"http".as_ptr() },
             request_uri: Slice::of(target),
             query_string: Slice::of(query),
             host: Slice::of(host),
@@ -1430,8 +1436,12 @@ async fn connection(
                 chunks.position
             }
         };
-        let running = Running::start();
         let method = &buffer[head.method.clone()];
+        if !METHODS.contains(&method) {
+            refuse(&transport, StatusCode::NOT_IMPLEMENTED).await;
+            return Ok(());
+        }
+        let running = Running::start();
         let file =
             if method == b"GET" || method == b"HEAD" { file_of(origin(&buffer[head.target.clone()])) } else { None };
         let response =

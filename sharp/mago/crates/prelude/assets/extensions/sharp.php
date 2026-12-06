@@ -412,6 +412,12 @@ function resolve(string $host): array {}
 function processorCount(): int {}
 
 /**
+ * Writes `$text` to the response of the request php-http runs. php-http defines it, and the standard library's
+ * `HttpResponseWriter.write` calls it.
+ */
+function writeResponse(string $text): void {}
+
+/**
  * The entries of the folder `$directory`, in the name order `scandir` gives, without `.` and `..`, each name mapped to
  * whether it is a folder that is not a link, or null when the folder can't be opened. It reads each entry's kind from
  * the folder's listing, so it stats no entry. The standard library's `Files.walk` lists each folder by it.

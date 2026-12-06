@@ -15119,16 +15119,32 @@ static bool sharp_program_status(zval *returned, int *status)
  * sharp_program_status reads. A throw that escapes main reaches the exception handler a plain PHP caller installed, or
  * PHP's report of an uncaught throw, and the engine stopping the program ends it too: each exits 101, as Rust's panic
  * does, never 0. A time limit's fatal error bails out through zend_catch, and running out of memory unwinds as an exit
- * once zend_handle_delayed_oom reports it. Process.exit's own exit passes through with its code. */
-ZEND_API void sharp_run_program(zend_string *name)
+ * once zend_handle_delayed_oom reports it. Process.exit's own exit passes through with its code. A main that takes the
+ * request's HttpContext is called with `context`, and with no context, as the CLI runs it, the program exits 1 before
+ * its class is built, after "Error: " and why on stderr, as an Err's does. */
+ZEND_API void sharp_run_program(zend_string *name, zval *context)
 {
+	zend_class_entry *ce = zend_lookup_class(name);
+	zend_function *main = ce ? zend_hash_str_find_ptr(&ce->function_table, ZEND_STRL("main")) : NULL;
+	bool takes_context = main != NULL && main->common.num_args == 1;
+	if (takes_context && context == NULL) {
+		fprintf(stderr, "Error: main takes an HttpContext, which only php-http gives: run it with php-http\n");
+		fflush(stderr);
+		EG(exit_status) = 1;
+		zend_throw_unwind_exit();
+		return;
+	}
 	zval program, returned;
 	if (!sharp_container_build_named(name, &program)) {
 		return;
 	}
 	ZVAL_UNDEF(&returned);
 	zend_try {
-		zend_call_method_with_0_params(Z_OBJ(program), Z_OBJCE(program), NULL, "main", &returned);
+		if (takes_context) {
+			zend_call_method_with_1_params(Z_OBJ(program), Z_OBJCE(program), NULL, "main", &returned, context);
+		} else {
+			zend_call_method_with_0_params(Z_OBJ(program), Z_OBJCE(program), NULL, "main", &returned);
+		}
 	} zend_catch {
 		EG(exit_status) = 101;
 		zend_bailout();
@@ -15211,7 +15227,7 @@ ZEND_FUNCTION(Sharp_Internal_runProgram)
 	ZEND_PARSE_PARAMETERS_END();
 
 	if (sharp_runs_as_program(execute_data)) {
-		sharp_run_program(name);
+		sharp_run_program(name, NULL);
 	}
 }
 
