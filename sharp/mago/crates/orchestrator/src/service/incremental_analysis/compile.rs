@@ -81,7 +81,9 @@ use mago_syntax::dialect::Dialect;
 use mago_syntax::error::PARSE_ERROR_CODE;
 use mago_syntax::error::SYNTAX_ERROR_CODE;
 use mago_syntax::parser::parse_file_with_settings;
+use mago_word::StableMap;
 use mago_word::Word;
+use mago_word::WordSet;
 use mago_word::empty_word;
 use mago_word::word;
 
@@ -164,6 +166,9 @@ struct Target<'folder, Written> {
     kept_refusals: HashMap<FileId, RefusedFile>,
     /// Each file lowered for the folder, by its place in the compile's lowerings.
     lowered: HashMap<FileId, usize>,
+    /// The fingerprint each read of the folder's record holds now, by its place in [`CompiledFiles::reads`], taken
+    /// once for every file whose key names it.
+    fingerprints: Vec<Option<u64>>,
 }
 
 impl<'folder, Written> Target<'folder, Written> {
@@ -174,6 +179,7 @@ impl<'folder, Written> Target<'folder, Written> {
             kept: HashMap::default(),
             kept_refusals: HashMap::default(),
             lowered: HashMap::default(),
+            fingerprints: Vec::new(),
         }
     }
 
@@ -293,6 +299,9 @@ pub struct CompiledFiles {
     /// The inputs every file names, which [`EveryFileInputs`] holds, each by its place in [`Self::paths`], in path order,
     /// so a change to one of them builds the inputs of every file again.
     every_file: Vec<PathId>,
+    /// Each read a file of `files` keeps, once, by its kind and name, which [`CompiledFile::reads`] names by its place
+    /// here, as [`Self::paths`] holds each input path once.
+    reads: Vec<RecordedRead>,
     /// The standard library the files compiled against, which each compiled file's header names, so a change to it
     /// builds the inputs of every file again.
     #[serde(with = "RecordedLibrary")]
@@ -336,7 +345,7 @@ enum RefusedFile {
 
 /// What the next compile into a folder keeps of one file.
 enum Record {
-    Accepted(CompiledFile),
+    Accepted(Box<CompiledFile>),
     Refused(RefusedFile),
 }
 
@@ -364,7 +373,33 @@ struct CompiledFile {
     /// The file's own inputs, beside the inputs of every file, each by its place in [`CompiledFiles::paths`], with
     /// whether the file reads it through its declarations, in path order. None for a refusal.
     inputs: Vec<(PathId, bool)>,
+    /// The file's own reads of declarations, inferred returns and sets of names, each by its place in
+    /// [`CompiledFiles::reads`], in the order of its key's lists, so the next compile checks its key from these alone.
+    reads: Vec<ReadId>,
+    /// The files whose bodies it read, each by its place in [`CompiledFiles::paths`], which a kept file gives
+    /// [`Dependencies::follow_bodies`] while its body reads hold.
+    body_files: Vec<PathId>,
 }
+
+/// What a read of [`CompiledFiles::reads`] read: a declaration through its signature, an inferred return, or a set of
+/// names, as the lists of [`Reads`] hold them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+enum ReadKind {
+    Signature,
+    Body,
+    Listed,
+}
+
+/// One read a compiled file's key holds, by its kind and its name, which [`IncrementalAnalysisService::read_fingerprint`]
+/// fingerprints again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+struct RecordedRead {
+    kind: ReadKind,
+    name: Word,
+}
+
+/// The place of a read in [`CompiledFiles::reads`], as [`PathId`] places a path.
+type ReadId = u32;
 
 /// What each file's analysis read from other files, as [`IncrementalAnalysisService::reads`] gives it: each file's own
 /// reads, with the files whose bodies it read, and once for every PHP# file, what the extensions read.
@@ -382,14 +417,19 @@ impl ProjectReads {
     /// The reads of `file`: its own, and for a PHP# file what the extensions read, but a declaration of its own.
     fn of(&self, file: &File) -> Reads {
         let mut reads = self.files.get(&file.id).map(|(reads, _)| reads.clone()).unwrap_or_default();
+        self.add_shared(file, &mut reads);
+
+        reads
+    }
+
+    /// Adds to `reads`, a file's own, what every PHP# file reads through the extensions, but a declaration of its own.
+    fn add_shared(&self, file: &File, reads: &mut Reads) {
         if Dialect::of(file).is_sharp() {
             reads.signatures.extend(
                 self.shared_signatures.iter().filter(|(_, declarer)| *declarer != file.id).map(|(read, _)| *read),
             );
             reads.listed.extend(self.shared_listed.iter().copied());
         }
-
-        reads
     }
 }
 
@@ -414,7 +454,7 @@ impl CompiledFiles {
     /// `declared` holds, and makes each of them name its paths by their places there.
     fn place_paths(&mut self, stamps: &HashMap<PathId, Input>, declared: &HashMap<PathId, [u8; 16]>) {
         let mut named: Vec<bool> = Vec::new();
-        let own = self.files.values().flat_map(|file| &file.inputs).map(|(id, _)| id);
+        let own = self.files.values().flat_map(|file| file.inputs.iter().map(|(id, _)| id).chain(&file.body_files));
         for id in own.chain(&self.every_file) {
             let id = *id as usize;
             if named.len() <= id {
@@ -430,10 +470,21 @@ impl CompiledFiles {
             places[id as usize] = PathId::try_from(self.paths.len()).unwrap_or(PathId::MAX);
             self.paths.push(RecordedPath { path, size, mtime_ns, hash, declarations_hash });
         }
-        let own = self.files.values_mut().flat_map(|file| &mut file.inputs).map(|(id, _)| id);
+        let own = self
+            .files
+            .values_mut()
+            .flat_map(|file| file.inputs.iter_mut().map(|(id, _)| id).chain(&mut file.body_files));
         for id in own.chain(&mut self.every_file) {
             *id = places[*id as usize];
         }
+    }
+
+    /// The place of `read` in [`Self::reads`], which `places` holds of each read placed there, adding it once.
+    fn place_read(&mut self, places: &mut HashMap<RecordedRead, ReadId>, read: RecordedRead) -> ReadId {
+        *places.entry(read).or_insert_with(|| {
+            self.reads.push(read);
+            ReadId::try_from(self.reads.len() - 1).unwrap_or(ReadId::MAX)
+        })
     }
 
     /// Every input the compiled files of `kept` name in their headers, each once, from [`Self::paths`]: each path with
@@ -1070,12 +1121,16 @@ impl IncrementalAnalysisService {
         // file that doesn't lower is refused by the errors that say so alone.
         let mut hosts = hosts.map(|hosts| Target::new(hosts, lowering_refusals(&errors)));
         let mut first = Target::new(folder, errors);
+        for target in std::iter::once(&mut first).chain(hosts.as_mut()) {
+            target.fingerprints =
+                target.folder.last.reads.iter().map(|read| self.read_fingerprint(read.kind, read.name)).collect();
+        }
         let session = self.plugin_registry.has_external_analyzer().then(|| self.external_session());
         let (library, rest): (Vec<_>, Vec<_>) = files.iter().partition(|file| file.is_standard_library);
         let declarations = self.declarations_name();
         let reach = self.reach(declarations);
         let effects = self.effects_over(declarations);
-        let reads = self.reads(effects);
+        let mut reads = self.shared_reads();
         let mut lowerings: Vec<Lowering> = Vec::new();
 
         // A library file inlines no form, so whether it keeps its compiled file needs none, and the files that keep
@@ -1105,6 +1160,13 @@ impl IncrementalAnalysisService {
             let hosts_forms: InlineForms = hosts_forms.into_iter().collect();
             self.lower_into(hosts, &rest, lowered, &hosts_forms, &reach, effects, session.as_ref(), &mut lowerings)?;
         }
+        // Each file a folder doesn't keep, and each plain PHP file, is walked for what its analysis read, and a file every
+        // folder keeps reads what its record names.
+        let kept_everywhere = |file_id: &FileId| {
+            first.kept.contains_key(file_id) && hosts.as_ref().is_none_or(|hosts| hosts.kept.contains_key(file_id))
+        };
+        let walked: Vec<Arc<File>> = self.database.files().filter(|file| !kept_everywhere(&file.id)).collect();
+        self.reads(effects, &walked.iter().map(|file| &**file).collect::<Vec<&File>>(), &mut reads);
         // The laws of a file are checked again when it or a file they reach was lowered again, with each file they reach
         // that kept its compiled file translated beside them. A file that kept the refusal of a law checked again is
         // lowered for that check, which may reach the laws of more files.
@@ -1206,7 +1268,16 @@ impl IncrementalAnalysisService {
         let mut dependencies = Dependencies::new(self, declarations);
         // A method whose return comes from its body can return another such method's return, and a body has the
         // effects of each body it calls, so a file's inputs close over the files whose bodies it reads.
-        dependencies.follow_bodies(&files.iter().map(|file| file.id).collect::<Vec<FileId>>(), &reads.files);
+        let mut body_files: HashMap<FileId, HashSet<FileId>> =
+            reads.files.iter().map(|(file_id, (_, bodies))| (*file_id, bodies.clone())).collect();
+        for target in std::iter::once(&first).chain(hosts.as_ref()) {
+            let last = &target.folder.last;
+            for (file_id, (_, record)) in &target.kept {
+                let bodies = record.body_files.iter().filter_map(|place| last.paths.get(*place as usize));
+                body_files.entry(*file_id).or_default().extend(bodies.map(|path| FileId::new(&path.path)));
+            }
+        }
+        dependencies.follow_bodies(&files.iter().map(|file| file.id).collect::<Vec<FileId>>(), &body_files);
         let modules = self.module_files();
         let mut folder_files: HashMap<&[u8], Vec<&[u8]>> = HashMap::default();
         for file in &files {
@@ -1369,13 +1440,14 @@ impl IncrementalAnalysisService {
         effects: &Effects,
     ) -> Result<(), OrchestratorError> {
         for file in files {
-            let Target { folder, errors, kept, kept_refusals, .. } = &mut *target;
+            let Target { folder, errors, kept, kept_refusals, fingerprints, .. } = &mut *target;
             if let Some(found) = self.kept(
                 file,
                 checker,
                 &mut folder.last,
                 folder.compiled,
                 &mut folder.intact,
+                fingerprints,
                 reads,
                 forms,
                 effects,
@@ -1383,7 +1455,7 @@ impl IncrementalAnalysisService {
             )? {
                 kept.insert(file.id, found);
             } else if let Some(refusal) =
-                self.kept_refusal(file, checker, &mut folder.last, reads, forms, effects, errors)
+                self.kept_refusal(file, checker, &mut folder.last, fingerprints, reads, forms, effects, errors)
             {
                 kept_refusals.insert(file.id, refusal);
             }
@@ -1404,6 +1476,7 @@ impl IncrementalAnalysisService {
         file: &File,
         checker: [u8; 16],
         last: &mut CompiledFiles,
+        fingerprints: &[Option<u64>],
         reads: &ProjectReads,
         forms: &HashMap<Vec<u8>, u64>,
         effects: &Effects,
@@ -1415,7 +1488,8 @@ impl IncrementalAnalysisService {
             RefusedFile::Laws(record, _) => {
                 !file.is_standard_library
                     && !errors.contains_key(&file.id)
-                    && self.current_key(file, checker, record, reads, forms, effects) == record.key
+                    && self.current_key(file, checker, record, &last.reads, fingerprints, reads, forms, effects)
+                        == record.key
             }
         };
 
@@ -1631,7 +1705,7 @@ impl IncrementalAnalysisService {
         inputs: Inputs,
         files: &[Arc<File>],
         lowerings: &[Lowering],
-        reads: &ProjectReads,
+        project_reads: &ProjectReads,
         every_file: &EveryFileInputs,
         stamps: &HashMap<PathId, Input>,
         recorded: &[Option<PathId>],
@@ -1642,7 +1716,12 @@ impl IncrementalAnalysisService {
         Written: Send,
     {
         let Inputs { mut refused, read_by_declarations, mut input_paths } = inputs;
+        let recorded_reads = std::mem::take(&mut target.folder.last.reads);
         let last = &target.folder.last;
+        // The places in `paths`, a file's own inputs, of the files named in `bodies`.
+        let body_places = |bodies: &HashSet<&[u8]>, paths: &[InputPath]| -> Vec<PathId> {
+            paths.iter().map(|(id, _)| *id).filter(|id| bodies.contains(stamps[id].path.as_slice())).collect()
+        };
         let at = |place: PathId| recorded.get(place as usize).copied().flatten();
         // The hash of the declarations a file reads through each path, from the inputs this compile built, then from the
         // record of each file it carries, whose hashes held.
@@ -1690,7 +1769,7 @@ impl IncrementalAnalysisService {
                 let declarations_hash = read_by_declarations.get(&file.id).copied().unwrap_or_default();
                 if let Some((bytes, mut record)) = kept {
                     if let Some(issues) = issues {
-                        let refusal = CompiledFile { inputs: Vec::new(), ..record };
+                        let refusal = CompiledFile { inputs: Vec::new(), body_files: Vec::new(), ..record };
                         return Ok(refused_with(file, issues.clone(), RefusedFile::Laws(Box::new(refusal), issues)));
                     }
                     let Some(paths) = paths else {
@@ -1701,16 +1780,24 @@ impl IncrementalAnalysisService {
                             }
                             None => false,
                         });
+                        record.body_files = record.body_files.iter().filter_map(|place| at(*place)).collect();
 
-                        return Ok((file, Compilation::Kept, Some(Record::Accepted(record))));
+                        return Ok((file, Compilation::Kept, Some(Record::Accepted(Box::new(record)))));
                     };
                     let inputs = stamped(file, &paths);
                     let stamps = stamps_hash(declarations_hash, &inputs, standard_library);
                     let (unchanged, key) = (stamps == record.stamps, record.key);
-                    let next = CompiledFile { stamps, inputs: own_inputs(&paths), ..record };
+                    let bodies: HashSet<&[u8]> = record
+                        .body_files
+                        .iter()
+                        .filter_map(|place| last.paths.get(*place as usize))
+                        .map(|path| path.path.as_slice())
+                        .collect();
+                    let body_files = body_places(&bodies, &paths);
+                    let next = CompiledFile { stamps, inputs: own_inputs(&paths), body_files, ..record };
                     let bytes = match bytes {
                         None if unchanged => {
-                            return Ok((file, Compilation::Kept, Some(Record::Accepted(next))));
+                            return Ok((file, Compilation::Kept, Some(Record::Accepted(Box::new(next)))));
                         }
                         Some(bytes) => bytes,
                         None => {
@@ -1727,7 +1814,11 @@ impl IncrementalAnalysisService {
                         unreachable!("a compiled file the compile keeps is one `unit::is_stale` read");
                     };
 
-                    return Ok((file, Compilation::Accepted(write(file, bytes)), Some(Record::Accepted(next))));
+                    return Ok((
+                        file,
+                        Compilation::Accepted(write(file, bytes)),
+                        Some(Record::Accepted(Box::new(next))),
+                    ));
                 }
                 let LoweredUnit { unit, forms, namespace_classes, reaches_extension } = match &lowerings
                     [lowered[&file.id]]
@@ -1739,7 +1830,7 @@ impl IncrementalAnalysisService {
                     }
                     Err(issues) => return Ok(refused_with(file, issues.clone(), RefusedFile::Errors(issues.clone()))),
                 };
-                let mut reads = reads.of(file);
+                let mut reads = project_reads.of(file);
                 reads.inlined = unit.inlined().to_vec();
                 reads.function_types = unit.function_types().to_vec();
                 let key = key(checker, file.source_hash(), &reads);
@@ -1758,6 +1849,8 @@ impl IncrementalAnalysisService {
                         .collect(),
                     stamps: [0; 16],
                     inputs: Vec::new(),
+                    reads: Vec::new(),
+                    body_files: Vec::new(),
                 };
                 if let Some(issues) = issues {
                     return Ok(refused_with(file, issues.clone(), RefusedFile::Laws(Box::new(next), issues)));
@@ -1767,10 +1860,25 @@ impl IncrementalAnalysisService {
                 let stamps = stamps_hash(declarations_hash, &inputs, standard_library);
                 let bytes = encode(unit, file.contents(), key, declarations_hash, &inputs, checker, standard_library);
 
+                let bodies: HashSet<&[u8]> = project_reads
+                    .files
+                    .get(&file.id)
+                    .into_iter()
+                    .flat_map(|(_, bodies)| bodies)
+                    .filter_map(|file_id| self.database.get_ref(file_id).ok())
+                    .map(|body| body.name.as_ref())
+                    .collect();
+                let body_files = body_places(&bodies, &paths);
+
                 Ok((
                     file,
                     Compilation::Accepted(write(file, bytes)),
-                    Some(Record::Accepted(CompiledFile { stamps, inputs: own_inputs(&paths), ..next })),
+                    Some(Record::Accepted(Box::new(CompiledFile {
+                        stamps,
+                        inputs: own_inputs(&paths),
+                        body_files,
+                        ..next
+                    }))),
                 ))
             })
             .collect();
@@ -1778,13 +1886,39 @@ impl IncrementalAnalysisService {
         let mut next =
             CompiledFiles { every_file: every_file_ids, library: standard_library.clone(), ..CompiledFiles::default() };
         let mut compilations = Vec::with_capacity(made.len());
+        let mut read_places: HashMap<RecordedRead, ReadId> = HashMap::default();
         for made in made {
             let (file, compilation, record) = made?;
+            // A file lowered again names the reads its analysis made, and a kept one those its record named.
+            let fresh = lowered.contains_key(&file.id);
+            let place =
+                |record: &mut CompiledFile, next: &mut CompiledFiles, places: &mut HashMap<RecordedRead, ReadId>| {
+                    let read: Vec<RecordedRead> = if fresh {
+                        let mut read = Vec::new();
+                        if let Some((own, _)) = project_reads.files.get(&file.id) {
+                            for (kind, list) in [
+                                (ReadKind::Signature, &own.signatures),
+                                (ReadKind::Body, &own.bodies),
+                                (ReadKind::Listed, &own.listed),
+                            ] {
+                                read.extend(list.iter().map(|each| RecordedRead { kind, name: each.name }));
+                            }
+                        }
+                        read
+                    } else {
+                        record.reads.iter().filter_map(|id| recorded_reads.get(*id as usize)).copied().collect()
+                    };
+                    record.reads = read.into_iter().map(|read| next.place_read(places, read)).collect();
+                };
             match record {
-                Some(Record::Accepted(record)) => {
-                    next.files.insert(file.name.to_vec(), record);
+                Some(Record::Accepted(mut record)) => {
+                    place(&mut record, &mut next, &mut read_places);
+                    next.files.insert(file.name.to_vec(), *record);
                 }
-                Some(Record::Refused(refusal)) => {
+                Some(Record::Refused(mut refusal)) => {
+                    if let RefusedFile::Laws(record, _) = &mut refusal {
+                        place(record, &mut next, &mut read_places);
+                    }
                     next.refused.insert(file.name.to_vec(), refusal);
                 }
                 None => {}
@@ -1812,6 +1946,7 @@ impl IncrementalAnalysisService {
         last: &mut CompiledFiles,
         compiled: &CompiledReader<'_>,
         intact: &mut impl FnMut(&File) -> bool,
+        fingerprints: &[Option<u64>],
         reads: &ProjectReads,
         forms: &HashMap<Vec<u8>, u64>,
         effects: &Effects,
@@ -1820,7 +1955,7 @@ impl IncrementalAnalysisService {
         let Some(record) = last.files.get(file.name.as_ref()).filter(|_| !errors.contains_key(&file.id)) else {
             return Ok(None);
         };
-        let key = self.current_key(file, checker, record, reads, forms, effects);
+        let key = self.current_key(file, checker, record, &last.reads, fingerprints, reads, forms, effects);
         if key != record.key {
             return Ok(None);
         }
@@ -1839,16 +1974,36 @@ impl IncrementalAnalysisService {
     /// The key of `file` for the checker build `checker`: the hash of its source and the current fingerprints of the
     /// reads `record` kept, as `reads` holds the declarations, inferred returns and sets of names it reads, `forms` the
     /// fingerprint of each library form by its name and `effects` its function types' effects.
+    #[allow(clippy::too_many_arguments)]
     fn current_key(
         &self,
         file: &File,
         checker: [u8; 16],
         record: &CompiledFile,
+        recorded: &[RecordedRead],
+        fingerprints: &[Option<u64>],
         reads: &ProjectReads,
         forms: &HashMap<Vec<u8>, u64>,
         effects: &Effects,
     ) -> [u8; 16] {
-        let mut current = reads.of(file);
+        let mut current = Reads::default();
+        for id in &record.reads {
+            let (Some(read), Some(Some(fingerprint))) =
+                (recorded.get(*id as usize), fingerprints.get(*id as usize).copied())
+            else {
+                continue;
+            };
+            let list = match read.kind {
+                ReadKind::Signature => &mut current.signatures,
+                ReadKind::Body => &mut current.bodies,
+                ReadKind::Listed => &mut current.listed,
+            };
+            list.push(Read { name: read.name, fingerprint });
+        }
+        for list in [&mut current.signatures, &mut current.bodies, &mut current.listed] {
+            list.sort();
+        }
+        reads.add_shared(file, &mut current);
         current.inlined = record
             .inlined
             .iter()
@@ -1932,107 +2087,9 @@ impl IncrementalAnalysisService {
         refused.into_iter().map(|(file_id, issues)| (file_id, Compilation::Refused(issues))).collect()
     }
 
-    /// What each file's analysis read from other files, each list in order: each declaration it read through its
-    /// signature, each method whose return is taken from its body, and each declaration and set of names its extensions
-    /// read. With them, the files whose bodies it read: those that declare those methods, and those whose bodies its
-    /// calls reach, which `effects` solved its functions' effects from.
-    fn reads(&self, effects: &Effects) -> ProjectReads {
-        // A declaration several files hold, as two polyfill files each declare one function, is read as the one the
-        // codebase keeps, else as the one in the first file by id, so every compile fingerprints the same one.
-        let kept = |name: Word, is_function: bool| {
-            let span = if is_function {
-                self.codebase.get_function(name).map(|function| function.span)
-            } else {
-                self.codebase
-                    .get_class_like(name)
-                    .map(|class| class.span)
-                    .or_else(|| self.codebase.get_constant(name).map(|constant| constant.span))
-            };
-
-            span.map(|span| span.file_id)
-        };
-        let mut signatures: Vec<_> = self.codebase.file_signatures.iter().collect();
-        signatures.sort_unstable_by_key(|(file_id, _)| **file_id);
-        let mut declarations: HashMap<SymbolIdentifier, (FileId, u64)> = HashMap::default();
-        for (file_id, signature) in signatures {
-            for node in &signature.ast_nodes {
-                let replaces = kept(node.name, node.is_function) == Some(*file_id);
-                let mut declare = |symbol: SymbolIdentifier, hash: u64| {
-                    if replaces || !declarations.contains_key(&symbol) {
-                        declarations.insert(symbol, (*file_id, hash));
-                    }
-                };
-                declare((node.name, empty_word()), node.signature_hash);
-                for child in &node.children {
-                    declare((node.name, super::member_key(&self.codebase, node.name, child)), child.signature_hash);
-                }
-            }
-        }
-
-        let declared = |target: SymbolIdentifier| -> Option<(SymbolIdentifier, FileId, u64)> {
-            let find = |class: mago_word::Word| {
-                [(class, target.1), (self.codebase.class_key(class), target.1)]
-                    .into_iter()
-                    .find_map(|member| declarations.get(&member).map(|(file_id, hash)| (member, *file_id, *hash)))
-            };
-            if target.1.is_empty() {
-                return find(target.0);
-            }
-
-            let mut class = Some(target.0);
-            while let Some(name) = class {
-                let metadata = self.codebase.get_class_like(name)?;
-                if let Some(found) = find(name).or_else(|| metadata.used_traits.iter().find_map(|t| find(*t))) {
-                    return Some(found);
-                }
-                class = metadata.direct_parent_class;
-            }
-
-            let metadata = self.codebase.class_likes.get(&target.0)?;
-            metadata.all_parent_interfaces.iter().find_map(|interface| find(*interface))
-        };
-
-        let mut reads: HashMap<FileId, (Reads, HashSet<FileId>)> = HashMap::default();
-        self.native_symbol_references.for_each_reference(|origin, target, _| {
-            let origin = match origin {
-                ReferenceOrigin::Symbol(symbol) => {
-                    declarations.get(&(symbol.0, empty_word())).map(|(file_id, _)| *file_id)
-                }
-                ReferenceOrigin::File(name) => Some(FileId::new(name.as_bytes())),
-            };
-            let Some(origin) = origin else {
-                return;
-            };
-            let Some((target, target_file, hash)) = declared(target) else {
-                return;
-            };
-            if origin == target_file {
-                return;
-            }
-
-            let name = if target.1.is_empty() {
-                target.0
-            } else {
-                word([target.0.as_bytes(), b"::", target.1.as_bytes()].concat())
-            };
-            let (file_reads, body_files) = reads.entry(origin).or_default();
-            if let Some(method) = self.codebase.function_likes.get(&target)
-                && method.return_from_body.is_some()
-                && let Some(returned) = &method.return_type_metadata
-            {
-                file_reads.bodies.push(Read { name, fingerprint: xxh3_64(returned.type_union.get_id().as_bytes()) });
-                body_files.insert(target_file);
-            }
-            file_reads.signatures.push(Read { name, fingerprint: hash });
-        });
-
-        // A listing's fingerprint is the answer its read got, never one taken now, after an edit.
-        let answered =
-            |(listing, answer): (&Listing, &u64)| Read { name: word(listing_name(listing)), fingerprint: *answer };
-        // A file's own analysis reads a set whole for itself alone.
-        for (file_id, state) in self.file_states.iter().filter(|(_, state)| !state.reads.listings.is_empty()) {
-            reads.entry(*file_id).or_default().0.listed.extend(state.reads.listings.iter().map(answered));
-        }
+    /// What every PHP# file's analysis read through the extensions, each list in order: each declaration they read,
+    /// with its ancestors, and each set of names they listed, with no file's own reads yet, which [`Self::reads`] adds.
+    fn shared_reads(&self) -> ProjectReads {
         // Each PHP# file read what every file's hooks, issue filters and providers read, as `extension_reads` says, but
         // a declaration of its own, which `ProjectReads::of` leaves out of the one list every file shares.
         let extension_reads = super::extension_reads(&self.file_states, &self.pass_reads);
@@ -2040,24 +2097,173 @@ impl IncrementalAnalysisService {
             .symbols
             .iter()
             .flat_map(|&(name, _)| self.with_ancestors(name))
-            .filter_map(|symbol| declared((symbol, empty_word())))
+            .filter_map(|symbol| self.declared((symbol, empty_word())))
             .map(|(target, target_file, hash)| (Read { name: target.0, fingerprint: hash }, target_file))
             .collect();
-        let mut shared_listed: Vec<Read> = extension_reads.listings.iter().map(answered).collect();
-        for (file_id, callee_files) in effects.callee_files(&self.codebase) {
-            reads.entry(file_id).or_default().1.extend(callee_files);
-        }
-        for (file_reads, _) in reads.values_mut() {
-            file_reads.signatures.sort();
-            file_reads.bodies.sort();
-            file_reads.listed.sort();
-        }
+        // A listing's fingerprint is the answer its read got, never one taken now, after an edit.
+        let mut shared_listed: Vec<Read> = extension_reads
+            .listings
+            .iter()
+            .map(|(listing, answer)| Read { name: word(listing_name(listing)), fingerprint: *answer })
+            .collect();
         shared_signatures.sort();
         shared_signatures.dedup();
         shared_listed.sort();
         shared_listed.dedup();
 
-        ProjectReads { files: reads, shared_signatures, shared_listed }
+        ProjectReads { files: HashMap::default(), shared_signatures, shared_listed }
+    }
+
+    /// Adds to `reads` what the analysis of each of `files` read from other files, each list in order and each read
+    /// once: each declaration it read through its signature, each method whose return is taken from its body, and each
+    /// set of names its own analysis listed, each fingerprinted by [`Self::read_fingerprint`]. With them, the files
+    /// whose bodies it read: those that declare those methods, and for every file those whose bodies its calls reach,
+    /// which `effects` solved its functions' effects from. Only the references of `files` are walked.
+    fn reads(&self, effects: &Effects, files: &[&File], reads: &mut ProjectReads) {
+        let names: WordSet = files.iter().map(|file| word(file.name.as_ref())).collect();
+        // Each symbol a file of `files` declares, as the codebase keeps it, with the file, which is the origin of each
+        // reference the symbol makes.
+        let mut declarers: HashMap<SymbolIdentifier, FileId> = HashMap::default();
+        for file in files {
+            let Some(signature) = self.codebase.file_signatures.get(&file.id) else {
+                continue;
+            };
+            for node in &signature.ast_nodes {
+                if self.declaration((node.name, empty_word())).map(|(file_id, _)| file_id) != Some(file.id) {
+                    continue;
+                }
+                declarers.insert((node.name, empty_word()), file.id);
+                for child in &node.children {
+                    declarers.insert((node.name, super::member_key(&self.codebase, node.name, child)), file.id);
+                }
+            }
+        }
+        let symbols: HashSet<SymbolIdentifier> = declarers.keys().copied().collect();
+
+        let walked_reads = &mut reads.files;
+        // Many references meet one declaration, so each target is found, and each read fingerprinted, once a walk.
+        let mut found: HashMap<SymbolIdentifier, Option<(SymbolIdentifier, FileId)>> = HashMap::default();
+        let mut fingerprinted: HashMap<(ReadKind, Word), Option<u64>> = HashMap::default();
+        self.native_symbol_references.for_each_reference_from(&names, &symbols, |origin, target, _| {
+            let origin = match origin {
+                ReferenceOrigin::Symbol(symbol) => declarers.get(&symbol).copied(),
+                ReferenceOrigin::File(name) => Some(FileId::new(name.as_bytes())),
+            };
+            let Some(origin) = origin else {
+                return;
+            };
+            let found = *found
+                .entry(target)
+                .or_insert_with(|| self.declared(target).map(|(target, target_file, _)| (target, target_file)));
+            let Some((target, target_file)) = found else {
+                return;
+            };
+            if origin == target_file {
+                return;
+            }
+
+            let name = read_name(target);
+            let mut fingerprint =
+                |kind| *fingerprinted.entry((kind, name)).or_insert_with(|| self.read_fingerprint(kind, name));
+            let (file_reads, body_files) = walked_reads.entry(origin).or_default();
+            if let Some(fingerprint) = fingerprint(ReadKind::Body) {
+                file_reads.bodies.push(Read { name, fingerprint });
+                body_files.insert(target_file);
+            }
+            if let Some(fingerprint) = fingerprint(ReadKind::Signature) {
+                file_reads.signatures.push(Read { name, fingerprint });
+            }
+        });
+
+        // A file's own analysis reads a set whole for itself alone.
+        for file in files {
+            let Some(state) = self.file_states.get(&file.id).filter(|state| !state.reads.listings.is_empty()) else {
+                continue;
+            };
+            let listed = state.reads.listings.keys().map(|listing| word(listing_name(listing))).filter_map(|name| {
+                self.read_fingerprint(ReadKind::Listed, name).map(|fingerprint| Read { name, fingerprint })
+            });
+            walked_reads.entry(file.id).or_default().0.listed.extend(listed);
+        }
+        for (file_id, callee_files) in effects.callee_files(&self.codebase) {
+            walked_reads.entry(file_id).or_default().1.extend(callee_files);
+        }
+        for (file_reads, _) in walked_reads.values_mut() {
+            for list in [&mut file_reads.signatures, &mut file_reads.bodies, &mut file_reads.listed] {
+                list.sort();
+                list.dedup();
+            }
+        }
+    }
+
+    /// The fingerprint of the read of `kind` named `name`, as the codebase and the analysis give it now, or none when
+    /// nothing answers it any more: a declaration's signature hash, from the signature node of the file that declares
+    /// it; the xxh3-64 of an inferred return's type; the answer the analysis holds for a set of names.
+    fn read_fingerprint(&self, kind: ReadKind, name: Word) -> Option<u64> {
+        match kind {
+            ReadKind::Signature => self.declared(read_symbol(name)).map(|(_, _, hash)| hash),
+            ReadKind::Body => {
+                let method = self.codebase.function_likes.get(&read_symbol(name))?;
+                let returned = method.return_type_metadata.as_ref().filter(|_| method.return_from_body.is_some())?;
+
+                Some(xxh3_64(returned.type_union.get_id().as_bytes()))
+            }
+            ReadKind::Listed => {
+                let answer = |listings: &StableMap<Listing, u64>| {
+                    listings.iter().find(|(listing, _)| listing_name(listing) == name.as_bytes()).map(|(_, a)| *a)
+                };
+                answer(&self.pass_reads.issues.listings)
+                    .or_else(|| answer(&self.pass_reads.code.listings))
+                    .or_else(|| self.file_states.values().find_map(|state| answer(&state.reads.listings)))
+            }
+        }
+    }
+
+    /// The declaration of `symbol` and its signature hash, from the signature node of the file the codebase keeps it
+    /// in, as a class-like, a constant or a function, or none when no file declares it.
+    fn declaration(&self, (name, member): SymbolIdentifier) -> Option<(FileId, u64)> {
+        let declarers = [
+            self.codebase
+                .get_class_like(name)
+                .map(|class| class.span.file_id)
+                .or_else(|| self.codebase.get_constant(name).map(|constant| constant.span.file_id)),
+            self.codebase.get_function(name).map(|function| function.span.file_id),
+        ];
+        declarers.into_iter().flatten().find_map(|file_id| {
+            let node = self.codebase.file_signatures.get(&file_id)?.ast_nodes.iter().find(|node| node.name == name)?;
+            if member.is_empty() {
+                return Some((file_id, node.signature_hash));
+            }
+            let child =
+                node.children.iter().find(|child| super::member_key(&self.codebase, node.name, child) == member)?;
+
+            Some((file_id, child.signature_hash))
+        })
+    }
+
+    /// The declaration a read of `target` meets, by the name the codebase keeps it under, its file and its signature
+    /// hash: a class-like's member in the class, its traits, its parents, then its interfaces.
+    fn declared(&self, target: SymbolIdentifier) -> Option<(SymbolIdentifier, FileId, u64)> {
+        let find = |class: Word| {
+            [(class, target.1), (self.codebase.class_key(class), target.1)]
+                .into_iter()
+                .find_map(|member| self.declaration(member).map(|(file_id, hash)| (member, file_id, hash)))
+        };
+        if target.1.is_empty() {
+            return find(target.0);
+        }
+
+        let mut class = Some(target.0);
+        while let Some(name) = class {
+            let metadata = self.codebase.get_class_like(name)?;
+            if let Some(found) = find(name).or_else(|| metadata.used_traits.iter().find_map(|t| find(*t))) {
+                return Some(found);
+            }
+            class = metadata.direct_parent_class;
+        }
+
+        let metadata = self.codebase.class_likes.get(&target.0)?;
+        metadata.all_parent_interfaces.iter().find_map(|interface| find(*interface))
     }
 
     /// Spec section 32: the module files the check of `file` reads, whether a file is at each or not, as `modules`
@@ -2594,6 +2800,20 @@ fn internal_compiler_error(file: &File, panic: &(dyn std::any::Any + Send)) -> I
 
 /// The name `listing` enters a key under: what it lists, and the class-like or namespace it lists for or the method
 /// search it lists by.
+/// The name a read of `symbol` is kept under: a top-level declaration's own, or `Class::member`.
+fn read_name(symbol: SymbolIdentifier) -> Word {
+    if symbol.1.is_empty() { symbol.0 } else { word([symbol.0.as_bytes(), b"::", symbol.1.as_bytes()].concat()) }
+}
+
+/// The symbol a read named by [`read_name`] reads.
+fn read_symbol(name: Word) -> SymbolIdentifier {
+    let bytes = name.as_bytes();
+    match bytes.windows(2).position(|pair| pair == b"::") {
+        Some(at) => (word(&bytes[..at]), word(&bytes[at + 2..])),
+        None => (name, empty_word()),
+    }
+}
+
 fn listing_name(listing: &Listing) -> Vec<u8> {
     match listing {
         Listing::ClassLikes(kind) => format!("class-likes of kind {kind}").into_bytes(),
@@ -3167,10 +3387,10 @@ impl<'service> Dependencies<'service> {
     /// every chain of such reads, the file itself, and the source files [`Self::reached_by`] gives for each of them. The
     /// files that read each other's bodies form one strongly connected part, and each part's set is its own files'
     /// and that of every part it reads, which comes before it.
-    fn follow_bodies(&mut self, files: &[FileId], body_files: &HashMap<FileId, (Reads, HashSet<FileId>)>) {
+    fn follow_bodies(&mut self, files: &[FileId], body_files: &HashMap<FileId, HashSet<FileId>>) {
         let mut nodes: Vec<FileId> = Vec::new();
         let mut index: HashMap<FileId, usize> = HashMap::default();
-        let reading = body_files.iter().flat_map(|(file_id, (_, bodies))| std::iter::once(file_id).chain(bodies));
+        let reading = body_files.iter().flat_map(|(file_id, bodies)| std::iter::once(file_id).chain(bodies));
         for file_id in files.iter().chain(reading) {
             index.entry(*file_id).or_insert_with(|| {
                 nodes.push(*file_id);
@@ -3179,9 +3399,7 @@ impl<'service> Dependencies<'service> {
         }
         let successors: Vec<Vec<usize>> = nodes
             .iter()
-            .map(|file_id| {
-                body_files.get(file_id).into_iter().flat_map(|(_, bodies)| bodies).map(|body| index[body]).collect()
-            })
+            .map(|file_id| body_files.get(file_id).into_iter().flatten().map(|body| index[body]).collect())
             .collect();
 
         let parts = strongly_connected_parts(&successors);
@@ -5294,6 +5512,27 @@ mod tests {
             files.iter_mut().find(|(name, _)| *name == "vendor/acme/tax/src/Tax.php").expect("the shop has Tax");
         *tax = TAX.replace("rate(): int", "rate(): float").replace("return 2;", "return 2.5;");
         let edited = shop_project(&files);
+        let mut warm = analyzed(&base);
+        let (before, last, _) =
+            compile_keeping(&mut warm, CompiledFiles::default(), &BTreeMap::new(), empty_stamp, |_| false);
+        warm.update_database(edited.read_only());
+        warm.analyze_incremental(None).expect("the warm path runs");
+
+        let (after, _, kept) = compile_keeping(&mut warm, last, &before, empty_stamp, |_| false);
+
+        assert!(!kept.contains("app/Order.sharp"), "{kept:?}");
+        assert!(kept.contains("app/Unrelated.sharp"), "{kept:?}");
+        assert_eq!(whole(&after), whole(&compile(&mut analyzed(&edited), empty_stamp)));
+    }
+
+    /// A file keeps its record by the reads it recorded: one that calls a method whose signature changed compiles
+    /// again, and one that reads nothing of its class keeps its record.
+    #[test]
+    fn a_compile_after_a_signature_edit_lowers_again_the_file_that_calls_the_method_and_keeps_one_that_reads_nothing_of_it()
+     {
+        let base = shop_project(&shop(MONEY, RATE));
+        let edited =
+            shop_project(&shop(&MONEY.replace("public int amount()", "public int amount(int extra = 0)"), RATE));
         let mut warm = analyzed(&base);
         let (before, last, _) =
             compile_keeping(&mut warm, CompiledFiles::default(), &BTreeMap::new(), empty_stamp, |_| false);

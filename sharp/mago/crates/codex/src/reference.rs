@@ -1160,6 +1160,70 @@ impl SymbolReferences {
         SymbolReferenceParts::from(self).for_each_reference(visit);
     }
 
+    /// Visits each reference [`Self::for_each_reference`] visits whose source is one of `files` or `symbols`, looking
+    /// each source up in its map, so a walk of a few files' references costs no more than they hold.
+    pub fn for_each_reference_from(
+        &self,
+        files: &WordSet,
+        symbols: &HashSet<SymbolIdentifier>,
+        mut visit: impl FnMut(ReferenceOrigin, SymbolIdentifier, SymbolReferenceKind),
+    ) {
+        let symbol_maps = [
+            (&self.symbol_references_to_symbols, SymbolReferenceKind::Body),
+            (&self.attribute_references, SymbolReferenceKind::Body),
+            (&self.symbol_references_to_symbols_in_signature, SymbolReferenceKind::Signature),
+            (&self.attribute_references_in_signature, SymbolReferenceKind::Signature),
+        ];
+        let symbol_sets = [
+            (&self.symbol_references_to_overridden_members, SymbolReferenceKind::OverriddenMember),
+            (&self.property_read_references, SymbolReferenceKind::PropertyRead),
+            (&self.property_write_references, SymbolReferenceKind::PropertyWrite),
+        ];
+        for symbol in symbols {
+            for (map, kind) in symbol_maps {
+                for target in map.to.get(symbol).into_iter().flatten() {
+                    visit(ReferenceOrigin::Symbol(*symbol), *target, kind);
+                }
+            }
+            for (map, kind) in symbol_sets {
+                for target in map.get(symbol).into_iter().flatten() {
+                    visit(ReferenceOrigin::Symbol(*symbol), *target, kind);
+                }
+            }
+            let function_like = if symbol.1.is_empty() {
+                FunctionLikeIdentifier::Function(symbol.0)
+            } else {
+                FunctionLikeIdentifier::Method(symbol.0, symbol.1)
+            };
+            for target in self.functionlike_references_to_functionlike_returns.get(&function_like).into_iter().flatten()
+            {
+                if let Some(target) = function_like_symbol_identifier(target) {
+                    visit(ReferenceOrigin::Symbol(*symbol), target, SymbolReferenceKind::FunctionLikeReturn);
+                }
+            }
+        }
+        let file_maps = [
+            (&self.file_references_to_symbols, SymbolReferenceKind::Body),
+            (&self.file_references_to_symbols_in_signature, SymbolReferenceKind::Signature),
+        ];
+        let file_sets = [
+            (&self.file_property_read_references, SymbolReferenceKind::PropertyRead),
+            (&self.file_property_write_references, SymbolReferenceKind::PropertyWrite),
+        ];
+        for file in files {
+            for (map, kind) in file_maps {
+                for target in map.to.get(file).into_iter().flatten() {
+                    visit(ReferenceOrigin::File(*file), *target, kind);
+                }
+            }
+            for (map, kind) in file_sets {
+                for target in map.get(file).into_iter().flatten() {
+                    visit(ReferenceOrigin::File(*file), *target, kind);
+                }
+            }
+        }
+    }
+
     /// Each symbol, member and file whose body, signature or attributes reference `target`.
     pub fn referrers_of(&self, target: &SymbolIdentifier) -> impl Iterator<Item = ReferenceOrigin> + use<'_> {
         self.symbol_references_to_symbols
@@ -1863,6 +1927,40 @@ mod tests {
             references.get_invalid_symbols(&CodebaseMetadata::default(), &diff, &HashSet::default(), &[]);
         assert_eq!(invalid_files.len(), 1);
         assert!(invalid_files.contains(&file));
+    }
+
+    /// A walk from some files and symbols visits each reference the whole walk visits from them, and no other.
+    #[test]
+    fn a_walk_from_some_sources_visits_the_references_the_whole_walk_visits_from_them() {
+        let (read, other, kept_file, other_file) = (word("read"), word("other"), word("src/a.php"), word("src/b.php"));
+        let mut references = SymbolReferences::new();
+        references.add_reference(ReferenceOrigin::Symbol((read, empty_word())), (word("x"), empty_word()), false);
+        references.add_reference(ReferenceOrigin::Symbol((read, word("run"))), (word("y"), word("go")), true);
+        references.add_reference(ReferenceOrigin::Symbol((other, empty_word())), (word("z"), empty_word()), false);
+        references.add_reference(ReferenceOrigin::File(kept_file), (word("w"), empty_word()), true);
+        references.add_reference(ReferenceOrigin::File(other_file), (word("v"), empty_word()), false);
+        let files = WordSet::from_iter([kept_file]);
+        let symbols = HashSet::from_iter([(read, empty_word()), (read, word("run"))]);
+        let from = |origin: &ReferenceOrigin| match origin {
+            ReferenceOrigin::Symbol(symbol) => symbols.contains(symbol),
+            ReferenceOrigin::File(file) => files.contains(file),
+        };
+
+        let mut expected = Vec::new();
+        references.for_each_reference(|origin, target, kind| {
+            if from(&origin) {
+                expected.push(format!("{origin:?} {target:?} {kind:?}"));
+            }
+        });
+        let mut visited = Vec::new();
+        references.for_each_reference_from(&files, &symbols, |origin, target, kind| {
+            visited.push(format!("{origin:?} {target:?} {kind:?}"));
+        });
+        expected.sort();
+        visited.sort();
+
+        assert!(!expected.is_empty());
+        assert_eq!(visited, expected);
     }
 
     #[test]
