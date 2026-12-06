@@ -53,7 +53,6 @@ use crate::metadata::shared::Shared;
 use crate::metadata::ttype::TypeMetadata;
 use crate::reference::SymbolReferences;
 use crate::signature::FileSignature;
-use crate::symbol::SymbolIdentifier;
 use crate::symbol::SymbolKind;
 use crate::symbol::Symbols;
 use crate::ttype::TType;
@@ -2343,21 +2342,11 @@ impl CodebaseMetadata {
     ///
     /// * `diff` - The computed diff between old and new code
     /// * `references` - Symbol reference graph from previous run
-    /// * `read` - The symbols the extension callbacks read before the analysis, which every file counts as its own
-    /// * `file_reads` - The symbols the extension callbacks read for each file, by its logical name
     ///
     /// # Returns
-    /// Returns the logical names of files whose top-level code references an invalidated symbol or whose `file_reads`
-    /// name one, and whether `read` names one.
-    pub fn mark_safe_symbols(
-        &mut self,
-        diff: &CodebaseDiff,
-        references: &SymbolReferences,
-        read: &HashSet<SymbolIdentifier>,
-        file_reads: &[(Word, &HashSet<SymbolIdentifier>)],
-    ) -> (WordSet, bool) {
-        let (invalid_symbols, partially_invalid, invalid_files, read_invalid) =
-            references.get_invalid_symbols(self, diff, read, file_reads);
+    /// Returns the logical names of files whose top-level code references an invalidated symbol.
+    pub fn mark_safe_symbols(&mut self, diff: &CodebaseDiff, references: &SymbolReferences) -> WordSet {
+        let (invalid_symbols, partially_invalid, invalid_files) = references.get_invalid_symbols(self, diff);
 
         // Mark all symbols in 'keep' set as safe (unless invalidated by cascade)
         for keep_symbol in diff.get_keep() {
@@ -2374,7 +2363,7 @@ impl CodebaseMetadata {
             }
         }
 
-        (invalid_files, read_invalid)
+        invalid_files
     }
 
     /// Drops each PHP# module whose name a plain PHP class holds in any case, with its members, as [`Self::extend`]

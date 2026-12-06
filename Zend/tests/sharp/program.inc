@@ -32,8 +32,8 @@ public class Import
 SHARP;
 
 // An application whose Composer vendor folder is $vendor, composer.json's config.vendor-dir unless it is `vendor`, with
-// the PHP# package installed in it, Composer's loader serving App\ from app/ and Sharp\ from the package's library, and
-// Import.sharp, each file of $files written over the file of its path. Returns the project's folder, compiled.
+// the PHP# package installed in it, Composer's loader serving App\ from app/ and Sharp\ from the package's library,
+// Composer's record of the root package, and Import.sharp, each file of $files written over the file of its path. Returns the project's folder, compiled.
 function program_project(string $name, string $vendor, array $files = []): string
 {
     $package = dirname(__DIR__, 3) . '/sharp/composer';
@@ -51,6 +51,9 @@ function program_project(string $name, string $vendor, array $files = []): strin
         "$vendor/composer/autoload_sharp_exports.php" => "<?php\n\ndeclare(strict_types=1);\n",
         // A dev version names no release, so mago compiles against it.
         "$vendor/composer/installed.json" => '{"packages": [{"name": "heyjordanparker/php-sharp-composer", "version": "9.9.x-dev"}]}',
+        // The root package's folder, as Composer records it, by which the PHP# package's autoload.php finds the class
+        // map mago compile writes, which holds every class the project's files declare, its modules' included.
+        "$vendor/composer/installed.php" => "<?php return ['root' => ['install_path' => __DIR__ . '/../../']];",
         "$vendor/composer/autoload_psr4.php" => <<<'PHP'
 <?php
 

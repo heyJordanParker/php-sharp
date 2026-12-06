@@ -1295,7 +1295,17 @@ fn write_hosts(
         let dispatcher = server.dispatcher_namespace();
         let modules = server.modules();
         let packages = package_folders(root);
-        let bytes = listener_table(inputs, &accepted, dispatcher, &packages, &externs, &effects, &families, &modules);
+        let bytes = listener_table(
+            inputs,
+            &accepted,
+            dispatcher,
+            &packages,
+            &externs,
+            &effects,
+            &families,
+            &modules,
+            &compiled_files,
+        );
         let hash = unit::source_hash(&bytes);
         keep(&table, hash, write_unless_held(&table, &bytes, hash, recorded_hash(root, outputs, &table, verdicts))?);
         written.insert(table);
@@ -3180,7 +3190,17 @@ fn compiled(
         let dispatcher = server.dispatcher_namespace();
         let modules = server.modules();
         let packages = package_folders(&root);
-        let bytes = listener_table(&inputs, &accepted, dispatcher, &packages, &externs, &effects, &families, &modules);
+        let bytes = listener_table(
+            &inputs,
+            &accepted,
+            dispatcher,
+            &packages,
+            &externs,
+            &effects,
+            &families,
+            &modules,
+            &compiled_files,
+        );
         if let Some(generation) = &generation {
             generation.write(&table, &bytes)?;
             published.push((table, unit::source_hash(&bytes)));
@@ -4266,10 +4286,11 @@ fn in_listener_table(accepted: &HashSet<FileId>, database: &Database<'_>, file_i
 /// the standard library's included, by their dotted full names, or `null` for a line that says `uses any`, which
 /// `Method.createDelegate` holds a plain PHP method to, spec section 25. Its `tags` are, for each family, spec section
 /// 10, under its full name, the key its `[Tag]` names and each variant's class under the variant's name, which a
-/// family's `parse` and `withTag` read. Its `modules` are the files of the base modules of each namespace, under the
+/// family's `parse` and `withTag` read. Its `modules` are the classes of the base modules of each namespace, under the
 /// namespace in lowercase, and those of its environment modules, under the namespace, a space and the environment's
-/// name, which the engine reads for a class of the namespace or of a namespace below it wherever the class's file is,
-/// spec section 32.
+/// name, which the engine loads for a class of the namespace or of a namespace below it wherever the class's file is,
+/// spec section 32. Each module's class is the one `classes.php` maps its file to, from `compiled`, so a module whose
+/// file declares no class, as one with no bindings, has none to read.
 #[allow(clippy::too_many_arguments)]
 fn listener_table(
     inputs: &[unit::Input],
@@ -4280,6 +4301,7 @@ fn listener_table(
     effects: &[ExternEffects],
     families: &[&Family],
     modules: &[RecordedModule],
+    compiled: &CompiledFiles,
 ) -> Vec<u8> {
     let mut table = b"{\"inputs\": [".to_vec();
     for (index, input) in inputs.iter().enumerate() {
@@ -4353,23 +4375,27 @@ fn listener_table(
         table.extend_from_slice(b"}]");
     }
     // `modules` holds each key's modules together.
+    let classes: BTreeMap<&[u8], Word> = compiled.classes().map(|(class, file)| (file, class)).collect();
     let mut keyed: Vec<(String, Vec<Word>)> = Vec::new();
     for module in modules {
+        let Some(&class) = classes.get(module.file.as_bytes()) else {
+            continue;
+        };
         let key = match module.environment {
             Some(environment) => format!("{} {environment}", module.namespace),
             None => module.namespace.to_string(),
         };
         match keyed.last_mut() {
-            Some((last, files)) if *last == key => files.push(module.file),
-            _ => keyed.push((key, vec![module.file])),
+            Some((last, classes)) if *last == key => classes.push(class),
+            _ => keyed.push((key, vec![class])),
         }
     }
     table.extend_from_slice(b"\n},\n\"modules\": {");
-    for (index, (key, files)) in keyed.iter().enumerate() {
+    for (index, (key, classes)) in keyed.iter().enumerate() {
         json_entry(&mut table, index);
         json_string(&mut table, key.as_bytes());
         table.extend_from_slice(b": ");
-        json_list(&mut table, files.iter().map(Word::as_bytes));
+        json_list(&mut table, classes.iter().map(Word::as_bytes));
     }
     table.extend_from_slice(b"\n}}\n");
 

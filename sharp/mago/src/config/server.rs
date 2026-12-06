@@ -42,6 +42,9 @@ pub struct ServerConfiguration {
     /// How long, in seconds, a request may run, none when no limit applies.
     pub request_timeout: Option<u64>,
 
+    /// How long, in seconds, the requests in flight at SIGTERM or SIGINT may run before php-http cuts them and exits 1.
+    pub shutdown_timeout: u64,
+
     /// The memory php-http's workers share, in bytes: a request that takes it past this answers 500. None takes three
     /// quarters of the container's memory limit, else of the machine's memory.
     pub heap_hard_limit: Option<u64>,
@@ -75,6 +78,7 @@ impl Default for ServerConfiguration {
             min_request_body_data_rate: 240,
             min_response_data_rate: 240,
             request_timeout: None,
+            shutdown_timeout: 30,
             heap_hard_limit: None,
             certificate: None,
         }
@@ -100,6 +104,7 @@ impl ServerConfiguration {
             ("min-request-body-data-rate", Some(self.min_request_body_data_rate)),
             ("min-response-data-rate", Some(self.min_response_data_rate)),
             ("request-timeout", self.request_timeout),
+            ("shutdown-timeout", Some(self.shutdown_timeout)),
             ("heap-hard-limit", self.heap_hard_limit),
         ];
         match limits.into_iter().find(|(_, limit)| *limit == Some(0)) {
