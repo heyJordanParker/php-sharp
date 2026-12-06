@@ -491,14 +491,19 @@ ZEND_API sharp_opened_scope sharp_scope_open(void);
  * before, and each Disposable service the scope built disposes, newest first. */
 ZEND_API void sharp_scope_close(sharp_opened_scope opened);
 
-/* Spec section 27: runs the program whose class `name` names, as PHP runs a .sharp file that declares main as its
+/* Spec section 27: runs the program whose class is `program_class`, as PHP runs a .sharp file that declares main as its
  * script: builds the class through the container and calls main. Each way the program ends is what that script's run
  * ends with: a void main returns, an ExitCode or a Result main sets EG(exit_status) and throws the unwind exit, as does a
  * throw that escapes main, after PHP reports it, and a fatal error bails out. It runs inside a function's frame, which
  * the unwind exit marks, as Sharp\Internal\runProgram's is. A main that takes the request's Sharp.Net.HttpContext is
  * called with `context`, which php-http gives and the CLI gives as NULL, and a main that takes none is called with
  * nothing. */
-ZEND_API void sharp_run_program(zend_string *name, zval *context);
+ZEND_API void sharp_run_program(zend_class_entry *program_class, zval *context);
+
+/* Spec section 30: the Map of `entries`, each array key to its value, with the type arguments `type_arguments` spells,
+ * `K, V`, or none when NULL, as Sharp\Map::from builds it. NULL after the throw that refuses an entry or the type
+ * arguments. */
+ZEND_API zend_object *sharp_map_of(HashTable *entries, zend_string *type_arguments);
 
 /* Spec section 27: builds the class `name` names as sharp_run_program does, in a scope of its own that it closes, and
  * calls nothing on it, so each singleton the class reaches is built before the program first runs. Returns false when
