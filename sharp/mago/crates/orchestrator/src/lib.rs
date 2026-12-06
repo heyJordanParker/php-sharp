@@ -201,14 +201,14 @@ impl Autoloader {
         held: impl Fn(FileId) -> Option<Arc<File>>,
         recorded: Option<(Status, [u8; 16], i64)>,
     ) -> Result<Option<Arc<File>>, DatabaseError> {
-        if self.matcher.classify(path, folders) != Some(FileType::Vendored) {
-            return Ok(None);
-        }
         let name = File::logical_name(&self.workspace, path);
         if let Some(file) = held(FileId::new(&name))
             .filter(|file| file.file_type == FileType::Vendored && file.path.as_deref() == Some(path))
         {
             return Ok(Some(file));
+        }
+        if self.matcher.classify(path, folders) != Some(FileType::Vendored) {
+            return Ok(None);
         }
         let metadata = match folders.metadata(path) {
             Ok(metadata) => metadata,
