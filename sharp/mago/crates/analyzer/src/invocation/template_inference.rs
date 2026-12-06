@@ -1318,13 +1318,16 @@ pub fn infer_unfixed_templates(
 /// holds it, so the declared type decides: `Result.Err(PaymentError.Declined(reason))` into a
 /// `Result<Order, PaymentError>` fixes `PaymentError`, not its case, spec section 31, as C# and TypeScript take the
 /// type a contextual type gives. `container_type` is the call's result type with no type argument replaced, and a type
-/// argument `written` binds, as `Holder<int>` binds `T`, keeps it.
+/// argument `written` binds, as `Holder<int>` binds `T`, keeps it. A type argument keeps the one the arguments fixed when
+/// an argument, each given as its parameter's declared type and its own type, no longer fits its parameter with the
+/// wider one, as `Result<Order, PaymentError>` fits no `Result<Order?, PaymentError>`, whose `T` is invariant.
 pub fn widen_to_declared_templates(
     context: &Context<'_, '_>,
     container_type: &TUnion,
     expected: &TUnion,
     template_result: &mut TemplateResult,
     written: Option<&TemplateResult>,
+    arguments: &[(TUnion, TUnion)],
 ) {
     let mut declared = TemplateResult::new(template_result.template_types.clone(), HashMap::default());
     infer_templates_from_input_and_container_types(
@@ -1341,30 +1344,44 @@ pub fn widen_to_declared_templates(
             if written.is_some_and(|written| written.has_lower_bound(name, &entity)) {
                 continue;
             }
-            let Some(fixed) =
-                template_result.lower_bounds.get_mut(&name).and_then(|entities| entities.get_mut(&entity))
-            else {
+            let Some(fixed) = template_result.lower_bounds.get(&name).and_then(|entities| entities.get(&entity)) else {
                 continue;
             };
 
             // Inference adds each list of bounds with its first bound, so neither list is empty.
             let fixed_type = get_most_specific_type_from_bounds(fixed, context.codebase);
             let declared_type = get_most_specific_type_from_bounds(&bounds, context.codebase);
-            if fixed_type != declared_type
-                && union_comparator::is_contained_by(
-                    context.codebase,
-                    &fixed_type,
-                    &declared_type,
-                    false,
-                    false,
-                    false,
-                    &mut ComparisonResult::for_dialect(context.dialect),
-                )
-            {
-                *fixed = bounds;
+            if fixed_type == declared_type || !contained_by(context, &fixed_type, &declared_type) {
+                continue;
+            }
+
+            let mut widened = template_result.clone();
+            if let Some(slot) = widened.lower_bounds.get_mut(&name).and_then(|entities| entities.get_mut(&entity)) {
+                slot.clone_from(&bounds);
+            }
+            let arguments_fit = arguments.iter().all(|(parameter_type, argument_type)| {
+                let parameter_type = inferred_type_replacer::replace(parameter_type, &widened, context.codebase);
+
+                contained_by(context, argument_type, &parameter_type)
+            });
+            if arguments_fit {
+                *template_result = widened;
             }
         }
     }
+}
+
+/// Whether `value` fits where `declared` is declared, as the dialect's comparison of an argument judges it.
+fn contained_by(context: &Context<'_, '_>, value: &TUnion, declared: &TUnion) -> bool {
+    union_comparator::is_contained_by(
+        context.codebase,
+        value,
+        declared,
+        false,
+        false,
+        false,
+        &mut ComparisonResult::for_dialect(context.dialect),
+    )
 }
 
 /// `union` with each type parameter in it replaced by its bound, and a bound that names another type parameter by that

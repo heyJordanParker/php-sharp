@@ -39429,6 +39429,21 @@ fn a_case_of_a_generic_enum_takes_its_type_arguments_from_the_declared_type() {
     );
 }
 
+/// Spec section 11: a declared type gives a call a wider type argument only when every argument still fits it. `T` is
+/// invariant in `Result<T, PaymentError>`, so beside `null` the call keeps the `Order` its argument fixes, which the
+/// engine finds in the `Result.Ok` it matches, and `Result.Err` still takes `PaymentError` from the declared type.
+#[test]
+fn a_generic_call_beside_null_keeps_the_type_argument_its_argument_fixes() {
+    let code = "namespace App;\n\nclass Charges\n{\n    public static Order? answered(bool failed, Result<Order, PaymentError> parsed) => failed ? null : Charges.unwrapped(parsed);\n\n    public static T unwrapped<T>(Result<T, PaymentError> parsed) => match (parsed) {\n        Result.Ok(T value) => value,\n        Result.Err(PaymentError error) => throw new UnexpectedValueException(error.message),\n    };\n\n    public Result<Order, PaymentError> declined() => Result.Err(PaymentError.Declined(\"card expired\"));\n}\n";
+    let analyzed = ("src/App/Charges.sharp", code);
+
+    assert_eq!(recorded_type_arguments(analyzed, &payments(), "Charges.unwrapped(parsed)"), ["App\\Order"]);
+    assert_eq!(
+        recorded_type_arguments(analyzed, &payments(), "Result.Err(PaymentError.Declined(\"card expired\"))"),
+        ["App\\Order", "App\\PaymentError"]
+    );
+}
+
 /// Spec section 31: a plain case of a generic enum takes its type arguments from the ones it writes, as
 /// `Lookup<int>.Missing`, or from the declared type it goes into, so `Lookup<int>.Missing` is no `Lookup<string>`. A read
 /// that has neither is refused.
