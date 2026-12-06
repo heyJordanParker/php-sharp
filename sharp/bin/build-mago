@@ -574,8 +574,14 @@ case $mode in
   bin)
     cargo_in_target test --workspace --no-run --test suite "$@" > "$messages.part.$$"
     ;;
-  test-run | profiling)
-    cargo_in_target build --profile "$mode" --bin mago "$@" > "$messages.part.$$"
+  test-run)
+    cargo_in_target build --profile test-run --bin mago "$@" > "$messages.part.$$"
+    ;;
+  profiling)
+    # The profiling build lints what it compiles, as the test build does, since --features dhat-heap compiles the
+    # allocator and profiler lines no test build compiles (#1758).
+    RUSTC_WORKSPACE_WRAPPER="$(dirname "$cargo")/clippy-driver" CARGO_BUILD_WARNINGS=deny \
+      cargo_in_target build --profile profiling --bin mago "$@" > "$messages.part.$$"
     ;;
   cargo-tests)
     cargo_in_target test --workspace --doc -- --test-threads "$jobs" | messages_to_file
