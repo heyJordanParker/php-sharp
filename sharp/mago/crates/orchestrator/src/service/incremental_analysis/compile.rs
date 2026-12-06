@@ -636,12 +636,12 @@ impl EveryFileInputs {
 }
 
 /// The hash of what a compiled file holds beside its code that decides whether the engine runs it: the
-/// `declarations_hash` of its source, each of its `inputs` in their order, and the standard `library` it names. An input
+/// `declarations_hash` of its source and each of its `inputs` in their order. An input
 /// that names the hash of an import's declarations counts by that hash alone, since the engine keeps the compiled file
 /// current while the import's compiled file names it, whatever stamp the import has. A compile keeps a compiled file
 /// unread while this hash holds.
 #[allow(clippy::little_endian_bytes)]
-fn stamps_hash(declarations_hash: [u8; 16], inputs: &[Input], library: &Library) -> [u8; 16] {
+fn stamps_hash(declarations_hash: [u8; 16], inputs: &[Input]) -> [u8; 16] {
     let mut bytes = declarations_hash.to_vec();
     for Input { path, size, mtime_ns, hash, declarations_hash } in inputs {
         bytes.extend((path.len() as u64).to_le_bytes());
@@ -656,8 +656,6 @@ fn stamps_hash(declarations_hash: [u8; 16], inputs: &[Input], library: &Library)
             bytes.extend(declarations_hash);
         }
     }
-    bytes.extend(library.native_fingerprint);
-    bytes.extend(&library.version);
 
     source_hash(&bytes)
 }
@@ -1046,8 +1044,8 @@ impl IncrementalAnalysisService {
     /// absent: its size, modification time and hash are all zero. No file has that stamp, because the hash of an empty
     /// file is not zero.
     ///
-    /// Each compiled file's header names `checker`, the build ID of the checker that compiles, and `standard_library`,
-    /// the standard library the project compiles against. A compiled file another checker build wrote compiles again.
+    /// `standard_library` is the standard library the project compiles against, which the generation's header names, and
+    /// the record keeps it.
     ///
     /// `refusing` keeps, of the error-level issues the analysis reported, those that refuse their file: the ones no
     /// `ignore` entry or baseline entry hides for `mago compile`, or none for the compile the extension hosts load the
@@ -1072,7 +1070,6 @@ impl IncrementalAnalysisService {
         hosts: Option<Folder<'folder, Written>>,
         stamp: impl Fn(&[u8]) -> Result<Option<Input>, DatabaseError> + Sync,
         check: impl FnOnce(Vec<Translation>, &Reach, &HashSet<FileId>) -> std::io::Result<HashMap<FileId, IssueCollection>>,
-        checker: [u8; 16],
         standard_library: &Library,
         refusing: impl FnOnce(IssueCollection) -> IssueCollection,
     ) -> Result<(Compiled<Written>, Option<Compiled<Written>>), OrchestratorError>
@@ -1103,7 +1100,7 @@ impl IncrementalAnalysisService {
         // theirs give the forms the others' lowering and keys read.
         let no_forms = InlineForms::default();
         for target in std::iter::once(&mut first).chain(hosts.as_mut()) {
-            self.keep(target, checker, &library, &reads, &HashMap::default(), effects)?;
+            self.keep(target, &library, &reads, &HashMap::default(), effects)?;
         }
         self.lower_into(&mut first, &library, None, &no_forms, &reach, effects, session.as_ref(), &mut lowerings)?;
         if let Some(hosts) = hosts.as_mut() {
@@ -1115,12 +1112,12 @@ impl IncrementalAnalysisService {
         let hosts_forms = hosts.as_ref().map(|hosts| self.and_codex_forms(hosts.library_forms(&library, &lowerings)));
         let hosts_fingerprints = hosts_forms.as_deref().map(fingerprints_of);
         let forms: InlineForms = forms.into_iter().collect();
-        self.keep(&mut first, checker, &rest, &reads, &fingerprints, effects)?;
+        self.keep(&mut first, &rest, &reads, &fingerprints, effects)?;
         self.lower_into(&mut first, &rest, None, &forms, &reach, effects, session.as_ref(), &mut lowerings)?;
         if let (Some(hosts), Some(hosts_forms), Some(hosts_fingerprints)) =
             (hosts.as_mut(), hosts_forms, hosts_fingerprints)
         {
-            self.keep(hosts, checker, &rest, &reads, &hosts_fingerprints, effects)?;
+            self.keep(hosts, &rest, &reads, &hosts_fingerprints, effects)?;
             // A file lowers the same for both folders when it inlines the same forms in both.
             let lowered = (hosts_fingerprints == fingerprints).then_some(&first);
             let hosts_forms: InlineForms = hosts_forms.into_iter().collect();
@@ -1370,7 +1367,6 @@ impl IncrementalAnalysisService {
             &every_file,
             &stamps,
             &first_recorded,
-            checker,
             standard_library,
         )?;
         let hosts = match hosts.zip(hosts_inputs) {
@@ -1383,7 +1379,6 @@ impl IncrementalAnalysisService {
                 &every_file,
                 &stamps,
                 &hosts_recorded,
-                checker,
                 standard_library,
             )?),
             None => None,
@@ -1393,12 +1388,12 @@ impl IncrementalAnalysisService {
         Ok((compiled, hosts))
     }
 
-    /// Keeps in `target` each of `files` whose key holds in its folder for the checker build `checker`, as
-    /// [`Self::kept`] finds it with `reads`, `forms` and `effects`.
+    /// Keeps in `target` each of `files` whose key holds in its folder, as [`Self::kept`] finds it with `reads`, `forms`
+    /// and `effects`. The folder's record holds no file another checker build compiled, as [`CompiledFiles::decode`]
+    /// reads it.
     fn keep<Written>(
         &self,
         target: &mut Target<'_, Written>,
-        checker: [u8; 16],
         files: &[&Arc<File>],
         reads: &ProjectReads,
         forms: &HashMap<Vec<u8>, u64>,
@@ -1406,21 +1401,11 @@ impl IncrementalAnalysisService {
     ) -> Result<(), OrchestratorError> {
         for file in files {
             let Target { folder, errors, kept, kept_refusals, .. } = &mut *target;
-            if let Some(found) = self.kept(
-                file,
-                checker,
-                &mut folder.last,
-                folder.compiled,
-                &mut folder.intact,
-                reads,
-                forms,
-                effects,
-                errors,
-            )? {
-                kept.insert(file.id, found);
-            } else if let Some(refusal) =
-                self.kept_refusal(file, checker, &mut folder.last, reads, forms, effects, errors)
+            if let Some(found) =
+                self.kept(file, &mut folder.last, folder.compiled, &mut folder.intact, reads, forms, effects, errors)?
             {
+                kept.insert(file.id, found);
+            } else if let Some(refusal) = self.kept_refusal(file, &mut folder.last, reads, forms, effects, errors) {
                 kept_refusals.insert(file.id, refusal);
             }
         }
@@ -1441,7 +1426,7 @@ impl IncrementalAnalysisService {
         })
     }
 
-    /// The refusal `last` holds of `file`, taken out of it, when it holds for the checker build `checker`: the analysis
+    /// The refusal `last` holds of `file`, taken out of it, when it holds: the analysis
     /// reports the
     /// errors that refused it, or no error refuses it, it is no standard library file, whose forms the others' lowering
     /// reads first, and its key, as [`Self::kept`] reads it, is the one `last` kept with the law issues. A law refusal
@@ -1451,7 +1436,6 @@ impl IncrementalAnalysisService {
     fn kept_refusal(
         &self,
         file: &File,
-        checker: [u8; 16],
         last: &mut CompiledFiles,
         reads: &ProjectReads,
         forms: &HashMap<Vec<u8>, u64>,
@@ -1464,7 +1448,7 @@ impl IncrementalAnalysisService {
             RefusedFile::Laws(record, _) => {
                 !file.is_standard_library
                     && !errors.contains_key(&file.id)
-                    && self.current_key(file, checker, record, reads, forms, effects) == record.key
+                    && self.current_key(file, record, reads, forms, effects) == record.key
             }
         };
 
@@ -1692,7 +1676,6 @@ impl IncrementalAnalysisService {
         every_file: &EveryFileInputs,
         stamps: &HashMap<PathId, Input>,
         recorded: &[Option<PathId>],
-        checker: [u8; 16],
         standard_library: &Library,
     ) -> Result<Compiled<Written>, OrchestratorError>
     where
@@ -1762,7 +1745,7 @@ impl IncrementalAnalysisService {
                         return Ok((file, Compilation::Kept, Some(Record::Accepted(record))));
                     };
                     let inputs = stamped(file, &paths);
-                    let stamps = stamps_hash(declarations_hash, &inputs, standard_library);
+                    let stamps = stamps_hash(declarations_hash, &inputs);
                     let (unchanged, key) = (stamps == record.stamps, record.key);
                     let next = CompiledFile { stamps, inputs: own_inputs(&paths), ..record };
                     let bytes = match bytes {
@@ -1770,17 +1753,14 @@ impl IncrementalAnalysisService {
                             return Ok((file, Compilation::Kept, Some(Record::Accepted(next))));
                         }
                         Some(bytes) => bytes,
-                        None => {
-                            compiled(file)?.filter(|bytes| !unit::is_stale(bytes, checker, key)).ok_or_else(|| {
-                                OrchestratorError::General(format!(
-                                    "The compiled file of {} changed while the compile ran. Compile again.",
-                                    String::from_utf8_lossy(&file.name)
-                                ))
-                            })?
-                        }
+                        None => compiled(file)?.filter(|bytes| !unit::is_stale(bytes, key)).ok_or_else(|| {
+                            OrchestratorError::General(format!(
+                                "The compiled file of {} changed while the compile ran. Compile again.",
+                                String::from_utf8_lossy(&file.name)
+                            ))
+                        })?,
                     };
-                    let Some(bytes) = unit::restamp(&bytes, declarations_hash, &inputs, checker, standard_library)
-                    else {
+                    let Some(bytes) = unit::restamp(&bytes, declarations_hash, &inputs) else {
                         unreachable!("a compiled file the compile keeps is one `unit::is_stale` read");
                     };
 
@@ -1803,7 +1783,7 @@ impl IncrementalAnalysisService {
                 let mut reads = reads.of(file);
                 reads.inlined = unit.inlined().to_vec();
                 reads.function_types = unit.function_types().to_vec();
-                let key = key(checker, file.source_hash(), &reads);
+                let key = key(file.source_hash(), &reads);
                 let next = CompiledFile {
                     key,
                     inlined: reads.inlined.into_iter().map(|read| read.name).collect(),
@@ -1825,8 +1805,8 @@ impl IncrementalAnalysisService {
                 }
                 let paths = paths.unwrap_or_default();
                 let inputs = stamped(file, &paths);
-                let stamps = stamps_hash(declarations_hash, &inputs, standard_library);
-                let bytes = encode(unit, file.contents(), key, declarations_hash, &inputs, checker, standard_library);
+                let stamps = stamps_hash(declarations_hash, &inputs);
+                let bytes = encode(unit, file.contents(), key, declarations_hash, &inputs);
 
                 Ok((
                     file,
@@ -1858,9 +1838,8 @@ impl IncrementalAnalysisService {
         Ok((compilations, next))
     }
 
-    /// The compiled file of `file` and what `last` kept of it, taken out of it, when its key for the checker build
-    /// `checker` holds:
-    /// `last` keeps it, the analysis
+    /// The compiled file of `file` and what `last` kept of it, taken out of it, when its key holds: `last` keeps it, the
+    /// analysis
     /// refused nothing in it, and the key of its source and the current fingerprints of the reads `last` kept, as
     /// `reads` holds the declarations, inferred returns and sets of names it reads, `forms` the fingerprint of each
     /// library form by its name and `effects` its function types' effects, is the one `last` kept and its compiled
@@ -1869,7 +1848,6 @@ impl IncrementalAnalysisService {
     fn kept(
         &self,
         file: &File,
-        checker: [u8; 16],
         last: &mut CompiledFiles,
         compiled: &CompiledReader<'_>,
         intact: &mut impl FnMut(&File) -> bool,
@@ -1881,14 +1859,14 @@ impl IncrementalAnalysisService {
         let Some(record) = last.files.get(file.name.as_ref()).filter(|_| !errors.contains_key(&file.id)) else {
             return Ok(None);
         };
-        let key = self.current_key(file, checker, record, reads, forms, effects);
+        let key = self.current_key(file, record, reads, forms, effects);
         if key != record.key {
             return Ok(None);
         }
         let bytes = if intact(file) {
             None
         } else {
-            let Some(bytes) = compiled(file)?.filter(|bytes| !unit::is_stale(bytes, checker, key)) else {
+            let Some(bytes) = compiled(file)?.filter(|bytes| !unit::is_stale(bytes, key)) else {
                 return Ok(None);
             };
             Some(bytes)
@@ -1897,13 +1875,12 @@ impl IncrementalAnalysisService {
         Ok(last.files.remove(file.name.as_ref()).map(|record| (bytes, record)))
     }
 
-    /// The key of `file` for the checker build `checker`: the hash of its source and the current fingerprints of the
+    /// The key of `file`: the hash of its source and the current fingerprints of the
     /// reads `record` kept, as `reads` holds the declarations, inferred returns and sets of names it reads, `forms` the
     /// fingerprint of each library form by its name and `effects` its function types' effects.
     fn current_key(
         &self,
         file: &File,
-        checker: [u8; 16],
         record: &CompiledFile,
         reads: &ProjectReads,
         forms: &HashMap<Vec<u8>, u64>,
@@ -1924,7 +1901,7 @@ impl IncrementalAnalysisService {
             })
             .collect();
 
-        key(checker, file.source_hash(), &current)
+        key(file.source_hash(), &current)
     }
 
     /// Refuses each plain PHP file that declares a class extending or implementing a PHP# type that it doesn't satisfy,
@@ -3563,9 +3540,7 @@ mod tests {
         let folder =
             Folder { last: CompiledFiles::default(), compiled: &uncompiled, intact: &mut |_| false, write: &unwritten };
 
-        service
-            .compile(folder, None, stamp, check, CHECKER, standard_library, refusing)
-            .map(|((compiled, _), _)| compiled)
+        service.compile(folder, None, stamp, check, standard_library, refusing).map(|((compiled, _), _)| compiled)
     }
 
     /// Each compiled file of `service` by its name.
@@ -3614,7 +3589,11 @@ mod tests {
     /// Each input a `.sharpc` file lists, read at the offsets `sharp_unit.h` gives.
     fn inputs(bytes: &[u8]) -> Vec<Input> {
         let word = |offset: usize| u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap()) as usize;
-        let (count, nodes, children) = (word(80), word(84), word(88));
+        let (count, nodes, children) = (
+            word(std::mem::offset_of!(sharp_unit_header, input_count)),
+            word(std::mem::offset_of!(sharp_unit_header, node_count)),
+            word(std::mem::offset_of!(sharp_unit_header, children_count)),
+        );
         let header = size_of::<sharp_unit_header>();
         let texts = header + 56 * count + 56 * nodes + 4 * children;
 
@@ -3646,8 +3625,42 @@ mod tests {
 
     const ORDER: &str = "namespace App;\n\npublic class Order\n{\n    public int total(int extra)\n    {\n        return extra + 1;\n    }\n}\n";
 
+    /// A compiled file names no checker build, so a compile by another build of a tree whose code no change reached
+    /// writes each file's compiled bytes as the last build wrote them, and an upgrade writes no compiled file again.
     #[test]
-    fn an_accepted_file_compiles_to_bytes_whose_header_names_its_source_and_the_standard_library() {
+    fn an_upgrade_that_changes_no_compiled_code_compiles_the_same_bytes() {
+        let database = project(&[("app/Order.sharp", ORDER)]);
+        let mut service = analyzed(&database);
+        let library = Library { native_fingerprint: [0x2d; 16], version: b"0.3.2".to_vec() };
+        let mut compile = || {
+            let folder = Folder {
+                last: CompiledFiles::default(),
+                compiled: &uncompiled,
+                intact: &mut |_| false,
+                write: &unwritten,
+            };
+
+            service
+                .compile(folder, None, empty_stamp, proved, &library, |issues| issues)
+                .map(|((compiled, _), _)| compiled)
+                .expect("the compile runs")
+                .into_iter()
+                .map(|(file_id, compilation)| match compilation {
+                    Compilation::Accepted(bytes) => (file_id, bytes),
+                    _ => panic!("{file_id:?} is not accepted"),
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let before = compile();
+        let after = compile();
+
+        assert_eq!(before.len(), 1);
+        assert_eq!(after, before);
+    }
+
+    #[test]
+    fn an_accepted_file_compiles_to_bytes_whose_header_names_its_source() {
         let database = project(&[("app/Order.sharp", ORDER)]);
         let mut service = analyzed(&database);
         let library = Library { native_fingerprint: [0x2d; 16], version: b"0.3.2".to_vec() };
@@ -3662,7 +3675,6 @@ mod tests {
         let header = header(bytes).expect("the header is valid");
         assert_eq!(header.source_hash, source_hash(ORDER.as_bytes()));
         assert_eq!(header.source_size, ORDER.len() as u64);
-        assert_eq!(header.library, library);
     }
 
     #[test]
@@ -5189,7 +5201,7 @@ mod tests {
         };
         let folder = Folder { last, compiled: &compiled, intact: &mut intact, write: &unwritten };
         let ((compiled, kept), _) = service
-            .compile(folder, None, stamp, check, CHECKER, &Library::default(), |issues| issues)
+            .compile(folder, None, stamp, check, &Library::default(), |issues| issues)
             .expect("the compile runs");
         let database = service.database();
         let compiled = compiled
@@ -5692,8 +5704,7 @@ mod tests {
                         })
                         .collect();
                     let bytes =
-                        unit::restamp(bytes, header.declarations_hash, &inputs, header.checker, &header.library)
-                            .expect("a compiled file restamps");
+                        unit::restamp(bytes, header.declarations_hash, &inputs).expect("a compiled file restamps");
                     (name.clone(), Compilation::Accepted(bytes))
                 }
                 Compilation::Refused(issues) => (name.clone(), Compilation::Refused(issues.clone())),

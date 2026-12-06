@@ -199,12 +199,32 @@ function overwrite(string $root, string $path, int $offset, string $bytes): void
     zend_test_sharp_generation_write($root, $path, substr_replace($file, $bytes, $offset, strlen($bytes)));
 }
 
-// Writes the hash of the sections of the compiled file at $path of the project at $root, every byte after its 160-byte
-// header, into the header's sections_hash at 124, as mago writes it, so the engine reads a tree a test changed past
-// that check.
+// The byte offset of each field of the struct $struct that ext/sharp/sharp_unit.h declares, and its size under 'size',
+// so a test writes a header's bytes where the engine reads them.
+function unit_layout(string $struct): array
+{
+    $sizes = ['uint8_t' => 1, 'uint32_t' => 4, 'uint64_t' => 8, 'int64_t' => 8, 'sharp_str' => 8];
+    preg_match('/typedef struct \{\n([^}]*)\n\} ' . $struct . ';/', file_get_contents(__DIR__ . '/../../../ext/sharp/sharp_unit.h'), $body);
+    preg_match_all('/^  (\w+) (\w+)(?:\[(\d+)\])?;$/m', $body[1], $fields, PREG_SET_ORDER);
+    $layout = ['size' => 0];
+    $struct_align = 1;
+    foreach ($fields as $field) {
+        $align = $field[1] === 'sharp_str' ? 4 : $sizes[$field[1]];
+        $struct_align = max($struct_align, $align);
+        $layout[$field[2]] = intdiv($layout['size'] + $align - 1, $align) * $align;
+        $layout['size'] = $layout[$field[2]] + $sizes[$field[1]] * (int) ($field[3] ?? 1);
+    }
+    $layout['size'] = intdiv($layout['size'] + $struct_align - 1, $struct_align) * $struct_align;
+    return $layout;
+}
+
+// Writes the hash of the sections of the compiled file at $path of the project at $root, every byte after its header,
+// into the header's sections_hash, as mago writes it, so the engine reads a tree a test changed past that check.
 function rehash_sections(string $root, string $path): void
 {
-    overwrite($root, $path, 124, hash('xxh128', substr(zend_test_sharp_generation_read($root, $path), 160), true));
+    $header = unit_layout('sharp_unit_header');
+    $bytes = zend_test_sharp_generation_read($root, $path);
+    overwrite($root, $path, $header['sections_hash'], hash('xxh128', substr($bytes, $header['size']), true));
 }
 
 // The paths load in one process of their own, without opcache, so a class an earlier load declared or cached is not

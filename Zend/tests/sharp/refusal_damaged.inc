@@ -9,8 +9,10 @@ $refusal_settings ??= [];
 $root = compile_project('damaged', ['Shop.sharp' => SHOP, 'Counter.sharp' => COUNTER]);
 $compiled = 'Shop.sharpc';
 $bytes = zend_test_sharp_generation_read($root, $compiled);
-['inputs' => $inputs, 'nodes' => $nodes, 'children' => $children, 'root' => $top] = unpack('Vinputs/Vnodes/Vchildren/Vroot', $bytes, 80);
-$first_node = 160 + 56 * $inputs;
+$listed = zend_test_sharp_generation_read($root, 'generation.inputs');
+$header = unit_layout('sharp_unit_header');
+['inputs' => $inputs, 'nodes' => $nodes, 'children' => $children, 'root' => $top] = unpack('Vinputs/Vnodes/Vchildren/Vroot', $bytes, $header['input_count']);
+$first_node = $header['size'] + 56 * $inputs;
 $first_child = $first_node + 56 * $nodes;
 $texts = $first_child + 4 * $children;
 // The fields of node $index the cases change: its kind, its children, its value's tag and its text.
@@ -24,8 +26,9 @@ echo $node($top)['child_count'] >= 2 ? '' : "the file's statement list holds too
 
 function refused(string $damage, callable $write): void
 {
-    global $root, $compiled, $bytes, $refusal_settings;
+    global $root, $compiled, $bytes, $listed, $refusal_settings;
     zend_test_sharp_generation_write($root, $compiled, $bytes);
+    zend_test_sharp_generation_write($root, 'generation.inputs', $listed);
     $write();
     echo $damage, ': ';
     refusal("$root/Shop.sharp", $refusal_settings);
@@ -34,9 +37,9 @@ function refused(string $damage, callable $write): void
 foreach ([
     'one byte too long' => fn () => zend_test_sharp_generation_write($root, $compiled, $bytes . "\0"),
     'one byte too short' => fn () => zend_test_sharp_generation_write($root, $compiled, substr($bytes, 0, -1)),
-    'shorter than a header' => fn () => zend_test_sharp_generation_write($root, $compiled, substr($bytes, 0, 100)),
-    'a root past the nodes' => fn () => overwrite($root, $compiled, 92, pack('V', $nodes)),
-    'a library version past the texts' => fn () => overwrite($root, $compiled, 116, pack('V', 0x7fffffff)),
+    'shorter than a header' => fn () => zend_test_sharp_generation_write($root, $compiled, substr($bytes, 0, $header['size'] - 1)),
+    'a root past the nodes' => fn () => overwrite($root, $compiled, $header['root'], pack('V', $nodes)),
+    'a library version past the texts' => fn () => overwrite($root, 'generation.inputs', unit_layout('sharp_generation_header')['library_version'], pack('V', 0x7fffffff)),
     // The namespace's name "Demo" becomes the int 0x4141414141414141, which zend_compile would read as a string.
     'sections changed after mago wrote them' => function () use ($root, $compiled, $first_node, $demo) {
         overwrite($root, $compiled, $first_node + 56 * $demo + 24, chr(3));

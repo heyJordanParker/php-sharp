@@ -92,8 +92,6 @@ pub struct sharp_unit_header {
     pub magic: [u8; 8],
     /// `SHARP_UNIT_ABI` of the checker that wrote the file.
     pub abi: [u8; 16],
-    /// The build ID of the checker that wrote the file.
-    pub checker: [u8; 16],
     /// Names the compiled code.
     pub key: [u8; 16],
     pub source_hash: [u8; 16],
@@ -104,18 +102,33 @@ pub struct sharp_unit_header {
     /// A `SHARP_AST_STMT_LIST`.
     pub root: u32,
     pub texts_size: u32,
-    /// The native fingerprint of the standard library the file was compiled against, which the engine compares with
-    /// its own `SHARP_NATIVE`. All zero when the project holds no standard library.
-    pub native_fingerprint: [u8; 16],
-    /// The version Composer installed that standard library at, which the engine's refusal names. Empty when Composer
-    /// reports none.
-    pub library_version: sharp_str,
     /// The hash of every byte after the header: the inputs, the tree and the texts. The engine refuses a file whose
     /// sections changed after it was written, as a damaged or partly written one.
     pub sections_hash: [u8; 16],
     /// The hash of the file's declarations, as [`declarations_hash`] gives it, which each file that reads this one
     /// records and the engine compares instead of the source's stamp.
     pub declarations_hash: [u8; 16],
+}
+
+/// The first bytes of a generation's [`GENERATION_INPUTS`] file, which names what every compiled file of the
+/// generation was compiled by and against, so a compiled file holds its code alone.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct sharp_generation_header {
+    /// `SHARP_UNIT_MAGIC`.
+    pub magic: [u8; 8],
+    /// `SHARP_UNIT_ABI` of the checker that wrote the generation.
+    pub abi: [u8; 16],
+    /// The build ID of the checker that wrote the generation.
+    pub checker: [u8; 16],
+    /// The native fingerprint of the standard library the generation's files were compiled against, which the engine
+    /// compares with its own `SHARP_NATIVE`. All zero when the project holds no standard library.
+    pub native_fingerprint: [u8; 16],
+    /// The version Composer installed that standard library at, which the engine's refusal names. Empty when Composer
+    /// reports none.
+    pub library_version: sharp_str,
+    pub input_count: u32,
+    pub texts_size: u32,
 }
 
 /// A file whose edit makes the compiled file's source due for a check.
@@ -134,21 +147,25 @@ pub struct sharp_input {
 }
 
 const _: () = {
-    assert!(size_of::<sharp_unit_header>() == 160, "the header is 160 bytes");
+    assert!(size_of::<sharp_unit_header>() == 120, "the header is 120 bytes");
     assert!(offset_of!(sharp_unit_header, abi) == 8, "abi is at 8");
-    assert!(offset_of!(sharp_unit_header, checker) == 24, "checker is at 24");
-    assert!(offset_of!(sharp_unit_header, key) == 40, "key is at 40");
-    assert!(offset_of!(sharp_unit_header, source_hash) == 56, "source_hash is at 56");
-    assert!(offset_of!(sharp_unit_header, source_size) == 72, "source_size is at 72");
-    assert!(offset_of!(sharp_unit_header, input_count) == 80, "input_count is at 80");
-    assert!(offset_of!(sharp_unit_header, node_count) == 84, "node_count is at 84");
-    assert!(offset_of!(sharp_unit_header, children_count) == 88, "children_count is at 88");
-    assert!(offset_of!(sharp_unit_header, root) == 92, "root is at 92");
-    assert!(offset_of!(sharp_unit_header, texts_size) == 96, "texts_size is at 96");
-    assert!(offset_of!(sharp_unit_header, native_fingerprint) == 100, "native_fingerprint is at 100");
-    assert!(offset_of!(sharp_unit_header, library_version) == 116, "library_version is at 116");
-    assert!(offset_of!(sharp_unit_header, sections_hash) == 124, "sections_hash is at 124");
-    assert!(offset_of!(sharp_unit_header, declarations_hash) == 140, "declarations_hash is at 140");
+    assert!(offset_of!(sharp_unit_header, key) == 24, "key is at 24");
+    assert!(offset_of!(sharp_unit_header, source_hash) == 40, "source_hash is at 40");
+    assert!(offset_of!(sharp_unit_header, source_size) == 56, "source_size is at 56");
+    assert!(offset_of!(sharp_unit_header, input_count) == 64, "input_count is at 64");
+    assert!(offset_of!(sharp_unit_header, node_count) == 68, "node_count is at 68");
+    assert!(offset_of!(sharp_unit_header, children_count) == 72, "children_count is at 72");
+    assert!(offset_of!(sharp_unit_header, root) == 76, "root is at 76");
+    assert!(offset_of!(sharp_unit_header, texts_size) == 80, "texts_size is at 80");
+    assert!(offset_of!(sharp_unit_header, sections_hash) == 84, "sections_hash is at 84");
+    assert!(offset_of!(sharp_unit_header, declarations_hash) == 100, "declarations_hash is at 100");
+    assert!(size_of::<sharp_generation_header>() == 72, "the generation's header is 72 bytes");
+    assert!(offset_of!(sharp_generation_header, abi) == 8, "a generation's abi is at 8");
+    assert!(offset_of!(sharp_generation_header, checker) == 24, "a generation's checker is at 24");
+    assert!(offset_of!(sharp_generation_header, native_fingerprint) == 40, "its native_fingerprint is at 40");
+    assert!(offset_of!(sharp_generation_header, library_version) == 56, "its library_version is at 56");
+    assert!(offset_of!(sharp_generation_header, input_count) == 64, "its input_count is at 64");
+    assert!(offset_of!(sharp_generation_header, texts_size) == 68, "its texts_size is at 68");
     assert!(size_of::<sharp_input>() == 56, "an input is 56 bytes");
     assert!(offset_of!(sharp_input, size) == 8, "an input's size is at 8");
     assert!(offset_of!(sharp_input, mtime_ns) == 16, "an input's mtime_ns is at 16");
@@ -204,7 +221,7 @@ pub struct Reads {
     pub function_types: Vec<Read>,
 }
 
-/// The standard library a project's files compile against, as each compiled file's header names it.
+/// The standard library a project's files compile against, as each generation's header names it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Library {
     /// The native fingerprint its `native.php` gives. All zero when the project holds no standard library.
@@ -217,12 +234,18 @@ pub struct Library {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Header {
     pub abi: [u8; 16],
-    pub checker: [u8; 16],
     pub key: [u8; 16],
     pub source_hash: [u8; 16],
     pub source_size: u64,
-    pub library: Library,
     pub declarations_hash: [u8; 16],
+}
+
+/// What a generation's header names: the build ID of the checker that wrote it, and the standard library its files
+/// compiled against.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GenerationHeader {
+    pub checker: [u8; 16],
+    pub library: Library,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -245,7 +268,7 @@ pub fn source_hash(source: &[u8]) -> [u8; 16] {
     xxh3_128(source).to_be_bytes()
 }
 
-/// The checker a compiled file of the standard library names: the PHP# release `version` that ships it.
+/// The checker a generation of the standard library names: the PHP# release `version` that ships it.
 ///
 /// It stands in place of a build ID, since PHP# compiles the library once, at its release, and every `mago` of that
 /// release on every platform keeps it.
@@ -256,11 +279,11 @@ pub fn release_checker(version: &str) -> [u8; 16] {
 
 /// The name of the code a check compiles.
 ///
-/// It is the hash of the magic, `SHARP_UNIT_ABI`, `checker`, the build ID of the checker that compiles it, the source's
-/// hash and the reads. The order the reads come in never changes it.
+/// It is the hash of the magic, `SHARP_UNIT_ABI`, the source's hash and the reads. The order the reads come in never
+/// changes it.
 #[must_use]
-pub fn key(checker: [u8; 16], source_hash: [u8; 16], reads: &Reads) -> [u8; 16] {
-    key_of(&[&SHARP_UNIT_MAGIC, &SHARP_UNIT_ABI, &checker], source_hash, reads)
+pub fn key(source_hash: [u8; 16], reads: &Reads) -> [u8; 16] {
+    key_of(&[&SHARP_UNIT_MAGIC, &SHARP_UNIT_ABI], source_hash, reads)
 }
 
 fn key_of(compiler: &[&[u8]], source_hash: [u8; 16], reads: &Reads) -> [u8; 16] {
@@ -307,8 +330,7 @@ pub fn declarations_hash(signature: &FileSignature) -> [u8; 16] {
     hasher.digest128().to_be_bytes()
 }
 
-/// The bytes of the `.sharpc` file for `unit`, lowered from `source` against `library` by the checker whose build ID is
-/// `checker`.
+/// The bytes of the `.sharpc` file for `unit`, lowered from `source`.
 ///
 /// Its header names `declarations_hash`, the hash of the source's declarations. The same arguments always give the
 /// same bytes.
@@ -317,15 +339,7 @@ pub fn declarations_hash(signature: &FileSignature) -> [u8; 16] {
 ///
 /// Panics when a section holds more than a 32-bit size can say.
 #[must_use]
-pub fn encode(
-    unit: &Unit,
-    source: &[u8],
-    key: [u8; 16],
-    declarations_hash: [u8; 16],
-    inputs: &[Input],
-    checker: [u8; 16],
-    library: &Library,
-) -> Vec<u8> {
+pub fn encode(unit: &Unit, source: &[u8], key: [u8; 16], declarations_hash: [u8; 16], inputs: &[Input]) -> Vec<u8> {
     let mut nodes =
         Vec::with_capacity(size_of::<sharp_node>() * unit.nodes.len() + size_of::<u32>() * unit.children.len());
     for node in &unit.nodes {
@@ -345,13 +359,12 @@ pub fn encode(
         texts: &unit.texts,
     };
 
-    code.encode(declarations_hash, inputs, checker, library)
+    code.encode(declarations_hash, inputs)
 }
 
-/// The bytes of the compiled file `bytes` with new declarations, inputs, checker and standard library.
+/// The bytes of the compiled file `bytes` with new declarations and inputs.
 ///
-/// `declarations_hash` is the hash of its source's declarations, `inputs` its inputs, `checker` the build ID of the
-/// checker that writes it and `library` its standard library.
+/// `declarations_hash` is the hash of its source's declarations and `inputs` its inputs.
 ///
 /// They are the bytes [`encode`] gives the unit `bytes` holds, with its key and its source. None when `bytes` is no
 /// compiled file this bridge reads.
@@ -363,13 +376,7 @@ pub fn encode(
 ///
 /// Panics when a section holds more than a 32-bit size can say.
 #[must_use]
-pub fn restamp(
-    bytes: &[u8],
-    declarations_hash: [u8; 16],
-    inputs: &[Input],
-    checker: [u8; 16],
-    library: &Library,
-) -> Option<Vec<u8>> {
+pub fn restamp(bytes: &[u8], declarations_hash: [u8; 16], inputs: &[Input]) -> Option<Vec<u8>> {
     let header = header(bytes).ok()?;
     let word = |offset: usize| -> u32 {
         let mut word = [0; 4];
@@ -383,8 +390,12 @@ pub fn restamp(
     );
     let tree = size_of::<sharp_unit_header>() + size_of::<sharp_input>() * input_count;
     let texts = tree + size_of::<sharp_node>() * node_count as usize + size_of::<u32>() * children_count as usize;
-    // `Code::encode` stores the library's version right after the unit's own texts, then each input's path.
-    let own_texts = word(offset_of!(sharp_unit_header, library_version) + offset_of!(sharp_str, offset)) as usize;
+    // `Code::encode` stores each input's path right after the unit's own texts.
+    let own_texts = if input_count == 0 {
+        word(offset_of!(sharp_unit_header, texts_size))
+    } else {
+        word(size_of::<sharp_unit_header>() + offset_of!(sharp_input, path) + offset_of!(sharp_str, offset))
+    } as usize;
     let code = Code {
         key: header.key,
         source_hash: header.source_hash,
@@ -396,10 +407,10 @@ pub fn restamp(
         texts: &bytes[texts..texts + own_texts],
     };
 
-    Some(code.encode(declarations_hash, inputs, checker, library))
+    Some(code.encode(declarations_hash, inputs))
 }
 
-/// The code a compiled file holds apart from its declarations' hash, its inputs and its standard library: its key, its
+/// The code a compiled file holds apart from its declarations' hash and its inputs: its key, its
 /// source's hash and size, and its tree, the nodes then the children as the file lays them out, with the texts they
 /// point into.
 struct Code<'code> {
@@ -414,26 +425,14 @@ struct Code<'code> {
 }
 
 impl Code<'_> {
-    /// The compiled file of this code, written by the checker build `checker`, with `declarations_hash`, `inputs` and
-    /// `library`.
-    fn encode(&self, declarations_hash: [u8; 16], inputs: &[Input], checker: [u8; 16], library: &Library) -> Vec<u8> {
+    /// The compiled file of this code, with `declarations_hash` and `inputs`.
+    fn encode(&self, declarations_hash: [u8; 16], inputs: &[Input]) -> Vec<u8> {
         let mut texts = self.texts.to_vec();
-        let library_version = store_text(&mut texts, &library.version);
-        let inputs: Vec<sharp_input> = inputs
-            .iter()
-            .map(|input| sharp_input {
-                path: store_text(&mut texts, &input.path),
-                size: input.size,
-                mtime_ns: input.mtime_ns,
-                hash: input.hash,
-                declarations_hash: input.declarations_hash,
-            })
-            .collect();
+        let inputs = stored_inputs(&mut texts, inputs);
 
         let header = sharp_unit_header {
             magic: SHARP_UNIT_MAGIC,
             abi: SHARP_UNIT_ABI,
-            checker,
             key: self.key,
             source_hash: self.source_hash,
             source_size: self.source_size,
@@ -442,8 +441,6 @@ impl Code<'_> {
             children_count: self.children_count,
             root: self.root,
             texts_size: size("texts", texts.len()),
-            native_fingerprint: library.native_fingerprint,
-            library_version,
             sections_hash: [0; 16],
             declarations_hash,
         };
@@ -460,6 +457,20 @@ impl Code<'_> {
 
         bytes
     }
+}
+
+/// Each of `inputs` as a compiled file's or a generation's inputs table holds it, its path stored in `texts`.
+fn stored_inputs(texts: &mut Vec<u8>, inputs: &[Input]) -> Vec<sharp_input> {
+    inputs
+        .iter()
+        .map(|input| sharp_input {
+            path: store_text(texts, &input.path),
+            size: input.size,
+            mtime_ns: input.mtime_ns,
+            hash: input.hash,
+            declarations_hash: input.declarations_hash,
+        })
+        .collect()
 }
 
 /// The xxh3-128 of every byte of the compiled file `bytes` after its header, as the header's `sections_hash` stores it.
@@ -493,27 +504,17 @@ pub fn header(bytes: &[u8]) -> Result<Header, FormatError> {
         return Err(FormatError::Sections);
     }
 
-    let texts = size_of::<sharp_unit_header>()
-        + size_of::<sharp_input>() * header.input_count as usize
-        + size_of::<sharp_node>() * header.node_count as usize
-        + size_of::<u32>() * header.children_count as usize;
-    let version = header.library_version.offset as usize
-        ..header.library_version.offset as usize + header.library_version.len as usize;
-    let Some(version) = bytes[texts..texts + header.texts_size as usize].get(version) else {
-        return Err(FormatError::Length);
-    };
-
-    Ok(Header::of(&header, version))
+    Ok(Header::of(&header))
 }
 
 /// The header of the compiled file at `path` and the inputs it records.
 ///
 /// None when it is no compiled file this bridge reads: its magic or its ABI differs, its length isn't the one its
-/// header gives, or its library version or an input's path doesn't fit in its texts.
+/// header gives, or an input's path doesn't fit in its texts.
 ///
-/// They are read from its header, its inputs and its texts from the library version on, where [`encode`] stores the
-/// version and the inputs' paths after the unit's own texts, so none of its tree is read and its sections aren't
-/// hashed: whether its tree is intact is the engine's to check as it loads the file.
+/// They are read from its header, its inputs and its texts from the first input's path on, where [`encode`] stores the
+/// inputs' paths after the unit's own texts, so none of its tree is read and its sections aren't hashed: whether its
+/// tree is intact is the engine's to check as it loads the file.
 ///
 /// # Errors
 ///
@@ -532,22 +533,20 @@ pub fn read_header(path: &Path) -> Result<Option<(Header, Vec<Input>)>, Database
     if header.abi != SHARP_UNIT_ABI || file.metadata().map_err(failed)?.len() != length(&header) {
         return Ok(None);
     }
-    let paths_at = header.library_version.offset;
-    let Some(paths_size) = header.texts_size.checked_sub(paths_at) else {
-        return Ok(None);
-    };
     let tree = size_of::<sharp_node>() as u64 * u64::from(header.node_count)
         + size_of::<u32>() as u64 * u64::from(header.children_count);
     let mut table = vec![0; size_of::<sharp_input>() * header.input_count as usize];
     file.read_exact(&mut table).map_err(failed)?;
+    let paths_at =
+        table.get(..4).map_or(header.texts_size, |offset| u32::from_le_bytes(offset.try_into().unwrap_or_default()));
+    let Some(paths_size) = header.texts_size.checked_sub(paths_at) else {
+        return Ok(None);
+    };
     let mut paths = vec![0; paths_size as usize];
     file.seek(std::io::SeekFrom::Current((tree + u64::from(paths_at)) as i64)).map_err(failed)?;
     file.read_exact(&mut paths).map_err(failed)?;
-    let Some(version) = paths.get(..header.library_version.len as usize) else {
-        return Ok(None);
-    };
 
-    Ok(decode_inputs(&table, &paths, paths_at as usize).map(|inputs| (Header::of(&header, version), inputs)))
+    Ok(decode_inputs(&table, &paths, paths_at as usize).map(|inputs| (Header::of(&header), inputs)))
 }
 
 /// The fields of `fixed`, the first bytes of a compiled file, as many as its header holds, whose magic is the bridge's.
@@ -568,7 +567,6 @@ fn decode_header(fixed: &[u8]) -> sharp_unit_header {
     sharp_unit_header {
         magic: SHARP_UNIT_MAGIC,
         abi: hash(offset_of!(sharp_unit_header, abi)),
-        checker: hash(offset_of!(sharp_unit_header, checker)),
         key: hash(offset_of!(sharp_unit_header, key)),
         source_hash: hash(offset_of!(sharp_unit_header, source_hash)),
         source_size: u64::from_le_bytes(source_size),
@@ -577,26 +575,19 @@ fn decode_header(fixed: &[u8]) -> sharp_unit_header {
         children_count: word(offset_of!(sharp_unit_header, children_count)),
         root: word(offset_of!(sharp_unit_header, root)),
         texts_size: word(offset_of!(sharp_unit_header, texts_size)),
-        native_fingerprint: hash(offset_of!(sharp_unit_header, native_fingerprint)),
-        library_version: sharp_str {
-            offset: word(offset_of!(sharp_unit_header, library_version) + offset_of!(sharp_str, offset)),
-            len: word(offset_of!(sharp_unit_header, library_version) + offset_of!(sharp_str, len)),
-        },
         sections_hash: hash(offset_of!(sharp_unit_header, sections_hash)),
         declarations_hash: hash(offset_of!(sharp_unit_header, declarations_hash)),
     }
 }
 
 impl Header {
-    /// The fields of `header` a reader uses, with `version`, the library version its texts hold.
-    fn of(header: &sharp_unit_header, version: &[u8]) -> Self {
+    /// The fields of `header` a reader uses.
+    fn of(header: &sharp_unit_header) -> Self {
         Self {
             abi: header.abi,
-            checker: header.checker,
             key: header.key,
             source_hash: header.source_hash,
             source_size: header.source_size,
-            library: Library { native_fingerprint: header.native_fingerprint, version: version.to_vec() },
             declarations_hash: header.declarations_hash,
         }
     }
@@ -871,14 +862,14 @@ pub fn compiled_path_of_real(generation: &Path, root: &Path, real: &Path) -> Opt
 
 /// Returns `true` when the compiled file `bytes` cannot stand for the code whose key is `key` any more.
 ///
-/// It is no compiled file this bridge reads, a checker build other than `checker` wrote it, or it names another key.
+/// It is no compiled file this bridge reads, or it names another key.
 ///
 /// The key hashes the source and the fingerprint of each declaration its check read, as [`key`] gives it, so a compile
 /// that computes `key` from the fingerprints of the reads the file's last check named keeps the file while none of
 /// them changed, whatever else an edit changed.
 #[must_use]
-pub fn is_stale(bytes: &[u8], checker: [u8; 16], key: [u8; 16]) -> bool {
-    header(bytes).ok().is_none_or(|header| header.checker != checker || header.key != key)
+pub fn is_stale(bytes: &[u8], key: [u8; 16]) -> bool {
+    header(bytes).ok().is_none_or(|header| header.key != key)
 }
 
 /// Returns `true` when one of `inputs`, the inputs a compiled file records, changed.
@@ -952,14 +943,17 @@ fn decode_inputs(table: &[u8], texts: &[u8], base: usize) -> Option<Vec<Input>> 
         .collect()
 }
 
-/// The bytes of a generation's [`GENERATION_INPUTS`] file: a compiled file with no tree, by the checker build
-/// `checker`, whose unique inputs are `inputs`, in byte order of their fields.
+/// The bytes of a generation's [`GENERATION_INPUTS`] file, which lists its unique `inputs`.
+///
+/// Its header names `checker`, the build ID of the checker that wrote the generation, and `library`, the standard
+/// library its files compiled against. The table of the inputs follows, in byte order of their fields, then the texts:
+/// the library's version and the inputs' paths.
 ///
 /// # Panics
 ///
 /// Panics when a section holds more than a 32-bit size can say.
 #[must_use]
-pub fn generation_inputs(mut inputs: Vec<Input>, checker: [u8; 16]) -> Vec<u8> {
+pub fn generation_inputs(mut inputs: Vec<Input>, checker: [u8; 16], library: &Library) -> Vec<u8> {
     inputs.sort_by(|a, b| {
         (&a.path, a.size, a.mtime_ns, a.hash, a.declarations_hash).cmp(&(
             &b.path,
@@ -969,18 +963,66 @@ pub fn generation_inputs(mut inputs: Vec<Input>, checker: [u8; 16]) -> Vec<u8> {
             b.declarations_hash,
         ))
     });
-    let code = Code {
-        key: [0; 16],
-        source_hash: [0; 16],
-        source_size: 0,
-        node_count: 0,
-        children_count: 0,
-        root: 0,
-        tree: &[],
-        texts: &[],
+    let mut texts = Vec::new();
+    let library_version = store_text(&mut texts, &library.version);
+    let inputs = stored_inputs(&mut texts, &inputs);
+    let header = sharp_generation_header {
+        magic: SHARP_UNIT_MAGIC,
+        abi: SHARP_UNIT_ABI,
+        checker,
+        native_fingerprint: library.native_fingerprint,
+        library_version,
+        input_count: size("inputs", inputs.len()),
+        texts_size: size("texts", texts.len()),
+    };
+    let mut bytes = vec![0; size_of::<sharp_generation_header>()];
+    put(&mut bytes, offset_of!(sharp_generation_header, magic), &header.magic);
+    put(&mut bytes, offset_of!(sharp_generation_header, abi), &header.abi);
+    put(&mut bytes, offset_of!(sharp_generation_header, checker), &header.checker);
+    put(&mut bytes, offset_of!(sharp_generation_header, native_fingerprint), &header.native_fingerprint);
+    put_text(&mut bytes, offset_of!(sharp_generation_header, library_version), header.library_version);
+    put(&mut bytes, offset_of!(sharp_generation_header, input_count), &header.input_count.to_le_bytes());
+    put(&mut bytes, offset_of!(sharp_generation_header, texts_size), &header.texts_size.to_le_bytes());
+    for input in &inputs {
+        bytes.extend_from_slice(&input_bytes(input));
+    }
+    bytes.extend_from_slice(&texts);
+
+    bytes
+}
+
+/// The header of the generation [`GENERATION_INPUTS`] file `bytes`, with the inputs it lists.
+///
+/// None when it is no such file this bridge reads: its magic or its ABI differs, its length isn't the one its header
+/// gives, or its library version or an input's path doesn't fit in its texts.
+#[must_use]
+pub fn generation_header(bytes: &[u8]) -> Option<(GenerationHeader, Vec<Input>)> {
+    let fixed = bytes.get(..size_of::<sharp_generation_header>())?;
+    let hash = |offset: usize| -> [u8; 16] { fixed[offset..offset + 16].try_into().unwrap_or_default() };
+    let word = |offset: usize| u32::from_le_bytes(fixed[offset..offset + 4].try_into().unwrap_or_default()) as usize;
+    if fixed[..SHARP_UNIT_MAGIC.len()] != SHARP_UNIT_MAGIC
+        || hash(offset_of!(sharp_generation_header, abi)) != SHARP_UNIT_ABI
+    {
+        return None;
+    }
+    let count = word(offset_of!(sharp_generation_header, input_count));
+    let texts_size = word(offset_of!(sharp_generation_header, texts_size));
+    let table =
+        size_of::<sharp_generation_header>()..size_of::<sharp_generation_header>() + size_of::<sharp_input>() * count;
+    if bytes.len() != table.end + texts_size {
+        return None;
+    }
+    let texts = &bytes[table.end..];
+    let version_at = offset_of!(sharp_generation_header, library_version);
+    let version_start = word(version_at + offset_of!(sharp_str, offset));
+    let version = texts.get(version_start..version_start + word(version_at + offset_of!(sharp_str, len)))?;
+    let inputs = decode_inputs(&bytes[table], texts, 0)?;
+    let library = Library {
+        native_fingerprint: hash(offset_of!(sharp_generation_header, native_fingerprint)),
+        version: version.to_vec(),
     };
 
-    code.encode([0; 16], &inputs, checker, &Library::default())
+    Some((GenerationHeader { checker: hash(offset_of!(sharp_generation_header, checker)), library }, inputs))
 }
 
 /// The `declarations_hash` the compiled file of the source `path`, under `root`, in `generation` names, or all zero when it has no
@@ -1014,7 +1056,6 @@ fn header_bytes(header: &sharp_unit_header) -> [u8; size_of::<sharp_unit_header>
     let mut bytes = [0; size_of::<sharp_unit_header>()];
     put(&mut bytes, offset_of!(sharp_unit_header, magic), &header.magic);
     put(&mut bytes, offset_of!(sharp_unit_header, abi), &header.abi);
-    put(&mut bytes, offset_of!(sharp_unit_header, checker), &header.checker);
     put(&mut bytes, offset_of!(sharp_unit_header, key), &header.key);
     put(&mut bytes, offset_of!(sharp_unit_header, source_hash), &header.source_hash);
     put(&mut bytes, offset_of!(sharp_unit_header, source_size), &header.source_size.to_le_bytes());
@@ -1023,8 +1064,6 @@ fn header_bytes(header: &sharp_unit_header) -> [u8; size_of::<sharp_unit_header>
     put(&mut bytes, offset_of!(sharp_unit_header, children_count), &header.children_count.to_le_bytes());
     put(&mut bytes, offset_of!(sharp_unit_header, root), &header.root.to_le_bytes());
     put(&mut bytes, offset_of!(sharp_unit_header, texts_size), &header.texts_size.to_le_bytes());
-    put(&mut bytes, offset_of!(sharp_unit_header, native_fingerprint), &header.native_fingerprint);
-    put_text(&mut bytes, offset_of!(sharp_unit_header, library_version), header.library_version);
     put(&mut bytes, offset_of!(sharp_unit_header, sections_hash), &header.sections_hash);
     put(&mut bytes, offset_of!(sharp_unit_header, declarations_hash), &header.declarations_hash);
 
@@ -1088,7 +1127,7 @@ mod tests {
 
     #[test]
     fn the_key_changes_with_each_part_of_the_compiler() {
-        let compiler: [&[u8]; 3] = [b"magic", b"abi", b"checker"];
+        let compiler: [&[u8]; 2] = [b"magic", b"abi"];
         let base = key_of(&compiler, [0; 16], &Reads::default());
 
         for index in 0..compiler.len() {
