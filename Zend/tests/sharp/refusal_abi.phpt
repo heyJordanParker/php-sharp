@@ -1,12 +1,13 @@
 --TEST--
 The engine refuses a compiled file written for another SHARP_UNIT_ABI, as compiled for a different engine
+--EXTENSIONS--
+zend_test
 --FILE--
 <?php
 require __DIR__ . '/project.inc';
 
 $root = compile_project('abi', ['Shop.sharp' => SHOP, 'Counter.sharp' => COUNTER]);
-$compiled = newest_generation($root) . "/Shop.sharpc";
-overwrite($compiled, 8, chr(ord(file_get_contents($compiled)[8]) ^ 0xff));
+overwrite($root, 'Shop.sharpc', 8, chr(ord(zend_test_sharp_generation_read($root, 'Shop.sharpc')[8]) ^ 0xff));
 
 refusal("$root/Shop.sharp");
 remove_project($root);
@@ -22,7 +23,7 @@ $files = [
     'app/Payer.sharp' => "namespace Demo;\n\npublic class Payer\n{\n    public void pay() { emit new Paid(1); }\n}\n",
 ];
 $root = compile_project('abi-emit', $files + standard_library('vendor/heyjordanparker/php-sharp-composer'));
-overwrite(newest_generation($root) . "/app/Payer.sharpc", 8, "\x28\xdb\x0d\xf4\x4c\x54\xe7\xd6\x69\xe2\x78\x75\x6c\x26\x62\x11");
+overwrite($root, 'app/Payer.sharpc', 8, "\x28\xdb\x0d\xf4\x4c\x54\xe7\xd6\x69\xe2\x78\x75\x6c\x26\x62\x11");
 
 refusal("$root/app/Payer.sharp");
 remove_project($root);

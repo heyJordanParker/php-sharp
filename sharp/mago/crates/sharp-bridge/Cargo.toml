@@ -35,11 +35,13 @@ mago-syntax-core = { workspace = true }
 mago-word = { workspace = true, features = ["serde"] }
 mago-hash = { workspace = true }
 serde = { workspace = true }
+sharp = { workspace = true }
 xxhash-rust = { workspace = true }
 workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
 indoc = { workspace = true }
+mago-objects = { workspace = true }
 mago-prelude = { workspace = true, features = ["serde"] }
 mago-semantics = { workspace = true }
 regex = { workspace = true }

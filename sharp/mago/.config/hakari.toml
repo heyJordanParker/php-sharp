@@ -24,3 +24,8 @@ platforms = [
 
 # Write out exact versions rather than a semver range. (Defaults to false.)
 # exact-versions = true
+
+# The engine's own crate, `sharp` in ext/sharp, reads the compiled files' store through mago-objects, so the crate depends
+# on nothing the workspace-hack unifies, and PHP's build vendors only what it needs.
+[final-excludes]
+workspace-members = ["mago-objects"]

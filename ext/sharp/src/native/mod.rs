@@ -12,14 +12,20 @@ pub struct sharp_native_str {
 }
 
 impl sharp_native_str {
-    unsafe fn bytes<'a>(&self) -> &'a [u8] {
+    pub(crate) unsafe fn bytes<'a>(&self) -> &'a [u8] {
         unsafe { slice::from_raw_parts(self.ptr, self.len) }
     }
 }
 
 impl From<String> for sharp_native_str {
     fn from(string: String) -> Self {
-        let bytes = Box::into_raw(string.into_bytes().into_boxed_slice());
+        string.into_bytes().into()
+    }
+}
+
+impl From<Vec<u8>> for sharp_native_str {
+    fn from(bytes: Vec<u8>) -> Self {
+        let bytes = Box::into_raw(bytes.into_boxed_slice());
         Self {
             ptr: bytes.cast::<u8>(),
             len: bytes.len(),

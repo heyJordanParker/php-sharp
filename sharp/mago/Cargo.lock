@@ -1455,6 +1455,7 @@ dependencies = [
  "serde_json",
  "serde_norway",
  "sha2",
+ "sharp",
  "strum 0.28.0",
  "tar",
  "tempfile",
@@ -1839,10 +1840,8 @@ name = "mago-objects"
 version = "0.0.0"
 dependencies = [
  "blake3",
- "mago-hash",
  "memmap2",
  "tempfile",
- "workspace-hack",
 ]
 
 [[package]]
@@ -1996,6 +1995,7 @@ dependencies = [
  "mago-database",
  "mago-hash",
  "mago-names",
+ "mago-objects",
  "mago-php-version",
  "mago-prelude",
  "mago-reporting",
@@ -2006,6 +2006,7 @@ dependencies = [
  "mago-word",
  "regex",
  "serde",
+ "sharp",
  "stacker",
  "tempfile",
  "workspace-hack",
@@ -3116,6 +3117,7 @@ name = "sharp"
 version = "0.0.0"
 dependencies = [
  "deunicode",
+ "mago-objects",
 ]
 
 [[package]]

@@ -316,7 +316,7 @@ unsafe extern "C" {
     fn http_time_out(timer: *mut c_void);
     fn http_handle(request: *const HttpRequest, response: *mut HttpResponse) -> bool;
     fn http_response_free();
-    fn http_take_build(link: *const c_char, length: usize);
+    fn http_take_build(r#ref: *const c_char, length: usize);
 }
 
 /// The peer of one connection, and the port of the listener that accepted it, as `$_SERVER` holds them.
@@ -1399,16 +1399,15 @@ async fn connection(stream: TcpStream, tls: Option<Arc<rustls::ServerConfig>>, p
     }
 }
 
-/// The newest build of a project's `.sharp/generations` folder, `generations`: the highest number among its entries, and
-/// the build its link names, as a path below the `.sharp` folder. None while the folder holds no link.
+/// The newest build of a project's `.sharp/generations` folder, `generations`: the highest number among its refs, and
+/// the path of that ref below the `.sharp` folder. None while the folder holds no ref.
 fn newest_build(generations: &Path) -> Option<(u64, PathBuf)> {
     let number = std::fs::read_dir(generations)
         .ok()?
         .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u64>().ok())
         .max()?;
-    let target = std::fs::read_link(generations.join(number.to_string())).ok()?;
 
-    Some((number, Path::new("generations").join(target)))
+    Some((number, Path::new("generations").join(number.to_string())))
 }
 
 /// Has every worker run `build`, a build [`newest_build`] gives, from its next request on.
@@ -1801,9 +1800,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
     }
 
-    /// Points `link` at `build`, as a compile publishes one: a new link renamed over it.
-    fn publish(generations: &Path, number: u64, build: &str) {
-        std::os::unix::fs::symlink(build, generations.join(number.to_string())).expect("the new link");
+    /// Writes the ref of build `number`, naming the root tree `root`, as a compile publishes one.
+    fn publish(generations: &Path, number: u64, root: &str) {
+        std::fs::write(generations.join(number.to_string()), root).expect("the new ref");
     }
 
     #[test]
@@ -1812,7 +1811,7 @@ mod tests {
         std::fs::create_dir_all(&folder).expect("the folder");
         let generations = folder.join("generations");
         std::fs::create_dir_all(&generations).expect("the generations folder");
-        publish(&generations, 1, "../trees/first");
+        publish(&generations, 1, &"1".repeat(64));
         let taken: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_time().start_paused(true).build();
         let runtime = runtime.expect("a runtime on a paused clock");
@@ -1833,7 +1832,7 @@ mod tests {
                 }
             };
             seen.push(after(Duration::ZERO).await);
-            publish(&generations, 2, "../trees/second");
+            publish(&generations, 2, &"2".repeat(64));
             seen.push(after(BUILD_READ - Duration::from_millis(1)).await);
             seen.push(after(Duration::from_millis(1)).await);
             seen.push(after(BUILD_READ).await);
@@ -1841,7 +1840,7 @@ mod tests {
         });
         let _ = std::fs::remove_dir_all(&folder);
 
-        let second = vec![PathBuf::from("generations/../trees/second")];
+        let second = vec![PathBuf::from("generations/2")];
         assert_eq!(seen, [vec![], vec![], second.clone(), second]);
     }
 }

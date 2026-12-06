@@ -8,8 +8,13 @@
 
 // A pack and its index are files of fixed byte order, as a compiled file is.
 #![allow(clippy::big_endian_bytes, clippy::little_endian_bytes)]
+#![expect(
+    clippy::disallowed_types,
+    reason = "the engine builds this crate offline from ext/sharp/vendor, without mago-hash, and the one walk of its set sorts the objects first"
+)]
 
 use std::collections::BTreeMap;
+use std::collections::HashSet;
 use std::fmt;
 use std::fs;
 use std::io;
@@ -24,7 +29,6 @@ use std::sync::RwLock;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
-use mago_hash::HashSet;
 use memmap2::Mmap;
 
 /// The start of the name of a file [`Objects`] writes before it renames it to its object's name.
@@ -572,7 +576,7 @@ impl Objects {
         let (pack_path, index_path) = self.write_pack(&ids, |id| self.read_any(id))?;
         let old: Vec<PathBuf> = self.packs()?.iter().flat_map(|pack| pack.paths.clone()).collect();
         *self.packs.write().unwrap_or_else(PoisonError::into_inner) = None;
-        let mut deleted = self.sweep(&HashSet::default())?.0;
+        let mut deleted = self.sweep(&HashSet::new())?.0;
         for path in old {
             if path != pack_path && path != index_path {
                 fs::remove_file(path)?;

@@ -7,8 +7,8 @@ require __DIR__ . '/project.inc';
 $refusal_settings ??= [];
 
 $root = compile_project('damaged', ['Shop.sharp' => SHOP, 'Counter.sharp' => COUNTER]);
-$compiled = newest_generation($root) . "/Shop.sharpc";
-$bytes = file_get_contents($compiled);
+$compiled = 'Shop.sharpc';
+$bytes = zend_test_sharp_generation_read($root, $compiled);
 ['inputs' => $inputs, 'nodes' => $nodes, 'children' => $children, 'root' => $top] = unpack('Vinputs/Vnodes/Vchildren/Vroot', $bytes, 80);
 $first_node = 160 + 56 * $inputs;
 $first_child = $first_node + 56 * $nodes;
@@ -25,22 +25,22 @@ echo $node($top)['child_count'] >= 2 ? '' : "the file's statement list holds too
 function refused(string $damage, callable $write): void
 {
     global $root, $compiled, $bytes, $refusal_settings;
-    file_put_contents($compiled, $bytes);
+    zend_test_sharp_generation_write($root, $compiled, $bytes);
     $write();
     echo $damage, ': ';
     refusal("$root/Shop.sharp", $refusal_settings);
 }
 
 foreach ([
-    'one byte too long' => fn () => file_put_contents($compiled, $bytes . "\0"),
-    'one byte too short' => fn () => file_put_contents($compiled, substr($bytes, 0, -1)),
-    'shorter than a header' => fn () => file_put_contents($compiled, substr($bytes, 0, 100)),
-    'a root past the nodes' => fn () => overwrite($compiled, 92, pack('V', $nodes)),
-    'a library version past the texts' => fn () => overwrite($compiled, 116, pack('V', 0x7fffffff)),
+    'one byte too long' => fn () => zend_test_sharp_generation_write($root, $compiled, $bytes . "\0"),
+    'one byte too short' => fn () => zend_test_sharp_generation_write($root, $compiled, substr($bytes, 0, -1)),
+    'shorter than a header' => fn () => zend_test_sharp_generation_write($root, $compiled, substr($bytes, 0, 100)),
+    'a root past the nodes' => fn () => overwrite($root, $compiled, 92, pack('V', $nodes)),
+    'a library version past the texts' => fn () => overwrite($root, $compiled, 116, pack('V', 0x7fffffff)),
     // The namespace's name "Demo" becomes the int 0x4141414141414141, which zend_compile would read as a string.
-    'sections changed after mago wrote them' => function () use ($compiled, $first_node, $demo) {
-        overwrite($compiled, $first_node + 56 * $demo + 24, chr(3));
-        overwrite($compiled, $first_node + 56 * $demo + 32, pack('P', 0x4141414141414141));
+    'sections changed after mago wrote them' => function () use ($root, $compiled, $first_node, $demo) {
+        overwrite($root, $compiled, $first_node + 56 * $demo + 24, chr(3));
+        overwrite($root, $compiled, $first_node + 56 * $demo + 32, pack('P', 0x4141414141414141));
     },
 ] as $damage => $write) {
     refused($damage, $write);
@@ -48,26 +48,27 @@ foreach ([
 
 // Each tree below gets the hash of its sections again, so the engine reads the tree the case changed.
 foreach ([
-    'a child past the nodes' => fn () => overwrite($compiled, $first_child, pack('V', $nodes)),
-    'a text past the texts' => fn () => overwrite($compiled, $first_node + 48, pack('V', 0x7fffffff)),
+    'a child past the nodes' => fn () => overwrite($root, $compiled, $first_child, pack('V', $nodes)),
+    'a text past the texts' => fn () => overwrite($root, $compiled, $first_node + 48, pack('V', 0x7fffffff)),
     // php-src's kinds take at most 6 children, and 0x0701 would take 7.
-    'a kind php-src does not declare' => function () use ($compiled, $first_node, $top) {
-        overwrite($compiled, $first_node + 56 * $top, pack('v', 0x0701));
-        overwrite($compiled, $first_node + 56 * $top + 16, pack('VV', 0, 7));
+    'a kind php-src does not declare' => function () use ($root, $compiled, $first_node, $top) {
+        overwrite($root, $compiled, $first_node + 56 * $top, pack('v', 0x0701));
+        overwrite($root, $compiled, $first_node + 56 * $top + 16, pack('VV', 0, 7));
     },
-    'a return with two children' => fn () => overwrite($compiled, $first_node + 56 * $return + 20, pack('V', 2)),
-    'a statement list that holds itself' => fn () => overwrite($compiled, $first_child + 4 * $node($top)['first_child'], pack('V', $top)),
+    'a return with two children' => fn () => overwrite($root, $compiled, $first_node + 56 * $return + 20, pack('V', 2)),
+    'a statement list that holds itself' => fn () => overwrite($root, $compiled, $first_child + 4 * $node($top)['first_child'], pack('V', $top)),
     // The statement list's second statement becomes its first one again, which the tree then reaches twice.
     'a statement two places hold' => fn () => overwrite(
+        $root,
         $compiled,
         $first_child + 4 * ($node($top)['first_child'] + 1),
         substr($bytes, $first_child + 4 * $node($top)['first_child'], 4),
     ),
-    'a value tag past SHARP_STRING' => fn () => overwrite($compiled, $first_node + 56 * $value + 24, chr(9)),
+    'a value tag past SHARP_STRING' => fn () => overwrite($root, $compiled, $first_node + 56 * $value + 24, chr(9)),
 ] as $damage => $write) {
-    refused($damage, function () use ($write, $compiled) {
+    refused($damage, function () use ($write, $root, $compiled) {
         $write();
-        rehash_sections($compiled);
+        rehash_sections($root, $compiled);
     });
 }
 

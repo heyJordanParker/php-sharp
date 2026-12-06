@@ -1,5 +1,7 @@
 --TEST--
 Sharp\Container builds only the classes a module binds. It throws its own failures as Sharp\ContainerError: a service no module binds, a concrete class no module binds, a class that needs itself, a parameter with no class type, and a bound class that isn't there. It throws a constructor's exception unchanged and the request goes on, and a module that won't load is refused each time it is read
+--EXTENSIONS--
+zend_test
 --FILE--
 <?php
 require __DIR__ . '/Container.inc';
@@ -40,6 +42,9 @@ class Receipt
 }
 
 $root = container_project('container-refusals');
+// The generation the request reads holds Panel's compiled file and not its module's, as one published after the
+// module's compiled file went.
+zend_test_sharp_generation_write($root, 'app/Shop/Admin/Module.sharpc', null);
 $container = new Sharp\Container();
 
 // A test's module, as the compiler writes one, binds these classes. The checker refuses the first four bindings.
@@ -69,10 +74,9 @@ foreach (['App\Mail\Mailer', 'App\Missing', 'App\Mail\SmtpMailer', 'Egg', 'Loose
 var_dump($container->has('App\Missing'), $container->has('App\Mail\SmtpMailer'), $container->has('Egg'));
 Sharp\Internal\endTest();
 
-// A module whose compiled file is gone is refused each time the container reads it, never skipped. Panel is loaded
-// before the module's compiled file goes, as an app that already holds it, so only the module's read meets it.
+// A module whose compiled file is gone is refused each time the container reads it, never skipped. Panel loads, so
+// only the module's read meets it.
 class_exists('App\Shop\Admin\Panel');
-unlink(realpath(newest_generation($root) . "/app/Shop/Admin/Module.sharpc"));
 foreach ([1, 2] as $attempt) {
     try {
         $container->get('App\Shop\Admin\Panel');
