@@ -927,12 +927,7 @@ static __thread http_timer timer;
  * timer ends it. */
 static __thread zend_long timeout_seconds;
 
-/* Starts the worker's PHP request on the build the server took last: the front controller loaded, and its services
- * built, spec section 27, so no request pays for them. A start whose load or build fails ends the PHP request it
- * started, so the next one starts from nothing. The startup arms PHP's own timer for the limit EG(timeout_seconds)
- * holds, which is set to 0 before it, so PHP's timer stays off: the heartbeat's http_time_out alone ends a request past
- * request-timeout, which a timer PHP armed would end first, with no 504. request-timeout's seconds go in after the
- * startup, so the error that ends such a request names them. */
+/* The class `name` names, or NULL when none loads. */
 static zend_class_entry *class_named(const char *name, size_t length) {
   zend_string *class_name = zend_string_init(name, length, false);
   zend_class_entry *ce = zend_lookup_class(class_name);
@@ -950,6 +945,12 @@ static void keep_classes(void) {
   kept.context = class_named(ZEND_STRL("Sharp\\Net\\HttpContext"));
 }
 
+/* Starts the worker's PHP request on the build the server took last: the front controller loaded, and its services
+ * built, spec section 27, so no request pays for them. A start whose load or build fails ends the PHP request it
+ * started, so the next one starts from nothing. The startup arms PHP's own timer for the limit EG(timeout_seconds)
+ * holds, which is set to 0 before it, so PHP's timer stays off: the heartbeat's http_time_out alone ends a request past
+ * request-timeout, which a timer PHP armed would end first, with no 504. request-timeout's seconds go in after the
+ * startup, so the error that ends such a request names them. */
 static bool open_request(void) {
   memset(&kept, 0, sizeof(kept));
   uint64_t taking = atomic_load(&builds);
