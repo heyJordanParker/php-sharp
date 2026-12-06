@@ -39,7 +39,7 @@ function standard_library(string $library): array
 }
 
 // The PHP# package installed in the Composer vendor folder $vendor as a project installs it: the standard library from
-// standard_library, the package's autoload.php and native.php, and Composer's records of it, at a dev version, which
+// standard_library, the package's autoload.php and native.php, and Composer's records of it and of the root package, at a dev version, which
 // names no release, so mago compiles against it and reads the library's codex in place of compiling its sources.
 // Composer's loader serves App\ from app/ and Sharp\ from the package's library. Returns the files, by path.
 function install_library(string $vendor): array
@@ -54,6 +54,9 @@ function install_library(string $vendor): array
         "$vendor/composer/autoload_sharp.php" => '<?php return [];',
         "$vendor/composer/autoload_sharp_exports.php" => "<?php\n\ndeclare(strict_types=1);\n",
         "$vendor/composer/installed.json" => '{"packages": [{"name": "heyjordanparker/php-sharp-composer", "version": "9.9.x-dev"}]}',
+        // The root package's folder, as Composer records it, by which the PHP# package's autoload.php finds the class
+        // map mago compile writes, which holds every class the project's files declare, its modules' included.
+        "$vendor/composer/installed.php" => "<?php return ['root' => ['install_path' => __DIR__ . '/../../']];",
         "$vendor/composer/autoload_psr4.php" => <<<'PHP'
 <?php
 

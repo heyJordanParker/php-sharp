@@ -19,13 +19,18 @@ function container_project(string $name, array $files = []): string
     return $root;
 }
 
-// Reads the library's module of the project at $root as the library's autoloader does, and loads each class from its
-// folder, a class of Sharp from the library's, and a class of PHPUnit from phpunit/.
+// Names the library's module of the project at $root as the library's autoloader does, and loads each class as it does:
+// from the class map mago compile writes, .sharp/classes.php, which holds each module's class, else from its folder, a
+// class of Sharp from the library's, and a class of PHPUnit from phpunit/.
 function container_load(string $root): void
 {
     $library = "$root/vendor/heyjordanparker/php-sharp-composer/library";
     Sharp\Internal\readModule("$library/Sharp/Module.sharp");
-    $find = function (string $class) use ($root, $library): string {
+    $classes = is_file("$root/.sharp/classes.php") ? require "$root/.sharp/classes.php" : [];
+    $find = function (string $class) use ($root, $library, $classes): string {
+        if (isset($classes[$class])) {
+            return $classes[$class];
+        }
         $file = str_replace('\\', '/', $class) . '.sharp';
 
         return match (true) {
