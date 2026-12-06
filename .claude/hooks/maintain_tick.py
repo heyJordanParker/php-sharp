@@ -652,10 +652,17 @@ def report(measured=None, lane_rows=None):
     # on 12-05 the language owner found targets 8 to 25 times off that had moved under 10% in a day ("I don't expect
     # metrics that are 30 times off to get 1% faster"). Each such target names its design, proposals/target-<slug>.md.
     designs = os.path.expanduser("~/.claude/orchestrate/php-sharp/proposals")
-    missing = [row.split("  ")[1].strip() for off, row in goals if off >= 3
-               and not os.path.isfile(os.path.join(designs, "target-" + re.sub(r"[^a-z0-9]+", "-", row.split("  ")[1].strip().lower()).strip("-") + ".md"))]
+    design = {row.split("  ")[1].strip(): "target-" + re.sub(r"[^a-z0-9]+", "-", row.split("  ")[1].strip().lower()).strip("-") + ".md"
+              for _, row in goals}
+    missing = [name for off, row in goals for name in [row.split("  ")[1].strip()] if off >= 3
+               and not os.path.isfile(os.path.join(designs, design[name]))]
     if missing:
         block.append(f"  NO TARGET DESIGN, 3x or more off: {'; '.join(missing)}")
+    # One design file per target, named by its slug: on 12-06 a second CI CPU design went to target-ci-cpu.md beside
+    # target-ci-cpu-staging.md, and the CI run's to target-ci-run.md, so the report flagged both targets as undesigned.
+    stray = sorted({f for f in os.listdir(designs) if f.startswith("target-") and f.endswith(".md")} - set(design.values()))
+    if stray:
+        block.append(f"  TARGET DESIGN NAMED FOR NO TARGET, rename it to its target's slug: {'; '.join(stray)}")
     block += [f"  commit to shipped {line.split('by release: ', 1)[1]}" for line in lines if line.strip().startswith("by release: ")]
     block += [f"  finished to merged, by stage: {line.split(': ', 1)[1]}" for line in lines if line.strip().startswith("stages of finished->merged: ")]
     block += [f"  {line.strip()}" for line in lines if line.strip().startswith("release ETA: ")]
