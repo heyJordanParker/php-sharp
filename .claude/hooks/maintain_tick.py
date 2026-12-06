@@ -453,14 +453,16 @@ def retro():
                          "finding at its SOP step this tick (SKILL.md section 4).")
     # A retro runs as a background session, and its final report can miss this session: the 12-05 02:2xZ retro's 7
     # findings reached no intake entry, and 6 recurred in the next window (retro 06:3xZ, finding 2). So a retro started
-    # over 30 minutes ago needs a `## Retro MM-DD HH:` entry from its start hour or the next.
+    # over 30 minutes ago needs a `## Retro MM-DD HH:` entry from its start hour or the next. Every retro of the last
+    # day is checked, since the 12-05 22:2xZ retro's 10 findings stayed out of intake for 3.8 h while only the newest
+    # start was checked, and the 02:3xZ start hid it (retro 12-06 02:3xZ, finding 6).
     with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/log.md"), encoding="utf-8") as fh:
         started = re.findall(r"^\s*- (\d\d)-(\d\d) (\d\d):(\d\d)Z retro (?:agent )?started\b", fh.read(), re.MULTILINE)
-    if started:
-        month, day, hour, minute = map(int, started[-1])
+    for month, day, hour, minute in (tuple(map(int, stamp)) for stamp in started):
         at = now.replace(month=month, day=day, hour=hour, minute=minute, second=0, microsecond=0)
         hours = {(at + datetime.timedelta(hours=offset)).strftime("%m-%d %H") for offset in (0, 1)}
-        if (now - at).total_seconds() > 1800 and not any(f"## Retro {stamp}:" in intake for stamp in hours):
+        headings = re.findall(r"(?m)^## Retro .*$", intake)
+        if 1800 < (now - at).total_seconds() < 86400 and not any(stamp in h for h in headings for stamp in hours):
             lines.append(f"RETRO, ACT FIRST: the retro started {at:%m-%d %H:%M}Z has no `## Retro` entry in intake. "
                          "Read its report with `cmod sessions read messages <its session>` and enter every finding now.")
     return "\n".join(lines) + "\n\n" if lines else ""
