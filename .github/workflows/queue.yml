@@ -62,11 +62,12 @@ jobs:
       # while the batch was on staging, as sharp.yml's LAND explains, so it failed nothing, and the next batch takes
       # every ready pull request at its head, as GitHub's merge queue rebuilds a group without a pushed pull request
       # (#1116). Any other batch master doesn't hold failed: one that held one pull request leaves that pull request
-      # out, with a comment, until its head or master moves, as GitHub's merge queue tests a pull request again on a new
-      # base: #1194 and #1207 sat out for hours after solo batches failed on a crash of master's own, which master's
-      # next landing fixed (#1218). One that held more takes its oldest pull request alone, so one
-      # broken change never holds the others, unless that pull request is no longer ready, as a draft or with auto-merge
-      # off, which stopped every batch while staging held the failed one (#875). A batch whose run failed only because
+      # out, with a comment, until its head moves: #1900 failed alone at one head four times as master moved (#1947).
+      # One that held more marks each of its pull requests failed in a batch at its head, and each marked one that is
+      # still ready is then a batch alone, the oldest first, after a blocking/ one and ahead of every other, so one
+      # broken change never holds the others and never rejoins a batch untested: #1934 failed a batch, rejoined the
+      # next at the same head and failed it too (#1947). Passing alone lands it, failing alone leaves it out as above, and a
+      # push to its head clears the mark, which names the old head. A batch whose run failed only because
       # a runner stopped answering, as sharp/bin/queue-lost-runner decides, tested no change that failed, so it goes to
       # staging once more, with the same pull requests at the same heads merged onto the same master, as Zuul's
       # `attempts` rerun a job whose node failed. A batch that already went once more fails as any batch does (#915).
@@ -244,12 +245,19 @@ jobs:
                 read -r number head base < failed-batch.tsv
                 marker="<!-- queue: failed alone at $head on $base -->"
                 if ! gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" --paginate --jq '.[].body' | grep -qF "$marker"; then
-                  gh pr comment "$number" --body "$run failed with only this pull request in its batch, at $head on master's $base, so master stays where it was. The queue leaves this pull request out until its head or master moves: push the fix to its branch, or it is batched again on the next master.
+                  gh pr comment "$number" --body "$run failed with only this pull request in its batch, at $head on master's $base, so master stays where it was. The queue leaves this pull request out until its head moves: push the fix to its branch, or merge the master that fixes it.
           $marker"
                 fi
               else
-                only=$(head -n 1 failed-batch.tsv | cut -f 1)
-                echo "$run failed with pull requests $(cut -f 1 failed-batch.tsv | paste -sd ' ' -), so this batch takes #$only alone."
+                members=$(cut -f 1 failed-batch.tsv | paste -sd ' ' -)
+                while read -r number head _; do
+                  marker="<!-- queue: failed in a batch at $head -->"
+                  if ! gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" --paginate --jq '.[].body' | grep -qF "$marker"; then
+                    gh pr comment "$number" --body "$run failed with pull requests $members in its batch, so the queue tests this pull request alone, at $head, before it joins a batch with others again.
+          $marker"
+                  fi
+                done < failed-batch.tsv
+                echo "$run failed with pull requests $members, so each is tested alone, oldest first."
               fi
             fi
           fi
@@ -288,20 +296,32 @@ jobs:
             if [[ -z $only ]]; then
               echo "No pull request of the batch that lost its runner is ready at the head it held, so this batch takes every ready pull request."
             fi
-          elif [[ -n $only ]] && ! cut -f 1 ready.tsv | grep -qx "$only"; then
-            echo "#$only, the failed batch's oldest pull request, is no longer ready, so this batch takes every ready pull request."
-            only=
           fi
           # A ready pull request whose head branch starts with blocking/ is a batch alone, the oldest first, ahead of every
           # other ready one, as bors-ng's rollup=never with priority, or GitHub's merge queue jumping a pull request to
-          # the front in a group of one. A retry of a batch that lost its runner keeps its heads, and one that failed
-          # alone at its head on this master waits for a new head or master, as any pull request does (#1264).
+          # the front in a group of one. A retry of a batch that lost its runner keeps its heads, and one that failed alone
+          # at its head waits for a new head, as any pull request does (#1264). A pull request a failed batch marked goes
+          # next.
           if ! $retry; then
             while IFS=$'\t' read -r number head _ branch _; do
               if [[ $branch == blocking/* ]] && ! gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" --paginate \
-                --jq '.[].body' | grep -qF "<!-- queue: failed alone at $head on $master -->"; then
+                --jq '.[].body' | grep -qF "<!-- queue: failed alone at $head on "; then
                 only=$number
                 echo "#$number is a blocking/ pull request, so this batch takes it alone."
+                break
+              fi
+            done < ready.tsv
+          fi
+          if ! $retry && [[ -z $only ]]; then
+            # A ready pull request a failed batch of several marked at its current head, and that hasn't failed alone
+            # there, is a batch alone, the oldest first, ahead of every other ready pull request but a blocking/ one
+            # (#1947).
+            while IFS=$'\t' read -r number head _; do
+              comments=$(gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" --paginate --jq '.[].body')
+              if grep -qF "<!-- queue: failed in a batch at $head -->" <<< "$comments" \
+                && ! grep -qF "<!-- queue: failed alone at $head on " <<< "$comments"; then
+                only=$number
+                echo "#$number was in a failed batch at $head, so this batch takes it alone."
                 break
               fi
             done < ready.tsv
@@ -314,8 +334,8 @@ jobs:
               continue
             fi
             if gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" --paginate --jq '.[].body' \
-              | grep -qF "<!-- queue: failed alone at $head on $master -->"; then
-              leaves_out "#$number failed alone at $head on $master, so it waits for a new head or a new master."
+              | grep -qF "<!-- queue: failed alone at $head on "; then
+              leaves_out "#$number failed alone at $head, so it waits for a new head."
               continue
             fi
             # The merge runs against the merge base GitHub computes on its servers, with git merge-tree, the merge
