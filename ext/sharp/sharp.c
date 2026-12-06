@@ -15183,18 +15183,30 @@ ZEND_API void sharp_run_program(zend_string *name, zval *context)
 
 /* Spec section 27: builds the class name names through the container in a scope of its own, as sharp_run_program
  * builds it, then drops it and closes the scope, so each singleton it reaches is built and kept, and each scoped service
- * disposed. A throw is reported as sharp_run_program reports one that escapes main, and cleared. */
+ * disposed. A throw is reported as sharp_run_program reports one that escapes main, and cleared.
+ *
+ * The build runs on a bottom frame of its own, as zend_fiber_execute gives each fiber one, since a server builds with
+ * no PHP frame running: a throw from a binding, a constructor or a disposal stays in EG(exception) and returns to the
+ * container, as from any internal function, where with no frame the engine would report it as uncaught at the throw. */
+static zend_function sharp_build_function = { ZEND_INTERNAL_FUNCTION };
+
 ZEND_API bool sharp_build_program(zend_string *name)
 {
 	zval program;
 	bool built = false;
+	zend_execute_data frame;
+	memset(&frame, 0, sizeof(frame));
+	frame.func = &sharp_build_function;
+	frame.prev_execute_data = EG(current_execute_data);
 	sharp_opened_scope opened = sharp_scope_open();
 	zend_try {
+		EG(current_execute_data) = &frame;
 		built = sharp_container_build_named(name, &program);
 		if (built) {
 			zval_ptr_dtor(&program);
 		}
 		sharp_scope_close(opened);
+		EG(current_execute_data) = frame.prev_execute_data;
 		if (EG(exception) && !zend_is_unwind_exit(EG(exception))) {
 			built = false;
 			if (Z_TYPE(EG(user_exception_handler)) != IS_UNDEF) {
@@ -15205,6 +15217,7 @@ ZEND_API bool sharp_build_program(zend_string *name)
 			}
 		}
 	} zend_catch {
+		EG(current_execute_data) = frame.prev_execute_data;
 		sharp_running_fiber_scopes()->current = opened.outer;
 		built = false;
 	} zend_end_try();
