@@ -1125,9 +1125,6 @@ pub struct IncrementalAnalysisService {
     /// The standard library's codex, which a project's analysis takes the library from, with no file of the library to
     /// scan, analyze or lower.
     library: Option<Arc<LibraryCodex>>,
-    /// The scan of the standard library's own files the last analysis from scratch made, of the library's package, which
-    /// [`Self::library_codex`] writes its codex from.
-    library_scan: CodebaseMetadata,
     /// The effects solve over the analysis the service holds, by the name of that analysis [`Self::effects_name`]
     /// gives, made or read from the store the first time [`Self::effects`] is asked after the name changed, which the
     /// project-wide passes and the compile read.
@@ -1231,7 +1228,6 @@ impl std::fmt::Debug for IncrementalAnalysisService {
             .field("declared_returns", &self.declared_returns.len())
             .field("class_logs", &self.class_logs)
             .field("library", &self.library.is_some())
-            .field("library_scan", &"<CodebaseMetadata>")
             .field("effects", &self.effects.get().map(|(name, _)| name))
             .field(
                 "queries",
@@ -1346,7 +1342,6 @@ impl IncrementalAnalysisService {
             declared_returns: StableMap::default(),
             class_logs: ClassLogs::default(),
             library: None,
-            library_scan: CodebaseMetadata::new(),
             effects: OnceLock::new(),
             queries: Mutex::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -2982,29 +2977,7 @@ impl IncrementalAnalysisService {
         // A namespace a `.sharp` file gives a library's classes, spec section 23, changes what a class name means in
         // every PHP# file, so each is scanned again against them.
         self.extern_namespaces = ExternNamespaces::new(extern_namespace_classes(&scanned().collect::<Vec<_>>()));
-        let namespace_classes = &self.namespace_classes;
-        let extern_namespaces = &self.extern_namespaces;
-        per_file_results
-            .par_iter_mut()
-            .filter(|(file, _, _, _, named)| {
-                named.iter().any(|name| namespace_classes.contains(name.as_bytes()))
-                    || (!extern_namespaces.is_empty() && file.name.ends_with(b".sharp"))
-            })
-            .try_for_each_init(LocalArena::new, |arena, (file, _, metadata, codebase_scan, _)| {
-                (*metadata, *codebase_scan, _, _) = scan_file(
-                    arena,
-                    file,
-                    parser_settings,
-                    php_version,
-                    codebase_scan_plan.as_deref(),
-                    namespace_classes,
-                    extern_namespaces,
-                    false,
-                )?;
-                arena.reset();
-
-                Ok::<_, ExternalAnalyzerError>(())
-            })?;
+        self.rescan(&mut per_file_results)?;
 
         self.codebase_scan_files = per_file_results
             .iter_mut()
@@ -3032,10 +3005,6 @@ impl IncrementalAnalysisService {
         scan.end();
 
         let populate = Phase::start("populate");
-        self.library_scan = CodebaseMetadata::new();
-        for (_, _, metadata, _, _) in per_file_results.iter().filter(|(file, ..)| file.is_standard_library) {
-            self.library_scan.extend(metadata.clone());
-        }
         let staged: Vec<_> = per_file_results
             .into_iter()
             .map(|(file, content_hash, metadata, _, named)| {
@@ -3150,6 +3119,77 @@ impl IncrementalAnalysisService {
         self.initialized = true;
 
         Ok(Pass::Analyzed(analysis_result))
+    }
+
+    /// Scans again each of `files` that names a class-like [`Self::namespace_classes`] holds, and every PHP# file when
+    /// a `.sharp` file gives a library's classes a namespace, so each of their names resolves against those classes.
+    fn rescan(&self, files: &mut [FileScan]) -> Result<(), ExternalAnalyzerError> {
+        let namespace_classes = &self.namespace_classes;
+        let extern_namespaces = &self.extern_namespaces;
+        files
+            .par_iter_mut()
+            .filter(|(file, _, _, _, named)| {
+                named.iter().any(|name| namespace_classes.contains(name.as_bytes()))
+                    || (!extern_namespaces.is_empty() && file.name.ends_with(b".sharp"))
+            })
+            .try_for_each_init(LocalArena::new, |arena, (file, _, metadata, codebase_scan, _)| {
+                (*metadata, *codebase_scan, _, _) = scan_file(
+                    arena,
+                    file,
+                    self.parser_settings,
+                    self.settings.version,
+                    self.codebase_scan_plan.as_deref(),
+                    namespace_classes,
+                    extern_namespaces,
+                    false,
+                )?;
+                arena.reset();
+
+                Ok(())
+            })
+    }
+
+    /// The scan of the standard library's own files, as an analysis from scratch scans them: each file scanned, the
+    /// files [`Self::rescan`] takes scanned again, and the refinements of the last analysis applied. A compile after an
+    /// edit holds no scan of the files it didn't change, so the library's codex scans them all again.
+    pub(crate) fn library_scan(&self) -> Result<CodebaseMetadata, OrchestratorError> {
+        let reach = self.autoloader.is_some();
+        let library: Vec<Arc<File>> = self
+            .database
+            .files()
+            .filter(|file| file.file_type != FileType::Builtin && file.is_standard_library)
+            .collect();
+        let mut scans = library
+            .into_par_iter()
+            .map_init(LocalArena::new, |arena, file| {
+                let (metadata, codebase_scan, named, _) = scan_file(
+                    arena,
+                    &file,
+                    self.parser_settings,
+                    self.settings.version,
+                    self.codebase_scan_plan.as_deref(),
+                    &NamespaceClasses::default(),
+                    &ExternNamespaces::default(),
+                    reach,
+                )?;
+                arena.reset();
+                let content_hash = file.source_hash();
+
+                Ok((file, content_hash, metadata, codebase_scan, named))
+            })
+            .collect::<Result<Vec<FileScan>, ExternalAnalyzerError>>()?;
+        self.rescan(&mut scans)?;
+        apply_refinements(
+            self.refinements.values().flatten().cloned().collect(),
+            scans.iter_mut().map(|(file, _, metadata, _, _)| (file.id, metadata)),
+        )
+        .map_err(mago_analyzer::error::AnalysisError::from)?;
+        let mut scan = CodebaseMetadata::new();
+        for (_, _, metadata, _, _) in scans {
+            scan.extend(metadata);
+        }
+
+        Ok(scan)
     }
 
     /// Runs incremental analysis optimized for subsequent runs after file changes.

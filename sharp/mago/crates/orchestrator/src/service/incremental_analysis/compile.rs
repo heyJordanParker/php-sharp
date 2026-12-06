@@ -2286,7 +2286,7 @@ impl IncrementalAnalysisService {
     ) -> Result<LibraryCodex, OrchestratorError> {
         let mut forms = self.lowered_library_forms(refusing)?;
         forms.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
-        let mut metadata = self.library_scan.clone();
+        let mut metadata = self.library_scan()?;
         for (key, method) in &mut metadata.function_likes {
             if method.return_from_body.is_some()
                 && let Some(analyzed) = self.codebase.function_likes.get(key)
@@ -4366,6 +4366,32 @@ mod tests {
         };
 
         assert_eq!(codex(), codex());
+    }
+
+    /// A compile of the library after an edit writes the codex a compile of the edited library from scratch writes, so
+    /// a library file added since the last compile is in it with every other.
+    #[test]
+    fn an_incremental_compile_of_the_library_writes_the_codex_a_compile_from_scratch_writes() {
+        let library: Vec<(String, String)> = (0..13)
+            .map(|index| {
+                (
+                    format!("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Part{index}.sharp"),
+                    format!("namespace Sharp;\n\npublic class Part{index}\n{{\n    public static int value() => {index};\n}}\n"),
+                )
+            })
+            .collect();
+        let files: Vec<(&str, &str)> = library.iter().map(|(name, code)| (name.as_str(), code.as_str())).collect();
+        let edited = project(&files);
+        let mut service = analyzed(&project(&files[..12]));
+        service.update_database(edited.read_only());
+        service.analyze_incremental(None).expect("the edit analyzes");
+        let codex = |service: &mut IncrementalAnalysisService| {
+            let codex = service.library_codex(|issues| issues).expect("the library compiles");
+
+            codex.encode("1.2.3", [0; 16]).expect("the codex encodes")
+        };
+
+        assert_eq!(codex(&mut service), codex(&mut analyzed(&edited)));
     }
 
     /// A library file whose lowering panics fails the library's forms with the internal compiler error, where its forms
