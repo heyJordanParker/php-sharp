@@ -1392,8 +1392,11 @@ function build_folder(string $root): string
 }
 
 /**
- * Compiles every example that isn't ignored in a project folder under $work-<process ID>, with the harness, and runs
- * those whose lines claim a value or a throw. Returns the problems found for each example, by id.
+ * Compiles every example that isn't ignored, with the harness, and runs those whose lines claim a value or a throw.
+ * Returns the problems found for each example, by id. Each example variant compiles as an edit of a worker project
+ * under $work-<process ID>, one of as many as sharp/bin/jobs prints, which hold the harness and compile it once here, so
+ * a variant's compile checks the example's files against the compiled harness instead of compiling its 101 files again
+ * (#1895).
  *
  * @return array<string, list<string>>
  */
@@ -1421,54 +1424,117 @@ function measure(string $root, string $work, array $examples): array
     }
     $harness = harness_files($root);
     $compile = static fn (string $folder): array => [[$mago, '--no-version-check', '--colors', 'never', '--workspace', $folder, 'compile'], ['MAGO_REPORTING_FORMAT' => 'json', 'MAGO_THREADS' => '1']];
+    $run = static function (string $project, string $folder): array {
+        if (!is_dir($folder)) {
+            mkdir($folder, 0777, true);
+        }
 
-    write_project($root, "$work/harness", $harness, []);
-    [$stdout, $stderr, $status] = run_all(["$work/harness" => $compile("$work/harness")], $work)["$work/harness"];
-    if ($status !== 0) {
-        $errors = array_map(static fn (array $error): string => "$error[name]:$error[line]: $error[message]", compile_errors($stdout));
-        fail("the harness in sharp/harness/ does not compile:\n" . implode("\n", $errors ?: [trim($stderr)]));
+        return [[PHP_BINARY, '-n', '-d', 'error_reporting=E_ALL', "$project/run.php"], ['SHARP_SPEC_OUTCOMES' => "$folder/outcomes"]];
+    };
+    // An item of run_in_workers: the files a variant writes into a worker, the harness files they replace, which a
+    // file replaces when it declares one of their names or has their path, and its steps.
+    $item = static function (array $files, array $steps) use ($harness): array {
+        $declared = array_merge([], ...array_column($files, 'names'));
+        $paths = array_column($files, 'path');
+        $shadows = array_filter($harness, static fn (array $names, string $path): bool => array_intersect($names, $declared) !== [] || in_array($path, $paths, true), ARRAY_FILTER_USE_BOTH);
+
+        return ['files' => $files, 'shadows' => array_keys($shadows), 'steps' => $steps];
+    };
+    // A run leaves out every error and parse line.
+    $blank = static function (array $example, array $reads, array $variant): array {
+        foreach ($example['blocks'] as $b => $block) {
+            foreach ($reads[$b] as $i => $line) {
+                if (in_array($line['expect']['kind'], ['error', 'parse'], true)) {
+                    $variant[$b][$i] = true;
+                }
+            }
+        }
+
+        return $variant;
+    };
+
+    $parallel = (int) shell_exec(escapeshellarg(__DIR__ . '/jobs'));
+    if ($parallel < 1) {
+        fail(__DIR__ . '/jobs printed no number of jobs.');
     }
+    $workers = [];
+    for ($n = 0; $n < $parallel; $n++) {
+        $workers["$work/worker$n"] = $compile("$work/worker$n");
+        write_project($root, "$work/worker$n", $harness, []);
+    }
+    foreach (run_all($workers, $work) as [$stdout, $stderr, $status]) {
+        if ($status !== 0) {
+            $errors = array_map(static fn (array $error): string => "$error[name]:$error[line]: $error[message]", compile_errors($stdout));
+            fail("the harness in sharp/harness/ does not compile:\n" . implode("\n", $errors ?: [trim($stderr)]));
+        }
+    }
+    $workers = array_keys($workers);
 
     $reads = [];
-    $jobs = [];
     $projects = [];
+    $runs_here = [];
+    $items = [];
+    $lints = [];
     foreach ($examples as $id => $example) {
         if ($example['ignore'] !== null) {
             continue;
         }
         $reads[$id] = array_map('read_block', $example['blocks']);
         check_reached($example, $reads[$id]);
+        $runs_here[$id] = false;
+        foreach ($example['blocks'] as $b => $block) {
+            foreach ($reads[$id][$b] as $i => $line) {
+                $runs_here[$id] = $runs_here[$id] || ($block['language'] === 'php' && $block['shape'] === 'statements')
+                    || (in_array($line['expect']['kind'], RUNTIME, true) && runs($block, $reads[$id][$b], $i));
+            }
+        }
+        $sharp = array_filter($example['blocks'], static fn (array $block): bool => $block['language'] === 'sharp') !== [];
         foreach (variants($example, $reads[$id]) as $v => $variant) {
-            $folder = "$work/$id/$v";
             $files = variant_files($example, $reads[$id], $variant);
-            write_project($root, $folder, $harness, $files);
-            $projects[$id][] = [$folder, $files, $variant];
-            if (array_filter($example['blocks'], static fn (array $block): bool => $block['language'] === 'sharp') !== []) {
-                $jobs[$folder] = $compile($folder);
+            $projects[$id][$v] = [$files, $variant];
+            if ($sharp) {
+                $checked = "$work/$id/$v";
+                $steps = [$checked => static fn (string $worker): array => $compile($worker)];
+                // A variant that already leaves out every error and parse line runs in the worker right after its
+                // checked compile, whose files a compile of the run would repeat: 143 of a staging run's 679 compiles
+                // compiled such second projects, 121.5 CPU-s (#1394). Its run keeps the key `<id>/run<variant>/run`.
+                if ($runs_here[$id] && $blank($example, $reads[$id], $variant) == $variant) {
+                    $steps["$work/$id/run$v/run"] = static function (string $worker, array $done) use ($checked, $files, $harness, $run, $work, $id, $v): ?array {
+                        if ($done[$checked][2] !== 0) {
+                            return null;
+                        }
+                        file_put_contents("$worker/run.php", runner($worker, $files, $harness));
+
+                        return $run($worker, "$work/$id/run$v");
+                    };
+                }
+                $items[$checked] = $item($files, $steps);
             }
             foreach ($files as $k => $file) {
                 if (str_ends_with($file['path'], '.php')) {
-                    $jobs["$folder/lint$k"] = [[PHP_BINARY, '-n', '-l', "$folder/$file[path]"], []];
+                    put("$work/$id/$v/$file[path]", $file['contents']);
+                    $lints["$work/$id/$v/lint$k"] = [[PHP_BINARY, '-n', '-l', "$work/$id/$v/$file[path]"], []];
                 }
             }
         }
     }
-    $compiled = run_all($jobs, $work);
+    $compiled = run_in_workers($items, $workers, $work) + run_all($lints, $work);
 
     $results = [];
     $runs = [];
+    $blanked_items = [];
     foreach ($projects as $id => $variants) {
         $example = $examples[$id];
         $problems = [];
-        foreach ($variants as [$folder, $files, $variant]) {
-            [$stdout, $stderr, $status] = $compiled[$folder] ?? ['', '', 0];
+        foreach ($variants as $v => [$files, $variant]) {
+            [$stdout, $stderr, $status] = $compiled["$work/$id/$v"] ?? ['', '', 0];
             if ($status > 1) {
                 $problems[] = "mago compile stopped with status $status: " . trim(substr($stderr, -600));
                 continue;
             }
             array_push($problems, ...check_compile($example, $reads[$id], $files, $variant, compile_errors($stdout)));
             foreach ($files as $k => $file) {
-                [$lint, $lint_errors, $lint_status] = $compiled["$folder/lint$k"] ?? ['', '', 0];
+                [$lint, $lint_errors, $lint_status] = $compiled["$work/$id/$v/lint$k"] ?? ['', '', 0];
                 if ($lint_status !== 0) {
                     $problems[] = "php -l refuses the plain PHP block at {$example['blocks'][$file['block']]['document']}:{$example['blocks'][$file['block']]['fence']}: " . trim($lint . $lint_errors);
                 }
@@ -1476,69 +1542,137 @@ function measure(string $root, string $work, array $examples): array
         }
         $results[$id] = array_values(array_unique($problems));
 
-        $runs_here = false;
-        foreach ($example['blocks'] as $b => $block) {
-            foreach ($reads[$id][$b] as $i => $line) {
-                $runs_here = $runs_here || ($block['language'] === 'php' && $block['shape'] === 'statements')
-                    || (in_array($line['expect']['kind'], RUNTIME, true) && runs($block, $reads[$id][$b], $i));
-            }
+        if (!$runs_here[$id] || $results[$id] !== []) {
+            continue;
         }
-        // A run leaves out every error and parse line, so a variant that already leaves out each runs in the project
-        // its checked compile built, whose files a project of the run would repeat: 143 of a staging run's 679 compiles
-        // compiled such second projects, 121.5 CPU-s (#1394). Its run keeps the key `<id>/run<variant>/run`.
-        if ($runs_here && $results[$id] === []) {
-            foreach (variants($example, $reads[$id]) as $v => $variant) {
-                $blanked = $variant;
-                foreach ($example['blocks'] as $b => $block) {
-                    foreach ($reads[$id][$b] as $i => $line) {
-                        if (in_array($line['expect']['kind'], ['error', 'parse'], true)) {
-                            $blanked[$b][$i] = true;
-                        }
-                    }
-                }
-                $folder = "$work/$id/run$v";
-                [$checked, $files] = $projects[$id][$v];
-                if ($blanked == $variant && isset($compiled[$checked])) {
-                    mkdir($folder, 0777, true);
-                    file_put_contents("$checked/run.php", runner($checked, $files, $harness));
-                    $runs[$id][] = [$folder, $checked];
-                    continue;
-                }
-                $files = variant_files($example, $reads[$id], $blanked);
-                write_project($root, $folder, $harness, $files);
-                file_put_contents("$folder/run.php", runner($folder, $files, $harness));
-                $runs[$id][] = [$folder, $folder];
+        foreach ($variants as $v => [$files, $variant]) {
+            $folder = "$work/$id/run$v";
+            $blanked = $blank($example, $reads[$id], $variant);
+            if ($blanked == $variant && isset($compiled["$work/$id/$v"])) {
+                $runs[$id][] = [$folder, "$work/$id/$v"];
+                continue;
             }
-        }
-    }
+            // A variant that leaves out an error or parse line, or that compiles no PHP# block, runs as an item of its
+            // own, whose compile reads the run.php it runs, as a project of the run did.
+            $files = variant_files($example, $reads[$id], $blanked);
+            $blanked_items[$folder] = $item($files, [
+                $folder => static function (string $worker) use ($files, $harness, $compile): array {
+                    file_put_contents("$worker/run.php", runner($worker, $files, $harness));
 
-    $commands = [];
-    foreach (array_merge(...array_values($runs), ...[[]]) as [$folder, $project]) {
-        if ($folder === $project) {
-            $commands[$folder] = $compile($folder);
+                    return $compile($worker);
+                },
+                "$folder/run" => static fn (string $worker, array $done): ?array => $done[$folder][2] === 0 ? $run($worker, $folder) : null,
+            ]);
+            $runs[$id][] = [$folder, $folder];
         }
     }
-    $run_compiles = run_all($commands, $work);
-    $run_jobs = [];
+    $compiled += run_in_workers($blanked_items, $workers, $work);
+
     foreach ($runs as $id => $list) {
         foreach ($list as [$folder, $project]) {
-            [$stdout, $stderr, $status] = $folder === $project ? $run_compiles[$folder] : $compiled[$project];
+            [$stdout, $stderr, $status] = $compiled[$project];
             if ($status !== 0) {
                 $results[$id][] = 'the run, with every compile error line left out, does not compile: '
                     . implode(' ', array_column(compile_errors($stdout), 'message')) . trim(substr($stderr, -300));
                 continue;
             }
-            $run_jobs["$folder/run"] = [[PHP_BINARY, '-n', '-d', 'error_reporting=E_ALL', "$project/run.php"], ['SHARP_SPEC_OUTCOMES' => "$folder/outcomes"]];
+            [$stdout, $stderr, $status] = $compiled["$folder/run"];
+            $outcomes = is_file("$folder/outcomes") ? file_get_contents("$folder/outcomes") : '';
+            if ($status !== 0) {
+                $results[$id][] = "the run stopped with status $status: " . trim(substr($stdout . $stderr, -600));
+            }
+            array_push($results[$id], ...check_run($examples[$id], $reads[$id], $outcomes));
         }
     }
-    foreach (run_all($run_jobs, $work) as $key => [$stdout, $stderr, $status]) {
-        $folder = dirname($key);
-        $id = basename(dirname($folder));
-        $outcomes = is_file("$folder/outcomes") ? file_get_contents("$folder/outcomes") : '';
-        if ($status !== 0) {
-            $results[$id][] = "the run stopped with status $status: " . trim(substr($stdout . $stderr, -600));
+
+    return $results;
+}
+
+/**
+ * Runs each item in a free worker, a project folder that holds the harness and was compiled once, as many at a time as
+ * there are workers, and each step through sharp/bin/record under its own key, as run_all runs a command. Before an
+ * item's steps start, the worker holds the harness without the files the item shadows, plus the item's files: the
+ * worker's previous item's files and its run.php leave, the harness files it shadowed come back from the worker's
+ * `.shadowed` folder, and those this item shadows move there. A step is a function of the worker's folder and the
+ * results so far, which returns the command and its extra environment, or null to skip it. Every worker holds the
+ * harness alone again when it returns.
+ *
+ * @param array<string, array{files: list<array{path: string, contents: string}>, shadows: list<string>, steps: array<string, Closure(string, array<string, array{string, string, int}>): ?array{list<string>, array<string, string>}>}> $items
+ * @param list<string> $workers
+ * @return array<string, array{string, string, int}> stdout, stderr and exit status, by step key
+ */
+function run_in_workers(array $items, array $workers, string $work): array
+{
+    $results = [];
+    $running = [];
+    $laid = array_fill_keys($workers, null);
+    $lay = static function (string $worker, ?array $from, ?array $to): void {
+        if ($from !== null) {
+            foreach ($from['files'] as $file) {
+                unlink("$worker/$file[path]");
+            }
+            if (is_file("$worker/run.php")) {
+                unlink("$worker/run.php");
+            }
+            foreach ($from['shadows'] as $path) {
+                rename("$worker.shadowed/$path", "$worker/$path");
+            }
         }
-        array_push($results[$id], ...check_run($examples[$id], $reads[$id], $outcomes));
+        foreach ($to['shadows'] ?? [] as $path) {
+            if (!is_dir(dirname("$worker.shadowed/$path"))) {
+                mkdir(dirname("$worker.shadowed/$path"), 0777, true);
+            }
+            rename("$worker/$path", "$worker.shadowed/$path");
+        }
+        foreach ($to['files'] ?? [] as $file) {
+            put("$worker/$file[path]", $file['contents']);
+        }
+    };
+    $start = static function (string $worker, array $steps) use (&$results, &$running, $work): void {
+        foreach ($steps as $key => $step) {
+            unset($steps[$key]);
+            $command = $step($worker, $results);
+            if ($command === null) {
+                continue;
+            }
+            [$argv, $environment] = $command;
+            if (!is_dir(dirname($key))) {
+                mkdir(dirname($key), 0777, true);
+            }
+            $recorded = [__DIR__ . '/record', 'sharp/bin/spec ' . substr($key, strlen($work) + 1), '--', ...$argv];
+            $process = proc_open($recorded, [1 => ['file', "$key.out", 'w'], 2 => ['file', "$key.err", 'w']], $pipes, null, $environment + getenv());
+            $running[$worker] = [$key, $steps, $process];
+
+            return;
+        }
+    };
+    $pending = $items;
+    while ($pending !== [] || $running !== []) {
+        foreach ($workers as $worker) {
+            if (isset($running[$worker])) {
+                [$key, $steps, $process] = $running[$worker];
+                $status = proc_get_status($process);
+                if ($status['running']) {
+                    continue;
+                }
+                proc_close($process);
+                $results[$key] = [file_get_contents("$key.out"), file_get_contents("$key.err"), $status['exitcode']];
+                unset($running[$worker]);
+                $start($worker, $steps);
+            }
+            if (isset($running[$worker]) || $pending === []) {
+                continue;
+            }
+            $key = array_key_first($pending);
+            $lay($worker, $laid[$worker], $pending[$key]);
+            $laid[$worker] = $pending[$key];
+            unset($pending[$key]);
+            $start($worker, $laid[$worker]['steps']);
+        }
+        usleep(5000);
+    }
+    foreach ($laid as $worker => $item) {
+        $lay($worker, $item, null);
     }
 
     return $results;
