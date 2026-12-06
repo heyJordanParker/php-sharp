@@ -1616,7 +1616,8 @@ fn main() -> ExitCode {
     let timeout_seconds =
         settings.request_timeout.map_or(0, |timeout| i64::try_from(timeout.as_secs()).unwrap_or(i64::MAX));
     // PHP runs inline on the runtime's threads, one context each. The runtime has one thread more than the permits to
-    // run PHP, so a thread is always free to read, write and refuse while every permit's request runs.
+    // run PHP, so a thread is always free to read, write and refuse while every permit's request runs. The eager driver
+    // handoff makes that free thread poll the I/O driver while the others run PHP.
     let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
     PHP.add_permits(workers);
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -1639,6 +1640,7 @@ fn main() -> ExitCode {
         .enable_time()
         // A connection that yields after its response wakes behind every connection woken before it, never ahead of them.
         .disable_lifo_slot()
+        .enable_eager_driver_handoff()
         .build();
     let Ok(runtime) = runtime else {
         eprintln!("php-http: the server's runtime failed to start");
