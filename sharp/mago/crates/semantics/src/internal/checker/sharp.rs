@@ -5476,7 +5476,7 @@ fn check_type_parameters(list: &TypeParameterList, place: Place, context: &mut C
             };
             context.report(
                 Issue::error(format!(
-                    "{owner} type parameter takes no `{}`: only a class or an interface declares variance, so remove it.",
+                    "{owner} type parameter takes no `{}`: only a class, an interface or an enum declares variance, so remove it.",
                     BytesDisplay(variance.value)
                 ))
                 .with_annotation(Annotation::primary(variance.span).with_message("Written here.")),
