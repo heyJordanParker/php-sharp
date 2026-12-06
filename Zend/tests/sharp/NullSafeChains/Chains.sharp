@@ -1,0 +1,8 @@
+namespace NullSafeChains;
+
+public class Chains
+{
+    public static string open(OpenHolder? held) => held?.chained().orderBy("id").first() ?? "skipped";
+
+    public static string sealed(SealedHolder? held) => held?.chained().orderBy("id").first() ?? "skipped";
+}

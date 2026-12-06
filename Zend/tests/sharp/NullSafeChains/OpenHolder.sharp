@@ -1,0 +1,12 @@
+namespace NullSafeChains;
+
+import Lib.Chained;
+
+extern Chained uses none;
+
+public class OpenHolder
+{
+    public OpenHolder() { }
+
+    public Chained<string> chained() => new Chained();
+}
