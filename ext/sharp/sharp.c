@@ -1999,19 +1999,23 @@ static zend_op_array *sharp_compile_file(zend_file_handle *file_handle, int type
 }
 
 /* The revision is the low 63 bits of the compiled file's key, which changes whenever its code may. It runs the
- * checks that need no source, so a source edit reaches it only through the compiled file's inputs. */
+ * checks that need no source, so a source edit reaches it only through the compiled file's inputs. A file with no
+ * current compiled file, as one its generation's compile refused, has no revision, so opcache times it by its source
+ * file: a revision of 0 would equal the timestamp opcache gives a script it discards, and a worker that checked the
+ * file just after another discarded its last good build would run that build. */
 static bool sharp_compiled_revision(zend_file_handle *file_handle, zend_long *revision)
 {
 	zend_string *path = file_handle->opened_path ? file_handle->opened_path : file_handle->filename;
 	sharp_compiled compiled;
+	bool current;
 
 	if (!path || !sharp_is_sharp_file(path)) {
 		return false;
 	}
 
 	sharp_locate(&compiled, ZSTR_VAL(path));
-	*revision = 0;
-	if (sharp_check(&compiled, NULL, 0) == SHARP_CURRENT) {
+	current = sharp_check(&compiled, NULL, 0) == SHARP_CURRENT;
+	if (current) {
 		const uint8_t *key = ((const sharp_unit_header *) ZSTR_VAL(compiled.bytes))->key;
 		uint64_t low = 0;
 
@@ -2025,7 +2029,7 @@ static bool sharp_compiled_revision(zend_file_handle *file_handle, zend_long *re
 	}
 	sharp_release(&compiled);
 
-	return true;
+	return current;
 }
 
 /* The table of the Map or the Set `object` whose entries the running code reads. Spec section 12: PHP# code reads a
