@@ -146,55 +146,82 @@ fn newest_generation(compiled_folder: &Path) -> PathBuf {
     generations.join(newest.to_string())
 }
 
-/// A folder of a generation being published: the blob of each of its files and the folder of each of its folders, by
-/// name.
+/// The changes to a folder of a generation being published: the new blob of each file, or none where the file goes,
+/// and the changes to each folder in it, by name.
 #[derive(Default)]
-struct Folder {
-    files: BTreeMap<OsString, ObjectId>,
-    folders: BTreeMap<OsString, Folder>,
+struct Changes {
+    files: BTreeMap<OsString, Option<ObjectId>>,
+    folders: BTreeMap<OsString, Changes>,
 }
 
-/// Writes the tree of `folder`, and the tree of each folder in it, through `batch`, and gives its tree's ID.
-fn write_tree(batch: &Batch<'_>, folder: Folder) -> io::Result<ObjectId> {
-    let mut tree = Tree::new();
-    for (name, id) in folder.files {
-        tree.insert(name.into_encoded_bytes(), Kind::Blob, id);
+/// Writes through `batch` the tree `previous`, or an empty one, with `changes` made to it, and gives its ID, or none
+/// when it names nothing. It reads from `objects` only the trees of the folders a change reaches, and every other
+/// folder keeps its tree's ID, as Git's cache tree keeps the tree of each folder none of whose files changed.
+fn edit_tree(
+    objects: &Objects,
+    batch: &Batch<'_>,
+    previous: Option<ObjectId>,
+    changes: Changes,
+) -> io::Result<Option<ObjectId>> {
+    let mut tree = match previous {
+        Some(id) => objects.read_tree(id)?,
+        None => Tree::new(),
+    };
+    for (name, blob) in changes.files {
+        let name = name.into_encoded_bytes();
+        match blob {
+            Some(id) => tree.insert(name, Kind::Blob, id),
+            None => tree.remove(&name),
+        }
     }
-    for (name, inner) in folder.folders {
-        tree.insert(
-            name.into_encoded_bytes(),
-            Kind::Tree,
-            write_tree(batch, inner)?,
-        );
+    for (name, inner) in changes.folders {
+        let name = name.into_encoded_bytes();
+        let held = tree
+            .get(&name)
+            .and_then(|(kind, id)| (kind == Kind::Tree).then_some(id));
+        match edit_tree(objects, batch, held, inner)? {
+            Some(id) => tree.insert(name, Kind::Tree, id),
+            None => tree.remove(&name),
+        }
+    }
+    if tree.is_empty() {
+        return Ok(None);
     }
 
-    batch.write_tree(&tree)
+    batch.write_tree(&tree).map(Some)
 }
 
-/// Publishes a generation of the `.sharp` folder `compiled_folder` that holds `files`, each the blob `batch` wrote or
-/// its store holds, by its path under the generation: writes the tree of each folder through `batch`, puts the batch's
-/// pack in the store, then writes the root tree's ref in the `generations` folder, numbered one past the newest, which
-/// replaces no name, so a process that is running keeps reading the generation it started on. Gives the new ref's path.
+/// Publishes a generation of the `.sharp` folder `compiled_folder`, whose store is `objects`, made from the root tree
+/// `previous`, or from no file, with `changes` made to it: each path under the generation with the blob `batch` wrote
+/// or the store holds, or with none where the file goes. Writes the tree of each folder a change reaches through
+/// `batch`, puts the batch's pack in the store, then writes the root tree's ref in the `generations` folder, numbered
+/// one past the newest, which replaces no name, so a process that is running keeps reading the generation it started
+/// on. Gives the new ref's path.
 ///
 /// # Errors
 ///
-/// Returns the error of writing a tree, the pack or the ref.
+/// Returns the error of reading a tree, of writing a tree, the pack or the ref.
 pub fn publish_generation(
+    objects: &Objects,
     batch: Batch<'_>,
     compiled_folder: &Path,
-    files: impl IntoIterator<Item = (PathBuf, ObjectId)>,
+    previous: Option<ObjectId>,
+    changes: impl IntoIterator<Item = (PathBuf, Option<ObjectId>)>,
 ) -> io::Result<PathBuf> {
-    let mut root = Folder::default();
-    for (path, id) in files {
+    let mut root = Changes::default();
+    for (path, blob) in changes {
         let mut folder = &mut root;
         let mut parts: Vec<_> = path.iter().collect();
         let name = parts.pop().unwrap_or_default().to_os_string();
         for part in parts {
             folder = folder.folders.entry(part.to_os_string()).or_default();
         }
-        folder.files.insert(name, id);
+        folder.files.insert(name, blob);
     }
-    let tree = write_tree(&batch, root)?;
+    let tree = match edit_tree(objects, &batch, previous, root)? {
+        Some(tree) => tree,
+        None => batch.write_tree(&Tree::new())?,
+    };
     batch.finish()?;
     let newest = newest_generation(compiled_folder);
     let number = newest
@@ -219,31 +246,20 @@ fn replace_generation_file(
     relative: &Path,
     bytes: Option<&[u8]>,
 ) -> io::Result<()> {
-    let newest = newest_generation(compiled_folder);
-    let mut held: BTreeMap<PathBuf, ObjectId> = match files(&newest)? {
-        Some(files) => files
-            .blobs
-            .iter()
-            .map(|(path, id)| {
-                (
-                    PathBuf::from(String::from_utf8_lossy(path).into_owned()),
-                    *id,
-                )
-            })
-            .collect(),
-        None => BTreeMap::new(),
-    };
+    let previous = read_ref(&newest_generation(compiled_folder));
     let objects = Objects::at(compiled_folder.join(OBJECTS));
     let batch = objects.batch()?;
-    match bytes {
-        Some(bytes) => {
-            held.insert(relative.to_path_buf(), batch.write_blob(bytes)?);
-        }
-        None => {
-            held.remove(relative);
-        }
-    }
-    publish_generation(batch, compiled_folder, held)?;
+    let blob = match bytes {
+        Some(bytes) => Some(batch.write_blob(bytes)?),
+        None => None,
+    };
+    publish_generation(
+        &objects,
+        batch,
+        compiled_folder,
+        previous,
+        [(relative.to_path_buf(), blob)],
+    )?;
 
     Ok(())
 }

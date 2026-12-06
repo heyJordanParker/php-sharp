@@ -141,6 +141,11 @@ impl Tree {
         self.0.insert(name.into(), (kind, id));
     }
 
+    /// Names nothing `name`.
+    pub fn remove(&mut self, name: &[u8]) {
+        self.0.remove(name);
+    }
+
     /// The kind and ID of the object `name` names.
     #[must_use]
     pub fn get(&self, name: &[u8]) -> Option<(Kind, ObjectId)> {

@@ -24,6 +24,8 @@ use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::PoisonError;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::SystemTime;
 
@@ -1998,7 +2000,9 @@ fn is_unit(path: &Path) -> bool {
 /// The generation of the `.sharp` folder a compile writes, as Git writes a commit: each file is a blob and each folder a
 /// tree of the folder's [`sharp::OBJECTS`] store, all written through one batch, so a compile adds one pack and its
 /// index whatever it changed. The root tree is published as a new [`unit::GENERATIONS`] ref once the pack is in place,
-/// so a process that is running keeps reading the generation it started on.
+/// so a process that is running keeps reading the generation it started on. It is the newest generation with the
+/// files the compile wrote again and the files it neither wrote nor kept changed, so it hashes only the blobs it
+/// writes and writes only the trees of the folders those files are in, as Git's index writes a commit.
 struct Generation<'objects> {
     /// The `.sharp` folder's store.
     objects: &'objects Objects,
@@ -2007,10 +2011,14 @@ struct Generation<'objects> {
     /// The ref of the newest generation of the `.sharp` folder as the compile starts, which
     /// [`unit::newest_generation`] gives.
     current: PathBuf,
-    /// The blob of each file of the newest generation, by its path under it.
-    held: HashMap<PathBuf, ObjectId>,
-    /// The blob of each file of the generation, by its path under the newest generation.
-    files: Mutex<BTreeMap<PathBuf, ObjectId>>,
+    /// The root tree of the newest generation, or none while it has none.
+    root: Option<ObjectId>,
+    /// The blob of each file of the newest generation, and its number in [`Generation::seen`], by its path under it.
+    held: HashMap<PathBuf, (ObjectId, usize)>,
+    /// Whether the compile wrote or kept each file of the newest generation, by its number.
+    seen: Vec<AtomicBool>,
+    /// The blob of each file the compile wrote with other bytes than the newest generation's, by its path under it.
+    changed: Mutex<BTreeMap<PathBuf, ObjectId>>,
     /// Every input the generation's compiled files record, each once, which [`Generation::publish`] lists in its
     /// [`unit::GENERATION_INPUTS`] file.
     inputs: Mutex<HashSet<unit::Input>>,
@@ -2030,9 +2038,9 @@ impl<'objects> Generation<'objects> {
     /// Returns the error of reading the newest generation's trees, or of starting the batch.
     fn start(objects: &'objects Objects, compiled_folder: &Path) -> Result<Self, DatabaseError> {
         let current = unit::newest_generation(compiled_folder);
+        let root = read_ref(&current);
         let mut held = HashMap::default();
-        let mut trees: Vec<(PathBuf, ObjectId)> =
-            read_ref(&current).map(|root| (PathBuf::new(), root)).into_iter().collect();
+        let mut trees: Vec<(PathBuf, ObjectId)> = root.map(|root| (PathBuf::new(), root)).into_iter().collect();
         while let Some((folder, tree)) = trees.pop() {
             let read =
                 objects.read_tree(tree).map_err(|error| DatabaseError::io(IOAction::ReadFile, &current, error))?;
@@ -2040,16 +2048,18 @@ impl<'objects> Generation<'objects> {
                 let path = folder.join(String::from_utf8_lossy(name).as_ref());
                 match kind {
                     Kind::Blob => {
-                        held.insert(path, id);
+                        let number = held.len();
+                        held.insert(path, (id, number));
                     }
                     Kind::Tree => trees.push((path, id)),
                 }
             }
         }
+        let seen = held.iter().map(|_| AtomicBool::new(false)).collect();
         let batch =
             objects.batch().map_err(|error| DatabaseError::io(IOAction::CreateFolder, objects.folder(), error))?;
 
-        Ok(Self { objects, batch, current, held, files: Mutex::default(), inputs: Mutex::default() })
+        Ok(Self { objects, batch, current, root, held, seen, changed: Mutex::default(), inputs: Mutex::default() })
     }
 
     /// The path under the newest generation of `path`, a file readers will find there.
@@ -2067,13 +2077,19 @@ impl<'objects> Generation<'objects> {
         if is_unit(path) {
             self.record_inputs(unit::inputs(bytes));
         }
-        let relative = self.relative(path).to_path_buf();
+        let relative = self.relative(path);
         let id = ObjectId::of_blob(bytes);
-        let unchanged = self.held.get(&relative) == Some(&id);
-        if !unchanged {
-            self.batch.write_blob(bytes).map_err(|error| DatabaseError::io(IOAction::WriteFile, path, error))?;
+        let held = self.held.get(relative);
+        if let Some((_, number)) = held {
+            self.seen[*number].store(true, Ordering::Relaxed);
         }
-        self.files.lock().unwrap_or_else(PoisonError::into_inner).insert(relative, id);
+        let unchanged = held.is_some_and(|(held, _)| *held == id);
+        if unchanged {
+            self.changed.lock().unwrap_or_else(PoisonError::into_inner).remove(relative);
+        } else {
+            self.batch.write_blob(bytes).map_err(|error| DatabaseError::io(IOAction::WriteFile, path, error))?;
+            self.changed.lock().unwrap_or_else(PoisonError::into_inner).insert(relative.to_path_buf(), id);
+        }
 
         Ok(!unchanged)
     }
@@ -2086,10 +2102,11 @@ impl<'objects> Generation<'objects> {
     /// Returns an error when the newest generation holds no file at `path`.
     fn keep(&self, path: &Path) -> Result<(), DatabaseError> {
         let relative = self.relative(path);
-        let Some(id) = self.held.get(relative) else {
+        let Some((_, number)) = self.held.get(relative) else {
             return Err(DatabaseError::io(IOAction::ReadFile, path, std::io::ErrorKind::NotFound.into()));
         };
-        self.files.lock().unwrap_or_else(PoisonError::into_inner).insert(relative.to_path_buf(), *id);
+        self.seen[*number].store(true, Ordering::Relaxed);
+        self.changed.lock().unwrap_or_else(PoisonError::into_inner).remove(relative);
 
         Ok(())
     }
@@ -2112,10 +2129,17 @@ impl<'objects> Generation<'objects> {
         let listed = unit::generation_inputs(inputs.into_iter().collect(), BUILD_ID);
         let list = self.current.join(unit::GENERATION_INPUTS);
         self.write(&list, &listed)?;
-        let files = self.files.into_inner().unwrap_or_else(PoisonError::into_inner);
-        sharp::publish_generation(self.batch, compiled_folder, files)
+        let Self { objects, batch, root, held, seen, changed, .. } = self;
+        let gone = held.into_iter().filter(|(_, (_, number))| !seen[*number].load(Ordering::Relaxed));
+        let changes = changed
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner)
+            .into_iter()
+            .map(|(path, id)| (path, Some(id)))
+            .chain(gone.map(|(path, _)| (path, None)));
+        sharp::publish_generation(objects, batch, compiled_folder, root, changes)
             .map_err(|error| DatabaseError::io(IOAction::WriteFile, &compiled_folder.join(unit::GENERATIONS), error))?;
-        collect_generations(self.objects, compiled_folder)?;
+        collect_generations(objects, compiled_folder)?;
 
         Ok((list, unit::source_hash(&listed)))
     }
@@ -2195,14 +2219,9 @@ fn publish_server_settings(compiled_folder: &Path, configuration: &Configuration
     }
     let objects = Objects::at(compiled_folder.join(sharp::OBJECTS));
     let generation = Generation::start(&objects, compiled_folder)?;
-    let rewritten = [Path::new(unit::GENERATION_INPUTS), Path::new(SERVER_SETTINGS)];
-    generation.files.lock().unwrap_or_else(PoisonError::into_inner).extend(
-        generation
-            .held
-            .iter()
-            .filter(|(relative, _)| !rewritten.contains(&relative.as_path()))
-            .map(|(relative, id)| (relative.clone(), *id)),
-    );
+    for (_, number) in generation.held.values() {
+        generation.seen[*number].store(true, Ordering::Relaxed);
+    }
     let inputs = read_in_generation(&current, &current.join(unit::GENERATION_INPUTS))?;
     generation.record_inputs(inputs.and_then(|bytes| unit::inputs(&bytes)));
     generation.write(&path, &settings)?;
