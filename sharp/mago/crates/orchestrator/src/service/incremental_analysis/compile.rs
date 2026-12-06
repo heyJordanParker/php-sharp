@@ -1234,9 +1234,15 @@ impl IncrementalAnalysisService {
         // file that doesn't lower is refused by the errors that say so alone.
         let mut hosts = hosts.map(|hosts| Target::new(hosts, lowering_refusals(&errors)));
         let mut first = Target::new(folder, errors);
-        for target in std::iter::once(&mut first).chain(hosts.as_mut()) {
-            target.fingerprints =
-                target.folder.last.reads.iter().map(|read| self.read_fingerprint(read.kind, read.name)).collect();
+        first.fingerprints =
+            first.folder.last.reads.iter().map(|read| self.read_fingerprint(read.kind, read.name)).collect();
+        // Both folders lower the same files, so their records mostly hold one table of reads, fingerprinted once.
+        if let Some(hosts) = hosts.as_mut() {
+            hosts.fingerprints = if hosts.folder.last.reads == first.folder.last.reads {
+                first.fingerprints.clone()
+            } else {
+                hosts.folder.last.reads.iter().map(|read| self.read_fingerprint(read.kind, read.name)).collect()
+            };
         }
         let session = self.plugin_registry.has_external_analyzer().then(|| self.external_session());
         let (library, rest): (Vec<_>, Vec<_>) = files.iter().partition(|file| file.is_standard_library);
