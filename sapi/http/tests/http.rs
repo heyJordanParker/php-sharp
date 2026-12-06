@@ -438,6 +438,20 @@ fn a_worker_that_cannot_start_answers_500_and_serves_after_a_good_compile() {
     assert_eq!((served.status, served.body.as_str()), (200, "Hello from Index"));
 }
 
+/// Each worker builds its app's services as the app starts, so a service whose binding throws is reported on stderr
+/// before any request reaches the worker.
+#[test]
+fn a_worker_builds_its_apps_services_before_its_first_request() {
+    let front = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/Starting.sharp"));
+    let server = Server::serving(front, &[]);
+
+    assert!(
+        server.writes_to_stderr("the service failed to build"),
+        "{}",
+        server.stderr.lock().expect("the stderr buffer")
+    );
+}
+
 /// The PHP functions the front controller of `project_serving_with` calls.
 const PHP: &str = "namespace App;\n\nimport Sharp.Interop.Import;\n\ninternal static class Php\n{\n    \
                    [Import(\"set_time_limit\")]\n    internal static bool limit(int seconds);\n\n    \

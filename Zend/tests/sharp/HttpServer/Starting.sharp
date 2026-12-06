@@ -1,0 +1,14 @@
+namespace Served;
+
+import Sharp.IO.Console;
+
+// php-http's front controller whose one service fails to build, in sapi/http/tests.
+public class Starting
+{
+    public Starting(private Console console, private Failing failing) { }
+
+    public void main()
+    {
+        this.console.writeLine(this.failing.label);
+    }
+}
