@@ -509,11 +509,11 @@ impl Translator<'_, '_> {
             return;
         }
 
-        let full = self.checked.names().get(&module.module);
+        let full = word(self.checked.names().get(&module.module));
         self.name_module(full, module.module.span);
 
-        let lean = names::full_name(full);
-        let short = names::short_name(full);
+        let lean = names::full_name(full.as_bytes());
+        let short = names::short_name(full.as_bytes());
         for member in &module.members {
             if let ModuleMember::Law(law) = member {
                 self.law(full, &lean, &short, law);
@@ -522,9 +522,9 @@ impl Translator<'_, '_> {
     }
 
     /// Names the file's generated module after its first class-like.
-    fn name_module(&mut self, full: &[u8], span: Span) {
+    fn name_module(&mut self, full: Word, span: Span) {
         if self.translation.class.is_none() {
-            self.translation.class = Some((names::full_name(full), span));
+            self.translation.class = Some((names::full_name(full.as_bytes()), span));
         }
     }
 
@@ -536,23 +536,23 @@ impl Translator<'_, '_> {
         members: &Sequence<'_, ClassLikeMember<'_>>,
         r#struct: bool,
     ) {
-        let full = self.checked.names().get(name);
+        let full = word(self.checked.names().get(name));
         self.name_module(full, name.span);
         if !self.states_laws(members) && !self.reach.reaches(full, b"") {
             return;
         }
 
-        let lean = names::full_name(full);
-        let short = names::short_name(full);
+        let lean = names::full_name(full.as_bytes());
+        let short = names::short_name(full.as_bytes());
         let mut body = Body::new(self.checked, self.reach, full, short.clone());
         // Spec section 28: the structure holds the fields of the PHP# class the class extends, which holds those of its
         // own PHP# parent. A plain PHP parent's state is no field: a law carries the value and reads none of it.
         let parent = inheritance
             .iter()
             .flat_map(|inheritance| inheritance.names())
-            .map(|parent| self.checked.names().get(&parent))
-            .find(|parent| self.checked.types().class_declaration(word(parent)).kind == DeclarationKind::Class)
-            .filter(|parent| self.reach.class(parent).is_some_and(|reached| reached.sharp));
+            .map(|parent| word(self.checked.names().get(&parent)))
+            .find(|parent| self.checked.types().class_declaration(*parent).kind == DeclarationKind::Class)
+            .filter(|parent| self.reach.class(*parent).is_some_and(|reached| reached.sharp));
 
         let constructor = members.iter().find_map(|member| match member {
             ClassLikeMember::Method(method) if php_method_name(method) == b"__construct" => Some(method),
@@ -652,7 +652,7 @@ impl Translator<'_, '_> {
     /// on its inductive type does. One that declares `operator ==` runs its own, as [`Translator::operator`] gives it.
     fn value_equality(
         &mut self,
-        full: &[u8],
+        full: Word,
         lean: &str,
         short: &str,
         span: Span,
@@ -692,10 +692,10 @@ impl Translator<'_, '_> {
     #[allow(clippy::too_many_arguments)]
     fn constructor(
         &mut self,
-        full: &[u8],
+        full: Word,
         lean: &str,
         short: &str,
-        (span, parent): (Span, Option<&[u8]>),
+        (span, parent): (Span, Option<Word>),
         constructor: Option<&Method>,
         fields: &[Field],
         types: &[String],
@@ -769,7 +769,7 @@ impl Translator<'_, '_> {
     /// read the precondition of a value a field holds as they read the value's own.
     fn valid(
         &mut self,
-        full: &[u8],
+        full: Word,
         lean: &str,
         short: &str,
         span: Span,
@@ -826,14 +826,14 @@ impl Translator<'_, '_> {
     }
 
     fn r#enum(&mut self, r#enum: &Enum) {
-        let full = self.checked.names().get(&r#enum.name);
+        let full = word(self.checked.names().get(&r#enum.name));
         self.name_module(full, r#enum.name.span);
         if !self.states_laws(&r#enum.members) && !self.reach.reaches(full, b"") {
             return;
         }
 
-        let lean = names::full_name(full);
-        let short = names::short_name(full);
+        let lean = names::full_name(full.as_bytes());
+        let short = names::short_name(full.as_bytes());
         let mut body = Body::new(self.checked, self.reach, full, short.clone());
         let mut lines = vec![format!("protected inductive {lean} where")];
         let mut values = Vec::new();
@@ -1021,9 +1021,9 @@ impl Translator<'_, '_> {
         // machine's inductive type, as `Shop.OrderStatus.Draft.pay`.
         for member in &r#enum.members {
             if let ClassLikeMember::EnumCase(case) = member {
-                let class = case_class(full, case.item.name().value);
+                let class = word(case_class(full.as_bytes(), case.item.name().value));
                 let place = format!("{short}.{}", String::from_utf8_lossy(case.item.name().value));
-                self.members(&class, &names::full_name(&class), &place, case.members());
+                self.members(class, &names::full_name(class.as_bytes()), &place, case.members());
             }
         }
         if let Some(machine) = self.checked.types().machine(word(full)) {
@@ -1034,12 +1034,12 @@ impl Translator<'_, '_> {
     /// How the declared type `hint` of a field of the class-like `full` holds it: inside the `List`s, `Map`s' values
     /// and nullables around it, as [`Body::valid`] steps into the same containers, or any other way. A field of an
     /// enum's case class holds the enum.
-    fn held(&self, body: &mut Body<'_, '_>, hint: &Hint, full: &[u8]) -> Held {
+    fn held(&self, body: &mut Body<'_, '_>, hint: &Hint, full: Word) -> Held {
         let is_own = |class: &[u8]| {
-            class.eq_ignore_ascii_case(full)
+            class.eq_ignore_ascii_case(full.as_bytes())
                 || class.iter().rposition(|byte| *byte == b'\\').is_some_and(|separator| {
                     let (r#enum, case) = (&class[..separator], &class[separator + 1..]);
-                    r#enum.eq_ignore_ascii_case(full)
+                    r#enum.eq_ignore_ascii_case(full.as_bytes())
                         && self.checked.types().enum_case_class(word(r#enum), word(case)).is_some()
                 })
         };
@@ -1079,14 +1079,14 @@ impl Translator<'_, '_> {
     /// for each, which holds the implementer's own value, and every value of an implementer is the interface's. One that
     /// no class implements has no implementer to tell apart, and is as opaque as any other.
     fn interface(&mut self, interface: &Interface) {
-        let full = self.checked.names().get(&interface.name);
+        let full = word(self.checked.names().get(&interface.name));
         self.name_module(full, interface.name.span);
         if !self.reach.reaches(full, b"") {
             return;
         }
 
-        let lean = names::full_name(full);
-        let short = names::short_name(full);
+        let lean = names::full_name(full.as_bytes());
+        let short = names::short_name(full.as_bytes());
         let mut body = Body::new(self.checked, self.reach, full, short.clone());
         let implementers = self.reach.implementers(full).unwrap_or_default();
         let lines = if implementers.is_empty() {
@@ -1094,7 +1094,7 @@ impl Translator<'_, '_> {
         } else {
             let mut constructors = vec![format!("protected inductive {lean} where")];
             for implementer in implementers {
-                let held = body.own_type(interface.name.span, implementer.as_bytes());
+                let held = body.own_type(interface.name.span, *implementer);
                 let constructor = names::identifier(names::short_name(implementer.as_bytes()).as_bytes());
                 constructors.push(format!("  | protected {constructor} (value : {held})"));
             }
@@ -1105,12 +1105,7 @@ impl Translator<'_, '_> {
         // the coercion to each interface an implementer's header names.
         let mut parents = self.header(interface.inheritance.as_ref());
         for implementer in implementers {
-            parents.extend(
-                self.reach
-                    .interfaces(implementer.as_bytes())
-                    .iter()
-                    .map(|parent| (parent.as_bytes(), interface.name.span)),
-            );
+            parents.extend(self.reach.interfaces(*implementer).iter().map(|parent| (*parent, interface.name.span)));
         }
         let coercions = self.coercions(&mut body, &lean, parents);
         self.declare_type(body, (lean.clone(), Role::Inductive), interface.name.span, lines, coercions);
@@ -1121,7 +1116,7 @@ impl Translator<'_, '_> {
     /// `Class.«$Class»`, the class of each value of the class-like `full` as a law reads a `Class<T>`, spec section 25,
     /// with one constructor for each class a value runs as, and `Class.«$classOf»`, the class a value runs as, which
     /// `Class.of` gives, when `full` is a family of classes, as [`Body::classes`] gives them.
-    fn class_values(&mut self, full: &[u8], lean: &str, short: &str, span: Span) {
+    fn class_values(&mut self, full: Word, lean: &str, short: &str, span: Span) {
         let body = Body::new(self.checked, self.reach, full, format!("{short}.class"));
         let Some(classes) = body.classes(full) else {
             return;
@@ -1146,21 +1141,21 @@ impl Translator<'_, '_> {
     /// is `upcast`'s, of which Lean knows nothing, as of every interface value. They follow the class-like's own
     /// declaration, so every declaration that uses it can use them. A sealed interface needs none, since an
     /// implementer's value is the interface's.
-    fn coercions<'name>(
+    fn coercions(
         &self,
         body: &mut Body<'_, '_>,
         lean: &str,
-        parents: impl IntoIterator<Item = (&'name [u8], Span)>,
+        parents: impl IntoIterator<Item = (Word, Span)>,
     ) -> Vec<String> {
-        let mut coerced: Vec<&[u8]> = Vec::new();
+        let mut coerced: Vec<Word> = Vec::new();
         let mut coercions = Vec::new();
         for (parent, span) in parents {
             let translated = self.reach.class(parent).is_some_and(|reached| reached.sharp);
-            if self.checked.types().class_declaration(word(parent)).kind != DeclarationKind::Interface
+            if self.checked.types().class_declaration(parent).kind != DeclarationKind::Interface
                 || !translated
                 || !self.reach.reaches(parent, b"")
                 || self.reach.implementers(parent).is_some()
-                || coerced.iter().any(|known| self.reach.same_class(known, parent))
+                || coerced.iter().any(|known| self.reach.same_class(*known, parent))
             {
                 continue;
             }
@@ -1179,23 +1174,23 @@ impl Translator<'_, '_> {
     /// The interfaces whose coercions the declaration of the class or enum `full` holds: those its header names, or
     /// none for an implementer of a sealed interface, whose value is the interface's, spec section 20.1, so the
     /// interface's declaration holds them.
-    fn own_parents(&self, full: &[u8], inheritance: Option<&Inheritance>) -> Vec<(&[u8], Span)> {
+    fn own_parents(&self, full: Word, inheritance: Option<&Inheritance>) -> Vec<(Word, Span)> {
         if self.reach.sealed_interfaces(full).is_empty() { self.header(inheritance) } else { Vec::new() }
     }
 
     /// Each class-like the header `inheritance` names, by its full name and where the header names it.
-    fn header(&self, inheritance: Option<&Inheritance>) -> Vec<(&[u8], Span)> {
+    fn header(&self, inheritance: Option<&Inheritance>) -> Vec<(Word, Span)> {
         inheritance
             .iter()
             .flat_map(|inheritance| inheritance.names())
-            .map(|name| (self.checked.names().get(&name), name.span()))
+            .map(|name| (word(self.checked.names().get(&name)), name.span()))
             .collect()
     }
 
     /// The reached methods, computed properties, extension members and constants, the reader of each property whose
     /// value each implementation gives, and every law, of a class-like. A machine's invariant is proved as
     /// [`Translator::invariants`] says, so it is no law here.
-    fn members(&mut self, full: &[u8], lean: &str, short: &str, members: &[ClassLikeMember<'_>]) {
+    fn members(&mut self, full: Word, lean: &str, short: &str, members: &[ClassLikeMember<'_>]) {
         for member in members {
             match member {
                 ClassLikeMember::Property(property) => {
@@ -1207,7 +1202,7 @@ impl Translator<'_, '_> {
                 {
                     self.method(full, lean, short, method, None, None);
                     for interface in self.reach.law_interfaces(full) {
-                        if self.reach.method(interface.as_bytes(), method.name.value).is_some() {
+                        if self.reach.method(interface, method.name.value).is_some() {
                             self.method(full, lean, short, method, None, Some(interface));
                         }
                     }
@@ -1215,7 +1210,7 @@ impl Translator<'_, '_> {
                 ClassLikeMember::Operator(operator) => {
                     if let Some(name) = php_operator_name(&operator.symbol, operator.parameter_list.parameters.len()) {
                         if self.reach.reaches(full, name) {
-                            self.operator(full, operator, (full, name), None);
+                            self.operator(full, operator, (full.as_bytes(), name), None);
                         }
                         for inheritor in self.reach.inheritors(full, name).to_vec() {
                             self.operator(full, operator, (inheritor.as_bytes(), name), Some([inheritor, inheritor]));
@@ -1223,10 +1218,10 @@ impl Translator<'_, '_> {
                         for (left, right) in self.reach.family_pairs().into_iter().filter(|_| name == b"op_Equality") {
                             let types = (class_value(self.checked, left), class_value(self.checked, right));
                             if let Some(owner) = self.checked.types().taking_equality(&types.0, &types.1)
-                                && self.reach.same_class(owner.as_bytes(), full)
+                                && self.reach.same_class(owner, full)
                             {
                                 let method = pair_method(name, left.as_bytes(), right.as_bytes());
-                                self.operator(full, operator, (full, &method), Some([left, right]));
+                                self.operator(full, operator, (full.as_bytes(), &method), Some([left, right]));
                             }
                         }
                     }
@@ -1250,7 +1245,7 @@ impl Translator<'_, '_> {
                         self.declare(body, key, item.name.span, text, Role::Definition);
                     }
                 }
-                ClassLikeMember::Law(law) if self.invariant_case(full, law).is_none() => {
+                ClassLikeMember::Law(law) if self.invariant_case(full.as_bytes(), law).is_none() => {
                     self.law(full, lean, short, law);
                 }
                 _ => {}
@@ -1261,7 +1256,7 @@ impl Translator<'_, '_> {
     /// The reader of `property` when each implementation gives its value, as an interface's, an abstract one and an
     /// overridable computed one do: `opaque Class.property : Class → T`, which each implementation answers, so a law
     /// knows of the value only what holds for every implementation.
-    fn reader(&mut self, full: &[u8], lean: &str, short: &str, property: &Property) {
+    fn reader(&mut self, full: Word, lean: &str, short: &str, property: &Property) {
         let variable = property.first_variable();
         let name = variable.name.strip_prefix(b"$").unwrap_or(variable.name);
         if !self.reach.is_abstract_property(full, name) {
@@ -1287,7 +1282,7 @@ impl Translator<'_, '_> {
     /// interface's method is a value Lean knows nothing about but what the interface's laws say.
     fn method(
         &mut self,
-        full: &[u8],
+        full: Word,
         lean: &str,
         short: &str,
         method: &Method,
@@ -1355,7 +1350,7 @@ impl Translator<'_, '_> {
 
     /// Each parameter default of the method `key`, spec section 7, as the constant [`names::default`] names, which a
     /// call that leaves its argument out passes. A default a law can't read refuses only a law that leaves it out.
-    fn defaults(&mut self, full: &[u8], key: &str, place: &str, parameters: &FunctionLikeParameterList) {
+    fn defaults(&mut self, full: Word, key: &str, place: &str, parameters: &FunctionLikeParameterList) {
         for (position, parameter) in parameters.parameters.iter().enumerate() {
             let Some(default) = &parameter.default_value else {
                 continue;
@@ -1377,13 +1372,7 @@ impl Translator<'_, '_> {
     }
 
     /// An operator a class declares, spec section 19, as the static method `name` it runs as, which takes its operands.
-    fn operator(
-        &mut self,
-        full: &[u8],
-        operator: &Operator,
-        (owner, name): (&[u8], &[u8]),
-        classes: Option<[Word; 2]>,
-    ) {
+    fn operator(&mut self, full: Word, operator: &Operator, (owner, name): (&[u8], &[u8]), classes: Option<[Word; 2]>) {
         let (lean, short) = (names::full_name(owner), names::short_name(owner));
         let place = format!("{short}.operator {}", String::from_utf8_lossy(operator.symbol.as_bytes()));
         let mut body = Body::new(self.checked, self.reach, full, place.clone());
@@ -1410,11 +1399,7 @@ impl Translator<'_, '_> {
                     .iter()
                     .zip(classes)
                     .map(|(parameter, class)| {
-                        format!(
-                            "({} : {})",
-                            parameter_name(parameter),
-                            body.class_type(parameter.span(), class.as_bytes())
-                        )
+                        format!("({} : {})", parameter_name(parameter), body.class_type(parameter.span(), class))
                     })
                     .collect()
             }
@@ -1434,7 +1419,7 @@ impl Translator<'_, '_> {
 
     /// The reached members of an extension, spec section 26, each the static method it runs as, which takes the
     /// receiver first unless the member is static.
-    fn extension(&mut self, full: &[u8], lean: &str, short: &str, extension: &Extension) {
+    fn extension(&mut self, full: Word, lean: &str, short: &str, extension: &Extension) {
         let receiver = extension.receiver_parameter();
 
         for member in &extension.members {
@@ -1455,7 +1440,7 @@ impl Translator<'_, '_> {
     /// extension's, spec section 26, a static method that takes only `receiver`.
     fn computed_property(
         &mut self,
-        full: &[u8],
+        full: Word,
         lean: &str,
         short: &str,
         receiver: Option<&FunctionLikeParameter>,
@@ -1516,7 +1501,7 @@ impl Translator<'_, '_> {
     /// an interface a parameter's type names, as [`Translator::facts`] gives them, and its theorem, which its body
     /// proves, from [`Prover`]. An interface's law has no theorem: each PHP# implementer proves it, as
     /// [`Translator::obligation`] says.
-    fn law(&mut self, full: &[u8], lean: &str, short: &str, law: &LawNode) {
+    fn law(&mut self, full: Word, lean: &str, short: &str, law: &LawNode) {
         let name = String::from_utf8_lossy(law.name.value).into_owned();
         let key = names::member(lean, law.name.value);
         let place = format!("{short}.{name}");
@@ -1550,9 +1535,9 @@ impl Translator<'_, '_> {
     /// The proof that the PHP# class `implementer` keeps `law`, a law of the interface `full`, spec sections 22 and 28:
     /// `law`'s statement with each value of the interface read as one of `implementer`, as [`Body::reads_as`] says,
     /// named `<implementer>.«creditAdds$Ledger»` and reported on `implementer`'s name.
-    fn obligation(&mut self, full: &[u8], short: &str, law: &LawNode, name: &str, implementer: Word) {
+    fn obligation(&mut self, full: Word, short: &str, law: &LawNode, name: &str, implementer: Word) {
         let (Some(reached), Some(declared)) =
-            (self.reach.class(implementer.as_bytes()), self.codebase.get_class_like(implementer))
+            (self.reach.class(implementer), self.codebase.get_class_like(implementer))
         else {
             return;
         };
@@ -1600,7 +1585,7 @@ impl Translator<'_, '_> {
             let Some(Hint::Identifier(identifier)) = &parameter.hint else {
                 continue;
             };
-            let interface = self.checked.names().get(identifier);
+            let interface = word(self.checked.names().get(identifier));
             let Some(reached) = self.reach.class(interface) else {
                 continue;
             };
@@ -1641,7 +1626,7 @@ impl Translator<'_, '_> {
     /// With `reading`, each value of an interface is read as one of an implementer, as [`Body::reads_as`] says.
     fn law_statement(
         &self,
-        full: &[u8],
+        full: Word,
         key: &str,
         place: &str,
         law: &LawNode,
@@ -1785,7 +1770,7 @@ enum FieldValue<'field, 'arena> {
 
 /// The arm of a definition over `class`'s Lean type that gives `default` for each value `covers` leaves out, one for
 /// each constructor, as [`Body::constructors`] gives them, so no value is left to a `_` arm.
-fn default_arms(body: &Body<'_, '_>, class: &[u8], covers: &[String]) -> Vec<String> {
+fn default_arms(body: &Body<'_, '_>, class: Word, covers: &[String]) -> Vec<String> {
     body.constructors(class)
         .into_iter()
         .filter(|constructor| !covers.contains(constructor))
@@ -1796,7 +1781,7 @@ fn default_arms(body: &Body<'_, '_>, class: &[u8], covers: &[String]) -> Vec<Str
 /// Whether each of the struct `full`'s `fields` holds equal values in `a` and `b`, by that field's own `==`, spec
 /// section 19, each a term of `body`, whose refusals stand at `span`. `nests` tells, for each field, whether it holds
 /// the struct inside a container, which the struct's written `==` compares, as [`equality`] writes it.
-fn fields_equality(body: &mut Body<'_, '_>, full: &[u8], span: Span, fields: &[Field], nests: &[bool]) -> Vec<String> {
+fn fields_equality(body: &mut Body<'_, '_>, full: Word, span: Span, fields: &[Field], nests: &[bool]) -> Vec<String> {
     let mut equal = Vec::new();
     for (field, nests) in fields.iter().zip(nests) {
         let Some(hint) = field.hint else {

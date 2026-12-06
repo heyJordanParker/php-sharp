@@ -104,7 +104,7 @@ pub(crate) struct Body<'body, 'program> {
     pub(super) checked: &'body CheckedProgram<'program>,
     reach: &'body Reach,
     /// The fully qualified PHP name of the class the body belongs to.
-    class: &'body [u8],
+    class: Word,
     /// The body as messages name it: `Money.add`.
     place: String,
     pub(crate) uses: Vec<Use>,
@@ -133,7 +133,7 @@ impl<'body, 'program> Body<'body, 'program> {
     pub(crate) fn new(
         checked: &'body CheckedProgram<'program>,
         reach: &'body Reach,
-        class: &'body [u8],
+        class: Word,
         place: String,
     ) -> Self {
         Self {
@@ -186,9 +186,7 @@ impl<'body, 'program> Body<'body, 'program> {
     /// The class a value of `class` is read as: the implementer the body reads `class` as, or `class`.
     fn read_as(&self, class: Word) -> Word {
         match self.reading {
-            Some((interface, implementer)) if self.reach.same_class(class.as_bytes(), interface.as_bytes()) => {
-                implementer
-            }
+            Some((interface, implementer)) if self.reach.same_class(class, interface) => implementer,
             _ => class,
         }
     }
@@ -196,11 +194,11 @@ impl<'body, 'program> Body<'body, 'program> {
     /// The name of the method `method` of the class `declaring` that a call runs: the method as the body reads it,
     /// `credit$Ledger`, when `declaring` is the implementer the body reads its interface as and the interface declares
     /// the method, and else its own.
-    pub(crate) fn read_method(&self, declaring: &[u8], method: &str) -> String {
+    pub(crate) fn read_method(&self, declaring: Word, method: &str) -> String {
         match self.reading {
             Some((interface, implementer))
-                if self.reach.same_class(declaring, implementer.as_bytes())
-                    && self.reach.method(interface.as_bytes(), method.as_bytes()).is_some() =>
+                if self.reach.same_class(declaring, implementer)
+                    && self.reach.method(interface, method.as_bytes()).is_some() =>
             {
                 format!("{method}${}", names::short_name(interface.as_bytes()))
             }
@@ -213,7 +211,7 @@ impl<'body, 'program> Body<'body, 'program> {
     pub(crate) fn for_law(
         checked: &'body CheckedProgram<'program>,
         reach: &'body Reach,
-        class: &'body [u8],
+        class: Word,
         place: String,
         law: &LawNode,
     ) -> Self {
@@ -272,7 +270,7 @@ impl<'body, 'program> Body<'body, 'program> {
                 issues::TYPE,
             ),
             Hint::Identifier(identifier) => {
-                let class = self.checked.names().get(identifier);
+                let class = word(self.checked.names().get(identifier));
 
                 self.named_type(hint.span(), class)
             }
@@ -291,13 +289,13 @@ impl<'body, 'program> Body<'body, 'program> {
                     format!("(Sharp.Map {} {})", self.r#type(key), self.r#type(value))
                 } else if let Some(family) = self.class_hint_family(name, generic) {
                     // Spec section 25: a `Class<F>` of a family `F` of classes is one of its classes.
-                    self.class_value_type(&family)
+                    self.class_value_type(family)
                 } else if names::short_name(name) == "Class" {
                     CLASS_VALUE.to_owned()
                 } else if is_collection(name) {
                     self.unmodeled(hint.span(), "a collection".to_owned(), issues::list_members(&LIST_MEMBERS))
                 } else {
-                    self.named_type(hint.span(), name)
+                    self.named_type(hint.span(), word(name))
                 }
             }
             Hint::Function(_) => self.unmodeled(hint.span(), "a function type".to_owned(), issues::LAMBDA),
@@ -351,18 +349,18 @@ impl<'body, 'program> Body<'body, 'program> {
             hint @ Hint::Union(_) => self.union_enum(hint)?,
             Hint::Self_(_) => self.class,
             Hint::Identifier(identifier) if !self.checked.names().is_type_parameter(identifier) => {
-                let class = self.checked.names().get(identifier);
+                let class = word(self.checked.names().get(identifier));
                 self.case_enum(class).unwrap_or(class)
             }
             _ => return None,
         };
-        let read = self.read_as(word(class));
-        if !self.reach.is_valid(read.as_bytes()) {
+        let read = self.read_as(class);
+        if !self.reach.is_valid(read) {
             return None;
         }
-        let class_name = self.reached_name(read.as_bytes());
-        let key = names::member(&names::full_name(&class_name), b"$valid");
-        self.uses(read.as_bytes(), &key, names::short_name(&class_name));
+        let class_name = self.reached_name(read);
+        let key = names::member(&names::full_name(class_name.as_bytes()), b"$valid");
+        self.uses(read, &key, names::short_name(class_name.as_bytes()));
 
         Some(format!("({key} {value})"))
     }
@@ -828,13 +826,12 @@ impl<'body, 'program> Body<'body, 'program> {
         else {
             return None;
         };
-        let class = left.name.as_bytes();
+        let class = left.name;
         let comparison = php_operator_name(&BinaryOperator::Spaceship(binary.operator.span()), 2)?;
-        if !self.reach.same_class(class, right.name.as_bytes()) {
+        if !self.reach.same_class(class, right.name) {
             return None;
         }
         let owner = types.call_target(expression)?.class;
-        let owner = owner.as_bytes();
         let held = self.reach.same_class(owner, class) || self.implements(class, owner);
         if !held || self.reach.method(owner, comparison).is_none() {
             return None;
@@ -863,7 +860,7 @@ impl<'body, 'program> Body<'body, 'program> {
         // Spec section 25: two class values of one family's classes are equal when they are the same class, and two of
         // types no family names are values of `CLASS_VALUE`, which Lean's `==` compares.
         let families = (self.class_value_family(types.0), self.class_value_family(types.1));
-        let same_family = matches!(&families, (Some(left), Some(right)) if self.reach.same_class(left, right));
+        let same_family = matches!(families, (Some(left), Some(right)) if self.reach.same_class(left, right));
         if same_family || (families == (None, None) && is_class_value(types.0) && is_class_value(types.1)) {
             return if negated { format!("({lhs} != {rhs})") } else { format!("({lhs} == {rhs})") };
         }
@@ -874,13 +871,11 @@ impl<'body, 'program> Body<'body, 'program> {
             Equality::Declared(owner, name) => match self.dispatched(types, owner, name) {
                 None => self.lifted(nullable, (lhs, rhs), |_, _| "false".to_owned()),
                 Some((owner, method)) => {
-                    if !self.is_translated_class(span, owner.as_bytes()) {
+                    if !self.is_translated_class(span, owner) {
                         return "default".to_owned();
                     }
 
-                    self.lifted(nullable, (lhs, rhs), |body, sides| {
-                        body.operator(owner.as_bytes(), &method, "==", sides)
-                    })
+                    self.lifted(nullable, (lhs, rhs), |body, sides| body.operator(owner, &method, "==", sides))
                 }
             },
             Equality::Elements => {
@@ -902,7 +897,7 @@ impl<'body, 'program> Body<'body, 'program> {
                 return self.unmodeled(span, "a collection".to_owned(), issues::list_members(&LIST_MEMBERS));
             }
             Equality::OwnType if let Some(interface) = self.equatable_interface(types) => {
-                self.lifted(nullable, (lhs, rhs), |body, sides| body.own_type_equal(span, &interface, sides))
+                self.lifted(nullable, (lhs, rhs), |body, sides| body.own_type_equal(span, interface, sides))
             }
             Equality::Running | Equality::OwnType => {
                 let operator = if negated { "!=" } else { "==" };
@@ -923,13 +918,13 @@ impl<'body, 'program> Body<'body, 'program> {
         let (Some(left), Some(right)) = (self.single_class(types.0), self.single_class(types.1)) else {
             return Some((owner, name.to_vec()));
         };
-        if self.reach.same_class(left.as_bytes(), right.as_bytes()) {
-            return Some(match self.reach.inherited_from(left.as_bytes(), name) {
+        if self.reach.same_class(left, right) {
+            return Some(match self.reach.inherited_from(left, name) {
                 Some(_) => (left, name.to_vec()),
                 None => (owner, name.to_vec()),
             });
         }
-        if self.reach.same_family(left.as_bytes(), right.as_bytes()) {
+        if self.reach.same_family(left, right) {
             let taking = self.checked.types().taking_equality(types.0, types.1)?;
             return Some((taking, pair_method(name, left.as_bytes(), right.as_bytes())));
         }
@@ -944,14 +939,14 @@ impl<'body, 'program> Body<'body, 'program> {
             return None;
         };
 
-        Some(self.reach.class(class.name.as_bytes())?.name)
+        Some(self.reach.class(class.name)?.name)
     }
 
     /// The one interface that extends `Equatable` whose Lean type holds the values of both `types`, null aside, by its
     /// full name, which [`Equality::OwnType`] compares them through: the interface a side is typed as, or the sealed
     /// interface whose constructor holds an implementer's value, spec section 20.1, as a `Failure` holds
     /// `Declined.Card`. `None` when a side may be a value of another type.
-    fn equatable_interface(&self, types: (&TUnion, &TUnion)) -> Option<Vec<u8>> {
+    fn equatable_interface(&self, types: (&TUnion, &TUnion)) -> Option<Word> {
         let mut held = [types.0, types.1]
             .into_iter()
             .flat_map(|r#type| r#type.types.iter())
@@ -962,15 +957,15 @@ impl<'body, 'program> Body<'body, 'program> {
                     _ => return None,
                 };
                 if matches!(self.checked.types().class_declaration(name).kind, DeclarationKind::Interface) {
-                    return Some(name.as_bytes().to_vec());
+                    return Some(name);
                 }
-                let class = self.case_enum(name.as_bytes()).unwrap_or(name.as_bytes());
+                let class = self.case_enum(name).unwrap_or(name);
 
-                self.reach.sealed_interfaces(class).first().map(|interface| interface.as_bytes().to_vec())
+                self.reach.sealed_interfaces(class).first().copied()
             });
         let first = held.next()??;
 
-        held.all(|interface| interface.is_some_and(|interface| self.reach.same_class(&interface, &first)))
+        held.all(|interface| interface.is_some_and(|interface| self.reach.same_class(interface, first)))
             .then_some(first)
     }
 
@@ -980,7 +975,7 @@ impl<'body, 'program> Body<'body, 'program> {
     /// splits on the implementer of each side. Each branch runs on `lhs` and `rhs` themselves, since an implementer's
     /// value is the interface's, as its `==` takes it. Lean knows nothing about the values of any other interface, so
     /// `==` on them is Lean's equality of the values.
-    fn own_type_equal(&mut self, span: Span, interface: &[u8], (lhs, rhs): (&str, &str)) -> String {
+    fn own_type_equal(&mut self, span: Span, interface: Word, (lhs, rhs): (&str, &str)) -> String {
         self.reads(interface);
         let reach = self.reach;
         let implementers = reach.implementers(interface).unwrap_or_default();
@@ -988,7 +983,7 @@ impl<'body, 'program> Body<'body, 'program> {
             return format!("({lhs} == {rhs})");
         }
 
-        let lean = names::full_name(&self.reached_name(interface));
+        let lean = names::full_name(self.reached_name(interface).as_bytes());
         let mut alternatives = Vec::new();
         for left in implementers {
             for right in implementers {
@@ -1060,7 +1055,7 @@ impl<'body, 'program> Body<'body, 'program> {
     pub(crate) fn fields_equal(
         &mut self,
         span: Span,
-        class: &[u8],
+        class: Word,
         (field, nests): (&[u8], bool),
         r#type: &TUnion,
     ) -> String {
@@ -1069,7 +1064,11 @@ impl<'body, 'program> Body<'body, 'program> {
             values.push(match self.sealed(span, class) {
                 Some((_, constructor)) => {
                     let key = names::member(&constructor, field);
-                    self.uses(class, &key, format!("{}.{}", names::short_name(class), String::from_utf8_lossy(field)));
+                    self.uses(
+                        class,
+                        &key,
+                        format!("{}.{}", names::short_name(class.as_bytes()), String::from_utf8_lossy(field)),
+                    );
                     format!("({key} {side})")
                 }
                 None => format!("{side}.{}", names::identifier(field)),
@@ -1117,10 +1116,10 @@ impl<'body, 'program> Body<'body, 'program> {
 
     /// The call of the operator `class` declares, or gets with no code, as the static method `name` it runs as, spec
     /// section 19, on `lhs` and `rhs`, bound to a temporary. `symbol` is the operator as the code writes it.
-    fn operator(&mut self, class: &[u8], name: &[u8], symbol: &str, (lhs, rhs): (&str, &str)) -> String {
+    fn operator(&mut self, class: Word, name: &[u8], symbol: &str, (lhs, rhs): (&str, &str)) -> String {
         let class_name = self.reached_name(class);
-        let key = names::member(&names::full_name(&class_name), name);
-        self.uses(class, &key, format!("{}.operator {symbol}", names::short_name(&class_name)));
+        let key = names::member(&names::full_name(class_name.as_bytes()), name);
+        self.uses(class, &key, format!("{}.operator {symbol}", names::short_name(class_name.as_bytes())));
 
         self.bind(format!("{key} {lhs} {rhs}"))
     }
@@ -1426,13 +1425,13 @@ impl<'body, 'program> Body<'body, 'program> {
                 return false;
             }
             Hint::Self_(_) => self.class,
-            Hint::Identifier(identifier) => self.checked.names().get(identifier),
+            Hint::Identifier(identifier) => word(self.checked.names().get(identifier)),
             _ => return false,
         };
 
         match atomic {
-            TAtomic::Object(TObject::Named(named)) => self.reach.same_class(named.name.as_bytes(), class),
-            TAtomic::Object(TObject::Enum(r#enum)) => self.reach.same_class(r#enum.name.as_bytes(), class),
+            TAtomic::Object(TObject::Named(named)) => self.reach.same_class(named.name, class),
+            TAtomic::Object(TObject::Enum(r#enum)) => self.reach.same_class(r#enum.name, class),
             _ => false,
         }
     }
@@ -1445,48 +1444,48 @@ impl<'body, 'program> Body<'body, 'program> {
         };
         let class = self.checked.names().get(identifier);
         let separator = class.iter().rposition(|&byte| byte == b'\\')?;
-        let (r#enum, case) = (&class[..separator], &class[separator + 1..]);
+        let (r#enum, case) = (word(&class[..separator]), &class[separator + 1..]);
         let named = match atomic {
-            TAtomic::Object(TObject::Named(named)) => named.name.as_bytes(),
-            TAtomic::Object(TObject::Enum(r#enum)) => r#enum.name.as_bytes(),
+            TAtomic::Object(TObject::Named(named)) => named.name,
+            TAtomic::Object(TObject::Enum(r#enum)) => r#enum.name,
             _ => return None,
         };
         if !self.reach.same_class(named, r#enum) && !self.implements(r#enum, named) {
             return None;
         }
-        self.checked.types().enum_case_class(word(r#enum), word(case))?;
+        self.checked.types().enum_case_class(r#enum, word(case))?;
         self.reads(r#enum);
         let held = self.sealed(hint.span(), r#enum).map(|(_, constructor)| constructor);
 
-        Some((held, names::member(&names::full_name(&self.reached_name(r#enum)), case)))
+        Some((held, names::member(&names::full_name(self.reached_name(r#enum).as_bytes()), case)))
     }
 
     /// The enum whose case `value` names, when its cases run as classes, spec section 20.2, and the Lean pattern of
     /// every value of the case, as `(Counter.Counting ..)`, held by the constructor of the sealed interface the enum
     /// implements.
-    fn case_pattern(&mut self, value: &Expression) -> Option<(&'program [u8], String)> {
+    fn case_pattern(&mut self, value: &Expression) -> Option<(Word, String)> {
         let Expression::Access(Access::Property(access)) = value.unparenthesized() else {
             return None;
         };
         let ClassLikeMemberSelector::Identifier(case) = &access.property else {
             return None;
         };
-        let r#enum = self.checked.names().get(&self.checked.names().static_property_class(access)?.name);
-        self.checked.types().enum_case_class(word(r#enum), word(case.value))?;
+        let r#enum = word(self.checked.names().get(&self.checked.names().static_property_class(access)?.name));
+        self.checked.types().enum_case_class(r#enum, word(case.value))?;
         self.reads(r#enum);
-        let constructor = names::member(&names::full_name(&self.reached_name(r#enum)), case.value);
+        let constructor = names::member(&names::full_name(self.reached_name(r#enum).as_bytes()), case.value);
 
         Some((r#enum, self.held(value.span(), r#enum, format!("({constructor} ..)"))))
     }
 
     /// The implementer `hint` names, and the Lean constructor of the sealed interface `atomic` is that holds its value,
     /// spec section 20.1.
-    pub(super) fn implementer(&mut self, hint: &Hint, atomic: &TAtomic) -> Option<(&'program [u8], String)> {
+    pub(super) fn implementer(&mut self, hint: &Hint, atomic: &TAtomic) -> Option<(Word, String)> {
         let (Hint::Identifier(identifier), TAtomic::Object(TObject::Named(interface))) = (hint, atomic) else {
             return None;
         };
-        let class = self.checked.names().get(identifier);
-        if !self.implements(class, interface.name.as_bytes()) {
+        let class = word(self.checked.names().get(identifier));
+        if !self.implements(class, interface.name) {
             return None;
         }
 
@@ -1496,23 +1495,23 @@ impl<'body, 'program> Body<'body, 'program> {
     /// The Lean pattern of each value of `class`'s Lean type, one for each of the type's constructors, so a match that
     /// writes each leaves no value to a `_` arm: each value of each implementer of the sealed interface `class` is or
     /// implements, spec section 20.1, and else each value of `class`, as [`Body::values`] gives them.
-    pub(super) fn constructors(&self, class: &[u8]) -> Vec<String> {
+    pub(super) fn constructors(&self, class: Word) -> Vec<String> {
         let interface = match self.reach.implementers(class) {
             Some(_) => self.reached_name(class),
             None => match self.reach.sealed_interfaces(class).first() {
-                Some(interface) => interface.as_bytes().to_vec(),
+                Some(interface) => *interface,
                 None => return self.values(class, None),
             },
         };
-        let lean = names::full_name(&interface);
+        let lean = names::full_name(interface.as_bytes());
 
         self.reach
-            .implementers(&interface)
+            .implementers(interface)
             .unwrap_or_default()
             .iter()
             .flat_map(|implementer| {
                 let constructor = names::member(&lean, names::short_name(implementer.as_bytes()).as_bytes());
-                self.values(implementer.as_bytes(), Some(&constructor))
+                self.values(*implementer, Some(&constructor))
             })
             .collect()
     }
@@ -1520,8 +1519,8 @@ impl<'body, 'program> Body<'body, 'program> {
     /// The Lean pattern of each value of the class-like `class`'s own type, inside `constructor`, the constructor of
     /// the sealed interface that holds it, when one does: each case of an enum, whatever fields it holds, as
     /// `(Shop.OrderStatus.Paid ..)`, and else `_`, every value.
-    pub(super) fn values(&self, class: &[u8], constructor: Option<&str>) -> Vec<String> {
-        let lean = names::full_name(&self.reached_name(class));
+    pub(super) fn values(&self, class: Word, constructor: Option<&str>) -> Vec<String> {
+        let lean = names::full_name(self.reached_name(class).as_bytes());
         let cases = self.reach.cases(class);
         let values: Vec<String> = if cases.is_empty() {
             vec!["_".to_owned()]
@@ -1540,14 +1539,14 @@ impl<'body, 'program> Body<'body, 'program> {
     /// cases carry data, and each implementer of a sealed interface. `None` for any other class-like, and for a sealed
     /// interface an enum implements, whose classes are the enum's cases, and for a family that implements a sealed
     /// interface, whose values are the interface's.
-    pub(super) fn classes(&self, family: &[u8]) -> Option<Vec<(String, String)>> {
+    pub(super) fn classes(&self, family: Word) -> Option<Vec<(String, String)>> {
         if !self.reach.sealed_interfaces(family).is_empty() {
             return None;
         }
-        let lean = names::full_name(&self.reached_name(family));
+        let lean = names::full_name(self.reached_name(family).as_bytes());
         let cases = self.reach.cases(family);
         if let Some(case) = cases.first() {
-            self.checked.types().enum_case_class(word(family), *case)?;
+            self.checked.types().enum_case_class(family, *case)?;
 
             return Some(
                 cases
@@ -1559,7 +1558,7 @@ impl<'body, 'program> Body<'body, 'program> {
             );
         }
         let implementers = self.reach.implementers(family)?;
-        if implementers.iter().any(|implementer| !self.reach.cases(implementer.as_bytes()).is_empty()) {
+        if implementers.iter().any(|implementer| !self.reach.cases(*implementer).is_empty()) {
             return None;
         }
 
@@ -1579,43 +1578,40 @@ impl<'body, 'program> Body<'body, 'program> {
 
     /// The class-like whose `«$Class»` holds the class `class`, and the constructor that is `class`: the family of
     /// [`Body::classes`] that runs a value as `class`, or `class` itself, whose class values are those of its family.
-    fn class_family(&self, class: &[u8]) -> Option<(Vec<u8>, Option<String>)> {
+    fn class_family(&self, class: Word) -> Option<(Word, Option<String>)> {
         if self.classes(class).is_some() {
-            return Some((class.to_vec(), None));
+            return Some((class, None));
         }
         let family = match self.case_enum(class) {
-            Some(r#enum) => r#enum.to_vec(),
+            Some(r#enum) => r#enum,
             None => match self.reach.sealed_interfaces(class).as_slice() {
-                [interface] => interface.as_bytes().to_vec(),
+                [interface] => *interface,
                 _ => return None,
             },
         };
-        let (constructor, _) = self
-            .classes(&family)?
-            .into_iter()
-            .find(|(constructor, _)| *constructor == names::identifier(names::short_name(class).as_bytes()))?;
+        let (constructor, _) = self.classes(family)?.into_iter().find(|(constructor, _)| {
+            *constructor == names::identifier(names::short_name(class.as_bytes()).as_bytes())
+        })?;
 
         Some((family, Some(constructor)))
     }
 
     /// The class-like whose `«$Class»` a class value of `r#type` is, spec section 25: `typeof` of one of its classes, or
     /// `Class.of` a value of it or of one of its classes. `None` for a nullable value and for any other type.
-    pub(super) fn class_value_family(&self, r#type: &TUnion) -> Option<Vec<u8>> {
+    pub(super) fn class_value_family(&self, r#type: &TUnion) -> Option<Word> {
         let [TAtomic::Scalar(TScalar::ClassLikeString(class))] = r#type.types.as_ref() else {
             return None;
         };
         match class {
-            TClassLikeString::Literal { value } => self.class_family(value.as_bytes()).map(|(family, _)| family),
+            TClassLikeString::Literal { value } => self.class_family(*value).map(|(family, _)| family),
             TClassLikeString::OfType { constraint, .. } => {
                 let mut families = constraint.types.iter().map(|atomic| match atomic {
-                    TAtomic::Object(TObject::Named(named)) => {
-                        self.class_family(named.name.as_bytes()).map(|(family, _)| family)
-                    }
+                    TAtomic::Object(TObject::Named(named)) => self.class_family(named.name).map(|(family, _)| family),
                     _ => None,
                 });
                 let first = families.next()??;
                 families
-                    .all(|family| family.is_some_and(|family| self.reach.same_class(&family, &first)))
+                    .all(|family| family.is_some_and(|family| self.reach.same_class(family, first)))
                     .then_some(first)
             }
             _ => None,
@@ -1624,23 +1620,23 @@ impl<'body, 'program> Body<'body, 'program> {
 
     /// The family `F` of the hint `Class<F>`, written `name<…>` as `generic`, when `F` is a family of classes, as
     /// [`Body::classes`] gives them.
-    fn class_hint_family(&self, name: &[u8], generic: &GenericHint) -> Option<Vec<u8>> {
+    fn class_hint_family(&self, name: &[u8], generic: &GenericHint) -> Option<Word> {
         let [Hint::Identifier(held)] = generic.type_arguments.arguments.as_slice() else {
             return None;
         };
         if names::short_name(name) != "Class" || self.checked.names().is_type_parameter(held) {
             return None;
         }
-        let family = self.checked.names().get(held);
+        let family = word(self.checked.names().get(held));
 
-        self.classes(family).map(|_| family.to_vec())
+        self.classes(family).map(|_| family)
     }
 
     /// The Lean type of a class value of the class-like `family`, `family.«$Class»`, spec section 25.
-    pub(super) fn class_value_type(&mut self, family: &[u8]) -> String {
+    pub(super) fn class_value_type(&mut self, family: Word) -> String {
         let class_name = self.reached_name(family);
-        let key = names::member(&names::full_name(&class_name), b"$Class");
-        self.uses(family, &key, format!("Class<{}>", names::short_name(&class_name)));
+        let key = names::member(&names::full_name(class_name.as_bytes()), b"$Class");
+        self.uses(family, &key, format!("Class<{}>", names::short_name(class_name.as_bytes())));
 
         key
     }
@@ -1650,9 +1646,9 @@ impl<'body, 'program> Body<'body, 'program> {
     fn type_of(&mut self, expression: &Expression, type_of: &TypeOf) -> String {
         if let Hint::Identifier(identifier) = &type_of.r#type
             && !self.checked.names().is_type_parameter(identifier)
-            && let Some((family, Some(constructor))) = self.class_family(self.checked.names().get(identifier))
+            && let Some((family, Some(constructor))) = self.class_family(word(self.checked.names().get(identifier)))
         {
-            return format!("{}.{constructor}", self.class_value_type(&family));
+            return format!("{}.{constructor}", self.class_value_type(family));
         }
 
         self.unmodeled(expression.span(), "a type test".to_owned(), issues::TYPE_TEST)
@@ -1660,17 +1656,17 @@ impl<'body, 'program> Body<'body, 'program> {
 
     /// `Class.of(value)`, the class `value` runs as, spec section 25: `family.«$classOf»` of `value`, which the body
     /// already holds as a value of the Lean type of `family`.
-    fn class_of(&mut self, value: &Expression, family: &[u8]) -> String {
+    fn class_of(&mut self, value: &Expression, family: Word) -> String {
         let class_name = self.reached_name(family);
-        let key = names::member(&names::full_name(&class_name), b"$classOf");
-        self.uses(family, &key, format!("Class.of a {}", names::short_name(&class_name)));
+        let key = names::member(&names::full_name(class_name.as_bytes()), b"$classOf");
+        self.uses(family, &key, format!("Class.of a {}", names::short_name(class_name.as_bytes())));
 
         format!("({key} {})", self.value(value))
     }
 
     /// Whether `class` implements the sealed interface `interface`, spec section 20.1.
-    fn implements(&self, class: &[u8], interface: &[u8]) -> bool {
-        self.reach.sealed_interfaces(class).iter().any(|sealed| self.reach.same_class(sealed.as_bytes(), interface))
+    fn implements(&self, class: Word, interface: Word) -> bool {
+        self.reach.sealed_interfaces(class).iter().any(|sealed| self.reach.same_class(*sealed, interface))
     }
 
     /// The name of the interface `atomic` is, when it is not sealed, so its implementers are open.
@@ -1680,7 +1676,7 @@ impl<'body, 'program> Body<'body, 'program> {
         };
 
         (self.checked.types().class_declaration(interface.name).kind == DeclarationKind::Interface
-            && self.reach.implementers(interface.name.as_bytes()).is_none())
+            && self.reach.implementers(interface.name).is_none())
         .then(|| names::short_name(interface.name.as_bytes()))
     }
 
@@ -1810,14 +1806,14 @@ impl<'body, 'program> Body<'body, 'program> {
                     format!("the plain PHP function `{}`", self.source(call.object.span().join(call.method.span())));
                 return self.unmodeled(expression.span(), what, issues::PLAIN_PHP);
             }
-            let class = names.get(&class.name);
+            let class = word(names.get(&class.name));
             // Spec section 25: `Class.of(value)` is the class `value` runs as, of its family's classes.
-            if class.eq_ignore_ascii_case(br"Sharp\Class")
+            if class.as_bytes().eq_ignore_ascii_case(br"Sharp\Class")
                 && matches!(&call.method, ClassLikeMemberSelector::Identifier(method) if method.value == b"of")
                 && let [argument] = call.argument_list.arguments.as_slice()
                 && let Some(family) = self.class_value_family(self.checked.types().expression_type(expression))
             {
-                return self.class_of(argument.value(), &family);
+                return self.class_of(argument.value(), family);
             }
             if let Some(lean) = self.checked.types().lean_function(expression) {
                 return self.folded(&String::from_utf8_lossy(lean.as_bytes()), &call.argument_list);
@@ -1828,14 +1824,14 @@ impl<'body, 'program> Body<'body, 'program> {
             // Spec section 20: `PaymentResult.Paid(…)` creates the case, which is its constructor applied to the
             // fields in order, a value and no call.
             if let Some(case) = self.method_name(&call.method)
-                && self.checked.types().enum_case_class(word(class), word(case)).is_some()
+                && self.checked.types().enum_case_class(class, word(case)).is_some()
             {
                 let class_name = self.reached_name(class);
-                let lean = names::full_name(&class_name);
+                let lean = names::full_name(class_name.as_bytes());
                 let Some(arguments) = self.arguments(&call.argument_list, None) else {
                     return "default".to_owned();
                 };
-                self.uses(class, &lean, names::short_name(&class_name));
+                self.uses(class, &lean, names::short_name(class_name.as_bytes()));
 
                 let mut constructor = vec![names::member(&lean, case)];
                 constructor.extend(arguments);
@@ -1853,26 +1849,19 @@ impl<'body, 'program> Body<'body, 'program> {
                 return "default".to_owned();
             };
 
-            return self.call(expression, target.class.as_bytes(), class, method, None, Some(&call.argument_list));
+            return self.call(expression, target.class, class, method, None, Some(&call.argument_list));
         }
         match call.object {
             Expression::Self_(_) => {
                 let Some(method) = self.method_name(&call.method) else {
                     return "default".to_owned();
                 };
-                let target = self.checked.types().member_declaration(word(self.class), word(method));
+                let target = self.checked.types().member_declaration(self.class, word(method));
                 if target.kind != DeclarationKind::StaticMethod {
                     return self.unmodeled(expression.span(), "a call through `Self`".to_owned(), issues::OVERRIDABLE);
                 }
 
-                return self.call(
-                    expression,
-                    target.class.as_bytes(),
-                    self.class,
-                    method,
-                    None,
-                    Some(&call.argument_list),
-                );
+                return self.call(expression, target.class, self.class, method, None, Some(&call.argument_list));
             }
             // Spec section 22: `super.m(…)` runs the method the parent declares or inherits.
             Expression::Parent(_) => {
@@ -1884,14 +1873,7 @@ impl<'body, 'program> Body<'body, 'program> {
                 };
                 let receiver = (target.kind != DeclarationKind::StaticMethod).then(|| "this".to_owned());
 
-                return self.call(
-                    expression,
-                    target.class.as_bytes(),
-                    self.class,
-                    method,
-                    receiver,
-                    Some(&call.argument_list),
-                );
+                return self.call(expression, target.class, self.class, method, receiver, Some(&call.argument_list));
             }
             Expression::Static(_) => {
                 return self.unmodeled(expression.span(), "a call through `static`".to_owned(), issues::OVERRIDABLE);
@@ -1906,7 +1888,7 @@ impl<'body, 'program> Body<'body, 'program> {
             return self.map_call(expression, call);
         }
         if let Some(extension) = self.checked.types().extension(expression) {
-            if !self.is_translated_class(expression.span(), extension.class.as_bytes()) {
+            if !self.is_translated_class(expression.span(), extension.class) {
                 return "default".to_owned();
             }
 
@@ -1914,8 +1896,8 @@ impl<'body, 'program> Body<'body, 'program> {
             let receiver = self.value(call.object);
             return self.call(
                 expression,
-                class.as_bytes(),
-                class.as_bytes(),
+                class,
+                class,
                 extension.name.as_bytes(),
                 Some(receiver),
                 Some(&call.argument_list),
@@ -1924,7 +1906,7 @@ impl<'body, 'program> Body<'body, 'program> {
         let checked = self.checked;
         let receiver = checked.types().expression_type(call.object);
         if let Some(r#enum) = self.joined_enum(receiver)
-            && checked.types().machine(word(r#enum)).is_some()
+            && checked.types().machine(r#enum).is_some()
         {
             return self.case_call(expression, call, r#enum, receiver);
         }
@@ -1934,30 +1916,23 @@ impl<'body, 'program> Body<'body, 'program> {
         let Some(target) = self.checked.types().call_target(expression) else {
             return "default".to_owned();
         };
-        let read = self.read_receiver(call.object, word(class));
+        let read = self.read_receiver(call.object, class);
         match target.kind {
             DeclarationKind::Method { overridable: false } => {}
             // Spec sections 22 and 28: a body that reads an interface as one implementer runs that implementer's
             // method, and any other body knows of an interface's method only what the interface's laws say, so it calls
             // it only on an interface that states laws.
-            DeclarationKind::Method { overridable: true } if read != word(class) => {
+            DeclarationKind::Method { overridable: true } if read != class => {
                 let Some(method) = self.method_name(&call.method) else {
                     return "default".to_owned();
                 };
                 let declaring = self.checked.types().member_declaration(read, word(method)).class;
                 let receiver = self.value(call.object);
-                return self.call(
-                    expression,
-                    declaring.as_bytes(),
-                    read.as_bytes(),
-                    method,
-                    Some(receiver),
-                    Some(&call.argument_list),
-                );
+                return self.call(expression, declaring, read, method, Some(receiver), Some(&call.argument_list));
             }
             DeclarationKind::Method { overridable: true } if !self.reach.interface_laws(class).is_empty() => {}
             DeclarationKind::Method { overridable: true } => {
-                return self.overridable(expression, word(class), target.name.as_bytes());
+                return self.overridable(expression, class, target.name.as_bytes());
             }
             _ => return self.unmodeled(expression.span(), "a call of a function value".to_owned(), issues::LAMBDA),
         }
@@ -1966,7 +1941,7 @@ impl<'body, 'program> Body<'body, 'program> {
             return "default".to_owned();
         };
         let receiver = self.value(call.object);
-        self.call(expression, target.class.as_bytes(), class, method, Some(receiver), Some(&call.argument_list))
+        self.call(expression, target.class, class, method, Some(receiver), Some(&call.argument_list))
     }
 
     /// `call` on a value of `r#type`, a union of the machine `r#enum`'s cases, spec section 20.2, as the case it holds
@@ -1974,14 +1949,14 @@ impl<'body, 'program> Body<'body, 'program> {
     /// or inherits. The checker refuses a move called on a union that holds a case it doesn't move from, so each case
     /// of the union has the method. No other value of the machine's Lean type reaches the call, so each one's arm is
     /// the default.
-    fn case_call(&mut self, expression: &Expression, call: &MethodCall, r#enum: &[u8], r#type: &TUnion) -> String {
+    fn case_call(&mut self, expression: &Expression, call: &MethodCall, r#enum: Word, r#type: &TUnion) -> String {
         let Some(method) = self.method_name(&call.method) else {
             return "default".to_owned();
         };
         let receiver = self.value(call.object);
         self.reads(r#enum);
         let held = self.sealed(call.object.span(), r#enum).map(|(_, constructor)| constructor);
-        let lean = names::full_name(&self.reached_name(r#enum));
+        let lean = names::full_name(self.reached_name(r#enum).as_bytes());
         let mut alternatives: Vec<(String, Choice)> = Vec::new();
         for atomic in r#type.types.iter().filter(|atomic| !atomic.is_null()) {
             let TAtomic::Object(TObject::Named(named)) = atomic else {
@@ -1995,8 +1970,8 @@ impl<'body, 'program> Body<'body, 'program> {
             let branch = self.nested_lines(|body| {
                 body.call(
                     expression,
-                    declaring.class.as_bytes(),
-                    named.name.as_bytes(),
+                    declaring.class,
+                    named.name,
                     method,
                     Some(receiver.clone()),
                     Some(&call.argument_list),
@@ -2225,20 +2200,13 @@ impl<'body, 'program> Body<'body, 'program> {
     /// `object?.m(…)`, which calls `m` only when `object` is not null.
     fn null_safe_call(&mut self, expression: &Expression, call: &NullSafeMethodCall) -> String {
         if let Some(extension) = self.checked.types().extension(expression) {
-            if !self.is_translated_class(expression.span(), extension.class.as_bytes()) {
+            if !self.is_translated_class(expression.span(), extension.class) {
                 return "default".to_owned();
             }
 
             let class = extension.class;
             let method = extension.name.as_bytes();
-            return self.null_safe(
-                expression,
-                class.as_bytes(),
-                class.as_bytes(),
-                method,
-                call.object,
-                Some(&call.argument_list),
-            );
+            return self.null_safe(expression, class, class, method, call.object, Some(&call.argument_list));
         }
         let Some(class) = self.receiver_class(call.object) else {
             return "default".to_owned();
@@ -2250,10 +2218,10 @@ impl<'body, 'program> Body<'body, 'program> {
             return "default".to_owned();
         };
         if target.kind != (DeclarationKind::Method { overridable: false }) {
-            return self.overridable(expression, word(class), target.name.as_bytes());
+            return self.overridable(expression, class, target.name.as_bytes());
         }
 
-        self.null_safe(expression, target.class.as_bytes(), class, method, call.object, Some(&call.argument_list))
+        self.null_safe(expression, target.class, class, method, call.object, Some(&call.argument_list))
     }
 
     /// The call of `class`'s method `method`, which `declaring` declares, on the value of `object`, made only when that
@@ -2261,8 +2229,8 @@ impl<'body, 'program> Body<'body, 'program> {
     fn null_safe(
         &mut self,
         expression: &Expression,
-        declaring: &[u8],
-        class: &[u8],
+        declaring: Word,
+        class: Word,
         method: &[u8],
         object: &Expression,
         arguments: Option<&ArgumentList>,
@@ -2297,8 +2265,8 @@ impl<'body, 'program> Body<'body, 'program> {
     fn call(
         &mut self,
         expression: &Expression,
-        declaring: &[u8],
-        class: &[u8],
+        declaring: Word,
+        class: Word,
         method: &[u8],
         receiver: Option<String>,
         arguments: Option<&ArgumentList>,
@@ -2315,15 +2283,15 @@ impl<'body, 'program> Body<'body, 'program> {
         let Some(facts) = self.reach.method(declaring, method) else {
             return self.unmodeled(
                 expression.span(),
-                format!("the method {}.{}", names::short_name(declaring), String::from_utf8_lossy(method)),
+                format!("the method {}.{}", names::short_name(declaring.as_bytes()), String::from_utf8_lossy(method)),
                 issues::BODYLESS,
             );
         };
 
         let class_name = self.reached_name(declaring);
-        let own = names::member(&names::full_name(&class_name), facts.name.as_bytes());
+        let own = names::member(&names::full_name(class_name.as_bytes()), facts.name.as_bytes());
         let read = self.read_method(declaring, &String::from_utf8_lossy(facts.name.as_bytes()));
-        let key = names::member(&names::full_name(&class_name), read.as_bytes());
+        let key = names::member(&names::full_name(class_name.as_bytes()), read.as_bytes());
         let mut parts = vec![key.clone()];
         parts.extend(receiver.map(|receiver| self.upcast(expression.span(), receiver, class, declaring)));
         let smaller =
@@ -2332,7 +2300,7 @@ impl<'body, 'program> Body<'body, 'program> {
         let Some(arguments) = arguments.map_or_else(|| Some(Vec::new()), |list| self.arguments(list, stepped)) else {
             return "default".to_owned();
         };
-        let place = format!("{}.{}", names::short_name(&class_name), facts.name);
+        let place = format!("{}.{}", names::short_name(class_name.as_bytes()), facts.name);
         let defaults = self.defaults(declaring, &own, &place, arguments.len()..facts.parameters);
         parts.extend(arguments);
         parts.extend(defaults);
@@ -2346,36 +2314,44 @@ impl<'body, 'program> Body<'body, 'program> {
     /// its parent's value through the interface's accessor, spec section 20.1. A value of a case's class is already
     /// one of its enum's, spec section 20. A plain PHP class between them, whose state the structure does not hold, is
     /// refused at `span`.
-    fn upcast(&mut self, span: Span, value: String, class: &[u8], ancestor: &[u8]) -> String {
+    fn upcast(&mut self, span: Span, value: String, class: Word, ancestor: Word) -> String {
         if self.reach.same_class(class, ancestor)
             || self.case_enum(class).is_some_and(|r#enum| self.reach.same_class(r#enum, ancestor))
         {
             return value;
         }
         let mut upcast = value;
-        let mut below = class.to_vec();
+        let mut below = class;
         let mut sealed = self.sealed(span, class);
-        while !self.reach.same_class(&below, ancestor) {
-            let Some(parent) = self.reach.class(&below).and_then(|reached| reached.parent) else {
-                unreachable!("{} is no class above {}", names::short_name(ancestor), names::short_name(class));
+        while !self.reach.same_class(below, ancestor) {
+            let Some(parent) = self.reach.class(below).and_then(|reached| reached.parent) else {
+                unreachable!(
+                    "{} is no class above {}",
+                    names::short_name(ancestor.as_bytes()),
+                    names::short_name(class.as_bytes())
+                );
             };
-            if !self.reach.class(parent.as_bytes()).is_some_and(|reached| reached.sharp) {
+            if !self.reach.class(parent).is_some_and(|reached| reached.sharp) {
                 let what = format!("the plain PHP class {}", names::short_name(parent.as_bytes()));
                 return self.unmodeled(span, what, issues::PLAIN_PHP);
             }
-            let field = self.parent_field(parent.as_bytes());
+            let field = self.parent_field(parent);
             upcast = match sealed.take() {
                 Some((_, constructor)) => {
                     let key = names::member(&constructor, field.as_bytes());
-                    self.uses(class, &key, format!("{}.{field}", names::short_name(&self.reached_name(class))));
+                    self.uses(
+                        class,
+                        &key,
+                        format!("{}.{field}", names::short_name(self.reached_name(class).as_bytes())),
+                    );
                     format!("({key} {upcast})")
                 }
                 None => {
-                    self.reads(&below);
+                    self.reads(below);
                     format!("({upcast}).{}", names::identifier(field.as_bytes()))
                 }
             };
-            below = parent.as_bytes().to_vec();
+            below = parent;
         }
 
         upcast
@@ -2383,8 +2359,8 @@ impl<'body, 'program> Body<'body, 'program> {
 
     /// The name of the field of a class's structure that holds the value of its PHP# parent `parent`, as Lean names the
     /// field of the structure a structure extends: `toParent`.
-    pub(crate) fn parent_field(&self, parent: &[u8]) -> String {
-        format!("to{}", names::short_name(&self.reached_name(parent)))
+    pub(crate) fn parent_field(&self, parent: Word) -> String {
+        format!("to{}", names::short_name(self.reached_name(parent).as_bytes()))
     }
 
     /// The smaller value a call of a method of the body's own class passes, by spec section 28's smaller value rule,
@@ -2405,7 +2381,7 @@ impl<'body, 'program> Body<'body, 'program> {
     /// translate.
     fn instantiation(&mut self, instantiation: &Instantiation) -> String {
         let class = match instantiation.class {
-            Expression::Identifier(identifier) => self.checked.names().get(identifier),
+            Expression::Identifier(identifier) => word(self.checked.names().get(identifier)),
             Expression::Self_(_) => self.class,
             class => return self.unmodeled(class.span(), "a class value".to_owned(), issues::TYPE_TEST),
         };
@@ -2417,7 +2393,7 @@ impl<'body, 'program> Body<'body, 'program> {
                 instantiation.span(),
                 format!(
                     "the named constructor {}.{}",
-                    names::short_name(class),
+                    names::short_name(class.as_bytes()),
                     String::from_utf8_lossy(constructor.name.value)
                 ),
                 issues::CONSTRUCTOR_BODY,
@@ -2431,19 +2407,19 @@ impl<'body, 'program> Body<'body, 'program> {
 
     /// A value of `class`'s own type, which its constructor builds from `arguments`, as `new` and `: super(…)` run it.
     /// A constructor a plain PHP parent declares or inherits is plain PHP code, which a law cannot read.
-    pub(crate) fn construct(&mut self, span: Span, class: &[u8], arguments: Option<&ArgumentList>) -> String {
+    pub(crate) fn construct(&mut self, span: Span, class: Word, arguments: Option<&ArgumentList>) -> String {
         if let Some(plain) = self.reach.class(class).and_then(|reached| reached.plain_constructor) {
             let what = format!("the constructor of the plain PHP class {}", names::short_name(plain.as_bytes()));
             return self.unmodeled(span, what, issues::PLAIN_PHP);
         }
 
         let class_name = self.reached_name(class);
-        let key = names::member(&names::full_name(&class_name), b"__construct");
+        let key = names::member(&names::full_name(class_name.as_bytes()), b"__construct");
         let parameters = self.reach.method(class, b"__construct").map_or(0, |method| method.parameters);
         let Some(arguments) = arguments.map_or_else(|| Some(Vec::new()), |list| self.arguments(list, None)) else {
             return "default".to_owned();
         };
-        let place = format!("new {}", names::short_name(&class_name));
+        let place = format!("new {}", names::short_name(class_name.as_bytes()));
         let defaults = self.defaults(class, &key, &place, arguments.len()..parameters);
         let mut parts = vec![key.clone()];
         parts.extend(arguments);
@@ -2456,14 +2432,18 @@ impl<'body, 'program> Body<'body, 'program> {
     /// `Class.__construct` of `class`, which builds a value of its own type from every argument its constructor takes,
     /// and records that the body uses it. None for a class `new` cannot build, one whose `new` runs plain PHP code, and
     /// one the law checker does not translate.
-    pub(super) fn constructor(&mut self, class: &[u8]) -> Option<String> {
+    pub(super) fn constructor(&mut self, class: Word) -> Option<String> {
         let reached = self.reach.class(class)?;
-        if !reached.sharp || !reached.instantiable || reached.plain_constructor.is_some() || is_collection(class) {
+        if !reached.sharp
+            || !reached.instantiable
+            || reached.plain_constructor.is_some()
+            || is_collection(class.as_bytes())
+        {
             return None;
         }
         let class_name = self.reached_name(class);
-        let key = names::member(&names::full_name(&class_name), b"__construct");
-        self.uses(class, &key, format!("new {}", names::short_name(&class_name)));
+        let key = names::member(&names::full_name(class_name.as_bytes()), b"__construct");
+        self.uses(class, &key, format!("new {}", names::short_name(class_name.as_bytes())));
 
         Some(key)
     }
@@ -2492,7 +2472,7 @@ impl<'body, 'program> Body<'body, 'program> {
 
     /// The default of each parameter at `positions` of the method `key` of `class`, spec section 7, which a call that
     /// leaves those arguments out passes, as the declarations [`names::default`] names.
-    fn defaults(&mut self, class: &[u8], key: &str, place: &str, positions: Range<usize>) -> Vec<String> {
+    fn defaults(&mut self, class: Word, key: &str, place: &str, positions: Range<usize>) -> Vec<String> {
         positions
             .map(|position| {
                 let default = names::default(key, position);
@@ -2513,15 +2493,15 @@ impl<'body, 'program> Body<'body, 'program> {
             if names.is_type_parameter(&class.name) {
                 return self.unmodeled(expression.span(), "a member of a type parameter".to_owned(), issues::TYPE_TEST);
             }
-            let class = names.get(&class.name);
+            let class = word(names.get(&class.name));
             if !self.is_translated_class(access.object.span(), class) {
                 return "default".to_owned();
             }
             let class_name = self.reached_name(class);
-            let lean = names::full_name(&class_name);
-            let short = names::short_name(&class_name);
+            let lean = names::full_name(class_name.as_bytes());
+            let short = names::short_name(class_name.as_bytes());
 
-            return match self.checked.types().member_declaration(word(class), word(member.value)).kind {
+            return match self.checked.types().member_declaration(class, word(member.value)).kind {
                 // Spec section 20: a plain case of an enum whose cases carry data is the constructor without fields.
                 DeclarationKind::EnumCase | DeclarationKind::CaseObject => {
                     self.uses(class, &lean, short);
@@ -2542,27 +2522,20 @@ impl<'body, 'program> Body<'body, 'program> {
         }
 
         if let Some(extension) = self.checked.types().extension(expression) {
-            if !self.is_translated_class(expression.span(), extension.class.as_bytes()) {
+            if !self.is_translated_class(expression.span(), extension.class) {
                 return "default".to_owned();
             }
 
             let class = extension.class;
             let receiver = self.value(access.object);
-            return self.call(
-                expression,
-                class.as_bytes(),
-                class.as_bytes(),
-                extension.name.as_bytes(),
-                Some(receiver),
-                None,
-            );
+            return self.call(expression, class, class, extension.name.as_bytes(), Some(receiver), None);
         }
         let Some(class) = self.receiver_class(access.object) else {
             return "default".to_owned();
         };
         let object = self.value(access.object);
 
-        let class = self.read_receiver(access.object, word(class));
+        let class = self.read_receiver(access.object, class);
         self.field(object, class, word(member.value), expression)
     }
 
@@ -2571,40 +2544,40 @@ impl<'body, 'program> Body<'body, 'program> {
     fn field(&mut self, object: String, class: Word, property: Word, expression: &Expression) -> String {
         let class = self.read_as(class);
         let declaration = self.checked.types().member_declaration(class, property);
-        let declaring = declaration.class.as_bytes();
+        let declaring = declaration.class;
         // Spec section 6: a computed property runs its `get` body as a method of no arguments, which a case of a machine
         // reads as the machine's.
         if matches!(declaration.kind, DeclarationKind::Property { .. })
             && self.reach.method(declaring, property.as_bytes()).is_some()
         {
-            return self.call(expression, declaring, class.as_bytes(), property.as_bytes(), Some(object), None);
+            return self.call(expression, declaring, class, property.as_bytes(), Some(object), None);
         }
         // Spec section 20: a case that carries data is a constructor, and a value of the case reads its field as the
         // constructor's.
         if let Some(separator) = class.as_bytes().iter().rposition(|&byte| byte == b'\\')
-            && let (r#enum, case) = (&class.as_bytes()[..separator], &class.as_bytes()[separator + 1..])
-            && self.checked.types().enum_case_class(word(r#enum), word(case)).is_some()
+            && let (r#enum, case) = (word(&class.as_bytes()[..separator]), &class.as_bytes()[separator + 1..])
+            && self.checked.types().enum_case_class(r#enum, word(case)).is_some()
         {
             let enum_name = self.reached_name(r#enum);
             let place = format!(
                 "{}.{}.{}",
-                names::short_name(&enum_name),
+                names::short_name(enum_name.as_bytes()),
                 String::from_utf8_lossy(case),
                 String::from_utf8_lossy(property.as_bytes())
             );
-            let key = names::member(&names::member(&names::full_name(&enum_name), case), property.as_bytes());
+            let key = names::member(&names::member(&names::full_name(enum_name.as_bytes()), case), property.as_bytes());
             self.uses(r#enum, &key, place);
 
             return format!("({key} {object})");
         }
-        let class_name = self.reached_name(class.as_bytes());
-        let short = names::short_name(&class_name);
+        let class_name = self.reached_name(class);
+        let short = names::short_name(class_name.as_bytes());
         let place = format!("{short}.{}", String::from_utf8_lossy(property.as_bytes()));
         if matches!(self.checked.types().class_declaration(class).kind, DeclarationKind::Enum { backed: true })
             && property == word("value")
         {
-            let key = names::member(&names::full_name(&class_name), b"value");
-            self.uses(class.as_bytes(), &key, place);
+            let key = names::member(&names::full_name(class_name.as_bytes()), b"value");
+            self.uses(class, &key, place);
             return format!("({key} {object})");
         }
         if !matches!(declaration.kind, DeclarationKind::Property { .. }) {
@@ -2622,18 +2595,18 @@ impl<'body, 'program> Body<'body, 'program> {
         // through the interface's accessor, as a data case reads its field. A property a PHP# parent declares is a field
         // of the parent's value.
         let read = if self.reach.is_abstract_property(declaring, property.as_bytes()) {
-            self.reader(expression.span(), object, class.as_bytes(), declaration.class, property.as_bytes())
+            self.reader(expression.span(), object, class, declaration.class, property.as_bytes())
         } else if !self.reach.is_stored_field(declaring, property.as_bytes()) {
             return self.unmodeled(expression.span(), format!("the accessor of {place}"), issues::ACCESSOR);
-        } else if !self.reach.same_class(declaring, class.as_bytes()) {
-            let parent = self.upcast(expression.span(), object, class.as_bytes(), declaring);
+        } else if !self.reach.same_class(declaring, class) {
+            let parent = self.upcast(expression.span(), object, class, declaring);
             format!("{parent}.{}", names::identifier(property.as_bytes()))
-        } else if let Some((_, constructor)) = self.sealed(expression.span(), class.as_bytes()) {
+        } else if let Some((_, constructor)) = self.sealed(expression.span(), class) {
             let key = names::member(&constructor, property.as_bytes());
-            self.uses(class.as_bytes(), &key, place);
+            self.uses(class, &key, place);
             format!("({key} {object})")
         } else {
-            self.reads(class.as_bytes());
+            self.reads(class);
             format!("{object}.{}", names::identifier(property.as_bytes()))
         };
         if self.reach.is_nullable_field(declaring, property.as_bytes())
@@ -2649,15 +2622,15 @@ impl<'body, 'program> Body<'body, 'program> {
     /// `class`: a call of `declaring`'s reader, which each implementation answers. A class takes `object` as a value of
     /// the class above it that declares the property, and an interface through the coercion each class that implements
     /// it declares.
-    fn reader(&mut self, span: Span, object: String, class: &[u8], declaring: Word, property: &[u8]) -> String {
-        let declaring_name = self.reached_name(declaring.as_bytes());
-        let key = names::member(&names::full_name(&declaring_name), property);
-        let place = format!("{}.{}", names::short_name(&declaring_name), String::from_utf8_lossy(property));
-        self.uses(declaring.as_bytes(), &key, place);
+    fn reader(&mut self, span: Span, object: String, class: Word, declaring: Word, property: &[u8]) -> String {
+        let declaring_name = self.reached_name(declaring);
+        let key = names::member(&names::full_name(declaring_name.as_bytes()), property);
+        let place = format!("{}.{}", names::short_name(declaring_name.as_bytes()), String::from_utf8_lossy(property));
+        self.uses(declaring, &key, place);
         let receiver = if self.checked.types().class_declaration(declaring).kind == DeclarationKind::Interface {
             object
         } else {
-            self.upcast(span, object, class, declaring.as_bytes())
+            self.upcast(span, object, class, declaring)
         };
 
         format!("({key} {receiver})")
@@ -2669,19 +2642,12 @@ impl<'body, 'program> Body<'body, 'program> {
             return self.unmodeled(access.property.span(), "a dynamic member name".to_owned(), issues::MEMBER_NAME);
         };
         if let Some(extension) = self.checked.types().extension(expression) {
-            if !self.is_translated_class(expression.span(), extension.class.as_bytes()) {
+            if !self.is_translated_class(expression.span(), extension.class) {
                 return "default".to_owned();
             }
 
             let class = extension.class;
-            return self.null_safe(
-                expression,
-                class.as_bytes(),
-                class.as_bytes(),
-                extension.name.as_bytes(),
-                access.object,
-                None,
-            );
+            return self.null_safe(expression, class, class, extension.name.as_bytes(), access.object, None);
         }
         let Some(class) = self.receiver_class(access.object) else {
             return "default".to_owned();
@@ -2694,13 +2660,13 @@ impl<'body, 'program> Body<'body, 'program> {
     }
 
     /// The one PHP# class a receiver's value is an instance of, `null` aside, or `None` after recording why it is not.
-    fn receiver_class(&mut self, object: &Expression) -> Option<&'program [u8]> {
+    fn receiver_class(&mut self, object: &Expression) -> Option<Word> {
         let r#type = self.checked.types().expression_type(object);
         let mut classes = Vec::new();
         for atomic in r#type.types.iter().filter(|atomic| !atomic.is_null()) {
             match atomic {
-                TAtomic::Object(TObject::Named(named)) => classes.push(named.name.as_bytes()),
-                TAtomic::Object(TObject::Enum(r#enum)) => classes.push(r#enum.name.as_bytes()),
+                TAtomic::Object(TObject::Named(named)) => classes.push(named.name),
+                TAtomic::Object(TObject::Enum(r#enum)) => classes.push(r#enum.name),
                 TAtomic::Array(TArray::List(_) | TArray::Keyed(_)) => {
                     self.unmodeled(object.span(), "a collection".to_owned(), issues::list_members(&LIST_MEMBERS));
                     return None;
@@ -2725,17 +2691,21 @@ impl<'body, 'program> Body<'body, 'program> {
             return None;
         };
 
-        self.is_translated_class(object.span(), class).then_some(*class)
+        self.is_translated_class(object.span(), *class).then_some(*class)
     }
 
     /// Whether `class` is PHP# code a law can reach. Records why it is not.
-    fn is_translated_class(&mut self, span: Span, class: &[u8]) -> bool {
-        if is_collection(class) {
+    fn is_translated_class(&mut self, span: Span, class: Word) -> bool {
+        if is_collection(class.as_bytes()) {
             self.unmodeled(span, "a collection".to_owned(), issues::list_members(&LIST_MEMBERS));
             return false;
         }
         if !self.reach.class(class).is_some_and(|reached| reached.sharp) {
-            self.unmodeled(span, format!("the plain PHP class {}", names::short_name(class)), issues::PLAIN_PHP);
+            self.unmodeled(
+                span,
+                format!("the plain PHP class {}", names::short_name(class.as_bytes())),
+                issues::PLAIN_PHP,
+            );
             return false;
         }
 
@@ -2759,10 +2729,10 @@ impl<'body, 'program> Body<'body, 'program> {
 
     /// The Lean type of the class `class` a hint names: the sealed interface it implements, spec section 20.1, as a
     /// data case's is its enum, and else its own.
-    pub(crate) fn class_type(&mut self, span: Span, class: &[u8]) -> String {
+    pub(crate) fn class_type(&mut self, span: Span, class: Word) -> String {
         let read = self.read_as(word(class));
         if read != word(class) {
-            return self.class_type(span, read.as_bytes());
+            return self.class_type(span, read);
         }
         if let Some(r#enum) = self.case_enum(class) {
             return self.class_type(span, r#enum);
@@ -2775,16 +2745,17 @@ impl<'body, 'program> Body<'body, 'program> {
 
     /// The enum whose case the class `class` runs as, spec section 20: a constructor of the enum's inductive type, as a
     /// machine's `OrderStatus.Paid` is of `OrderStatus`.
-    fn case_enum<'class>(&self, class: &'class [u8]) -> Option<&'class [u8]> {
-        let separator = class.iter().rposition(|&byte| byte == b'\\')?;
-        let (r#enum, case) = (&class[..separator], &class[separator + 1..]);
+    fn case_enum(&self, class: Word) -> Option<Word> {
+        let bytes = class.as_bytes();
+        let separator = bytes.iter().rposition(|&byte| byte == b'\\')?;
+        let r#enum = word(&bytes[..separator]);
 
-        self.checked.types().enum_case_class(word(r#enum), word(case)).map(|_| r#enum)
+        self.checked.types().enum_case_class(r#enum, word(&bytes[separator + 1..])).map(|_| r#enum)
     }
 
     /// The enum whose cases the union `hint` joins, spec section 20.2, as `Counter.Counting|Counter.Done` joins
     /// `Counter`'s, whose Lean type holds each of them, or `None` when it joins anything else.
-    fn union_enum(&self, hint: &Hint) -> Option<&'program [u8]> {
+    fn union_enum(&self, hint: &Hint) -> Option<Word> {
         match hint {
             Hint::Union(union) => {
                 let (left, right) = (self.union_enum(union.left)?, self.union_enum(union.right)?);
@@ -2792,7 +2763,7 @@ impl<'body, 'program> Body<'body, 'program> {
                 self.reach.same_class(left, right).then_some(left)
             }
             Hint::Parenthesized(parenthesized) => self.union_enum(parenthesized.hint),
-            Hint::Identifier(identifier) => self.case_enum(self.checked.names().get(identifier)),
+            Hint::Identifier(identifier) => self.case_enum(word(self.checked.names().get(identifier))),
             _ => None,
         }
     }
@@ -2800,9 +2771,9 @@ impl<'body, 'program> Body<'body, 'program> {
     /// The enum whose cases the union `r#type` joins, null aside, spec section 20.2, as a value's type
     /// `Counter.Counting|Counter.Done` joins `Counter`'s, whose Lean type holds each of them. `None` for a type of one
     /// class, and for a union that joins anything else.
-    pub(super) fn joined_enum<'joined>(&self, r#type: &'joined TUnion) -> Option<&'joined [u8]> {
+    pub(super) fn joined_enum(&self, r#type: &TUnion) -> Option<Word> {
         let mut enums = r#type.types.iter().filter(|atomic| !atomic.is_null()).map(|atomic| match atomic {
-            TAtomic::Object(TObject::Named(named)) => self.case_enum(named.name.as_bytes()),
+            TAtomic::Object(TObject::Named(named)) => self.case_enum(named.name),
             _ => None,
         });
         let first = enums.next()??;
@@ -2819,23 +2790,23 @@ impl<'body, 'program> Body<'body, 'program> {
 
     /// The Lean type the class-like `class` declares itself, which the constructor of a sealed interface it implements
     /// holds.
-    pub(crate) fn own_type(&mut self, span: Span, class: &[u8]) -> String {
+    pub(crate) fn own_type(&mut self, span: Span, class: Word) -> String {
         if !self.is_translated_class(span, class) {
             return "default".to_owned();
         }
 
         self.reads(class);
 
-        names::full_name(&self.reached_name(class))
+        names::full_name(self.reached_name(class).as_bytes())
     }
 
     /// The Lean type of the sealed interface `class` implements, spec section 20.1, and the constructor that holds a
     /// value of `class`. A class that is a state of two sealed interfaces has no one Lean type, so the body that takes
     /// its value is refused at `span`.
-    pub(crate) fn sealed(&mut self, span: Span, class: &[u8]) -> Option<(String, String)> {
+    pub(crate) fn sealed(&mut self, span: Span, class: Word) -> Option<(String, String)> {
         let interfaces = self.reach.sealed_interfaces(class);
         if let [first, second, ..] = interfaces.as_slice() {
-            let what = format!("the class {}", names::short_name(&self.reached_name(class)));
+            let what = format!("the class {}", names::short_name(self.reached_name(class).as_bytes()));
             let reason = issues::two_sealed_interfaces(
                 &names::short_name(first.as_bytes()),
                 &names::short_name(second.as_bytes()),
@@ -2844,15 +2815,15 @@ impl<'body, 'program> Body<'body, 'program> {
         }
         let interface = interfaces.first()?;
         let lean = names::full_name(interface.as_bytes());
-        self.uses(interface.as_bytes(), &lean, names::short_name(interface.as_bytes()));
-        let constructor = names::member(&lean, names::short_name(&self.reached_name(class)).as_bytes());
+        self.uses(*interface, &lean, names::short_name(interface.as_bytes()));
+        let constructor = names::member(&lean, names::short_name(self.reached_name(class).as_bytes()).as_bytes());
 
         Some((lean, constructor))
     }
 
     /// `value`, a value of the class-like `class`'s own type, as a value of its Lean type: held by the constructor of
     /// the sealed interface `class` implements. `span` is where a refusal stands.
-    pub(super) fn held(&mut self, span: Span, class: &[u8], value: String) -> String {
+    pub(super) fn held(&mut self, span: Span, class: Word, value: String) -> String {
         match self.sealed(span, class) {
             Some((_, constructor)) => format!("({constructor} {value})"),
             None => value,
@@ -2860,31 +2831,31 @@ impl<'body, 'program> Body<'body, 'program> {
     }
 
     /// `class` as its declaration spells it.
-    fn reached_name(&self, class: &[u8]) -> Vec<u8> {
-        self.reach.class(class).map_or_else(|| class.to_vec(), |reached| reached.name.as_bytes().to_vec())
+    fn reached_name(&self, class: Word) -> Word {
+        self.reach.class(class).map_or(class, |reached| reached.name)
     }
 
     /// Records that the body uses the declaration `key` of `class`, which messages name `place`.
-    fn uses(&mut self, class: &[u8], key: &str, place: String) {
+    fn uses(&mut self, class: Word, key: &str, place: String) {
         self.use_of(class, key, place, None);
     }
 
     /// [`Body::uses`], for a call that passes the `smaller` value.
-    fn use_of(&mut self, class: &[u8], key: &str, place: String, smaller: Option<Smaller>) {
+    fn use_of(&mut self, class: Word, key: &str, place: String, smaller: Option<Smaller>) {
         let file = self.reach.class(class).map(|reached| reached.file);
         self.uses.push(Use { key: key.to_owned(), file, place, smaller, names_only: false });
     }
 
     /// Records that the body reads inside the values of `class`'s own type, as a read of its field or the structure
     /// its constructor builds does.
-    pub(crate) fn reads(&mut self, class: &[u8]) {
+    pub(crate) fn reads(&mut self, class: Word) {
         let class_name = self.reached_name(class);
-        self.uses(class, &names::full_name(&class_name), names::short_name(&class_name));
+        self.uses(class, &names::full_name(class_name.as_bytes()), names::short_name(class_name.as_bytes()));
     }
 
     /// The Lean type a declared type names, `class`'s, as [`Body::class_type`] gives it: naming a type reads nothing
     /// inside its values.
-    fn named_type(&mut self, span: Span, class: &[u8]) -> String {
+    fn named_type(&mut self, span: Span, class: Word) -> String {
         let start = self.uses.len();
         let r#type = self.class_type(span, class);
         for named in &mut self.uses[start..] {
@@ -2924,8 +2895,8 @@ impl<'body, 'program> Body<'body, 'program> {
                 let types = self.checked.types();
                 if matches!(types.class_declaration(named.name).kind, DeclarationKind::Enum { .. })
                     || types.machine(named.name).is_some()
-                    || !self.reach.cases(named.name.as_bytes()).is_empty()
-                    || self.case_enum(named.name.as_bytes()).is_some()
+                    || !self.reach.cases(named.name).is_empty()
+                    || self.case_enum(named.name).is_some()
                 {
                     Kind::Enum
                 } else {
@@ -3300,7 +3271,7 @@ mod tests {
                 panic!("the program holds its if");
             };
             let reach = Reach::default();
-            let mut body = Body::new(checked, &reach, b"Sign", "Sign.of".to_owned());
+            let mut body = Body::new(checked, &reach, word(b"Sign"), "Sign.of".to_owned());
             body.statement(r#if);
 
             body.finish().2
@@ -3320,7 +3291,8 @@ mod tests {
                 panic!("the class declares its law first");
             };
             let reach = Reach::default();
-            let prover = Prover::new(checked, &reach, b"Sign", "Sign.holds".to_owned(), law, "Sign.holds".to_owned());
+            let prover =
+                Prover::new(checked, &reach, word(b"Sign"), "Sign.holds".to_owned(), law, "Sign.holds".to_owned());
 
             prover.prove(&[], &[], false).unmodeled
         });
@@ -3347,7 +3319,7 @@ mod tests {
                 panic!("the method holds its loop");
             };
             let reach = Reach::default();
-            let mut body = Body::new(checked, &reach, b"Tally", "Tally.count".to_owned());
+            let mut body = Body::new(checked, &reach, word(b"Tally"), "Tally.count".to_owned());
             body.statement(r#loop);
 
             body.finish().2

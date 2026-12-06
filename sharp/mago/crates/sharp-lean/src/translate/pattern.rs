@@ -204,8 +204,8 @@ impl Body<'_, '_> {
     /// The Lean pattern of each value of `atomic`, a class-like's type, as [`Body::constructors`] gives them.
     fn type_constructors(&self, atomic: &TAtomic) -> Vec<String> {
         match atomic {
-            TAtomic::Object(TObject::Named(object)) => self.constructors(object.name.as_bytes()),
-            TAtomic::Object(TObject::Enum(object)) => self.constructors(object.name.as_bytes()),
+            TAtomic::Object(TObject::Named(object)) => self.constructors(object.name),
+            TAtomic::Object(TObject::Enum(object)) => self.constructors(object.name),
             _ => unreachable!("an implementer or a case is tested on a class-like's value, not {}", atomic.get_id()),
         }
     }
