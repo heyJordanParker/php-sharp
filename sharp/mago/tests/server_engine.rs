@@ -318,6 +318,36 @@ fn a_hook_that_read_a_class_runs_again_when_the_class_signature_changes_and_not_
     assert_eq!(reads(&hidden, "read"), ["Run 2: `Box::value` is Private."]);
 }
 
+#[test]
+fn a_hook_that_read_a_method_as_a_function_like_runs_again_when_its_return_type_changes_and_not_for_another_method() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+
+    let mut server =
+        server(repository, database(&[("src/caller.php", "<?php\n// calls: Box::value\n"), ("src/box.php", BOX)]));
+    let first = server.analyze().expect("initial analysis").issues;
+    assert_eq!(reads(&first, "call"), ["Run 1: `Box::value` is found."]);
+
+    let box_file = FileId::new(b"src/box.php");
+    server.database_mut().update(
+        box_file,
+        Cow::Borrowed(
+            b"<?php\nfinal class Box { public function value(): int { return 1; } public function size(): int { return 0; } }\n",
+        ),
+    );
+    let other = server.analyze_incremental(&[box_file]).expect("analysis after another method changed").issues;
+    assert_eq!(reads(&other, "call"), ["Run 1: `Box::value` is found."], "another method leaves the read alone");
+
+    server.database_mut().update(
+        box_file,
+        Cow::Borrowed(
+            b"<?php\nfinal class Box { public function value(): string { return ''; } public function size(): int { return 0; } }\n",
+        ),
+    );
+    let changed = server.analyze_incremental(&[box_file]).expect("analysis after a return type change").issues;
+    assert_eq!(reads(&changed, "call"), ["Run 2: `Box::value` is found."]);
+}
+
 /// A PHP# parameter whose function type states no effects carries the codex's last flag, bit 63, which a hook reads
 /// with every other flag of the method.
 #[test]

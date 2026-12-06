@@ -42,6 +42,7 @@ use mago_analyzer::external::Listing;
 use mago_analyzer::external::SessionReads;
 use mago_analyzer::external::StoredCodebaseScanFile;
 use mago_analyzer::external::apply_refinements;
+use mago_analyzer::external::symbol_answer;
 use mago_analyzer::is_collection_member;
 use mago_analyzer::plugin::PluginRegistry;
 use mago_analyzer::settings::Settings;
@@ -3950,17 +3951,7 @@ impl IncrementalAnalysisService {
         merged_codebase.safe_symbols.clear();
         merged_codebase.safe_symbol_members.clear();
 
-        let names: HashMap<FileId, mago_word::Word> = unchanged_file_ids
-            .iter()
-            .filter_map(|file_id| Some((*file_id, mago_word::word(self.database.get(file_id).ok()?.name.as_ref()))))
-            .collect();
-        let file_reads: Vec<(mago_word::Word, &HashSet<SymbolIdentifier>)> = names
-            .iter()
-            .filter_map(|(file_id, name)| Some((*name, &self.file_states.get(file_id)?.reads.extension)))
-            .flat_map(|(name, reads)| [(name, &*reads.issues.symbols), (name, &*reads.code.symbols)])
-            .collect();
-        let (mut invalid_files, extension_symbol_changed) =
-            merged_codebase.mark_safe_symbols(&diff, &self.native_symbol_references, &pass_reads.symbols, &file_reads);
+        let mut invalid_files = merged_codebase.mark_safe_symbols(&diff, &self.native_symbol_references);
 
         let mut safe_symbols = std::mem::take(&mut merged_codebase.safe_symbols);
         safe_symbols.retain(|name| !scanned_classes.contains(name));
@@ -4002,8 +3993,25 @@ impl IncrementalAnalysisService {
             .map(|listing| (listing, listing.answer(&merged_codebase, &session)))
             .collect();
         let answered_apart = |(listing, answer): (&Listing, &u64)| answers.get(listing) != Some(answer);
+        // Each symbol read records the answer it got too, the symbol as the worker received it, so a read of a class
+        // two signature links from an edit runs nothing again while that class's own written form stays the same.
+        let symbol_answers: HashMap<SymbolIdentifier, u64> = unchanged_file_ids
+            .iter()
+            .filter_map(|file_id| self.file_states.get(file_id))
+            .flat_map(|state| {
+                state.reads.extension.issues.symbols.keys().chain(state.reads.extension.code.symbols.keys())
+            })
+            .chain(pass_reads.symbols.keys())
+            .copied()
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .map(|symbol| (symbol, symbol_answer(symbol, &merged_codebase, &session)))
+            .collect();
+        let symbol_answered_apart =
+            |(symbol, answer): (&SymbolIdentifier, &u64)| symbol_answers.get(symbol) != Some(answer);
         // Every file counts the before-analysis hooks' reads as its own, so a change to one runs every file again.
-        let extension_read_changed = extension_symbol_changed || pass_reads.listings.iter().any(answered_apart);
+        let extension_read_changed =
+            pass_reads.symbols.iter().any(symbol_answered_apart) || pass_reads.listings.iter().any(answered_apart);
         let in_changed_module_namespace = |name: &mago_word::Word| {
             changed_module_namespaces.contains(&mago_word::empty_word())
                 || namespaces_of(name).iter().any(|namespace| changed_module_namespaces.contains(namespace))
@@ -4018,6 +4026,14 @@ impl IncrementalAnalysisService {
                         .chain(&state.reads.extension.issues.listings)
                         .chain(&state.reads.extension.code.listings)
                         .any(answered_apart)
+                    || state
+                        .reads
+                        .extension
+                        .issues
+                        .symbols
+                        .iter()
+                        .chain(&state.reads.extension.code.symbols)
+                        .any(symbol_answered_apart)
                     || !changed_module_namespaces.is_empty()
                         && (!state.entry_keys.modules.is_empty()
                             || state

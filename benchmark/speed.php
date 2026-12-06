@@ -25,16 +25,20 @@ declare(strict_types=1);
  * without peak_rss_bytes compares no memory.
  *
  * With --project, it measures that folder in place of c2ks and the law corpus, so a real project's before and after is
- * counted as the SPEED job counts, and never waits for a quiet machine (#773). It clones the folder, as `cp -cR` on
- * APFS and `cp --reflink=auto` on Linux do, so the copy takes no new space where the file system shares blocks, makes
- * the clone writable, since a measured copy is kept read-only, deletes the clone's .sharp folder, since a clone keeps
- * each file's modification time and so the stamps an earlier compile recorded, and gives mago an empty cache, both
- * deleted at the end. It puts this checkout's `sharp/composer` in place of the standard library package the folder
+ * counted as the SPEED job counts, and never waits for a quiet machine (#773). It measures a working copy kept beside
+ * the folder, `<folder>-speed-<n>`, the first whose lock no other run holds, cloned once as `cp -cR` on APFS and
+ * `cp --reflink=auto` on Linux do, since making and deleting a clone of the frozen project's 105,079 files took 61 s
+ * and about 100 s (#1909). Each run resets its copy with `rsync -a --delete`, which rewrites or deletes only what the
+ * last run changed, makes it writable, since a measured folder is kept read-only, deletes its .sharp folder, since a
+ * copy keeps each file's modification time and so the stamps an earlier compile recorded, and gives mago an empty
+ * cache, deleted at the end. It puts this checkout's `sharp/composer` in place of the standard library package the folder
  * installed, as a path repository installs it, so mago and its library come from one commit, compiles that package, as
- * a release compiles the one it ships, and runs each mago on one thread, so no
- * interleaving decides which check elaborates a theorem first and the heartbeats are exact: a cold `compile` gives each
- * law's heartbeats and their sum, a no-change `compile` and an `analyze` after a newline is appended to the first
- * .sharp file under app/, by sorted path, give the instructions they retire. The edit's run also gives its user plus
+ * a release compiles the one it ships. A cold `compile` on every thread, as the generated projects' cold compiles run,
+ * gives each law's heartbeats and their sum: on the frozen project, eight threads against one moved 22 of 792 laws by
+ * 1 thousand heartbeats and the sum by 0.0009%, inside LAW_HEARTBEAT_NOISE and CORPUS_GROWTH, and cut the laws phase
+ * from 118.8 s to 37.5 s (#1909). A no-change `compile` and an `analyze` after a newline is appended to the first
+ * .sharp file under app/, by sorted path, run on one thread, so no scheduling changes their work, and give the
+ * instructions they retire. The edit's run also gives its user plus
  * system CPU-seconds and its peak memory footprint, from the same `/usr/bin/time -l` on macOS, which --write writes as
  * cpu_s and peak_mib, and the edit targets of the speed loop read. --baseline compares with what the same project
  * wrote, by the thresholds above, the no-change compile's instructions as the edit's. Each run's wall time prints beside the counts,
@@ -192,18 +196,19 @@ function measure_generated(string $mago, string $root): array
  */
 function measure_project(string $mago, string $folder, string $root): array
 {
-    $project = "{$root}/project";
+    $project = working_copy($folder);
     mkdir($root);
-    $clone = PHP_OS_FAMILY === 'Darwin' ? ['cp', '-cR'] : ['cp', '-R', '--reflink=auto'];
-    run([...$clone, $folder, $project], getcwd());
+    $started = microtime(true);
+    run(['rsync', '-a', '--delete', "{$folder}/", "{$project}/"], getcwd());
     run(['chmod', '-R', 'u+w', $project], getcwd());
+    printf("reset of %s: %.1f s\n", basename($project), microtime(true) - $started);
     remove_tree("{$project}/.sharp");
     install_this_library($project);
     $environment = ['XDG_CACHE_HOME' => "{$root}/cache"];
     run_mago($mago, ['compile'], "{$project}/vendor/" . STANDARD_LIBRARY, $environment);
 
     $started = microtime(true);
-    $log = run_mago($mago, ['--threads', '1', 'compile'], $project, $environment);
+    $log = run_mago($mago, ['compile'], $project, $environment);
     $laws = laws($log);
     if ($laws === []) {
         fwrite(STDERR, "The cold compile of {$folder} logged no law:\n{$log}\n");
@@ -243,6 +248,29 @@ function measure_project(string $mago, string $folder, string $root): array
         'peak_rss_bytes' => $edit['peak_rss_bytes'],
         'wall_s' => $wall,
     ];
+}
+
+/**
+ * The first working copy of `$folder` beside it, `<folder>-speed-<n>` from 1, whose `<copy>.lock` this run can lock,
+ * held until the run exits, so two runs never share a copy. A copy that doesn't exist yet is cloned from `$folder`.
+ */
+function working_copy(string $folder): string
+{
+    $folder = realpath($folder);
+    for ($number = 1; ; $number++) {
+        $copy = dirname($folder) . '/' . basename($folder) . "-speed-{$number}";
+        $lock = fopen("{$copy}.lock", 'c');
+        if ($lock !== false && flock($lock, LOCK_EX | LOCK_NB)) {
+            register_shutdown_function(static fn () => flock($lock, LOCK_UN));
+            break;
+        }
+    }
+    if (!is_dir($copy)) {
+        $clone = PHP_OS_FAMILY === 'Darwin' ? ['cp', '-cR'] : ['cp', '-R', '--reflink=auto'];
+        run([...$clone, $folder, $copy], getcwd());
+    }
+
+    return $copy;
 }
 
 /**
