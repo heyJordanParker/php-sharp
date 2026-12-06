@@ -1522,3 +1522,68 @@ fn sigterm_finishes_the_request_in_flight() {
     assert_eq!(String::from_utf8(body).expect("UTF-8"), "first\nsecond\ndisposed\n");
     assert_eq!(exited.expect("php-http's status").code(), Some(0));
 }
+
+/// The PHP functions DRAINING calls.
+const DRAINING_PHP: &str = "namespace App;\n\nimport Sharp.Interop.Import;\n\ninternal static class Php\n{\n    \
+                            [Import(\"flush\")]\n    internal static void flush();\n\n    \
+                            [Import(\"sleep\")]\n    internal static int sleep(int seconds);\n}\n";
+
+/// A front controller that writes and flushes "first", sleeps 2 s, or 5 s with `?long`, then writes "second".
+const DRAINING: &str = r#"namespace App;
+
+import Sharp.Interop.PhpGlobals;
+import Sharp.Interop.Superglobal;
+import Sharp.IO.Console;
+
+public class Index
+{
+    public Index(private Console console, private PhpGlobals globals) { }
+
+    public void main()
+    {
+        this.console.write("first\n");
+        Php.flush();
+        Php.sleep(this.globals.read(Superglobal.Get, "long") is string ? 5 : 2);
+        this.console.write("second\n");
+    }
+}
+"#;
+
+/// With `shutdown-timeout = 3`, SIGTERM once a request's first chunk arrives: a request that sleeps 2 s more arrives
+/// whole and php-http exits 0, and one that sleeps 5 s more is cut, its last chunk never sent, and php-http exits 1.
+#[test]
+fn sigterm_waits_its_shutdown_timeout_for_a_request_in_flight() {
+    let project = Project::new("shutdown-timeout", &[("app/Php.sharp", DRAINING_PHP), ("app/Index.sharp", DRAINING)]);
+    project
+        .write("mago.toml", "[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[server]\nshutdown-timeout = 3\n");
+    project.compile();
+
+    for (target, code) in [("/", 0), ("/?long", 1)] {
+        let mut server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+        let mut reader = send(&server, format!("GET {target} HTTP/1.1\r\nHost: localhost\r\n\r\n").as_bytes());
+        let (status, _) = read_head(&mut reader);
+        let first = read_chunk(&mut reader).expect("the first chunk");
+
+        let pid = server.child.id().to_string();
+        let killed = Command::new("kill").args(["-TERM", &pid]).status().expect("kill runs");
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(server.child.wait());
+            server
+        });
+        let mut after = Vec::new();
+        let _ = reader.read_to_end(&mut after);
+        let exited = receiver.recv_timeout(Duration::from_secs(60)).expect("php-http exits within 60 s of SIGTERM");
+
+        let after = String::from_utf8(after).expect("UTF-8");
+        assert!(killed.success());
+        assert_eq!((status, String::from_utf8(first).expect("UTF-8").as_str()), (200, "first\n"), "{target}");
+        let finished = code == 0;
+        assert_eq!(
+            (after.contains("second"), after.ends_with("0\r\n\r\n")),
+            (finished, finished),
+            "{target}: {after:?}"
+        );
+        assert_eq!(exited.expect("php-http's status").code(), Some(code), "{target}");
+    }
+}

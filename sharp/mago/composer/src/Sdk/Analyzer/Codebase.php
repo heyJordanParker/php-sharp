@@ -408,9 +408,9 @@ final class Codebase
             match ($identifier->kind) {
                 FunctionLikeKind::Function_ => $this->reads?->record(Protocol::GET_FUNCTIONS, 0, $identifier->name),
                 FunctionLikeKind::Method => $this->reads?->record(
-                    Protocol::GET_CLASS_LIKES,
+                    Protocol::GET_METHODS,
                     0,
-                    $identifier->class ?? '',
+                    ($identifier->class ?? '') . "\0" . $identifier->name,
                 ),
                 FunctionLikeKind::Closure => null,
             };
@@ -734,14 +734,13 @@ final class Codebase
      */
     private function queryMembers(int $operation, array $members, string $class): array
     {
-        $classes = [];
         $keys = [];
         foreach ($members as $member) {
-            $classes[] = $member->class;
             // As written: a PHP# class-like and its methods are keyed by their exact names.
             $keys[] = $member->class . "\0" . $member->member;
         }
-        $this->reads?->recordAll(Protocol::GET_CLASS_LIKES, 0, $classes);
+        // Each member query reads the members it asks for, so it runs again when one of them changes.
+        $this->reads?->recordAll($operation, 0, $keys);
 
         return $this->query($operation, null, $members, $keys, $class);
     }

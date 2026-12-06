@@ -16309,7 +16309,10 @@ static zval *sharp_input_field(zval *value, zend_string *key, zval *read)
 
 		return bucket ? &bucket->value : NULL;
 	}
-	if (!zend_hash_exists(zend_get_properties_for(value, ZEND_PROP_PURPOSE_ARRAY_CAST), key)) {
+	HashTable *properties = zend_get_properties_for(value, ZEND_PROP_PURPOSE_ARRAY_CAST);
+	bool held = zend_hash_exists(properties, key);
+	zend_release_properties(properties);
+	if (!held) {
 		return NULL;
 	}
 
