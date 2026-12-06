@@ -108,12 +108,13 @@ def reviews():
 
 
 def unlogged_failures():
-    """Each Queue or PHP# run of the last 6 hours that failed and that no log.md line names by its run id. The 12-04
-    10:5xZ retro found queue run 47290794291, failed at 07:38Z, in no log line, as the 02:2x retro had found before."""
+    """Each run of the last 6 hours, of any workflow but a pull request's, that failed and that no log.md line names by
+    its run id. A pull request's run is its builder's. The 12-04 10:5xZ retro found queue run 47290794291 in no log
+    line; on 12-06 a list of workflow names left out Release, and its runs failed unseen from 10:57Z to 12:09Z."""
     try:
         runs = json.loads(subprocess.run(
             ["gh", "run", "list", "--repo", "heyJordanParker/php-sharp", "--limit", "200", "--json",
-             "databaseId,workflowName,conclusion,createdAt"], capture_output=True, text=True, timeout=20).stdout or "[]")
+             "databaseId,workflowName,event,conclusion,createdAt"], capture_output=True, text=True, timeout=20).stdout or "[]")
     except (subprocess.TimeoutExpired, json.JSONDecodeError) as error:
         return f"FAILED RUNS, ACT FIRST: the runs couldn't be read: {error}.\n\n"
     since = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=6)).isoformat()
@@ -123,7 +124,7 @@ def unlogged_failures():
     except OSError:
         log = ""
     missing = [f"{run['workflowName']} {run['databaseId']}" for run in runs
-               if run.get("conclusion") == "failure" and run.get("workflowName") in ("Queue", "PHP#")
+               if run.get("conclusion") == "failure" and run.get("event") != "pull_request"
                and run["createdAt"].replace("Z", "+00:00") >= since and str(run["databaseId"]) not in log]
     return (f"FAILED RUNS, ACT FIRST: read each failed run's failed step, then log it by its run id: {', '.join(missing)}\n\n"
             if missing else "")
