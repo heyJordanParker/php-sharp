@@ -234,7 +234,7 @@ ENTRYPOINT ["docker-php-entrypoint"]
 # install-php-extensions run left installed beyond php-base's, the runtime libraries it links, so install-php-extensions
 # stays the one place that knows them. The IMAGE job of .github/workflows/image.yml replaces the extensions stage with
 # --build-context extensions=…, the image it pushes under a hash of the extensions' inputs, so a run whose engine
-# headers, configure options and pins are unchanged builds none of them.
+# headers, configure options and Dockerfiles are unchanged builds none of them.
 # imagick's `make install` generates its arginfo headers again with the gen_stub.php phpize copies into
 # /tmp/pear/temp/imagick/build, which downloads the PHP-Parser it pins when that folder lacks it. So the folder links
 # the tools stage's copy of that version first, and pecl deletes the link with its build folder.

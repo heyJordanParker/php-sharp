@@ -18,7 +18,7 @@ jobs:
   # login, so no pull is an anonymous Docker Hub pull (#86). The engine changes PHP's internal structures, so an
   # extension can stop building or loading: the image builds every extension it ships but the four pinned third-party
   # ones, igbinary, imagick, phpredis and excimer, which it takes from the image of the last run with the same engine
-  # headers, configure options and pins, the inputs that can break them, and the job calls into each one from the
+  # headers, configure options and Dockerfiles, the inputs that can break them, and the job calls into each one from the
   # pushed image, as an app runs them (#1955). A pull request's run never calls it: on pull request run 45702817618 its
   # two jobs took 30 of the push's 105 job-minutes, and every open pull request's held hosted runners the staging run
   # waited for (#899). The two platforms build at once, since a run ends with its slowest job: each took 12 to 13
@@ -88,15 +88,15 @@ jobs:
           fi
       # The Dockerfile's extensions stage, the four pinned third-party extensions and the Debian packages they link, is
       # the image pushed under a hash of what can change them: every tracked header of the engine, the configure options,
-      # the tools image's pins of their sources, and the platform, hashed as sharp/bin/build hashes its inputs. A hash
+      # the two Dockerfiles that build them, which pin their sources, install-php-extensions and the base images, and the
+      # platform, hashed as sharp/bin/build hashes its inputs. A hash
       # with no image yet builds and pushes it here, with the build's arguments, so the image build after it reuses
       # php-base from the job's builder (#1955).
       - name: Take or build the extensions image for the extensions stage
         run: |
           fingerprint=$( {
             git ls-files -z -- 'Zend/*.h' 'main/*.h' 'TSRM/*.h' 'ext/*.h' 'sapi/embed/*.h' | xargs -0 git hash-object --
-            git hash-object sharp/docker/runtime/configure-options
-            grep -E '^ADD .* /runtime/(igbinary|imagick|phpredis|excimer)$' sharp/docker/tools/Dockerfile
+            git hash-object sharp/docker/runtime/configure-options sharp/docker/runtime/runtime.Dockerfile sharp/docker/tools/Dockerfile
             echo "$PLATFORM"
           } | git hash-object --stdin)
           image="ghcr.io/heyjordanparker/php-sharp-extensions:$fingerprint"
