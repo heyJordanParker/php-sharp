@@ -1223,6 +1223,48 @@ fn a_chunked_request_body_reaches_php_input_whole() {
     assert_eq!((reply.status, reply.body.as_str()), (200, "input: {\"raw\": true}disposed\n"));
 }
 
+/// With every worker running a `hold` request, which writes "held" and then reads a FIFO of its own until the test
+/// writes it, and as many more holds waiting for a worker, a malformed request gets its 400 within FINISHED_READ. Then
+/// the test writes each FIFO in the order the holds were sent, and each hold ends.
+#[test]
+fn a_malformed_request_gets_400_while_every_worker_runs_a_held_request() {
+    let server = Server::start();
+    let folder = std::env::temp_dir().join(format!("php-http-held-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).expect("the FIFOs' folder");
+    let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let held: Vec<_> = (0..2 * workers)
+        .map(|hold| {
+            let fifo = folder.join(format!("hold-{hold}"));
+            assert!(Command::new("mkfifo").arg(&fifo).status().expect("mkfifo runs").success(), "{}", fifo.display());
+            let head = format!("GET /?do=hold&fifo={} HTTP/1.1\r\nHost: localhost\r\n\r\n", fifo.display());
+            let mut reader = send(&server, head.as_bytes());
+            if hold < workers {
+                let (status, _) = read_head(&mut reader);
+                assert_eq!(status, 200);
+                assert_eq!(read_chunk(&mut reader).as_deref(), Some(&b"held\n"[..]));
+            }
+            (fifo, reader)
+        })
+        .collect();
+
+    let mut malformed = send(&server, b"GET / HTTP/1.1\r\nHost localhost\r\n\r\n");
+    malformed.get_ref().set_read_timeout(Some(FINISHED_READ)).expect("a read timeout");
+    let mut line = String::new();
+    let answered = malformed.read_line(&mut line);
+    for (hold, (fifo, mut reader)) in held.into_iter().enumerate() {
+        drop(std::fs::OpenOptions::new().write(true).open(&fifo).expect("the FIFO opens for writing"));
+        if hold >= workers {
+            read_head(&mut reader);
+        }
+        while read_chunk(&mut reader).is_some() {}
+    }
+    let _ = std::fs::remove_dir_all(&folder);
+
+    assert!(answered.is_ok(), "no answer within {FINISHED_READ:?}: {answered:?}");
+    assert!(line.starts_with("HTTP/1.1 400 "), "{line:?}");
+}
+
 #[test]
 fn expect_100_continue_gets_100_continue_before_the_body_is_read() {
     let server = Server::start();
