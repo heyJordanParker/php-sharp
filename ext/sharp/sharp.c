@@ -1702,6 +1702,38 @@ static bool sharp_lock_compiles(const char *path, size_t root_length)
 	return true;
 }
 
+#define SHARP_WRITE_LOCK "write.lock"
+
+/* Waits while a compile of the project whose root is the first root_length bytes of path holds .sharp/write.lock, which
+ * every mago compile holds while it writes the folder, then lets go of the generation the request reads, so the request
+ * reads the one that compile published. Returns false, waiting for nothing, when no compile ever made the lock, the
+ * request ends while it waits, or the process runs inside a compile, as mago and every process it starts do, since the
+ * compile that holds the lock is its own. */
+static bool sharp_wait_for_compile(const char *path, size_t root_length)
+{
+	if (getenv(SHARP_COMPILING)) {
+		return false;
+	}
+
+	zend_string *lock = zend_strpprintf(0, "%.*s/" SHARP_COMPILED_FOLDER "/" SHARP_WRITE_LOCK, (int) root_length, path);
+	int fd = open(ZSTR_VAL(lock), O_RDONLY | O_CLOEXEC);
+
+	zend_string_release(lock);
+	while (fd >= 0 && flock(fd, LOCK_SH) != 0) {
+		if (errno != EINTR || sharp_request_ending()) {
+			close(fd);
+			fd = -1;
+		}
+	}
+	if (fd < 0) {
+		return false;
+	}
+	close(fd);
+	sharp_forget_generation(path, root_length);
+
+	return true;
+}
+
 /* The script of the process that ends a compile's process group when the process that started the compile ends first,
  * as a FrankenPHP killed mid-compile does: its stdin is a pipe only the engine writes to, which reads its end once no
  * process holds it open. It sends SIGTERM to the group, which mago passes on to the groups it started its own processes
@@ -1899,6 +1931,11 @@ static int sharp_parse(void)
 			state = sharp_check_again(&compiled, filename, source, source_length);
 		}
 		sharp_unlock_compiles();
+	}
+	/* A compile that no request started publishes the file's edit before it lets its write lock go. */
+	if (state != SHARP_CURRENT && compiled.rooted && !sharp_compiles_on_demand()
+			&& sharp_wait_for_compile(ZSTR_VAL(compiled.source), compiled.root_length)) {
+		state = sharp_check_again(&compiled, filename, source, source_length);
 	}
 	if (state != SHARP_CURRENT && compiled.rooted && Z_ISUNDEF(SHARP_G(compile_command_report))) {
 		sharp_read_report(&compiled);
