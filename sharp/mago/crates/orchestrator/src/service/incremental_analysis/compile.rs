@@ -375,10 +375,125 @@ struct CompiledFile {
     inputs: Vec<(PathId, bool)>,
     /// The file's own reads of declarations, inferred returns and sets of names, each by its place in
     /// [`CompiledFiles::reads`], in the order of its key's lists, so the next compile checks its key from these alone.
+    #[serde(with = "packed_places")]
     reads: Vec<ReadId>,
     /// The files whose bodies it read, each by its place in [`CompiledFiles::paths`], which a kept file gives
     /// [`Dependencies::follow_bodies`] while its body reads hold.
+    #[serde(with = "packed_places")]
     body_files: Vec<PathId>,
+}
+
+/// A list of places in one of the record's tables as one string of bytes, each place in LEB128, which the record
+/// decodes and encodes in one step where a list of numbers takes a step for each.
+mod packed_places {
+    use serde::Deserializer;
+    use serde::Serializer;
+    use serde::de::Error;
+    use serde::de::Visitor;
+
+    pub fn serialize<S>(places: &[u32], serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut bytes = Vec::with_capacity(places.len() * 2);
+        for &place in places {
+            let mut rest = place;
+            while rest >= 0x80 {
+                bytes.push((rest & 0x7f) as u8 | 0x80);
+                rest >>= 7;
+            }
+            bytes.push(rest as u8);
+        }
+
+        serializer.serialize_bytes(&bytes)
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Vec<u32>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserializer.deserialize_bytes(Places)
+    }
+
+    struct Places;
+
+    impl Visitor<'_> for Places {
+        type Value = Vec<u32>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("places in LEB128")
+        }
+
+        fn visit_bytes<E>(self, bytes: &[u8]) -> Result<Vec<u32>, E>
+        where
+            E: Error,
+        {
+            let mut places = Vec::with_capacity(bytes.len());
+            let (mut place, mut shift) = (0u32, 0u32);
+            for &byte in bytes {
+                if shift > 28 {
+                    return Err(E::custom("a place longer than 32 bits"));
+                }
+                place |= u32::from(byte & 0x7f) << shift;
+                if byte & 0x80 == 0 {
+                    places.push(place);
+                    (place, shift) = (0, 0);
+                } else {
+                    shift += 7;
+                }
+            }
+            if shift != 0 {
+                return Err(E::custom("a place cut short"));
+            }
+
+            Ok(places)
+        }
+
+        fn visit_byte_buf<E>(self, bytes: Vec<u8>) -> Result<Vec<u32>, E>
+        where
+            E: Error,
+        {
+            self.visit_bytes(&bytes)
+        }
+    }
+}
+
+/// Where each read of the last record's table, and each read a lowering made since, goes in the next record's table.
+struct ReadPlaces<'recorded> {
+    /// The last record's table.
+    recorded: &'recorded [RecordedRead],
+    /// The next place of each read of `recorded`, by its id there, or `ReadId::MAX` while none is placed.
+    next: Vec<ReadId>,
+    /// The id in `recorded` of each of its reads, and the next place of each read no record held, taken once a file is
+    /// lowered again.
+    named: Option<(HashMap<RecordedRead, ReadId>, HashMap<RecordedRead, ReadId>)>,
+}
+
+impl ReadPlaces<'_> {
+    /// The place in `next` of the read a kept record names by `id`, adding it once.
+    fn kept(&mut self, next: &mut CompiledFiles, id: ReadId) -> Option<ReadId> {
+        let place = self.next.get_mut(id as usize)?;
+        if *place == ReadId::MAX {
+            *place = next.push_read(*self.recorded.get(id as usize)?);
+        }
+
+        Some(*place)
+    }
+
+    /// The place in `next` of `read`, a read a lowering made, adding it once.
+    fn named(&mut self, next: &mut CompiledFiles, read: RecordedRead) -> ReadId {
+        let recorded = self.recorded;
+        let (ids, new) = self.named.get_or_insert_with(|| {
+            let ids = (0..).zip(recorded).map(|(id, read): (ReadId, _)| (*read, id)).collect();
+
+            (ids, HashMap::default())
+        });
+        if let Some(id) = ids.get(&read).copied() {
+            return self.kept(next, id).unwrap_or(ReadId::MAX);
+        }
+
+        *new.entry(read).or_insert_with(|| next.push_read(read))
+    }
 }
 
 /// What a read of [`CompiledFiles::reads`] read: a declaration through its signature, an inferred return, or a set of
@@ -479,12 +594,10 @@ impl CompiledFiles {
         }
     }
 
-    /// The place of `read` in [`Self::reads`], which `places` holds of each read placed there, adding it once.
-    fn place_read(&mut self, places: &mut HashMap<RecordedRead, ReadId>, read: RecordedRead) -> ReadId {
-        *places.entry(read).or_insert_with(|| {
-            self.reads.push(read);
-            ReadId::try_from(self.reads.len() - 1).unwrap_or(ReadId::MAX)
-        })
+    /// Adds `read` to [`Self::reads`], and gives its place there.
+    fn push_read(&mut self, read: RecordedRead) -> ReadId {
+        self.reads.push(read);
+        ReadId::try_from(self.reads.len() - 1).unwrap_or(ReadId::MAX)
     }
 
     /// Every input the compiled files of `kept` name in their headers, each once, from [`Self::paths`]: each path with
@@ -1787,13 +1900,12 @@ impl IncrementalAnalysisService {
                     let inputs = stamped(file, &paths);
                     let stamps = stamps_hash(declarations_hash, &inputs, standard_library);
                     let (unchanged, key) = (stamps == record.stamps, record.key);
-                    let bodies: HashSet<&[u8]> = record
+                    let body_files = record
                         .body_files
                         .iter()
-                        .filter_map(|place| last.paths.get(*place as usize))
-                        .map(|path| path.path.as_slice())
+                        .filter_map(|place| at(*place))
+                        .filter(|id| paths.binary_search_by_key(id, |(path, _)| *path).is_ok())
                         .collect();
-                    let body_files = body_places(&bodies, &paths);
                     let next = CompiledFile { stamps, inputs: own_inputs(&paths), body_files, ..record };
                     let bytes = match bytes {
                         None if unchanged => {
@@ -1886,38 +1998,40 @@ impl IncrementalAnalysisService {
         let mut next =
             CompiledFiles { every_file: every_file_ids, library: standard_library.clone(), ..CompiledFiles::default() };
         let mut compilations = Vec::with_capacity(made.len());
-        let mut read_places: HashMap<RecordedRead, ReadId> = HashMap::default();
+        // A kept file's reads keep their places in the last record's table, each taken to its place in the next one by its
+        // id, and only a file lowered again finds its reads by their names.
+        let mut places =
+            ReadPlaces { recorded: &recorded_reads, next: vec![ReadId::MAX; recorded_reads.len()], named: None };
         for made in made {
             let (file, compilation, record) = made?;
             // A file lowered again names the reads its analysis made, and a kept one those its record named.
             let fresh = lowered.contains_key(&file.id);
-            let place =
-                |record: &mut CompiledFile, next: &mut CompiledFiles, places: &mut HashMap<RecordedRead, ReadId>| {
-                    let read: Vec<RecordedRead> = if fresh {
-                        let mut read = Vec::new();
-                        if let Some((own, _)) = project_reads.files.get(&file.id) {
-                            for (kind, list) in [
-                                (ReadKind::Signature, &own.signatures),
-                                (ReadKind::Body, &own.bodies),
-                                (ReadKind::Listed, &own.listed),
-                            ] {
-                                read.extend(list.iter().map(|each| RecordedRead { kind, name: each.name }));
-                            }
-                        }
-                        read
-                    } else {
-                        record.reads.iter().filter_map(|id| recorded_reads.get(*id as usize)).copied().collect()
-                    };
-                    record.reads = read.into_iter().map(|read| next.place_read(places, read)).collect();
-                };
+            let place = |record: &mut CompiledFile, next: &mut CompiledFiles, places: &mut ReadPlaces<'_>| {
+                if !fresh {
+                    record.reads.retain_mut(|id| places.kept(next, *id).map(|place| *id = place).is_some());
+                    return;
+                }
+                record.reads.clear();
+                if let Some((own, _)) = project_reads.files.get(&file.id) {
+                    for (kind, list) in [
+                        (ReadKind::Signature, &own.signatures),
+                        (ReadKind::Body, &own.bodies),
+                        (ReadKind::Listed, &own.listed),
+                    ] {
+                        record
+                            .reads
+                            .extend(list.iter().map(|each| places.named(next, RecordedRead { kind, name: each.name })));
+                    }
+                }
+            };
             match record {
                 Some(Record::Accepted(mut record)) => {
-                    place(&mut record, &mut next, &mut read_places);
+                    place(&mut record, &mut next, &mut places);
                     next.files.insert(file.name.to_vec(), *record);
                 }
                 Some(Record::Refused(mut refusal)) => {
                     if let RefusedFile::Laws(record, _) = &mut refusal {
-                        place(record, &mut next, &mut read_places);
+                        place(record, &mut next, &mut places);
                     }
                     next.refused.insert(file.name.to_vec(), refusal);
                 }
@@ -2234,8 +2348,12 @@ impl IncrementalAnalysisService {
             if member.is_empty() {
                 return Some((file_id, node.signature_hash));
             }
-            let child =
-                node.children.iter().find(|child| super::member_key(&self.codebase, node.name, child) == member)?;
+            // A member's key is its name, or a method's name as its class keys it, which differs from the name in case
+            // alone, so only a child whose name matches in any case is keyed.
+            let child = node.children.iter().find(|child| {
+                child.name.as_bytes().eq_ignore_ascii_case(member.as_bytes())
+                    && super::member_key(&self.codebase, node.name, child) == member
+            })?;
 
             Some((file_id, child.signature_hash))
         })
