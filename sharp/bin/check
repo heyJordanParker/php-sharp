@@ -105,13 +105,12 @@ ci_cost() {
 def median: sort | if length % 2 == 1 then .[length / 2 | floor] else (.[length / 2 - 1] + .[length / 2]) / 2 end;
 def jobs: [.checkRuns.nodes[] | select(.name != "CI_PASSED" and .name != "LAND")];
 # A run's wall leaves out each job's wait for a runner: the latest of its jobs' completedAt less the wait_seconds of
-# its usage notice, less the run's start. A run with a job whose notice has no wait_seconds, from before #1911, has no
-# wall, so it leaves the wall history and stays in the CPU history.
+# its usage notice, less the run's start. A notice with no wait_seconds, from before #1911, records no wait, so that
+# job ends at its completedAt.
 def wall($started): [.[] | {completedAt, notice: ([.annotations.nodes[] | select(.title == "usage") | .message][0])}
   | select(.notice != null)
-  | ([.notice | capture("wait_seconds=(?<s>[0-9]+)")][0].s | if . == null then null else tonumber end) as $wait
-  | if $wait == null then null else (.completedAt | fromdate) - $wait end]
-  | if length == 0 or any(. == null) then null else max - ($started | fromdate) end;
+  | (.completedAt | fromdate) - ([.notice | capture("wait_seconds=(?<s>[0-9]+)")][0].s // 0 | tonumber)]
+  | if length == 0 then null else max - ($started | fromdate) end;
 def usages: [.[] | {name, notice: ([.annotations.nodes[] | select(.title == "usage") | .message][0])}
   | select(.notice != null)
   | {name, cpu: (.notice | capture("cpu_seconds=(?<s>[0-9]+)").s | tonumber), model: (.notice | capture(" cpu=(?<m>.*)$").m)}];
@@ -134,7 +133,7 @@ $runs[0] as $runs
 | [range(1; $runs | length) as $i | $all[$i] | wall($runs[$i].started) | select(. != null)] as $walls
 | (if $walls == [] then null else $walls | median end) as $baseline_wall
 | (if $baseline_wall == null then 0 else $wall / $baseline_wall end) as $wall_ratio
-| "Run \($runs[0].id) against \($runs | length - 1) green runs: CPU \($compared | map(.cpu) | add) s, \($cpu_ratio * 1000 | round / 1000) times their \([$compared[].baseline] | add | round) s, bar \($cpu_bar); wall \($wall) s\(if $image_build > 0 then " after \($image_build) s of image build" else "" end), \(if $baseline_wall == null then "no green run with wait_seconds yet to compare" else "\($wall_ratio * 1000 | round / 1000) times their \($baseline_wall) s over \($walls | length) runs, bar \($wall_bar)" end).",
+| "Run \($runs[0].id) against \($runs | length - 1) green runs: CPU \($compared | map(.cpu) | add) s, \($cpu_ratio * 1000 | round / 1000) times their \([$compared[].baseline] | add | round) s, bar \($cpu_bar); wall \($wall) s\(if $image_build > 0 then " after \($image_build) s of image build" else "" end), \(if $baseline_wall == null then "no green run with a usage notice to compare" else "\($wall_ratio * 1000 | round / 1000) times their \($baseline_wall) s over \($walls | length) runs, bar \($wall_bar)" end).",
   "The 5 jobs that rose most against their baselines:",
   ($compared | sort_by(-(.cpu / ([.baseline, 1] | max)))[:5][]
     | "- \(.name): \(.cpu) CPU-s, baseline \(.baseline), on \(.model)"),
