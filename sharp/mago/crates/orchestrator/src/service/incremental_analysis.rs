@@ -1139,6 +1139,10 @@ pub struct IncrementalAnalysisService {
     /// [`Self::persist`] stores.
     #[cfg(not(target_arch = "wasm32"))]
     reached_files: Option<Held<compile::ReachedFiles>>,
+    /// Each law file of the last law check, by its file, with its refusals and the files its laws reached, which hold
+    /// until the file or one of those is analyzed again.
+    #[cfg(not(target_arch = "wasm32"))]
+    checked_laws: HashMap<FileId, compile::CheckedLaw>,
     /// The findings of the too-wide members and of the unused classes the last project-wide pass made or read, which
     /// [`Self::persist`] stores.
     use_findings: Option<Held<(UseFindings, UseFindings)>>,
@@ -1243,6 +1247,8 @@ impl std::fmt::Debug for IncrementalAnalysisService {
         debug.field("reach", &self.reach.as_ref().map(|held| held.declarations));
         #[cfg(not(target_arch = "wasm32"))]
         debug.field("reached_files", &self.reached_files.as_ref().map(|held| held.declarations));
+        #[cfg(not(target_arch = "wasm32"))]
+        debug.field("checked_laws", &self.checked_laws.len());
         debug.field("use_findings", &self.use_findings.as_ref().map(|held| held.declarations));
 
         debug.finish()
@@ -1348,6 +1354,8 @@ impl IncrementalAnalysisService {
             reach: None,
             #[cfg(not(target_arch = "wasm32"))]
             reached_files: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            checked_laws: HashMap::default(),
             use_findings: None,
             library_summaries: OnceLock::new(),
             #[cfg(test)]
@@ -1482,6 +1490,7 @@ impl IncrementalAnalysisService {
         {
             self.reach = None;
             self.reached_files = None;
+            self.checked_laws.clear();
         }
         self.use_findings = None;
     }
@@ -1980,6 +1989,7 @@ impl IncrementalAnalysisService {
         {
             self.reach = None;
             self.reached_files = None;
+            self.checked_laws.clear();
         }
         *self.stored.get_mut().unwrap_or_else(PoisonError::into_inner) = stored;
         if let Some((id, references)) = references {
@@ -3077,6 +3087,8 @@ impl IncrementalAnalysisService {
         )?;
         self.analyzed_files = per_file_issues.keys().copied().collect();
         self.last_change = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        self.checked_laws.clear();
         self.take_pass_reads(pass_reads, true);
         self.class_logs.extend(class_logs);
         self.external_symbol_references =
@@ -3850,6 +3862,8 @@ impl IncrementalAnalysisService {
             self.class_logs.extend(class_logs);
             self.analyzed_files = per_file_issues.keys().copied().collect();
             self.last_change = Some(PassChange { deleted, diff: changed, modules: changed_modules });
+            #[cfg(not(target_arch = "wasm32"))]
+            self.forget_checked_laws();
             self.external_symbol_references =
                 kept_when_equal(std::mem::take(&mut self.external_symbol_references), external_symbol_references);
             self.late_symbol_references =
@@ -4240,6 +4254,8 @@ impl IncrementalAnalysisService {
         )?;
         self.analyzed_files = per_file_issues.keys().copied().collect();
         self.last_change = Some(PassChange { deleted, diff: changed, modules: changed_modules });
+        #[cfg(not(target_arch = "wasm32"))]
+        self.forget_checked_laws();
         self.take_pass_reads(pass_reads, files_to_skip.is_empty());
         self.class_logs.extend(class_logs);
         self.external_symbol_references =
@@ -7340,6 +7356,57 @@ mod tests {
         assert_eq!(impure_laws(&service), Vec::<String>::new());
         assert_eq!(service.analyzed_files, HashSet::from_iter([order_id]));
         assert_matches_full(&service, &db, "Order.price returns 1 again");
+    }
+
+    /// A law check after an edit checks only the laws whose reach the edit analyzed again: an edit no law reaches keeps
+    /// the last check's refusals with no walk of the reach, and an edit a law reaches gives the refusal a service that
+    /// analyzed from scratch gives.
+    #[test]
+    fn a_law_check_after_an_edit_checks_only_the_laws_it_reaches() {
+        let order =
+            |price: &str| format!("namespace App;\n\npublic class Order\n{{\n    public int price() => {price};\n}}\n");
+        let other =
+            |value: &str| format!("namespace App;\n\npublic class Other\n{{\n    public int value() => {value};\n}}\n");
+        let cart = "namespace App;\n\npublic class Cart\n{\n    public Cart(private Order order) { }\n\n    public int total() => this.order.price();\n\n    law totaled(Cart cart) => cart.total() > 0;\n}\n";
+        let order_id = FileId::new(b"src/Order.sharp");
+        let other_id = FileId::new(b"src/Other.sharp");
+        let mut db = make_database(vec![
+            ("src/Order.sharp", order("1").as_str()),
+            ("src/Cart.sharp", cart),
+            ("src/Other.sharp", other("1").as_str()),
+        ]);
+        let refusals = |service: &mut IncrementalAnalysisService| {
+            let mut messages: Vec<String> = service
+                .law_refusals()
+                .expect("the laws are checked")
+                .into_values()
+                .flatten()
+                .map(|issue| issue.message)
+                .collect();
+            messages.sort_unstable();
+            messages
+        };
+        let walks =
+            |service: &IncrementalAnalysisService| service.reach_walks.load(std::sync::atomic::Ordering::Relaxed);
+
+        let mut service = make_watch_service(&db);
+        service.analyze().expect("Initial analysis failed.");
+        let first = refusals(&mut service);
+
+        db.update(other_id, Cow::Owned(other("2").into_bytes()));
+        service.update_database(db.read_only());
+        service.analyze_incremental(Some(&[other_id])).expect("Incremental analysis failed.");
+        assert_eq!(refusals(&mut service), first);
+        assert_eq!(walks(&service), 1, "the law checks' walks of the reach");
+
+        db.update(order_id, Cow::Owned(order("\"one\"").into_bytes()));
+        service.update_database(db.read_only());
+        service.analyze_incremental(Some(&[order_id])).expect("Incremental analysis failed.");
+        let mut fresh = make_watch_service(&db);
+        fresh.analyze().expect("Fresh analysis failed.");
+        let from_scratch = refusals(&mut fresh);
+        assert_ne!(from_scratch, first, "the edit gives the law a refusal");
+        assert_eq!(refusals(&mut service), from_scratch);
     }
 
     /// A member named by an expression, as `this.payments.{"fee"}`, is a parse refusal, so its read reaches no member of
