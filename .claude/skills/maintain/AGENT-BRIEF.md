@@ -8,14 +8,13 @@ An agent brief is the comment the maintainer posts on an issue when it moves to 
 A builder builds once when the brief holds every design call. A design question found after the build costs a whole round of builds and tests. When one comes back, its facts are checked with the maintainer's own commands and the design is derived again from the problem, from first principles: the language owner, 11-29, "I don't care what options builders give you. YOU own this. YOU come up with options from first principles." It copies its system's one precedent from `precedents.md`, never a second system's (12-03), and names none in the repository. A design that changes what a value costs in memory or time names the profile it rests on, the allocation sites or the steps, and one with no profile goes out as a research brief that takes it: on 11-30 #827's call targets went through three shapes, each reasoned from the types, and each raised the peak more than the last.
 
 ### The brief names every file the change touches
-The maintainer read the code the change reaches, so the brief lists each file it edits, adds or deletes. That list is the builder's lane, and the maintainer keeps lanes from overlapping. A brief that deletes, renames or changes the signature of a name lists every file `git grep -w <name> origin/master` finds, since on 11-29 three briefs (#1147, #1242, #1245) sent their builders back for files that search would have listed. A design that replaces a value or a function first lists, read that turn, everything the old one carries: each input a hash or record folds in, and each caller of what it returns. On 12-01 four cuts in a row each dropped one, and each builder stopped on it: #903's every-file inputs and then its standard library, folded into one hash, and #1381's `STATE` codebase, built by the function cut 6 deleted (retro 18:4xZ). Each function a brief has the change call, and each build or test step it has the change run in, is read with its callers that turn: #1533's brief named a program path only PHP's own script reaches and a build script no CI job runs (12-03). A brief written before the last release is read against the code again before its dispatch, and its files and design are corrected by a `Brief update:` first.
+The maintainer read the code the change reaches, so the brief lists each file it edits, adds or deletes. That list is the builder's lane. A brief that deletes, renames or changes the signature of a name lists every file `git grep -w <name> origin/master` finds, since on 11-29 three briefs (#1147, #1242, #1245) sent their builders back for files that search would have listed. A design that replaces a value or a function first lists, read that turn, everything the old one carries: each input a hash or record folds in, and each caller of what it returns. On 12-01 four cuts in a row each dropped one, and each builder stopped on it: #903's every-file inputs and then its standard library, folded into one hash, and #1381's `STATE` codebase, built by the function cut 6 deleted (retro 18:4xZ). Each function a brief has the change call, and each build or test step it has the change run in, is read with its callers that turn: #1533's brief named a program path only PHP's own script reaches and a build script no CI job runs (12-03). A brief written before the last release is read against the code again before its dispatch, and its files and design are corrected by a `Brief update:` first.
 
 ### Durability over precision
 The issue may wait days while the code changes. Name types, signatures, commands and messages. Never name line numbers.
 
 ### Behavioral acceptance criteria
-Each criterion is a command and what it prints, or a program and what it gives, and each one can be checked on its own. A criterion names the one test that proves the change, never a suite, since CI runs every suite on the tree that lands. Each PHP# line in the brief compiles with the released `mago`, but the lines the change itself makes compile.
-
+Each criterion is a command and what it prints, or a program and what it gives, and each one can be checked on its own. A criterion names the one test that proves the change, never a suite, since CI runs every suite on the tree that lands.
 ### New syntax or meaning reaches the spec only as the language owner approved it
 For new syntax or a new meaning, the brief copies the approved program from the rulings record as the spec's examples, and the spec text around them describes those lines. A rule the change seems to need beyond them goes to the language owner as a proposal first. A standard library member's spec text and examples are the maintainer's design, and the brief quotes each sentence and example it changes, with its new words.
 
@@ -59,11 +58,13 @@ What it does after the change, with its edge cases and error messages.
 **Files it changes:**
 - `path/to/file.rs`: what changes in it
 
+**Overlap:** (an open pull request holds a file) `#<pr>`, and whether this lane builds on its branch or merges after it
+
 **Acceptance criteria:**
 - [ ] `<test name>` fails before the fix and passes after it
 - [ ] <command> prints <output>
 - [ ] `CARGO_BUILD_WARNINGS=deny cargo clippy --keep-going` and `cargo fmt --check` pass on the crates it touches, and CI runs every suite
-- [ ] (a change users run) the pull request's `## Changelog` section says what works now and quotes what the last release did instead; a change no user runs, as CI, tests, benchmark counts or docs, has no such section, so it cuts no release, as release-please releases only a feat or a fix (v0.8.100 and v0.8.101 each released only "No change for users" entries, 11-29)
+- [ ] (a change users run) the pull request's `## Changelog` section says what works now and quotes what the last release did instead; a change no user runs, as CI, tests, benchmark counts or docs, has no such section, so it cuts no release
 
 **Out of scope:**
 - what this issue does not change
