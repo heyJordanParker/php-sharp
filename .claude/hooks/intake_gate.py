@@ -354,9 +354,12 @@ def require_nothing_unowned(issue: str) -> None:
     issue no builder holds: on 12-06 the server's last issues and two shipped fixes sat up to 4 h while 40 of 72 log
     lines were speed work (retro 10:3xZ, finding 1; the language owner: "feature lanes & blocking work for other agents
     being delayed by stupid shit is absurd")."""
-    title = subprocess.run(["gh", "issue", "view", issue, "--repo", "heyJordanParker/php-sharp", "--json", "title",
-                            "--jq", ".title"], capture_output=True, text=True, timeout=30).stdout
-    if not title.startswith("Speed:"):
+    # A `Speed:` issue labelled `server`, `bug` or `blocking` is itself work the check protects, as the server's own
+    # request cost (#1515), so it goes through.
+    found = json.loads(subprocess.run(["gh", "issue", "view", issue, "--repo", "heyJordanParker/php-sharp", "--json",
+                                       "title,labels"], capture_output=True, text=True, timeout=30).stdout or "{}")
+    labels = {label["name"] for label in found.get("labels", [])}
+    if not found.get("title", "").startswith("Speed:") or labels & {"server", "bug", "blocking"}:
         return
     held = subprocess.run([sys.executable, str(Path(__file__).with_name("maintain_tick.py")), "unowned"],
                           capture_output=True, text=True, timeout=60).stdout.strip()
