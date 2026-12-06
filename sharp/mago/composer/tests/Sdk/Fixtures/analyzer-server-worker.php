@@ -27,6 +27,8 @@ use Mago\Sdk\Analyzer\PropertyTypeProviderContext;
 use Mago\Sdk\Analyzer\ReferenceOrigin;
 use Mago\Sdk\Analyzer\ReturnTypeProviderContext;
 use Mago\Sdk\Analyzer\Type;
+use Mago\Sdk\Analyzer\Type\FunctionLikeIdentifier;
+use Mago\Sdk\Analyzer\Type\FunctionLikeKind;
 use Mago\Sdk\Analyzer\Type\TypeFlags;
 use Mago\Sdk\Extension;
 use Mago\Sdk\Reporting\Issue;
@@ -211,7 +213,8 @@ final class ServerReadsPlugin implements Plugin, AfterFileAnalysisHook
         $read = strpos($contents, 'reads: ');
         $listing = strpos($contents, 'lists: classes');
         $comparison = strpos($contents, 'compares: ');
-        if ($read === false && $listing === false && $comparison === false) {
+        $call = strpos($contents, 'calls: ');
+        if ($read === false && $listing === false && $comparison === false && $call === false) {
             return;
         }
 
@@ -238,6 +241,26 @@ final class ServerReadsPlugin implements Plugin, AfterFileAnalysisHook
                 'read',
                 Issue::at(
                     "Run {$this->runs}: `{$class}::{$method}` is {$visibility}.{$notes}",
+                    new SourceLocation($context->analysis->file, new Span($start, $end)),
+                ),
+            );
+        }
+
+        if ($call !== false) {
+            $start = $call + strlen('calls: ');
+            $end = $start + strcspn($contents, " \t\n\v\f\r", $start);
+            [$class, $method] = explode('::', substr($contents, $start, $end - $start));
+            $metadata = $context->codebase->getFunctionLike(new FunctionLikeIdentifier(
+                FunctionLikeKind::Method,
+                $method,
+                $class,
+            ));
+            $found = $metadata === null ? 'missing' : 'found';
+            $context->report(
+                Level::Warning,
+                'call',
+                Issue::at(
+                    "Run {$this->runs}: `{$class}::{$method}` is {$found}.",
                     new SourceLocation($context->analysis->file, new Span($start, $end)),
                 ),
             );

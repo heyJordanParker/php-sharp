@@ -408,9 +408,9 @@ final class Codebase
             match ($identifier->kind) {
                 FunctionLikeKind::Function_ => $this->reads?->record(Protocol::GET_FUNCTIONS, 0, $identifier->name),
                 FunctionLikeKind::Method => $this->reads?->record(
-                    Protocol::GET_CLASS_LIKES,
+                    Protocol::GET_METHODS,
                     0,
-                    $identifier->class ?? '',
+                    ($identifier->class ?? '') . "\0" . $identifier->name,
                 ),
                 FunctionLikeKind::Closure => null,
             };
