@@ -995,8 +995,8 @@ fn a_class_an_enum_or_a_module_with_a_law_lowers_to_the_nodes_it_lowers_to_witho
     }
 }
 
-/// Spec section 32: a module file returns its bindings, after its classes, as the table `Sharp\Container` reads. Each
-/// row is a module's bindings and the binding the table holds for them, as php-src builds the PHP each comment shows.
+/// Spec section 32: a module class's `bindings()` returns its bindings, as the table `Sharp\Container` reads. Each row
+/// is a module's bindings and the binding the table holds for them, as php-src builds the PHP each comment shows.
 #[test]
 fn a_module_returns_each_binding_as_its_namespace_service_class_lifetime_and_value() {
     let library = [
@@ -1132,8 +1132,9 @@ fn the_standard_library_module_names_its_own_namespace_as_any_module_does() {
 /// bindings, so each binding's lambda, and each lambda in it, is code of the module's namespace, as a method of any of
 /// its classes is. A base module's class is its namespace's `Module`, an environment module's `Module«Production»`, and
 /// a test module's `Module«CheckoutTest»`, after the class its file declares, so no class of a program shares its
-/// name. The file returns what `bindings()` gives, and a test file hands it to the container for its class. Each row is
-/// a module file, its code, its class and the statement the file ends with.
+/// name. The container loads a base or an environment module's class and calls `bindings()`, so its file returns
+/// nothing, spec section 27, and a test file hands what `bindings()` gives to the container for its class. Each row is
+/// a module file, its code, its class and the call the file ends with, if any.
 #[test]
 fn a_module_file_declares_its_module_class_whose_bindings_method_returns_its_table() {
     let library = [
@@ -1153,22 +1154,14 @@ fn a_module_file_declares_its_module_class_whose_bindings_method_returns_its_tab
             "namespace App.Shop;\n\nimport App.Mail.Mailer;\nimport App.Mail.SmtpMailer;\nimport PHPUnit.Framework.TestCase;\n\nmodule{header}\n{{\n    singleton Mailer = SmtpMailer;\n}}\n{test}"
         )
     };
-    let returned =
-        |class: &str| format!("RETURN\n  STATIC_CALL\n    ZVAL {class:?}\n    ZVAL \"bindings\"\n    ARG_LIST\n");
-
     for (path, code, class, last) in [
-        ("app/Shop/Module.sharp", module("", ""), "Module", returned("App\\Shop\\Module")),
-        (
-            "app/Shop/Module.Production.sharp",
-            module(" : App.Shop", ""),
-            "Module«Production»",
-            returned("App\\Shop\\Module«Production»"),
-        ),
+        ("app/Shop/Module.sharp", module("", ""), "Module", None),
+        ("app/Shop/Module.Production.sharp", module(" : App.Shop", ""), "Module«Production»", None),
         (
             "tests/Shop/CheckoutTest.sharp",
             module(" : App.Shop", "\npublic class CheckoutTest : TestCase\n{\n}\n"),
             "Module«CheckoutTest»",
-            indoc! {r#"
+            Some(indoc! {r#"
                 CALL
                   ZVAL "Sharp\\Internal\\testModule"
                   ARG_LIST
@@ -1177,8 +1170,7 @@ fn a_module_file_declares_its_module_class_whose_bindings_method_returns_its_tab
                       ZVAL "App\\Shop\\Module«CheckoutTest»"
                       ZVAL "bindings"
                       ARG_LIST
-            "#}
-            .to_owned(),
+            "#}),
         ),
     ] {
         let library: Vec<(&str, &str)> = library.iter().filter(|(other, _)| *other != path).copied().collect();
@@ -1222,7 +1214,17 @@ fn a_module_file_declares_its_module_class_whose_bindings_method_returns_its_tab
         assert_eq!(lowered.render(declared), expected.replace("{class}", class), "{path}");
         let root = lowered.root();
         let statements = lowered.nodes()[root as usize].child_count;
-        assert_eq!(lowered.render(lowered.child(root, statements - 1)), last, "{path}");
+        let final_statement = lowered.child(root, statements - 1);
+        match last {
+            Some(call) => assert_eq!(lowered.render(final_statement), call, "{path}"),
+            None => assert_eq!(final_statement, declared, "{path} ends with its module's class"),
+        }
+        assert!(
+            (0..statements)
+                .map(|index| lowered.child(root, index))
+                .all(|statement| lowered.nodes()[statement as usize].kind != sharp_kind::SHARP_AST_RETURN),
+            "{path} returns nothing"
+        );
     }
 }
 
