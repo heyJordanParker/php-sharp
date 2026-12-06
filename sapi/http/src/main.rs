@@ -49,9 +49,6 @@ use tokio::net::TcpStream;
 use tokio::sync::Notify;
 use tokio::sync::mpsc::{Receiver, Sender};
 
-// libphp calls ext/sharp's Rust functions, which this rlib holds.
-use sharp as _;
-
 /// How long a transfer may run below its data rate as it starts, Kestrel's `MinDataRate` grace period.
 const DATA_RATE_GRACE: Duration = Duration::from_secs(5);
 
@@ -1606,14 +1603,18 @@ fn main() -> ExitCode {
     let compiled = unsafe { CStr::from_ptr(http_compiled_folder()) };
     let generations = Path::new(OsStr::from_bytes(compiled.to_bytes())).join("generations");
     let running = newest_build(&generations);
-    let path = running.as_ref().map_or_else(|| generations.clone(), |(number, _)| generations.join(number.to_string()));
-    let path = path.join("server.json");
-    let read = std::fs::read(&path).map_err(|error| error.to_string());
+    let newest =
+        running.as_ref().map_or_else(|| generations.clone(), |(number, _)| generations.join(number.to_string()));
+    let read = match sharp::generation_file(&newest, Path::new("server.json")) {
+        Ok(Some(bytes)) => Ok(bytes),
+        Ok(None) => Err("the generation holds no such file".to_owned()),
+        Err(error) => Err(error.to_string()),
+    };
     let settings =
         match read.and_then(|bytes| serde_json::from_slice::<Settings>(&bytes).map_err(|error| error.to_string())) {
             Ok(settings) => SETTINGS.get_or_init(|| settings),
             Err(error) => {
-                eprintln!("php-http: {}: {error}: run vendor/bin/mago compile", path.display());
+                eprintln!("php-http: {}: server.json: {error}: run vendor/bin/mago compile", newest.display());
                 return ExitCode::FAILURE;
             }
         };
