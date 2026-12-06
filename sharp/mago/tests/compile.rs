@@ -4942,6 +4942,33 @@ fn a_compile_of_the_standard_library_s_package_with_nothing_to_do_succeeds() {
     compile_succeeds(root);
 }
 
+/// An edit that narrows a struct's constructor parameter refuses the unchanged file whose attribute still passes the old
+/// type, as a compile with no `.sharp` folder does.
+#[test]
+fn an_edit_to_a_struct_constructor_refuses_a_file_that_calls_it() {
+    let settings = |style: &str| {
+        format!("namespace App;\n\ninternal struct Settings\n{{\n    internal Settings(internal {style}? style {{ get; }} = null,) {{ }}\n}}\n")
+    };
+    let directory = library_project(&[
+        ("app/Settings.sharp", &settings("string")),
+        ("app/Style.sharp", "namespace App;\n\ninternal enum Style : string\n{\n    case Plain = \"plain\";\n    case Glass = \"glass\";\n}\n"),
+        (
+            "app/Look.sharp",
+            "namespace App;\n\n[Attribute(Attribute.TARGET_CLASS)]\ninternal final class Look\n{\n    internal Look(internal Settings? settings { get; } = null) { }\n}\n",
+        ),
+        ("app/Card.sharp", "namespace App;\n\n[Look(settings: new Settings(style: \"glass\"))]\npublic final class Card\n{\n}\n"),
+    ]);
+    let root = directory.path();
+    compile_succeeds(root);
+    write(root, "app/Settings.sharp", &settings("Style"));
+
+    let edited = compile(root);
+
+    let printed = printed(&edited);
+    assert!(!edited.status.success(), "{printed}");
+    assert!(printed.contains("invalid-argument") && printed.contains("app/Card.sharp"), "{printed}");
+}
+
 /// Spec section 32: a program's services come from the modules of its namespace and of each namespace above it,
 /// wherever its file is, so an edit to `app/Module.sharp` writes again the compiled program of `App.Testing.Lib` under
 /// `tests/lib`, and a file added beside the module writes no other compiled file again.
