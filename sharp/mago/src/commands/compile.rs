@@ -1657,6 +1657,7 @@ fn holds_compiled(
         let mut intact = host_intact(&generation, root, folder, sources, &record.outputs, verdicts);
 
         every_input_but_the_sources_is_current(record, configuration, root, verdicts, stamps)
+            && the_listings_are_current(record, root, stamps)
             && database.files().filter(|file| files.contains(&file.id) && is_lowered(file)).all(|file| {
                 let name = String::from_utf8_lossy(&file.name);
 
@@ -2773,7 +2774,7 @@ fn compiled(
         .is_some_and(|record| every_input_but_the_sources_is_current(record, configuration, &root, &verdicts, &stamps));
     if all_but_the_sources
         && let Some(record) = last.as_mut()
-        && the_sources_are_current(record, &root, &sources)
+        && the_sources_are_current(record, &root, &sources, &stamps)
         && let Some(database) = record.outcome.report_database(&root)?
     {
         if writing.is_some() {
@@ -3843,7 +3844,7 @@ fn every_input_is_current(
     stamps: &unit::Stamps,
 ) -> bool {
     every_input_but_the_sources_is_current(record, configuration, root, verdicts, stamps)
-        && the_sources_are_current(record, root, sources)
+        && the_sources_are_current(record, root, sources, stamps)
 }
 
 /// Whether `record` stands for a compile of the project at `root` with `configuration` now in all but its source
@@ -3867,22 +3868,49 @@ fn every_input_but_the_sources_is_current(
             let path = output_path(root, &generation, name);
             is_unchanged(&path, Some(output), verdicts) || hashes_as(&path, &output.1)
         })
-        && record.inputs.par_iter().all(|(path, size, hash)| match stamps.stamp(path.as_bytes()) {
-            Ok(Some(input)) => (input.size, input.hash) == (*size, *hash),
-            // On a disk that ignores case, the loader reads a file whose name differs only in case.
-            Ok(None) => (*size, *hash) == (0, [0; 16]) && !root.join(path).exists(),
-            Err(_) => false,
-        })
+        && record
+            .inputs
+            .par_iter()
+            .filter(|(path, ..)| !path.ends_with(unit::SOURCE_LISTING))
+            .all(|input| input_is_current(root, stamps, input))
 }
 
-/// Whether `record` holds the source files `sources` of the project at `root`, and no other, each unchanged, as
-/// [`every_input_is_current`] checks them.
-fn the_sources_are_current(record: &Record, root: &Path, sources: &BTreeMap<String, Found>) -> bool {
+/// Whether each folder listing among `record`'s inputs, which a source file joining or leaving its folder changes, has
+/// the stamp in the run's `stamps` that it holds, as [`every_input_is_current`] checks them. A listing belongs with the
+/// source files, so a compile whose sources changed restores the analysis its last compile left.
+fn the_listings_are_current(record: &Record, root: &Path, stamps: &unit::Stamps) -> bool {
+    record
+        .inputs
+        .par_iter()
+        .filter(|(path, ..)| path.ends_with(unit::SOURCE_LISTING))
+        .all(|input| input_is_current(root, stamps, input))
+}
+
+/// Whether the recorded input `(path, size, hash)` of the project at `root` has that stamp in the run's `stamps`.
+fn input_is_current(root: &Path, stamps: &unit::Stamps, (path, size, hash): &Stamp) -> bool {
+    match stamps.stamp(path.as_bytes()) {
+        Ok(Some(input)) => (input.size, input.hash) == (*size, *hash),
+        // On a disk that ignores case, the loader reads a file whose name differs only in case.
+        Ok(None) => (*size, *hash) == (0, [0; 16]) && !root.join(path).exists(),
+        Err(_) => false,
+    }
+}
+
+/// Whether `record` holds the source files `sources` of the project at `root`, and no other, each unchanged, and each
+/// folder listing among its inputs with the stamp in the run's `stamps` that it holds, as [`every_input_is_current`]
+/// checks them.
+fn the_sources_are_current(
+    record: &Record,
+    root: &Path,
+    sources: &BTreeMap<String, Found>,
+    stamps: &unit::Stamps,
+) -> bool {
     let found: Vec<(&String, &Found)> =
         sources.iter().filter(|(name, _)| !record.outputs.contains_key(name.as_str())).collect();
 
     found.len() == record.files.len()
         && found.iter().all(|(name, found)| the_source_is_current(record, root, name, found))
+        && the_listings_are_current(record, root, stamps)
 }
 
 /// Whether `record` holds the source file `name` of the project at `root`, which the run found as `found`, at the same
