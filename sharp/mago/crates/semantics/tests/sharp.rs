@@ -6530,12 +6530,7 @@ fn an_enum_declares_type_parameters_without_a_backing_type() {
             "enum Outcome<T, TFailure : Failure>\n{\n    case Done(T value);\n    case Failed(TFailure failure);\n    case Waiting;\n}\n",
             None,
         ),
-        (
-            "enum Covariant<out T>\n{\n    case Some(T value);\n}\n",
-            Some(
-                "3:16 An enum's type parameter takes no `out`: only a class or an interface declares variance, so remove it.",
-            ),
-        ),
+        ("enum Covariant<out T>\n{\n    case Some(T value);\n}\n", None),
         (
             "enum Backed<T> : string\n{\n    case Pro = \"pro\";\n}\n",
             Some("3:12 A backed enum declares no type parameters."),

@@ -207,8 +207,8 @@ const ANY: &[u8] = b"Any";
 /// - Type parameters, as spec section 11 declares them: on a class, an interface and a method, as in
 ///   `<out TItem : DatabaseEntity & Shareable, TKey>`. A name is `T`, or `T` and an uppercase ASCII letter, as in
 ///   `TItem`, and any other name is an error, as C# names them. A list that declares a name twice is an error. `in` and
-///   `out` on a method's type parameter are errors, because only a class or an interface declares variance, spec
-///   section 11.1. A bound is `Object`, `Equatable`, a class or an interface, a generic class type, as in
+///   `out` on a method's type parameter are errors, because only a class, an interface or an enum declares variance,
+///   spec section 11.1. A bound is `Object`, `Equatable`, a class or an interface, a generic class type, as in
 ///   `Comparable<TItem>`, several of them but `Object` joined with `&`, or another type parameter alone, as in
 ///   `<TSub : T>`, and any other bound is an error. A type parameter is in scope in its class's or interface's
 ///   whole declaration, its header included, and in its method's signature and body, as the binder decides. A
@@ -5429,8 +5429,8 @@ fn report_static_member_use(span: Span, refusal: String, context: &mut Context<'
 
 /// Reports each type parameter of a list whose name is not `T`, or `T` and an uppercase letter, as C# names them, a
 /// name the list declares twice, a bound that leads back to its type parameter, as C# refuses a circular constraint
-/// (CS0454), and `in` or `out` on a method's or an enum's, because only a class or an interface declares variance,
-/// spec section 11.1.
+/// (CS0454), and `in` or `out` on a method's, a signature's or an extension block's, because only a class, an interface
+/// or an enum declares variance, spec section 11.1.
 fn check_type_parameters(list: &TypeParameterList, place: Place, context: &mut Context<'_, '_, '_>) {
     for (index, parameter) in list.parameters.iter().enumerate() {
         let name = parameter.name.value;
@@ -5467,12 +5467,11 @@ fn check_type_parameters(list: &TypeParameterList, place: Place, context: &mut C
             );
         }
 
-        if matches!(place, Place::Method | Place::Signature | Place::Extension | Place::Enum)
+        if matches!(place, Place::Method | Place::Signature | Place::Extension)
             && let Some(variance) = parameter.variance
         {
             let owner = match place {
                 Place::Extension => "An extension block's",
-                Place::Enum => "An enum's",
                 _ => "A method's",
             };
             context.report(
