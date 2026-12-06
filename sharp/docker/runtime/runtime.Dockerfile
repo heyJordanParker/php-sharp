@@ -315,6 +315,8 @@ FROM php-base AS http
 
 COPY sapi/http /usr/src/php-sharp/sapi/http
 COPY ext/sharp /usr/src/php-sharp/ext/sharp
+COPY sharp/mago/Cargo.toml /usr/src/php-sharp/sharp/mago/Cargo.toml
+COPY sharp/mago/crates/objects /usr/src/php-sharp/sharp/mago/crates/objects
 COPY rust-toolchain.toml /usr/src/php-sharp/rust-toolchain.toml
 WORKDIR /usr/src/php-sharp/sapi/http
 RUN set -eux; \

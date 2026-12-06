@@ -21,14 +21,17 @@ const LIBRARY_MODULE = [
     'Data/Notification', 'Data/PostgresDatabase', 'Data/DatabaseConnection',
 ];
 
-// The standard library as a release installs it in the package folder $library, by path: its sources, and the codex
-// and compiled files sharp/bin/build-mago compiles into sharp/composer/.sharp, which a project's compile and the engine
-// read in place of the sources.
+// The standard library as a release installs it in the package folder $library, by path: its sources, and the codex,
+// the store and the newest generation, as the first, that sharp/bin/build-mago compiles into sharp/composer/.sharp,
+// which a project's compile and the engine read in place of the sources.
 function standard_library(string $library): array
 {
     $package = dirname(__DIR__, 3) . '/sharp/composer';
-    $files = ["$library/.sharp/library.codex" => file_get_contents("$package/.sharp/library.codex")];
-    foreach (['library', '.sharp/generations/1/library'] as $folder) {
+    $files = [
+        "$library/.sharp/library.codex" => file_get_contents("$package/.sharp/library.codex"),
+        "$library/.sharp/generations/1" => file_get_contents(newest_generation($package)),
+    ];
+    foreach (['library', '.sharp/objects'] as $folder) {
         $found = new RecursiveIteratorIterator(new RecursiveDirectoryIterator("$package/$folder", FilesystemIterator::SKIP_DOTS));
         foreach ($found as $file) {
             $files["$library/" . substr($file->getPathname(), strlen("$package/"))] = file_get_contents($file->getPathname());
@@ -158,7 +161,7 @@ function compile_project(string $name, array $files): string
 // sharp.compile_command, since mago prints GitHub's annotations instead under GitHub Actions.
 putenv('MAGO_REPORTING_FORMAT=emacs');
 
-// The folder of the newest generation of the project at $root, which every reader reads: the entry of its
+// The ref of the newest generation of the project at $root, which every reader reads: the entry of its
 // .sharp/generations folder with the highest number.
 function newest_generation(string $root): string
 {
@@ -189,16 +192,19 @@ function remove_project(string $root): void
     rmdir($root);
 }
 
-function overwrite(string $file, int $offset, string $bytes): void
+// Publishes a generation of the project at $root from its newest one, with $bytes at $offset of its file at $path.
+function overwrite(string $root, string $path, int $offset, string $bytes): void
 {
-    file_put_contents($file, substr_replace(file_get_contents($file), $bytes, $offset, strlen($bytes)));
+    $file = zend_test_sharp_generation_read($root, $path);
+    zend_test_sharp_generation_write($root, $path, substr_replace($file, $bytes, $offset, strlen($bytes)));
 }
 
-// Writes the hash of a compiled file's sections, every byte after its 160-byte header, into the header's
-// sections_hash at 124, as mago writes it, so the engine reads a tree a test changed past that check.
-function rehash_sections(string $file): void
+// Writes the hash of the sections of the compiled file at $path of the project at $root, every byte after its 160-byte
+// header, into the header's sections_hash at 124, as mago writes it, so the engine reads a tree a test changed past
+// that check.
+function rehash_sections(string $root, string $path): void
 {
-    overwrite($file, 124, hash('xxh128', substr(file_get_contents($file), 160), true));
+    overwrite($root, $path, 124, hash('xxh128', substr(zend_test_sharp_generation_read($root, $path), 160), true));
 }
 
 // The paths load in one process of their own, without opcache, so a class an earlier load declared or cached is not

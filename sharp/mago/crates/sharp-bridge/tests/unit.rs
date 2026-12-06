@@ -12,6 +12,7 @@
 use crate::common;
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::fs;
 use std::mem::align_of;
@@ -27,6 +28,12 @@ use mago_database::error::IOAction;
 use mago_database::file::File;
 use mago_database::file::FileType;
 use mago_database::process;
+use mago_objects::Kind;
+use mago_objects::ObjectId;
+use mago_objects::Objects;
+use mago_objects::Tree;
+use mago_objects::read_ref;
+use mago_objects::write_ref;
 use mago_sharp_bridge::SHARP_UNIT_ABI;
 use mago_sharp_bridge::Unit;
 use mago_sharp_bridge::lower;
@@ -513,6 +520,36 @@ fn newest_generation(root: &Path) -> PathBuf {
     unit::newest_generation(&root.join(".sharp"))
 }
 
+/// Publishes the next generation of the `.sharp` folder of `root`, holding `files` by their paths under it, as `mago
+/// compile` publishes one: each file a blob and each folder a tree of the folder's store, and a new ref that names the
+/// root tree.
+fn publish(root: &Path, files: &[(&str, Vec<u8>)]) {
+    fn tree_of(objects: &Objects, files: &[(&str, &[u8])]) -> ObjectId {
+        let mut tree = Tree::new();
+        let mut folders: BTreeMap<&str, Vec<(&str, &[u8])>> = BTreeMap::new();
+        for (path, bytes) in files {
+            match path.split_once('/') {
+                Some((folder, rest)) => folders.entry(folder).or_default().push((rest, bytes)),
+                None => tree.insert(*path, Kind::Blob, objects.write_blob(bytes).unwrap()),
+            }
+        }
+        for (folder, files) in folders {
+            tree.insert(folder, Kind::Tree, tree_of(objects, &files));
+        }
+        objects.write_tree(&tree).unwrap()
+    }
+    let files: Vec<(&str, &[u8])> = files.iter().map(|(path, bytes)| (*path, bytes.as_slice())).collect();
+    let root_tree = tree_of(&Objects::at(root.join(".sharp/objects")), &files);
+    let newest = newest_generation(root);
+    let next = match read_ref(&newest) {
+        Some(_) => newest
+            .with_file_name((newest.file_name().unwrap().to_str().unwrap().parse::<u64>().unwrap() + 1).to_string()),
+        None => newest,
+    };
+    fs::create_dir_all(next.parent().unwrap()).unwrap();
+    write_ref(&next, root_tree).unwrap();
+}
+
 #[test]
 fn compiled_path_mirrors_the_real_source_path_under_the_newest_generation() {
     let directory = tempfile::tempdir().unwrap();
@@ -680,9 +717,8 @@ fn a_declaration_input_is_current_while_the_compiled_file_of_its_import_names_it
     write(&root, "app/Report.sharp", SOURCE);
     write(&root, "app/Money.sharp", money);
     let declarations = |hash: [u8; 16]| {
-        let compiled = newest_generation(&root).join("app/Money.sharpc");
-        fs::create_dir_all(compiled.parent().unwrap()).unwrap();
-        fs::write(compiled, encode(&lowered(SOURCE), SOURCE.as_bytes(), KEY, hash, &[], CHECKER, &library())).unwrap();
+        let compiled = encode(&lowered(SOURCE), SOURCE.as_bytes(), KEY, hash, &[], CHECKER, &library());
+        publish(&root, &[("app/Money.sharpc", compiled)]);
     };
     declarations([5; 16]);
     let mut imported = stamp(&root, b"app/Money.sharp").unwrap().unwrap();
@@ -707,7 +743,7 @@ fn a_declaration_input_is_current_while_the_compiled_file_of_its_import_names_it
         "the import's compiled file names other declarations"
     );
 
-    fs::remove_file(newest_generation(&root).join("app/Money.sharpc")).unwrap();
+    publish(&root, &[]);
     assert!(
         inputs_changed(&Stamps::new(&root), &unit::inputs(&bytes).unwrap()).unwrap(),
         "an import with no compiled file is no current import"
@@ -719,6 +755,44 @@ fn a_declaration_input_is_current_while_the_compiled_file_of_its_import_names_it
         inputs_changed(&Stamps::new(&root), &unit::inputs(&bytes).unwrap()).unwrap(),
         "an import that is gone declares nothing"
     );
+}
+
+/// A body edit of one file publishes a generation where only that file's compiled file changed, so every other file's
+/// compiled file names the declarations it named before, read through the newest generation's ref.
+#[test]
+fn a_body_edit_of_one_file_leaves_every_other_file_s_declarations_as_they_were() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let names: Vec<String> = (0..20).map(|n| format!("app/Shop/Item{n}")).collect();
+    for name in &names {
+        write(&root, &format!("{name}.sharp"), SOURCE);
+    }
+    let compiled = |name: &str, body: &str| {
+        let source = SOURCE.replace("weekly", body);
+        let declarations = source_hash(name.as_bytes());
+        (
+            format!("{name}.sharpc"),
+            encode(&lowered(&source), source.as_bytes(), KEY, declarations, &[], CHECKER, &library()),
+        )
+    };
+    let generation = |edited: &str| -> Vec<(String, Vec<u8>)> {
+        names.iter().map(|name| compiled(name, if name == "app/Shop/Item7" { edited } else { "weekly" })).collect()
+    };
+    let published = |files: Vec<(String, Vec<u8>)>| {
+        let files: Vec<(&str, Vec<u8>)> = files.iter().map(|(path, bytes)| (path.as_str(), bytes.clone())).collect();
+        publish(&root, &files);
+    };
+    let declarations = || -> Vec<[u8; 16]> {
+        let stamps = Stamps::new(&root);
+        names.iter().map(|name| stamps.declarations(format!("{name}.sharp").as_bytes()).unwrap()).collect()
+    };
+    published(generation("weekly"));
+    let before = declarations();
+    assert!(before.iter().all(|hash| *hash != [0; 16]), "each file's compiled file names its declarations");
+
+    published(generation("monthly"));
+
+    assert_eq!(declarations(), before);
 }
 
 /// A compile keeps a compiled file while it names the key the compile computes for its source, whatever its inputs'

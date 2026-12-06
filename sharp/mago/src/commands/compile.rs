@@ -16,6 +16,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -24,6 +25,8 @@ use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::PoisonError;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::SystemTime;
 
@@ -74,6 +77,8 @@ use mago_names::resolver::ChangingMembers;
 use mago_names::resolver::ExternNamespaces;
 use mago_names::resolver::NameResolver;
 use mago_names::resolver::NamespaceClasses;
+use mago_objects::Batch;
+use mago_objects::Kind;
 use mago_objects::ObjectId;
 use mago_objects::Objects;
 use mago_objects::read_ref;
@@ -1971,9 +1976,6 @@ fn write_compiled(compiled: Option<PathBuf>, bytes: &[u8]) -> Result<Written, Da
     Ok(Written { hash: unit::source_hash(bytes), wrote })
 }
 
-/// The folder of the `.sharp` folder that holds every tree of every generation, each at the hex of its hash.
-const TREES: &str = "trees";
-
 /// An error at each file of `database` the compile took the hash of from its record and then couldn't read when it
 /// needed the file's bytes, as one deleted while the compile ran.
 fn read_errors(database: &impl DatabaseReader) -> IssueCollection {
@@ -1996,19 +1998,30 @@ fn is_unit(path: &Path) -> bool {
     path.extension().is_some_and(|extension| extension == "sharpc")
 }
 
-/// The generation of the `.sharp` folder a compile writes, as Git writes a commit's trees: each folder is an immutable
-/// tree of [`TREES`], named by the hash of its entries, and a compile writes only the files that changed and a new tree
-/// for each folder on their paths. A new tree holds an unchanged file as a hard link to the current one and an unchanged
-/// folder as a symbolic link to its tree, as a Nix profile links store paths it shares with the generations before it.
-/// The root tree is published as a new [`unit::GENERATIONS`] link once every tree is written, so a process that is
-/// running keeps reading the generation it started on.
-struct Generation {
-    /// The `.sharp` folder's [`TREES`] folder.
-    trees: PathBuf,
-    /// The newest generation of the `.sharp` folder as the compile starts, which [`unit::newest_generation`] gives.
+/// The generation of the `.sharp` folder a compile writes, as Git writes a commit: each file is a blob and each folder a
+/// tree of the folder's [`sharp::OBJECTS`] store, all written through one batch, so a compile adds one pack and its
+/// index whatever it changed. The root tree is published as a new [`unit::GENERATIONS`] ref once the pack is in place,
+/// so a process that is running keeps reading the generation it started on. It is the newest generation with the
+/// files the compile wrote again and the files it neither wrote nor kept changed, so it hashes only the blobs it
+/// writes and writes only the trees of the folders those files are in, as Git's index writes a commit.
+struct Generation<'objects> {
+    /// The `.sharp` folder's store.
+    objects: &'objects Objects,
+    /// The batch every blob and tree of the generation is written through.
+    batch: Batch<'objects>,
+    /// The ref of the newest generation of the `.sharp` folder as the compile starts, which
+    /// [`unit::newest_generation`] gives.
     current: PathBuf,
-    /// Each file of the generation, by its path under the newest generation.
-    files: Mutex<BTreeMap<PathBuf, GenerationFile>>,
+    /// The root tree of the newest generation, or none while it has none.
+    root: Option<ObjectId>,
+    /// The blob of each file of the newest generation, and its number in [`Generation::seen`], by the bytes of its path
+    /// under it, with `/` separators.
+    held: HashMap<Vec<u8>, (ObjectId, usize)>,
+    /// Whether the compile wrote or kept each file of the newest generation, by its number.
+    seen: Vec<AtomicBool>,
+    /// The blob of each file the compile wrote with other bytes than the newest generation's, by the bytes of its path
+    /// under it, with `/` separators.
+    changed: Mutex<BTreeMap<Vec<u8>, ObjectId>>,
     /// Every input the generation's compiled files record, each once, which [`Generation::publish`] lists in its
     /// [`unit::GENERATION_INPUTS`] file.
     inputs: Mutex<HashSet<unit::Input>>,
@@ -2019,91 +2032,88 @@ struct Generation {
 #[cfg(test)]
 static HOSTS_CHECKS: Mutex<Vec<(PathBuf, bool)>> = Mutex::new(Vec::new());
 
-/// A file of a [`Generation`]: the hash of its bytes, and the file written for it, or none when the current file at its
-/// path holds them.
-struct GenerationFile {
-    hash: [u8; 16],
-    written: Option<PathBuf>,
-}
-
-/// A folder of a [`Generation`], with its files and folders by name, from which [`Generation::publish`] writes its tree.
-#[derive(Default)]
-struct GenerationFolder {
-    files: BTreeMap<std::ffi::OsString, GenerationFile>,
-    folders: BTreeMap<std::ffi::OsString, GenerationFolder>,
-}
-
-impl Generation {
-    /// Starts a generation in the `.sharp` folder `compiled_folder`, whose [`TREES`] folder it makes.
+impl<'objects> Generation<'objects> {
+    /// Starts a generation of the `.sharp` folder `compiled_folder`, whose store is `objects`, from the files of its
+    /// newest generation.
     ///
     /// # Errors
     ///
-    /// Returns the error of making the folder.
-    fn start(compiled_folder: &Path) -> Result<Self, DatabaseError> {
-        let trees = compiled_folder.join(TREES);
-        std::fs::create_dir_all(&trees).map_err(|error| DatabaseError::io(IOAction::CreateFolder, &trees, error))?;
+    /// Returns the error of reading the newest generation's trees, or of starting the batch.
+    fn start(objects: &'objects Objects, compiled_folder: &Path) -> Result<Self, DatabaseError> {
+        let current = unit::newest_generation(compiled_folder);
+        let root = read_ref(&current);
+        let mut held = HashMap::default();
+        let mut trees: Vec<(Vec<u8>, ObjectId)> = root.map(|root| (Vec::new(), root)).into_iter().collect();
+        while let Some((folder, tree)) = trees.pop() {
+            let read =
+                objects.read_tree(tree).map_err(|error| DatabaseError::io(IOAction::ReadFile, &current, error))?;
+            for (name, kind, id) in read.iter() {
+                let mut path = folder.clone();
+                if !path.is_empty() {
+                    path.push(b'/');
+                }
+                path.extend_from_slice(name);
+                match kind {
+                    Kind::Blob => {
+                        let number = held.len();
+                        held.insert(path, (id, number));
+                    }
+                    Kind::Tree => trees.push((path, id)),
+                }
+            }
+        }
+        let seen = held.iter().map(|_| AtomicBool::new(false)).collect();
+        let batch =
+            objects.batch().map_err(|error| DatabaseError::io(IOAction::CreateFolder, objects.folder(), error))?;
 
-        Ok(Self {
-            trees,
-            current: unit::newest_generation(compiled_folder),
-            files: Mutex::default(),
-            inputs: Mutex::default(),
-        })
+        Ok(Self { objects, batch, current, root, held, seen, changed: Mutex::default(), inputs: Mutex::default() })
     }
 
-    /// The path under the newest generation of `path`, a file readers will find there.
-    fn relative<'path>(&self, path: &'path Path) -> &'path Path {
-        path.strip_prefix(&self.current).unwrap_or(path)
+    /// The bytes of the path under the newest generation of `path`, a file readers will find there.
+    fn relative<'path>(&self, path: &'path Path) -> &'path [u8] {
+        bytes_under(&self.current, path).unwrap_or(path.as_os_str().as_encoded_bytes())
     }
 
-    /// Writes `bytes` as the file readers will find at `path`, under the newest generation: the current file there when it
-    /// holds them, else a new file. Returns whether it wrote one.
+    /// Writes `bytes` as the file readers will find at `path`, under the newest generation: the newest generation's blob
+    /// when it holds them, else a new blob. Returns whether it wrote one.
     ///
     /// # Errors
     ///
-    /// Returns the error of writing the file.
+    /// Returns the error of writing the blob.
     fn write(&self, path: &Path, bytes: &[u8]) -> Result<bool, DatabaseError> {
         if is_unit(path) {
             self.record_inputs(unit::inputs(bytes));
         }
-        let hash = unit::source_hash(bytes);
-        let unchanged = std::fs::read(path).ok().as_deref() == Some(bytes);
-        let written = if unchanged {
-            None
+        let relative = self.relative(path);
+        let id = ObjectId::of_blob(bytes);
+        let held = self.held.get(relative);
+        if let Some((_, number)) = held {
+            self.seen[*number].store(true, Ordering::Relaxed);
+        }
+        let unchanged = held.is_some_and(|(held, _)| *held == id);
+        if unchanged {
+            self.changed.lock().unwrap_or_else(PoisonError::into_inner).remove(relative);
         } else {
-            let (_, written) = temp_file_in(&self.trees)
-                .and_then(|mut file| {
-                    std::io::Write::write_all(&mut file, bytes)?;
-                    file.keep().map_err(|error| error.error)
-                })
-                .map_err(|error| DatabaseError::io(IOAction::WriteFile, path, error))?;
-            Some(written)
-        };
-        self.files
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(self.relative(path).to_path_buf(), GenerationFile { hash, written });
+            self.batch.write_blob(bytes).map_err(|error| DatabaseError::io(IOAction::WriteFile, path, error))?;
+            self.changed.lock().unwrap_or_else(PoisonError::into_inner).insert(relative.to_vec(), id);
+        }
 
         Ok(!unchanged)
     }
 
-    /// Keeps the current file at `path`, under the newest generation, in the generation, whose inputs the compile's record
-    /// gives [`Generation::record_inputs`]. `hash` is the hash of its bytes, which the file is read for when it is none.
+    /// Keeps the newest generation's file at `path`, under the newest generation, in the generation, whose inputs the
+    /// compile's record gives [`Generation::record_inputs`].
     ///
     /// # Errors
     ///
-    /// Returns the error of reading the file.
-    fn keep(&self, path: &Path, hash: Option<[u8; 16]>) -> Result<(), DatabaseError> {
-        let hash = match hash {
-            Some(hash) => hash,
-            None => unit::source_hash(
-                &std::fs::read(path).map_err(|error| DatabaseError::io(IOAction::ReadFile, path, error))?,
-            ),
+    /// Returns an error when the newest generation holds no file at `path`.
+    fn keep(&self, path: &Path) -> Result<(), DatabaseError> {
+        let relative = self.relative(path);
+        let Some((_, number)) = self.held.get(relative) else {
+            return Err(DatabaseError::io(IOAction::ReadFile, path, std::io::ErrorKind::NotFound.into()));
         };
-        self.files
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(self.relative(path).to_path_buf(), GenerationFile { hash, written: None });
+        self.seen[*number].store(true, Ordering::Relaxed);
+        self.changed.lock().unwrap_or_else(PoisonError::into_inner).remove(relative);
 
         Ok(())
     }
@@ -2113,46 +2123,88 @@ impl Generation {
         self.inputs.lock().unwrap_or_else(PoisonError::into_inner).extend(inputs.unwrap_or_default());
     }
 
-    /// Writes the generation's [`unit::GENERATION_INPUTS`] file and the tree of each folder that changed, then publishes
-    /// the root tree as a new link in [`unit::GENERATIONS`], numbered one past the newest, which replaces no name, then
-    /// deletes each generation and tree of `compiled_folder` no process reads. Gives the inputs file's path and the hash of its bytes, which the
-    /// record keeps as an output, so a compile with nothing else to do writes it again when it is gone.
+    /// Writes the generation's [`unit::GENERATION_INPUTS`] file, publishes the generation as
+    /// [`sharp::publish_generation`] publishes one, then deletes each generation and object of `compiled_folder` no
+    /// process reads. Gives the inputs file's path and the hash of its bytes, which the record keeps as an output, so a
+    /// compile with nothing else to do writes it again when it is gone.
     ///
     /// # Errors
     ///
-    /// Returns the error of writing a file or a tree, of making or renaming the link, or of deleting a tree.
+    /// Returns the error of writing a blob, a tree, the pack or the ref, or of deleting a generation or an object.
     fn publish(self, compiled_folder: &Path) -> Result<(PathBuf, [u8; 16]), DatabaseError> {
         let inputs = std::mem::take(&mut *self.inputs.lock().unwrap_or_else(PoisonError::into_inner));
         let listed = unit::generation_inputs(inputs.into_iter().collect(), BUILD_ID);
         let list = self.current.join(unit::GENERATION_INPUTS);
         self.write(&list, &listed)?;
-        let mut root = GenerationFolder::default();
-        for (path, file) in self.files.into_inner().unwrap_or_else(PoisonError::into_inner) {
-            let mut folder = &mut root;
-            let mut parts: Vec<_> = path.iter().collect();
-            let name = parts.pop().unwrap_or_default().to_os_string();
-            for part in parts {
-                folder = folder.folders.entry(part.to_os_string()).or_default();
-            }
-            folder.files.insert(name, file);
-        }
-        let tree = write_tree(&self.trees, &self.current, Path::new(""), root)?;
-        let generations = compiled_folder.join(unit::GENERATIONS);
-        std::fs::create_dir_all(&generations)
-            .map_err(|error| DatabaseError::io(IOAction::CreateFolder, &generations, error))?;
-        let newest = self.current.file_name().and_then(|name| name.to_str()?.parse::<u64>().ok()).unwrap_or(0);
-        let next = if self.current.symlink_metadata().is_ok() { newest + 1 } else { newest };
-        let link = generations.join(next.to_string());
-        let target = Path::new("..").join(TREES).join(tree);
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&target, &link)
-            .map_err(|error| DatabaseError::io(IOAction::WriteFile, &link, error))?;
-        #[cfg(windows)]
-        std::os::windows::fs::symlink_dir(&target, &link)
-            .map_err(|error| DatabaseError::io(IOAction::WriteFile, &link, error))?;
-        collect_generations(compiled_folder)?;
+        let Self { objects, batch, root, held, seen, changed, .. } = self;
+        let gone = held.into_iter().filter(|(_, (_, number))| !seen[*number].load(Ordering::Relaxed));
+        let changes = changed
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner)
+            .into_iter()
+            .map(|(path, id)| (path, Some(id)))
+            .chain(gone.map(|(path, _)| (path, None)));
+        sharp::publish_generation(objects, batch, compiled_folder, root, changes)
+            .map_err(|error| DatabaseError::io(IOAction::WriteFile, &compiled_folder.join(unit::GENERATIONS), error))?;
+        collect_generations(objects, compiled_folder)?;
 
         Ok((list, unit::source_hash(&listed)))
+    }
+}
+
+/// The bytes of the file at `path` under the generation whose ref is `generation`, as every reader of a generation
+/// reads them, or none when it holds no such file.
+///
+/// # Errors
+///
+/// Returns the error of reading the generation's store.
+fn read_in_generation(generation: &Path, path: &Path) -> Result<Option<Vec<u8>>, DatabaseError> {
+    sharp::generation_file(generation, bytes_under(generation, path).map_or(path, path_of))
+        .map_err(|error| DatabaseError::io(IOAction::ReadFile, path, error))
+}
+
+/// The bytes of `path` after `folder` and the `/` that follows it, or none when `path` names no file under `folder`.
+fn bytes_under<'path>(folder: &Path, path: &'path Path) -> Option<&'path [u8]> {
+    path.as_os_str().as_encoded_bytes().strip_prefix(folder.as_os_str().as_encoded_bytes())?.strip_prefix(b"/")
+}
+
+/// The path whose bytes are `bytes`, a part of a path's bytes that starts and ends at its ends or beside a `/`.
+fn path_of(bytes: &[u8]) -> &Path {
+    // SAFETY: `bytes` is a part of a path's encoded bytes split only beside an ASCII `/`, where `OsStr` may be split.
+    Path::new(unsafe { OsStr::from_encoded_bytes_unchecked(bytes) })
+}
+
+/// The bytes that open the folder of the generations' refs, wherever a `.sharp` folder is: `/.sharp/generations/`.
+static GENERATIONS_FOLDER: LazyLock<Vec<u8>> =
+    LazyLock::new(|| format!("/{}/{}/", unit::COMPILED_FOLDER, unit::GENERATIONS).into_bytes());
+
+/// The ref of the generation of a `.sharp` folder that `path` names a file of, or none when it names no such file.
+/// It finds the last [`GENERATIONS_FOLDER`] in the path's bytes, then the generation's name up to the next `/`, since a
+/// compile asks it of each output it checks.
+fn generation_of(path: &Path) -> Option<&Path> {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    let folder = GENERATIONS_FOLDER.as_slice();
+    let opens = (0..=bytes.len().checked_sub(folder.len())?)
+        .rev()
+        .find(|&at| bytes[at] == b'/' && bytes[at..].starts_with(folder))?;
+    let name = opens + folder.len();
+    let ends = name + bytes[name..].iter().position(|&byte| byte == b'/')?;
+
+    (ends > name && ends + 1 < bytes.len()).then(|| path_of(&bytes[..ends]))
+}
+
+/// The file whose status stands for the output at `path`: the ref of the generation it is a file of, since a
+/// generation's files never change while its ref is there, or else the file itself.
+fn status_path(path: &Path) -> &Path {
+    generation_of(path).unwrap_or(path)
+}
+
+/// The bytes of the file at `path`, an output of a compile: read through its generation's ref when it is a file of one,
+/// or else from the disk, or none when it can't be read.
+fn read_output(path: &Path) -> Option<Vec<u8>> {
+    match generation_of(path) {
+        Some(generation) => read_in_generation(generation, path).ok().flatten(),
+        None => std::fs::read(path).ok(),
     }
 }
 
@@ -2170,9 +2222,9 @@ fn server_json(configuration: &Configuration) -> Result<Vec<u8>, Error> {
 
 /// Publishes a generation whose [`SERVER_SETTINGS`] are `configuration`'s when the current generation of the `.sharp`
 /// folder `compiled_folder` holds others, as a compile with nothing else to do finds after an edit of `[server]` alone:
-/// every other file of the current generation is kept, with the inputs its [`unit::GENERATION_INPUTS`] lists. A folder
-/// whose newest generation is no link gets none: one with no generation, as a compile that refused its standard library
-/// leaves, and the library's own package, whose generation is a plain folder.
+/// every other file of the current generation is kept by its blob, with the inputs its [`unit::GENERATION_INPUTS`]
+/// lists. A folder whose newest generation names no tree gets none, as a compile that refused its standard library
+/// leaves.
 ///
 /// # Errors
 ///
@@ -2181,234 +2233,153 @@ fn publish_server_settings(compiled_folder: &Path, configuration: &Configuration
     let current = unit::newest_generation(compiled_folder);
     let settings = server_json(configuration)?;
     let path = current.join(SERVER_SETTINGS);
-    let linked = current.is_symlink() && current.is_dir();
-    if !linked || std::fs::read(&path).ok().as_deref() == Some(settings.as_slice()) {
+    if read_ref(&current).is_none() || read_in_generation(&current, &path)?.as_deref() == Some(settings.as_slice()) {
         return Ok(());
     }
-    let generation = Generation::start(compiled_folder)?;
-    let rewritten = [unit::GENERATION_INPUTS, unit::GENERATION_LOCK, SERVER_SETTINGS];
-    let mut folders = vec![current.clone()];
-    while let Some(folder) = folders.pop() {
-        let listed =
-            std::fs::read_dir(&folder).map_err(|error| DatabaseError::io(IOAction::OpenFolder, &folder, error))?;
-        for entry in listed {
-            let file = entry.map_err(|error| DatabaseError::io(IOAction::WalkFolder, &folder, error))?.path();
-            if file.is_dir() {
-                folders.push(file);
-            } else if folder != current || !rewritten.iter().any(|name| file.file_name() == Some(name.as_ref())) {
-                generation.keep(&file, None)?;
-            }
-        }
+    let objects = Objects::at(compiled_folder.join(sharp::OBJECTS));
+    let generation = Generation::start(&objects, compiled_folder)?;
+    for (_, number) in generation.held.values() {
+        generation.seen[*number].store(true, Ordering::Relaxed);
     }
-    let inputs = current.join(unit::GENERATION_INPUTS);
-    generation.record_inputs(std::fs::read(&inputs).ok().and_then(|bytes| unit::inputs(&bytes)));
+    let inputs = read_in_generation(&current, &current.join(unit::GENERATION_INPUTS))?;
+    generation.record_inputs(inputs.and_then(|bytes| unit::inputs(&bytes)));
     generation.write(&path, &settings)?;
     generation.publish(compiled_folder)?;
 
     Ok(())
 }
 
-/// Writes the tree of `folder`, the folder at `relative` under `current`, into `trees`, and the tree of each folder in
-/// it, unless a tree of the same hash is there, and gives its tree's name. The root tree, at an empty `relative`, holds
-/// the generation's lock file, and its hash differs from that of any folder with the same entries.
+/// Deletes each generation of the `.sharp` folder `compiled_folder` no process reads, then each object of its store,
+/// `objects`, that no generation left reaches, as `git gc` deletes what no ref reaches. The generations left are the
+/// newest one and each other one whose ref a process holds a shared lock on: one whose exclusive lock the compile gets
+/// without waiting is no generation, and the compile holds that lock while it deletes the ref, so no process takes the
+/// shared one meanwhile. A generation an earlier release wrote, which [`old_generations`] lists, goes by the same lock
+/// check first, so a process still reading one keeps its files.
 ///
 /// # Errors
 ///
-/// Returns the error of writing a tree, a link or the lock file.
-fn write_tree(
-    trees: &Path,
-    current: &Path,
-    relative: &Path,
-    folder: GenerationFolder,
-) -> Result<String, DatabaseError> {
-    let mut folders = Vec::with_capacity(folder.folders.len());
-    for (name, inner) in folder.folders {
-        let tree = write_tree(trees, current, &relative.join(&name), inner)?;
-        folders.push((name, tree));
-    }
-    let mut entries = Vec::new();
-    if relative.as_os_str().is_empty() {
-        entries.extend_from_slice(b"root\0");
-    }
-    for (name, file) in &folder.files {
-        entries.push(b'f');
-        entries.extend_from_slice(name.as_encoded_bytes());
-        entries.push(0);
-        entries.extend_from_slice(&file.hash);
-    }
-    for (name, tree) in &folders {
-        entries.push(b'd');
-        entries.extend_from_slice(name.as_encoded_bytes());
-        entries.push(0);
-        entries.extend_from_slice(tree.as_bytes());
-    }
-    let name: String = unit::source_hash(&entries).iter().map(|byte| format!("{byte:02x}")).collect();
-    let tree = trees.join(&name);
-    let writes = folder.files.values().any(|file| file.written.is_some());
-    if tree.is_dir() && !writes {
-        return Ok(name);
-    }
-    let writing = trees.join(format!(".{name}.{}", std::process::id()));
-    if writing.exists() {
-        std::fs::remove_dir_all(&writing)
-            .map_err(|error| DatabaseError::io(IOAction::DeleteFolder, &writing, error))?;
-    }
-    std::fs::create_dir(&writing).map_err(|error| DatabaseError::io(IOAction::CreateFolder, &writing, error))?;
-    for (name, file) in folder.files {
-        let placed = writing.join(&name);
-        match file.written {
-            Some(written) => std::fs::rename(&written, &placed),
-            None => std::fs::hard_link(current.join(relative).join(&name), &placed),
-        }
-        .map_err(|error| DatabaseError::io(IOAction::WriteFile, &placed, error))?;
-    }
-    for (name, tree) in folders {
-        let placed = writing.join(&name);
-        let target = Path::new("..").join(tree);
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&target, &placed)
-            .map_err(|error| DatabaseError::io(IOAction::WriteFile, &placed, error))?;
-        #[cfg(windows)]
-        std::os::windows::fs::symlink_dir(&target, &placed)
-            .map_err(|error| DatabaseError::io(IOAction::WriteFile, &placed, error))?;
-    }
-    if relative.as_os_str().is_empty() {
-        let lock = writing.join(unit::GENERATION_LOCK);
-        std::fs::File::create(&lock).map_err(|error| DatabaseError::io(IOAction::WriteFile, &lock, error))?;
-    }
-    if tree.is_dir() {
-        let replaced = trees.join(format!(".{name}.{}.replaced", std::process::id()));
-        std::fs::rename(&tree, &replaced).map_err(|error| DatabaseError::io(IOAction::WriteFile, &replaced, error))?;
-        std::fs::rename(&writing, &tree).map_err(|error| DatabaseError::io(IOAction::WriteFile, &tree, error))?;
-        std::fs::remove_dir_all(&replaced)
-            .map_err(|error| DatabaseError::io(IOAction::DeleteFolder, &replaced, error))?;
-    } else {
-        std::fs::rename(&writing, &tree).map_err(|error| DatabaseError::io(IOAction::WriteFile, &tree, error))?;
-    }
-
-    Ok(name)
-}
-
-/// Deletes each entry of the [`TREES`] folder of the `.sharp` folder `compiled_folder` that no generation reaches, as
-/// `git gc` deletes what no ref reaches, and before it each [`unit::GENERATIONS`] link to a root tree that is no
-/// generation. A generation reaches its root tree and every tree its symbolic links name. The generations are the
-/// newest one and each other root tree whose lock file a process holds shared: one whose exclusive lock the compile
-/// gets without waiting is no generation, and the compile holds that lock while it deletes, so no process takes the
-/// shared one meanwhile. A generation folder an earlier release wrote, which [`old_generations`]
-/// lists, goes by the same lock check, so a process still reading one keeps its files.
-///
-/// # Errors
-///
-/// Returns the error of reading the folder or a tree, or of opening a lock file or deleting an entry.
-fn collect_generations(compiled_folder: &Path) -> Result<(), DatabaseError> {
-    for path in old_generations(compiled_folder)? {
-        let lock_path = path.join(unit::GENERATION_LOCK);
-        let lock = match std::fs::File::open(&lock_path) {
-            Ok(lock) => Some(lock),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return Err(DatabaseError::io(IOAction::ReadFile, &lock_path, error)),
-        };
-        if lock.as_ref().is_some_and(|lock| lock.try_lock().is_err()) {
-            continue;
-        }
-        std::fs::remove_dir_all(&path).map_err(|error| DatabaseError::io(IOAction::DeleteFolder, &path, error))?;
-        drop(lock);
-    }
-    let trees = compiled_folder.join(TREES);
-    let listed = match std::fs::read_dir(&trees) {
-        Ok(listed) => listed,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(DatabaseError::io(IOAction::OpenFolder, &trees, error)),
-    };
+/// Returns the error of reading the folder or a ref, of opening a ref or a lock file, or of deleting a file, a folder
+/// or an object.
+fn collect_generations(objects: &Objects, compiled_folder: &Path) -> Result<(), DatabaseError> {
+    collect_old_generations(compiled_folder)?;
     let newest = unit::newest_generation(compiled_folder);
-    let current =
-        std::fs::read_link(&newest).ok().and_then(|target| target.file_name().map(std::ffi::OsStr::to_os_string));
-    let mut entries = Vec::new();
-    let mut reaching = Vec::new();
-    let mut held = Vec::new();
-    for entry in listed {
-        let entry = entry.map_err(|error| DatabaseError::io(IOAction::WalkFolder, &trees, error))?;
-        let name = entry.file_name();
-        let lock_path = trees.join(&name).join(unit::GENERATION_LOCK);
-        // A file is no generation, but what a write that never finished left, as a compile killed while it writes
-        // leaves its temporary file, so nothing reaches it and it is deleted below.
-        let is_folder =
-            entry.file_type().map_err(|error| DatabaseError::io(IOAction::WalkFolder, &trees, error))?.is_dir();
-        if current.as_ref() == Some(&name) {
-            reaching.push(name.clone());
-        } else if is_folder {
-            match std::fs::File::open(&lock_path) {
-                Ok(lock) if lock.try_lock().is_err() => reaching.push(name.clone()),
-                Ok(lock) => held.push(lock),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(DatabaseError::io(IOAction::ReadFile, &lock_path, error)),
-            }
-        }
-        entries.push(name);
-    }
-    let mut reached = HashSet::new();
-    while let Some(name) = reaching.pop() {
-        if !reached.insert(name.clone()) {
-            continue;
-        }
-        let tree = trees.join(&name);
-        for entry in std::fs::read_dir(&tree).map_err(|error| DatabaseError::io(IOAction::OpenFolder, &tree, error))? {
-            let path = entry.map_err(|error| DatabaseError::io(IOAction::WalkFolder, &tree, error))?.path();
-            if let Some(inner) =
-                std::fs::read_link(&path).ok().and_then(|target| target.file_name().map(std::ffi::OsStr::to_os_string))
-            {
-                reaching.push(inner);
-            }
-        }
-    }
     let generations = compiled_folder.join(unit::GENERATIONS);
-    let links = match std::fs::read_dir(&generations) {
-        Ok(links) => links.collect(),
+    let listed = match std::fs::read_dir(&generations) {
+        Ok(listed) => listed.collect(),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(error) => return Err(DatabaseError::io(IOAction::OpenFolder, &generations, error)),
     };
-    for entry in links {
-        let link = entry.map_err(|error| DatabaseError::io(IOAction::WalkFolder, &generations, error))?.path();
-        let tree =
-            std::fs::read_link(&link).ok().and_then(|target| target.file_name().map(std::ffi::OsStr::to_os_string));
-        if link != newest && tree.is_some_and(|tree| !reached.contains(&tree)) {
-            std::fs::remove_file(&link).map_err(|error| DatabaseError::io(IOAction::DeleteFile, &link, error))?;
+    let mut roots: Vec<ObjectId> = read_ref(&newest).into_iter().collect();
+    for entry in listed {
+        let entry = entry.map_err(|error| DatabaseError::io(IOAction::WalkFolder, &generations, error))?;
+        let path = entry.path();
+        let is_ref =
+            entry.file_type().map_err(|error| DatabaseError::io(IOAction::WalkFolder, &generations, error))?.is_file()
+                && entry.file_name().to_str().is_some_and(|name| name.parse::<u64>().is_ok());
+        if path == newest || !is_ref {
+            continue;
         }
-    }
-    for name in entries.into_iter().filter(|name| !reached.contains(name)) {
-        let path = trees.join(name);
-        if path.is_dir() {
-            std::fs::remove_dir_all(&path).map_err(|error| DatabaseError::io(IOAction::DeleteFolder, &path, error))?;
-        } else {
-            std::fs::remove_file(&path).map_err(|error| DatabaseError::io(IOAction::DeleteFile, &path, error))?;
+        let held = std::fs::File::open(&path).map_err(|error| DatabaseError::io(IOAction::ReadFile, &path, error))?;
+        if held.try_lock().is_err() {
+            roots.extend(read_ref(&path));
+            continue;
         }
+        std::fs::remove_file(&path).map_err(|error| DatabaseError::io(IOAction::DeleteFile, &path, error))?;
+        drop(held);
     }
-    drop(held);
+    objects.collect(&roots).map_err(|error| DatabaseError::io(IOAction::DeleteFile, objects.folder(), error))?;
 
     Ok(())
 }
 
+/// The file each process reading a generation an earlier release wrote holds a shared lock on, in the generation's
+/// folder.
+const OLD_GENERATION_LOCK: &str = "generation.lock";
+
+/// The folder an earlier release kept the trees of its generations in, of the `.sharp` folder.
+const OLD_TREES: &str = "trees";
+
 /// The first part of the name of each generation folder an earlier release wrote in the `.sharp` folder, a whole copy
-/// of the compiled files, before generations were trees of [`TREES`].
+/// of the compiled files.
 const OLD_GENERATION_PREFIX: &str = "generation-";
 
-/// Each generation folder an earlier release wrote in the `.sharp` folder `compiled_folder`.
+/// Deletes each generation an earlier release wrote in the `.sharp` folder `compiled_folder`, which
+/// [`old_generations`] lists, unless a process holds the shared lock of one of its [`OLD_GENERATION_LOCK`] files.
 ///
 /// # Errors
 ///
-/// Returns the error of reading `compiled_folder`.
+/// Returns the error of reading a folder, of opening a lock file, or of deleting a file or a folder.
+fn collect_old_generations(compiled_folder: &Path) -> Result<(), DatabaseError> {
+    for path in old_generations(compiled_folder)? {
+        let folders = if path == compiled_folder.join(OLD_TREES) {
+            std::fs::read_dir(&path)
+                .map_err(|error| DatabaseError::io(IOAction::OpenFolder, &path, error))?
+                .map(|entry| entry.map(|entry| entry.path()))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| DatabaseError::io(IOAction::WalkFolder, &path, error))?
+        } else {
+            vec![path.clone()]
+        };
+        let mut locks = Vec::new();
+        for folder in folders {
+            let lock_path = folder.join(OLD_GENERATION_LOCK);
+            match std::fs::File::open(&lock_path) {
+                Ok(lock) => locks.push(lock),
+                Err(error)
+                    if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {}
+                Err(error) => return Err(DatabaseError::io(IOAction::ReadFile, &lock_path, error)),
+            }
+        }
+        if locks.iter().any(|lock| lock.try_lock().is_err()) {
+            continue;
+        }
+        if path.is_symlink() {
+            std::fs::remove_file(&path).map_err(|error| DatabaseError::io(IOAction::DeleteFile, &path, error))?;
+        } else {
+            std::fs::remove_dir_all(&path).map_err(|error| DatabaseError::io(IOAction::DeleteFolder, &path, error))?;
+        }
+        drop(locks);
+    }
+
+    Ok(())
+}
+
+/// Each generation an earlier release wrote in the `.sharp` folder `compiled_folder`: each generation folder, the
+/// [`OLD_TREES`] folder, and each [`unit::GENERATIONS`] entry that links to a tree of it or is a folder of compiled
+/// files, as an earlier release published the standard library's.
+///
+/// # Errors
+///
+/// Returns the error of reading `compiled_folder` or its [`unit::GENERATIONS`] folder.
 fn old_generations(compiled_folder: &Path) -> Result<Vec<PathBuf>, DatabaseError> {
-    let mut folders = Vec::new();
+    let mut old = Vec::new();
+    let generations = compiled_folder.join(unit::GENERATIONS);
+    match std::fs::read_dir(&generations) {
+        Ok(listed) => {
+            for entry in listed {
+                let entry = entry.map_err(|error| DatabaseError::io(IOAction::WalkFolder, &generations, error))?;
+                let kind =
+                    entry.file_type().map_err(|error| DatabaseError::io(IOAction::WalkFolder, &generations, error))?;
+                if kind.is_symlink() || kind.is_dir() {
+                    old.push(entry.path());
+                }
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(DatabaseError::io(IOAction::OpenFolder, &generations, error)),
+    }
     for entry in std::fs::read_dir(compiled_folder)
         .map_err(|error| DatabaseError::io(IOAction::OpenFolder, compiled_folder, error))?
     {
         let entry = entry.map_err(|error| DatabaseError::io(IOAction::WalkFolder, compiled_folder, error))?;
-        if entry.file_name().to_string_lossy().starts_with(OLD_GENERATION_PREFIX) && entry.path().is_dir() {
-            folders.push(entry.path());
+        let name = entry.file_name();
+        let old_folder = name == OLD_TREES || name.to_string_lossy().starts_with(OLD_GENERATION_PREFIX);
+        if old_folder && entry.path().is_dir() {
+            old.push(entry.path());
         }
     }
 
-    Ok(folders)
+    Ok(old)
 }
 
 /// Whether the compile lowers `file`, a PHP# file of the project, which is the scope of its analysis. The compile
@@ -2779,7 +2750,7 @@ fn compiled(
     {
         if writing.is_some() {
             publish_server_settings(&compiled_folder, configuration)?;
-            collect_generations(&compiled_folder)?;
+            collect_generations(&Objects::at(compiled_folder.join(sharp::OBJECTS)), &compiled_folder)?;
         }
         drop(writing);
         let refused_library = record.outcome.refused_library;
@@ -3033,21 +3004,15 @@ fn compiled(
     drop(last_bytes);
     let current = stamps.generation();
     let compiled = |file: &File| match compiled_path_of(&current, &root, &sources, file)? {
-        Some(compiled) => read_listed(&compiled),
+        Some(compiled) => read_in_generation(&current, &compiled),
         None => Ok(None),
     };
-    // The generation of the `.sharp` folder the compile writes, while the project has a PHP# file to compile. The
-    // library's own package writes its generation as a plain folder in place of a tree and its link, since a copy of
-    // the package, as Composer's path repository makes, keeps no link.
-    if releases_library && current.is_symlink() {
-        std::fs::remove_file(&current).map_err(|error| DatabaseError::io(IOAction::DeleteFile, &current, error))?;
-    }
-    let generation =
-        writing.as_ref().filter(|_| !releases_library).map(|_| Generation::start(&compiled_folder)).transpose()?;
+    // The generation of the `.sharp` folder the compile writes, while the project has a PHP# file to compile.
+    let objects = Objects::at(compiled_folder.join(sharp::OBJECTS));
+    let generation = writing.as_ref().map(|_| Generation::start(&objects, &compiled_folder)).transpose()?;
     let write = |file: &File, bytes: Vec<u8>| {
         let wrote = match (compiled_path_of(&current, &root, &sources, file)?, &generation) {
             (Some(compiled), Some(generation)) => generation.write(&compiled, &bytes)?,
-            (Some(compiled), None) if releases_library => write_if_changed(&compiled, &bytes)?,
             _ => false,
         };
 
@@ -3153,7 +3118,7 @@ fn compiled(
             Compilation::Kept => {
                 let hash = outputs.get(&output_name(&root, &compiled)).map(|(_, hash)| *hash);
                 if let Some(generation) = &generation {
-                    generation.keep(&compiled, hash)?;
+                    generation.keep(&compiled)?;
                 }
                 kept_files.push(file_id);
                 if let Some(hash) = hash {
@@ -3205,9 +3170,6 @@ fn compiled(
         if let Some(generation) = &generation {
             generation.write(&table, &bytes)?;
             published.push((table, unit::source_hash(&bytes)));
-        } else if releases_library {
-            write_if_changed(&table, &bytes)?;
-            published.push((table, unit::source_hash(&bytes)));
         }
     }
     if let Some(generation) = generation {
@@ -3221,8 +3183,6 @@ fn compiled(
         }
         generation.record_inputs(Some(compiled_files.inputs(kept_files)));
         published.push(generation.publish(&compiled_folder)?);
-    } else if releases_library {
-        collect_generations(&compiled_folder)?;
     }
     if let Some(record) = record.as_mut() {
         let newest = unit::newest_generation(&compiled_folder);
@@ -3276,7 +3236,7 @@ fn compiled(
                 compiled_folder.join(COMPILE_LOCK),
                 compiled_folder.join(WRITE_LOCK),
                 compiled_folder.join(unit::GENERATIONS),
-                compiled_folder.join(TREES),
+                compiled_folder.join(sharp::OBJECTS),
             ])
             .chain(old_generations(&compiled_folder)?)
             .collect();
@@ -3732,10 +3692,11 @@ impl Record {
     /// Keeps the file at `path`, which the compile wrote or kept with bytes whose [`unit::source_hash`] is `hash`, as an
     /// output with its status now.
     fn output(&mut self, path: &Path, hash: [u8; 16]) {
-        match std::fs::metadata(path) {
+        let on_disk = status_path(path);
+        match std::fs::metadata(on_disk) {
             Ok(metadata) => {
                 let name = output_name(&self.root, path);
-                let status = Status::of(path, &metadata, &mut self.filesystems);
+                let status = Status::of(on_disk, &metadata, &mut self.filesystems);
                 self.files.remove(&name);
                 self.outputs.insert(name, (status, hash));
             }
@@ -3937,7 +3898,7 @@ fn analysis_key(configuration: &Configuration, marker: i64) -> Vec<u8> {
 
 /// Whether the bytes of the file at `path` hash to `hash`, as `unit::source_hash` hashes them.
 fn hashes_as(path: &Path, hash: &[u8; 16]) -> bool {
-    std::fs::read(path).is_ok_and(|bytes| unit::source_hash(&bytes) == *hash)
+    read_output(path).is_some_and(|bytes| unit::source_hash(&bytes) == *hash)
 }
 
 /// Whether the file at `path`, an output a compile recorded as `output`, is the one it wrote: its status is the one
@@ -3952,8 +3913,8 @@ fn is_unchanged(path: &Path, output: Option<&(Status, [u8; 16])>, verdicts: &Ver
 struct Verdicts {
     /// Which filesystems record every write, for the outputs' statuses.
     filesystems: Mutex<Filesystems>,
-    /// Whether the status of each output path the run checked was the recorded one.
-    held: Mutex<HashMap<PathBuf, bool>>,
+    /// Whether the status of each output the run checked was the recorded one, by the bytes of its path.
+    held: Mutex<HashMap<Vec<u8>, bool>>,
 }
 
 impl Verdicts {
@@ -3962,16 +3923,19 @@ impl Verdicts {
         Self { filesystems: Mutex::new(filesystems), held: Mutex::default() }
     }
 
-    /// Whether the status of the file at `path` is `recorded`, read once in the run.
+    /// Whether the status of the output at `path`, the status of its [`status_path`], is `recorded`, read once in the
+    /// run.
     fn held(&self, path: &Path, recorded: Status) -> bool {
-        if let Some(held) = self.held.lock().unwrap_or_else(PoisonError::into_inner).get(path) {
+        let key = path.as_os_str().as_encoded_bytes();
+        if let Some(held) = self.held.lock().unwrap_or_else(PoisonError::into_inner).get(key) {
             return *held;
         }
-        let held = std::fs::metadata(path).is_ok_and(|metadata| {
+        let on_disk = status_path(path);
+        let held = std::fs::metadata(on_disk).is_ok_and(|metadata| {
             let mut filesystems = self.filesystems.lock().unwrap_or_else(PoisonError::into_inner);
-            Status::of(path, &metadata, &mut filesystems) == recorded
+            Status::of(on_disk, &metadata, &mut filesystems) == recorded
         });
-        self.held.lock().unwrap_or_else(PoisonError::into_inner).insert(path.to_path_buf(), held);
+        self.held.lock().unwrap_or_else(PoisonError::into_inner).insert(key.to_vec(), held);
 
         held
     }
@@ -4233,7 +4197,7 @@ pub(crate) fn library_codex(root: &Path, database: &impl DatabaseReader) -> Resu
         };
         moved.insert(released_id(root, &package, file), (file.id, file.name.to_vec()));
         let compiled = generation.join(relative).with_extension("sharpc");
-        let Ok(bytes) = std::fs::read(&compiled) else {
+        let Ok(Some(bytes)) = read_in_generation(&generation, &compiled) else {
             return Err(format!("{} is missing, so {} can't run. {reinstall}", compiled.display(), source.display()));
         };
         if !unit::header(&bytes).is_ok_and(|header| header.checker == release) {
@@ -5039,8 +5003,9 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
 
     /// The bytes of the generation's inputs file of the project at `root`.
     fn generation_inputs(root: &Path) -> Vec<u8> {
-        let compiled = root.join(unit::COMPILED_FOLDER);
-        std::fs::read(unit::newest_generation(&compiled).join(unit::GENERATION_INPUTS)).unwrap()
+        let generation = unit::newest_generation(&root.join(unit::COMPILED_FOLDER));
+
+        read_in_generation(&generation, &generation.join(unit::GENERATION_INPUTS)).unwrap().unwrap()
     }
 
     /// `name` with a newline appended, as an edit that changes no declaration leaves it.

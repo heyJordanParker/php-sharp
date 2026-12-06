@@ -1,5 +1,7 @@
 --TEST--
 A worker of a mago extension host, which mago starts with SHARP_ROOT and SHARP_COMPILED, loads the project's .sharp files from the folder outside the project that mago compiled them into for its hosts, with no .sharp folder in the project, refuses a file that folder's report.json refuses with the checker's errors, and refuses a file the folder doesn't hold yet naming the host's code, which compiles before the host starts
+--EXTENSIONS--
+zend_test
 --FILE--
 <?php
 require __DIR__ . '/project.inc';
@@ -7,7 +9,12 @@ require __DIR__ . '/project.inc';
 $root = compile_project('host-compiled', ['Counter.sharp' => COUNTER, 'Shop.sharp' => SHOP]);
 $folder = "$root-hosts";
 remove_project($folder);
-rename(realpath(newest_generation($root)), $folder);
+mkdir($folder);
+// The hosts' folder holds plain files, the generation's.
+foreach (['Counter.sharpc', 'Shop.sharpc', 'generation.inputs', 'registry.json', 'server.json', 'autoload.php', 'classes.php', 'exports.php'] as $file) {
+    $bytes = zend_test_sharp_generation_read($root, $file);
+    $bytes === null || file_put_contents("$folder/$file", $bytes);
+}
 remove_project("$root/.sharp");
 file_put_contents("$root/Broken.sharp", "namespace Demo;\n\nclass Broken\n{\n    public int run() => \"text\";\n}\n");
 file_put_contents("$root/Later.sharp", "namespace Demo;\n\nclass Later\n{\n}\n");

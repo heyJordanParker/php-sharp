@@ -1,5 +1,7 @@
 --TEST--
 A compile while a process runs publishes a new generation and keeps the old one the process holds, so the process finishes on the code it started on and a new one runs the new code, and the first compile after the process ends deletes the old generation
+--EXTENSIONS--
+zend_test
 --FILE--
 <?php
 require __DIR__ . '/project.inc';
@@ -17,7 +19,7 @@ echo 'running: ', fgets($pipes[1]);
 file_put_contents("$root/Counter.sharp", str_replace('this.count += amount;', 'this.count += amount * 10;', COUNTER));
 run_mago($root);
 echo 'current moved: ', var_export(realpath(newest_generation($root)) !== $old, true), "\n";
-echo 'old generation while the process holds it: ', var_export(is_dir($old), true), "\n";
+echo 'old generation while the process holds it: ', var_export(is_file($old), true), "\n";
 
 fwrite($pipes[0], "\n");
 echo 'running: ', stream_get_contents($pipes[1]);
@@ -27,7 +29,7 @@ proc_close($running);
 echo 'new process: ', shell_exec($php . escapeshellarg("$shop $counter"));
 
 run_mago($root);
-echo 'old generation after the process ended: ', var_export(is_dir($old), true), "\n";
+echo 'old generation after the process ended: ', var_export(is_file($old), true), "\n";
 remove_project($root);
 ?>
 --EXPECT--

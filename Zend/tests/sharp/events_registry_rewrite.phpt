@@ -2,6 +2,8 @@
 A process that read a registry reads it again on its next request once a compile rewrote it in place, as a compile for the extension hosts rewrites its folder's registry
 --CONFLICTS--
 server
+--EXTENSIONS--
+zend_test
 --FILE--
 <?php
 require __DIR__ . '/Container.inc';
@@ -24,7 +26,6 @@ $root = container_project('events-registry-rewrite', [
 
         SHARP,
 ]);
-$table = newest_generation($root) . "/registry.json";
 
 php_cli_server_start(
     'require ' . var_export(__DIR__ . '/Container.inc', true) . '; container_load(' . var_export($root, true) . ');'
@@ -33,11 +34,9 @@ php_cli_server_start(
 );
 echo file_get_contents('http://' . PHP_CLI_SERVER_ADDRESS . '/index.php');
 
-// As write_if_changed writes it: a new file renamed over the registry.
-$registry = json_decode(file_get_contents($table), true);
+$registry = json_decode(zend_test_sharp_generation_read($root, 'registry.json'), true);
 $registry['listeners'] = [];
-file_put_contents("$table.new", json_encode($registry));
-rename("$table.new", $table);
+zend_test_sharp_generation_write($root, 'registry.json', json_encode($registry));
 echo file_get_contents('http://' . PHP_CLI_SERVER_ADDRESS . '/index.php');
 
 remove_project($root);

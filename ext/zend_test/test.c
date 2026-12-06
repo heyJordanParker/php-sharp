@@ -1236,6 +1236,48 @@ static ZEND_FUNCTION(zend_test_handle_post_data)
 	}
 }
 
+/* The engine's Rust crate's reader and writer of the newest generation of a project's .sharp folder, which pass bytes
+ * as ext/sharp/sharp_native.h's sharp_native_str does: that header defines the engine's own functions too. */
+typedef struct { const char *ptr; size_t len; } sharp_native_str;
+void sharp_native_str_free(sharp_native_str string);
+bool sharp_generation_read(sharp_native_str root, sharp_native_str relative, sharp_native_str *bytes);
+bool sharp_generation_write(sharp_native_str root, sharp_native_str relative, sharp_native_str bytes, bool remove);
+
+static ZEND_FUNCTION(zend_test_sharp_generation_read)
+{
+	zend_string *root, *path;
+	sharp_native_str bytes;
+
+	ZEND_PARSE_PARAMETERS_START(2, 2)
+		Z_PARAM_STR(root)
+		Z_PARAM_STR(path)
+	ZEND_PARSE_PARAMETERS_END();
+
+	if (!sharp_generation_read((sharp_native_str) { ZSTR_VAL(root), ZSTR_LEN(root) },
+			(sharp_native_str) { ZSTR_VAL(path), ZSTR_LEN(path) }, &bytes)) {
+		RETURN_NULL();
+	}
+	RETVAL_STRINGL(bytes.ptr, bytes.len);
+	sharp_native_str_free(bytes);
+}
+
+static ZEND_FUNCTION(zend_test_sharp_generation_write)
+{
+	zend_string *root, *path, *bytes;
+
+	ZEND_PARSE_PARAMETERS_START(3, 3)
+		Z_PARAM_STR(root)
+		Z_PARAM_STR(path)
+		Z_PARAM_STR_OR_NULL(bytes)
+	ZEND_PARSE_PARAMETERS_END();
+
+	if (!sharp_generation_write((sharp_native_str) { ZSTR_VAL(root), ZSTR_LEN(root) },
+			(sharp_native_str) { ZSTR_VAL(path), ZSTR_LEN(path) },
+			bytes ? (sharp_native_str) { ZSTR_VAL(bytes), ZSTR_LEN(bytes) } : (sharp_native_str) { "", 0 }, !bytes)) {
+		zend_throw_error(NULL, "The generation of %s could not be written", ZSTR_VAL(root));
+	}
+}
+
 static ZEND_FUNCTION(zend_new_singleton_array)
 {
 	ZEND_PARSE_PARAMETERS_NONE();

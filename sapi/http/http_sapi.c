@@ -847,19 +847,20 @@ static void end_request(const http_request *request) {
  * number. */
 const char *http_compiled_folder(void) { return compiled_folder; }
 
-/* Takes the build `link`, of `length` bytes, below the .sharp folder, the newest in .sharp/generations: trusted, so
- * each worker runs it as compiled, and each worker's next HTTP request starts a new PHP request on it. `link` ends in no NUL, so its bytes are copied by
- * their length: PHP's snprintf runs strlen on a %.*s argument before it applies the precision. */
-void http_take_build(const char *link, size_t length) {
+/* Takes the build whose ref is at `ref`, of `length` bytes, below the .sharp folder, the newest in .sharp/generations:
+ * trusted, so each worker runs it as compiled, and each worker's next HTTP request starts a new PHP request on it. `ref`
+ * ends in no NUL, so its bytes are copied by their length: PHP's snprintf runs strlen on a %.*s argument before it
+ * applies the precision. */
+void http_take_build(const char *ref, size_t length) {
   size_t compiled_length = strlen(compiled_folder);
-  size_t folder_length = compiled_length + 1 + length;
-  char *folder = malloc(folder_length + 1);
-  memcpy(folder, compiled_folder, compiled_length);
-  folder[compiled_length] = '/';
-  memcpy(folder + compiled_length + 1, link, length);
-  folder[folder_length] = '\0';
-  sharp_trust_generation(folder, folder_length);
-  free(folder);
+  size_t path_length = compiled_length + 1 + length;
+  char *path = malloc(path_length + 1);
+  memcpy(path, compiled_folder, compiled_length);
+  path[compiled_length] = '/';
+  memcpy(path + compiled_length + 1, ref, length);
+  path[path_length] = '\0';
+  sharp_trust_generation(path, path_length);
+  free(path);
   atomic_fetch_add(&builds, 1);
 }
 

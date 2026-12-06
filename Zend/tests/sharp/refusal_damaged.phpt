@@ -1,5 +1,7 @@
 --TEST--
 The engine refuses a compiled file whose length, offsets or sections disagree with its header, or whose tree it can't translate, as not compiled
+--EXTENSIONS--
+zend_test
 --FILE--
 <?php
 require __DIR__ . '/refusal_damaged.inc';
