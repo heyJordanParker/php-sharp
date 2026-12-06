@@ -699,6 +699,26 @@ fn a_compile_after_one_with_an_unparsable_file_restores_every_other_file() {
     assert_eq!((reported, compiled), compiled_from_scratch(root));
 }
 
+/// A compile after `app/Extra.sharp` joins the project restores the analysis the last compile left, analyzes the new
+/// file alone, the host's hooks with it, and gives the errors and the `.sharp` files a compile from scratch gives.
+#[test]
+fn a_compile_after_a_file_is_added_analyzes_only_the_new_file() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let directory = project_with_a_host_counting_word_methods(
+        "namespace App;\n\npublic class Word\n{\n    public static string text() => \"first\";\n}\n",
+    );
+    let root = directory.path();
+    compile_counting_analyzed(root);
+
+    write(root, "app/Extra.sharp", "namespace App;\n\npublic class Extra\n{\n    public static int one() => 1;\n}\n");
+    let (reported, analyzed) = compile_counting_analyzed(root);
+    let compiled = compiled_files(root);
+
+    assert_eq!(analyzed, vec![1]);
+    assert_eq!((reported, compiled), compiled_from_scratch(root));
+}
+
 /// After a signature edit of `app/Word.sharp`, the compile over the saved state analyzes again the edited file and
 /// `app/Caller.sharp`, whose code names nothing of `App\Word` but whose hook read it, and no other file. The hook sees
 /// the new declaration. `App\Caller` is lowered again while it is unchanged, and its members, its own `call` and the
