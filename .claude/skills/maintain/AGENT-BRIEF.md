@@ -15,6 +15,7 @@ The issue may wait days while the code changes. Name types, signatures, commands
 
 ### Behavioral acceptance criteria
 Each criterion is a command and what it prints, or a program and what it gives, and each one can be checked on its own. A criterion names the one test that proves the change, never a suite, since CI runs every suite on the tree that lands.
+
 ### New syntax or meaning reaches the spec only as the language owner approved it
 For new syntax or a new meaning, the brief copies the approved program from the rulings record as the spec's examples, and the spec text around them describes those lines. A rule the change seems to need beyond them goes to the language owner as a proposal first. A standard library member's spec text and examples are the maintainer's design, and the brief quotes each sentence and example it changes, with its new words.
 
