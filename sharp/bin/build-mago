@@ -561,13 +561,27 @@ messages_to_file() {
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 case $mode in
   tests)
-    cargo_in_target test --workspace --no-run "$@" > "$messages.part.$$"
+    # The build of the tests lints the workspace as it compiles, so CI compiles it once for both (#1758): clippy-driver
+    # compiles each workspace crate as rustc does and runs the lints the workspace's [lints] tables and clippy.toml
+    # name, and cargo's build.warnings = "deny" fails the build on any lint once every crate is built (#977). The test
+    # build compiles every target a clippy of --all-targets reaches. mago-allocator's rayon and mago-prelude's build are
+    # the gated features whose code the tests leave off, so it turns them on. mago's dhat-heap swaps the allocator, and
+    # no CI build turns it on.
+    RUSTC_WORKSPACE_WRAPPER="$(dirname "$cargo")/clippy-driver" CARGO_BUILD_WARNINGS=deny \
+      cargo_in_target test --workspace --no-run --features mago-allocator/rayon,mago-prelude/build "$@" \
+      > "$messages.part.$$"
     ;;
   bin)
     cargo_in_target test --workspace --no-run --test suite "$@" > "$messages.part.$$"
     ;;
-  test-run | profiling)
-    cargo_in_target build --profile "$mode" --bin mago "$@" > "$messages.part.$$"
+  test-run)
+    cargo_in_target build --profile test-run --bin mago "$@" > "$messages.part.$$"
+    ;;
+  profiling)
+    # The profiling build lints what it compiles, as the test build does, since --features dhat-heap compiles the
+    # allocator and profiler lines no test build compiles (#1758).
+    RUSTC_WORKSPACE_WRAPPER="$(dirname "$cargo")/clippy-driver" CARGO_BUILD_WARNINGS=deny \
+      cargo_in_target build --profile profiling --bin mago "$@" > "$messages.part.$$"
     ;;
   cargo-tests)
     cargo_in_target test --workspace --doc -- --test-threads "$jobs" | messages_to_file
@@ -578,7 +592,7 @@ case $mode in
     failed=()
     cargo_in_target test --workspace --test "${package#mago-}" "$@" -- --test-threads "$jobs" | messages_to_file \
       || failed+=("$package's tests")
-    # With cargo's build.warnings = "deny", in the test-run profile, as sharp/bin/check's clippy runs (#977, #1394).
+    # With cargo's build.warnings = "deny", in the test-run profile (#977, #1394).
     CARGO_BUILD_WARNINGS=deny cargo_in_target clippy --profile test-run -p "$package" --all-targets --keep-going "$@" >> "$messages.part.$$" \
       || failed+=("$package's clippy")
     if ((${#failed[@]})); then
