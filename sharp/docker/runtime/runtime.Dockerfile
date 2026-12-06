@@ -79,7 +79,9 @@ RUN set -eux; \
 	; \
 	# PHP#: remove once the Debian base image ships apt 3.0.4, the CVE-2026-109518 fix.
 	apt-get install -y --no-install-recommends --only-upgrade apt libapt-pkg7.0; \
-	apt-get dist-clean
+	apt-get dist-clean; \
+	# PHP#: apt's and dpkg's logs and ldconfig's cache differ on every build, so the layer kept no digest (#1936).
+	rm -rf /var/lib/apt/lists/* /var/log/apt /var/log/dpkg.log /var/log/alternatives.log /var/cache/ldconfig/aux-cache
 
 ENV PHP_INI_DIR /usr/local/etc/php
 RUN set -eux; \
@@ -304,8 +306,10 @@ RUN --mount=type=bind,from=extensions,source=/common/packages,target=/tmp/packag
 	apt-get update && \
 	xargs --no-run-if-empty apt-get install -y --no-install-recommends < /tmp/packages && \
 	install-php-extensions gd pdo_pgsql pgsql && \
-	# Remove files with non-deterministic content (embedded timestamps and mtimes) to keep image digests reproducible
-	rm -rf /var/lib/apt/lists/* /var/log/apt /var/log/dpkg.log /var/log/alternatives.log /var/cache/ldconfig/aux-cache
+	# Remove files with non-deterministic content (embedded timestamps and mtimes) to keep image digests reproducible,
+	# fontconfig's caches among them (#1936)
+	rm -rf /var/lib/apt/lists/* /var/log/apt /var/log/dpkg.log /var/log/alternatives.log /var/cache/ldconfig/aux-cache \
+		/var/cache/fontconfig
 
 # php-http, built in release against the engine php-base installed: its build.rs reads MAGO_ENGINE's bin/php-config
 # and links its lib/libphp.so. Its crates come from sapi/http/vendor, so cargo fetches none, and its toolchain is the
