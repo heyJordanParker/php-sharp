@@ -15109,6 +15109,41 @@ ZEND_API void sharp_run_program(zend_string *name)
 	}
 }
 
+/* Spec section 27: builds the class name names through the container in a scope of its own, as sharp_run_program
+ * builds it, then drops it and closes the scope, so each singleton it reaches is built and kept, and each scoped service
+ * disposed. A throw is reported as sharp_run_program reports one that escapes main, and cleared. */
+ZEND_API bool sharp_build_program(zend_string *name)
+{
+	zval program;
+	bool built = false;
+	sharp_opened_scope opened = sharp_scope_open();
+	zend_try {
+		built = sharp_container_build_named(name, &program);
+		if (built) {
+			zval_ptr_dtor(&program);
+		}
+		sharp_scope_close(opened);
+		if (EG(exception) && !zend_is_unwind_exit(EG(exception))) {
+			built = false;
+			if (Z_TYPE(EG(user_exception_handler)) != IS_UNDEF) {
+				zend_user_exception_handler();
+			}
+			if (EG(exception) && !zend_is_unwind_exit(EG(exception))) {
+				zend_exception_error(EG(exception), E_ERROR);
+			}
+		}
+	} zend_catch {
+		sharp_running_fiber_scopes()->current = opened.outer;
+		built = false;
+	} zend_end_try();
+	if (EG(exception)) {
+		built = false;
+		zend_clear_exception();
+	}
+
+	return built;
+}
+
 /* Spec section 27: a .sharp file whose class, the one name names, declares main, run as PHP's script, runs as a
  * program, sharp_run_program. */
 ZEND_FUNCTION(Sharp_Internal_runProgram)
