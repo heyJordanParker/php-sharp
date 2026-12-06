@@ -64,9 +64,9 @@ jobs:
       # (#1116). Any other batch master doesn't hold failed: one that held one pull request leaves that pull request
       # out, with a comment, until its head moves: #1900 failed alone at one head four times as master moved (#1947).
       # One that held more marks each of its pull requests failed in a batch at its head, and each marked one that is
-      # still ready is then a batch alone, the oldest first, ahead of every other ready pull request, so one broken
-      # change never holds the others and never rejoins a batch untested: #1934 failed a batch, rejoined the next at
-      # the same head and failed it too (#1947). Passing alone lands it, failing alone leaves it out as above, and a
+      # still ready is then a batch alone, the oldest first, after a blocking/ one and ahead of every other, so one
+      # broken change never holds the others and never rejoins a batch untested: #1934 failed a batch, rejoined the
+      # next at the same head and failed it too (#1947). Passing alone lands it, failing alone leaves it out as above, and a
       # push to its head clears the mark, which names the old head. A batch whose run failed only because
       # a runner stopped answering, as sharp/bin/queue-lost-runner decides, tested no change that failed, so it goes to
       # staging once more, with the same pull requests at the same heads merged onto the same master, as Zuul's
@@ -296,30 +296,32 @@ jobs:
             if [[ -z $only ]]; then
               echo "No pull request of the batch that lost its runner is ready at the head it held, so this batch takes every ready pull request."
             fi
-          else
+          fi
+          # A ready pull request whose head branch starts with blocking/ is a batch alone, the oldest first, ahead of every
+          # other ready one, as bors-ng's rollup=never with priority, or GitHub's merge queue jumping a pull request to
+          # the front in a group of one. A retry of a batch that lost its runner keeps its heads, and one that failed alone
+          # at its head waits for a new head, as any pull request does (#1264). A pull request a failed batch marked goes
+          # next.
+          if ! $retry; then
+            while IFS=$'\t' read -r number head _ branch _; do
+              if [[ $branch == blocking/* ]] && ! gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" --paginate \
+                --jq '.[].body' | grep -qF "<!-- queue: failed alone at $head on "; then
+                only=$number
+                echo "#$number is a blocking/ pull request, so this batch takes it alone."
+                break
+              fi
+            done < ready.tsv
+          fi
+          if ! $retry && [[ -z $only ]]; then
             # A ready pull request a failed batch of several marked at its current head, and that hasn't failed alone
-            # there, is a batch alone, the oldest first, ahead of every other ready pull request (#1947).
+            # there, is a batch alone, the oldest first, ahead of every other ready pull request but a blocking/ one
+            # (#1947).
             while IFS=$'\t' read -r number head _; do
               comments=$(gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" --paginate --jq '.[].body')
               if grep -qF "<!-- queue: failed in a batch at $head -->" <<< "$comments" \
                 && ! grep -qF "<!-- queue: failed alone at $head on " <<< "$comments"; then
                 only=$number
                 echo "#$number was in a failed batch at $head, so this batch takes it alone."
-                break
-              fi
-            done < ready.tsv
-          fi
-          # A ready pull request whose head branch starts with blocking/ is a batch alone, the oldest first, ahead of every
-          # other ready one, as bors-ng's rollup=never with priority, or GitHub's merge queue jumping a pull request to
-          # the front in a group of one. A retry of a batch that lost its runner keeps its heads, a pull request a failed
-          # batch marked goes first, and one that failed alone at its head waits for a new head, as any pull request
-          # does (#1264).
-          if ! $retry && [[ -z $only ]]; then
-            while IFS=$'\t' read -r number head _ branch _; do
-              if [[ $branch == blocking/* ]] && ! gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" --paginate \
-                --jq '.[].body' | grep -qF "<!-- queue: failed alone at $head on "; then
-                only=$number
-                echo "#$number is a blocking/ pull request, so this batch takes it alone."
                 break
               fi
             done < ready.tsv
