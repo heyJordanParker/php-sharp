@@ -130,6 +130,7 @@ runs:
       shell: bash
       env:
         JOB_STATUS: ${{ job.status }}
+        JOB_ID: ${{ job.check_run_id }}
         GH_TOKEN: ${{ github.token }}
       run: |
         state="$RUNNER_TEMP/usage"
@@ -160,19 +161,17 @@ runs:
         PYTHON
           )
         fi
-        # wait_seconds is the job's own wait for a runner, its started_at less its created_at, from the run attempt's
-        # job that is in progress on this runner, so sharp/bin/check ci-cost takes the wait out of the run's wall with
-        # the notices it already reads (#1911).
+        # wait_seconds is the job's own wait for a runner, its started_at less its created_at, from the job's record read
+        # by its id, so sharp/bin/check ci-cost takes the wait out of the run's wall with the notices it already reads
+        # (#1911). The run's jobs list can lack a short job as in progress on its runner, so it isn't read (#1943).
         wait=$(/usr/bin/python3 - <<'PYTHON'
         import json, os, urllib.request
         from datetime import datetime
         request = urllib.request.Request(
-            f"{os.environ['GITHUB_API_URL']}/repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs/"
-            f"{os.environ['GITHUB_RUN_ID']}/attempts/{os.environ['GITHUB_RUN_ATTEMPT']}/jobs?per_page=100",
+            f"{os.environ['GITHUB_API_URL']}/repos/{os.environ['GITHUB_REPOSITORY']}/actions/jobs/{os.environ['JOB_ID']}",
             headers={"Authorization": f"Bearer {os.environ['GH_TOKEN']}", "Accept": "application/vnd.github+json"})
         with urllib.request.urlopen(request, timeout=30) as response:
-            jobs = json.load(response)["jobs"]
-        [job] = [job for job in jobs if job["status"] == "in_progress" and job["runner_name"] == os.environ["RUNNER_NAME"]]
+            job = json.load(response)
         moment = lambda text: datetime.fromisoformat(text.replace("Z", "+00:00"))
         print(round((moment(job["started_at"]) - moment(job["created_at"])).total_seconds()))
         PYTHON
