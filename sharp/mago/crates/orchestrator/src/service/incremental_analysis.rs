@@ -42,6 +42,7 @@ use mago_analyzer::external::Listing;
 use mago_analyzer::external::SessionReads;
 use mago_analyzer::external::StoredCodebaseScanFile;
 use mago_analyzer::external::apply_refinements;
+use mago_analyzer::external::change_fingerprint;
 use mago_analyzer::external::symbol_answer;
 use mago_analyzer::is_collection_member;
 use mago_analyzer::plugin::PluginRegistry;
@@ -3928,6 +3929,16 @@ impl IncrementalAnalysisService {
             .map(|name| mago_word::ascii_lowercase_word(name.as_bytes()))
             .chain(removed_class_likes.iter().copied())
             .collect();
+        // Each signature the edit can reach, with its answer before the edit, so a signature that answers the same after
+        // population sends none of its readers to analysis again.
+        let answers_before: HashMap<SymbolIdentifier, u64> = self
+            .native_symbol_references
+            .get_invalid_symbols(&self.codebase, &diff)
+            .0
+            .into_iter()
+            .filter(|symbol| !diff.get_changed().contains(symbol))
+            .map(|symbol| (symbol, change_fingerprint(symbol, &self.codebase, &session)))
+            .collect();
 
         let mut merged_codebase = std::mem::take(&mut self.codebase);
 
@@ -3951,7 +3962,7 @@ impl IncrementalAnalysisService {
         merged_codebase.safe_symbols.clear();
         merged_codebase.safe_symbol_members.clear();
 
-        let mut invalid_files = merged_codebase.mark_safe_symbols(&diff, &self.native_symbol_references);
+        merged_codebase.mark_safe_symbols(&diff, &self.native_symbol_references);
 
         let mut safe_symbols = std::mem::take(&mut merged_codebase.safe_symbols);
         safe_symbols.retain(|name| !scanned_classes.contains(name));
@@ -3973,6 +3984,34 @@ impl IncrementalAnalysisService {
             safe_symbol_members,
             dirty_symbols,
         );
+        let changed_symbols: HashSet<SymbolIdentifier> = diff
+            .get_changed()
+            .iter()
+            .copied()
+            .chain(
+                answers_before
+                    .iter()
+                    .filter(|(symbol, answer)| change_fingerprint(**symbol, &merged_codebase, &session) != **answer)
+                    .map(|(symbol, _)| *symbol),
+            )
+            .collect();
+        let readers_of_changed: HashSet<ReferenceOrigin> =
+            changed_symbols.iter().flat_map(|symbol| previous_native_symbol_references.referrers_of(symbol)).collect();
+        let reads_changed = |name: mago_word::Word, file_id: &FileId| {
+            readers_of_changed.contains(&ReferenceOrigin::File(name))
+                || merged_codebase.get_file_signature(file_id).is_some_and(|sig| {
+                    sig.ast_nodes.iter().any(|node| {
+                        readers_of_changed.contains(&ReferenceOrigin::Symbol((node.name, mago_word::empty_word())))
+                            || node.children.iter().any(|child| {
+                                readers_of_changed.contains(&ReferenceOrigin::Symbol((
+                                    node.name,
+                                    member_key(&merged_codebase, node.name, child),
+                                )))
+                            })
+                    })
+                })
+        };
+        let mut invalid_files = WordSet::default();
         // Each listing read records the answer it got, so a file runs again when the edited codebase answers one of its
         // listings apart from that, whatever codebase this service held before the edit.
         let answers: HashMap<Listing, u64> = unchanged_file_ids
@@ -4017,50 +4056,55 @@ impl IncrementalAnalysisService {
                 || namespaces_of(name).iter().any(|namespace| changed_module_namespaces.contains(namespace))
         };
         for file_id in &unchanged_file_ids {
-            if self.file_states.get(file_id).is_some_and(|state| {
-                extension_read_changed
-                    || state
-                        .reads
-                        .listings
-                        .iter()
-                        .chain(&state.reads.extension.issues.listings)
-                        .chain(&state.reads.extension.code.listings)
-                        .any(answered_apart)
-                    || state
-                        .reads
-                        .extension
-                        .issues
-                        .symbols
-                        .iter()
-                        .chain(&state.reads.extension.code.symbols)
-                        .any(symbol_answered_apart)
-                    || !changed_module_namespaces.is_empty()
-                        && (!state.entry_keys.modules.is_empty()
-                            || state
-                                .entry_keys
-                                .class_like_names
-                                .iter()
-                                .chain(&state.entry_keys.constant_names)
-                                .chain(
-                                    state
-                                        .entry_keys
-                                        .function_like_keys
-                                        .iter()
-                                        .map(|(class, function)| if class.is_empty() { function } else { class }),
-                                )
-                                .any(in_changed_module_namespace))
-                    || state.entry_keys.class_like_names.iter().any(|name| {
-                        scanned_namespaces.contains(&mago_word::ascii_lowercase_word(name.as_bytes()))
-                            || namespaces_of(name)
-                                .iter()
-                                .any(|namespace| scanned_lowercase_class_likes.contains(namespace))
-                    })
-            }) && let Ok(file) = self.database.get(file_id)
+            let Ok(file) = self.database.get(file_id) else {
+                continue;
+            };
+            let name = mago_word::word(file.name.as_ref());
+            if reads_changed(name, file_id)
+                || self.file_states.get(file_id).is_some_and(|state| {
+                    extension_read_changed
+                        || state
+                            .reads
+                            .listings
+                            .iter()
+                            .chain(&state.reads.extension.issues.listings)
+                            .chain(&state.reads.extension.code.listings)
+                            .any(answered_apart)
+                        || state
+                            .reads
+                            .extension
+                            .issues
+                            .symbols
+                            .iter()
+                            .chain(&state.reads.extension.code.symbols)
+                            .any(symbol_answered_apart)
+                        || !changed_module_namespaces.is_empty()
+                            && (!state.entry_keys.modules.is_empty()
+                                || state
+                                    .entry_keys
+                                    .class_like_names
+                                    .iter()
+                                    .chain(&state.entry_keys.constant_names)
+                                    .chain(
+                                        state
+                                            .entry_keys
+                                            .function_like_keys
+                                            .iter()
+                                            .map(|(class, function)| if class.is_empty() { function } else { class }),
+                                    )
+                                    .any(in_changed_module_namespace))
+                        || state.entry_keys.class_like_names.iter().any(|name| {
+                            scanned_namespaces.contains(&mago_word::ascii_lowercase_word(name.as_bytes()))
+                                || namespaces_of(name)
+                                    .iter()
+                                    .any(|namespace| scanned_lowercase_class_likes.contains(namespace))
+                        })
+                })
             {
-                invalid_files.insert(mago_word::word(file.name.as_ref()));
+                invalid_files.insert(name);
             }
         }
-        let files_to_skip = self.files_to_skip(&merged_codebase, &unchanged_file_ids, &invalid_files);
+        let files_to_skip = self.files_to_skip(&unchanged_file_ids, &invalid_files);
 
         let reanalyzed_file_names: WordSet = new_file_scans
             .iter()
@@ -4575,38 +4619,16 @@ impl IncrementalAnalysisService {
             .collect()
     }
 
-    /// The `unchanged` files that need no new analysis once [`CodebaseMetadata::mark_safe_symbols`] marked `codebase`'s
-    /// safe symbols: each one's
-    /// top-level code is not in `invalid_files`, and every symbol and member it declares stayed safe.
-    fn files_to_skip(
-        &self,
-        codebase: &CodebaseMetadata,
-        unchanged: &[FileId],
-        invalid_files: &WordSet,
-    ) -> HashSet<FileId> {
+    /// The `unchanged` files whose names are not in `invalid_files`: no read of theirs answers apart, and none of
+    /// their references names a symbol or member whose populated signature changed.
+    fn files_to_skip(&self, unchanged: &[FileId], invalid_files: &WordSet) -> HashSet<FileId> {
         unchanged
             .iter()
             .copied()
             .filter(|file_id| {
-                let file_invalid = self
-                    .database
+                self.database
                     .get(file_id)
-                    .is_ok_and(|file| invalid_files.contains(&mago_word::word(file.name.as_ref())));
-                let Some(sig) = codebase.get_file_signature(file_id) else {
-                    return false;
-                };
-
-                !file_invalid
-                    && sig.ast_nodes.iter().all(|node| {
-                        let symbol_safe = node.name.is_empty() || codebase.safe_symbols.contains(&node.name);
-                        let children_safe = node.children.iter().all(|child| {
-                            child.name.is_empty()
-                                || codebase
-                                    .safe_symbol_members
-                                    .contains(&(node.name, member_key(codebase, node.name, child)))
-                        });
-                        symbol_safe && children_safe
-                    })
+                    .is_ok_and(|file| !invalid_files.contains(&mago_word::word(file.name.as_ref())))
             })
             .collect()
     }
@@ -8310,6 +8332,43 @@ mod tests {
         service.update_database(db.read_only());
         service.analyze_incremental(None).expect("Incremental failed.");
         assert_matches_full(&service, &db, "parent reverted");
+    }
+
+    #[test]
+    fn an_unchanged_caller_of_a_method_whose_return_type_changed_is_analyzed_again() {
+        let label_v1 = "<?php\nclass Label {\n    public static function name(): string { return 'x'; }\n}\n";
+        let caller = "<?php\nclass Caller {\n    public static function echo(): string { return Label::name(); }\n}\n";
+
+        let mut db = make_database(vec![("src/Label.php", label_v1), ("src/Caller.php", caller)]);
+        let mut service = make_watch_service(&db);
+        service.analyze().expect("Initial analysis failed.");
+        assert_matches_full(&service, &db, "initial");
+
+        let label_v2 = "<?php\nclass Label {\n    public static function name(): int { return 1; }\n}\n";
+        db.update(FileId::new(b"src/Label.php"), Cow::Owned(label_v2.as_bytes().to_vec()));
+        service.update_database(db.read_only());
+        service.analyze_incremental(None).expect("Incremental failed.");
+        assert_matches_full(&service, &db, "return type changed");
+    }
+
+    #[test]
+    fn an_unchanged_caller_through_a_child_class_of_a_parent_method_whose_return_type_changed_is_analyzed_again() {
+        let base_v1 = "<?php\nclass Base {\n    public function label(): string { return 'p'; }\n}\n";
+        let child = "<?php\nclass Child extends Base {\n}\n";
+        let caller =
+            "<?php\nclass Caller {\n    public static function echo(): string { return (new Child())->label(); }\n}\n";
+
+        let mut db =
+            make_database(vec![("src/Base.php", base_v1), ("src/Child.php", child), ("src/Caller.php", caller)]);
+        let mut service = make_watch_service(&db);
+        service.analyze().expect("Initial analysis failed.");
+        assert_matches_full(&service, &db, "initial");
+
+        let base_v2 = "<?php\nclass Base {\n    public function label(): int { return 1; }\n}\n";
+        db.update(FileId::new(b"src/Base.php"), Cow::Owned(base_v2.as_bytes().to_vec()));
+        service.update_database(db.read_only());
+        service.analyze_incremental(None).expect("Incremental failed.");
+        assert_matches_full(&service, &db, "parent return type changed");
     }
 
     /// Parent changes parameter type making child's override incompatible.
