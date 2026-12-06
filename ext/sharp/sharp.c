@@ -1175,8 +1175,9 @@ static void sharp_stamp_library(sharp_compiled *compiled, sharp_generation *gene
 }
 
 /* The verdict on the generation whose ref is at ref, the project's root being the first root_length bytes of root:
- * current when every input its inputs list names is as it was compiled, stale when one isn't, and unlisted when it has
- * no list this engine reads, as an older mago writes. */
+ * current when every input its inputs list names is as it was compiled, stale when one isn't, unlisted when it has no
+ * list this engine reads, as an older mago writes, and unchecked when this engine's list is damaged, whose files then
+ * hold no standard library and are refused as not compiled. */
 static sharp_generation_verdict sharp_generation_inputs_verdict(const zend_string *ref, const zend_string *root,
 	size_t root_length)
 {
@@ -1203,6 +1204,10 @@ static sharp_generation_verdict sharp_generation_inputs_verdict(const zend_strin
 				verdict = SHARP_GENERATION_STALE;
 			}
 		}
+	} else if (ZSTR_LEN(bytes) >= sizeof(sharp_generation_header)
+			&& memcmp(header->magic, SHARP_UNIT_MAGIC, sizeof(header->magic)) == 0
+			&& memcmp(header->abi, SHARP_UNIT_ABI, sizeof(header->abi)) == 0) {
+		verdict = SHARP_GENERATION_UNCHECKED;
 	}
 	zend_string_release(bytes);
 
@@ -1414,12 +1419,6 @@ static sharp_state sharp_check(sharp_compiled *compiled, const char *source, siz
 	compiled->unit.texts = (const char *) (compiled->unit.children + header->children_count);
 	compiled->unit.root = header->root;
 
-	if (!compiled->stamped) {
-		return SHARP_NOT_COMPILED;
-	}
-	if (!sharp_native_current(compiled->native_fingerprint)) {
-		return SHARP_OTHER_LIBRARY;
-	}
 	if (compiled->unlisted) {
 		sharp_held *held = zend_hash_str_find_ptr(&SHARP_G(request_generations), ZSTR_VAL(compiled->source),
 			compiled->root_length);
@@ -1428,6 +1427,12 @@ static sharp_state sharp_check(sharp_compiled *compiled, const char *source, siz
 		compiled->changed_length = (size_t) snprintf(compiled->inputs_list, sizeof(compiled->inputs_list),
 			SHARP_COMPILED_FOLDER "/" SHARP_GENERATIONS "/%s/" SHARP_GENERATION_INPUTS, held->name);
 		return SHARP_OUT_OF_DATE;
+	}
+	if (!compiled->stamped) {
+		return SHARP_NOT_COMPILED;
+	}
+	if (!sharp_native_current(compiled->native_fingerprint)) {
+		return SHARP_OTHER_LIBRARY;
 	}
 	if (source && !compiled->trusted) {
 		uint8_t hash[16];
