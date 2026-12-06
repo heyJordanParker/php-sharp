@@ -5663,8 +5663,21 @@ mod tests {
             let unchanged: Vec<FileId> = files.iter().copied().filter(|file_id| *file_id != edited.id).collect();
             let invalid_files = service.codebase.mark_safe_symbols(&diff, &service.native_symbol_references);
 
-            let skipped = service.files_to_skip(&service.codebase, &unchanged, &invalid_files);
-            for reached in unchanged.iter().filter(|file_id| !skipped.contains(*file_id)) {
+            let codebase = &service.codebase;
+            let reached_files = unchanged.iter().filter(|file_id| {
+                service.database.get(file_id).is_ok_and(|file| invalid_files.contains(&word(file.name.as_ref())))
+                    || codebase.get_file_signature(file_id).is_some_and(|signature| {
+                        declarations(codebase, signature).iter().any(|(class, member)| {
+                            !class.is_empty()
+                                && if member.is_empty() {
+                                    !codebase.safe_symbols.contains(class)
+                                } else {
+                                    !codebase.safe_symbol_members.contains(&(*class, *member))
+                                }
+                        })
+                    })
+            });
+            for reached in reached_files {
                 reached_by.get_mut(&name(reached)).expect("every file is listed").insert(name(&edited.id));
             }
         }

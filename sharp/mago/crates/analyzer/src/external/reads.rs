@@ -510,6 +510,40 @@ pub fn symbol_answer(symbol: SymbolIdentifier, codebase: &CodebaseMetadata, sess
     hasher.finish()
 }
 
+/// What an edit can change of `symbol` for the code that references it.
+///
+/// That is its [`symbol_answer`], and for a class-like also each member it has once populated, inherited ones
+/// included, with the class that declares it.
+pub fn change_fingerprint(
+    symbol: SymbolIdentifier,
+    codebase: &CodebaseMetadata,
+    session: &ExternalAnalysisSession,
+) -> u64 {
+    let answer = symbol_answer(symbol, codebase, session);
+    let Some(class) = symbol.1.is_empty().then(|| codebase.get_class_like(symbol.0)).flatten() else {
+        return answer;
+    };
+    let member = |kind: u8, name: &Word, class: Word| {
+        let mut hasher = DefaultHasher::new();
+        (kind, name.as_bytes(), class.as_bytes()).hash(&mut hasher);
+        hasher.finish()
+    };
+    let members = class
+        .declaring_method_ids
+        .iter()
+        .map(|(name, id)| member(0, name, id.get_class_name()))
+        .chain(class.appearing_method_ids.iter().map(|(name, id)| member(1, name, id.get_class_name())))
+        .chain(class.declaring_property_ids.iter().map(|(name, declaring)| member(2, name, *declaring)))
+        .chain(class.appearing_property_ids.iter().map(|(name, declaring)| member(3, name, *declaring)))
+        .chain(class.constants.keys().map(|name| member(4, name, empty_word())))
+        .chain(class.enum_cases.keys().map(|name| member(5, name, empty_word())))
+        .fold(0u64, u64::wrapping_add);
+    let mut hasher = DefaultHasher::new();
+    (answer, members).hash(&mut hasher);
+
+    hasher.finish()
+}
+
 /// Hashes `values` by their kinds and contents, each float by its bits.
 pub(super) fn hash_values(hasher: &mut DefaultHasher, values: &[Value]) {
     values.len().hash(hasher);

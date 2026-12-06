@@ -6841,15 +6841,17 @@ static void sharp_reflection_close(sharp_reflection *reflection)
 	zend_hash_destroy(&reflection->indexes);
 }
 
-/* Builds in `value` an object of `ce` that holds `slots`, `count` of them, which it takes: one for each stored
- * property `ce` declares, in the order it declares them, which is the order of the object's property table. It is the
- * value's engine-only creation, as sharp_bytes_wrap builds a `Bytes`, with no constructor, and it writes each slot at
- * its place in the table, as the engine's own reflection writes a ReflectionMethod's name and class. Each value
- * class's constructor is `internal`, so no PHP# code builds one, and each slot holds what that constructor would have
- * stored. False with an exception when the object can't be made. */
+/* Builds in `value` an object of `ce` that holds `slots`, `count` of them, which it takes: one for each property its
+ * constructor promotes, in the order it declares them, which opens the object's property table. It is the value's
+ * engine-only creation, as sharp_bytes_wrap builds a `Bytes`, with no constructor, and it writes each slot at its place
+ * in the table, as the engine's own reflection writes a ReflectionMethod's name and class. Each value class's
+ * constructor is `internal`, so no PHP# code builds one, and each slot holds what that constructor would have stored.
+ * The properties the class declares after its constructor, as a `lazy` fact's storage and its flag, spec section 6.5,
+ * hold their initial values, as object_init_to_build sets them. False with an exception when the object can't be
+ * made. */
 static bool sharp_reflection_value(zval *value, zend_class_entry *ce, zval *slots, uint32_t count)
 {
-	ZEND_ASSERT((uint32_t) ce->default_properties_count == count);
+	ZEND_ASSERT((uint32_t) ce->default_properties_count >= count);
 	if (object_init_to_build(value, ce) != SUCCESS) {
 		for (uint32_t i = 0; i < count; i++) {
 			zval_ptr_dtor(&slots[i]);
@@ -7351,6 +7353,36 @@ static bool sharp_read_properties(zval *list, zend_string *value, sharp_reflecti
 	return true;
 }
 
+/* Spec section 25: the member list a call of the kind `kind` gave for the class value `value` before, kept for the
+ * app's lifetime beside the singleton services, as Sharp_Internal_keep keeps a `static lazy` value, so the same
+ * objects come back and a test's start and end forget them. True when it copied one into `return_value`; otherwise
+ * `key` holds the key to keep the list under. */
+static bool sharp_kept_members(const char *kind, const zend_string *value, zval *return_value, zend_string **key)
+{
+	/* A class value carries its type arguments by its address, so the key is the whole type it carries. */
+	const sharp_type *carried = sharp_class_value_type(value);
+	const zend_string *text = carried ? carried->text : value;
+	*key = zend_string_concat3(kind, strlen(kind), "#", 1, ZSTR_VAL(text), ZSTR_LEN(text));
+	zval *kept = zend_hash_find(&SHARP_G(container_singletons), *key);
+	if (!kept) {
+		return false;
+	}
+	zend_string_release_ex(*key, false);
+	ZVAL_COPY(return_value, kept);
+
+	return true;
+}
+
+/* Keeps `return_value` under `key`, as sharp_kept_members reads it, unless the call threw, and releases `key`. */
+static void sharp_keep_members(zend_string *key, zval *return_value)
+{
+	if (!EG(exception)) {
+		Z_TRY_ADDREF_P(return_value);
+		zend_hash_update(&SHARP_G(container_singletons), key, return_value);
+	}
+	zend_string_release_ex(key, false);
+}
+
 /* Spec section 25: what `Class<T>.properties()` gives, a `Sharp\Property` of each property of the class the class value
  * `type` names, auto-properties, ones with accessors and computed ones, and no field, as sharp_read_properties reads
  * them. */
@@ -7362,16 +7394,22 @@ ZEND_FUNCTION(Sharp_Internal_properties)
 		Z_PARAM_STR(value)
 	ZEND_PARSE_PARAMETERS_END();
 
-	sharp_reflection reflection;
-	if (!sharp_reflection_open(&reflection, ZEND_STRL("Sharp\\Property"), false, true)) {
-		RETURN_THROWS();
+	zend_string *key;
+	if (sharp_kept_members("properties", value, return_value, &key)) {
+		return;
 	}
-	bool read = sharp_read_properties(return_value, value, &reflection, sharp_add_property);
-	sharp_reflection_close(&reflection);
+	sharp_reflection reflection;
+	bool read = sharp_reflection_open(&reflection, ZEND_STRL("Sharp\\Property"), false, true);
+	if (read) {
+		read = sharp_read_properties(return_value, value, &reflection, sharp_add_property);
+		sharp_reflection_close(&reflection);
+	}
 	if (!read) {
+		zend_string_release_ex(key, false);
 		RETVAL_NULL();
 		RETURN_THROWS();
 	}
+	sharp_keep_members(key, return_value);
 }
 
 /* Spec section 25: what `Class<T>.fields()` gives, a `Sharp\Field` of each member of the class the class value `type`
@@ -7384,16 +7422,22 @@ ZEND_FUNCTION(Sharp_Internal_fields)
 		Z_PARAM_STR(value)
 	ZEND_PARSE_PARAMETERS_END();
 
-	sharp_reflection reflection;
-	if (!sharp_reflection_open(&reflection, ZEND_STRL("Sharp\\Field"), false, true)) {
-		RETURN_THROWS();
+	zend_string *key;
+	if (sharp_kept_members("fields", value, return_value, &key)) {
+		return;
 	}
-	bool read = sharp_read_properties(return_value, value, &reflection, sharp_add_field);
-	sharp_reflection_close(&reflection);
+	sharp_reflection reflection;
+	bool read = sharp_reflection_open(&reflection, ZEND_STRL("Sharp\\Field"), false, true);
+	if (read) {
+		read = sharp_read_properties(return_value, value, &reflection, sharp_add_field);
+		sharp_reflection_close(&reflection);
+	}
 	if (!read) {
+		zend_string_release_ex(key, false);
 		RETVAL_NULL();
 		RETURN_THROWS();
 	}
+	sharp_keep_members(key, return_value);
 }
 
 /* A property of a class as reflection finds it by its name: `info` its storage, `get` the hidden static method that
@@ -7794,14 +7838,15 @@ ZEND_FUNCTION(Sharp_Internal_methods)
 		Z_PARAM_STR(value)
 	ZEND_PARSE_PARAMETERS_END();
 
+	zend_string *key;
+	if (sharp_kept_members("methods", value, return_value, &key)) {
+		return;
+	}
 	const sharp_type *arguments;
 	zend_class_entry *ce = sharp_class_value_declaring(value, &arguments);
-	if (!ce) {
-		RETURN_THROWS();
-	}
-
 	sharp_reflection reflection;
-	if (!sharp_reflection_open(&reflection, ZEND_STRL("Sharp\\Method"), false, false)) {
+	if (!ce || !sharp_reflection_open(&reflection, ZEND_STRL("Sharp\\Method"), false, false)) {
+		zend_string_release_ex(key, false);
 		RETURN_THROWS();
 	}
 	array_init(return_value);
@@ -7815,6 +7860,7 @@ ZEND_FUNCTION(Sharp_Internal_methods)
 		zval method;
 		if (!sharp_method_value(&method, &reflection, value, func->common.scope->name, func->common.function_name)) {
 			sharp_reflection_close(&reflection);
+			zend_string_release_ex(key, false);
 			zval_ptr_dtor(return_value);
 			RETVAL_NULL();
 			RETURN_THROWS();
@@ -7822,6 +7868,7 @@ ZEND_FUNCTION(Sharp_Internal_methods)
 		zend_hash_next_index_insert_new(Z_ARRVAL_P(return_value), &method);
 	} ZEND_HASH_FOREACH_END();
 	sharp_reflection_close(&reflection);
+	sharp_keep_members(key, return_value);
 }
 
 /* Spec section 25: what `Class<T>.constructor()` gives, the `Sharp\Constructor` of the class `type` names, its own or
@@ -7835,17 +7882,24 @@ ZEND_FUNCTION(Sharp_Internal_constructor)
 		Z_PARAM_STR(value)
 	ZEND_PARSE_PARAMETERS_END();
 
+	zend_string *key;
+	if (sharp_kept_members("constructor", value, return_value, &key)) {
+		return;
+	}
 	const sharp_type *arguments;
 	zend_class_entry *ce = sharp_class_value_declaring(value, &arguments);
 	if (!ce) {
+		zend_string_release_ex(key, false);
 		RETURN_THROWS();
 	}
 	const zend_function *constructor = ce->constructor;
 	if (!constructor) {
+		zend_string_release_ex(key, false);
 		RETURN_NULL();
 	}
 	sharp_reflection reflection;
 	if (!sharp_reflection_open(&reflection, ZEND_STRL("Sharp\\Constructor"), true, true)) {
+		zend_string_release_ex(key, false);
 		RETURN_THROWS();
 	}
 	zval slots[3];
@@ -7863,9 +7917,11 @@ ZEND_FUNCTION(Sharp_Internal_constructor)
 	}
 	sharp_reflection_close(&reflection);
 	if (!read) {
+		zend_string_release_ex(key, false);
 		RETVAL_NULL();
 		RETURN_THROWS();
 	}
+	sharp_keep_members(key, return_value);
 }
 
 /* Spec section 25: the method `name` of `class` that the compile made, whose name holds `#`, as a closure, or null for
