@@ -194,6 +194,26 @@ def unowned():
             "first\n\n") if missing else ""
 
 
+def stray():
+    """Each process census.py found outliving its work on either machine, with the machine's load: a lane's process
+    under its folders past 30 minutes, or a helper orphaned to launchd past an hour (the language owner, 12-06: "triage
+    a check for stray processes; my mac is lsow again")."""
+    try:
+        with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/stray.json"), encoding="utf-8") as fh:
+            read = json.load(fh)
+    except (OSError, ValueError):
+        return "STRAY, ACT FIRST: stray.json is missing: census.py's stray check didn't run.\n\n"
+    lines = []
+    for where, machine in read["machines"].items():
+        for found in machine["stray"]:
+            lines.append(f"  {where} pid {found['pid']}, {found['age_min']} min, {found['cpu']}% CPU: {found['command'][:110]}")
+    if not lines:
+        return ""
+    loads = ", ".join(f"{where} load {machine['load']}" for where, machine in read["machines"].items())
+    return (f"STRAY, ACT FIRST ({loads}): stop each of the loop's own by pid, and send another tool's to that "
+            "tool's session:\n" + "\n".join(lines) + "\n\n")
+
+
 def unworked(measured):
     """Each target `measured`, targets.py's output, shows ROSE with no `target <name>:` line in log.md in the last 60
     minutes. The 11-30 retro found four ROSE targets with no change in 4 h, against SKILL.md §1 step 7."""
@@ -673,7 +693,7 @@ def status(event, hook, prompt):
         held = unowned_f.result()
         speed = "" if held else f"{unworked(measured)}"
         entries = "" if held else speed_entries(measured)
-        context = f"{stale}{held}{mods_f.result()}{reviews_f.result()}{failures_f.result()}{unread_f.result()}{retro()}{speed}{lane_rows}\n\n{measured}\n\n{entries}\n{kept}\n{upstream_f.result()}\n\n{bench}"
+        context = f"{stale}{held}{stray()}{mods_f.result()}{reviews_f.result()}{failures_f.result()}{unread_f.result()}{retro()}{speed}{lane_rows}\n\n{measured}\n\n{entries}\n{kept}\n{upstream_f.result()}\n\n{bench}"
     json.dump({"systemMessage": shown, "hookSpecificOutput": {"hookEventName": hook, "additionalContext": context}},
               sys.stdout)
     return 0
