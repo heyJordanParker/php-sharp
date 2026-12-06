@@ -1,13 +1,11 @@
 namespace Served;
 
-import Sharp.IO.Console;
+import Sharp.Net.HttpContext;
 
 public class Front
 {
-    public Front(private Console console) { }
-
-    public void main()
+    public void main(HttpContext context)
     {
-        this.console.writeLine("Served by php-http");
+        context.response.write("Served by php-http");
     }
 }
