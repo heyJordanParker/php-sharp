@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Builds sharp/mago as `cargo test --workspace` builds it, mago and every test binary in the dev profile, into
-# sharp/build/<os>-<arch>/mago, with the toolchain ext/sharp/rust-toolchain.toml pins, and the binary is the mago the
+# sharp/build/<os>-<arch>/mago, with the toolchain the repository's rust-toolchain.toml pins, and the binary is the mago the
 # tests run, sharp/build/<os>-<arch>/mago/debug/mago. `--bin` builds that mago with one test, mago's tests/suite.rs, for
 # a run of no workspace test, as sharp/bin/test runs a .phpt file. A build with a test resolves every feature the
 # workspace's tests do, so each unit it builds is one of the workspace build's: `cargo build --bin mago` resolved
@@ -482,7 +482,7 @@ if [[ $mode == engine || -z ${MAGO_ENGINE:-} ]]; then
 fi
 
 # php-http, sapi/http, serves a PHP# app from inside the engine's process, so it links the debug engine's thread-safe
-# libphp, the one the suites run on, with its own vendored sources and the toolchain sapi/http pins, as make builds
+# libphp, the one the suites run on, with its own vendored sources and the toolchain rust-toolchain.toml pins, as make builds
 # ext/sharp's library. The binary goes into the engine's install/bin, and its test binaries beside the CLI, tests/http.rs's
 # as sapi/http/php-http-tests and src/main.rs's unit tests' as sapi/http/php-http-unit-tests, which sharp/bin/test runs
 # with the suite, here and in each LINUX shard from BUILD_LINUX's artifact (#1533). sapi/http/vendor holds the sources of the platforms PHP# ships alone, each crate those never build

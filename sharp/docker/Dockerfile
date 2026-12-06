@@ -79,7 +79,7 @@ FROM base AS build
 
 # The pinned tools: the tools image's PHP-Parser, which sharp/bin/check links where gen_stub.php reads it, its
 # actionlint, which sharp/bin/check workflows runs, and its Lean, as elan's toolchain in ELAN_HOME, where mago finds it,
-# and the Rust ext/sharp/rust-toolchain.toml pins, in
+# and the Rust the repository's rust-toolchain.toml pins, in
 # RUSTUP_HOME, which every cargo of the engine and of sharp/bin/build-mago runs. Every user reads and writes ELAN_HOME,
 # and reads RUSTUP_HOME, so a container run with sharp/docker/run's --user finds both. A Rust pin that moves without
 # this file fails rustup, which can't install the new toolchain into a RUSTUP_HOME the run's user can't write.
@@ -87,7 +87,7 @@ ARG RUST_TOOLCHAIN=1.97.0
 ENV ELAN_HOME=/opt/elan RUSTUP_HOME=/opt/rustup PATH=/opt/actionlint:$PATH
 COPY --from=tools /opt/ /opt/
 RUN "$ELAN_HOME"/toolchains/*/bin/lake --version \
- && rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal \
+ && rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy --component rustfmt \
  && rustup run "$RUST_TOOLCHAIN" cargo --version \
  && chmod -R a+rX,go-w "$RUSTUP_HOME"
 
