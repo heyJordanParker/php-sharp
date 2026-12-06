@@ -166,6 +166,26 @@ def unread():
     return orphaned + lines + (f"UNREAD, ACT FIRST: a builder's comment is the newest on {', '.join(rest)}\n" if rest else "") + "\n"
 
 
+def unowned():
+    """Each open `blocking`, `server` or `bug` issue that no lane line in state.md names. The Server goal's last three
+    issues sat a day with no builder while every lane did speed work, since nothing listed them (the language owner,
+    12-06: "feature lanes & blocking work for other agents being delayed by stupid shit is absurd")."""
+    try:
+        issues = json.loads(subprocess.run(
+            ["gh", "issue", "list", "--repo", "heyJordanParker/php-sharp", "--state", "open", "--limit", "200",
+             "--search", "label:blocking,server,bug", "--json", "number"],
+            capture_output=True, text=True, timeout=30).stdout or "[]")
+    except (subprocess.TimeoutExpired, json.JSONDecodeError) as error:
+        return f"UNOWNED, ACT FIRST: the open issues couldn't be read: {error}.\n\n"
+    with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/state.md"), encoding="utf-8") as fh:
+        lanes = [line for line in fh.read().splitlines() if re.match(r"- (engine|laws|CI|speed|waiting|release):", line)]
+    held = set(re.findall(r"#(\d+)", "\n".join(lanes)))
+    missing = sorted(issue["number"] for issue in issues if str(issue["number"]) not in held)
+    return (f"UNOWNED, ACT BEFORE ANY SPEED WORK: no lane line in state.md holds "
+            f"{', '.join(f'#{number}' for number in missing)}: brief, run or propose each this tick, engine and laws "
+            "first\n\n") if missing else ""
+
+
 def unworked(measured):
     """Each target `measured`, targets.py's output, shows ROSE with no `target <name>:` line in log.md in the last 60
     minutes. The 11-30 retro found four ROSE targets with no change in 4 h, against SKILL.md §1 step 7."""
@@ -626,6 +646,7 @@ def status(event, hook, prompt):
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
         measured_f = pool.submit(targets)
         reviews_f, unread_f, lanes_f = pool.submit(reviews), pool.submit(unread), pool.submit(lanes)
+        unowned_f = pool.submit(unowned)
         failures_f = pool.submit(unlogged_failures)
         mods_f = pool.submit(mods_off, event.get("session_id", ""))
         archive_finished()
@@ -639,7 +660,7 @@ def status(event, hook, prompt):
         # The language owner, 11-29: the status and its bars reach him on every tick by themselves, so the report goes
         # to him as the hook's systemMessage, which Claude Code shows the person, besides the maintainer's context.
         shown = report(measured, lane_rows)
-        context = f"{stale}{mods_f.result()}{reviews_f.result()}{failures_f.result()}{unread_f.result()}{retro()}{unworked(measured)}{lane_rows}\n\n{measured}\n\n{speed_entries(measured)}\n{kept}\n{upstream_f.result()}\n\n{bench}"
+        context = f"{stale}{unowned_f.result()}{mods_f.result()}{reviews_f.result()}{failures_f.result()}{unread_f.result()}{retro()}{unworked(measured)}{lane_rows}\n\n{measured}\n\n{speed_entries(measured)}\n{kept}\n{upstream_f.result()}\n\n{bench}"
     json.dump({"systemMessage": shown, "hookSpecificOutput": {"hookEventName": hook, "additionalContext": context}},
               sys.stdout)
     return 0
