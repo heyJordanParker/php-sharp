@@ -59,11 +59,12 @@ def body_of(command: str) -> str:
 
 
 def entry_for(issue: str) -> str | None:
-    if not INTAKE.is_file():
-        return None
-    for section in INTAKE.read_text().split("\n## ")[1:]:
-        if re.search(rf"^\s*- \[[ x]\] issue: #{issue}\b", section, re.MULTILINE):
-            return section
+    """The issue's entry, in intake or, once every box is checked, in the archive it leaves for: #1982's whole brief
+    was archived the minute its last box was checked, and its dispatch then found no ruling (12-06)."""
+    for path in (INTAKE, INTAKE.with_name("intake-archive.md")):
+        for section in (path.read_text().split("\n## ")[1:] if path.is_file() else []):
+            if re.search(rf"^\s*- \[[ x]\] issue: #{issue}\b", section, re.MULTILINE):
+                return section
     return None
 
 
