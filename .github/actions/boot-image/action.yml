@@ -1,7 +1,7 @@
 name: Build an app image on the runtime image and request its page
 description: >-
-  Compiles app/, a one-class PHP# app whose front controller public/Front.sharp writes "Served by php-http", with the
-  given mago, against sharp/composer's standard library compiled by the same mago, as an app's build does with
+  Compiles app/, a one-class PHP# app whose front controller public/Front.sharp writes "Served by php-http" to
+  its response, with the given mago, against sharp/composer's standard library compiled by the same mago, as an app's build does with
   vendor/bin/mago compile. Then builds app/Dockerfile's image FROM the runtime image, as an app's image is built, starts
   it on its default command, requests / on 8080, and stops it with docker stop, which must end it with exit 0 within
   30 seconds. A server that serves no page in 30 seconds, or a stop that fails, fails the step and prints the
