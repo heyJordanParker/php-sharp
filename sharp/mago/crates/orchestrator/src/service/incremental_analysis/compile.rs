@@ -2396,6 +2396,7 @@ impl IncrementalAnalysisService {
             return Ok(HashMap::default());
         }
 
+        let laws = Phase::start("laws");
         let reach = Reach::new(&self.codebase, &self.native_symbol_references);
         let (law_files, reached) = self.law_reach(&reach);
         // A standard library file the project installs is translated in the library's codex, so none is checked here.
@@ -2421,6 +2422,7 @@ impl IncrementalAnalysisService {
             translations.into_iter().filter_map(Result::ok).chain(self.codex_translations()).collect();
         let mut refused = refusals(&translations, &errored);
         refused.retain(|file_id, _| law_files.contains(file_id));
+        laws.end();
 
         Ok(refused)
     }
