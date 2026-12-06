@@ -451,6 +451,91 @@ fn a_worker_builds_its_apps_services_before_its_first_request() {
     );
 }
 
+/// Plain PHP that installs an exception handler, which writes its line to stderr, then throws while the project's
+/// `failing` file exists, as a framework's bootstrapper does on each boot.
+const BOOT: &str = r"<?php
+
+namespace App;
+
+final class Boot
+{
+    public static function make(): int
+    {
+        set_exception_handler(static function (\Throwable $e): void {
+            file_put_contents('php://stderr', '[boot] the handler runs: ' . $e->getMessage() . PHP_EOL);
+        });
+        if (file_exists(dirname(__DIR__) . '/failing')) {
+            throw new \RuntimeException('boot failed');
+        }
+        return 1;
+    }
+}
+";
+
+/// A singleton built from what `Boot::make` returns.
+const BOOTED: &str = "namespace App;\n\nextern Boot uses any;\n\ninternal class Booted\n{\n    \
+                      internal int value { get; }\n\n    internal Booted(int value)\n    {\n        this.value = value;\n    }\n\n    \
+                      internal static Booted make()\n    {\n        return new Booted(Boot.make());\n    }\n}\n";
+
+const BOOTED_MODULE: &str = "namespace App;\n\nmodule\n{\n    singleton Booted = Booted.make();\n}\n";
+
+/// A front controller that answers `booted <value> <build>`.
+fn booted_index(build: &str) -> String {
+    format!(
+        "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Index\n{{\n    \
+         public Index(private Booted booted) {{ }}\n\n    \
+         public void main(HttpContext context)\n    {{\n        \
+         context.response.write(`booted ${{this.booted.value}} {build}`);\n    }}\n}}\n"
+    )
+}
+
+/// A build whose service binding installs an exception handler and then throws fails as a build: the handler reports
+/// the throw, each request answers 500, and php-http serves again once a good compile lands.
+#[test]
+fn a_service_build_that_installs_a_handler_and_throws_answers_500_and_serves_after_a_good_compile() {
+    let project = Project::new(
+        "handler-throws",
+        &[
+            ("app/Boot.php", BOOT),
+            ("app/Booted.sharp", BOOTED),
+            ("app/Module.sharp", BOOTED_MODULE),
+            ("app/Index.sharp", &booted_index("good")),
+        ],
+    );
+    // The test projects' Composer loader serves only compiled PHP# classes, so app/Boot.php loads through a loader of
+    // its own, as Composer's PSR-4 loader would load it.
+    project.write(
+        "vendor/autoload.php",
+        "<?php\n\nspl_autoload_register(static function (string $class): void {\n    \
+         $file = dirname(__DIR__) . '/app/' . substr($class, 4) . '.php';\n    \
+         if (str_starts_with($class, 'App\\\\') && is_file($file)) {\n        require $file;\n    }\n});\n\
+         require_once __DIR__ . '/composer/autoload_real.php';\n\
+         require_once __DIR__ . '/heyjordanparker/php-sharp-composer/autoload.php';\n",
+    );
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+
+    let good = server.get("/", &[]);
+    project.write("failing", "");
+    project.write("app/Index.sharp", &booted_index("throwing"));
+    project.compile();
+    let throwing = within_two_seconds(|| server.get("/", &[]), |throwing| throwing.status == 500);
+    let handled = server.writes_to_stderr("[boot] the handler runs: boot failed");
+    std::fs::remove_file(project.root.join("failing")).expect("the failing file is removed");
+    project.write("app/Index.sharp", &booted_index("fixed"));
+    project.compile();
+    let fixed = within_two_seconds(|| server.get("/", &[]), |fixed| fixed.status == 200);
+
+    assert_eq!(
+        (good.status, good.body.as_str()),
+        (200, "booted 1 good"),
+        "{}",
+        server.stderr.lock().expect("the stderr buffer")
+    );
+    assert_eq!((throwing.status, throwing.body.as_str()), (500, ""));
+    assert!(handled, "{}", server.stderr.lock().expect("the stderr buffer"));
+    assert_eq!((fixed.status, fixed.body.as_str()), (200, "booted 1 fixed"));
+}
+
 /// The PHP functions the front controller of `project_serving_with` calls.
 const PHP: &str = "namespace App;\n\nimport Sharp.Interop.Import;\n\ninternal static class Php\n{\n    \
                    [Import(\"set_time_limit\")]\n    internal static bool limit(int seconds);\n\n    \
