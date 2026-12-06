@@ -470,6 +470,11 @@ jobs:
     permissions:
       actions: write
       contents: read
+    # sharp/mago/Cargo.toml's test-run profile builds incrementally, for a worktree's rebuilds. A hosted job starts from an
+    # empty target, so an incremental session is work no run reads, and this job's build-mago --test-run writes none.
+    # Release and dev already keep no incremental state, so no other job sets it (#1964).
+    env:
+      CARGO_INCREMENTAL: 0
     steps:
       # As CHANGES' checkout explains. The checks read the sharp/mago workspace, whose tests include sharp/composer's
       # library and a benchmark/laws program, and the standard library's analysis reads sharp/composer and sharp/harness.
