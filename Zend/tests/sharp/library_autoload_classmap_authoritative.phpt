@@ -1,5 +1,5 @@
 --TEST--
-mago compile writes .sharp/classes.php, which maps every class each compiled file runs as, a package's included, and each standard library class, to its .sharp source, so under an authoritative class map autoload.php loads a class, a struct, an interface and its Defaults trait, an enum with data and its case classes, a machine and its case classes, an event, a module's class and a package's machine and its case classes, while a class missing from the map stays not found
+mago compile writes .sharp/classes.php, which maps every class each accepted or refused file declares, a package's included, and each standard library class, to its .sharp source, so under an authoritative class map autoload.php loads a class, a struct, an interface and its Defaults trait, an enum with data and its case classes, a machine and its case classes, an event, a module's class and a package's machine and its case classes, while a class missing from the map stays not found
 --FILE--
 <?php
 require __DIR__ . '/project.inc';

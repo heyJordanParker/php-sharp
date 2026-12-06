@@ -328,8 +328,9 @@ impl RecordedPath {
 /// Why [`CompiledFiles`] holds a file refused, with the issues that refused it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 enum RefusedFile {
-    /// The errors the analysis reported in it, which hold while the next compile's analysis reports the same.
-    Errors(IssueCollection),
+    /// The errors the analysis reported in it, which hold while the next compile's analysis reports the same, and each
+    /// class-like it declares, by its full name, so the class map leads a load of one to the file's refusal.
+    Errors(IssueCollection, Vec<Word>),
     /// A law that is not proved, which holds while the file's key does and no law that reaches it is checked again.
     Laws(Box<CompiledFile>, IssueCollection),
 }
@@ -467,10 +468,16 @@ impl CompiledFiles {
         inputs
     }
 
-    /// Each class a file of these runs as, by its full PHP name, with the name of the `.sharp` file that declares it, in
-    /// file name order.
+    /// Each class a file of these runs as, and each class-like a refused file declares, by its full PHP name, with the
+    /// name of the `.sharp` file that declares it, in file name order, accepted files first.
     pub fn classes(&self) -> impl Iterator<Item = (Word, &[u8])> {
-        self.files.iter().flat_map(|(name, file)| file.classes.iter().map(move |class| (*class, name.as_slice())))
+        let accepted = self.files.iter().map(|(name, file)| (name, file.classes.as_slice()));
+        let refused = self.refused.iter().map(|(name, refused)| match refused {
+            RefusedFile::Errors(_, classes) => (name, classes.as_slice()),
+            RefusedFile::Laws(file, _) => (name, file.classes.as_slice()),
+        });
+
+        accepted.chain(refused).flat_map(|(name, classes)| classes.iter().map(move |class| (*class, name.as_slice())))
     }
 
     /// Each global function a file of these exports, spec section 23, with the static method it calls,
@@ -482,7 +489,7 @@ impl CompiledFiles {
     /// Forgets each refusal of a law, as a compile whose laws' check ended a law on what no record holds keeps them, so
     /// the next compile checks those laws again.
     pub fn forget_law_refusals(&mut self) {
-        self.refused.retain(|_, refused| matches!(refused, RefusedFile::Errors(_)));
+        self.refused.retain(|_, refused| matches!(refused, RefusedFile::Errors(..)));
     }
 
     /// Forgets each of `files`, its compiled file and its refusal, as a compile into the folder that wrote them since
@@ -1392,6 +1399,19 @@ impl IncrementalAnalysisService {
         Ok(())
     }
 
+    /// Each class-like `file` declares, by its full name, as the analysis's codebase holds its signature: whatever a
+    /// file whose parse failed declared before the error, and none when it declared none.
+    fn declared_classes(&self, file: &File) -> Vec<Word> {
+        self.codebase.get_file_signature(&file.id).map_or_else(Vec::new, |signature| {
+            signature
+                .ast_nodes
+                .iter()
+                .filter(|node| !node.is_function && self.codebase.class_like_exists(node.name))
+                .map(|node| node.name)
+                .collect()
+        })
+    }
+
     /// The refusal `last` holds of `file`, taken out of it, when it holds for the checker build `checker`: the analysis
     /// reports the
     /// errors that refused it, or no error refuses it, it is no standard library file, whose forms the others' lowering
@@ -1411,7 +1431,7 @@ impl IncrementalAnalysisService {
     ) -> Option<RefusedFile> {
         let refusal = last.refused.get(file.name.as_ref())?;
         let holds = match refusal {
-            RefusedFile::Errors(issues) => errors.get(&file.id).is_some_and(|errors| same_issues(errors, issues)),
+            RefusedFile::Errors(issues, _) => errors.get(&file.id).is_some_and(|errors| same_issues(errors, issues)),
             RefusedFile::Laws(record, _) => {
                 !file.is_standard_library
                     && !errors.contains_key(&file.id)
@@ -1678,9 +1698,9 @@ impl IncrementalAnalysisService {
             .map(|(file, issues, paths, kept, kept_refusal)| {
                 if let Some(kept_refusal) = kept_refusal {
                     return Ok(match kept_refusal {
-                        RefusedFile::Errors(_) => {
+                        RefusedFile::Errors(..) => {
                             let issues = errors[&file.id].clone();
-                            refused_with(file, issues.clone(), RefusedFile::Errors(issues))
+                            refused_with(file, issues.clone(), RefusedFile::Errors(issues, self.declared_classes(file)))
                         }
                         RefusedFile::Laws(record, issues) => {
                             refused_with(file, issues.clone(), RefusedFile::Laws(record, issues))
@@ -1729,16 +1749,20 @@ impl IncrementalAnalysisService {
 
                     return Ok((file, Compilation::Accepted(write(file, bytes)), Some(Record::Accepted(next))));
                 }
-                let LoweredUnit { unit, forms, namespace_classes, reaches_extension } = match &lowerings
-                    [lowered[&file.id]]
-                    .0
-                {
-                    Ok(lowered) => lowered,
-                    Err(issues) if errors.get(&file.id).is_none() => {
-                        return Ok((file, Compilation::Refused(issues.clone()), None));
-                    }
-                    Err(issues) => return Ok(refused_with(file, issues.clone(), RefusedFile::Errors(issues.clone()))),
-                };
+                let LoweredUnit { unit, forms, namespace_classes, reaches_extension } =
+                    match &lowerings[lowered[&file.id]].0 {
+                        Ok(lowered) => lowered,
+                        Err(issues) if errors.get(&file.id).is_none() => {
+                            return Ok((file, Compilation::Refused(issues.clone()), None));
+                        }
+                        Err(issues) => {
+                            return Ok(refused_with(
+                                file,
+                                issues.clone(),
+                                RefusedFile::Errors(issues.clone(), self.declared_classes(file)),
+                            ));
+                        }
+                    };
                 let mut reads = reads.of(file);
                 reads.inlined = unit.inlined().to_vec();
                 reads.function_types = unit.function_types().to_vec();

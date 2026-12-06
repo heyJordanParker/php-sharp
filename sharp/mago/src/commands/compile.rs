@@ -4500,9 +4500,9 @@ fn autoload_script(root: &Path) -> Result<Vec<u8>, Error> {
     Ok(script)
 }
 
-/// The PHP source of `classes.php`, in class name order: each class a file of `compiled` runs as, and each class of
-/// `library`, the standard library's, mapped to its `.sharp` source, named from the `.sharp` folder as `autoload_script`
-/// names the vendor folder.
+/// The PHP source of `classes.php`, in class name order: each class a file of `compiled` runs as, each class-like a
+/// file it refused declares, so loading one gives the file's refusal, and each class of `library`, the standard
+/// library's, mapped to its `.sharp` source, named from the `.sharp` folder as `autoload_script` names the vendor folder.
 fn class_map(compiled: &CompiledFiles, library: &[(Word, Vec<u8>)]) -> Vec<u8> {
     let library = library.iter().map(|(class, file)| (*class, file.as_slice()));
     let classes: BTreeMap<Vec<u8>, &[u8]> =
