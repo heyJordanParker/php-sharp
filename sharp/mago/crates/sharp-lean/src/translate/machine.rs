@@ -52,10 +52,10 @@ impl Translator<'_, '_> {
         let Some(Hint::Identifier(identifier)) = &parameter.hint else {
             return None;
         };
-        let class = self.checked.names().get(identifier);
-        let separator = class.iter().rposition(|&byte| byte == b'\\')?;
-        let (machine, case) = (&class[..separator], &class[separator + 1..]);
-        self.checked.types().machine(word(machine))?;
+        let class = word(self.checked.names().get(identifier));
+        let separator = class.as_bytes().iter().rposition(|&byte| byte == b'\\')?;
+        let (machine, case) = (word(&class.as_bytes()[..separator]), &class.as_bytes()[separator + 1..]);
+        self.checked.types().machine(machine)?;
         if !self.reach.cases(machine).iter().any(|known| known.as_bytes() == case) {
             return None;
         }
@@ -66,7 +66,7 @@ impl Translator<'_, '_> {
         let fields = self
             .checked
             .types()
-            .constructor_parameters(word(class))
+            .constructor_parameters(class)
             .iter()
             .map(|field| {
                 let field = field.name.0.as_bytes();
@@ -92,19 +92,12 @@ impl Translator<'_, '_> {
     /// invariants hold. Only entry points and moves build a case, so each value of the machine an entry point takes
     /// holds the invariants of its case too. Its theorem first runs `<law>.«$trace»`, the search for the moves that
     /// break it.
-    pub(super) fn invariants(
-        &mut self,
-        r#enum: &Enum,
-        machine: &MachineMetadata,
-        full: &[u8],
-        lean: &str,
-        short: &str,
-    ) {
+    pub(super) fn invariants(&mut self, r#enum: &Enum, machine: &MachineMetadata, full: Word, lean: &str, short: &str) {
         let invariants: Vec<(&LawNode, Word)> = r#enum
             .members
             .iter()
             .filter_map(|member| match member {
-                ClassLikeMember::Law(law) => Some((law, self.invariant_case(full, law)?)),
+                ClassLikeMember::Law(law) => Some((law, self.invariant_case(full.as_bytes(), law)?)),
                 _ => None,
             })
             .collect();
@@ -422,11 +415,13 @@ impl Translator<'_, '_> {
             return scalars(hint).into_iter().map(|(term, value)| (term, value, Vec::new())).collect();
         };
         let class = self.checked.names().get(identifier);
-        let machine_short = names::short_name(machine.full);
+        let machine_short = names::short_name(machine.full.as_bytes());
 
         machine
             .cases()
-            .filter(|case| class == machine.full || class == case_class(machine.full, case.item.name().value))
+            .filter(|case| {
+                class == machine.full.as_bytes() || class == case_class(machine.full.as_bytes(), case.item.name().value)
+            })
             .filter_map(|case| {
                 let name = String::from_utf8_lossy(case.item.name().value);
                 let kept: Vec<String> = machine
@@ -478,7 +473,10 @@ impl Translator<'_, '_> {
                     .cases
                     .iter()
                     .map(|case| case.name)
-                    .filter(|case| class == machine.full || class == case_class(machine.full, case.as_bytes()))
+                    .filter(|case| {
+                        class == machine.full.as_bytes()
+                            || class == case_class(machine.full.as_bytes(), case.as_bytes())
+                    })
                     .collect()
             }
             Some(Hint::Parenthesized(parenthesized)) => self.held_cases(machine, Some(parenthesized.hint)),
@@ -530,7 +528,7 @@ struct Machine<'machine, 'ast, 'arena> {
     r#enum: &'ast Enum<'arena>,
     metadata: &'machine MachineMetadata,
     invariants: Vec<(&'ast LawNode<'arena>, Word)>,
-    full: &'machine [u8],
+    full: Word,
     lean: &'machine str,
     short: &'machine str,
 }

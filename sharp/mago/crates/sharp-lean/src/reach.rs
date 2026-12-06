@@ -406,47 +406,45 @@ impl Reach {
     }
 
     /// Whether a law reaches `member` of the fully qualified `class`, or `class` itself when `member` is empty.
-    pub(crate) fn reaches(&self, class: &[u8], member: &[u8]) -> bool {
+    pub(crate) fn reaches(&self, class: Word, member: &[u8]) -> bool {
         self.declarations.contains(&self.member_key(class, member))
     }
 
     /// What the analysis knows about the reached class `class`.
-    pub(crate) fn class(&self, class: &[u8]) -> Option<ReachedClass> {
+    pub(crate) fn class(&self, class: Word) -> Option<ReachedClass> {
         self.classes.get(&self.class_key(class)).copied()
     }
 
     /// The implementers of the reached sealed interface `interface`, each by its full name, in name order. None for an
     /// interface that is not sealed.
-    pub(crate) fn implementers(&self, interface: &[u8]) -> Option<&[Word]> {
+    pub(crate) fn implementers(&self, interface: Word) -> Option<&[Word]> {
         self.implementers.get(&self.class_key(interface)).map(Vec::as_slice)
     }
 
     /// The PHP# classes that prove the laws of `interface`, spec sections 22 and 28, each by its full name, in name
     /// order: none for an interface that states no law.
-    pub(crate) fn law_implementers(&self, interface: &[u8]) -> &[Word] {
+    pub(crate) fn law_implementers(&self, interface: Word) -> &[Word] {
         self.law_implementers.get(&self.class_key(interface)).map_or(&[], Vec::as_slice)
     }
 
     /// The laws `interface` states, each by its name as written and the number of its parameters, in the order it
     /// states them: none for any other class-like.
-    pub(crate) fn interface_laws(&self, interface: &[u8]) -> &[(Word, usize)] {
+    pub(crate) fn interface_laws(&self, interface: Word) -> &[(Word, usize)] {
         self.interface_laws.get(&self.class_key(interface)).map_or(&[], Vec::as_slice)
     }
 
     /// The invariants of the case of a machine whose class is `case`, spec section 20.2, each by its name as written, in
     /// the order the machine states them: none for any other class-like.
-    pub(crate) fn invariants(&self, case: &[u8]) -> &[Word] {
+    pub(crate) fn invariants(&self, case: Word) -> &[Word] {
         self.invariants.get(&self.class_key(case)).map_or(&[], Vec::as_slice)
     }
 
     /// The full name of each interface whose laws `class` proves, in name order.
-    pub(crate) fn law_interfaces(&self, class: &[u8]) -> Vec<Word> {
+    pub(crate) fn law_interfaces(&self, class: Word) -> Vec<Word> {
         let mut interfaces: Vec<Word> = self
             .law_implementers
             .iter()
-            .filter(|(_, implementers)| {
-                implementers.iter().any(|implementer| self.same_class(implementer.as_bytes(), class))
-            })
+            .filter(|(_, implementers)| implementers.iter().any(|implementer| self.same_class(*implementer, class)))
             .filter_map(|(interface, _)| self.classes.get(interface).map(|reached| reached.name))
             .collect();
         interfaces.sort_unstable_by(|left, right| left.as_bytes().cmp(right.as_bytes()));
@@ -461,18 +459,16 @@ impl Reach {
 
     /// The cases of the reached enum `r#enum`, each by its name, in the order it declares them. None for any other
     /// class-like.
-    pub(crate) fn cases(&self, r#enum: &[u8]) -> &[Word] {
+    pub(crate) fn cases(&self, r#enum: Word) -> &[Word] {
         self.cases.get(&self.class_key(r#enum)).map_or(&[], Vec::as_slice)
     }
 
     /// The full names of the reached sealed interfaces `class` implements, spec section 20.1, in name order.
-    pub(crate) fn sealed_interfaces(&self, class: &[u8]) -> Vec<Word> {
+    pub(crate) fn sealed_interfaces(&self, class: Word) -> Vec<Word> {
         let mut interfaces: Vec<Word> = self
             .implementers
             .iter()
-            .filter(|(_, implementers)| {
-                implementers.iter().any(|implementer| self.same_class(implementer.as_bytes(), class))
-            })
+            .filter(|(_, implementers)| implementers.iter().any(|implementer| self.same_class(*implementer, class)))
             .filter_map(|(interface, _)| self.classes.get(interface).map(|reached| reached.name))
             .collect();
         interfaces.sort_unstable_by(|left, right| left.as_bytes().cmp(right.as_bytes()));
@@ -482,11 +478,11 @@ impl Reach {
 
     /// Whether the classes `left` and `right` both implement one reached sealed interface, spec section 20.1, so a law
     /// compares a value of one with a value of the other.
-    pub(crate) fn same_family(&self, left: &[u8], right: &[u8]) -> bool {
+    pub(crate) fn same_family(&self, left: Word, right: Word) -> bool {
         self.implementers.values().any(|implementers| {
             [left, right]
                 .iter()
-                .all(|class| implementers.iter().any(|implementer| self.same_class(implementer.as_bytes(), class)))
+                .all(|class| implementers.iter().any(|implementer| self.same_class(*implementer, *class)))
         })
     }
 
@@ -511,46 +507,45 @@ impl Reach {
     }
 
     /// The full names of the interfaces the reached class `class` names in its own header, in name order.
-    pub(crate) fn interfaces(&self, class: &[u8]) -> &[Word] {
+    pub(crate) fn interfaces(&self, class: Word) -> &[Word] {
         self.interfaces.get(&self.class_key(class)).map_or(&[], Vec::as_slice)
     }
 
     /// Whether the names `left` and `right` name one class, by [`Reach::class_key`].
-    pub(crate) fn same_class(&self, left: &[u8], right: &[u8]) -> bool {
+    pub(crate) fn same_class(&self, left: Word, right: Word) -> bool {
         self.class_key(left) == self.class_key(right)
     }
 
     /// The key of the reached class `class` names, as the codebase keys it, spec section 24: a PHP# class's exact name,
     /// so another case names none, and a plain PHP class's lowercase name, as an unreached class's is.
-    fn class_key(&self, class: &[u8]) -> Word {
-        let exact = word(class);
-        if self.classes.contains_key(&exact) {
-            return exact;
+    fn class_key(&self, class: Word) -> Word {
+        if self.classes.contains_key(&class) {
+            return class;
         }
 
-        let lowercase = ascii_lowercase_word(class);
-        if self.classes.get(&lowercase).is_some_and(|reached| reached.sharp) { exact } else { lowercase }
+        let lowercase = ascii_lowercase_word(class.as_bytes());
+        if self.classes.get(&lowercase).is_some_and(|reached| reached.sharp) { class } else { lowercase }
     }
 
     /// What the analysis knows about the reached method `method` of `class`.
-    pub(crate) fn method(&self, class: &[u8], method: &[u8]) -> Option<ReachedMethod> {
+    pub(crate) fn method(&self, class: Word, method: &[u8]) -> Option<ReachedMethod> {
         self.methods.get(&self.member_key(class, method)).copied()
     }
 
     /// The full name of the PHP# parent that declares the reached `==` `method` of `class` inherits, spec section 19,
     /// or none when `class` declares its own or a law reaches none.
-    pub(crate) fn inherited_from(&self, class: &[u8], method: &[u8]) -> Option<Word> {
+    pub(crate) fn inherited_from(&self, class: Word, method: &[u8]) -> Option<Word> {
         self.inherited.get(&self.member_key(class, method)).copied()
     }
 
     /// The classes that inherit the reached `==` `method` of `class`, each by its full name, in name order.
-    pub(crate) fn inheritors(&self, class: &[u8], method: &[u8]) -> &[Word] {
+    pub(crate) fn inheritors(&self, class: Word, method: &[u8]) -> &[Word] {
         self.inheritors.get(&self.member_key(class, method)).map_or(&[], Vec::as_slice)
     }
 
     /// `class`'s member `member` as the reach keys it: a method by its exact name on a class that finds its methods so,
     /// and else lowercase, as `keyed` keys it, and a property, written with `$`, by its name.
-    fn member_key(&self, class: &[u8], member: &[u8]) -> SymbolIdentifier {
+    fn member_key(&self, class: Word, member: &[u8]) -> SymbolIdentifier {
         let class = self.class_key(class);
         let exact = member.starts_with(b"$") || self.classes.get(&class).is_some_and(|reached| reached.exact_names);
 
@@ -558,23 +553,23 @@ impl Reach {
     }
 
     /// Whether `class`'s property `property` holds a value, so its structure has a field for it.
-    pub(crate) fn is_stored_field(&self, class: &[u8], property: &[u8]) -> bool {
+    pub(crate) fn is_stored_field(&self, class: Word, property: &[u8]) -> bool {
         self.stored_fields.contains(&(self.class_key(class), word(property)))
     }
 
     /// Whether `class`'s property `property` has no storage of its own and each implementation gives its value, as one
     /// with no accessor body and an overridable computed one do, so a law reads it through `class`'s reader.
-    pub(crate) fn is_abstract_property(&self, class: &[u8], property: &[u8]) -> bool {
+    pub(crate) fn is_abstract_property(&self, class: Word, property: &[u8]) -> bool {
         self.abstract_properties.contains(&(self.class_key(class), word(property)))
     }
 
     /// Whether every value of the reached class-like `class` keeps a precondition, which `«$valid»` states.
-    pub(crate) fn is_valid(&self, class: &[u8]) -> bool {
+    pub(crate) fn is_valid(&self, class: Word) -> bool {
         self.valid.contains(&self.class_key(class))
     }
 
     /// Whether the declared type of `class`'s property `property` takes `null`.
-    pub(crate) fn is_nullable_field(&self, class: &[u8], property: &[u8]) -> bool {
+    pub(crate) fn is_nullable_field(&self, class: Word, property: &[u8]) -> bool {
         self.nullable_fields.contains(&(self.class_key(class), word(property)))
     }
 }
@@ -672,7 +667,7 @@ fn checks_arguments(codebase: &CodebaseMetadata, reach: &Reach, class: Word) -> 
         && !metadata.kind.is_enum()
         && !metadata.flags.is_abstract()
         && metadata.direct_parent_class.is_none()
-        && reach.sealed_interfaces(metadata.original_name.as_bytes()).is_empty()
+        && reach.sealed_interfaces(metadata.original_name).is_empty()
         && constructor.flags.has_throw()
         && constructor.parameters.iter().all(|parameter| parameter.flags.is_promoted_property())
         && get_only
