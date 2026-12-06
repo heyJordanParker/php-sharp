@@ -214,6 +214,47 @@ fn send(server: &Server, bytes: &[u8]) -> BufReader<TcpStream> {
     BufReader::new(stream)
 }
 
+/// A FIFO in a folder of its own, which a `hold` or `finish` request reads until the test ends its hold.
+struct Fifo {
+    folder: PathBuf,
+    path: PathBuf,
+}
+
+impl Fifo {
+    fn new(name: &str) -> Self {
+        let folder = std::env::temp_dir().join(format!("php-http-fifo-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).expect("the FIFO's folder");
+        let path = folder.join("hold");
+        assert!(Command::new("mkfifo").arg(&path).status().expect("mkfifo runs").success(), "{}", path.display());
+        Self { folder, path }
+    }
+
+    /// Ends the hold of the request that reads the FIFO: opened for writing and closed, it gives that request's read
+    /// its end. The open waits for the request to open the FIFO for reading, on a thread of its own, so a php-http that
+    /// ended first leaves the test to fail on its reads instead of waiting on the open.
+    fn release(&self) {
+        let path = self.path.clone();
+        std::thread::spawn(move || drop(std::fs::OpenOptions::new().write(true).open(path)));
+    }
+}
+
+impl Drop for Fifo {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+/// A `hold` request on a new connection, read up to its `held` chunk, so it runs on a worker until `fifo` is released.
+fn held(server: &Server, fifo: &Fifo) -> BufReader<TcpStream> {
+    let head = format!("GET /?do=hold&fifo={} HTTP/1.1\r\nHost: localhost\r\n\r\n", fifo.path.display());
+    let mut reader = send(server, head.as_bytes());
+    let (status, _) = read_head(&mut reader);
+    assert_eq!(status, 200);
+    assert_eq!(read_chunk(&mut reader).as_deref(), Some(&b"held\n"[..]));
+    reader
+}
+
 /// Whether the server closed the connection: the next read finds its end, or its reset when the server closed it with
 /// bytes of the request still unread.
 fn closed(reader: &mut BufReader<TcpStream>) -> bool {
@@ -968,12 +1009,13 @@ fn a_scoped_service_is_built_once_per_request_and_disposed_as_it_ends() {
     assert!(server.writes_to_stderr("disposed"), "{}", server.stderr.lock().expect("the stderr buffer"));
 }
 
-/// More requests than workers make some worker serve a second, whose count goes on from its first.
+/// More requests than the runtime's threads, one per CPU and one more, each holding its own PHP context, make some
+/// context serve a second, whose count goes on from its first.
 fn counts_on_across_a_workers_requests(action: &str) {
     let server = Server::start();
     let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
 
-    let bodies: Vec<String> = (0..=workers).map(|_| server.get(&format!("/?do={action}"), &[]).body).collect();
+    let bodies: Vec<String> = (0..workers + 2).map(|_| server.get(&format!("/?do={action}"), &[]).body).collect();
 
     let counts: Vec<u32> = bodies
         .iter()
@@ -1197,19 +1239,17 @@ fn a_flush_sends_what_the_app_wrote_before_the_request_ends() {
     assert!(ended - first_arrived >= Duration::from_millis(900), "{:?} between them", ended - first_arrived);
 }
 
-/// The longest a finished response may take to reach the client, far below the 2 s its request runs on after it.
-const FINISHED_READ: Duration = Duration::from_millis(500);
-
-/// A GET of the front controller's `finish`, which writes "body", calls `fastcgi_finish_request()`, then sleeps 2 s: the
-/// whole response arrives within FINISHED_READ, while the request runs on, and the connection answers its next request.
+/// A GET of the front controller's `finish`, which writes "body", calls `fastcgi_finish_request()`, then reads a FIFO
+/// until the test releases it: the whole response arrives while the request still holds, and once released, the
+/// connection answers its next request.
 #[test]
 fn a_finished_response_reaches_the_client_before_the_request_ends() {
     let server = Server::start();
+    let fifo = Fifo::new("finished");
     let mut stream = server.connection();
-    stream.set_read_timeout(Some(FINISHED_READ)).expect("a read timeout");
 
-    let finished = request(&mut stream, "GET", "/?do=finish", &[], &[]);
-    stream.set_read_timeout(Some(Duration::from_secs(60))).expect("a read timeout");
+    let finished = request(&mut stream, "GET", &format!("/?do=finish&fifo={}", fifo.path.display()), &[], &[]);
+    fifo.release();
     let next = request(&mut stream, "GET", "/?do=show&name=next", &[], &[]);
 
     assert_eq!((finished.status, finished.body.as_str()), (200, "body"));
@@ -1322,7 +1362,7 @@ fn pipelined_requests_are_answered_in_order() {
     assert!(second.body.starts_with("name: two\n"), "{}", second.body);
 }
 
-/// With every other worker held by a `finish` request, the first connection sends a `stream` request, which runs 1 s,
+/// With every other worker running a `hold` request, the first connection sends a `stream` request, which runs 1 s,
 /// and its next request in one write. The second connection sends its request once the stream's head arrives, so it
 /// waits while its request is ready, and the free worker serves it before the first connection's second request: each
 /// is a `now` request, which prints the monotonic clock every worker reads, at the request's start.
@@ -1331,14 +1371,8 @@ fn a_connection_with_its_next_request_waiting_lets_another_connection_go_first()
     let server = Server::start();
     let mut second = server.connection();
     let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-    let busy: Vec<_> = (1..workers)
-        .map(|_| {
-            let mut stream = server.connection();
-            let finished = request(&mut stream, "GET", "/?do=finish", &[], &[]);
-            assert_eq!(finished.body, "body");
-            stream
-        })
-        .collect();
+    let fifos: Vec<Fifo> = (1..workers).map(|hold| Fifo::new(&format!("turns-{hold}"))).collect();
+    let busy: Vec<_> = fifos.iter().map(|fifo| held(&server, fifo)).collect();
     let mut first = send(
         &server,
         b"GET /?do=stream HTTP/1.1\r\nHost: localhost\r\n\r\nGET /?do=now HTTP/1.1\r\nHost: localhost\r\n\r\n",
@@ -1350,7 +1384,6 @@ fn a_connection_with_its_next_request_waiting_lets_another_connection_go_first()
     while read_chunk(&mut first).is_some() {}
     let first_next = read_reply(&mut first).body;
     let second_reply = read_reply(&mut BufReader::new(second)).body;
-    drop(busy);
 
     let now = |body: &str| -> u64 {
         body.strip_prefix("now ")
@@ -1361,6 +1394,10 @@ fn a_connection_with_its_next_request_waiting_lets_another_connection_go_first()
         now(&second_reply) < now(&first_next),
         "the first connection's second request ran first: {first_next:?}, then {second_reply:?}"
     );
+    for (fifo, mut reader) in fifos.iter().zip(busy) {
+        fifo.release();
+        while read_chunk(&mut reader).is_some() {}
+    }
 }
 
 #[test]
@@ -1378,44 +1415,37 @@ fn a_chunked_request_body_reaches_php_input_whole() {
 }
 
 /// With every worker running a `hold` request, which writes "held" and then reads a FIFO of its own until the test
-/// writes it, and as many more holds waiting for a worker, a malformed request gets its 400 within FINISHED_READ. Then
+/// writes it, and as many more holds waiting for a worker, a malformed request gets its 400 before any hold ends. Then
 /// the test writes each FIFO in the order the holds were sent, and each hold ends.
 #[test]
 fn a_malformed_request_gets_400_while_every_worker_runs_a_held_request() {
     let server = Server::start();
-    let folder = std::env::temp_dir().join(format!("php-http-held-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&folder);
-    std::fs::create_dir_all(&folder).expect("the FIFOs' folder");
     let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-    let held: Vec<_> = (0..2 * workers)
+    let holds: Vec<_> = (0..2 * workers)
         .map(|hold| {
-            let fifo = folder.join(format!("hold-{hold}"));
-            assert!(Command::new("mkfifo").arg(&fifo).status().expect("mkfifo runs").success(), "{}", fifo.display());
-            let head = format!("GET /?do=hold&fifo={} HTTP/1.1\r\nHost: localhost\r\n\r\n", fifo.display());
-            let mut reader = send(&server, head.as_bytes());
+            let fifo = Fifo::new(&format!("held-{hold}"));
             if hold < workers {
-                let (status, _) = read_head(&mut reader);
-                assert_eq!(status, 200);
-                assert_eq!(read_chunk(&mut reader).as_deref(), Some(&b"held\n"[..]));
+                let reader = held(&server, &fifo);
+                return (fifo, reader);
             }
+            let head = format!("GET /?do=hold&fifo={} HTTP/1.1\r\nHost: localhost\r\n\r\n", fifo.path.display());
+            let reader = send(&server, head.as_bytes());
             (fifo, reader)
         })
         .collect();
 
     let mut malformed = send(&server, b"GET / HTTP/1.1\r\nHost localhost\r\n\r\n");
-    malformed.get_ref().set_read_timeout(Some(FINISHED_READ)).expect("a read timeout");
     let mut line = String::new();
     let answered = malformed.read_line(&mut line);
-    for (hold, (fifo, mut reader)) in held.into_iter().enumerate() {
-        drop(std::fs::OpenOptions::new().write(true).open(&fifo).expect("the FIFO opens for writing"));
+    for (hold, (fifo, mut reader)) in holds.into_iter().enumerate() {
+        fifo.release();
         if hold >= workers {
             read_head(&mut reader);
         }
         while read_chunk(&mut reader).is_some() {}
     }
-    let _ = std::fs::remove_dir_all(&folder);
 
-    assert!(answered.is_ok(), "no answer within {FINISHED_READ:?}: {answered:?}");
+    assert!(answered.is_ok(), "no answer: {answered:?}");
     assert!(line.starts_with("HTTP/1.1 400 "), "{line:?}");
 }
 
@@ -1567,14 +1597,14 @@ fn leave_during(action: &str) -> String {
 }
 
 /// Each request counts its worker's visits in a global, which a worker keeps, reads `precision` and `date.timezone`,
-/// then sets both. More requests than workers make some worker serve a second, and every request reads what the first
-/// did.
+/// then sets both. More requests than the runtime's threads, one per CPU and one more, make some worker serve a second,
+/// and every request reads what the first did.
 #[test]
 fn a_requests_ini_settings_end_with_it() {
     let server = Server::start();
     let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
 
-    let bodies: Vec<String> = (0..=workers).map(|_| server.get("/?do=settings", &[]).body).collect();
+    let bodies: Vec<String> = (0..workers + 2).map(|_| server.get("/?do=settings", &[]).body).collect();
 
     let settings = |body: &str| body.split_once(": ").map(|(_, settings)| settings.to_owned());
     assert!(bodies.iter().any(|body| !body.starts_with("visit 1:")), "{bodies:?}");
@@ -1681,14 +1711,17 @@ fn a_path_outside_the_folder_or_to_a_php_file_runs_the_front_controller() {
     }
 }
 
-/// A GET of the front controller's `stream`, which writes, flushes, sleeps 1 s and writes again, then SIGTERM once its
-/// first chunk arrives: the response arrives whole, and php-http exits 0.
+/// A GET of the front controller's `hold`, then SIGTERM once its `held` chunk arrives, and then the hold's end: the
+/// response arrives whole, and php-http exits 0.
 #[test]
 fn sigterm_finishes_the_request_in_flight() {
     let mut server = Server::start();
-    let mut reader = send(&server, b"GET /?do=stream HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    let fifo = Fifo::new("sigterm");
+    let head = format!("GET /?do=hold&fifo={} HTTP/1.1\r\nHost: localhost\r\n\r\n", fifo.path.display());
+    let mut reader = send(&server, head.as_bytes());
     let (status, _) = read_head(&mut reader);
-    let first = read_chunk(&mut reader).expect("the first chunk");
+    let first = read_chunk(&mut reader).expect("the held chunk");
+    let stderr = Arc::clone(&server.stderr);
 
     let pid = server.child.id().to_string();
     let killed = Command::new("kill").args(["-TERM", &pid]).status().expect("kill runs");
@@ -1697,16 +1730,19 @@ fn sigterm_finishes_the_request_in_flight() {
         let _ = sender.send(server.child.wait());
         server
     });
+    fifo.release();
     let mut body = first;
     while let Some(chunk) = read_chunk(&mut reader) {
         body.extend(chunk);
     }
     let exited = receiver.recv_timeout(Duration::from_secs(60)).expect("php-http exits within 60 s of SIGTERM");
 
+    let stderr = stderr.lock().expect("the stderr buffer").clone();
+
     assert!(killed.success());
-    assert_eq!(status, 200);
-    assert_eq!(String::from_utf8(body).expect("UTF-8"), "first\nsecond\n");
-    assert_eq!(exited.expect("php-http's status").code(), Some(0));
+    assert_eq!(status, 200, "php-http's stderr: {stderr}");
+    assert_eq!(String::from_utf8(body).expect("UTF-8"), "held\n", "php-http's stderr: {stderr}");
+    assert_eq!(exited.expect("php-http's status").code(), Some(0), "php-http's stderr: {stderr}");
 }
 
 /// The PHP functions DRAINING calls.
