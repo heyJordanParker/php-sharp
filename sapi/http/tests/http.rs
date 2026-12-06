@@ -1170,44 +1170,40 @@ fn pipelined_requests_are_answered_in_order() {
     assert!(second.body.starts_with("name: two\n"), "{}", second.body);
 }
 
-/// With every other worker held by a `hold` request, which outlasts the test, the first connection sends a `stream`
-/// request, which runs 1 s, and its next request in one write. The second connection sends its request once the
-/// stream's head arrives, so it waits while its request is ready, and the free worker serves it before the first
-/// connection's second request: each is a `settings` request, which prints how many requests the worker that ran it
-/// has served.
+/// With every worker running a `hold` request, which writes "held" and then reads a FIFO of its own until the test
+/// writes it, a new connection's `settings` request is answered within FINISHED_READ. Then the test writes each FIFO,
+/// and each hold ends.
 #[test]
-fn a_connection_with_its_next_request_waiting_lets_another_connection_go_first() {
+fn a_request_is_answered_while_every_worker_runs_a_held_request() {
     let server = Server::start();
-    let mut second = server.connection();
+    let folder = std::env::temp_dir().join(format!("php-http-held-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).expect("the FIFOs' folder");
     let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-    let busy: Vec<_> = (1..workers)
-        .map(|_| {
-            let mut stream = server.connection();
-            let held = request(&mut stream, "GET", "/?do=hold", &[], &[]);
-            assert_eq!(held.body, "body");
-            stream
+    let held: Vec<_> = (0..workers)
+        .map(|worker| {
+            let fifo = folder.join(format!("hold-{worker}"));
+            assert!(Command::new("mkfifo").arg(&fifo).status().expect("mkfifo runs").success(), "{}", fifo.display());
+            let head = format!("GET /?do=hold&fifo={} HTTP/1.1\r\nHost: localhost\r\n\r\n", fifo.display());
+            let mut reader = send(&server, head.as_bytes());
+            let (status, _) = read_head(&mut reader);
+            assert_eq!(status, 200);
+            assert_eq!(read_chunk(&mut reader).as_deref(), Some(&b"held\n"[..]));
+            (fifo, reader)
         })
         .collect();
-    let mut first = send(
-        &server,
-        b"GET /?do=stream HTTP/1.1\r\nHost: localhost\r\n\r\nGET /?do=settings HTTP/1.1\r\nHost: localhost\r\n\r\n",
-    );
-    let (status, _) = read_head(&mut first);
-    assert_eq!(status, 200);
-    second.write_all(b"GET /?do=settings HTTP/1.1\r\nHost: localhost\r\n\r\n").expect("sent");
 
-    while read_chunk(&mut first).is_some() {}
-    let first_next = read_reply(&mut first).body;
-    let second_reply = read_reply(&mut BufReader::new(second)).body;
-    drop(busy);
+    let mut next = server.connection();
+    next.set_read_timeout(Some(FINISHED_READ)).expect("a read timeout");
+    let reply = request(&mut next, "GET", "/?do=settings", &[], &[]);
+    for (fifo, mut reader) in held {
+        drop(std::fs::OpenOptions::new().write(true).open(&fifo).expect("the FIFO opens for writing"));
+        while read_chunk(&mut reader).is_some() {}
+    }
+    let _ = std::fs::remove_dir_all(&folder);
 
-    let visit = |body: &str| -> u32 {
-        body.strip_prefix("visit ").and_then(|rest| rest.split(':').next()?.parse().ok()).expect("a visit count")
-    };
-    assert!(
-        visit(&second_reply) < visit(&first_next),
-        "the first connection's second request ran first: {first_next:?}, then {second_reply:?}"
-    );
+    assert_eq!(reply.status, 200);
+    assert!(reply.body.starts_with("visit "), "{reply:?}");
 }
 
 #[test]

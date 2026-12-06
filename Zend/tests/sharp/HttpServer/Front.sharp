@@ -79,9 +79,9 @@ public class Front
             Php.finishRequest();
             Php.sleep(2);
         } else if (action == "hold") {
-            this.console.write("body");
-            Php.finishRequest();
-            Php.sleep(60);
+            this.console.write("held\n");
+            Php.flush();
+            this.console.write(Words.read(this.get("fifo")) ?? "");
         } else if (action == "finish-twice") {
             this.console.write("body");
             const first = Php.finishRequest();

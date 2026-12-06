@@ -1113,8 +1113,9 @@ async fn refuse(transport: &Transport, status: StatusCode) {
     }
 }
 
-/// One request, run inline on the worker that polls its connection, its response written to `transport` as the app
-/// flushes and as it ends.
+/// One request, run on the thread that polls its connection, which holds the thread's PHP context, its response written
+/// to `transport` as the app flushes and as it ends. Its caller runs it inside `block_in_place`, so the worker's other
+/// connections go to another thread while PHP runs.
 fn respond(transport: &Transport, peer: &Peer, buffer: &[u8], head: &Head, body: &[u8]) {
     WRITING.with(|writing| {
         let mut writing = writing.borrow_mut();
@@ -1378,7 +1379,7 @@ async fn connection(stream: TcpStream, tls: Option<Arc<rustls::ServerConfig>>, p
                 head.keep_alive
             }
             None => {
-                respond(&transport, peer, &buffer, &head, body);
+                tokio::task::block_in_place(|| respond(&transport, peer, &buffer, &head, body));
                 let (queued, keep_alive) = WRITING.with(|writing| {
                     let mut writing = writing.borrow_mut();
                     (std::mem::take(&mut writing.queued), writing.keep_alive)
@@ -1598,6 +1599,9 @@ fn main() -> ExitCode {
     let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(workers)
+        // Each thread that takes a worker's connections as PHP runs in `block_in_place` starts a PHP context of its own,
+        // so the threads stay at most twice the workers, where tokio allows 512 more.
+        .max_blocking_threads(workers)
         .on_thread_start(move || {
             // SAFETY: each runtime thread starts its own PHP context once. A start that fails, as a unit out of date or
             // refused makes it, leaves the worker serving: its requests answer 500 until a start succeeds.
