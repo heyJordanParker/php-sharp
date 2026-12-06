@@ -4,5 +4,6 @@ module
 {
     scoped Visit = Visit;
     singleton Counter = Counter;
+    singleton Failing = Failing.make();
     transient Page = Page;
 }
