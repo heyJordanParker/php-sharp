@@ -1854,6 +1854,20 @@ fn a_path_outside_the_folder_or_to_a_php_file_runs_the_front_controller() {
     }
 }
 
+/// One connection open with nothing sent, then SIGTERM: php-http closes it and exits 0 within 2 s.
+#[test]
+fn a_stop_closes_a_connection_that_sent_no_request() {
+    let mut server = Server::start();
+    let _idle = server.connection();
+
+    let pid = server.child.id().to_string();
+    let killed = Command::new("kill").args(["-TERM", &pid]).status().expect("kill runs");
+    let exited = within_two_seconds(|| server.child.try_wait().expect("php-http's status"), Option::is_some);
+
+    assert!(killed.success());
+    assert_eq!(exited.map(|status| status.code()), Some(Some(0)), "php-http still runs 2 s after SIGTERM");
+}
+
 /// A GET of the front controller's `hold`, then SIGTERM once its `held` chunk arrives, and then the hold's end: the
 /// response arrives whole, and php-http exits 0.
 #[test]

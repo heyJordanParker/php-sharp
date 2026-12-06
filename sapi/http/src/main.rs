@@ -25,8 +25,8 @@
 //!
 //! A GET or HEAD whose path names a regular file under the project's wwwroot, whose extension is in the content-type
 //! table, gets that file, and every other request runs the front controller. SIGTERM or SIGINT stops the server: it
-//! accepts no new connection, lets each request in flight finish within `[server] shutdown-timeout`, 30 s by default,
-//! then exits 0, or 1 when one was cut.
+//! accepts no new connection, closes each connection that waits for a request, lets each request in flight finish
+//! within `[server] shutdown-timeout`, 30 s by default, then exits 0, or 1 when one was cut.
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -1377,9 +1377,9 @@ fn serve(listener: std::net::TcpListener, tls: Option<Arc<rustls::ServerConfig>>
 /// response's writes left unsent go out before the next request is read. Each read waits until its stage's deadline:
 /// `keep-alive-timeout` before a request's first byte, `request-headers-timeout` from that byte to the head's end, and
 /// `min-request-body-data-rate` while the body arrives. With `tls`, the connection is a TLS session, whose handshake
-/// completes within the first read. Its requests run on `generation`. Once that generation retires or the server stops,
-/// it ends after the request it answers, at once when it waits for its next request, and after its first request when
-/// it has answered none.
+/// completes within the first read. Its requests run on `generation`. Once the server stops, it ends after the request
+/// it answers, and at once when it waits for a request. Once only its generation retires, it ends after the request it
+/// answers, at once when it waits for its next request, and after its first request when it has answered none.
 async fn connection(
     stream: TcpStream,
     tls: Option<Arc<rustls::ServerConfig>>,
@@ -1415,13 +1415,17 @@ async fn connection(
             let idle = tokio::time::Instant::now() + settings().keep_alive_timeout;
             let mut closing = std::pin::pin!(generation.closing.notified());
             closing.as_mut().enable();
-            if answered && generation.closing() {
+            if STOPPING.load(Ordering::SeqCst) || (answered && generation.closing()) {
                 return Ok(());
             }
             let mut reading = std::pin::pin!(read_by(&transport, &mut buffer, idle));
             let read = std::future::poll_fn(|context| {
-                if answered && closing.as_mut().poll(context).is_ready() {
-                    return std::task::Poll::Ready(None);
+                while closing.as_mut().poll(context).is_ready() {
+                    if answered || STOPPING.load(Ordering::SeqCst) {
+                        return std::task::Poll::Ready(None);
+                    }
+                    closing.set(generation.closing.notified());
+                    closing.as_mut().enable();
                 }
                 reading.as_mut().poll(context).map(Some)
             })
