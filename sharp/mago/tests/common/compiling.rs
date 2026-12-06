@@ -7,6 +7,10 @@ use std::process::Command;
 use std::process::Output;
 
 use mago_database::process;
+use mago_objects::Kind;
+use mago_objects::Objects;
+use mago_objects::read_ref;
+use mago_objects::write_ref;
 use mago_sharp_bridge::unit::COMPILED_FOLDER;
 
 pub const ORDER: &str = "namespace App;\n\npublic class Order\n{\n    public int total(int extra)\n    {\n        return extra + 1;\n    }\n}\n";
@@ -70,8 +74,8 @@ pub fn printed(output: &Output) -> String {
     format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
 }
 
-/// Every file under `folder`, relative to it, in path order, each compiled file once, through `.sharp/generations`, and not
-/// again in the `.sharp/trees` folder that holds it.
+/// Every file under `folder`, relative to it, in path order. A generation of a `.sharp` folder is one ref file under
+/// `generations`, whose files [`generation_files`] lists.
 pub fn files_under(folder: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     let mut folders = vec![folder.to_path_buf()];
@@ -81,11 +85,6 @@ pub fn files_under(folder: &Path) -> Vec<PathBuf> {
         };
         for entry in entries {
             let path = entry.unwrap().path();
-            if path.file_name().is_some_and(|name| name == "trees")
-                && next.file_name().is_some_and(|name| name == COMPILED_FOLDER)
-            {
-                continue;
-            }
             if path.is_dir() {
                 folders.push(path);
             } else {
@@ -98,28 +97,89 @@ pub fn files_under(folder: &Path) -> Vec<PathBuf> {
 }
 
 /// Every file of the `.sharp` folder of `root`, relative to it, in path order, but the objects of its store, which their
-/// hashes name, each file of a generation under `generations` without the generation's number, so the files of two
-/// projects compare whatever number each compile reached.
+/// hashes name, with each file of its newest generation under `generations` in place of the generation's ref, so the
+/// files of two projects compare whatever number each compile reached.
 pub fn sharp_folder_files(root: &Path) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = files_under(&root.join(".sharp"))
         .into_iter()
-        .filter(|path| !path.starts_with("objects"))
-        .map(|path| match path.strip_prefix("generations") {
-            Ok(below) => Path::new("generations").join(below.components().skip(1).collect::<PathBuf>()),
-            Err(_) => path,
-        })
+        .filter(|path| !path.starts_with("objects") && !path.starts_with("generations"))
+        .chain(
+            generation_files(&newest_generation(root)).into_iter().map(|(name, _)| Path::new("generations").join(name)),
+        )
         .collect();
     files.sort();
     files
 }
 
+/// Where the compiled file of the source `name` of `root` is in the newest generation of its `.sharp` folder, which
+/// [`generation_file`] reads.
 pub fn compiled(root: &Path, name: &str) -> PathBuf {
     newest_generation(root).join(name).with_extension("sharpc")
 }
 
-/// The folder of the newest generation of the `.sharp` folder of `root`, which every reader reads.
+/// The ref of the newest generation of the `.sharp` folder of `root`, which every reader reads.
 pub fn newest_generation(root: &Path) -> PathBuf {
     mago_sharp_bridge::unit::newest_generation(&root.join(COMPILED_FOLDER))
+}
+
+/// The ref of the generation of a `.sharp` folder that `path` names a file of, and the file's path under it.
+fn in_generation(path: &Path) -> (&Path, &Path) {
+    let generation = path
+        .ancestors()
+        .skip(1)
+        .find(|generation| {
+            generation.parent().is_some_and(|generations| {
+                generations.ends_with(Path::new(COMPILED_FOLDER).join(mago_sharp_bridge::unit::GENERATIONS))
+            })
+        })
+        .unwrap_or_else(|| panic!("{} is no file of a generation", path.display()));
+
+    (generation, path.strip_prefix(generation).unwrap())
+}
+
+/// The bytes of the file at `path` in a generation of a `.sharp` folder, as [`compiled`] or [`newest_generation`]
+/// give such a path, read as the engine reads them, or none when the generation holds no such file.
+pub fn generation_file(path: &Path) -> Option<Vec<u8>> {
+    let (generation, relative) = in_generation(path);
+
+    sharp::generation_file(generation, relative).unwrap()
+}
+
+/// Every file of the generation whose ref is `generation`, by its path under it, with its bytes, in path order.
+pub fn generation_files(generation: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let objects = Objects::at(generation.parent().unwrap().parent().unwrap().join(sharp::OBJECTS));
+    let mut files = Vec::new();
+    let mut trees: Vec<(PathBuf, _)> = read_ref(generation).map(|root| (PathBuf::new(), root)).into_iter().collect();
+    while let Some((folder, tree)) = trees.pop() {
+        for (name, kind, id) in objects.read_tree(tree).unwrap().iter() {
+            let path = folder.join(String::from_utf8_lossy(name).as_ref());
+            match kind {
+                Kind::Blob => files.push((path, objects.read_blob(id).unwrap())),
+                Kind::Tree => trees.push((path, id)),
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+/// Gives the file at `path` in a generation of a `.sharp` folder the bytes `bytes`, as a file damaged or swapped in
+/// after the compile finds it: the generation's ref names a new tree that holds them in its place.
+pub fn replace_generation_file(path: &Path, bytes: &[u8]) {
+    let (generation, relative) = in_generation(path);
+    let objects = Objects::at(generation.parent().unwrap().parent().unwrap().join(sharp::OBJECTS));
+    let names: Vec<Vec<u8>> = relative.iter().map(|name| name.as_encoded_bytes().to_vec()).collect();
+    let mut trees = vec![objects.read_tree(read_ref(generation).unwrap()).unwrap()];
+    for name in &names[..names.len() - 1] {
+        let (_, id) = trees.last().unwrap().get(name).unwrap();
+        trees.push(objects.read_tree(id).unwrap());
+    }
+    let (mut kind, mut id) = (Kind::Blob, objects.write_blob(bytes).unwrap());
+    for (tree, name) in trees.iter_mut().zip(&names).rev() {
+        tree.insert(name.clone(), kind, id);
+        (kind, id) = (Kind::Tree, objects.write_tree(tree).unwrap());
+    }
+    write_ref(generation, id).unwrap();
 }
 
 pub fn read(root: &Path, name: &str) -> String {
@@ -179,14 +239,17 @@ pub fn install_standard_library(root: &Path) {
         let source = std::fs::read_to_string(package.join("library").join(&file)).unwrap();
         write(root, &format!("vendor/heyjordanparker/php-sharp-composer/library/{}", file.display()), &source);
     }
+    // A release ships the `.sharp` folder's store, its newest generation as the first, and the library's codex.
     let compiled = package.join(".sharp");
-    for file in files_under(&compiled) {
-        if file.extension().is_some_and(|extension| extension == "sharpc") || file.ends_with("library.codex") {
-            let target = root.join("vendor/heyjordanparker/php-sharp-composer/.sharp").join(&file);
-            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
-            std::fs::copy(compiled.join(&file), target).unwrap();
-        }
+    let installed = root.join("vendor/heyjordanparker/php-sharp-composer/.sharp");
+    for file in files_under(&compiled.join(sharp::OBJECTS)) {
+        let target = installed.join(sharp::OBJECTS).join(&file);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::copy(compiled.join(sharp::OBJECTS).join(&file), target).unwrap();
     }
+    std::fs::create_dir_all(installed.join("generations")).unwrap();
+    std::fs::copy(newest_generation(&package), installed.join("generations/1")).unwrap();
+    std::fs::copy(compiled.join("library.codex"), installed.join("library.codex")).unwrap();
 }
 
 /// `Money` with a second class `Wallet` of the same shape, each with its law in its own file.

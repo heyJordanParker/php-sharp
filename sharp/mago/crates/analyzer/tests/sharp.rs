@@ -22636,6 +22636,33 @@ fn out_and_in_are_checked_on_every_member() {
     );
 }
 
+/// Spec section 11.1: an enum's type parameter declares `out` or `in` as a class's does, so `Result` is covariant, a
+/// covariant class returns a `Result` of itself, and a `Result` of a narrower type is a `Result` of a wider one. A case's
+/// payload builds the enum's value, so an `out` parameter appears in it as in a constructor, and a method that takes the
+/// parameter in is refused as a class's is.
+#[test]
+fn an_enum_declares_variance_and_its_cases_build_it() {
+    let files = [
+        (
+            "src/App/Box.sharp",
+            "namespace App;\n\npublic final class Box<out TItem>\n{\n    public static Result<Box<TItem>, ParseError> parse(Any? value) => Result.Err(new ParseError([\"\": \"no box\"]));\n}\n",
+        ),
+        (
+            "src/App/Reader.sharp",
+            "namespace App;\n\npublic static class Reader\n{\n    public static Result<string, ParseError> text(string text) => Result.Ok(text);\n\n    public static Result<Any, ParseError> widened(string text)\n    {\n        Result<Any, ParseError> widened = Reader.text(text);\n        return widened;\n    }\n}\n",
+        ),
+        (
+            "src/App/Outcome.sharp",
+            "namespace App;\n\npublic enum Outcome<out T>\n{\n    case Done(T value);\n\n    public bool holds(T other) => false;\n}\n",
+        ),
+    ];
+
+    assert_eq!(
+        each_file(explained, &files, &PARSE_LIBRARY).concat(),
+        ["7:17 invalid-template-parameter `T` is declared `out`, so `holds` cannot take it in."]
+    );
+}
+
 /// A header hands its type arguments out, as C# (CS1961) and Kotlin check a base type's: `Sink<in TItem> :
 /// Source<TItem>` hands `TItem` out through `Source<out TItem>`, and `Reader<out TItem> : Slot<TItem>` passes it to an
 /// invariant type parameter, which takes it in too, so each is reported once on its header. `Feed<out TItem> :
@@ -39203,7 +39230,7 @@ fn a_pattern_reads_no_local_and_names_the_when_that_compares_it() {
 const RESULT_LIBRARY: [(&str, &str); 2] = [
     (
         "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Result.sharp",
-        "namespace Sharp;\n\npublic enum Result<T, TError : Error>\n{\n    case Ok(T value);\n    case Err(TError error);\n}\n",
+        "namespace Sharp;\n\npublic enum Result<out T, out TError : Error>\n{\n    case Ok(T value);\n    case Err(TError error);\n}\n",
     ),
     (
         "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Error.sharp",
@@ -39426,6 +39453,32 @@ fn a_case_of_a_generic_enum_takes_its_type_arguments_from_the_declared_type() {
     assert_eq!(
         messages(("src/App/Charges.sharp", code), &payments()),
         ["Nothing fixes the type argument `TError` of the call to `Result.Ok`."]
+    );
+}
+
+/// Spec section 11: a declared type gives a call a wider type argument only when every argument still fits it. `T` is
+/// covariant in `Result<T, PaymentError>`, so beside `null` the declared `Order?` widens the call's type argument, since
+/// `Result<Order, PaymentError>` still fits `Result<Order?, PaymentError>`. `T` is invariant in `Reply<T>`, so there the
+/// call keeps the `Order` its argument fixes, and `Result.Err` still takes `PaymentError` from the declared type.
+#[test]
+fn a_generic_call_beside_null_keeps_the_type_argument_its_argument_fixes() {
+    let code = "namespace App;\n\nclass Charges\n{\n    public static Order? answered(bool failed, Result<Order, PaymentError> parsed) => failed ? null : Charges.unwrapped(parsed);\n\n    public static T unwrapped<T>(Result<T, PaymentError> parsed) => match (parsed) {\n        Result.Ok(T value) => value,\n        Result.Err(PaymentError error) => throw new UnexpectedValueException(error.message),\n    };\n\n    public Result<Order, PaymentError> declined() => Result.Err(PaymentError.Declined(\"card expired\"));\n}\n";
+    let analyzed = ("src/App/Charges.sharp", code);
+    let reply = (
+        "src/App/Reply.sharp",
+        "namespace App;\n\npublic enum Reply<T>\n{\n    case Given(T value);\n    case Refused;\n}\n",
+    );
+    let replies = "namespace App;\n\nclass Replies\n{\n    public static Order? answered(bool failed, Reply<Order> parsed) => failed ? null : Replies.unwrapped(parsed);\n\n    public static T unwrapped<T>(Reply<T> parsed) => match (parsed) {\n        Reply.Given(T value) => value,\n        Reply.Refused => throw new UnexpectedValueException(\"refused\"),\n    };\n}\n";
+    let others: Vec<_> = payments().into_iter().chain([reply]).collect();
+
+    assert_eq!(recorded_type_arguments(analyzed, &payments(), "Charges.unwrapped(parsed)"), ["App\\Order|null"]);
+    assert_eq!(
+        recorded_type_arguments(("src/App/Replies.sharp", replies), &others, "Replies.unwrapped(parsed)"),
+        ["App\\Order"]
+    );
+    assert_eq!(
+        recorded_type_arguments(analyzed, &payments(), "Result.Err(PaymentError.Declined(\"card expired\"))"),
+        ["App\\Order", "App\\PaymentError"]
     );
 }
 

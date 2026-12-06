@@ -207,8 +207,8 @@ const ANY: &[u8] = b"Any";
 /// - Type parameters, as spec section 11 declares them: on a class, an interface and a method, as in
 ///   `<out TItem : DatabaseEntity & Shareable, TKey>`. A name is `T`, or `T` and an uppercase ASCII letter, as in
 ///   `TItem`, and any other name is an error, as C# names them. A list that declares a name twice is an error. `in` and
-///   `out` on a method's type parameter are errors, because only a class or an interface declares variance, spec
-///   section 11.1. A bound is `Object`, `Equatable`, a class or an interface, a generic class type, as in
+///   `out` on a method's type parameter are errors, because only a class, an interface or an enum declares variance,
+///   spec section 11.1. A bound is `Object`, `Equatable`, a class or an interface, a generic class type, as in
 ///   `Comparable<TItem>`, several of them but `Object` joined with `&`, or another type parameter alone, as in
 ///   `<TSub : T>`, and any other bound is an error. A type parameter is in scope in its class's or interface's
 ///   whole declaration, its header included, and in its method's signature and body, as the binder decides. A
@@ -5429,8 +5429,8 @@ fn report_static_member_use(span: Span, refusal: String, context: &mut Context<'
 
 /// Reports each type parameter of a list whose name is not `T`, or `T` and an uppercase letter, as C# names them, a
 /// name the list declares twice, a bound that leads back to its type parameter, as C# refuses a circular constraint
-/// (CS0454), and `in` or `out` on a method's or an enum's, because only a class or an interface declares variance,
-/// spec section 11.1.
+/// (CS0454), and `in` or `out` on a method's, a signature's or an extension block's, because only a class, an interface
+/// or an enum declares variance, spec section 11.1.
 fn check_type_parameters(list: &TypeParameterList, place: Place, context: &mut Context<'_, '_, '_>) {
     for (index, parameter) in list.parameters.iter().enumerate() {
         let name = parameter.name.value;
@@ -5467,12 +5467,11 @@ fn check_type_parameters(list: &TypeParameterList, place: Place, context: &mut C
             );
         }
 
-        if matches!(place, Place::Method | Place::Signature | Place::Extension | Place::Enum)
+        if matches!(place, Place::Method | Place::Signature | Place::Extension)
             && let Some(variance) = parameter.variance
         {
             let owner = match place {
                 Place::Extension => "An extension block's",
-                Place::Enum => "An enum's",
                 _ => "A method's",
             };
             context.report(
@@ -7707,12 +7706,14 @@ fn enclosing_iterator_method<'ast, 'arena>(program: &'ast Program<'arena>, span:
     (returns_iterable(method) && !in_lambda).then_some(method)
 }
 
-/// Reports a class's `main` that isn't `public void main()`, `public ExitCode main()` or
-/// `public Result<ExitCode, TError> main()`. Spec section 27: PHP runs the class's file as a program, the engine builds
-/// the class and calls `main` with no arguments, and exits with the code it returns, after Rust's `Termination`.
+/// Reports a class's `main` that isn't `public void main()`, `public ExitCode main()`,
+/// `public Result<ExitCode, TError> main()` or `public void main(HttpContext context)`. Spec section 27: PHP runs the
+/// class's file as a program, the engine builds the class and calls `main` with no arguments, or php-http with the
+/// request's `HttpContext`, and exits with the code it returns, after Rust's `Termination`.
 fn check_program_entry(method: &Method, context: &mut Context<'_, '_, '_>) {
     let is_exit_code = |hint: &Hint| matches!(hint, Hint::Identifier(identifier) if context.names.get(identifier).eq_ignore_ascii_case(EXIT_CODE));
-    let returns_status = match method.return_type_hint.as_ref().map(|returned| &returned.hint) {
+    let returned = method.return_type_hint.as_ref().map(|returned| &returned.hint);
+    let returns_status = match returned {
         Some(Hint::Void(_)) => true,
         Some(hint @ Hint::Identifier(_)) => is_exit_code(hint),
         Some(Hint::Generic(generic)) => {
@@ -7722,27 +7723,41 @@ fn check_program_entry(method: &Method, context: &mut Context<'_, '_, '_>) {
         }
         _ => false,
     };
+    let takes = match method.parameter_list.parameters.as_slice() {
+        [] => returns_status,
+        [parameter] => {
+            matches!(returned, Some(Hint::Void(_)))
+                && matches!(&parameter.hint, Some(Hint::Identifier(identifier)) if context.names.get(identifier).eq_ignore_ascii_case(HTTP_CONTEXT))
+                && parameter.modifiers.is_empty()
+                && parameter.ampersand.is_none()
+                && parameter.ellipsis.is_none()
+                && parameter.default_value.is_none()
+        }
+        _ => false,
+    };
     if method.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Public(_)))
         && !method.modifiers.contains_static()
         && !method.modifiers.contains_abstract()
         && method.type_parameters.is_none()
-        && method.parameter_list.parameters.is_empty()
-        && returns_status
+        && takes
     {
         return;
     }
 
     context.report(
         Issue::error(
-            "A class's `main` runs it as a program: declare it `public void main()`, `public ExitCode main()` or `public Result<ExitCode, TError> main()`.",
+            "A class's `main` runs it as a program: declare it `public void main()`, `public ExitCode main()`, `public Result<ExitCode, TError> main()`, or, for php-http, `public void main(HttpContext context)`.",
         )
         .with_annotation(Annotation::primary(method.name.span).with_message("Declared here."))
-        .with_note("The engine calls `main` with no arguments, and exits with the code it returns: 0 for `void`, the `ExitCode`'s code, and 1 for an `Err`."),
+        .with_note("The engine calls `main` with no arguments, or php-http with the request's `HttpContext`, and exits with the code it returns: 0 for `void`, the `ExitCode`'s code, and 1 for an `Err`."),
     );
 }
 
 /// The `ExitCode` a program's `main` returns, spec section 27.
 const EXIT_CODE: &[u8] = b"Sharp\\System\\ExitCode";
+
+/// The request a web front controller's `main` takes under php-http, spec section 27.
+const HTTP_CONTEXT: &[u8] = b"Sharp\\Net\\HttpContext";
 
 /// The `Result` a program's `main` may return, spec section 31.
 const RESULT: &[u8] = b"Sharp\\Result";

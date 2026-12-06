@@ -27,6 +27,7 @@ use common::compiling::compiled;
 #[cfg(unix)]
 use common::compiling::counting_cache;
 use common::compiling::files_under;
+use common::compiling::generation_file;
 use common::compiling::issue_lines;
 use common::compiling::lawful_project;
 use common::compiling::library_project;
@@ -44,7 +45,7 @@ fn compile_proves_a_law_from_its_sharp_file_alone_and_writes_the_compiled_file()
 
     assert!(output.status.success(), "{}", printed(&output));
     assert_eq!(source_lean_files(root), Vec::<PathBuf>::new());
-    assert!(compiled(root, "app/Shared/Money.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shared/Money.sharp")).is_some());
     assert!(root.join(".sharp").join(PACKAGE_FOLDER).is_dir(), "the compile keeps the Lake package's folder");
     assert!(!root.join(".sharp/.lean/Code").exists(), "the runner's request holds the generated code, so no file does");
 }
@@ -57,7 +58,7 @@ fn compile_proves_a_law_in_a_project_that_installs_the_standard_library() {
     let output = compile_lines(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Shared/Money.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shared/Money.sharp")).is_some());
 }
 
 #[test]
@@ -82,7 +83,7 @@ fn compile_refuses_a_law_a_changed_method_breaks_on_the_law_line_and_writes_no_c
         "{}",
         printed(&output)
     );
-    assert!(!compiled(root, "app/Shared/Money.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shared/Money.sharp")).is_none());
     assert_eq!(source_lean_files(root), Vec::<PathBuf>::new());
 }
 
@@ -95,7 +96,7 @@ fn compile_refuses_a_law_an_edit_of_an_operator_it_applies_breaks() {
     let directory = lawful_project(&[("app/Shared/Money.sharp", money), ("app/Shared/Till.sharp", till)]);
     let root = directory.path();
     compile_succeeds(root);
-    assert!(compiled(root, "app/Shared/Till.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shared/Till.sharp")).is_some());
 
     write(root, "app/Shared/Money.sharp", &money.replace("a.amount <=> b.amount", "b.amount <=> a.amount"));
     let output = compile(root);
@@ -106,7 +107,7 @@ fn compile_refuses_a_law_an_edit_of_an_operator_it_applies_breaks() {
         "{}",
         printed(&output)
     );
-    assert!(!compiled(root, "app/Shared/Till.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shared/Till.sharp")).is_none());
 }
 
 /// Spec sections 19 and 28: `==` on two Lists runs the elements' `operator ==`, so a law reaches it as it reaches an
@@ -118,7 +119,7 @@ fn compile_refuses_a_law_an_edit_of_the_operator_its_lists_compare_by_breaks() {
     let directory = lawful_project(&[("app/Shared/Shape.sharp", shape), ("app/Shared/Till.sharp", till)]);
     let root = directory.path();
     compile_succeeds(root);
-    assert!(compiled(root, "app/Shared/Till.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shared/Till.sharp")).is_some());
 
     write(root, "app/Shared/Shape.sharp", &shape.replace("=> a.amount == b.amount;", "=> true;"));
     let output = compile(root);
@@ -130,7 +131,7 @@ fn compile_refuses_a_law_an_edit_of_the_operator_its_lists_compare_by_breaks() {
         "{}",
         printed(&output)
     );
-    assert!(!compiled(root, "app/Shared/Till.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shared/Till.sharp")).is_none());
 }
 
 /// Spec section 10: a struct states a law as a class does. Mago proves it, and refuses it once a changed method breaks
@@ -162,7 +163,7 @@ fn compile_proves_two_stale_law_files_and_refuses_each_one_whose_method_breaks_i
     let directory = money_and_wallet();
     let root = directory.path();
     compile_succeeds(root);
-    assert!(compiled(root, "app/Shared/Wallet.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shared/Wallet.sharp")).is_some());
 
     for class in ["Money", "Wallet"] {
         write(
@@ -184,7 +185,7 @@ fn compile_proves_two_stale_law_files_and_refuses_each_one_whose_method_breaks_i
             "{class}: {}",
             printed(&output)
         );
-        assert!(!compiled(root, &format!("app/Shared/{class}.sharp")).exists(), "{class}");
+        assert!(generation_file(&compiled(root, &format!("app/Shared/{class}.sharp"))).is_none(), "{class}");
     }
 }
 
@@ -336,8 +337,8 @@ fn a_law_the_fixed_steps_leave_unproven_goes_on_to_lean_s_search() {
         "{}",
         printed(&output)
     );
-    assert!(compiled(root, "app/Shared/Money.sharp").exists());
-    assert!(!compiled(root, "app/Shared/Purse.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shared/Money.sharp")).is_some());
+    assert!(generation_file(&compiled(root, "app/Shared/Purse.sharp")).is_none());
 }
 
 /// A law over an enum value closes with the fixed steps on each case of the enum, as a `match` on the value reads one
@@ -361,7 +362,7 @@ fn a_law_over_an_enum_value_proves_with_the_fixed_steps_on_each_case() {
         .find(|(statement, ..)| statement == "«App».«Auth».«Level».«rankIsPositive»")
         .expect("the law's theorem");
     assert!(steps.contains("cases «a» <;> "), "{steps}");
-    assert!(compiled(root, "app/Auth/Level.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Auth/Level.sharp")).is_some());
 }
 
 #[test]
@@ -381,7 +382,7 @@ fn compile_refuses_an_unproven_law_every_time_and_never_leaves_a_current_compile
             "{run}: {}",
             printed(&output)
         );
-        assert!(!compiled(root, "app/Shared/Money.sharp").exists(), "{run}");
+        assert!(generation_file(&compiled(root, "app/Shared/Money.sharp")).is_none(), "{run}");
     }
 }
 
@@ -410,7 +411,7 @@ fn a_proof_is_not_attempted_again_while_its_law_is_unchanged() {
     let output = compile_without_lean(root);
 
     assert!(output.status.success(), "the proof ran again: {}", printed(&output));
-    assert!(compiled(root, "app/Shared/Money.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shared/Money.sharp")).is_some());
 }
 
 /// A law's outcome depends on its texts, the law checker's library, its Lean version and the prover's settings, and
@@ -506,7 +507,7 @@ fn a_law_whose_module_lean_rejected_is_checked_again_by_the_next_compile() {
     let output = compile(root);
 
     assert!(output.status.success(), "the laws were checked again: {}", printed(&output));
-    assert!(compiled(root, "app/Shared/Money.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shared/Money.sharp")).is_some());
 }
 
 /// A law Lean judged unproven is an error of its program, which `.sharp/proofs.json` keeps: the compile keeps its record
@@ -545,7 +546,7 @@ fn a_compile_after_one_that_could_not_judge_a_law_checks_it_again_with_nothing_c
         let output = compile(root);
 
         assert!(output.status.success(), "{why}: the law was not checked again: {}", printed(&output));
-        assert!(compiled(root, "app/Shared/Money.sharp").exists(), "{why}");
+        assert!(generation_file(&compiled(root, "app/Shared/Money.sharp")).is_some(), "{why}");
     };
     let lake = tempfile::tempdir().unwrap();
     let rejecting = cache_with_runner(lake.path(), "perl -pe 's/^open Sharp$/open Sharq/' | \"$real\" \"$@\"");
@@ -574,7 +575,7 @@ fn compile_proves_a_law_an_edit_adds_from_the_sharp_file_alone() {
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Shared/Money.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shared/Money.sharp")).is_some());
     assert_eq!(source_lean_files(root), Vec::<PathBuf>::new());
 }
 
@@ -597,7 +598,7 @@ fn compile_proves_a_law_whose_calls_go_from_one_file_to_another_and_back_with_no
     let output = process::output(command(root, "never").env("XDG_CACHE_HOME", counting_cache(lake.path()))).unwrap();
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Shared/Alpha.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shared/Alpha.sharp")).is_some());
     let alpha = generated_module(lake.path(), "Code.«App».«Shared».«Alpha»");
     assert!(
         alpha.contains("def «App».«Shared».«Beta».«middle»"),
@@ -655,7 +656,7 @@ fn compile_proves_a_law_through_an_extension_member_as_the_static_call_it_runs_a
     ] {
         assert!(laws.contains(call), "{call}:\n{laws}");
     }
-    assert!(compiled(root, "app/Shared/Shape.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shared/Shape.sharp")).is_some());
 }
 
 /// Spec section 28: a law covers every status and event through an enum's pure transition method, whose `match`
@@ -678,7 +679,7 @@ fn compile_proves_a_transition_law_over_an_enum_match() {
 
     assert!(output.status.success(), "{}", printed(&output));
     assert_eq!(source_lean_files(root), Vec::<PathBuf>::new());
-    assert!(compiled(root, "app/Shop/Status.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shop/Status.sharp")).is_some());
 }
 
 /// A law reaches an enum's `cases()`, the list of its cases in the order the enum declares them, so a claim of another
@@ -767,7 +768,7 @@ fn compile_proves_a_transition_law_over_an_interface() {
 
     assert!(output.status.success(), "{}", printed(&output));
     assert_eq!(source_lean_files(root), Vec::<PathBuf>::new());
-    assert!(compiled(root, "app/Shop/Status.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shop/Status.sharp")).is_some());
 }
 
 /// Spec section 28: a transition law called with a class that implements `Payment` as its event: Lean takes the
@@ -787,7 +788,7 @@ fn compile_proves_a_transition_law_with_a_class_as_its_event() {
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Shop/Card.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shop/Card.sharp")).is_some());
     assert_eq!(source_lean_files(root), Vec::<PathBuf>::new());
 }
 
@@ -810,7 +811,7 @@ fn compile_proves_a_machine_s_invariant_after_each_move_that_gives_its_case() {
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Shop/OrderStatus.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shop/OrderStatus.sharp")).is_some());
 }
 
 /// Spec section 20.2: a move that breaks an invariant is refused with the moves that break it, the first the checker
@@ -1016,8 +1017,8 @@ fn a_law_reads_a_nullable_int_with_coalesce_and_equality_as_the_integer_it_holds
     let output = compile(directory.path());
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(directory.path(), "app/Spots.sharp").exists());
-    assert!(compiled(directory.path(), "app/Seats.sharp").exists());
+    assert!(generation_file(&compiled(directory.path(), "app/Spots.sharp")).is_some());
+    assert!(generation_file(&compiled(directory.path(), "app/Seats.sharp")).is_some());
 }
 
 /// A law reads a field of a machine with one case as it reads a field of a machine with more, so the laws that prove
@@ -1038,8 +1039,8 @@ fn a_law_reads_the_fields_of_a_machine_with_one_case() {
     let output = compile(directory.path());
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(directory.path(), "app/Seats.sharp").exists());
-    assert!(compiled(directory.path(), "app/Spaces.sharp").exists());
+    assert!(generation_file(&compiled(directory.path(), "app/Seats.sharp")).is_some());
+    assert!(generation_file(&compiled(directory.path(), "app/Spaces.sharp")).is_some());
 }
 
 /// A machine whose second law names a parameter `until` and whose `Going` case holds a field `while`, two of Lean's
@@ -1056,7 +1057,7 @@ fn a_law_proves_whatever_its_parameters_and_the_fields_it_reaches_are_named() {
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Repro/SubscriptionStatus.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Repro/SubscriptionStatus.sharp")).is_some());
 }
 
 /// `Holder`, which holds a `JsonValue?`, whose `Any?` a law cannot read, beside the law `law`.
@@ -1079,7 +1080,7 @@ fn a_law_that_only_carries_a_value_it_cannot_read_proves() {
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Shared/Holder.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shared/Holder.sharp")).is_some());
 }
 
 /// A law that reads into a value whose type a law cannot read is refused for what it reads, as `JsonValue`'s `Any?`.
@@ -1099,7 +1100,7 @@ fn a_law_that_reads_into_a_value_it_cannot_read_is_refused() {
         "{}",
         printed(&output)
     );
-    assert!(!compiled(root, "app/Shared/Holder.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shared/Holder.sharp")).is_none());
 }
 
 /// A law never calls an interface's method, which a law cannot reason about, even when every implementation is
@@ -1169,7 +1170,7 @@ fn a_law_reads_an_interface_s_property_through_its_reader() {
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Integrations/Readiness.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Integrations/Readiness.sharp")).is_some());
 }
 
 /// A law knows of an interface's property only what holds for every implementation, so a claim that it is one fixed
@@ -1189,7 +1190,7 @@ fn a_law_claiming_one_value_for_every_implementation_of_an_interface_s_property_
         "{}",
         printed(&output)
     );
-    assert!(!compiled(root, "app/Integrations/Readiness.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Integrations/Readiness.sharp")).is_none());
 }
 
 /// An abstract property has no storage in its class's value, so a law reads it through the class's reader, and a
@@ -1211,8 +1212,8 @@ fn a_law_reads_an_abstract_property_through_its_reader_and_a_subclass_s_own_valu
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Integrations/Integration.sharp").exists());
-    assert!(compiled(root, "app/Integrations/Stripe.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Integrations/Integration.sharp")).is_some());
+    assert!(generation_file(&compiled(root, "app/Integrations/Stripe.sharp")).is_some());
 }
 
 /// `app/Shop/OrderStatus.sharp`, a sealed family of the states `Pending` and `Paid`, whose `Pending` states `laws`.
@@ -1303,7 +1304,7 @@ fn compile_proves_a_law_over_moves_whose_branches_give_different_states() {
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Shop/Closed.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shop/Closed.sharp")).is_some());
 }
 
 /// Spec section 28: a law over a sealed interface that no class implements proves, as one over any other interface's
@@ -1322,7 +1323,7 @@ fn compile_proves_a_law_over_a_sealed_interface_no_class_implements() {
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Shop/Uses.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shop/Uses.sharp")).is_some());
 }
 
 /// Spec section 28: a law reaches a standard library type from its PHP# source, as it reaches a project type, so a law
@@ -1348,7 +1349,7 @@ fn compile_proves_a_law_over_a_state_beside_one_that_holds_an_instant() {
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Delivery/Pending.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Delivery/Pending.sharp")).is_some());
 }
 
 /// A theorem rewrites with the equations Lean built for a match of its module's own definitions, as the module holds
@@ -1366,7 +1367,7 @@ fn a_machine_s_laws_prove_with_no_panic_in_the_law_checker() {
     let output = process::output(command(root, "never").env("LEAN_ABORT_ON_PANIC", "1")).unwrap();
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Seats/SeatStatus.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Seats/SeatStatus.sharp")).is_some());
 }
 
 /// Spec section 28: a state of a sealed family passes where an open interface it implements is expected, so a law
@@ -1390,7 +1391,7 @@ fn compile_proves_a_law_that_passes_a_sealed_state_as_an_open_interface_it_imple
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Shop/Pending.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shop/Pending.sharp")).is_some());
 }
 
 /// Spec section 28: a law refuses a class that is a state of two sealed interfaces, as whichever one it passes the
@@ -1649,7 +1650,7 @@ fn a_law_over_an_instant_it_takes_reads_the_checks_of_instant_s_constructor() {
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Shared/Later.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shared/Later.sharp")).is_some());
 }
 
 /// A law over an `Instant` that is false for an `Instant` the constructor builds is refused with its claim, though
@@ -1670,7 +1671,7 @@ fn a_false_law_over_an_instant_its_constructor_builds_is_not_proven() {
         "{}",
         printed(&output)
     );
-    assert!(!compiled(root, "app/Shared/Later.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shared/Later.sharp")).is_none());
 }
 
 /// A machine whose cases hold nullable `Instant`s, as an offer's availability does: `at` compares `now` with the
@@ -1691,7 +1692,7 @@ fn a_law_over_instants_a_machine_compares_under_its_ifs_proves_in_time() {
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Offers/OfferAvailability.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Offers/OfferAvailability.sharp")).is_some());
 }
 
 /// `at`'s chain of `is` tests on `status` runs the arm of the first test that holds, so a sold-out offer with no
@@ -1718,7 +1719,7 @@ fn a_false_law_over_a_chain_of_tests_on_one_value_is_not_proven() {
         "{}",
         printed(&output)
     );
-    assert!(!compiled(root, "app/Offers/OfferAvailability.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Offers/OfferAvailability.sharp")).is_none());
 }
 
 /// `app/Plans/PlanState.sharp`, a machine of seven cases whose fields carry `[Key]`, with a move that gives one of two
@@ -1737,7 +1738,7 @@ fn a_law_over_a_match_whose_last_arm_names_each_other_case_with_or_proves_in_tim
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Plans/PlanState.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Plans/PlanState.sharp")).is_some());
 }
 
 /// Each case of the `or` arm runs that arm's branch, so a live plan that stops at its period's end charges nothing, and
@@ -1762,7 +1763,7 @@ fn a_false_law_over_a_match_whose_last_arm_names_each_other_case_with_or_is_not_
         "{}",
         printed(&output)
     );
-    assert!(!compiled(root, "app/Plans/PlanState.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Plans/PlanState.sharp")).is_none());
 }
 
 /// A struct's precondition holds what each value its fields hold keeps, so a law over a `Slot` reads that the
@@ -1778,7 +1779,7 @@ fn a_law_over_a_struct_reads_the_checks_of_the_instant_its_field_holds() {
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Shared/Slot.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shared/Slot.sharp")).is_some());
 }
 
 /// A move starts from a case whose `Instant`s keep `Instant`'s checks, so an invariant that a clock's time never
@@ -1794,7 +1795,7 @@ fn a_machine_s_invariant_over_its_case_s_instants_holds_after_a_move_that_adds_a
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Shared/Clock.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shared/Clock.sharp")).is_some());
 }
 
 /// A law's call of a law over an `Instant` shows that the `Instant` it passes keeps the checks of `Instant`'s
@@ -1811,7 +1812,7 @@ fn a_law_s_call_shows_that_each_instant_it_passes_keeps_instant_s_checks() {
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Shared/Calls.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shared/Calls.sharp")).is_some());
 }
 
 /// `App.Repro.OptionalCaseFieldRepro`, a machine whose `Held` case holds an id, with a static `none()` that gives its
@@ -1837,7 +1838,7 @@ fn a_law_reads_a_case_s_field_or_null_beside_a_member_named_none() {
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Repro/OptionalCaseFieldRepro.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Repro/OptionalCaseFieldRepro.sharp")).is_some());
 }
 
 /// A false law over a case's field or `null` beside a static `none()` is refused as not proven, with its claim still
@@ -1949,7 +1950,7 @@ fn a_law_reads_the_classes_of_a_machine_s_cases() {
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Classes/ClassOfRepro.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Classes/ClassOfRepro.sharp")).is_some());
 }
 
 /// A false law over the classes of a machine's cases is refused as not proven, with its claim still to show, and with
@@ -2048,7 +2049,7 @@ fn a_law_reads_the_classes_of_a_data_enum_and_of_a_sealed_interface() {
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Classes/Families.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Classes/Families.sharp")).is_some());
 }
 
 /// A class outside any machine, enum or sealed interface has classes the running code alone tells apart, so a law that
@@ -2102,7 +2103,7 @@ fn a_law_reads_a_machine_s_computed_property_through_each_case() {
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Props/Light.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Props/Light.sharp")).is_some());
 }
 
 /// A false law over a machine's computed property is refused as not proven, with its claim still to show.
@@ -2137,7 +2138,7 @@ fn a_law_reads_a_class_s_computed_property() {
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Props/Meter.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Props/Meter.sharp")).is_some());
 }
 
 /// A subclass can override a `virtual` computed property, so a law reads it as each implementation gives it: it proves
@@ -2180,7 +2181,7 @@ fn a_law_reads_a_filtered_map_and_a_template_that_names_what_it_kept() {
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Setup/Settings.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Setup/Settings.sharp")).is_some());
 }
 
 /// A false law over a filtered map and a template is refused as not proven, with its claim still to show.
@@ -2217,7 +2218,7 @@ fn a_list_s_is_empty_proves_what_its_count_proves() {
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Shared/Stock.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shared/Stock.sharp")).is_some());
 }
 
 /// A template part of a type other than `string` and `int`, as a `float`, keeps the template's refusal.
@@ -2257,7 +2258,7 @@ fn a_law_compares_two_maps_by_their_values_own_equality() {
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Setup/Readiness.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Setup/Readiness.sharp")).is_some());
 }
 
 /// A false law over two `Map`s' `==` is refused as not proven, with its claim still to show.
@@ -2327,7 +2328,7 @@ fn a_law_builds_orders_and_moves_an_instant_through_its_constructor_s_checks() {
 
     assert!(output.status.success(), "{}", printed(&output));
     for file in ["app/Shared/Stamp.sharp", "app/Shared/Deadline.sharp", "app/Shared/SetupStatus.sharp"] {
-        assert!(compiled(root, file).exists(), "{file}");
+        assert!(generation_file(&compiled(root, file)).is_some(), "{file}");
     }
 }
 
@@ -2432,7 +2433,7 @@ fn a_law_comparing_structs_whose_field_is_a_list_of_a_class_s_values_proves() {
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Shared/Shape.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shared/Shape.sharp")).is_some());
 }
 
 /// Spec section 28: `==` and `!=` with a nullable value of a class run as spec section 19 lifts them: null equals only
@@ -2715,14 +2716,14 @@ fn a_law_over_a_sealed_equatable_family_of_structs_and_classes_proves() {
         let (directory, output) = compiled_with("law sameIsSame(Tender a) => a == a;", cash);
 
         assert!(output.status.success(), "{}", printed(&output));
-        assert!(compiled(directory.path(), "app/Pay/Tender.sharp").exists());
+        assert!(generation_file(&compiled(directory.path(), "app/Pay/Tender.sharp")).is_some());
     }
 
     let (directory, output) =
         compiled_with("law cashAreOne(Tender a, Tender b) => !(a is Cash && b is Cash) || a == b;", cash_all_equal);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(directory.path(), "app/Pay/Tender.sharp").exists());
+    assert!(generation_file(&compiled(directory.path(), "app/Pay/Tender.sharp")).is_some());
 
     let (_directory, output) = compiled_with("law anyTwoAreOne(Tender a, Tender b) => a == b;", cash_class);
 
@@ -2753,8 +2754,8 @@ fn a_law_over_a_sealed_equatable_family_runs_an_implementer_s_inherited_equality
     let output = compile(directory.path());
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(directory.path(), "app/Pay/Tender.sharp").exists());
-    assert!(compiled(directory.path(), "app/Pay/Wallet.sharp").exists());
+    assert!(generation_file(&compiled(directory.path(), "app/Pay/Tender.sharp")).is_some());
+    assert!(generation_file(&compiled(directory.path(), "app/Pay/Wallet.sharp")).is_some());
 }
 
 /// An implementer's inherited `==` runs the base class's body with the implementer's own methods, spec section 19, so a
@@ -2774,7 +2775,7 @@ fn an_inherited_equality_runs_the_implementer_s_override() {
     let output = compile(directory.path());
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(directory.path(), "app/Till/Cash.sharp").exists());
+    assert!(generation_file(&compiled(directory.path(), "app/Till/Cash.sharp")).is_some());
 }
 
 /// Two classes of one sealed family that inherit one `operator ==` compare as the runtime compares them, spec section
@@ -2870,7 +2871,7 @@ fn analyze_refuses_a_law_that_reaches_an_unmodeled_construct_once_as_compile_doe
         "{}",
         printed(&analyzed)
     );
-    assert!(!compiled(root, "app/Shared/Shape.sharp").exists(), "{}", printed(&analyzed));
+    assert!(generation_file(&compiled(root, "app/Shared/Shape.sharp")).is_none(), "{}", printed(&analyzed));
 
     let compiled = compile_without_lean(root);
 
@@ -3007,7 +3008,7 @@ fn compile_proves_spec_section_28_s_module_law_from_module_sharp_alone() {
 
     assert!(output.status.success(), "{}", printed(&output));
     assert_eq!(source_lean_files(root), Vec::<PathBuf>::new());
-    assert!(compiled(root, "app/Tenant/Store/Module.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Tenant/Store/Module.sharp")).is_some());
 }
 
 /// Spec section 28: a module law's body proves it as a class law's does, calling the laws of the module and of its
@@ -3028,7 +3029,7 @@ fn compile_proves_a_module_law_by_its_body() {
 
     assert!(output.status.success(), "{}", printed(&output));
     assert_eq!(source_lean_files(root), Vec::<PathBuf>::new());
-    assert!(compiled(root, "app/Tenant/Store/Module.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Tenant/Store/Module.sharp")).is_some());
 }
 
 /// A module law that does not hold refuses `Module.sharp` and names the law, as a class law refuses its class's file,
@@ -3048,9 +3049,9 @@ fn compile_refuses_module_sharp_when_its_law_does_not_hold() {
         "{}",
         printed(&output)
     );
-    assert!(!compiled(root, "app/Tenant/Store/Module.sharp").exists());
-    assert!(compiled(root, "app/Tenant/Store/Receipts.sharp").exists());
-    assert!(compiled(root, "app/Tenant/Store/Refunds.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Tenant/Store/Module.sharp")).is_none());
+    assert!(generation_file(&compiled(root, "app/Tenant/Store/Receipts.sharp")).is_some());
+    assert!(generation_file(&compiled(root, "app/Tenant/Store/Refunds.sharp")).is_some());
 }
 
 /// Spec section 32: a namespace's module is the one its folder's `Module.sharp` declares, and only it states laws. A
@@ -3083,7 +3084,7 @@ fn compile_refuses_a_module_outside_module_sharp_on_its_own_file_and_proves_modu
         assert_eq!(output.status.code(), Some(1), "{other}: {}", printed(&output));
         assert!(printed(&output).contains(refusal), "{other}: {}", printed(&output));
         assert!(!printed(&output).contains("app/Shop/Module.sharp"), "{other}: {}", printed(&output));
-        assert!(compiled(root, "app/Shop/Module.sharp").exists(), "{other}");
+        assert!(generation_file(&compiled(root, "app/Shop/Module.sharp")).is_some(), "{other}");
     }
 }
 
@@ -3113,7 +3114,7 @@ fn compile_proves_a_package_law_and_writes_nothing_under_vendor() {
     let output = compile_lines(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "vendor/acme/money/src/Money.sharp").exists());
+    assert!(generation_file(&compiled(root, "vendor/acme/money/src/Money.sharp")).is_some());
     assert_eq!(files_under(&root.join("vendor")), vendor, "nothing is written under vendor/");
 }
 
@@ -3148,7 +3149,7 @@ fn compile_refuses_an_unproven_law_whatever_ignore_entry_or_baseline_entry_targe
             "{suppression}: {}",
             printed(&output)
         );
-        assert!(!compiled(directory.path(), "app/Shared/Money.sharp").exists(), "{suppression}");
+        assert!(generation_file(&compiled(directory.path(), "app/Shared/Money.sharp")).is_none(), "{suppression}");
     }
 }
 
@@ -3170,7 +3171,7 @@ fn assert_unmodeled_beside(source: &str, others: &[(&str, &str)], message: &str)
 
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
     assert!(printed(&output).contains(&format!("error - unmodeled-construct: {message}")), "{}", printed(&output));
-    assert!(!compiled(root, "app/Shared/Shape.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shared/Shape.sharp")).is_none());
 }
 
 #[test]
@@ -3201,8 +3202,8 @@ fn a_law_reaches_a_method_only_when_no_subclass_can_override_it() {
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Auth/Level.sharp").exists());
-    assert!(compiled(root, "app/Shared/Shape.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Auth/Level.sharp")).is_some());
+    assert!(generation_file(&compiled(root, "app/Shared/Shape.sharp")).is_some());
 
     assert_unmodeled(
         "namespace App.Shared;\n\npublic class Shape\n{\n    public virtual int sides() => 3;\n\n    law hasSides(Shape s) => s.sides() > 0;\n}\n",
@@ -3339,7 +3340,7 @@ fn a_law_proves_over_a_machine_whose_case_holds_a_map() {
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Run.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Run.sharp")).is_some());
 }
 
 /// `App.Runs.Mark`, a struct of one int.
@@ -3374,7 +3375,7 @@ fn a_law_builds_takes_and_reads_a_struct_that_holds_a_map() {
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Runs/RunStatus.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Runs/RunStatus.sharp")).is_some());
 }
 
 /// `App.Runs.Prepared`, whose `Running` case holds a `Cursor`, with `prepare`, which takes a `Map` and builds the cursor
@@ -3400,7 +3401,7 @@ fn a_law_follows_a_nullable_field_a_move_copies_through_is_int() {
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Runs/Prepared.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Runs/Prepared.sharp")).is_some());
 }
 
 /// A law that claims a move's copy of a nullable field grows by one is not proven, and the field's test is still to
@@ -3423,7 +3424,7 @@ fn a_false_law_over_a_nullable_field_a_move_copies_is_not_proven() {
         "{}",
         printed(&output)
     );
-    assert!(!compiled(root, "app/Runs/Prepared.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Runs/Prepared.sharp")).is_none());
 }
 
 /// `App.Runs.Phase`, an enum of three cases, two of which carry data.
@@ -3456,7 +3457,7 @@ fn a_law_follows_an_enum_s_case_a_move_copies_through_a_test_that_names_one_case
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Runs/Worker.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Runs/Worker.sharp")).is_some());
 }
 
 /// A law that claims a move's copy of an enum's case changes the case's data is not proven, and the case's test is
@@ -3479,7 +3480,7 @@ fn a_false_law_over_an_enum_s_case_a_move_copies_is_not_proven() {
         "{}",
         printed(&output)
     );
-    assert!(!compiled(root, "app/Runs/Worker.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Runs/Worker.sharp")).is_none());
 }
 
 /// A `List` is Lean's `List`, and its `map`, `filter` and `count` are Lean's `List.map`, `List.filter` and
@@ -3506,7 +3507,7 @@ fn a_law_reads_a_lists_all_and_any_and_a_maps_any() {
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Probe/Scores.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Probe/Scores.sharp")).is_some());
 }
 
 /// `App.Jobs.Retry`, an enum whose `backoff()` gives each case's growing list of delays, of 0 to 9 entries,
@@ -3529,7 +3530,7 @@ fn compile_proves_a_law_over_a_list_index_read() {
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Jobs/Retry.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Jobs/Retry.sharp")).is_some());
 }
 
 /// A law an index read breaks, as a ramp of delays that shrinks from 30 to 20, is not proven, and the goal still to show
@@ -3646,7 +3647,7 @@ fn assert_backoff_split_on(last: &str, when: &str) {
 
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
     assert_file_proven(root, &output, "app/Jobs/Retry.sharp");
-    assert!(!compiled(root, "app/Jobs/Shrinking/Retry.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Jobs/Shrinking/Retry.sharp")).is_none());
     assert!(
         printed(&output).contains(&format!(
             "error[law-unproven]: law backoffNeverShrinks is not proven\n = when {when}, still to show: {claim}\n"
@@ -3666,7 +3667,7 @@ fn compile_proves_a_law_whose_body_matches_cases_joined_with_or() {
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Jobs/Retry.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Jobs/Retry.sharp")).is_some());
 }
 
 /// A law whose `or` arm is false for one of the cases it joins, as over a ramp of delays that shrinks from 30 to 20, is
@@ -3723,8 +3724,8 @@ fn assert_proven(class: &str, source: &str, twin: &str) {
     let output = compile(root);
 
     assert!(!output.status.success(), "{with_twin}: {}", printed(&output));
-    assert!(compiled(root, &name).exists(), "{source}: {}", printed(&output));
-    assert!(!compiled(root, &twin_name).exists(), "{with_twin}: {}", printed(&output));
+    assert!(generation_file(&compiled(root, &name)).is_some(), "{source}: {}", printed(&output));
+    assert!(generation_file(&compiled(root, &twin_name)).is_none(), "{with_twin}: {}", printed(&output));
     assert!(
         printed(&output).contains(&format!("{twin_name}:"))
             && printed(&output).contains(&format!("error[law-unproven]: law {law} is not proven")),
@@ -3770,7 +3771,7 @@ fn borrowed(files: &[(String, String)]) -> Vec<(&str, &str)> {
 /// Checks that the compile `output` of `root` refused nothing in `file`, and wrote its compiled file.
 fn assert_file_proven(root: &Path, output: &std::process::Output, file: &str) {
     assert!(!printed(output).contains(&format!("{file}:")), "{file}: {}", printed(output));
-    assert!(compiled(root, file).exists(), "{file}: {}", printed(output));
+    assert!(generation_file(&compiled(root, file)).is_some(), "{file}: {}", printed(output));
 }
 
 /// Spec section 28.1's `total`: a method that calls itself on a list's rest from a list pattern gets smaller on each call.
@@ -4009,7 +4010,7 @@ fn an_implementer_that_breaks_its_interface_s_law_is_refused_naming_the_law() {
         "{}",
         printed(&output)
     );
-    assert!(!compiled(root, "app/Books/MemoryLedger.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Books/MemoryLedger.sharp")).is_none());
 }
 
 /// An edit above an implementer that breaks its interface's law, a comment line before its class, moves the
@@ -4053,8 +4054,8 @@ fn an_implementer_that_keeps_its_interface_s_law_compiles() {
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Books/MemoryLedger.sharp").exists());
-    assert!(compiled(root, "app/Books/Ledger.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Books/MemoryLedger.sharp")).is_some());
+    assert!(generation_file(&compiled(root, "app/Books/Ledger.sharp")).is_some());
 }
 
 /// A plain PHP class can't prove an interface's laws, so it implements no interface that states one.
@@ -4098,7 +4099,7 @@ fn a_law_over_an_interface_s_values_uses_the_interface_s_laws_as_facts() {
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Books/Ledgers.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Books/Ledgers.sharp")).is_some());
 }
 
 /// A nullable int is a value or null, so a claim compares it as code does, with no exact `Int` to read.
@@ -4195,7 +4196,7 @@ fn compile_proves_spec_section_28_s_money_from_its_sharp_file_alone() {
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Shared/Money.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shared/Money.sharp")).is_some());
     assert_eq!(source_lean_files(root), Vec::<PathBuf>::new());
 }
 
@@ -4215,7 +4216,7 @@ fn compile_proves_a_law_whose_body_tests_its_bound_with_a_comparison_arm() {
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Shared/Money.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shared/Money.sharp")).is_some());
 }
 
 /// Spec section 28: a case the body leaves open is `law-unproven`, with the case's conditions and the goal still to
@@ -4258,7 +4259,7 @@ fn a_case_a_law_s_body_leaves_open_names_its_conditions_and_its_goal_in_php_shar
 
         assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
         assert!(printed(&output).contains(expected), "{}", printed(&output));
-        assert!(!compiled(root, "app/Shared/Money.sharp").exists());
+        assert!(generation_file(&compiled(root, "app/Shared/Money.sharp")).is_none());
     }
 }
 
@@ -4321,7 +4322,7 @@ fn a_call_of_a_when_law_where_each_part_of_its_condition_is_known_proves() {
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Shared/Money.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shared/Money.sharp")).is_some());
 }
 
 /// Spec section 28: a law's `when` condition and its body read a nullable parameter as its claim does, so a value the
@@ -4337,7 +4338,7 @@ fn compile_proves_a_law_whose_condition_or_body_reads_a_nullable_parameter() {
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Shared/Box.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shared/Box.sharp")).is_some());
 }
 
 /// A law that calls a law of a file with errors is not proven until those errors are fixed, which the error says, as it
@@ -4439,8 +4440,8 @@ fn a_law_body_s_if_splits_its_cases_on_an_enum_s_cases() {
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Auth/Role.sharp").exists());
-    assert!(compiled(root, "app/Auth/Level.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Auth/Role.sharp")).is_some());
+    assert!(generation_file(&compiled(root, "app/Auth/Level.sharp")).is_some());
 }
 
 /// A law's proof splits its cases on a value it can name without running code, so a `match` of any other value is
@@ -4487,7 +4488,7 @@ fn a_law_lambda_may_call_a_method_that_cannot_throw() {
     let output = compile_lines(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Kinds/Kinds.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Kinds/Kinds.sharp")).is_some());
 }
 
 /// Spec section 28: a lambda whose body can throw, as `x * 2` throws on overflow, translates as a function of the monad
@@ -4505,7 +4506,7 @@ fn a_law_lambda_that_can_throw_translates() {
 
     assert!(!printed(&output).contains("unmodeled-construct"), "{}", printed(&output));
     assert!(printed(&output).contains("error - law-unproven: law same"), "{}", printed(&output));
-    assert!(!compiled(root, "app/Shared/Shape.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shared/Shape.sharp")).is_none());
 }
 
 /// Spec section 25: a class value of a type no family names, as `Class<Object>` and `Class<Any?>`, is a value a law
@@ -4522,7 +4523,7 @@ fn a_law_over_a_type_with_a_class_value_field_translates() {
     let output = compile_lines(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Shared/Shape.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shared/Shape.sharp")).is_some());
 }
 
 /// A law that reaches one construct the translation does not model in two places of another file is refused once, on
@@ -4662,7 +4663,7 @@ fn an_enum_that_holds_itself_outside_a_container_is_refused() {
         "{}",
         printed(&output)
     );
-    assert!(!compiled(root, "app/Shared/Doc.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shared/Doc.sharp")).is_none());
 }
 
 /// Spec sections 10 and 28: a struct that holds itself inside a `List` is a value a law reasons about, as an enum that
@@ -4676,7 +4677,7 @@ fn a_law_proves_over_a_struct_that_holds_a_list_of_itself() {
     let root = directory.path();
 
     compile_succeeds(root);
-    assert!(compiled(root, "app/Shared/Tree.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shared/Tree.sharp")).is_some());
 }
 
 /// Spec sections 10 and 28: a struct, the final class it lowers to, that holds itself as a `Map`'s values and as a
@@ -4690,7 +4691,7 @@ fn a_law_proves_over_a_class_that_holds_a_map_of_itself_and_a_nullable_of_itself
     let root = directory.path();
 
     compile_succeeds(root);
-    assert!(compiled(root, "app/Shared/Branch.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shared/Branch.sharp")).is_some());
 }
 
 /// Spec section 19: the `==` a struct that holds itself gets compares every field, its children included, so a law
@@ -4835,7 +4836,7 @@ fn a_law_knows_a_stored_field_from_a_computed_property_whose_name_differs_only_i
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Shared/Shape.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shared/Shape.sharp")).is_some());
 }
 
 #[test]
@@ -5023,7 +5024,7 @@ fn a_computed_property_in_a_machine_case_s_block_compiles() {
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Readiness.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Readiness.sharp")).is_some());
 }
 
 /// Spec section 20.2: a law reads a computed property of a case's block on a value of the case.
@@ -5037,7 +5038,7 @@ fn compile_proves_a_law_over_a_computed_property_in_a_machine_case_s_block() {
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Readiness.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Readiness.sharp")).is_some());
 }
 
 /// `app/Notice.sharp`, a class whose computed property joins a list of strings, with `laws` in its body.
@@ -5057,7 +5058,7 @@ fn compile_proves_a_law_over_a_joined_list_of_strings() {
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Notice.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Notice.sharp")).is_some());
 }
 
 /// A law that states the wrong text of a join is not proven, and names the small values that break it.
@@ -5089,7 +5090,7 @@ fn a_law_over_instant_plus_a_constant_duration_proves() {
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Visits/Visit.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Visits/Visit.sharp")).is_some());
 }
 
 const RECEIPT: &str = "namespace App.Store;\n\npublic class Receipt\n{\n    public Receipt(\n        public string holder { get; set; },\n        public string? gateway { get; set; } = null,\n        public string? last4 { get; set; } = null,\n        public string? brand { get; set; } = null,\n        public string? transactionId { get; set; } = null,\n        public bool isTest { get; set; } = false,\n    ) : super() {\n    }\n}\n";
@@ -5211,7 +5212,7 @@ fn a_law_over_one_case_of_a_machine_beside_another_parameter_holds_for_each_valu
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Store/OrderStatus.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Store/OrderStatus.sharp")).is_some());
 }
 
 /// Spec sections 20.2 and 28: a law in a file of its own over one case of a machine another file declares holds for each
@@ -5231,7 +5232,7 @@ fn a_law_over_one_case_of_a_machine_another_file_declares_holds_for_each_value_o
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Store/Refunds.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Store/Refunds.sharp")).is_some());
 }
 
 /// Spec sections 20.2 and 28: a law over two cases of a machine holds for each pair of their values that keep their
@@ -5250,7 +5251,7 @@ fn a_law_over_two_cases_of_a_machine_holds_for_each_pair_of_their_values() {
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Store/OrderStatus.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Store/OrderStatus.sharp")).is_some());
 }
 
 /// Spec section 20.2: `Json.parse` builds a case that keeps its invariants, whatever value a move gives, so a law

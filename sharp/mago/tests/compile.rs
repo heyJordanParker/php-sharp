@@ -10,7 +10,6 @@ use mago_database::clock::WATCH_DEADLINE;
 use mago_database::clock::poll_until;
 use mago_database::process;
 use mago_sharp_bridge::unit::GENERATION_INPUTS;
-use mago_sharp_bridge::unit::GENERATION_LOCK;
 use mago_sharp_bridge::unit::Input;
 use mago_sharp_bridge::unit::Library;
 use mago_sharp_bridge::unit::Stamps;
@@ -41,6 +40,8 @@ use crate::common::compiling::compiled;
 #[cfg(unix)]
 use crate::common::compiling::counting_cache;
 use crate::common::compiling::files_under;
+use crate::common::compiling::generation_file;
+use crate::common::compiling::generation_files;
 use crate::common::compiling::issue_lines;
 use crate::common::compiling::lawful_project;
 use crate::common::compiling::library_project;
@@ -50,6 +51,7 @@ use crate::common::compiling::printed;
 use crate::common::compiling::project;
 use crate::common::compiling::read;
 use crate::common::compiling::release_library;
+use crate::common::compiling::replace_generation_file;
 use crate::common::compiling::sharp_folder_files;
 use crate::common::compiling::source_lean_files;
 use crate::common::compiling::unwritable_cache;
@@ -78,7 +80,6 @@ fn compile_writes_each_accepted_file_into_the_sharp_folder_at_its_source_path() 
             Path::new("exports.php"),
             Path::new("generations/app/Order.sharpc"),
             Path::new("generations/generation.inputs"),
-            Path::new("generations/generation.lock"),
             Path::new("generations/registry.json"),
             Path::new("generations/server.json"),
             Path::new("generations/vendor/acme/money/src/Money.sharpc"),
@@ -87,7 +88,7 @@ fn compile_writes_each_accepted_file_into_the_sharp_folder_at_its_source_path() 
         ]
     );
     for (name, source) in [("app/Order.sharp", ORDER), (MONEY_PATH, MONEY)] {
-        let bytes = std::fs::read(compiled(root, name)).unwrap();
+        let bytes = generation_file(&compiled(root, name)).unwrap();
         let header = header(&bytes).unwrap_or_else(|error| panic!("{name}: {error:?}"));
         assert_eq!(header.source_hash, source_hash(source.as_bytes()), "{name}");
     }
@@ -134,7 +135,7 @@ fn compile_names_the_installed_standard_library_in_each_compiled_file() {
             "{{\"packages\": [{{\"name\": \"heyjordanparker/php-sharp-composer\", \"version\": \"{version}\"}}]}}\n"
         ),
     );
-    let named = |root: &Path| header(&std::fs::read(compiled(root, "app/Order.sharp")).unwrap()).unwrap().library;
+    let named = |root: &Path| header(&generation_file(&compiled(root, "app/Order.sharp")).unwrap()).unwrap().library;
 
     write(
         root,
@@ -204,7 +205,7 @@ fn compile_refuses_a_standard_library_of_another_release() {
         "{}",
         printed(&output)
     );
-    assert!(!compiled(root, "app/Order.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Order.sharp")).is_none());
 
     for version in [format!("v{mago}"), mago.to_owned(), "dev-master".to_owned(), "0.6.x-dev".to_owned()] {
         install(&version);
@@ -232,7 +233,7 @@ fn compile_skips_a_dangling_link_beside_a_file_that_reaches_an_extension() {
     std::os::unix::fs::symlink("dev@laptop.4242:1760000000", root.join("app/.#Report.sharp")).unwrap();
 
     compile_succeeds(root);
-    assert!(compiled(root, "app/Report.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Report.sharp")).is_some());
 }
 
 #[test]
@@ -245,8 +246,8 @@ fn compile_refuses_a_file_with_an_error_writes_the_others_and_deletes_its_old_co
     let output = compile(root);
 
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
-    assert!(!compiled(root, "app/Order.sharp").exists());
-    assert!(compiled(root, MONEY_PATH).exists());
+    assert!(generation_file(&compiled(root, "app/Order.sharp")).is_none());
+    assert!(generation_file(&compiled(root, MONEY_PATH)).is_some());
     assert!(printed(&output).contains("app/Order.sharp"), "{}", printed(&output));
     assert!(printed(&output).contains("1 PHP# file was refused"), "{}", printed(&output));
 }
@@ -259,8 +260,8 @@ fn compile_refuses_a_package_file_with_an_error_and_names_its_package() {
     let output = compile(root);
 
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
-    assert!(!compiled(root, MONEY_PATH).exists());
-    assert!(compiled(root, "app/Order.sharp").exists());
+    assert!(generation_file(&compiled(root, MONEY_PATH)).is_none());
+    assert!(generation_file(&compiled(root, "app/Order.sharp")).is_some());
     assert!(printed(&output).contains("Composer package acme/money"), "{}", printed(&output));
 }
 
@@ -307,7 +308,7 @@ fn compile_refuses_a_plain_php_class_that_extends_a_struct_or_replaces_a_closed_
     assert!(printed(&output).contains("`App\\Base::kind()` is not `virtual`"), "{}", printed(&output));
     assert!(!printed(&output).contains("OverridesVirtual"), "{}", printed(&output));
     assert!(printed(&output).contains("3 plain PHP files were refused"), "{}", printed(&output));
-    assert!(compiled(root, "app/Base.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Base.sharp")).is_some());
 }
 
 /// A plain PHP class that implements a PHP# interface with default bodies needs its `Defaults` trait, what it inherits
@@ -343,7 +344,7 @@ fn compile_refuses_a_plain_php_class_that_does_not_satisfy_the_php_sharp_interfa
         printed(&output)
     );
     assert!(printed(&output).contains("2 plain PHP files were refused"), "{}", printed(&output));
-    assert!(compiled(root, "app/Keyed.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Keyed.sharp")).is_some());
 
     write(
         root,
@@ -530,7 +531,7 @@ fn a_host_sees_each_php_sharp_file_compiled_from_its_current_source() {
     );
 
     compile_succeeds(root);
-    let compiled_by_compile = std::fs::read(compiled(root, "app/Word.sharp")).unwrap();
+    let compiled_by_compile = generation_file(&compiled(root, "app/Word.sharp")).unwrap();
     write(root, "app/Word.sharp", &word("second"));
     let analyzed = process::output(
         Command::new(env!("CARGO_BIN_EXE_mago"))
@@ -542,7 +543,7 @@ fn a_host_sees_each_php_sharp_file_compiled_from_its_current_source() {
 
     assert!(analyzed.status.success(), "{}", printed(&analyzed));
     assert_eq!(std::fs::read_to_string(root.join("host.log")).unwrap(), "first\nsecond\n");
-    let compiled_by_analyze = std::fs::read(compiled(root, "app/Word.sharp")).unwrap();
+    let compiled_by_analyze = generation_file(&compiled(root, "app/Word.sharp")).unwrap();
     assert_ne!(compiled_by_analyze, compiled_by_compile, "analyze compiled the edit into the `.sharp` folder");
     let without_hosts = process::output(
         Command::new(env!("CARGO_BIN_EXE_mago"))
@@ -552,7 +553,7 @@ fn a_host_sees_each_php_sharp_file_compiled_from_its_current_source() {
     )
     .unwrap();
     assert!(without_hosts.status.success(), "{}", printed(&without_hosts));
-    assert_eq!(std::fs::read(compiled(root, "app/Word.sharp")).unwrap(), compiled_by_analyze);
+    assert_eq!(generation_file(&compiled(root, "app/Word.sharp")).unwrap(), compiled_by_analyze);
 }
 
 /// An extension host whose after-file hook appends each file it sees to `host.log`, and in `app/Caller.sharp` reads
@@ -634,8 +635,7 @@ fn compile_counting_analyzed(root: &Path) -> (Vec<String>, Vec<usize>) {
 
 /// The compiled files of `root`'s `.sharp` folder, by name, with their bytes.
 fn compiled_files(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
-    let current = newest_generation(root);
-    files_under(&current).into_iter().map(|name| (name.clone(), std::fs::read(current.join(&name)).unwrap())).collect()
+    generation_files(&newest_generation(root))
 }
 
 /// The issue lines and the compiled files of a compile of `root` from scratch, with no `.sharp` folder to start from.
@@ -1428,7 +1428,10 @@ fn a_host_that_constructs_a_standard_library_class_starts_on_a_tree_compiled_wit
     )
     .unwrap();
     assert!(without_hosts.status.success(), "{}", printed(&without_hosts));
-    assert!(compiled(root, "app/Order.sharp").is_file(), "the compile without hosts wrote app/Order.sharp");
+    assert!(
+        generation_file(&compiled(root, "app/Order.sharp")).is_some(),
+        "the compile without hosts wrote app/Order.sharp"
+    );
 
     compile_succeeds(root);
 }
@@ -1443,11 +1446,8 @@ fn a_host_that_constructs_a_standard_library_class_starts_on_a_clean_tree_and_th
     let root = directory.path();
 
     let written_at = || {
-        [compiled(root, "app/Order.sharp"), root.join(SYSTEM_FILES)]
-            .map(|path| {
-                std::fs::metadata(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display())).modified()
-            })
-            .map(Result::unwrap)
+        let order = compiled(root, "app/Order.sharp");
+        (generation_file(&order), generation_file(&root.join(SYSTEM_FILES)), order)
     };
 
     compile_succeeds(root);
@@ -1818,7 +1818,7 @@ fn analyze_compiles_the_sharp_folder_and_the_hosts_folder_from_one_lowering() {
     );
     assert_eq!(std::fs::read_to_string(root.join("host.log")).unwrap(), "first\n");
     for name in ["app/Order.sharp", MONEY_PATH, "app/Word.sharp"] {
-        assert!(compiled(root, name).exists(), "{name}");
+        assert!(generation_file(&compiled(root, name)).is_some(), "{name}");
     }
 }
 
@@ -2997,8 +2997,8 @@ fn a_typing_host_loads_a_class_only_its_typing_makes_correct_on_a_fresh_tree() {
         assert!(output.contains("1 PHP# file was refused"), "{run}: {output}");
         assert!(!output.contains("isn't compiled for the hosts"), "{run}: {output}");
     }
-    assert!(!compiled(root, "app/Greeting.sharp").exists());
-    assert!(compiled(root, "app/Order.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Greeting.sharp")).is_none());
+    assert!(generation_file(&compiled(root, "app/Order.sharp")).is_some());
 }
 
 /// An extension host whose one plugin types `App\Box::value()` as a string and declines every other method of
@@ -3126,6 +3126,8 @@ fn analyze_logs_each_phase_s_time_at_the_debug_level() {
             log.lines().filter_map(|line| line.split_once(&prefix)?.1.strip_suffix(" s.")?.parse::<f64>().ok()).count();
         assert!(took > 0, "no `Phase {phase} took … s.` line: {log}");
     }
+    let analysis = log.rfind("Phase analysis took ").unwrap();
+    assert!(log[analysis..].contains("Phase laws took "), "the analysis's law check logs its own `laws` phase: {log}");
     let named = process::output(
         Command::new(env!("CARGO_BIN_EXE_mago"))
             .args(["--no-version-check", "--colors", "never", "analyze", "app"])
@@ -3306,7 +3308,7 @@ fn compile_hides_the_host_errors_an_ignore_entry_or_the_baseline_hides_from_anal
         write(root, "mago.toml", &config(hidden));
         let output = compile(root);
         assert!(output.status.success(), "{hidden}: {}", printed(&output));
-        assert!(compiled(root, "app/Marked.sharp").exists(), "{hidden}");
+        assert!(generation_file(&compiled(root, "app/Marked.sharp")).is_some(), "{hidden}");
     }
 }
 
@@ -3337,8 +3339,8 @@ fn compile_reports_a_hosts_issue_only_on_the_projects_own_files() {
     assert_eq!(printed(&output).matches("acme/no-marker").count(), 1, "{}", printed(&output));
     assert!(printed(&output).contains("app/Marked.sharp"), "{}", printed(&output));
     assert!(!printed(&output).contains("Money.sharp"), "{}", printed(&output));
-    assert!(compiled(root, MONEY_PATH).exists(), "{}", printed(&output));
-    assert!(compiled(root, "app/Marked.sharp").exists(), "{}", printed(&output));
+    assert!(generation_file(&compiled(root, MONEY_PATH)).is_some(), "{}", printed(&output));
+    assert!(generation_file(&compiled(root, "app/Marked.sharp")).is_some(), "{}", printed(&output));
 }
 
 /// An extension host whose before-analysis hook writes to `host.log` whether the hosts' folder holds a compiled file
@@ -3456,8 +3458,8 @@ fn compile_reports_a_hosts_issue_on_a_file_of_an_includes_folder_outside_vendor(
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
     assert_eq!(printed(&output).matches("acme/no-marker").count(), 1, "{}", printed(&output));
     assert!(printed(&output).contains("lib/Shop/Report.sharp"), "{}", printed(&output));
-    assert!(compiled(root, "lib/Shop/Report.sharp").exists(), "{}", printed(&output));
-    assert!(compiled(root, "app/Order.sharp").exists(), "{}", printed(&output));
+    assert!(generation_file(&compiled(root, "lib/Shop/Report.sharp")).is_some(), "{}", printed(&output));
+    assert!(generation_file(&compiled(root, "app/Order.sharp")).is_some(), "{}", printed(&output));
 }
 
 /// The typing host of [`a_typing_host_loads_a_class_only_its_typing_makes_correct_on_a_fresh_tree`]: it gives
@@ -3610,8 +3612,8 @@ fn compile_deletes_the_compiled_file_of_a_renamed_or_removed_source() {
     std::fs::remove_file(root.join("app/Order.sharp")).unwrap();
     std::fs::write(root.join("app/Invoice.sharp"), ORDER.replace("class Order", "class Invoice")).unwrap();
     compile_succeeds(root);
-    assert!(!compiled(root, "app/Order.sharp").exists());
-    assert!(compiled(root, "app/Invoice.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Order.sharp")).is_none());
+    assert!(generation_file(&compiled(root, "app/Invoice.sharp")).is_some());
 
     std::fs::remove_file(root.join("app/Invoice.sharp")).unwrap();
     compile_succeeds(root);
@@ -3624,7 +3626,6 @@ fn compile_deletes_the_compiled_file_of_a_renamed_or_removed_source() {
             Path::new("compiled.bin"),
             Path::new("exports.php"),
             Path::new("generations/generation.inputs"),
-            Path::new("generations/generation.lock"),
             Path::new("generations/registry.json"),
             Path::new("generations/server.json"),
             Path::new("generations/vendor/acme/money/src/Money.sharpc"),
@@ -3712,35 +3713,11 @@ fn compile_reports_a_link_to_a_file_outside_the_project_and_writes_no_compiled_f
             Path::new("exports.php"),
             Path::new("generations/app/Order.sharpc"),
             Path::new("generations/generation.inputs"),
-            Path::new("generations/generation.lock"),
             Path::new("generations/registry.json"),
             Path::new("generations/server.json"),
             Path::new("inputs.json"),
             Path::new("write.lock")
         ]
-    );
-}
-
-#[test]
-fn compile_replaces_a_compiled_file_by_rename_so_no_reader_sees_a_partial_file() {
-    let directory = project(ORDER, MONEY);
-    let root = directory.path();
-    compile_succeeds(root);
-    let before = std::fs::read(compiled(root, "app/Order.sharp")).unwrap();
-    // On Windows, `File::open` shares the file for deletion, which lets a rename replace it while it is open.
-    let mut open = std::fs::File::open(compiled(root, "app/Order.sharp")).unwrap();
-
-    write(root, "app/Order.sharp", &ORDER.replace("extra + 1", "extra + 2"));
-    compile_succeeds(root);
-
-    let mut still_open = Vec::new();
-    std::io::Read::read_to_end(&mut open, &mut still_open).unwrap();
-    assert_eq!(still_open, before, "the old compiled file stays whole for a reader that opened it");
-    assert_ne!(std::fs::read(compiled(root, "app/Order.sharp")).unwrap(), before);
-    assert_eq!(
-        files_under(&newest_generation(root).join("app")),
-        [Path::new("Order.sharpc")],
-        "no temporary file is left"
     );
 }
 
@@ -3752,12 +3729,12 @@ fn compile_lists_each_input_of_the_generation_s_compiled_files_once() {
     let root = directory.path();
     compile_succeeds(root);
 
-    let listed = std::fs::read(newest_generation(root).join(GENERATION_INPUTS)).unwrap();
+    let listed = generation_file(&newest_generation(root).join(GENERATION_INPUTS)).unwrap();
     assert!(header(&listed).is_ok(), "the list is a compiled file this bridge reads");
     let listed = inputs(&listed).unwrap();
     let mut recorded: Vec<Input> = ["app/Order.sharp", MONEY_PATH]
         .into_iter()
-        .flat_map(|name| inputs(&std::fs::read(compiled(root, name)).unwrap()).unwrap())
+        .flat_map(|name| inputs(&generation_file(&compiled(root, name)).unwrap()).unwrap())
         .collect();
     assert!(recorded.iter().any(|input| input.path == b"app/Order.sharp"), "{recorded:?}");
     recorded.sort_by(|a, b| a.path.cmp(&b.path).then(a.hash.cmp(&b.hash)));
@@ -3769,93 +3746,79 @@ fn compile_lists_each_input_of_the_generation_s_compiled_files_once() {
     assert_eq!(sorted, recorded, "the list holds every input of both compiled files, and nothing else");
 }
 
-/// A compile writes only the changed files and a new tree of `.sharp/trees` for each folder on their paths, and
-/// publishes the new root tree as the newest generation: a folder no change reaches is the last generation's tree, and an
-/// unchanged file in a new tree is a hard link to the last generation's. A process that holds the old root tree's lock
-/// reads every compiled file of it unchanged, and the first compile after its lock is let go deletes it.
+/// A compile writes each file of its generation as a blob and each folder as a tree of the `.sharp` folder's store, all
+/// in one pack, and publishes the root tree as the newest generation's ref, so a body edit of one class in a folder of a
+/// thousand writes one pack, its index and one ref, whatever the folder holds, and deletes only the previous ref.
+#[test]
+fn an_edit_in_a_folder_of_a_thousand_files_writes_one_pack_and_one_ref() {
+    let item = |n: usize, price: usize| {
+        format!("namespace App.Shop;\n\npublic class Item{n}\n{{\n    public int price() => {price};\n}}\n")
+    };
+    let items: Vec<(String, String)> = (0..1000).map(|n| (format!("app/Shop/Item{n}.sharp"), item(n, n))).collect();
+    let files: Vec<(&str, &str)> = items.iter().map(|(name, source)| (name.as_str(), source.as_str())).collect();
+    let directory = lawful_project(&files);
+    let root = directory.path();
+    compile_succeeds(root);
+    let before = files_under(&root.join(".sharp"));
+
+    write(root, "app/Shop/Item7.sharp", &item(7, 8));
+    compile_succeeds(root);
+
+    let after = files_under(&root.join(".sharp"));
+    let added: Vec<&PathBuf> = after.iter().filter(|file| !before.contains(file)).collect();
+    let deleted: Vec<&PathBuf> = before.iter().filter(|file| !after.contains(file)).collect();
+    let newest = newest_generation(root);
+    let newest = newest.strip_prefix(root.join(".sharp")).unwrap();
+    assert_eq!(deleted, [Path::new("generations/1")], "the compile deletes the previous generation's ref alone");
+    assert_eq!(added.len(), 3, "{added:?}");
+    assert!(added.iter().any(|file| file.as_path() == newest), "{added:?}");
+    for extension in ["pack", "idx"] {
+        assert!(
+            added.iter().any(|file| file.starts_with("objects/pack") && file.extension() == Some(extension.as_ref())),
+            "{added:?}"
+        );
+    }
+}
+
+/// A process that holds the shared lock of a generation's ref reads every file of it unchanged while later compiles
+/// publish newer ones, and the first compile after its lock is let go deletes the ref.
 #[cfg(unix)]
 #[test]
-fn compile_writes_a_tree_for_each_changed_folder_and_keeps_the_old_one_while_a_process_holds_it() {
-    use std::os::unix::fs::MetadataExt;
-
+fn compile_keeps_the_generation_a_process_holds_and_deletes_it_once_let_go() {
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     compile_succeeds(root);
-    let old = std::fs::canonicalize(newest_generation(root)).unwrap();
-    let inode = |path: &Path| std::fs::metadata(path).unwrap().ino();
-    let money = inode(&old.join("vendor/acme/money/src/Money.sharpc"));
-    let order = inode(&old.join("app/Order.sharpc"));
-    let read_old: Vec<(PathBuf, Vec<u8>)> =
-        files_under(&old).into_iter().map(|file| (file.clone(), std::fs::read(old.join(&file)).unwrap())).collect();
-    let held = std::fs::File::open(old.join(GENERATION_LOCK)).unwrap();
+    let old = newest_generation(root);
+    let read_old = generation_files(&old);
+    let held = std::fs::File::open(&old).unwrap();
     held.lock_shared().unwrap();
 
     write(root, "app/Order.sharp", &ORDER.replace("extra + 1", "extra + 2"));
     compile_succeeds(root);
 
-    let new = std::fs::canonicalize(newest_generation(root)).unwrap();
-    assert_ne!(new, old, "the compile switched the link");
-    assert_eq!(
-        std::fs::read_link(new.join("vendor")).unwrap(),
-        std::fs::read_link(old.join("vendor")).unwrap(),
-        "a folder no change reaches is the last generation's tree"
-    );
-    assert_eq!(inode(&compiled(root, MONEY_PATH)), money, "the unchanged file is the last generation's");
-    assert_ne!(inode(&compiled(root, "app/Order.sharp")), order, "the changed file is written anew");
-    for (file, bytes) in &read_old {
-        assert_eq!(&std::fs::read(old.join(file)).unwrap(), bytes, "{} of the held generation", file.display());
-    }
+    assert_ne!(newest_generation(root), old, "the compile published a new generation");
+    assert_ne!(generation_file(&compiled(root, "app/Order.sharp")), generation_file(&old.join("app/Order.sharpc")));
+    assert_eq!(generation_files(&old), read_old, "the held generation keeps its files");
 
     drop(held);
     compile_succeeds(root);
     assert!(!old.exists(), "the compile after the lock is let go deletes the old generation");
 }
 
-/// A file a write that never finished left in `.sharp/trees`, as a compile killed while it writes leaves its temporary
-/// file, is no generation: the next compile deletes it and compiles.
+/// A file a write that never finished left in the `.sharp` folder's store, as a compile killed while it writes leaves
+/// its temporary file, is no object: the next compile deletes it and compiles.
 #[test]
-fn compile_deletes_a_file_an_unfinished_write_left_in_the_trees_folder() {
+fn compile_deletes_a_file_an_unfinished_write_left_in_the_store() {
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     compile_succeeds(root);
-    let leftover = root.join(".sharp/trees/.tmpleftover");
+    let leftover = root.join(".sharp/objects/tmp_obj_leftover");
     std::fs::write(&leftover, "0123456789").unwrap();
 
+    write(root, "app/Order.sharp", &ORDER.replace("extra + 1", "extra + 2"));
     compile_succeeds(root);
 
     assert!(!leftover.exists(), "the compile deletes the file");
-}
-
-/// After two edits, the collect leaves only the trees the newest generation reaches.
-#[cfg(unix)]
-#[test]
-fn compile_leaves_no_tree_the_current_generation_does_not_reach() {
-    let directory = project(ORDER, MONEY);
-    let root = directory.path();
-    compile_succeeds(root);
-    for extra in ["extra + 2", "extra + 3"] {
-        write(root, "app/Order.sharp", &ORDER.replace("extra + 1", extra));
-        compile_succeeds(root);
-    }
-
-    let trees = root.join(".sharp/trees");
-    let mut reached = vec![std::fs::canonicalize(newest_generation(root)).unwrap()];
-    let mut next = 0;
-    while next < reached.len() {
-        for entry in std::fs::read_dir(&reached[next]).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_symlink() {
-                reached.push(std::fs::canonicalize(&path).unwrap());
-            }
-        }
-        next += 1;
-    }
-    reached.sort();
-    reached.dedup();
-    let mut kept: Vec<PathBuf> =
-        std::fs::read_dir(&trees).unwrap().map(|entry| std::fs::canonicalize(entry.unwrap().path()).unwrap()).collect();
-    kept.sort();
-    assert_eq!(kept, reached);
 }
 
 /// A compile publishes its generation under a new number and replaces no name a reader may be reading, so a process on
@@ -3899,8 +3862,8 @@ fn compile_keeps_an_earlier_release_s_generation_folder_while_a_process_holds_it
     let old = root.join(".sharp/generation-1-1");
     std::fs::create_dir_all(old.join("app")).unwrap();
     std::fs::write(old.join("app/Order.sharpc"), b"compiled").unwrap();
-    std::fs::write(old.join(GENERATION_LOCK), b"").unwrap();
-    let held = std::fs::File::open(old.join(GENERATION_LOCK)).unwrap();
+    std::fs::write(old.join("generation.lock"), b"").unwrap();
+    let held = std::fs::File::open(old.join("generation.lock")).unwrap();
     held.lock_shared().unwrap();
 
     write(root, "app/Order.sharp", &ORDER.replace("extra + 1", "extra + 2"));
@@ -3924,7 +3887,7 @@ fn compile_writes_nothing_beside_a_source() {
 
     compile_succeeds(root);
 
-    assert!(compiled(root, "app/Shop/StoreService.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shop/StoreService.sharp")).is_some());
     assert_eq!(files_under(&root.join("app")), [Path::new("Order.sharp"), Path::new("Shop/StoreService.sharp")]);
     assert_eq!(files_under(&root.join("vendor")), vendor, "nothing is written under vendor/");
 }
@@ -3971,7 +3934,7 @@ fn compile_refuses_a_plain_php_class_that_takes_a_php_sharp_class_s_name() {
         printed(&output)
     );
     assert!(printed(&output).contains("1 plain PHP file was refused"), "{}", printed(&output));
-    assert!(compiled(root, "app/Shop/StoreService.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shop/StoreService.sharp")).is_some());
 }
 
 /// The compiled files get the mode any new file gets, `0644` under the usual umask, as the source itself got, so a
@@ -3987,8 +3950,9 @@ fn compile_writes_files_with_the_mode_of_a_new_file() {
 
     let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
     let source = mode(&root.join("app/Order.sharp"));
-    for written in [compiled(root, "app/Order.sharp"), newest_generation(root).join("registry.json")] {
-        assert_eq!(mode(&written), source, "{}", written.display());
+    let compiled = root.join(".sharp");
+    for written in files_under(&compiled) {
+        assert_eq!(mode(&compiled.join(&written)), source, "{}", written.display());
     }
 }
 
@@ -4012,7 +3976,7 @@ fn every_compiled_file_is_current_after_a_compile() {
     compile_succeeds(root);
 
     for name in ["app/Environment.sharp", "app/Order.sharp", "app/Report.sharp", MONEY_PATH] {
-        let bytes = std::fs::read(compiled(root, name)).unwrap();
+        let bytes = generation_file(&compiled(root, name)).unwrap();
         assert!(
             !inputs_changed(&Stamps::new(&std::fs::canonicalize(root).unwrap()), &inputs(&bytes).unwrap()).unwrap(),
             "{name}"
@@ -4046,7 +4010,8 @@ fn a_compiled_file_goes_stale_only_when_a_file_it_reads_changes() {
     );
     let root = std::fs::canonicalize(root).unwrap();
     let stale = |name: &str| {
-        inputs_changed(&Stamps::new(&root), &inputs(&std::fs::read(compiled(&root, name)).unwrap()).unwrap()).unwrap()
+        inputs_changed(&Stamps::new(&root), &inputs(&generation_file(&compiled(&root, name)).unwrap()).unwrap())
+            .unwrap()
     };
 
     for alias_file in ["public/wp/aliases.php", "public/wp/rapid.php"] {
@@ -4062,8 +4027,8 @@ fn a_compiled_file_goes_stale_only_when_a_file_it_reads_changes() {
 }
 
 /// The modification time of the compiled file of `name`, which every compile that runs writes anew.
-fn compiled_at(root: &Path, name: &str) -> std::time::SystemTime {
-    std::fs::metadata(compiled(root, name)).unwrap().modified().unwrap()
+fn compiled_bytes(root: &Path, name: &str) -> Vec<u8> {
+    generation_file(&compiled(root, name)).unwrap()
 }
 
 /// A compile with nothing to do analyzes nothing and writes nothing, and exits and prints as the compile before it did.
@@ -4073,14 +4038,14 @@ fn a_compile_with_nothing_to_do_writes_nothing_and_prints_what_the_last_compile_
     let root = directory.path();
     let full = compile(root);
     assert!(full.status.success(), "{}", printed(&full));
-    let written = compiled_at(root, "app/Order.sharp");
+    let written = compiled_bytes(root, "app/Order.sharp");
 
     let nothing_to_do = compile(root);
 
     assert_eq!(nothing_to_do.status.code(), full.status.code());
     assert_eq!(nothing_to_do.stdout, full.stdout);
     assert_eq!(logged(&nothing_to_do), logged(&full));
-    assert_eq!(compiled_at(root, "app/Order.sharp"), written, "the compile wrote nothing");
+    assert_eq!(compiled_bytes(root, "app/Order.sharp"), written, "the compile wrote nothing");
 }
 
 /// The number of threads changes nothing a compile writes, so runs with their own `--threads`, as an editor's and a
@@ -4101,12 +4066,12 @@ fn compiles_with_different_threads_share_one_compile() {
     };
     let full = compile_on("1");
     assert!(full.status.success(), "{}", printed(&full));
-    let written = compiled_at(root, "app/Order.sharp");
+    let written = compiled_bytes(root, "app/Order.sharp");
 
     let shared = compile_on("2");
 
     assert!(shared.status.success(), "{}", printed(&shared));
-    assert_eq!(compiled_at(root, "app/Order.sharp"), written, "the compile on 2 threads wrote nothing");
+    assert_eq!(compiled_bytes(root, "app/Order.sharp"), written, "the compile on 2 threads wrote nothing");
 }
 
 /// Compiles of one tree that start together take turns on the `.sharp` folder's write lock, so none deletes a file
@@ -4158,13 +4123,16 @@ fn a_compile_takes_its_turn_after_the_run_that_holds_the_write_lock() {
         // A compile of a copy of the project, run meanwhile, takes as long as one that took no turn would.
         let copy = project(ORDER, MONEY);
         compile_succeeds(copy.path());
-        assert!(!compiled(root, "app/Order.sharp").exists(), "the compile wrote while the lock was held");
+        assert!(
+            generation_file(&compiled(root, "app/Order.sharp")).is_none(),
+            "the compile wrote while the lock was held"
+        );
         drop(held);
         run.join().unwrap()
     });
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Order.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Order.sharp")).is_some());
 }
 
 /// Two compiles of one tree write the same record of the compiled files, byte for byte, on one thread and on several:
@@ -4246,7 +4214,7 @@ fn compile_refuses_a_php_sharp_file_after_an_edit_of_the_vendor_file_it_calls() 
 
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
     assert!(printed(&output).contains("app/Paced.sharp"), "{}", printed(&output));
-    assert!(!compiled(root, "app/Paced.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Paced.sharp")).is_none());
 }
 
 /// Spec sections 1 and 14.3: an `extern` property of a database entity takes an attribute whose argument is a `new`
@@ -4279,7 +4247,7 @@ fn an_extern_property_whose_attribute_holds_a_new_of_constants_compiles() {
     let root = directory.path();
 
     compile_succeeds(root);
-    assert!(compiled(root, "app/Designer/Sheet.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Designer/Sheet.sharp")).is_some());
 }
 
 /// A plain PHP class that implements a PHP# interface is no input of any compiled file, so every compiled file stays
@@ -4322,12 +4290,12 @@ fn a_module_file_that_appears_at_the_root_outside_the_paths_leaves_each_compiled
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     compile_succeeds(root);
-    let written = compiled_at(root, "app/Order.sharp");
+    let written = compiled_bytes(root, "app/Order.sharp");
 
     write(root, "Module.sharp", "module\n{\n}\n");
     compile_succeeds(root);
 
-    assert_eq!(compiled_at(root, "app/Order.sharp"), written, "the compile wrote nothing");
+    assert_eq!(compiled_bytes(root, "app/Order.sharp"), written, "the compile wrote nothing");
 }
 
 /// The deprecated `perform-heuristic-checks`, which serde never writes back, changes the analysis, so a change of it
@@ -4364,11 +4332,11 @@ fn a_server_only_edit_publishes_a_new_server_json_and_compiles_nothing() {
         )
     };
     let settings = || -> serde_json::Value {
-        serde_json::from_slice(&std::fs::read(newest_generation(root).join("server.json")).unwrap()).unwrap()
+        serde_json::from_slice(&generation_file(&newest_generation(root).join("server.json")).unwrap()).unwrap()
     };
     write(root, "mago.toml", &configured("127.0.0.1:9000"));
     compile_succeeds(root);
-    let written = compiled_at(root, "app/Order.sharp");
+    let written = compiled_bytes(root, "app/Order.sharp");
 
     write(root, "mago.toml", &configured("127.0.0.1:9001"));
     compile_succeeds(root);
@@ -4376,7 +4344,7 @@ fn a_server_only_edit_publishes_a_new_server_json_and_compiles_nothing() {
     assert_eq!(settings()["listen"], "127.0.0.1:9001");
     assert_eq!(settings()["max-request-line-size"], 8192);
     assert_eq!(settings()["request-timeout"], serde_json::Value::Null);
-    assert_eq!(compiled_at(root, "app/Order.sharp"), written, "the compile compiled nothing");
+    assert_eq!(compiled_bytes(root, "app/Order.sharp"), written, "the compile compiled nothing");
 }
 
 /// Another build of the checker lowers to other code, so a record another build wrote makes the compile run and
@@ -4404,10 +4372,10 @@ fn compile_writes_a_deleted_compiled_file_again() {
     let root = directory.path();
     compile_succeeds(root);
 
-    std::fs::remove_file(compiled(root, "app/Order.sharp")).unwrap();
+    std::fs::remove_file(newest_generation(root)).unwrap();
     compile_succeeds(root);
 
-    assert!(compiled(root, "app/Order.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Order.sharp")).is_some());
 }
 
 /// A compiled file whose bytes change after its compile, as a file someone swapped in changes them, no longer has the
@@ -4417,13 +4385,12 @@ fn an_output_changed_after_its_compile_is_compiled_again() {
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     compile_succeeds(root);
-    let output = compiled(root, "app/Order.sharp");
-    let bytes = std::fs::read(&output).unwrap();
+    let bytes = compiled_bytes(root, "app/Order.sharp");
 
-    std::fs::write(&output, b"swapped in").unwrap();
+    replace_generation_file(&compiled(root, "app/Order.sharp"), b"swapped in");
     compile_succeeds(root);
 
-    assert_eq!(std::fs::read(&output).unwrap(), bytes);
+    assert_eq!(compiled_bytes(root, "app/Order.sharp"), bytes);
 }
 
 #[test]
@@ -4456,7 +4423,7 @@ fn compile_reads_a_source_rewritten_at_the_same_size_with_its_modification_time_
     assert_eq!(std::fs::metadata(&source).unwrap().modified().unwrap(), modified);
     compile_succeeds(root);
 
-    let header = header(&std::fs::read(compiled(root, "app/Order.sharp")).unwrap()).unwrap();
+    let header = header(&generation_file(&compiled(root, "app/Order.sharp")).unwrap()).unwrap();
     assert_eq!(header.source_hash, source_hash(rewritten.as_bytes()));
 }
 
@@ -4470,7 +4437,7 @@ fn a_compile_after_a_refused_one_with_nothing_changed_refuses_the_file_again_wit
     assert_eq!(refused.status.code(), Some(1), "{}", printed(&refused));
     let recorded = || std::fs::metadata(root.join(".sharp/inputs.json")).unwrap().modified().unwrap();
     let record = recorded();
-    let money = compiled_at(root, MONEY_PATH);
+    let money = compiled_bytes(root, MONEY_PATH);
 
     let again = compile(root);
 
@@ -4478,12 +4445,12 @@ fn a_compile_after_a_refused_one_with_nothing_changed_refuses_the_file_again_wit
     assert_eq!(again.stdout, refused.stdout);
     assert_eq!(logged(&again), logged(&refused));
     assert!(printed(&again).contains("1 PHP# file was refused"), "{}", printed(&again));
-    assert_eq!(compiled_at(root, MONEY_PATH), money, "the compile wrote nothing");
+    assert_eq!(compiled_bytes(root, MONEY_PATH), money, "the compile wrote nothing");
     assert_eq!(recorded(), record, "the compile kept the record");
 
     write(root, "app/Order.sharp", ORDER);
     compile_succeeds(root);
-    assert!(compiled(root, "app/Order.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Order.sharp")).is_some());
 }
 
 /// A refusal whose issue points into the installed standard library, as a law that reaches the plain PHP function a
@@ -4576,13 +4543,13 @@ fn compile_writes_the_compiled_file_at_the_new_target_of_a_link_to_an_identical_
     };
     link("../shared/one");
     compile_succeeds(&root);
-    assert!(compiled(&root, "shared/one/Module.sharp").exists());
+    assert!(generation_file(&compiled(&root, "shared/one/Module.sharp")).is_some());
 
     link("../shared/two");
     compile_succeeds(&root);
 
-    assert!(compiled(&root, "shared/two/Module.sharp").exists());
-    assert!(!compiled(&root, "shared/one/Module.sharp").exists());
+    assert!(generation_file(&compiled(&root, "shared/two/Module.sharp")).is_some());
+    assert!(generation_file(&compiled(&root, "shared/one/Module.sharp")).is_none());
 }
 
 /// A compile that warns keeps no record, so the next compile prints the warning again, until the cause is gone. Here a
@@ -4648,28 +4615,27 @@ fn compile_names_the_path_below_the_sharp_folder_it_cannot_open() {
     let directory = project(ORDER, MONEY);
     let root = std::fs::canonicalize(directory.path()).unwrap();
     compile_succeeds(&root);
-    let app = newest_generation(&root).join("app");
-    std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o000)).unwrap();
-    if std::fs::read_dir(&app).is_ok() {
-        std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let objects = root.join(".sharp/objects");
+    let generation = newest_generation(&root);
+    std::fs::set_permissions(&objects, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read_dir(&objects).is_ok() {
+        std::fs::set_permissions(&objects, std::fs::Permissions::from_mode(0o755)).unwrap();
         return;
     }
 
     let output = compile(&root);
-    std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&objects, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     assert!(!output.status.success(), "{}", printed(&output));
     assert!(
-        printed(&output).contains(&format!(
-            "can't read the file `{}`: Permission denied (os error 13)",
-            app.join("Order.sharpc").display()
-        )),
+        printed(&output).contains(&format!("can't read the file `{}", generation.display()))
+            && printed(&output).contains("Permission denied (os error 13)"),
         "{}",
         printed(&output)
     );
 }
 
-/// A folder of `.sharp` the compile can't create, here its `trees` folder, is named as the folder, not as a compiled
+/// A folder of `.sharp` the compile can't create, here its `objects` folder, is named as the folder, not as a compiled
 /// file it would hold. Root writes into a folder of mode 555, so the test has nothing to show there.
 #[cfg(unix)]
 #[test]
@@ -4681,7 +4647,8 @@ fn compile_names_the_folder_of_the_sharp_folder_it_cannot_create() {
     compile_succeeds(&root);
     write(&root, "app/Order.sharp", &ORDER.replace("extra + 1", "extra + 2"));
     let compiled = root.join(".sharp");
-    std::fs::remove_dir_all(compiled.join("trees")).unwrap();
+    std::fs::remove_dir_all(compiled.join("objects")).unwrap();
+    std::fs::remove_dir_all(compiled.join("generations")).unwrap();
     std::fs::set_permissions(&compiled, std::fs::Permissions::from_mode(0o555)).unwrap();
     if std::fs::create_dir(compiled.join("probe")).is_ok() {
         std::fs::remove_dir(compiled.join("probe")).unwrap();
@@ -4694,7 +4661,7 @@ fn compile_names_the_folder_of_the_sharp_folder_it_cannot_create() {
 
     assert!(!output.status.success(), "{}", printed(&output));
     assert!(
-        printed(&output).contains(&format!("can't create the folder `{}", compiled.join("trees").display())),
+        printed(&output).contains(&format!("can't create the folder `{}", compiled.join("objects").display())),
         "{}",
         printed(&output)
     );
@@ -4705,7 +4672,7 @@ const NOTICES: &str = "namespace App;\n\npublic class OrderNotices\n{\n    publi
 
 /// The registry `mago compile` wrote in the current generation of the project at `root`.
 fn registry(root: &Path) -> serde_json::Value {
-    serde_json::from_str(&read(&newest_generation(root), "registry.json")).unwrap()
+    serde_json::from_slice(&generation_file(&newest_generation(root).join("registry.json")).unwrap()).unwrap()
 }
 
 /// The row of the input at `path` in the registry, stamped as the engine reads it.
@@ -4942,6 +4909,41 @@ fn a_compile_of_the_standard_library_s_package_with_nothing_to_do_succeeds() {
     compile_succeeds(root);
 }
 
+/// An edit that narrows a struct's constructor parameter refuses the unchanged file whose attribute still passes the old
+/// type, as a compile with no `.sharp` folder does.
+#[test]
+fn an_edit_to_a_struct_constructor_refuses_a_file_that_calls_it() {
+    let settings = |style: &str| {
+        format!(
+            "namespace App;\n\ninternal struct Settings\n{{\n    internal Settings(internal {style}? style {{ get; }} = null,) {{ }}\n}}\n"
+        )
+    };
+    let directory = library_project(&[
+        ("app/Settings.sharp", &settings("string")),
+        (
+            "app/Style.sharp",
+            "namespace App;\n\ninternal enum Style : string\n{\n    case Plain = \"plain\";\n    case Glass = \"glass\";\n}\n",
+        ),
+        (
+            "app/Look.sharp",
+            "namespace App;\n\n[Attribute(Attribute.TARGET_CLASS)]\ninternal final class Look\n{\n    internal Look(internal Settings? settings { get; } = null) { }\n}\n",
+        ),
+        (
+            "app/Card.sharp",
+            "namespace App;\n\n[Look(settings: new Settings(style: \"glass\"))]\npublic final class Card\n{\n}\n",
+        ),
+    ]);
+    let root = directory.path();
+    compile_succeeds(root);
+    write(root, "app/Settings.sharp", &settings("Style"));
+
+    let edited = compile(root);
+
+    let printed = printed(&edited);
+    assert!(!edited.status.success(), "{printed}");
+    assert!(printed.contains("invalid-argument") && printed.contains("app/Card.sharp"), "{printed}");
+}
+
 /// Spec section 32: a program's services come from the modules of its namespace and of each namespace above it,
 /// wherever its file is, so an edit to `app/Module.sharp` writes again the compiled program of `App.Testing.Lib` under
 /// `tests/lib`, and a file added beside the module writes no other compiled file again.
@@ -4976,19 +4978,19 @@ fn an_edit_to_a_module_writes_again_each_program_of_its_namespace_wherever_its_f
         "namespace App.Testing.Lib;\n\nimport App.Shared.Runtime;\n\npublic class Link\n{\n    public Link(private Runtime runtime) { }\n\n    public void main()\n    {\n    }\n}\n",
     );
     compile_succeeds(root);
-    let link = compiled_at(root, "tests/lib/Link.sharp");
+    let link = compiled_bytes(root, "tests/lib/Link.sharp");
 
     write(root, "app/Module.sharp", &module("QuietRuntime"));
     compile_succeeds(root);
-    assert_ne!(compiled_at(root, "tests/lib/Link.sharp"), link, "the edit of App's module wrote Link again");
+    assert_ne!(compiled_bytes(root, "tests/lib/Link.sharp"), link, "the edit of App's module wrote Link again");
 
     let names =
         ["tests/lib/Link.sharp", "app/Module.sharp", "app/Shared/Runtime.sharp", "app/Shared/LiveRuntime.sharp"];
-    let written: Vec<std::time::SystemTime> = names.iter().map(|name| compiled_at(root, name)).collect();
+    let written: Vec<Vec<u8>> = names.iter().map(|name| compiled_bytes(root, name)).collect();
     write(root, "app/Foo.sharp", "namespace App;\n\npublic class Foo\n{\n}\n");
     compile_succeeds(root);
     for (name, at) in names.iter().zip(written) {
-        assert_eq!(compiled_at(root, name), at, "adding app/Foo.sharp wrote {name} again");
+        assert_eq!(compiled_bytes(root, name), at, "adding app/Foo.sharp wrote {name} again");
     }
 }
 
@@ -5238,7 +5240,7 @@ fn compile_deletes_the_generated_code_and_the_lake_package_an_earlier_mago_left_
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Shared/Money.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shared/Money.sharp")).is_some());
     for left in ["Code", ".lake", "lakefile.toml", "lake-manifest.json"] {
         assert!(!root.join(".sharp/.lean").join(left).exists(), "{left}");
     }
@@ -5342,12 +5344,12 @@ fn a_second_compile_leaves_the_compiled_file_byte_identical_and_starts_no_lean_p
     let directory = lawful_project(&[("app/Shared/Money.sharp", LAWFUL_MONEY)]);
     let root = directory.path();
     compile_succeeds(root);
-    let before = std::fs::read(compiled(root, "app/Shared/Money.sharp")).unwrap();
+    let before = generation_file(&compiled(root, "app/Shared/Money.sharp")).unwrap();
 
     let output = compile_without_lean(root);
 
     assert!(output.status.success(), "the compile needed lake: {}", printed(&output));
-    assert_eq!(std::fs::read(compiled(root, "app/Shared/Money.sharp")).unwrap(), before);
+    assert_eq!(generation_file(&compiled(root, "app/Shared/Money.sharp")).unwrap(), before);
 }
 
 #[test]
@@ -5374,8 +5376,8 @@ fn compile_proves_the_laws_of_two_stale_files_with_one_runner() {
 
     assert!(output.status.success(), "{}", printed(&output));
     assert_eq!(std::fs::read_dir(lake.path().join("started")).unwrap().count(), 1, "one runner started");
-    assert!(compiled(root, "app/Shared/Money.sharp").exists());
-    assert!(compiled(root, "app/Shared/Wallet.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shared/Money.sharp")).is_some());
+    assert!(generation_file(&compiled(root, "app/Shared/Wallet.sharp")).is_some());
 }
 
 /// A law runs on one Lean, found one way, and a `lake` on the `PATH` is never it: neither a compile that builds the law
@@ -5401,7 +5403,7 @@ fn a_law_never_runs_on_the_lake_on_the_path() {
                 .unwrap();
 
         assert!(output.status.success(), "{run}: {}", printed(&output));
-        assert!(compiled(project.path(), "app/Shared/Money.sharp").exists(), "{run}");
+        assert!(generation_file(&compiled(project.path(), "app/Shared/Money.sharp")).is_some(), "{run}");
     }
     assert_eq!(std::fs::read_to_string(&started).unwrap_or_default(), "", "the calls to the lake on the PATH");
 }
@@ -5457,7 +5459,7 @@ fn compile_reports_an_unavailable_law_checker_on_each_file_that_needs_it_and_who
     assert!(issue.starts_with(&format!("app/Shared/Money.sharp:8:5:{unavailable}")), "{}", printed(&output));
     assert!(issue.ends_with(&cause), "{}", printed(&output));
     assert!(!printed(&output).contains("elan"), "{}", printed(&output));
-    assert!(compiled(root, "app/Order.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Order.sharp")).is_some());
     assert!(!root.join(".sharp/inputs.json").exists(), "the next compile tries to install the law checker again");
 }
 
@@ -5600,7 +5602,7 @@ fn an_edit_to_a_file_no_law_reaches_starts_no_lean_process() {
     let output = compile_without_lean(root);
 
     assert!(output.status.success(), "the compile needed lake: {}", printed(&output));
-    assert!(compiled(root, "app/Shared/Money.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shared/Money.sharp")).is_some());
 }
 
 #[test]
@@ -5624,7 +5626,6 @@ fn compile_deletes_the_lean_package_once_no_law_remains() {
             Path::new("exports.php"),
             Path::new("generations/app/Order.sharpc"),
             Path::new("generations/generation.inputs"),
-            Path::new("generations/generation.lock"),
             Path::new("generations/registry.json"),
             Path::new("generations/server.json"),
             Path::new("inputs.json"),
@@ -5644,7 +5645,7 @@ fn compile_reads_no_lean_file_beside_a_class_and_proves_its_law() {
     let output = compile(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(compiled(root, "app/Shared/Money.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shared/Money.sharp")).is_some());
     assert_eq!(read(root, "app/Shared/Money.lean"), leftover);
 }
 
@@ -5673,7 +5674,7 @@ fn compile_refuses_module_sharp_when_a_plain_php_class_holds_its_name() {
         "{}",
         printed(&output)
     );
-    assert!(!compiled(root, "app/Shop/Module.sharp").exists());
+    assert!(generation_file(&compiled(root, "app/Shop/Module.sharp")).is_none());
 }
 
 /// Spec section 23: "`Store.sharp` beside a `Store/` folder is a compile error, because both would be
@@ -5698,8 +5699,8 @@ fn compile_refuses_a_class_beside_a_folder_of_its_name_with_or_without_a_law() {
             ],
             "{store}"
         );
-        assert!(!compiled(root, "app/Tenant/Store.sharp").exists(), "{store}");
-        assert!(compiled(root, "app/Tenant/Store/Receipts.sharp").exists(), "{store}");
+        assert!(generation_file(&compiled(root, "app/Tenant/Store.sharp")).is_none(), "{store}");
+        assert!(generation_file(&compiled(root, "app/Tenant/Store/Receipts.sharp")).is_some(), "{store}");
     }
 }
 
@@ -5757,7 +5758,7 @@ fn compile_refuses_an_import_outside_the_list_of_its_namespace_at_the_import() {
 
         assert_eq!(output.status.code(), Some(1), "{modules:?}: {}", printed(&output));
         assert_eq!(issue_lines(&output), expected, "{modules:?}: {}", printed(&output));
-        assert!(compiled(root, "app/Tenant/Store/Receipts.sharp").exists(), "{modules:?}");
+        assert!(generation_file(&compiled(root, "app/Tenant/Store/Receipts.sharp")).is_some(), "{modules:?}");
     }
 }
 
@@ -5864,7 +5865,7 @@ fn lean_work_that_never_ends_stops_once_at_its_limit_or_deadline() {
         assert!(lake.path().join("stalled").exists(), "{work}: {}", printed(&output));
         assert_eq!(issue_lines(&output), expected, "{work}, after {seconds} processor seconds: {}", printed(&output));
         assert!(seconds < 2.0 * limit as f64, "{work} used {seconds} processor seconds: {}", printed(&output));
-        assert!(!compiled(directory.path(), "app/Shared/Money.sharp").exists(), "{work}");
+        assert!(generation_file(&compiled(directory.path(), "app/Shared/Money.sharp")).is_none(), "{work}");
     };
 
     std::thread::scope(|scope| {
@@ -6064,14 +6065,10 @@ const CART: &str = "namespace App;\n\npublic class Cart\n{\n    public int sum()
 /// The key of each compiled file under the `.sharp` folder of `root`, by its path there. A compiled file's inputs hold
 /// their modification times, so its key, not its bytes, tells the code it holds.
 fn compiled_keys(root: &Path) -> Vec<(PathBuf, [u8; 16])> {
-    let folder = newest_generation(root);
-    files_under(&folder)
+    generation_files(&newest_generation(root))
         .into_iter()
-        .filter(|path| path.extension().is_some_and(|extension| extension == "sharpc"))
-        .map(|path| {
-            let key = header(&std::fs::read(folder.join(&path)).unwrap()).unwrap().key;
-            (path, key)
-        })
+        .filter(|(path, _)| path.extension().is_some_and(|extension| extension == "sharpc"))
+        .map(|(path, bytes)| (path, header(&bytes).unwrap().key))
         .collect()
 }
 
@@ -6511,8 +6508,14 @@ fn a_compile_after_a_file_is_added_or_deleted_gives_what_a_full_compile_gives() 
 fn a_compile_after_a_damaged_analysis_analyzes_from_scratch() {
     assert_a_compile_after_an_edit_matches_a_full_compile(
         |root| {
-            for object in files_under(&root.join(".sharp/objects")) {
-                let path = root.join(".sharp/objects").join(object);
+            let root = std::fs::canonicalize(root).unwrap();
+            let project: String =
+                source_hash(root.as_os_str().as_encoded_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
+            let store = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache/mago/hosts").join(project).join("objects");
+            let objects = files_under(&store);
+            assert!(!objects.is_empty(), "the analysis is in {}", store.display());
+            for object in objects {
+                let path = store.join(object);
                 let bytes = std::fs::read(&path).unwrap();
                 std::fs::write(&path, &bytes[..bytes.len() / 2]).unwrap();
             }
@@ -6544,7 +6547,7 @@ fn a_plain_php_sharp_value_error_leaves_the_standard_library_throwing_php_s_valu
 
     compile_succeeds(root);
 
-    let int = std::fs::read(compiled_as_the_engine_finds_it(
+    let int = generation_file(&compiled_as_the_engine_finds_it(
         root,
         "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Int.sharp",
     ))
@@ -6560,10 +6563,12 @@ fn a_plain_php_sharp_value_error_leaves_the_standard_library_throwing_php_s_valu
 fn a_standard_library_compiled_file_of_another_release_is_refused() {
     let directory = library_project(&[("app/Order.sharp", ORDER)]);
     let root = directory.path();
-    let int = root.join("vendor/heyjordanparker/php-sharp-composer/.sharp/generations/1/library/Sharp/Int.sharpc");
-    let mut bytes = std::fs::read(&int).unwrap();
+    let int = std::fs::canonicalize(root)
+        .unwrap()
+        .join("vendor/heyjordanparker/php-sharp-composer/.sharp/generations/1/library/Sharp/Int.sharpc");
+    let mut bytes = generation_file(&int).unwrap();
     bytes[24..40].copy_from_slice(&release_checker("0.0.1"));
-    std::fs::write(&int, bytes).unwrap();
+    replace_generation_file(&int, &bytes);
 
     let output = compile(root);
 
@@ -6572,7 +6577,7 @@ fn a_standard_library_compiled_file_of_another_release_is_refused() {
     assert!(
         printed(&output).contains(&format!(
             "{} was compiled by another release of PHP#, and mago is {version}. Reinstall heyjordanparker/php-sharp-composer {version}.",
-            int.canonicalize().unwrap().display()
+            int.display()
         )),
         "{}",
         printed(&output)

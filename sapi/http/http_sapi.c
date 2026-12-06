@@ -4,6 +4,7 @@
  * http_handle as its connection's buffer holds them, and writes the response the request flushes and leaves. */
 #include <php.h>
 #include <SAPI.h>
+#include <Zend/zend_enum.h>
 #include <Zend/zend_exceptions.h>
 #include <Zend/zend_ini.h>
 #include <Zend/zend_smart_str.h>
@@ -37,6 +38,8 @@ typedef struct {
 
 typedef struct {
   const char *method;
+  /* "http", or "https" on a TLS connection. */
+  const char *scheme;
   http_bytes request_uri;
   http_bytes query_string;
   http_bytes host;
@@ -146,17 +149,10 @@ static void flush_to_connection(void) {
   }
 }
 
-/* frankenphp_ub_write: each write of the request's output joins its body, the cork buffer, which goes out once it holds
- * more than 16 KiB. The response's buffers are persistent, since a request that ends early ends the worker's PHP
- * request, which frees the request's memory, before the server writes them out. A finished response takes no more. */
+/* What PHP prints goes to the server's log, stderr, never a response: spec section 27, the response is written only
+ * through the HttpContext's response, Sharp\Internal\writeResponse. */
 static size_t http_ub_write(const char *str, size_t str_length) {
-  if (response_finished) {
-    return str_length;
-  }
-  smart_str_appendl_ex(&response_body, str, str_length, true);
-  if (ZSTR_LEN(response_body.s) > 16 * 1024) {
-    flush_to_connection();
-  }
+  fwrite(str, 1, str_length, stderr);
   return str_length;
 }
 
@@ -204,9 +200,35 @@ static ZEND_FUNCTION(fastcgi_finish_request) {
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_fastcgi_finish_request, 0, 0, _IS_BOOL, 0)
 ZEND_END_ARG_INFO()
 
+/* Sharp\Internal\writeResponse, which HttpResponseWriter.write calls: `text` joins the response's body, the cork buffer,
+ * after the response's head is sent, as PHP sends it before its first output, and the buffer goes out once it holds
+ * more than 16 KiB, as frankenphp_ub_write sends it. The response's buffers are persistent, since a request that ends
+ * early ends the worker's PHP request, which frees the request's memory, before the server writes them out. A finished
+ * response takes no more. */
+static ZEND_FUNCTION(writeResponse) {
+  zend_string *text;
+  ZEND_PARSE_PARAMETERS_START(1, 1)
+  Z_PARAM_STR(text)
+  ZEND_PARSE_PARAMETERS_END();
+  (void)return_value;
+  if (response_finished || !current_request) {
+    return;
+  }
+  php_header();
+  smart_str_appendl_ex(&response_body, ZSTR_VAL(text), ZSTR_LEN(text), true);
+  if (ZSTR_LEN(response_body.s) > 16 * 1024) {
+    flush_to_connection();
+  }
+}
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_writeResponse, 0, 1, IS_VOID, 0)
+ZEND_ARG_TYPE_INFO(0, text, IS_STRING, 0)
+ZEND_END_ARG_INFO()
+
 /* The functions php-http gives every request, beside the engine's. */
-static const zend_function_entry http_functions[] = {ZEND_FE(fastcgi_finish_request, arginfo_fastcgi_finish_request)
-                                                         ZEND_FE_END};
+static const zend_function_entry http_functions[] = {
+    ZEND_FE(fastcgi_finish_request, arginfo_fastcgi_finish_request)
+        ZEND_NS_FE("Sharp\\Internal", writeResponse, arginfo_writeResponse) ZEND_FE_END};
 
 /* php-http's module, which carries its functions, as FPM's cgi_module_entry carries fastcgi_finish_request. */
 static zend_module_entry http_module = {
@@ -618,12 +640,113 @@ static void http_ini_defaults(HashTable *configuration_hash) {
   zend_hash_str_update(configuration_hash, "opcache.revalidate_freq", sizeof("opcache.revalidate_freq") - 1, &value);
 }
 
+/* A new object of the class `name` names, built by its constructor from `arguments`, as `new` builds one. False when the
+ * class is missing or the constructor throws. */
+static bool built(zval *object, const char *name, uint32_t count, zval *arguments) {
+  zend_string *class_name = zend_string_init(name, strlen(name), false);
+  zend_class_entry *ce = zend_lookup_class(class_name);
+  zend_string_release(class_name);
+  return ce != NULL && object_init_with_constructor(object, ce, count, arguments, NULL) == SUCCESS;
+}
+
+/* The request's Sharp.Net.HttpRequest: its method's HttpMethod case, its url, `<scheme>://<host><request_uri>`, its
+ * header fields by name, the fields of one name joined by ", ", and its body as Bytes, or null when it has none. False
+ * when its build throws. */
+static bool request_of(const http_request *r, zval *request) {
+  zend_string *enum_name = zend_string_init(ZEND_STRL("Sharp\\Net\\HttpMethod"), false);
+  zend_class_entry *methods = zend_lookup_class(enum_name);
+  zend_string_release(enum_name);
+  zend_string *method_name = zend_string_init(r->method, strlen(r->method), false);
+  zend_object *method = NULL;
+  if (methods != NULL) {
+    zend_enum_get_case_by_value(&method, methods, 0, method_name, true);
+  }
+  zend_string_release(method_name);
+  if (method == NULL) {
+    return false;
+  }
+
+  zval arguments[4];
+  ZVAL_OBJ_COPY(&arguments[0], method);
+  smart_str url = {0};
+  smart_str_appends(&url, r->scheme);
+  smart_str_appendl(&url, "://", 3);
+  smart_str_appendl(&url, r->host.ptr, r->host.len);
+  smart_str_appendl(&url, r->request_uri.ptr, r->request_uri.len);
+  ZVAL_STR(&arguments[1], smart_str_extract(&url));
+  array_init_size(&arguments[2], (uint32_t)r->field_count);
+  for (size_t i = 0; i < r->field_count; i++) {
+    const http_field *f = &r->fields[i];
+    bool seen = false;
+    for (size_t k = 0; k < i && !seen; k++) {
+      seen = r->fields[k].name.len == f->name.len && strncasecmp(r->fields[k].name.ptr, f->name.ptr, f->name.len) == 0;
+    }
+    if (seen) {
+      continue;
+    }
+    smart_str joined = {0};
+    smart_str_appendl(&joined, f->value.ptr, f->value.len);
+    for (size_t k = i + 1; k < r->field_count; k++) {
+      const http_field *other = &r->fields[k];
+      if (other->name.len == f->name.len && strncasecmp(other->name.ptr, f->name.ptr, f->name.len) == 0) {
+        smart_str_appendl(&joined, ", ", 2);
+        smart_str_appendl(&joined, other->value.ptr, other->value.len);
+      }
+    }
+    zval value;
+    ZVAL_STR(&value, smart_str_extract(&joined));
+    zend_symtable_str_update(Z_ARRVAL(arguments[2]), f->name.ptr, f->name.len, &value);
+  }
+  if (r->body.len > 0) {
+    ZVAL_STRINGL(&arguments[3], r->body.ptr, r->body.len);
+  } else {
+    ZVAL_NULL(&arguments[3]);
+  }
+
+  bool made = built(request, "Sharp\\Net\\HttpRequest", 4, arguments);
+  for (size_t i = 0; i < 4; i++) {
+    zval_ptr_dtor(&arguments[i]);
+  }
+  return made;
+}
+
+/* The request's Sharp.Net.HttpContext, its HttpRequest and a new HttpResponseWriter. False when its build throws. */
+static bool context_of(const http_request *r, zval *context) {
+  zval parts[2];
+  if (!request_of(r, &parts[0])) {
+    return false;
+  }
+  if (!built(&parts[1], "Sharp\\Net\\HttpResponseWriter", 0, NULL)) {
+    zval_ptr_dtor(&parts[0]);
+    return false;
+  }
+  bool made = built(context, "Sharp\\Net\\HttpContext", 2, parts);
+  zval_ptr_dtor(&parts[0]);
+  zval_ptr_dtor(&parts[1]);
+  return made;
+}
+
 /* Runs the front controller's program, spec section 27, inside this function's frame, which the unwind exit of a
- * program that ends with a status marks. */
+ * program that ends with a status marks. A main that takes the request's HttpContext is called with it. A build of the
+ * context that throws ends the request as a throw that escapes main ends it. */
 static ZEND_FUNCTION(http_front_controller) {
   ZEND_PARSE_PARAMETERS_NONE();
   (void)return_value;
-  sharp_run_program(front_class);
+  zend_class_entry *ce = zend_lookup_class(front_class);
+  zend_function *main = ce ? zend_hash_str_find_ptr(&ce->function_table, ZEND_STRL("main")) : NULL;
+  if (main == NULL || main->common.num_args == 0) {
+    sharp_run_program(front_class, NULL);
+    return;
+  }
+  zval context;
+  if (!context_of(current_request, &context)) {
+    if (!EG(exception)) {
+      zend_throw_error(NULL, "php-http could not build the request's Sharp.Net.HttpContext");
+    }
+    return;
+  }
+  sharp_run_program(front_class, &context);
+  zval_ptr_dtor(&context);
 }
 
 static zend_internal_function front_controller = {
@@ -789,25 +912,13 @@ static __thread http_timer timer;
  * timer ends it. */
 static __thread zend_long timeout_seconds;
 
-/* Moves what PHP wrote to the response's body past `before` bytes to stderr. */
-static void written_to_stderr(size_t before) {
-  if (response_body.s && ZSTR_LEN(response_body.s) > before) {
-    fwrite(ZSTR_VAL(response_body.s) + before, 1, ZSTR_LEN(response_body.s) - before, stderr);
-    fflush(stderr);
-    ZSTR_LEN(response_body.s) = before;
-  }
-}
-
 /* Starts the worker's PHP request on the build the server took last: the front controller loaded, and its services
  * built, spec section 27, so no request pays for them. A start whose load or build fails ends the PHP request it
- * started, so the next one starts from nothing. What PHP printed meanwhile, such as the report of a unit out of date or
- * refused, or what a scoped service wrote as the build's scope disposed it, goes to stderr instead of a response. The
- * startup arms PHP's own timer for the limit EG(timeout_seconds)
+ * started, so the next one starts from nothing. The startup arms PHP's own timer for the limit EG(timeout_seconds)
  * holds, which is set to 0 before it, so PHP's timer stays off: the heartbeat's http_time_out alone ends a request past
  * request-timeout, which a timer PHP armed would end first, with no 504. request-timeout's seconds go in after the
  * startup, so the error that ends such a request names them. */
 static bool open_request(void) {
-  size_t before = response_body.s ? ZSTR_LEN(response_body.s) : 0;
   uint64_t taking = atomic_load(&builds);
   EG(timeout_seconds) = 0;
   bool opened = php_request_startup() == SUCCESS;
@@ -822,22 +933,19 @@ static bool open_request(void) {
   if (opened) {
     worker_builds = taking;
   }
-  written_to_stderr(before);
   return opened;
 }
 
 /* Ends the worker's PHP request between two HTTP requests, so the next one starts on the build the server took since.
  * The shutdown follows `request`'s startup, so it finds the state of an HTTP request that ended early, which http_handle
- * ends the same way. What the shutdown writes goes to stderr, and the headers it sends are dropped. */
+ * ends the same way. The headers it sends are dropped. */
 static void end_request(const http_request *request) {
-  size_t before = response_body.s ? ZSTR_LEN(response_body.s) : 0;
   current_request = request;
   worker_request_startup();
   current_request = NULL;
   free_request_context();
   php_request_shutdown(NULL);
   request_open = false;
-  written_to_stderr(before);
   if (response_headers.s) {
     ZSTR_LEN(response_headers.s) = 0;
   }
@@ -847,19 +955,20 @@ static void end_request(const http_request *request) {
  * number. */
 const char *http_compiled_folder(void) { return compiled_folder; }
 
-/* Takes the build `link`, of `length` bytes, below the .sharp folder, the newest in .sharp/generations: trusted, so
- * each worker runs it as compiled, and each worker's next HTTP request starts a new PHP request on it. `link` ends in no NUL, so its bytes are copied by
- * their length: PHP's snprintf runs strlen on a %.*s argument before it applies the precision. */
-void http_take_build(const char *link, size_t length) {
+/* Takes the build whose ref is at `ref`, of `length` bytes, below the .sharp folder, the newest in .sharp/generations:
+ * trusted, so each worker runs it as compiled, and each worker's next HTTP request starts a new PHP request on it. `ref`
+ * ends in no NUL, so its bytes are copied by their length: PHP's snprintf runs strlen on a %.*s argument before it
+ * applies the precision. */
+void http_take_build(const char *ref, size_t length) {
   size_t compiled_length = strlen(compiled_folder);
-  size_t folder_length = compiled_length + 1 + length;
-  char *folder = malloc(folder_length + 1);
-  memcpy(folder, compiled_folder, compiled_length);
-  folder[compiled_length] = '/';
-  memcpy(folder + compiled_length + 1, link, length);
-  folder[folder_length] = '\0';
-  sharp_trust_generation(folder, folder_length);
-  free(folder);
+  size_t path_length = compiled_length + 1 + length;
+  char *path = malloc(path_length + 1);
+  memcpy(path, compiled_folder, compiled_length);
+  path[compiled_length] = '/';
+  memcpy(path + compiled_length + 1, ref, length);
+  path[path_length] = '\0';
+  sharp_trust_generation(path, path_length);
+  free(path);
   atomic_fetch_add(&builds, 1);
 }
 
@@ -1017,7 +1126,7 @@ void http_response_free(void) {
 void http_worker_stop(void) {
   if (request_open) {
     static const http_request stopping = {
-        .method = "GET", .server_protocol = "HTTP/1.1", .remote_addr = "", .remote_port = "", .server_port = ""};
+        .method = "GET", .scheme = "http", .server_protocol = "HTTP/1.1", .remote_addr = "", .remote_port = "", .server_port = ""};
     end_request(&stopping);
   }
   http_response_free();

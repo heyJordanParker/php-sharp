@@ -1,7 +1,7 @@
 //! php-http on the PHP# suite's front controller, Zend/tests/sharp/HttpServer/Front.sharp, which sharp/bin/test compiles
 //! before it runs these, over real HTTP/1.1, and over HTTPS on projects of their own. `PHP_HTTP` names the php-http
 //! binary under test. Each request's `do` parameter names what the front controller does, and its scoped Visit writes
-//! "disposed" as the request's scope ends.
+//! "disposed" to the log as the request's scope ends.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -241,7 +241,7 @@ impl Project {
         std::fs::create_dir_all(&root).expect("the project's folder");
         let project = Self { root: root.canonicalize().expect("the project's folder") };
         let package = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../sharp/composer"));
-        for folder in ["library", ".sharp/generations/1/library"] {
+        for folder in ["library", ".sharp/objects", ".sharp/generations"] {
             copy_folder(&package.join(folder), &project.root.join(LIBRARY).join(folder));
         }
         for file in [".sharp/library.codex", "autoload.php", "native.php"] {
@@ -400,10 +400,9 @@ const GREETS: &str = "namespace App;\n\ninternal interface Greets\n{\n    string
 /// A front controller that answers each request with `greeting`.
 fn greeting_index(greeting: &str) -> String {
     format!(
-        "namespace App;\n\nimport Sharp.IO.Console;\n\npublic class Index : Greets\n{{\n    \
-         public Index(private Console console) {{ }}\n\n    \
+        "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Index : Greets\n{{\n    \
          public string greeting() => \"{greeting}\";\n\n    \
-         public void main()\n    {{\n        this.console.write(this.greeting());\n    }}\n}}\n"
+         public void main(HttpContext context)\n    {{\n        context.response.write(this.greeting());\n    }}\n}}\n"
     )
 }
 
@@ -463,23 +462,23 @@ const SPINNING: &str = r#"namespace App;
 
 import Sharp.Interop.PhpGlobals;
 import Sharp.Interop.Superglobal;
-import Sharp.IO.Console;
+import Sharp.Net.HttpContext;
 
 public class Index
 {
-    public Index(private Console console, private PhpGlobals globals) { }
+    public Index(private PhpGlobals globals) { }
 
-    public void main()
+    public void main(HttpContext context)
     {
         if (this.globals.read(Superglobal.Get, "limit") is string) {
             const limited = Php.limit(1) ? "true" : "false";
             this.spin(2.0);
-            this.console.write(`set_time_limit ${limited}`);
+            context.response.write(`set_time_limit ${limited}`);
         } else {
             if (this.globals.read(Superglobal.Get, "spin") is string) {
                 this.spin(5.0);
             }
-            this.console.write("Hello");
+            context.response.write("Hello");
         }
     }
 
@@ -509,9 +508,8 @@ fn project_serving_with(name: &str, server: &str) -> Project {
 /// mago.toml.
 fn project_running(name: &str, statement: &str, server: &str) -> Project {
     let index = format!(
-        "namespace App;\n\nimport Sharp.IO.Console;\n\npublic class Index\n{{\n    \
-         public Index(private Console console) {{ }}\n\n    \
-         public void main()\n    {{\n        {statement}\n    }}\n}}\n"
+        "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Index\n{{\n    \
+         public void main(HttpContext context)\n    {{\n        {statement}\n    }}\n}}\n"
     );
     let project = Project::new(name, &[("app/Index.sharp", &index)]);
     project.write("mago.toml", &format!("[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[server]\n{server}"));
@@ -554,7 +552,7 @@ fn tls_connection(server: &Server) -> rustls::StreamOwned<rustls::ClientConnecti
 
 #[test]
 fn an_https_request_is_served_with_the_configured_certificate() {
-    let project = https_project("https", "this.console.write(\"Hello\");");
+    let project = https_project("https", "context.response.write(\"Hello\");");
     let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
 
     let reply = request(&mut tls_connection(&server), "GET", "/", &[], &[]);
@@ -562,9 +560,70 @@ fn an_https_request_is_served_with_the_configured_certificate() {
     assert_eq!((reply.status, reply.body.as_str()), (200, "Hello"));
 }
 
+/// Spec section 27: over HTTPS, the url of the request's `HttpContext` names the https scheme.
+#[test]
+fn an_https_requests_url_has_the_https_scheme() {
+    let project = https_project("https-url", "context.response.write(context.request.url);");
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+
+    let reply = request(&mut tls_connection(&server), "GET", "/orders?id=7", &[], &[]);
+
+    assert_eq!((reply.status, reply.body.as_str()), (200, "https://localhost/orders?id=7"));
+}
+
+/// A front controller that prints "logged", then answers with its request's url.
+const ECHOING: &str = r#"namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Net.HttpContext;
+
+public class Index
+{
+    public Index(private Console console) { }
+
+    public void main(HttpContext context)
+    {
+        this.console.writeLine("logged");
+        context.response.write(context.request.url);
+    }
+}
+"#;
+
+/// Spec section 27: a front controller's `main` reads its request from `context.request` and answers only through
+/// `context.response`, and what it prints goes to the server's log, never the response.
+#[test]
+fn a_front_controller_answers_through_its_http_context_and_prints_to_the_log() {
+    let project = Project::new("context", &[("app/Index.sharp", ECHOING)]);
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+
+    let head = format!("GET /orders?id=7 HTTP/1.1\r\nHost: {}\r\n\r\n", server.address);
+    let reply = read_reply(&mut send(&server, head.as_bytes()));
+
+    assert_eq!(reply.status, 200);
+    assert!(reply.body.starts_with("http://127.0.0.1:"), "{}", reply.body);
+    assert_eq!(reply.body, format!("http://{}/orders?id=7", server.address));
+    assert!(server.writes_to_stderr("logged"), "{}", server.stderr.lock().expect("the stderr buffer"));
+}
+
+/// RFC 9110: a method with no `HttpMethod` case, such as PROPFIND, gets 501 with no body, and the front controller
+/// never runs: only the GET after it prints to the log.
+#[test]
+fn a_method_with_no_http_method_case_gets_501_before_the_app_runs() {
+    let project = Project::new("propfind", &[("app/Index.sharp", ECHOING)]);
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+
+    let refused = read_reply(&mut send(&server, b"PROPFIND / HTTP/1.1\r\nHost: localhost\r\n\r\n"));
+    let served = server.get("/", &[]);
+
+    assert_eq!((refused.status, refused.body.as_str()), (501, ""));
+    assert_eq!(served.status, 200);
+    assert!(server.writes_to_stderr("logged"), "{}", server.stderr.lock().expect("the stderr buffer"));
+    assert_eq!(server.stderr.lock().expect("the stderr buffer").matches("logged").count(), 1);
+}
+
 #[test]
 fn a_plain_request_to_an_https_endpoint_gets_no_response() {
-    let project = https_project("https-plain", "this.console.write(\"Hello\");");
+    let project = https_project("https-plain", "context.response.write(\"Hello\");");
     let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
     let mut stream = server.connection();
 
@@ -577,7 +636,7 @@ fn a_plain_request_to_an_https_endpoint_gets_no_response() {
 
 #[test]
 fn a_large_response_over_https_arrives_whole() {
-    let project = https_project("https-large", "this.console.write(\"\".padEnd(10000000, \"0123456789\"));");
+    let project = https_project("https-large", "context.response.write(\"\".padEnd(10000000, \"0123456789\"));");
     let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
 
     let reply = request(&mut tls_connection(&server), "GET", "/", &[], &[]);
@@ -628,18 +687,18 @@ const SLEEPING: &str = r#"namespace App;
 import Sharp.Interop.Import;
 import Sharp.Interop.PhpGlobals;
 import Sharp.Interop.Superglobal;
-import Sharp.IO.Console;
+import Sharp.Net.HttpContext;
 
 public class Index
 {
-    public Index(private Console console, private PhpGlobals globals) { }
+    public Index(private PhpGlobals globals) { }
 
-    public void main()
+    public void main(HttpContext context)
     {
         if (this.globals.read(Superglobal.Get, "sleep") is string) {
             Index.pause(3000000);
         }
-        this.console.write("Hello");
+        context.response.write("Hello");
     }
 
     [Import("usleep")]
@@ -783,20 +842,14 @@ fn a_good_compile_reaches_every_worker_within_two_seconds() {
 }
 
 #[test]
-fn each_request_s_superglobals_hold_only_its_own_values() {
+fn each_request_s_context_holds_only_its_own_values() {
     let server = Server::start();
 
     let first = server.get("/?do=show&name=ada", &[("Cookie", "flavor=mint"), ("X-Test", "one")]);
     let second = server.get("/?do=show", &[]);
 
-    assert_eq!(
-        first.body,
-        "name: ada\ncookie: mint\nheader: one\nmethod: GET\nquery: do=show&name=ada\nsoftware: php-http\nrequest: ada\ndisposed\n"
-    );
-    assert_eq!(
-        second.body,
-        "name: -\ncookie: -\nheader: -\nmethod: GET\nquery: do=show\nsoftware: php-http\nrequest: -\ndisposed\n"
-    );
+    assert_eq!(first.body, "name: ada\ncookie: flavor=mint\nheader: one\nmethod: GET\nquery: do=show&name=ada\n");
+    assert_eq!(second.body, "name: -\ncookie: -\nheader: -\nmethod: GET\nquery: do=show\n");
 }
 
 #[test]
@@ -809,7 +862,7 @@ fn a_shutdown_callback_runs_when_its_request_ends() {
     let mut stream = server.connection();
     let written: Vec<usize> = (0..3)
         .map(|_| {
-            assert_eq!(request(&mut stream, "GET", &target, &[], &[]).body, "registereddisposed\n");
+            assert_eq!(request(&mut stream, "GET", &target, &[], &[]).body, "registered");
             std::fs::read(&file).map_or(0, |bytes| bytes.len())
         })
         .collect();
@@ -825,8 +878,9 @@ fn a_scoped_service_is_built_once_per_request_and_disposed_as_it_ends() {
     let replies = server.get_each(&["/?do=scoped", "/?do=scoped"]);
 
     for reply in replies {
-        assert_eq!(reply.body, "shared: true, disposed before: false\ndisposed\n");
+        assert_eq!(reply.body, "shared: true, disposed before: false\n");
     }
+    assert!(server.writes_to_stderr("disposed"), "{}", server.stderr.lock().expect("the stderr buffer"));
 }
 
 /// More requests than workers make some worker serve a second, whose count goes on from its first.
@@ -839,7 +893,7 @@ fn counts_on_across_a_workers_requests(action: &str) {
     let counts: Vec<u32> = bodies
         .iter()
         .map(|body| {
-            let count = body.strip_prefix(&format!("{action}: ")).and_then(|rest| rest.strip_suffix("\ndisposed\n"));
+            let count = body.strip_prefix(&format!("{action}: ")).and_then(|rest| rest.strip_suffix("\n"));
             count.and_then(|count| count.parse().ok()).unwrap_or_else(|| panic!("{action}: {body:?}"))
         })
         .collect();
@@ -865,12 +919,11 @@ fn the_response_has_the_status_headers_and_body_the_request_set() {
 
     assert_eq!(made.status, 201);
     assert_eq!(made.header("X-One"), Some("1"));
-    assert_eq!(made.header("X-Two"), None);
     assert_eq!(made.header("Set-Cookie"), Some("flavor=mint"));
     assert_eq!(made.header("X-Powered-By"), None, "expose_php is off");
-    assert_eq!(made.body, "madedisposed\n");
+    assert_eq!(made.body, "made");
     assert_eq!(coded.status, 500, "a status outside 100 to 999 gives 500");
-    assert_eq!(coded.body, "codeddisposed\n");
+    assert_eq!(coded.body, "coded");
 }
 
 /// Each way a request ends early ends only that request: the next request on the same connection, which the same
@@ -920,13 +973,13 @@ const GROWING: &str = r#"namespace App;
 
 import Sharp.Interop.PhpGlobals;
 import Sharp.Interop.Superglobal;
-import Sharp.IO.Console;
+import Sharp.Net.HttpContext;
 
 public class Index
 {
-    public Index(private Console console, private PhpGlobals globals) { }
+    public Index(private PhpGlobals globals) { }
 
-    public void main()
+    public void main(HttpContext context)
     {
         if (this.globals.read(Superglobal.Get, "grow") is string) {
             List<string> items = [];
@@ -934,7 +987,7 @@ public class Index
                 items.add("x");
             }
         }
-        this.console.write("Hello");
+        context.response.write("Hello");
     }
 }
 "#;
@@ -973,7 +1026,7 @@ fn a_form_post_reaches_the_app_s_post_fields() {
 
     let reply = server.post("/?do=form", "application/x-www-form-urlencoded", b"field=posted+value&other=1");
 
-    assert_eq!((reply.status, reply.body.as_str()), (200, "field: posted valuedisposed\n"));
+    assert_eq!((reply.status, reply.body.as_str()), (200, "field: posted value"));
 }
 
 #[test]
@@ -984,7 +1037,8 @@ fn an_uploaded_file_reaches_the_app_s_files() {
 
     let reply = server.post("/?do=upload", "multipart/form-data; boundary=edge", body.as_bytes());
 
-    assert_eq!((reply.status, reply.body.as_str()), (200, "file: note.txt uploaded textdisposed\n"));
+    assert_eq!(reply.status, 200);
+    assert!(reply.body.contains("filename=\"note.txt\"") && reply.body.contains("uploaded text"), "{}", reply.body);
 }
 
 /// The front controller reads `$_POST` first, then `$_FILES`, both filled by the one read of the form, on a worker
@@ -1001,8 +1055,9 @@ fn an_uploaded_file_reaches_the_app_s_files_after_its_post_fields() {
     let content_type = [("Content-Type", "multipart/form-data; boundary=edge")];
     let reply = request(&mut stream, "POST", "/?do=fields-then-upload", &content_type, body.as_bytes());
 
-    assert_eq!((empty.status, empty.body.as_str()), (200, "field: - file: -disposed\n"));
-    assert_eq!((reply.status, reply.body.as_str()), (200, "field: posted file: note.txt uploaded textdisposed\n"));
+    assert_eq!((empty.status, empty.body.as_str()), (200, "body: -"));
+    assert_eq!(reply.status, 200);
+    assert!(reply.body.contains("filename=\"note.txt\"") && reply.body.contains("uploaded text"), "{}", reply.body);
 }
 
 #[test]
@@ -1011,7 +1066,7 @@ fn the_raw_body_reads_from_php_input() {
 
     let reply = server.post("/?do=input", "application/json", br#"{"raw": true}"#);
 
-    assert_eq!((reply.status, reply.body.as_str()), (200, "input: {\"raw\": true}disposed\n"));
+    assert_eq!((reply.status, reply.body.as_str()), (200, "input: {\"raw\": true}"));
 }
 
 /// A body past the server's limit gets 413 before the app runs, so the reply holds nothing the front controller wrote.
@@ -1030,8 +1085,8 @@ fn memory_limit_returns_to_its_configured_value_after_each_request() {
 
     let replies = server.get_each(&["/?do=raise", "/?do=limit", "/?do=raise", "/?do=limit"]);
 
-    assert_eq!(replies[1].body, "memory_limit 128Mdisposed\n");
-    assert_eq!(replies[3].body, "memory_limit 128Mdisposed\n");
+    assert_eq!(replies[1].body, "memory_limit 128M");
+    assert_eq!(replies[3].body, "memory_limit 128M");
 }
 
 /// The front controller writes "first", flushes, sleeps 1 s and writes "second": the flushed text arrives while the
@@ -1053,7 +1108,7 @@ fn a_flush_sends_what_the_app_wrote_before_the_request_ends() {
     let ended = Instant::now();
 
     assert_eq!(String::from_utf8_lossy(&first), "first\n");
-    assert_eq!(String::from_utf8_lossy(&rest), "second\ndisposed\n");
+    assert_eq!(String::from_utf8_lossy(&rest), "second\n");
     assert!(ended - first_arrived >= Duration::from_millis(900), "{:?} between them", ended - first_arrived);
 }
 
@@ -1070,28 +1125,26 @@ fn a_finished_response_reaches_the_client_before_the_request_ends() {
 
     let finished = request(&mut stream, "GET", "/?do=finish", &[], &[]);
     stream.set_read_timeout(Some(Duration::from_secs(60))).expect("a read timeout");
-    let next = request(&mut stream, "GET", "/?do=port", &[], &[]);
+    let next = request(&mut stream, "GET", "/?do=show&name=next", &[], &[]);
 
     assert_eq!((finished.status, finished.body.as_str()), (200, "body"));
     assert_eq!(next.status, 200);
-    assert!(next.body.starts_with("port: "), "{next:?}");
+    assert!(next.body.starts_with("name: next\n"), "{next:?}");
 }
 
-/// A GET of the front controller's `finish-twice`, which writes "body", calls `fastcgi_finish_request()`, writes
-/// "later", calls it again, and writes both results to stderr: the response holds what it wrote before the first call
-/// alone, the first call returns true, and the second false.
+/// A GET of the front controller's `finish-twice`, which writes "body", calls `context.response.finish()`, writes
+/// "later" and calls it again: the client gets the response once, holding what it wrote before the first call alone,
+/// the request logs no error, and the worker answers the next request.
 #[test]
-fn a_second_finish_returns_false_and_later_writes_are_dropped() {
+fn a_second_finish_does_nothing_and_later_writes_are_dropped() {
     let server = Server::start();
 
-    let reply = server.get("/?do=finish-twice", &[]);
+    let replies = server.get_each(&["/?do=finish-twice", "/?do=show&name=next"]);
 
-    assert_eq!((reply.status, reply.body.as_str()), (200, "body"));
-    assert!(
-        server.writes_to_stderr("finished: true, then false"),
-        "{}",
-        server.stderr.lock().expect("the stderr buffer")
-    );
+    assert_eq!((replies[0].status, replies[0].body.as_str()), (200, "body"));
+    assert_eq!(replies[1].status, 200);
+    assert!(replies[1].body.starts_with("name: next\n"), "{}", replies[1].body);
+    assert!(!server.stderr.lock().expect("the stderr buffer").contains("PHP "), "no error is logged");
 }
 
 /// A response far larger than the socket's send buffer, read 64 KiB at a time, arrives whole and in order.
@@ -1106,7 +1159,7 @@ fn a_response_larger_than_the_socket_buffer_reaches_a_slow_reader_whole() {
     let reply = read_reply(&mut SlowReader(&mut reader));
 
     assert_eq!(reply.status, 200);
-    assert!(reply.body == "0123456789".repeat(1_000_000) + "disposed\n", "{} bytes", reply.body.len());
+    assert!(reply.body == "0123456789".repeat(1_000_000), "{} bytes", reply.body.len());
 }
 
 /// A reader that takes at most 64 KiB a read and pauses 1 ms before each, as a slow client reads.
@@ -1187,7 +1240,7 @@ fn pipelined_requests_are_answered_in_order() {
 /// With every other worker held by a `finish` request, the first connection sends a `stream` request, which runs 1 s,
 /// and its next request in one write. The second connection sends its request once the stream's head arrives, so it
 /// waits while its request is ready, and the free worker serves it before the first connection's second request: each
-/// is a `settings` request, which prints how many requests the worker that ran it has served.
+/// is a `now` request, which prints the monotonic clock every worker reads, at the request's start.
 #[test]
 fn a_connection_with_its_next_request_waiting_lets_another_connection_go_first() {
     let server = Server::start();
@@ -1203,22 +1256,24 @@ fn a_connection_with_its_next_request_waiting_lets_another_connection_go_first()
         .collect();
     let mut first = send(
         &server,
-        b"GET /?do=stream HTTP/1.1\r\nHost: localhost\r\n\r\nGET /?do=settings HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        b"GET /?do=stream HTTP/1.1\r\nHost: localhost\r\n\r\nGET /?do=now HTTP/1.1\r\nHost: localhost\r\n\r\n",
     );
     let (status, _) = read_head(&mut first);
     assert_eq!(status, 200);
-    second.write_all(b"GET /?do=settings HTTP/1.1\r\nHost: localhost\r\n\r\n").expect("sent");
+    second.write_all(b"GET /?do=now HTTP/1.1\r\nHost: localhost\r\n\r\n").expect("sent");
 
     while read_chunk(&mut first).is_some() {}
     let first_next = read_reply(&mut first).body;
     let second_reply = read_reply(&mut BufReader::new(second)).body;
     drop(busy);
 
-    let visit = |body: &str| -> u32 {
-        body.strip_prefix("visit ").and_then(|rest| rest.split(':').next()?.parse().ok()).expect("a visit count")
+    let now = |body: &str| -> u64 {
+        body.strip_prefix("now ")
+            .and_then(|rest| rest.parse().ok())
+            .unwrap_or_else(|| panic!("no clock reading: {body:?}"))
     };
     assert!(
-        visit(&second_reply) < visit(&first_next),
+        now(&second_reply) < now(&first_next),
         "the first connection's second request ran first: {first_next:?}, then {second_reply:?}"
     );
 }
@@ -1234,7 +1289,7 @@ fn a_chunked_request_body_reaches_php_input_whole() {
 
     let reply = read_reply(&mut reader);
 
-    assert_eq!((reply.status, reply.body.as_str()), (200, "input: {\"raw\": true}disposed\n"));
+    assert_eq!((reply.status, reply.body.as_str()), (200, "input: {\"raw\": true}"));
 }
 
 /// With every worker running a `hold` request, which writes "held" and then reads a FIFO of its own until the test
@@ -1292,7 +1347,7 @@ fn expect_100_continue_gets_100_continue_before_the_body_is_read() {
     let reply = read_reply(&mut reader);
 
     assert_eq!(interim.status, 100);
-    assert_eq!((reply.status, reply.body.as_str()), (200, "input: {\"raw\": true}disposed\n"));
+    assert_eq!((reply.status, reply.body.as_str()), (200, "input: {\"raw\": true}"));
 }
 
 #[test]
@@ -1349,29 +1404,19 @@ fn a_session_finds_its_cookie_when_the_app_reads_no_cookie_first() {
 
     let reply = server.get("/?do=session", &[("Cookie", "PHPSESSID=kept0session0id")]);
 
-    assert_eq!((reply.status, reply.body.as_str()), (200, "session: kept0session0iddisposed\n"));
+    assert_eq!((reply.status, reply.body.as_str()), (200, "session: kept0session0id"));
 }
 
 /// `ada:lovelace` in a Basic `Authorization` header.
 #[test]
-fn basic_credentials_reach_php_auth_user() {
+fn basic_credentials_reach_the_authorization_header() {
     let server = Server::start();
 
     let reply = server.get("/?do=auth", &[("Authorization", "Basic YWRhOmxvdmVsYWNl")]);
     let none = server.get("/?do=auth", &[]);
 
-    assert_eq!(reply.body, "user: ada, password: lovelace, type: Basicdisposed\n");
-    assert_eq!(none.body, "user: -, password: -, type: -disposed\n");
-}
-
-#[test]
-fn server_port_is_the_listeners() {
-    let server = Server::start();
-    let port = server.address.rsplit(':').next().expect("the address ends with its port");
-
-    let reply = server.get("/?do=port", &[]);
-
-    assert_eq!(reply.body, format!("port: {port}disposed\n"));
+    assert_eq!(reply.body, "authorization: Basic YWRhOmxvdmVsYWNl");
+    assert_eq!(none.body, "authorization: -");
 }
 
 /// The first request puts a variable in the environment, and the next one, on whichever worker, finds none.
@@ -1381,8 +1426,8 @@ fn a_putenv_ends_with_its_request() {
 
     let replies = server.get_each(&["/?do=putenv", "/?do=getenv"]);
 
-    assert_eq!(replies[0].body, "env: setdisposed\n");
-    assert_eq!(replies[1].body, "env: -disposed\n");
+    assert_eq!(replies[0].body, "env: set");
+    assert_eq!(replies[1].body, "env: -");
 }
 
 /// The client reads the response's head and leaves. The front controller, with `ignore_user_abort(true)`, sends the head,
@@ -1460,7 +1505,7 @@ fn a_silenced_call_leaves_the_next_request_s_error_reporting_as_configured() {
     let replies = server.get_each(&["/?do=level", "/?do=silence", "/?do=level"]);
 
     assert!(replies[0].body.starts_with("error_reporting "), "{:?}", replies[0].body);
-    assert_eq!(replies[1].body, "missingdisposed\n");
+    assert_eq!(replies[1].body, "missing");
     assert_eq!(replies[2].body, replies[0].body);
 }
 
@@ -1547,7 +1592,7 @@ fn a_path_outside_the_folder_or_to_a_php_file_runs_the_front_controller() {
     ] {
         let reply = server.get(target, &[]);
 
-        assert_eq!((reply.status, reply.body.as_str()), (200, "okdisposed\n"), "{target}");
+        assert_eq!((reply.status, reply.body.as_str()), (200, "ok"), "{target}");
     }
 }
 
@@ -1575,13 +1620,12 @@ fn sigterm_finishes_the_request_in_flight() {
 
     assert!(killed.success());
     assert_eq!(status, 200);
-    assert_eq!(String::from_utf8(body).expect("UTF-8"), "first\nsecond\ndisposed\n");
+    assert_eq!(String::from_utf8(body).expect("UTF-8"), "first\nsecond\n");
     assert_eq!(exited.expect("php-http's status").code(), Some(0));
 }
 
 /// The PHP functions DRAINING calls.
 const DRAINING_PHP: &str = "namespace App;\n\nimport Sharp.Interop.Import;\n\ninternal static class Php\n{\n    \
-                            [Import(\"flush\")]\n    internal static void flush();\n\n    \
                             [Import(\"sleep\")]\n    internal static int sleep(int seconds);\n}\n";
 
 /// A front controller that writes and flushes "first", sleeps 2 s, or 5 s with `?long`, then writes "second".
@@ -1589,18 +1633,18 @@ const DRAINING: &str = r#"namespace App;
 
 import Sharp.Interop.PhpGlobals;
 import Sharp.Interop.Superglobal;
-import Sharp.IO.Console;
+import Sharp.Net.HttpContext;
 
 public class Index
 {
-    public Index(private Console console, private PhpGlobals globals) { }
+    public Index(private PhpGlobals globals) { }
 
-    public void main()
+    public void main(HttpContext context)
     {
-        this.console.write("first\n");
-        Php.flush();
+        context.response.write("first\n");
+        context.response.flush();
         Php.sleep(this.globals.read(Superglobal.Get, "long") is string ? 5 : 2);
-        this.console.write("second\n");
+        context.response.write("second\n");
     }
 }
 "#;

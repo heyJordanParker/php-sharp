@@ -495,17 +495,19 @@ ZEND_API void sharp_scope_close(sharp_opened_scope opened);
  * script: builds the class through the container and calls main. Each way the program ends is what that script's run
  * ends with: a void main returns, an ExitCode or a Result main sets EG(exit_status) and throws the unwind exit, as does a
  * throw that escapes main, after PHP reports it, and a fatal error bails out. It runs inside a function's frame, which
- * the unwind exit marks, as Sharp\Internal\runProgram's is. */
-ZEND_API void sharp_run_program(zend_string *name);
+ * the unwind exit marks, as Sharp\Internal\runProgram's is. A main that takes the request's Sharp.Net.HttpContext is
+ * called with `context`, which php-http gives and the CLI gives as NULL, and a main that takes none is called with
+ * nothing. */
+ZEND_API void sharp_run_program(zend_string *name, zval *context);
 
 /* Spec section 27: builds the class `name` names as sharp_run_program does, in a scope of its own that it closes, and
  * calls nothing on it, so each singleton the class reaches is built before the program first runs. Returns false when
  * the build throws, after PHP reports the throw as an uncaught one, with the exception cleared. */
 ZEND_API bool sharp_build_program(zend_string *name);
 
-/* Trusts the generation in `folder`, of `length` bytes, `<root>/.sharp/generations/<what its newest entry links to>`,
- * for the process: each file the process loads from it runs as compiled, never compared with its source or the inputs
- * it records. A server calls it for the build it runs, which a compile wrote whole. */
-ZEND_API void sharp_trust_generation(const char *folder, size_t length);
+/* Trusts the generation whose ref is at `ref`, of `length` bytes, `<root>/.sharp/generations/<number>`, for the process:
+ * each file the process loads from it runs as compiled, never compared with its source or the inputs it records. A
+ * server calls it for the build it runs, which a compile wrote whole. */
+ZEND_API void sharp_trust_generation(const char *ref, size_t length);
 
 #endif

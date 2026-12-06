@@ -11,3 +11,4 @@ crate-type = ["staticlib", "rlib"]
 
 [dependencies]
 deunicode = "=1.6.2"
+mago-objects = { path = "../../sharp/mago/crates/objects" }

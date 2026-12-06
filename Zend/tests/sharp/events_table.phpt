@@ -1,5 +1,7 @@
 --TEST--
 emit runs nothing when mago compile wrote no registry, refuses a registry mago compile did not write, its effects and packages included, as the engine refuses a damaged compiled file, and says a registry that lists a listener the code no longer has is out of date
+--EXTENSIONS--
+zend_test
 --FILE--
 <?php
 require __DIR__ . '/Container.inc';
@@ -21,8 +23,7 @@ $root = container_project('events-table', [
 
         SHARP,
 ]);
-$table = newest_generation($root) . "/registry.json";
-$written = file_get_contents($table);
+$written = zend_test_sharp_generation_read($root, 'registry.json');
 $compiled = json_decode($written, true);
 $empty = ['inputs' => [], 'listeners' => [], 'dispatcher' => null, 'packages' => [], 'attributes' => [], 'effects' => [], 'tags' => [], 'modules' => []];
 $without = fn (string $part): array => array_diff_key($empty, [$part => true]);
@@ -54,7 +55,7 @@ foreach ([
     'a listener class that is gone' => ['listeners' => [['App\Demo\Gone', 'hear', ['App\Demo\Paid'], true]]] + $compiled,
     'a listener method that is gone' => ['listeners' => [['App\Demo\Notices', 'gone', ['App\Demo\Paid'], true]]] + $compiled,
 ] as $name => $contents) {
-    $contents === null ? unlink($table) : file_put_contents($table, is_string($contents) ? $contents : json_encode($contents));
+    zend_test_sharp_generation_write($root, 'registry.json', $contents === null || is_string($contents) ? $contents : json_encode($contents));
     echo $name, ': ';
     echo shell_exec(escapeshellarg(getenv('TEST_PHP_EXECUTABLE')) . ' -n -r ' . escapeshellarg(
         'require ' . var_export(__DIR__ . '/Container.inc', true) . '; container_load(' . var_export($root, true) . ');'

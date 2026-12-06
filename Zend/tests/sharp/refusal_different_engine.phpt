@@ -1,11 +1,13 @@
 --TEST--
 The engine refuses a compiled file whose magic is not a .sharpc file's, as compiled for a different engine
+--EXTENSIONS--
+zend_test
 --FILE--
 <?php
 require __DIR__ . '/project.inc';
 
 $root = compile_project('different-engine', ['Shop.sharp' => SHOP, 'Counter.sharp' => COUNTER]);
-overwrite(newest_generation($root) . "/Shop.sharpc", 0, 'XHARPC');
+overwrite($root, 'Shop.sharpc', 0, 'XHARPC');
 
 refusal("$root/Shop.sharp");
 remove_project($root);

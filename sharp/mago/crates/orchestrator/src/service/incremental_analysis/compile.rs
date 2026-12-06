@@ -328,10 +328,25 @@ impl RecordedPath {
 /// Why [`CompiledFiles`] holds a file refused, with the issues that refused it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 enum RefusedFile {
-    /// The errors the analysis reported in it, which hold while the next compile's analysis reports the same.
-    Errors(IssueCollection),
+    /// The errors the analysis reported in it, which hold while the next compile's analysis reports the same, and each
+    /// class-like it declares, by its full name, so the class map leads a load of one to the file's refusal.
+    Errors(IssueCollection, Vec<Word>),
     /// A law that is not proved, which holds while the file's key does and no law that reaches it is checked again.
     Laws(Box<CompiledFile>, IssueCollection),
+}
+
+/// A law file's last law check: the refusals of its laws, and the files those laws reached, which the check holds over
+/// until one of them or the law file is analyzed again.
+pub struct CheckedLaw {
+    refusals: IssueCollection,
+    reached: HashSet<FileId>,
+}
+
+impl CheckedLaw {
+    /// The check of `law_file`'s laws that gave `refusals`, over the files `reach` says they reach.
+    fn new(refusals: IssueCollection, reach: &Reach, law_file: FileId) -> Self {
+        Self { refusals, reached: reach.files(law_file).iter().copied().collect() }
+    }
 }
 
 /// What the next compile into a folder keeps of one file.
@@ -467,10 +482,16 @@ impl CompiledFiles {
         inputs
     }
 
-    /// Each class a file of these runs as, by its full PHP name, with the name of the `.sharp` file that declares it, in
-    /// file name order.
+    /// Each class a file of these runs as, and each class-like a refused file declares, by its full PHP name, with the
+    /// name of the `.sharp` file that declares it, in file name order, accepted files first.
     pub fn classes(&self) -> impl Iterator<Item = (Word, &[u8])> {
-        self.files.iter().flat_map(|(name, file)| file.classes.iter().map(move |class| (*class, name.as_slice())))
+        let accepted = self.files.iter().map(|(name, file)| (name, file.classes.as_slice()));
+        let refused = self.refused.iter().map(|(name, refused)| match refused {
+            RefusedFile::Errors(_, classes) => (name, classes.as_slice()),
+            RefusedFile::Laws(file, _) => (name, file.classes.as_slice()),
+        });
+
+        accepted.chain(refused).flat_map(|(name, classes)| classes.iter().map(move |class| (*class, name.as_slice())))
     }
 
     /// Each global function a file of these exports, spec section 23, with the static method it calls,
@@ -482,7 +503,7 @@ impl CompiledFiles {
     /// Forgets each refusal of a law, as a compile whose laws' check ended a law on what no record holds keeps them, so
     /// the next compile checks those laws again.
     pub fn forget_law_refusals(&mut self) {
-        self.refused.retain(|_, refused| matches!(refused, RefusedFile::Errors(_)));
+        self.refused.retain(|_, refused| matches!(refused, RefusedFile::Errors(..)));
     }
 
     /// Forgets each of `files`, its compiled file and its refusal, as a compile into the folder that wrote them since
@@ -1197,6 +1218,21 @@ impl IncrementalAnalysisService {
         translations.extend(self.codex_translations());
         let refused = check(translations, &reach, &errored)
             .map_err(|error| OrchestratorError::General(format!("The laws could not be checked: {error}.")))?;
+        // Each law file's check: this one's for a law file whose laws were checked again, and its kept refusal for the
+        // rest, which [`Self::law_refusals`] answers from until a file it reaches is analyzed again.
+        let (law_files, _) = self.law_reach(&reach);
+        self.checked_laws = law_files
+            .into_iter()
+            .map(|law_file| {
+                let checked_again = reach.files(law_file).iter().any(|file_id| lowered_again.contains(file_id));
+                let refusals = match first.kept_refusals.get(&law_file) {
+                    _ if checked_again => refused.get(&law_file).cloned().unwrap_or_default(),
+                    Some(RefusedFile::Laws(_, issues)) => issues.clone(),
+                    _ => IssueCollection::default(),
+                };
+                (law_file, CheckedLaw::new(refusals, &reach, law_file))
+            })
+            .collect();
         laws.end();
 
         let inputs = Phase::start("inputs");
@@ -1392,6 +1428,19 @@ impl IncrementalAnalysisService {
         Ok(())
     }
 
+    /// Each class-like `file` declares, by its full name, as the analysis's codebase holds its signature: whatever a
+    /// file whose parse failed declared before the error, and none when it declared none.
+    fn declared_classes(&self, file: &File) -> Vec<Word> {
+        self.codebase.get_file_signature(&file.id).map_or_else(Vec::new, |signature| {
+            signature
+                .ast_nodes
+                .iter()
+                .filter(|node| !node.is_function && self.codebase.class_like_exists(node.name))
+                .map(|node| node.name)
+                .collect()
+        })
+    }
+
     /// The refusal `last` holds of `file`, taken out of it, when it holds for the checker build `checker`: the analysis
     /// reports the
     /// errors that refused it, or no error refuses it, it is no standard library file, whose forms the others' lowering
@@ -1411,7 +1460,7 @@ impl IncrementalAnalysisService {
     ) -> Option<RefusedFile> {
         let refusal = last.refused.get(file.name.as_ref())?;
         let holds = match refusal {
-            RefusedFile::Errors(issues) => errors.get(&file.id).is_some_and(|errors| same_issues(errors, issues)),
+            RefusedFile::Errors(issues, _) => errors.get(&file.id).is_some_and(|errors| same_issues(errors, issues)),
             RefusedFile::Laws(record, _) => {
                 !file.is_standard_library
                     && !errors.contains_key(&file.id)
@@ -1500,10 +1549,18 @@ impl IncrementalAnalysisService {
         let mut inputs = Inputs { refused, read_by_declarations: HashMap::default(), input_paths: HashMap::default() };
         // Spec section 27: each file this compile writes a compiled file for whose declarations hash is not all zero is
         // read through its declarations, which its compiled file's header names.
+        let stating_extern: HashSet<FileId> = self
+            .codebase
+            .externs
+            .values()
+            .flatten()
+            .map(|line| line.span.file_id)
+            .chain(self.codebase.extern_namespaces.iter().map(|line| line.span.file_id))
+            .collect();
         let read_by_declarations: HashMap<FileId, [u8; 16]> = files
             .iter()
             .filter(|file| inputs.accepted(target, file, lowerings))
-            .map(|file| (file.id, declarations_hash(&self.codebase, file)))
+            .map(|file| (file.id, declarations_hash(&self.codebase, file, &stating_extern)))
             .filter(|(_, declarations_hash)| *declarations_hash != [0; 16])
             .collect();
         // Whether each path of the folder's last record held, by its place there: its stamp, and the hash of its
@@ -1678,9 +1735,9 @@ impl IncrementalAnalysisService {
             .map(|(file, issues, paths, kept, kept_refusal)| {
                 if let Some(kept_refusal) = kept_refusal {
                     return Ok(match kept_refusal {
-                        RefusedFile::Errors(_) => {
+                        RefusedFile::Errors(..) => {
                             let issues = errors[&file.id].clone();
-                            refused_with(file, issues.clone(), RefusedFile::Errors(issues))
+                            refused_with(file, issues.clone(), RefusedFile::Errors(issues, self.declared_classes(file)))
                         }
                         RefusedFile::Laws(record, issues) => {
                             refused_with(file, issues.clone(), RefusedFile::Laws(record, issues))
@@ -1729,16 +1786,20 @@ impl IncrementalAnalysisService {
 
                     return Ok((file, Compilation::Accepted(write(file, bytes)), Some(Record::Accepted(next))));
                 }
-                let LoweredUnit { unit, forms, namespace_classes, reaches_extension } = match &lowerings
-                    [lowered[&file.id]]
-                    .0
-                {
-                    Ok(lowered) => lowered,
-                    Err(issues) if errors.get(&file.id).is_none() => {
-                        return Ok((file, Compilation::Refused(issues.clone()), None));
-                    }
-                    Err(issues) => return Ok(refused_with(file, issues.clone(), RefusedFile::Errors(issues.clone()))),
-                };
+                let LoweredUnit { unit, forms, namespace_classes, reaches_extension } =
+                    match &lowerings[lowered[&file.id]].0 {
+                        Ok(lowered) => lowered,
+                        Err(issues) if errors.get(&file.id).is_none() => {
+                            return Ok((file, Compilation::Refused(issues.clone()), None));
+                        }
+                        Err(issues) => {
+                            return Ok(refused_with(
+                                file,
+                                issues.clone(),
+                                RefusedFile::Errors(issues.clone(), self.declared_classes(file)),
+                            ));
+                        }
+                    };
                 let mut reads = reads.of(file);
                 reads.inlined = unit.inlined().to_vec();
                 reads.function_types = unit.function_types().to_vec();
@@ -2254,7 +2315,7 @@ impl IncrementalAnalysisService {
     ) -> Result<LibraryCodex, OrchestratorError> {
         let mut forms = self.lowered_library_forms(refusing)?;
         forms.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
-        let mut metadata = self.library_scan.clone();
+        let mut metadata = self.library_scan()?;
         for (key, method) in &mut metadata.function_likes {
             if method.return_from_body.is_some()
                 && let Some(analyzed) = self.codebase.function_likes.get(key)
@@ -2349,14 +2410,15 @@ impl IncrementalAnalysisService {
     /// The issues that refuse the laws of the last analysis before any proof, as [`Self::compile`]'s `check` reports them.
     ///
     /// They are the [`refusals`] of the laws of the workspace's own files, each in the file that states its law, and no
-    /// Lean process starts. Each PHP# file those laws reach is translated, a package's too, as `compile` translates it,
-    /// but a file with an error the analysis reported, as `compile` leaves a file its errors refuse, so a law that
-    /// reaches one is refused for it. A scan analyzes no method body, so it refuses no law.
+    /// Lean process starts. A law file's last check holds until it or a file its laws reach is analyzed again, so only
+    /// the law files with no check that holds are checked: each PHP# file their laws reach is translated, a package's
+    /// too, as `compile` translates it, but a file with an error the analysis reported, as `compile` leaves a file its
+    /// errors refuse, so a law that reaches one is refused for it. A scan analyzes no method body, so it refuses no law.
     ///
     /// # Errors
     ///
     /// Returns [`OrchestratorError`] when no analysis ran yet, or when re-analyzing a file fails.
-    pub fn law_refusals(&self) -> Result<HashMap<FileId, IssueCollection>, OrchestratorError> {
+    pub fn law_refusals(&mut self) -> Result<HashMap<FileId, IssueCollection>, OrchestratorError> {
         if !self.initialized {
             return Err(OrchestratorError::General("analyze() must be called before law_refusals()".to_string()));
         }
@@ -2364,33 +2426,59 @@ impl IncrementalAnalysisService {
             return Ok(HashMap::default());
         }
 
-        let reach = Reach::new(&self.codebase, &self.native_symbol_references);
-        let (law_files, reached) = self.law_reach(&reach);
-        // A standard library file the project installs is translated in the library's codex, so none is checked here.
-        let files: Vec<Arc<File>> = self
-            .database
-            .files()
-            .filter(|file| reached.contains(&file.id) && Dialect::of(file).is_sharp())
-            .filter(|file| !(file.is_standard_library && file.file_type == FileType::Builtin))
-            .collect();
-        let reached_files: Vec<&Arc<File>> = files.iter().collect();
-        let (errors, _) = self.errors(|issues| issues);
-        let session = self.plugin_registry.has_external_analyzer().then(|| self.external_session());
-        let translations = self.checked_all(
-            &reached_files,
-            &InlineForms::default(),
-            &errors,
-            self.effects(),
-            session.as_ref(),
-            |checked, _, _| translate(checked, &reach, &self.codebase),
-        )?;
-        let errored: HashSet<FileId> = errors.keys().copied().collect();
-        let translations: Vec<Translation> =
-            translations.into_iter().filter_map(Result::ok).chain(self.codex_translations()).collect();
-        let mut refused = refusals(&translations, &errored);
-        refused.retain(|file_id, _| law_files.contains(file_id));
+        let laws = Phase::start("laws");
+        let reach = self.reach(self.declarations_name());
+        let (law_files, _) = self.law_reach(&reach);
+        self.checked_laws.retain(|law_file, _| law_files.contains(law_file));
+        let unchecked: Vec<FileId> =
+            law_files.into_iter().filter(|law_file| !self.checked_laws.contains_key(law_file)).collect();
+        if !unchecked.is_empty() {
+            let reached: HashSet<FileId> =
+                unchecked.iter().flat_map(|law_file| reach.files(*law_file)).copied().collect();
+            // A standard library file the project installs is translated in the library's codex, so none is checked
+            // here.
+            let files: Vec<Arc<File>> = self
+                .database
+                .files()
+                .filter(|file| reached.contains(&file.id) && Dialect::of(file).is_sharp())
+                .filter(|file| !(file.is_standard_library && file.file_type == FileType::Builtin))
+                .collect();
+            let reached_files: Vec<&Arc<File>> = files.iter().collect();
+            let (errors, _) = self.errors(|issues| issues);
+            let session = self.plugin_registry.has_external_analyzer().then(|| self.external_session());
+            let translations = self.checked_all(
+                &reached_files,
+                &InlineForms::default(),
+                &errors,
+                self.effects(),
+                session.as_ref(),
+                |checked, _, _| translate(checked, &reach, &self.codebase),
+            )?;
+            let errored: HashSet<FileId> = errors.keys().copied().collect();
+            let translations: Vec<Translation> =
+                translations.into_iter().filter_map(Result::ok).chain(self.codex_translations()).collect();
+            let mut refused = refusals(&translations, &errored);
+            for law_file in unchecked {
+                let refusals = refused.remove(&law_file).unwrap_or_default();
+                self.checked_laws.insert(law_file, CheckedLaw::new(refusals, &reach, law_file));
+            }
+        }
+        laws.end();
 
-        Ok(refused)
+        Ok(self
+            .checked_laws
+            .iter()
+            .filter(|(_, checked)| !checked.refusals.is_empty())
+            .map(|(law_file, checked)| (*law_file, checked.refusals.clone()))
+            .collect())
+    }
+
+    /// Forgets each law file's check that the last pass made stale: one whose law file, or a file its laws reached, it
+    /// analyzed again.
+    pub(super) fn forget_checked_laws(&mut self) {
+        let analyzed = &self.analyzed_files;
+        self.checked_laws
+            .retain(|law_file, checked| !analyzed.contains(law_file) && checked.reached.is_disjoint(analyzed));
     }
 
     /// The workspace's own files that state a law, whose laws [`Self::law_refusals`] refuses, and each file those laws
@@ -2619,15 +2707,13 @@ fn is_source(file: &File) -> bool {
 /// It is the hash [`unit::declarations_hash`] gives, which the file's compiled file's header names, and each file that
 /// reads its declarations or bodies names for it beside its stamp. It is all zero, so every file that reads
 /// it keeps its stamp, for a file in `vendor/`, which `composer.lock` stands for, a file outside the workspace, a file
-/// that states an `extern` line, and a file whose signature holds no declaration, as one of an event or a struct: no
-/// signature holds an `extern` line, an event or a struct.
-fn declarations_hash(codebase: &CodebaseMetadata, file: &File) -> [u8; 16] {
-    let states_extern = codebase.externs.values().flatten().any(|line| line.span.file_id == file.id)
-        || codebase.extern_namespaces.iter().any(|line| line.span.file_id == file.id);
+/// in `stating_extern`, the files that state an `extern` line, and a file whose signature holds no declaration, as one
+/// of an event or a struct: no signature holds an `extern` line, an event or a struct.
+fn declarations_hash(codebase: &CodebaseMetadata, file: &File, stating_extern: &HashSet<FileId>) -> [u8; 16] {
     if !Dialect::of(file).is_sharp()
         || !is_source(file)
         || Path::new(String::from_utf8_lossy(&file.name).as_ref()).is_absolute()
-        || states_extern
+        || stating_extern.contains(&file.id)
     {
         return [0; 16];
     }
@@ -4338,6 +4424,32 @@ mod tests {
         assert_eq!(codex(), codex());
     }
 
+    /// A compile of the library after an edit writes the codex a compile of the edited library from scratch writes, so
+    /// a library file added since the last compile is in it with every other.
+    #[test]
+    fn an_incremental_compile_of_the_library_writes_the_codex_a_compile_from_scratch_writes() {
+        let library: Vec<(String, String)> = (0..13)
+            .map(|index| {
+                (
+                    format!("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Part{index}.sharp"),
+                    format!("namespace Sharp;\n\npublic class Part{index}\n{{\n    public static int value() => {index};\n}}\n"),
+                )
+            })
+            .collect();
+        let files: Vec<(&str, &str)> = library.iter().map(|(name, code)| (name.as_str(), code.as_str())).collect();
+        let edited = project(&files);
+        let mut service = analyzed(&project(&files[..12]));
+        service.update_database(edited.read_only());
+        service.analyze_incremental(None).expect("the edit analyzes");
+        let codex = |service: &mut IncrementalAnalysisService| {
+            let codex = service.library_codex(|issues| issues).expect("the library compiles");
+
+            codex.encode("1.2.3", [0; 16]).expect("the codex encodes")
+        };
+
+        assert_eq!(codex(&mut service), codex(&mut analyzed(&edited)));
+    }
+
     /// A library file whose lowering panics fails the library's forms with the internal compiler error, where its forms
     /// would leave unseen. Its errors refuse nothing here, as the hosts' compile's don't, and an `emit` in a project with
     /// no dispatcher, which only a project without the standard library is, is code the bridge doesn't survive.
@@ -5633,8 +5745,21 @@ mod tests {
             let unchanged: Vec<FileId> = files.iter().copied().filter(|file_id| *file_id != edited.id).collect();
             let invalid_files = service.codebase.mark_safe_symbols(&diff, &service.native_symbol_references);
 
-            let skipped = service.files_to_skip(&service.codebase, &unchanged, &invalid_files);
-            for reached in unchanged.iter().filter(|file_id| !skipped.contains(*file_id)) {
+            let codebase = &service.codebase;
+            let reached_files = unchanged.iter().filter(|file_id| {
+                service.database.get(file_id).is_ok_and(|file| invalid_files.contains(&word(file.name.as_ref())))
+                    || codebase.get_file_signature(file_id).is_some_and(|signature| {
+                        declarations(codebase, signature).iter().any(|(class, member)| {
+                            !class.is_empty()
+                                && if member.is_empty() {
+                                    !codebase.safe_symbols.contains(class)
+                                } else {
+                                    !codebase.safe_symbol_members.contains(&(*class, *member))
+                                }
+                        })
+                    })
+            });
+            for reached in reached_files {
                 reached_by.get_mut(&name(reached)).expect("every file is listed").insert(name(&edited.id));
             }
         }

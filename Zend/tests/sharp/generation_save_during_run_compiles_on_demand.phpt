@@ -1,5 +1,7 @@
 --TEST--
 With sharp.compile_command set, every load is checked as it loads: a source saved after the process's first load makes that file stale when it loads, and the request compiles it then and runs the new compile
+--EXTENSIONS--
+zend_test
 --FILE--
 <?php
 require __DIR__ . '/project.inc';

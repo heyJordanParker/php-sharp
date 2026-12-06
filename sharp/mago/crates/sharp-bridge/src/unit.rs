@@ -46,12 +46,12 @@ pub const COMPILED_FOLDER: &str = ".sharp";
 
 /// The folder in [`COMPILED_FOLDER`] that holds each generation under its number.
 ///
-/// Each entry is named by its number in decimal: a link to a root tree of the folder's `trees` folder, or the plain
-/// folder the standard library's package holds.
+/// Each entry is named by its number in decimal: a ref file that names the generation's root tree in the folder's
+/// `objects` store, as a file of `.git/refs` names a commit.
 ///
-/// Each compile writes a new tree for each folder its changed files are in, and publishes the new root tree under the
-/// next number, so no name is ever replaced and a running process keeps the generation it started on. Every reader
-/// reads the generation [`newest_generation`] gives.
+/// Each compile writes the blob of each file that changed and a new tree for each folder on their paths, and publishes
+/// the new root tree under the next number, so no name is ever replaced and a running process keeps the generation it
+/// started on. Every reader reads the generation [`newest_generation`] gives, through `sharp::generation_file`.
 pub const GENERATIONS: &str = "generations";
 
 /// The newest generation of the `.sharp` folder `compiled_folder`: its [`GENERATIONS`] entry with the highest number,
@@ -68,10 +68,6 @@ pub fn newest_generation(compiled_folder: &Path) -> PathBuf {
 
     generations.join(newest.to_string())
 }
-
-/// The file in a generation's root tree that each process reading the generation holds a shared `flock` on, so no compile
-/// deletes the generation while it runs.
-pub const GENERATION_LOCK: &str = "generation.lock";
 
 /// The file in a generation's root tree that lists every input the generation's compiled files record, once each.
 ///
@@ -993,13 +989,11 @@ fn compiled_declarations(generation: &Path, root: &Path, path: &[u8]) -> Result<
     let Some(compiled) = compiled_path(generation, root, &root.join(String::from_utf8_lossy(path).as_ref()))? else {
         return Ok([0; 16]);
     };
-    let bytes = match std::fs::read(&compiled) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok([0; 16]),
-        Err(error) => return Err(DatabaseError::io(IOAction::ReadFile, &compiled, error)),
-    };
+    let relative = compiled.strip_prefix(generation).unwrap_or(&compiled);
+    let bytes = sharp::generation_file(generation, relative)
+        .map_err(|error| DatabaseError::io(IOAction::ReadFile, &compiled, error))?;
 
-    Ok(header(&bytes).map_or([0; 16], |header| header.declarations_hash))
+    Ok(bytes.and_then(|bytes| header(&bytes).ok().map(|header| header.declarations_hash)).unwrap_or([0; 16]))
 }
 
 /// The length of the file `header` describes.

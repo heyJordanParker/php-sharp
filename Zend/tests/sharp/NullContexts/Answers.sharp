@@ -1,0 +1,18 @@
+namespace NullContexts;
+
+public static class Answers
+{
+    public static string besideNull()
+    {
+        Result<Credentials, ParseError> parsed = Result.Ok(new Credentials("id"));
+        return `beside null: ${Answers.credentials(false, parsed)?.clientId ?? "null"}`;
+    }
+
+    private static Credentials? credentials(bool failed, Result<Credentials, ParseError> parsed)
+        => failed ? null : Answers.answered(parsed);
+
+    private static T answered<T>(Result<T, ParseError> parsed) => match (parsed) {
+        Result.Ok(T value) => value,
+        Result.Err(ParseError error) => throw new UnexpectedValueException(error.message),
+    };
+}

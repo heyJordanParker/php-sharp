@@ -1,0 +1,327 @@
+//! The files of a generation of a project's `.sharp` folder, which `mago compile` stores in the folder's `objects` store
+//! as Git stores a commit: each file a blob, each folder a tree, and the generation a ref file under `generations/` that
+//! names its root tree. The engine, the bridge and mago read a generation's files here, and mago and the engine's tests
+//! publish one here, so each is done one way.
+
+use std::collections::BTreeMap;
+use std::collections::HashMap;
+use std::io;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::PoisonError;
+
+use mago_objects::Batch;
+use mago_objects::Kind;
+use mago_objects::ObjectId;
+use mago_objects::Objects;
+use mago_objects::Tree;
+use mago_objects::read_ref;
+use mago_objects::write_ref;
+
+use crate::native::sharp_native_str;
+
+/// The folder of the `.sharp` folder that holds the store of its generations' files.
+pub const OBJECTS: &str = "objects";
+
+/// A generation's store and the blob of each of its files, by its path under the generation, with `/` separators.
+struct Files {
+    objects: Objects,
+    blobs: HashMap<Vec<u8>, ObjectId>,
+}
+
+/// The folder of the `.sharp` folder that holds the ref of each generation under its number.
+const GENERATIONS: &str = "generations";
+
+/// The root tree and the files of the generation the process read last in each `.sharp` folder, by the folder.
+type Read = HashMap<PathBuf, (ObjectId, Arc<Files>)>;
+
+/// The generations the process read. A reader reads the ref each time, since a ref names whichever tree its compile
+/// published, and walks the tree only when the ref names another one, so a process keeps one generation's files per
+/// folder.
+static READ: Mutex<Option<Read>> = Mutex::new(None);
+
+/// The files of the generation whose ref is at `generation`, in the `generations` folder of a `.sharp` folder, or none
+/// while no ref names a tree there.
+fn files(generation: &Path) -> io::Result<Option<Arc<Files>>> {
+    let (Some(root), Some(compiled)) = (
+        read_ref(generation),
+        generation.parent().and_then(Path::parent),
+    ) else {
+        return Ok(None);
+    };
+    if let Some((read, files)) = READ
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_or_insert_default()
+        .get(compiled)
+        && *read == root
+    {
+        return Ok(Some(Arc::clone(files)));
+    }
+    let objects = Objects::at(compiled.join(OBJECTS));
+    let mut blobs = HashMap::new();
+    let mut trees = vec![(Vec::new(), root)];
+    while let Some((folder, tree)) = trees.pop() {
+        for (name, kind, id) in objects.read_tree(tree)?.iter() {
+            let mut path = folder.clone();
+            if !path.is_empty() {
+                path.push(b'/');
+            }
+            path.extend_from_slice(name);
+            match kind {
+                Kind::Blob => {
+                    blobs.insert(path, id);
+                }
+                Kind::Tree => trees.push((path, id)),
+            }
+        }
+    }
+    let files = Arc::new(Files { objects, blobs });
+    READ.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_or_insert_default()
+        .insert(compiled.to_path_buf(), (root, Arc::clone(&files)));
+
+    Ok(Some(files))
+}
+
+/// The bytes of the file at `relative`, a path under the generation whose ref is at `generation`, or none when no ref
+/// names a tree there or its tree holds no such file.
+///
+/// # Errors
+///
+/// Returns the error of reading the generation's store.
+pub fn generation_file(generation: &Path, relative: &Path) -> io::Result<Option<Vec<u8>>> {
+    let Some(files) = files(generation)? else {
+        return Ok(None);
+    };
+    match files.blobs.get(relative.as_os_str().as_encoded_bytes()) {
+        Some(id) => files.objects.read_blob(*id).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// Gives `bytes` the bytes of the file at `relative` under the generation whose ref is at `generation`, as
+/// [`generation_file`] reads them, and returns true, or returns false when there is no such file or the store can't
+/// be read. The caller frees the bytes with `sharp_native_str_free`.
+///
+/// # Safety
+///
+/// `generation` and `relative` point to that many readable bytes, and `bytes` to a writable `sharp_native_str`.
+#[cfg(unix)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_generation_file(
+    generation: sharp_native_str,
+    relative: sharp_native_str,
+    bytes: *mut sharp_native_str,
+) -> bool {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let generation = Path::new(OsStr::from_bytes(unsafe { generation.bytes() }));
+    let relative = Path::new(OsStr::from_bytes(unsafe { relative.bytes() }));
+    match generation_file(generation, relative) {
+        Ok(Some(read)) => {
+            unsafe { bytes.write(read.into()) };
+            true
+        }
+        _ => false,
+    }
+}
+
+/// The ref of the newest generation of the `.sharp` folder `compiled_folder`: the entry of its `generations` folder with
+/// the highest number, or the first while it holds none.
+fn newest_generation(compiled_folder: &Path) -> PathBuf {
+    let generations = compiled_folder.join(GENERATIONS);
+    let newest = std::fs::read_dir(&generations)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u64>().ok())
+        .max()
+        .unwrap_or(1);
+
+    generations.join(newest.to_string())
+}
+
+/// The changes to a folder of a generation being published: the new blob of each file, or none where the file goes,
+/// and the changes to each folder in it, by the bytes of its name.
+#[derive(Default)]
+struct Changes {
+    files: BTreeMap<Vec<u8>, Option<ObjectId>>,
+    folders: BTreeMap<Vec<u8>, Changes>,
+}
+
+/// Writes through `batch` the tree `previous`, or an empty one, with `changes` made to it, and gives its ID, or none
+/// when it names nothing. It reads from `objects` only the trees of the folders a change reaches, and every other
+/// folder keeps its tree's ID, as Git's cache tree keeps the tree of each folder none of whose files changed.
+fn edit_tree(
+    objects: &Objects,
+    batch: &Batch<'_>,
+    previous: Option<ObjectId>,
+    changes: Changes,
+) -> io::Result<Option<ObjectId>> {
+    let mut tree = match previous {
+        Some(id) => objects.read_tree(id)?,
+        None => Tree::new(),
+    };
+    for (name, blob) in changes.files {
+        match blob {
+            Some(id) => tree.insert(name, Kind::Blob, id),
+            None => tree.remove(&name),
+        }
+    }
+    for (name, inner) in changes.folders {
+        let held = tree
+            .get(&name)
+            .and_then(|(kind, id)| (kind == Kind::Tree).then_some(id));
+        match edit_tree(objects, batch, held, inner)? {
+            Some(id) => tree.insert(name, Kind::Tree, id),
+            None => tree.remove(&name),
+        }
+    }
+    if tree.is_empty() {
+        return Ok(None);
+    }
+
+    batch.write_tree(&tree).map(Some)
+}
+
+/// Publishes a generation of the `.sharp` folder `compiled_folder`, whose store is `objects`, made from the root tree
+/// `previous`, or from no file, with `changes` made to it: the bytes of each path under the generation, with `/`
+/// separators, with the blob `batch` wrote or the store holds, or with none where the file goes. Writes the tree of each folder a change reaches through
+/// `batch`, puts the batch's pack in the store, then writes the root tree's ref in the `generations` folder, numbered
+/// one past the newest, which replaces no name, so a process that is running keeps reading the generation it started
+/// on. Gives the new ref's path.
+///
+/// # Errors
+///
+/// Returns the error of reading a tree, of writing a tree, the pack or the ref.
+pub fn publish_generation(
+    objects: &Objects,
+    batch: Batch<'_>,
+    compiled_folder: &Path,
+    previous: Option<ObjectId>,
+    changes: impl IntoIterator<Item = (Vec<u8>, Option<ObjectId>)>,
+) -> io::Result<PathBuf> {
+    let mut root = Changes::default();
+    for (path, blob) in changes {
+        let mut folder = &mut root;
+        let mut parts: Vec<&[u8]> = path.split(|&byte| byte == b'/').collect();
+        let name = parts.pop().unwrap_or_default().to_vec();
+        for part in parts {
+            folder = folder.folders.entry(part.to_vec()).or_default();
+        }
+        folder.files.insert(name, blob);
+    }
+    let tree = match edit_tree(objects, &batch, previous, root)? {
+        Some(tree) => tree,
+        None => batch.write_tree(&Tree::new())?,
+    };
+    batch.finish()?;
+    let newest = newest_generation(compiled_folder);
+    let number = newest
+        .file_name()
+        .and_then(|name| name.to_str()?.parse::<u64>().ok())
+        .unwrap_or(1);
+    let published = if newest.symlink_metadata().is_ok() {
+        newest.with_file_name((number + 1).to_string())
+    } else {
+        newest
+    };
+    std::fs::create_dir_all(compiled_folder.join(GENERATIONS))?;
+    write_ref(&published, tree)?;
+
+    Ok(published)
+}
+
+/// Publishes a generation of the `.sharp` folder `compiled_folder` from its newest one, with the file at `relative`
+/// holding `bytes`, or with no file there when `bytes` is none.
+fn replace_generation_file(
+    compiled_folder: &Path,
+    relative: &Path,
+    bytes: Option<&[u8]>,
+) -> io::Result<()> {
+    let previous = read_ref(&newest_generation(compiled_folder));
+    let objects = Objects::at(compiled_folder.join(OBJECTS));
+    let batch = objects.batch()?;
+    let blob = match bytes {
+        Some(bytes) => Some(batch.write_blob(bytes)?),
+        None => None,
+    };
+    publish_generation(
+        &objects,
+        batch,
+        compiled_folder,
+        previous,
+        [(relative.as_os_str().as_encoded_bytes().to_vec(), blob)],
+    )?;
+
+    Ok(())
+}
+
+/// The `.sharp` folder of the project at `root`, of that many bytes, and `relative`'s path.
+///
+/// # Safety
+///
+/// `root` and `relative` point to that many readable bytes.
+#[cfg(unix)]
+unsafe fn project_paths(root: sharp_native_str, relative: sharp_native_str) -> (PathBuf, PathBuf) {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    (
+        Path::new(OsStr::from_bytes(unsafe { root.bytes() })).join(".sharp"),
+        Path::new(OsStr::from_bytes(unsafe { relative.bytes() })).to_path_buf(),
+    )
+}
+
+/// Gives `bytes` the bytes of the file at `relative` under the newest generation of the project at `root`, as
+/// [`generation_file`] reads them, and returns true, or returns false when there is no such file. The engine's tests
+/// read a generation through it. The caller frees the bytes with `sharp_native_str_free`.
+///
+/// # Safety
+///
+/// `root` and `relative` point to that many readable bytes, and `bytes` to a writable `sharp_native_str`.
+#[cfg(unix)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_generation_read(
+    root: sharp_native_str,
+    relative: sharp_native_str,
+    bytes: *mut sharp_native_str,
+) -> bool {
+    let (compiled_folder, relative) = unsafe { project_paths(root, relative) };
+    match generation_file(&newest_generation(&compiled_folder), &relative) {
+        Ok(Some(read)) => {
+            unsafe { bytes.write(read.into()) };
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Publishes a generation of the project at `root` from its newest one, with the file at `relative` holding `bytes`, or
+/// with no file there when `remove`, as [`publish_generation`] publishes one, and returns whether it did. The engine's
+/// tests rewrite a generation through it.
+///
+/// # Safety
+///
+/// `root`, `relative` and `bytes` point to that many readable bytes.
+#[cfg(unix)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_generation_write(
+    root: sharp_native_str,
+    relative: sharp_native_str,
+    bytes: sharp_native_str,
+    remove: bool,
+) -> bool {
+    let (compiled_folder, relative) = unsafe { project_paths(root, relative) };
+    let bytes = if remove {
+        None
+    } else {
+        Some(unsafe { bytes.bytes() })
+    };
+
+    replace_generation_file(&compiled_folder, &relative, bytes).is_ok()
+}

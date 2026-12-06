@@ -6530,12 +6530,7 @@ fn an_enum_declares_type_parameters_without_a_backing_type() {
             "enum Outcome<T, TFailure : Failure>\n{\n    case Done(T value);\n    case Failed(TFailure failure);\n    case Waiting;\n}\n",
             None,
         ),
-        (
-            "enum Covariant<out T>\n{\n    case Some(T value);\n}\n",
-            Some(
-                "3:16 An enum's type parameter takes no `out`: only a class or an interface declares variance, so remove it.",
-            ),
-        ),
+        ("enum Covariant<out T>\n{\n    case Some(T value);\n}\n", None),
         (
             "enum Backed<T> : string\n{\n    case Pro = \"pro\";\n}\n",
             Some("3:12 A backed enum declares no type parameters."),
@@ -7578,7 +7573,7 @@ fn a_class_main_is_public_and_takes_nothing_and_returns_void_an_exit_code_or_a_r
     let text = "namespace App.Console;\n\nclass Import\n{\n    public string main() => \"done\";\n}\n";
     let hidden = "namespace App.Console;\n\nclass Import\n{\n    private void main() { }\n}\n";
     let shared = "namespace App.Console;\n\nclass Import\n{\n    public static void main() { }\n}\n";
-    let refusal = "A class's `main` runs it as a program: declare it `public void main()`, `public ExitCode main()` or `public Result<ExitCode, TError> main()`.";
+    let refusal = "A class's `main` runs it as a program: declare it `public void main()`, `public ExitCode main()`, `public Result<ExitCode, TError> main()`, or, for php-http, `public void main(HttpContext context)`.";
 
     assert_eq!(issues(exits), Vec::<String>::new());
     assert_eq!(issues(results), Vec::<String>::new());
@@ -7589,6 +7584,20 @@ fn a_class_main_is_public_and_takes_nothing_and_returns_void_an_exit_code_or_a_r
     assert_eq!(issues(text), [format!("5:19 {refusal}")]);
     assert_eq!(issues(hidden), [format!("5:18 {refusal}")]);
     assert_eq!(issues(shared), [format!("5:24 {refusal}")]);
+}
+
+/// Spec section 27: a web front controller's `main` takes the request's `HttpContext`, and nothing else, so
+/// `public void main(HttpContext context)` runs under php-http, and a `main` that takes anything more or else is refused.
+#[test]
+fn a_web_front_controllers_main_takes_only_an_http_context() {
+    let web = "namespace App.Http;\n\nimport Sharp.Net.HttpContext;\n\nclass Front\n{\n    public void main(HttpContext context) { }\n}\n";
+    let printing = "namespace App.Http;\n\nimport Sharp.IO.Console;\nimport Sharp.Net.HttpContext;\n\nclass Front\n{\n    public void main(HttpContext context, Console console) { }\n}\n";
+    let code = "namespace App.Http;\n\nclass Front\n{\n    public void main(int code) { }\n}\n";
+    let refusal = "A class's `main` runs it as a program: declare it `public void main()`, `public ExitCode main()`, `public Result<ExitCode, TError> main()`, or, for php-http, `public void main(HttpContext context)`.";
+
+    assert_eq!(issues(web), Vec::<String>::new());
+    assert_eq!(issues(printing), [format!("8:17 {refusal}")]);
+    assert_eq!(issues(code), [format!("5:17 {refusal}")]);
 }
 
 /// Spec section 27: a `#!` line runs a `.sharp` file as a program from a shell, which reads only the file's first line.

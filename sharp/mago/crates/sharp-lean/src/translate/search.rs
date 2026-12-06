@@ -16,6 +16,7 @@ use mago_codex::ttype::union::TUnion;
 use mago_span::Span;
 use mago_syntax::cst::Law as LawNode;
 use mago_syntax::dialect::Dialect;
+use mago_word::Word;
 use mago_word::word;
 
 use crate::reach::Reach;
@@ -39,14 +40,14 @@ const VALUES: usize = 9;
 
 impl Translator<'_, '_> {
     /// Declares `<law>.«$claim»`, as [`Self::claim_definition`] gives it, which a machine's invariant states.
-    pub(super) fn claim(&mut self, full: &[u8], lean: &str, short: &str, law: &LawNode) {
+    pub(super) fn claim(&mut self, full: Word, lean: &str, short: &str, law: &LawNode) {
         let claim = self.claim_definition(full, lean, short, law);
         self.translation.declarations.push(claim);
     }
 
     /// `<law>.«$claim»`, the claim of `law` of the class-like `full`: whether it holds of its parameters' values,
     /// computing ints exactly, as a law's claim does. A value its `when` condition is false of holds it.
-    fn claim_definition(&self, full: &[u8], lean: &str, short: &str, law: &LawNode) -> Declaration {
+    fn claim_definition(&self, full: Word, lean: &str, short: &str, law: &LawNode) -> Declaration {
         let place = format!("{short}.{}", String::from_utf8_lossy(law.name.value));
         let mut lines = Vec::new();
         let (mut uses, mut unmodeled) = (Vec::new(), Vec::new());
@@ -80,7 +81,7 @@ impl Translator<'_, '_> {
     /// takes its first candidate value alone once the lists of values before it number more than [`LIMIT`] with its
     /// others. None for a law without parameters, whose claim takes no value, and for one with a parameter whose type
     /// has no candidate value.
-    pub(super) fn breaking(&self, full: &[u8], lean: &str, short: &str, law: &LawNode) -> Option<Breaking> {
+    pub(super) fn breaking(&self, full: Word, lean: &str, short: &str, law: &LawNode) -> Option<Breaking> {
         if law.parameter_list.parameters.is_empty() {
             return None;
         }
@@ -195,11 +196,9 @@ impl Candidates<'_, '_, '_> {
                     written: format!("\"{}\"", String::from_utf8_lossy(string)),
                 })
                 .to_vec(),
-            TAtomic::Object(TObject::Enum(r#enum)) => self.cases(r#enum.name.as_bytes(), None, depth),
-            TAtomic::Object(TObject::Named(named)) => self.objects(named.name.as_bytes(), depth),
-            TAtomic::Reference(TReference::Symbol { name, parameters: None, .. }) => {
-                self.objects(name.as_bytes(), depth)
-            }
+            TAtomic::Object(TObject::Enum(r#enum)) => self.cases(r#enum.name, None, depth),
+            TAtomic::Object(TObject::Named(named)) => self.objects(named.name, depth),
+            TAtomic::Reference(TReference::Symbol { name, parameters: None, .. }) => self.objects(*name, depth),
             TAtomic::Array(TArray::List(list)) => self.lists(&list.element_type, depth),
             TAtomic::Array(TArray::Keyed(_)) => {
                 vec![Candidate { term: "(pure Sharp.Map.empty)".to_owned(), written: "[:]".to_owned() }]
@@ -218,10 +217,11 @@ impl Candidates<'_, '_, '_> {
 
     /// The candidate values of the class-like `class`: the one case of an enum a case's class is, spec section 20, each
     /// case of an enum, each implementer of a sealed interface, and else one value of the class `new` builds.
-    fn objects(&mut self, class: &[u8], depth: usize) -> Vec<Candidate> {
+    fn objects(&mut self, class: Word, depth: usize) -> Vec<Candidate> {
         let reach = self.reach;
-        if let Some(at) = class.iter().rposition(|&byte| byte == b'\\') {
-            let (r#enum, case) = (&class[..at], &class[at + 1..]);
+        let bytes = class.as_bytes();
+        if let Some(at) = bytes.iter().rposition(|&byte| byte == b'\\') {
+            let (r#enum, case) = (word(&bytes[..at]), &bytes[at + 1..]);
             if reach.cases(r#enum).iter().any(|known| known.as_bytes() == case) {
                 return self.cases(r#enum, Some(case), depth);
             }
@@ -230,7 +230,7 @@ impl Candidates<'_, '_, '_> {
             return self.cases(class, None, depth);
         }
         if let Some(implementers) = reach.implementers(class) {
-            return implementers.iter().flat_map(|implementer| self.built(implementer.as_bytes(), depth)).collect();
+            return implementers.iter().flat_map(|implementer| self.built(*implementer, depth)).collect();
         }
 
         self.built(class, depth)
@@ -241,16 +241,16 @@ impl Candidates<'_, '_, '_> {
     /// runs as a class, so its fields build one class deeper, as [`Candidates::built`] builds a class's. Past `depth`
     /// only a case whose fields hold no class or enum is built, as `Shape.Circle(0)` is, since it builds no class. A
     /// case whose field has no candidate value is left out.
-    fn cases(&mut self, r#enum: &[u8], only: Option<&[u8]>, depth: usize) -> Vec<Candidate> {
+    fn cases(&mut self, r#enum: Word, only: Option<&[u8]>, depth: usize) -> Vec<Candidate> {
         let reach = self.reach;
         let lean = self.body.class_type(self.span, r#enum);
-        let name = reach.class(r#enum).map_or_else(|| word(r#enum), |reached| reached.name);
+        let name = reach.class(r#enum).map_or(r#enum, |reached| reached.name);
         let short = names::short_name(name.as_bytes());
         let mut values = Vec::new();
         for case in reach.cases(r#enum).iter().filter(|case| only.is_none_or(|only| case.as_bytes() == only)) {
             let constructor = names::member(&lean, case.as_bytes());
             let written = format!("{short}.{case}");
-            let Some(class) = self.body.checked.types().enum_case_class(word(r#enum), *case) else {
+            let Some(class) = self.body.checked.types().enum_case_class(r#enum, *case) else {
                 values.push(Candidate { term: format!("(pure {constructor})"), written });
                 continue;
             };
@@ -271,12 +271,12 @@ impl Candidates<'_, '_, '_> {
     /// [`Candidates::applied`] gives, as values of the sealed interface it implements when it implements one:
     /// `new Account(0)`. None for a class `new` cannot build, one past `depth`, and one whose constructor takes a value
     /// of no candidate.
-    fn built(&mut self, class: &[u8], depth: usize) -> Vec<Candidate> {
+    fn built(&mut self, class: Word, depth: usize) -> Vec<Candidate> {
         let Some(constructor) = self.body.constructor(class).filter(|_| depth > 0) else {
             return Vec::new();
         };
-        let parameters = self.body.checked.types().constructor_parameters(word(class));
-        let name = self.reach.class(class).map_or_else(|| word(class), |reached| reached.name);
+        let parameters = self.body.checked.types().constructor_parameters(class);
+        let name = self.reach.class(class).map_or(class, |reached| reached.name);
         let written = format!("new {}", names::short_name(name.as_bytes()));
         let mut values = self.applied(parameters, depth - 1, &constructor, true, &written);
         if let Some((_, held)) = self.body.sealed(self.span, class) {

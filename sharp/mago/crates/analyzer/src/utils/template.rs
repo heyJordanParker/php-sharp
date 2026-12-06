@@ -56,6 +56,7 @@ use mago_word::word;
 
 use crate::code::IssueCode;
 use crate::context::Context;
+use crate::statement::class_like::r#struct::data_enum;
 use crate::utils::expression::is_this;
 use crate::utils::names::display_sharp_type;
 
@@ -269,9 +270,9 @@ pub(crate) struct TemplateUse {
 /// Every use of a type parameter of `class` by a member it declares or by its header, one per member and type
 /// parameter. A method's parameters take their types in and its return type hands its type out, a property hands its
 /// type out and takes it in when another class can write it, and the header hands its type arguments out, as C# and
-/// Kotlin check a base type's. Private members and the constructors, main and named, are exempt, as Kotlin exempts its
-/// primary and secondary constructors, and so is the generated `parse`, and a private member that breaks a marker is
-/// reachable only through `this`, which `check_private_method_reach` and `check_private_property_reach` check where it
+/// Kotlin check a base type's. Private members, the constructors, main and named, and an enum case's payload are exempt,
+/// as Kotlin exempts its primary and secondary constructors, and so is the generated `parse`, and a private member that
+/// breaks a marker is reachable only through `this`, which `check_private_method_reach` and `check_private_property_reach` check where it
 /// is reached. A header entry stands at its span in `header_spans`, by its parent's key, or at the class's name without
 /// one.
 pub(crate) fn find_template_uses(
@@ -310,9 +311,11 @@ pub(crate) fn find_template_uses(
         let Some(method) = codebase.get_method(class.name, *method_name) else {
             unreachable!("a class lists only the methods it declares");
         };
-        // The `parse` the codex writes spans the whole type and creates it, as a constructor does.
+        // The `parse` the codex writes spans the whole type and creates it, as a constructor does, and so does an enum
+        // case's payload.
         if method.method_metadata.as_ref().is_some_and(|metadata| metadata.is_constructor)
             || method.flags.is_named_constructor()
+            || is_case_factory(codebase, class, method)
             || method.span == class.span
             || is_private_method(method)
         {
@@ -343,6 +346,16 @@ pub(crate) fn find_template_uses(
     }
 
     template_uses
+}
+
+/// Whether `method` is the static method of the enum `class` that builds one of its cases, as `Result.Ok(value)`: the
+/// case is a class of the method's name inside the enum, which extends it.
+fn is_case_factory(codebase: &CodebaseMetadata, class: &ClassLikeMetadata, method: &FunctionLikeMetadata) -> bool {
+    let case = word([class.original_name.as_bytes(), b"\\", method.original_name.as_bytes()].concat());
+
+    codebase
+        .get_class_like(case)
+        .is_some_and(|case| case.flags.is_enum_case_class() && case.direct_parent_class == Some(class.name))
 }
 
 /// The marker, `out` or `in`, of the type parameter `template` of `class` that a use at `position` breaks, spec
@@ -571,13 +584,14 @@ fn find_atomic_template_positions(
     }
 }
 
-/// Rewrites `issue`, reported with `code` for `input` where `expected` is required, when invariance blocks the
+/// Rewrites `issue`, reported with `code` for `input` where `expected` is required, when a type argument blocks the
 /// substitution in a PHP# file: `C<A>`, or a class whose header names `C<A>`, given where `C<B>` is expected, `C` a PHP#
-/// class, and every type argument that differs belongs to an invariant type parameter, however many differ and whether
-/// or not one holds the other. `List<A>` given where `List<B>` is expected is blocked the same way. The
-/// value is then of another type, not a wider one, so the issue becomes `invalid`, with spec section 11.1's message and
-/// note. When one type argument differs and its `out` (`A` within `B`) or `in` (`B` within `A`) would accept it, the
-/// help names the marker by where `C` uses the type parameter, unless that marker allows only the opposite
+/// class, and a type argument that differs is one its type parameter's variance refuses: an invariant one whatever `A`
+/// and `B` are, and, when `C` is an enum, an `out` one unless `B` holds `A` and an `in` one unless `A` holds `B`.
+/// `List<A>` given where `List<B>` is expected is blocked the same way. The value is then of another type, not a wider
+/// one, so the issue becomes `invalid`, with spec section 11.1's message, and its note when every blocked type parameter
+/// is invariant. When one type argument differs and its `out` (`A` within `B`) or `in` (`B` within `A`) would accept
+/// it, the help names the marker by where `C` uses the type parameter, unless that marker allows only the opposite
 /// substitution, as `out` lets `C<B>` take a `C<A>` but never the other way. Where `C` is a plain PHP class, which
 /// takes no `out` or `in`, the issue keeps its code and message, and a note names each type argument that differs, as
 /// each side holds it.
@@ -689,8 +703,21 @@ pub(crate) fn explain_blocked_substitution(
             continue;
         }
 
-        if !class.template_variance.get(index).is_none_or(Variance::is_invariant) {
-            return unchanged(issue);
+        let variance = class.template_variance.get(index);
+        if !variance.is_none_or(Variance::is_invariant) {
+            // A variant type argument the substitution keeps passes, and one it breaks blocks an enum's case, which is
+            // one value of the enum, as it blocks an invariant one. A variant class keeps its own issue.
+            let allowed = match variance {
+                Some(Variance::Covariant) => widens,
+                Some(Variance::Contravariant) => narrows,
+                _ => unreachable!("a variance that is not invariant is `out` or `in`"),
+            };
+            if allowed {
+                continue;
+            }
+            if !class.kind.is_enum() && data_enum(codebase, class).is_none() {
+                return unchanged(issue);
+            }
         }
 
         blocked.push((index, widens, narrows));
@@ -728,9 +755,16 @@ pub(crate) fn explain_blocked_substitution(
             annotation.message = Some(format!("This has type `{given}`."));
         }
     }
-    issue.notes =
-        vec!["A type parameter without `out` or `in` is invariant, so neither substitution is allowed.".to_owned()];
-    issue.help = blocked_marker_help(context, class, &blocked);
+    let invariant =
+        blocked.iter().all(|&(index, ..)| class.template_variance.get(index).is_none_or(Variance::is_invariant));
+    if invariant {
+        issue.notes =
+            vec!["A type parameter without `out` or `in` is invariant, so neither substitution is allowed.".to_owned()];
+        issue.help = blocked_marker_help(context, class, &blocked);
+    } else {
+        issue.notes = Vec::new();
+        issue.help = None;
+    }
 
     (invalid, issue)
 }

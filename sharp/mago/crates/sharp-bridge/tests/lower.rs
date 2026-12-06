@@ -24952,8 +24952,11 @@ fn null_coalescing_assignment_is_assign_coalesce() {
 }
 
 /// ```php
-/// return $base?->total($extra)?->value->cents;
+/// return (${'nullsafe#1'} = $base?->total($extra)) === null ? null : ${'nullsafe#1'}->value->cents;
 /// ```
+///
+/// Spec section 14.4: a null-safe link with a link after it tests its receiver around the whole rest of the chain, and
+/// a null-safe link that ends its chain is PHP's `?->`.
 #[test]
 fn null_safe_calls_and_reads_are_nullsafe_kinds() {
     assert_eq!(
@@ -24965,17 +24968,26 @@ fn null_safe_calls_and_reads_are_nullsafe_kinds() {
         indoc! {r#"
             STMT_LIST
               RETURN
-                PROP
-                  NULLSAFE_PROP
-                    NULLSAFE_METHOD_CALL
+                CONDITIONAL [1]
+                  BINARY_OP [16]
+                    ASSIGN
                       VAR
-                        ZVAL "base"
-                      ZVAL "total"
-                      ARG_LIST
+                        ZVAL "nullsafe#1"
+                      NULLSAFE_METHOD_CALL
                         VAR
-                          ZVAL "extra"
-                    ZVAL "value"
-                  ZVAL "cents"
+                          ZVAL "base"
+                        ZVAL "total"
+                        ARG_LIST
+                          VAR
+                            ZVAL "extra"
+                    ZVAL null
+                  ZVAL null
+                  PROP
+                    PROP
+                      VAR
+                        ZVAL "nullsafe#1"
+                      ZVAL "value"
+                    ZVAL "cents"
         "#}
     );
 }
@@ -36611,7 +36623,7 @@ fn a_static_member_read_in_an_enum_case_value_is_an_error() {
 const RESULTS: [(&str, &str); 3] = [
     (
         "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Result.sharp",
-        "namespace Sharp;\n\npublic enum Result<T, TError : Error>\n{\n    case Ok(T value);\n    case Err(TError error);\n}\n",
+        "namespace Sharp;\n\npublic enum Result<out T, out TError : Error>\n{\n    case Ok(T value);\n    case Err(TError error);\n}\n",
     ),
     (
         "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Error.sharp",

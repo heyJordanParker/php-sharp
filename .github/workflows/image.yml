@@ -16,8 +16,10 @@ jobs:
   # image by digest, with BuildKit's provenance and SBOM attestations, and a release's PUBLISH tags the two as one.
   # BuildKit, its SBOM scanner and the bases are base-images.yml's copies in ghcr.io at pinned digests, pulled after the
   # login, so no pull is an anonymous Docker Hub pull (#86). The engine changes PHP's internal structures, so an
-  # extension can stop building or loading: the image builds every extension it ships, and the job calls into each one
-  # from the pushed image, as an app runs them. A pull request's run never calls it: on pull request run 45702817618 its
+  # extension can stop building or loading: the image builds every extension it ships but the four pinned third-party
+  # ones, igbinary, imagick, phpredis and excimer, which it takes from the image of the last run with the same engine
+  # headers, configure options and Dockerfiles, the inputs that can break them, and the job calls into each one from the
+  # pushed image, as an app runs them (#1955). A pull request's run never calls it: on pull request run 45702817618 its
   # two jobs took 30 of the push's 105 job-minutes, and every open pull request's held hosted runners the staging run
   # waited for (#899). The two platforms build at once, since a run ends with its slowest job: each took 12 to 13
   # minutes on the pushes of pull requests #351 and #352.
@@ -84,6 +86,41 @@ jobs:
               sharp/docker/tools
             echo "TOOLS=oci-layout://$RUNNER_TEMP/tools" >> "$GITHUB_ENV"
           fi
+      # The Dockerfile's extensions stage, the four pinned third-party extensions and the Debian packages they link, is
+      # the image pushed under a hash of what can change them: every tracked header of the engine, the configure options,
+      # the two Dockerfiles that build them, which pin their sources, install-php-extensions and the base images, and the
+      # platform, hashed as sharp/bin/build hashes its inputs. A hash
+      # with no image yet builds and pushes it here, with the build's arguments, so the image build after it reuses
+      # php-base from the job's builder (#1955).
+      - name: Take or build the extensions image for the extensions stage
+        run: |
+          fingerprint=$( {
+            git ls-files -z -- 'Zend/*.h' 'main/*.h' 'TSRM/*.h' 'ext/*.h' 'sapi/embed/*.h' | xargs -0 git hash-object --
+            git hash-object sharp/docker/runtime/configure-options sharp/docker/runtime/runtime.Dockerfile sharp/docker/tools/Dockerfile
+            echo "$PLATFORM"
+          } | git hash-object --stdin)
+          image="ghcr.io/heyjordanparker/php-sharp-extensions:$fingerprint"
+          if docker buildx imagetools inspect --format '{{json .Image}}' "$image" \
+            | jq -e --arg architecture "${PLATFORM#linux/}" '.architecture == $architecture' > /dev/null; then
+            echo "Took $image for ${PLATFORM#linux/}."
+          else
+            echo "$image has no ${PLATFORM#linux/} image, so the job builds it."
+            MAGO_RELEASE=$(git log -1 --format='%(trailers:key=Version,valueonly)' "$GITHUB_SHA")
+            sharp/bin/network docker buildx build \
+              --file sharp/docker/runtime/runtime.Dockerfile \
+              --target extensions \
+              --platform "$PLATFORM" \
+              --build-arg REGISTRY=ghcr.io/heyjordanparker \
+              ${MAGO_RELEASE:+--build-arg "MAGO_RELEASE=$MAGO_RELEASE"} \
+              --build-arg "SHARP_SOURCE_COMMIT=$GITHUB_SHA" \
+              --build-arg SOURCE_DATE_EPOCH=0 \
+              --build-context "tools=$TOOLS" \
+              --provenance false \
+              --output "type=image,name=$image,push=true,compression=zstd,force-compression=true,rewrite-timestamp=true" \
+              .
+            echo "Built and pushed $image for ${PLATFORM#linux/}."
+          fi
+          echo "EXTENSIONS_IMAGE=docker-image://$image" >> "$GITHUB_ENV"
       # The build's context is the job's checkout, which actions/checkout fetched at the commit's SHA, so a ref moved
       # after the push builds nothing else. BuildKit's own fetch of that commit from GitHub took 188 s on run
       # 45088111311's amd64 job, where the checkout took 8 s. Each build runs through sharp/bin/network, so a registry or
@@ -109,6 +146,7 @@ jobs:
             --build-arg "SHARP_SOURCE_COMMIT=$GITHUB_SHA" \
             --build-arg SOURCE_DATE_EPOCH=0 \
             --build-context "tools=$TOOLS" \
+            --build-context "extensions=$EXTENSIONS_IMAGE" \
             --provenance "mode=max,builder-id=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT" \
             --sbom "$SBOM" \
             --output type=image,name=ghcr.io/heyjordanparker/php-sharp,push-by-digest=true,name-canonical=true,push=true,compression=zstd,force-compression=true,rewrite-timestamp=true \

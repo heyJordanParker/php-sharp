@@ -57,13 +57,17 @@ extern PHP_JSON_API zend_class_entry *php_json_exception_ce;
 #include "sharp_native.h"
 #include "sharp_version.h"
 
+/* Gives bytes the file at relative under the generation whose ref is at the path generation, read from the compiled
+ * folder's store, and returns true, or returns false when there is no such file: ext/sharp's Rust crate, which mago and
+ * the bridge read a generation through too. */
+bool sharp_generation_file(sharp_native_str generation, sharp_native_str relative, sharp_native_str *bytes);
+
 #define SHARP_COMPILED_FOLDER ".sharp"
-/* The folder in the compiled folder that holds each generation under its number, each compile's under a new one, and
- * every compiled file is read from the highest: the bridge's unit::GENERATIONS. */
+/* The folder in the compiled folder that holds the ref of each generation under its number, each compile's under a new
+ * one, and every compiled file is read from the highest: the bridge's unit::GENERATIONS. A ref is a file that names the
+ * generation's root tree in the compiled folder's store, which each process reading the generation holds a shared flock
+ * on, so no compile deletes it meanwhile. */
 #define SHARP_GENERATIONS "generations"
-/* The file of a generation each process reading it holds a shared flock on, so no compile deletes the generation
- * meanwhile: the bridge's unit::GENERATION_LOCK. */
-#define SHARP_GENERATION_LOCK "generation.lock"
 /* The file of a generation that lists every input its compiled files record, once each, as a compiled file with no
  * tree lists its own: the bridge's unit::GENERATION_INPUTS. */
 #define SHARP_GENERATION_INPUTS "generation.inputs"
@@ -597,11 +601,11 @@ typedef enum {
 	SHARP_GENERATION_UNLISTED,
 } sharp_generation_verdict;
 
-/* A generation of a project's .sharp folder, which mago compile writes once and never changes: its folder, the
- * descriptor of its lock file while a request of the process reads it, else -1, how many requests do, and whether every
- * input its compiled files record was current when the process first checked it. */
+/* A generation of a project's .sharp folder, which mago compile writes once and never changes: the path of its ref, the
+ * descriptor of the ref under its shared lock while a request of the process reads it, else -1, how many requests do,
+ * and whether every input its compiled files record was current when the process first checked it. */
 typedef struct {
-	zend_string *folder;
+	zend_string *ref;
 	int lock;
 	uint32_t readers;
 	sharp_generation_verdict verdict;
@@ -632,17 +636,14 @@ static void sharp_generation_free(zval *entry)
 	if (generation->lock >= 0) {
 		close(generation->lock);
 	}
-	zend_string_release(generation->folder);
+	zend_string_release(generation->ref);
 	pefree(generation, true);
 }
 
-/* The descriptor of the lock file of the generation in folder, under its shared lock, or -1 when the generation is gone,
- * as a compile deletes one whose exclusive lock it gets: the file the descriptor locks must still be the one at its
- * path. */
-static int sharp_lock_generation(const zend_string *folder)
+/* The descriptor of the ref of the generation at path, under its shared lock, or -1 when the generation is gone, as a
+ * compile deletes a ref whose exclusive lock it gets: the file the descriptor locks must still be the one at its path. */
+static int sharp_lock_generation(const zend_string *path)
 {
-	zend_string *path = zend_string_concat3(ZSTR_VAL(folder), ZSTR_LEN(folder), "/", 1, SHARP_GENERATION_LOCK,
-		sizeof(SHARP_GENERATION_LOCK) - 1);
 	int fd = open(ZSTR_VAL(path), O_RDONLY | O_CLOEXEC);
 	zend_stat_t held, there;
 
@@ -657,45 +658,45 @@ static int sharp_lock_generation(const zend_string *folder)
 		close(fd);
 		fd = -1;
 	}
-	zend_string_release(path);
 
 	return fd;
 }
 
-/* The generation the process reads from the folder of length bytes, added unchecked the first time, under
+/* The generation the process reads through the ref at the path of length bytes, added unchecked the first time, under
  * SHARP_GENERATIONS_LOCK. */
-static sharp_generation *sharp_generation_at(const char *folder, size_t length)
+static sharp_generation *sharp_generation_at(const char *ref, size_t length)
 {
-	sharp_generation *generation = zend_hash_str_find_ptr(&sharp_generations, folder, length);
+	sharp_generation *generation = zend_hash_str_find_ptr(&sharp_generations, ref, length);
 
 	if (!generation) {
 		generation = pemalloc(sizeof(*generation), true);
-		generation->folder = zend_string_init(folder, length, true);
+		generation->ref = zend_string_init(ref, length, true);
 		generation->lock = -1;
 		generation->readers = 0;
 		generation->verdict = SHARP_GENERATION_UNCHECKED;
-		zend_hash_str_add_new_ptr(&sharp_generations, folder, length, generation);
+		zend_hash_str_add_new_ptr(&sharp_generations, ref, length, generation);
 	}
 
 	return generation;
 }
 
-ZEND_API void sharp_trust_generation(const char *folder, size_t length)
+ZEND_API void sharp_trust_generation(const char *ref, size_t length)
 {
 	SHARP_GENERATIONS_LOCK();
-	sharp_generation_at(folder, length)->verdict = SHARP_GENERATION_CURRENT;
+	sharp_generation_at(ref, length)->verdict = SHARP_GENERATION_CURRENT;
 	SHARP_GENERATIONS_UNLOCK();
 }
 
-/* The generation the process reads from folder, its lock held for one more request, or NULL when it is gone. */
-static sharp_generation *sharp_hold_generation(const zend_string *folder)
+/* The generation the process reads through the ref at path, its lock held for one more request, or NULL when it is
+ * gone. */
+static sharp_generation *sharp_hold_generation(const zend_string *ref)
 {
 	sharp_generation *generation;
 
 	SHARP_GENERATIONS_LOCK();
-	generation = sharp_generation_at(ZSTR_VAL(folder), ZSTR_LEN(folder));
+	generation = sharp_generation_at(ZSTR_VAL(ref), ZSTR_LEN(ref));
 	if (generation->lock < 0) {
-		generation->lock = sharp_lock_generation(folder);
+		generation->lock = sharp_lock_generation(ref);
 	}
 	if (generation->lock >= 0) {
 		generation->readers++;
@@ -718,8 +719,8 @@ static void sharp_let_generation_go(sharp_generation *generation)
 	SHARP_GENERATIONS_UNLOCK();
 }
 
-/* The path of the newest generation of the project at the root, the first root_length bytes of path: the entry of its
- * .sharp/generations folder with the highest number. NULL when the folder holds none. */
+/* The path of the ref of the newest generation of the project at the root, the first root_length bytes of path: the
+ * entry of its .sharp/generations folder with the highest number. NULL when the folder holds none. */
 static zend_string *sharp_newest_generation(const char *path, size_t root_length)
 {
 	zend_string *folder = zend_strpprintf(0, "%.*s/" SHARP_COMPILED_FOLDER "/" SHARP_GENERATIONS, (int) root_length, path);
@@ -753,37 +754,24 @@ static zend_string *sharp_newest_generation(const char *path, size_t root_length
 
 /* The generation the request reads every compiled file of the project at the root, the first root_length bytes of path,
  * from: the newest one in the project's .sharp/generations folder when the request first reads one, held until the
- * request ends, so a compile meanwhile changes nothing the request reads. NULL when the newest entry links to no
- * generation there is. */
+ * request ends, so a compile meanwhile changes nothing the request reads. NULL when the folder holds no ref. */
 static sharp_generation *sharp_request_generation(const char *path, size_t root_length)
 {
 	sharp_held *held = zend_hash_str_find_ptr(&SHARP_G(request_generations), path, root_length);
 	sharp_generation *generation = NULL;
 	zend_string *newest, *tried = NULL;
-	char name[MAXPATHLEN];
-	ssize_t length;
 
 	if (held) {
 		return held->generation;
 	}
-	/* A compile publishes a newer entry before it deletes the generation it replaced, so an entry or a generation gone
-	 * since the listing leaves a newer entry the next listing finds. */
+	/* A compile publishes a newer ref before it deletes the one it replaced, so a ref gone since the listing leaves a
+	 * newer one the next listing finds. */
 	while (!generation && (newest = sharp_newest_generation(path, root_length)) != NULL) {
 		if (tried && zend_string_equals(tried, newest)) {
 			zend_string_release(newest);
 			break;
 		}
-		length = readlink(ZSTR_VAL(newest), name, sizeof(name) - 1);
-		if (length > 0) {
-			zend_string *folder = zend_strpprintf(0, "%.*s/" SHARP_COMPILED_FOLDER "/" SHARP_GENERATIONS "/%.*s",
-				(int) root_length, path, (int) length, name);
-
-			generation = sharp_hold_generation(folder);
-			zend_string_release(folder);
-		} else if (errno != ENOENT) {
-			zend_string_release(newest);
-			break;
-		}
+		generation = sharp_hold_generation(newest);
 		if (tried) {
 			zend_string_release(tried);
 		}
@@ -826,19 +814,18 @@ static void sharp_let_generations_go(void)
 	zend_hash_clean(&SHARP_G(request_generations));
 }
 
-/* The folder that holds the compiled files of the project whose root is the first root_length bytes of the path of
- * length bytes: the host's folder for a worker of an extension host, else the generation of the project's .sharp folder
- * the request reads, which generation gets when it is not NULL, or else the newest entry of its generations folder,
- * as the plain folder the standard library's package holds, or that folder itself when it holds none, which holds no
- * compiled file. */
+/* Where the compiled files of the project whose root is the first root_length bytes of the path of length bytes are:
+ * the host's folder for a worker of an extension host, a folder of plain files, and else the ref of the generation of
+ * the project's .sharp folder the request reads, which generation gets when it is not NULL, or else of the newest one,
+ * whose files the folder's store holds, and which ref says. NULL when the project has no generation. */
 static zend_string *sharp_compiled_folder(const char *path, size_t length, size_t root_length,
-	sharp_generation **generation)
+	sharp_generation **generation, bool *ref)
 {
 	size_t host_root_length;
 	zend_string *host = sharp_host_compiled(path, length, &host_root_length);
-	zend_string *newest;
 	sharp_generation *read;
 
+	*ref = false;
 	if (generation) {
 		*generation = NULL;
 	}
@@ -852,14 +839,41 @@ static zend_string *sharp_compiled_folder(const char *path, size_t length, size_
 	if (generation) {
 		*generation = read;
 	}
+	*ref = true;
 
-	if (read) {
-		return zend_string_init(ZSTR_VAL(read->folder), ZSTR_LEN(read->folder), false);
+	return read ? zend_string_init(ZSTR_VAL(read->ref), ZSTR_LEN(read->ref), false)
+		: sharp_newest_generation(path, root_length);
+}
+
+/* The bytes of the file at relative, of length bytes, in folder, a folder of plain files or, when ref, the ref of a
+ * generation whose files the store of its .sharp folder holds. NULL when there is no such file. */
+static zend_string *sharp_compiled_read(const zend_string *folder, bool ref, const char *relative, size_t length)
+{
+	php_stream *stream;
+	zend_string *path, *bytes;
+
+	if (ref) {
+		sharp_native_str read;
+
+		if (!sharp_generation_file((sharp_native_str) { ZSTR_VAL(folder), ZSTR_LEN(folder) },
+				(sharp_native_str) { relative, length }, &read)) {
+			return NULL;
+		}
+		bytes = zend_string_init(read.ptr, read.len, false);
+		sharp_native_str_free(read);
+
+		return bytes;
 	}
-	newest = sharp_newest_generation(path, root_length);
+	path = zend_strpprintf(0, "%s/%.*s", ZSTR_VAL(folder), (int) length, relative);
+	stream = php_stream_open_wrapper(ZSTR_VAL(path), "rb", STREAM_DISABLE_OPEN_BASEDIR, NULL);
+	zend_string_release(path);
+	if (!stream) {
+		return NULL;
+	}
+	bytes = php_stream_copy_to_mem(stream, PHP_STREAM_COPY_ALL, 0);
+	php_stream_close(stream);
 
-	return newest ? newest
-		: zend_strpprintf(0, "%.*s/" SHARP_COMPILED_FOLDER "/" SHARP_GENERATIONS, (int) root_length, path);
+	return bytes ? bytes : ZSTR_EMPTY_ALLOC();
 }
 
 /* The root of the source's project: the nearest folder above it that holds a .sharp folder. For a worker of an extension
@@ -910,26 +924,30 @@ static bool sharp_find_root(const zend_string *source, size_t *root_length)
 	return true;
 }
 
+/* The bytes of the compiled file at the source's path under its root, ending in c, or NULL when there is none. */
+static zend_string *sharp_read_compiled_at(const char *source, size_t length, size_t root_length,
+	sharp_generation **generation)
+{
+	bool ref;
+	zend_string *folder = sharp_compiled_folder(source, length, root_length, generation, &ref);
+	zend_string *relative, *bytes;
+
+	if (!folder) {
+		return NULL;
+	}
+	relative = zend_strpprintf(0, "%.*sc", (int) (length - root_length - 1), source + root_length + 1);
+	bytes = sharp_compiled_read(folder, ref, ZSTR_VAL(relative), ZSTR_LEN(relative));
+	zend_string_release(relative);
+	zend_string_release(folder);
+
+	return bytes;
+}
+
 /* The bytes of the compiled file of the source, from the generation it gets, or NULL when there is none. */
 static zend_string *sharp_read_compiled(const sharp_compiled *compiled, sharp_generation **generation)
 {
-	const char *source = ZSTR_VAL(compiled->source);
-	zend_string *folder = sharp_compiled_folder(source, ZSTR_LEN(compiled->source), compiled->root_length, generation);
-	zend_string *path = zend_strpprintf(0, "%s%.*sc", ZSTR_VAL(folder),
-		(int) (ZSTR_LEN(compiled->source) - compiled->root_length), source + compiled->root_length);
-	php_stream *stream;
-	zend_string *bytes;
-
-	zend_string_release(folder);
-	stream = php_stream_open_wrapper(ZSTR_VAL(path), "rb", STREAM_DISABLE_OPEN_BASEDIR, NULL);
-	zend_string_release(path);
-	if (!stream) {
-		return NULL;
-	}
-	bytes = php_stream_copy_to_mem(stream, PHP_STREAM_COPY_ALL, 0);
-	php_stream_close(stream);
-
-	return bytes ? bytes : ZSTR_EMPTY_ALLOC();
+	return sharp_read_compiled_at(ZSTR_VAL(compiled->source), ZSTR_LEN(compiled->source), compiled->root_length,
+		generation);
 }
 
 static bool sharp_text_fits(const sharp_unit_header *header, sharp_str text)
@@ -1002,21 +1020,19 @@ static const uint8_t *sharp_compiled_declarations(const zend_string *path, size_
 	}
 	length = strlen(real);
 	if (length > root_length && real[root_length] == '/' && memcmp(real, ZSTR_VAL(path), root_length) == 0) {
-		zend_string *folder = sharp_compiled_folder(real, length, root_length, NULL);
-		zend_string *compiled = zend_strpprintf(0, "%s%sc", ZSTR_VAL(folder), real + root_length);
-		int file = VCWD_OPEN(ZSTR_VAL(compiled), O_RDONLY);
+		zend_string *bytes = sharp_read_compiled_at(real, length, root_length, NULL);
 		sharp_unit_header header;
 
-		if (file >= 0) {
-			if (read(file, &header, sizeof(header)) == (ssize_t) sizeof(header)
-					&& memcmp(header.magic, SHARP_UNIT_MAGIC, sizeof(header.magic)) == 0
+		if (bytes && ZSTR_LEN(bytes) >= sizeof(header)) {
+			memcpy(&header, ZSTR_VAL(bytes), sizeof(header));
+			if (memcmp(header.magic, SHARP_UNIT_MAGIC, sizeof(header.magic)) == 0
 					&& memcmp(header.abi, SHARP_UNIT_ABI, sizeof(header.abi)) == 0) {
 				memcpy(stamp->declarations_hash, header.declarations_hash, sizeof(stamp->declarations_hash));
 			}
-			close(file);
 		}
-		zend_string_release(compiled);
-		zend_string_release(folder);
+		if (bytes) {
+			zend_string_release(bytes);
+		}
 	}
 
 	return stamp->declarations_hash;
@@ -1065,27 +1081,18 @@ static bool sharp_input_current(const sharp_compiled *compiled, const sharp_inpu
 	return current;
 }
 
-/* The verdict on the generation in folder, the project's root being the first root_length bytes of root: current when
- * every input its inputs list names is as it was compiled, stale when one isn't, and unlisted when it has no list this
- * engine reads, as an older mago writes. */
-static sharp_generation_verdict sharp_generation_inputs_verdict(const zend_string *folder, const zend_string *root,
+/* The verdict on the generation whose ref is at ref, the project's root being the first root_length bytes of root:
+ * current when every input its inputs list names is as it was compiled, stale when one isn't, and unlisted when it has
+ * no list this engine reads, as an older mago writes. */
+static sharp_generation_verdict sharp_generation_inputs_verdict(const zend_string *ref, const zend_string *root,
 	size_t root_length)
 {
-	zend_string *path = zend_string_concat3(ZSTR_VAL(folder), ZSTR_LEN(folder), "/", 1, SHARP_GENERATION_INPUTS,
-		sizeof(SHARP_GENERATION_INPUTS) - 1);
-	php_stream *stream = php_stream_open_wrapper(ZSTR_VAL(path), "rb", STREAM_DISABLE_OPEN_BASEDIR, NULL);
+	zend_string *bytes = sharp_compiled_read(ref, true, SHARP_GENERATION_INPUTS, sizeof(SHARP_GENERATION_INPUTS) - 1);
 	sharp_compiled compiled = {0};
 	const sharp_unit_header *header;
 	const sharp_input *inputs;
-	zend_string *bytes;
 	sharp_generation_verdict verdict = SHARP_GENERATION_UNLISTED;
 
-	zend_string_release(path);
-	if (!stream) {
-		return SHARP_GENERATION_UNLISTED;
-	}
-	bytes = php_stream_copy_to_mem(stream, PHP_STREAM_COPY_ALL, 0);
-	php_stream_close(stream);
 	if (!bytes) {
 		return SHARP_GENERATION_UNLISTED;
 	}
@@ -1131,7 +1138,7 @@ static sharp_generation_verdict sharp_generation_verdict_of(sharp_generation *ge
 	if (verdict == SHARP_GENERATION_UNCHECKED) {
 		zend_string *root = zend_string_init(path, root_length, false);
 
-		verdict = sharp_generation_inputs_verdict(generation->folder, root, root_length);
+		verdict = sharp_generation_inputs_verdict(generation->ref, root, root_length);
 		zend_string_release(root);
 		SHARP_GENERATIONS_LOCK();
 		generation->verdict = verdict;
@@ -1884,17 +1891,19 @@ static void sharp_run_compile_command(const char *path, size_t root_length)
  * file the compile refused. */
 static void sharp_read_report(const sharp_compiled *compiled)
 {
+	bool ref;
 	zend_string *folder = sharp_compiled_folder(ZSTR_VAL(compiled->source), ZSTR_LEN(compiled->source),
-		compiled->root_length, NULL);
-	zend_string *path;
+		compiled->root_length, NULL, &ref);
+	zend_string *bytes = folder ? sharp_compiled_read(folder, ref, ZEND_STRL("report.json")) : NULL;
 	php_stream *report;
 
 	ZVAL_NULL(&SHARP_G(compile_command_report));
-	path = zend_string_concat2(ZSTR_VAL(folder), ZSTR_LEN(folder), "/report.json", sizeof("/report.json") - 1);
-	report = php_stream_open_wrapper(ZSTR_VAL(path), "rb", STREAM_DISABLE_OPEN_BASEDIR, NULL);
-	zend_string_release(path);
-	zend_string_release(folder);
-	if (report) {
+	if (folder) {
+		zend_string_release(folder);
+	}
+	if (bytes) {
+		report = php_stream_memory_open(TEMP_STREAM_READONLY, bytes);
+		zend_string_release(bytes);
 		sharp_decode_report(report);
 	}
 }
@@ -6841,15 +6850,17 @@ static void sharp_reflection_close(sharp_reflection *reflection)
 	zend_hash_destroy(&reflection->indexes);
 }
 
-/* Builds in `value` an object of `ce` that holds `slots`, `count` of them, which it takes: one for each stored
- * property `ce` declares, in the order it declares them, which is the order of the object's property table. It is the
- * value's engine-only creation, as sharp_bytes_wrap builds a `Bytes`, with no constructor, and it writes each slot at
- * its place in the table, as the engine's own reflection writes a ReflectionMethod's name and class. Each value
- * class's constructor is `internal`, so no PHP# code builds one, and each slot holds what that constructor would have
- * stored. False with an exception when the object can't be made. */
+/* Builds in `value` an object of `ce` that holds `slots`, `count` of them, which it takes: one for each property its
+ * constructor promotes, in the order it declares them, which opens the object's property table. It is the value's
+ * engine-only creation, as sharp_bytes_wrap builds a `Bytes`, with no constructor, and it writes each slot at its place
+ * in the table, as the engine's own reflection writes a ReflectionMethod's name and class. Each value class's
+ * constructor is `internal`, so no PHP# code builds one, and each slot holds what that constructor would have stored.
+ * The properties the class declares after its constructor, as a `lazy` fact's storage and its flag, spec section 6.5,
+ * hold their initial values, as object_init_to_build sets them. False with an exception when the object can't be
+ * made. */
 static bool sharp_reflection_value(zval *value, zend_class_entry *ce, zval *slots, uint32_t count)
 {
-	ZEND_ASSERT((uint32_t) ce->default_properties_count == count);
+	ZEND_ASSERT((uint32_t) ce->default_properties_count >= count);
 	if (object_init_to_build(value, ce) != SUCCESS) {
 		for (uint32_t i = 0; i < count; i++) {
 			zval_ptr_dtor(&slots[i]);
@@ -7351,6 +7362,36 @@ static bool sharp_read_properties(zval *list, zend_string *value, sharp_reflecti
 	return true;
 }
 
+/* Spec section 25: the member list a call of the kind `kind` gave for the class value `value` before, kept for the
+ * app's lifetime beside the singleton services, as Sharp_Internal_keep keeps a `static lazy` value, so the same
+ * objects come back and a test's start and end forget them. True when it copied one into `return_value`; otherwise
+ * `key` holds the key to keep the list under. */
+static bool sharp_kept_members(const char *kind, const zend_string *value, zval *return_value, zend_string **key)
+{
+	/* A class value carries its type arguments by its address, so the key is the whole type it carries. */
+	const sharp_type *carried = sharp_class_value_type(value);
+	const zend_string *text = carried ? carried->text : value;
+	*key = zend_string_concat3(kind, strlen(kind), "#", 1, ZSTR_VAL(text), ZSTR_LEN(text));
+	zval *kept = zend_hash_find(&SHARP_G(container_singletons), *key);
+	if (!kept) {
+		return false;
+	}
+	zend_string_release_ex(*key, false);
+	ZVAL_COPY(return_value, kept);
+
+	return true;
+}
+
+/* Keeps `return_value` under `key`, as sharp_kept_members reads it, unless the call threw, and releases `key`. */
+static void sharp_keep_members(zend_string *key, zval *return_value)
+{
+	if (!EG(exception)) {
+		Z_TRY_ADDREF_P(return_value);
+		zend_hash_update(&SHARP_G(container_singletons), key, return_value);
+	}
+	zend_string_release_ex(key, false);
+}
+
 /* Spec section 25: what `Class<T>.properties()` gives, a `Sharp\Property` of each property of the class the class value
  * `type` names, auto-properties, ones with accessors and computed ones, and no field, as sharp_read_properties reads
  * them. */
@@ -7362,16 +7403,22 @@ ZEND_FUNCTION(Sharp_Internal_properties)
 		Z_PARAM_STR(value)
 	ZEND_PARSE_PARAMETERS_END();
 
-	sharp_reflection reflection;
-	if (!sharp_reflection_open(&reflection, ZEND_STRL("Sharp\\Property"), false, true)) {
-		RETURN_THROWS();
+	zend_string *key;
+	if (sharp_kept_members("properties", value, return_value, &key)) {
+		return;
 	}
-	bool read = sharp_read_properties(return_value, value, &reflection, sharp_add_property);
-	sharp_reflection_close(&reflection);
+	sharp_reflection reflection;
+	bool read = sharp_reflection_open(&reflection, ZEND_STRL("Sharp\\Property"), false, true);
+	if (read) {
+		read = sharp_read_properties(return_value, value, &reflection, sharp_add_property);
+		sharp_reflection_close(&reflection);
+	}
 	if (!read) {
+		zend_string_release_ex(key, false);
 		RETVAL_NULL();
 		RETURN_THROWS();
 	}
+	sharp_keep_members(key, return_value);
 }
 
 /* Spec section 25: what `Class<T>.fields()` gives, a `Sharp\Field` of each member of the class the class value `type`
@@ -7384,16 +7431,22 @@ ZEND_FUNCTION(Sharp_Internal_fields)
 		Z_PARAM_STR(value)
 	ZEND_PARSE_PARAMETERS_END();
 
-	sharp_reflection reflection;
-	if (!sharp_reflection_open(&reflection, ZEND_STRL("Sharp\\Field"), false, true)) {
-		RETURN_THROWS();
+	zend_string *key;
+	if (sharp_kept_members("fields", value, return_value, &key)) {
+		return;
 	}
-	bool read = sharp_read_properties(return_value, value, &reflection, sharp_add_field);
-	sharp_reflection_close(&reflection);
+	sharp_reflection reflection;
+	bool read = sharp_reflection_open(&reflection, ZEND_STRL("Sharp\\Field"), false, true);
+	if (read) {
+		read = sharp_read_properties(return_value, value, &reflection, sharp_add_field);
+		sharp_reflection_close(&reflection);
+	}
 	if (!read) {
+		zend_string_release_ex(key, false);
 		RETVAL_NULL();
 		RETURN_THROWS();
 	}
+	sharp_keep_members(key, return_value);
 }
 
 /* A property of a class as reflection finds it by its name: `info` its storage, `get` the hidden static method that
@@ -7794,14 +7847,15 @@ ZEND_FUNCTION(Sharp_Internal_methods)
 		Z_PARAM_STR(value)
 	ZEND_PARSE_PARAMETERS_END();
 
+	zend_string *key;
+	if (sharp_kept_members("methods", value, return_value, &key)) {
+		return;
+	}
 	const sharp_type *arguments;
 	zend_class_entry *ce = sharp_class_value_declaring(value, &arguments);
-	if (!ce) {
-		RETURN_THROWS();
-	}
-
 	sharp_reflection reflection;
-	if (!sharp_reflection_open(&reflection, ZEND_STRL("Sharp\\Method"), false, false)) {
+	if (!ce || !sharp_reflection_open(&reflection, ZEND_STRL("Sharp\\Method"), false, false)) {
+		zend_string_release_ex(key, false);
 		RETURN_THROWS();
 	}
 	array_init(return_value);
@@ -7815,6 +7869,7 @@ ZEND_FUNCTION(Sharp_Internal_methods)
 		zval method;
 		if (!sharp_method_value(&method, &reflection, value, func->common.scope->name, func->common.function_name)) {
 			sharp_reflection_close(&reflection);
+			zend_string_release_ex(key, false);
 			zval_ptr_dtor(return_value);
 			RETVAL_NULL();
 			RETURN_THROWS();
@@ -7822,6 +7877,7 @@ ZEND_FUNCTION(Sharp_Internal_methods)
 		zend_hash_next_index_insert_new(Z_ARRVAL_P(return_value), &method);
 	} ZEND_HASH_FOREACH_END();
 	sharp_reflection_close(&reflection);
+	sharp_keep_members(key, return_value);
 }
 
 /* Spec section 25: what `Class<T>.constructor()` gives, the `Sharp\Constructor` of the class `type` names, its own or
@@ -7835,17 +7891,24 @@ ZEND_FUNCTION(Sharp_Internal_constructor)
 		Z_PARAM_STR(value)
 	ZEND_PARSE_PARAMETERS_END();
 
+	zend_string *key;
+	if (sharp_kept_members("constructor", value, return_value, &key)) {
+		return;
+	}
 	const sharp_type *arguments;
 	zend_class_entry *ce = sharp_class_value_declaring(value, &arguments);
 	if (!ce) {
+		zend_string_release_ex(key, false);
 		RETURN_THROWS();
 	}
 	const zend_function *constructor = ce->constructor;
 	if (!constructor) {
+		zend_string_release_ex(key, false);
 		RETURN_NULL();
 	}
 	sharp_reflection reflection;
 	if (!sharp_reflection_open(&reflection, ZEND_STRL("Sharp\\Constructor"), true, true)) {
+		zend_string_release_ex(key, false);
 		RETURN_THROWS();
 	}
 	zval slots[3];
@@ -7863,9 +7926,11 @@ ZEND_FUNCTION(Sharp_Internal_constructor)
 	}
 	sharp_reflection_close(&reflection);
 	if (!read) {
+		zend_string_release_ex(key, false);
 		RETVAL_NULL();
 		RETURN_THROWS();
 	}
+	sharp_keep_members(key, return_value);
 }
 
 /* Spec section 25: the method `name` of `class` that the compile made, whose name holds `#`, as a closure, or null for
@@ -15054,16 +15119,32 @@ static bool sharp_program_status(zval *returned, int *status)
  * sharp_program_status reads. A throw that escapes main reaches the exception handler a plain PHP caller installed, or
  * PHP's report of an uncaught throw, and the engine stopping the program ends it too: each exits 101, as Rust's panic
  * does, never 0. A time limit's fatal error bails out through zend_catch, and running out of memory unwinds as an exit
- * once zend_handle_delayed_oom reports it. Process.exit's own exit passes through with its code. */
-ZEND_API void sharp_run_program(zend_string *name)
+ * once zend_handle_delayed_oom reports it. Process.exit's own exit passes through with its code. A main that takes the
+ * request's HttpContext is called with `context`, and with no context, as the CLI runs it, the program exits 1 before
+ * its class is built, after "Error: " and why on stderr, as an Err's does. */
+ZEND_API void sharp_run_program(zend_string *name, zval *context)
 {
+	zend_class_entry *ce = zend_lookup_class(name);
+	zend_function *main = ce ? zend_hash_str_find_ptr(&ce->function_table, ZEND_STRL("main")) : NULL;
+	bool takes_context = main != NULL && main->common.num_args == 1;
+	if (takes_context && context == NULL) {
+		fprintf(stderr, "Error: main takes an HttpContext, which only php-http gives: run it with php-http\n");
+		fflush(stderr);
+		EG(exit_status) = 1;
+		zend_throw_unwind_exit();
+		return;
+	}
 	zval program, returned;
 	if (!sharp_container_build_named(name, &program)) {
 		return;
 	}
 	ZVAL_UNDEF(&returned);
 	zend_try {
-		zend_call_method_with_0_params(Z_OBJ(program), Z_OBJCE(program), NULL, "main", &returned);
+		if (takes_context) {
+			zend_call_method_with_1_params(Z_OBJ(program), Z_OBJCE(program), NULL, "main", &returned, context);
+		} else {
+			zend_call_method_with_0_params(Z_OBJ(program), Z_OBJCE(program), NULL, "main", &returned);
+		}
 	} zend_catch {
 		EG(exit_status) = 101;
 		zend_bailout();
@@ -15146,7 +15227,7 @@ ZEND_FUNCTION(Sharp_Internal_runProgram)
 	ZEND_PARSE_PARAMETERS_END();
 
 	if (sharp_runs_as_program(execute_data)) {
-		sharp_run_program(name);
+		sharp_run_program(name, NULL);
 	}
 }
 
@@ -15469,18 +15550,18 @@ static void sharp_registry_free(zval *entry)
 /* Leaves the registry at path in table: undefined when no file is there, null when the file isn't a registry mago
  * compile wrote, and otherwise the process's table, which the process decodes again only once the file's stamp
  * changes, as a compile that rewrites it in place makes it. */
-static void sharp_read_listener_table(zend_string *path, zval *table)
+static void sharp_read_listener_table(const zend_string *folder, bool ref, zend_string *path, zval *table)
 {
 	zend_stat_t status;
-	php_stream_statbuf opened;
 	sharp_registry *registry;
-	php_stream *stream;
 	zend_string *bytes;
 	zval decoded, *known;
 
 	ZVAL_UNDEF(table);
-	/* Not sharp_stamp_of, whose stamp the request keeps: the compile command may write the registry after it. */
-	if (VCWD_STAT(ZSTR_VAL(path), &status) != 0) {
+	/* A generation's registry goes with its ref, which a compile never rewrites, and one in a folder of plain files with
+	 * its own stamp. Not sharp_stamp_of, whose stamp the request keeps: the compile command may write the registry after
+	 * it. */
+	if (VCWD_STAT(ZSTR_VAL(ref ? folder : path), &status) != 0) {
 		return;
 	}
 	SHARP_REGISTRIES_LOCK();
@@ -15494,20 +15575,13 @@ static void sharp_read_listener_table(zend_string *path, zval *table)
 		return;
 	}
 
-	stream = php_stream_open_wrapper(ZSTR_VAL(path), "rb", STREAM_DISABLE_OPEN_BASEDIR, NULL);
-	if (!stream) {
+	bytes = sharp_compiled_read(folder, ref, ZEND_STRL(SHARP_LISTENERS));
+	if (!bytes) {
 		return;
 	}
 	ZVAL_NULL(table);
-	/* The stamp of the file it reads, which a compile may have replaced since the stat above. */
-	if (php_stream_stat(stream, &opened) != 0) {
-		php_stream_close(stream);
-		return;
-	}
-	bytes = php_stream_copy_to_mem(stream, PHP_STREAM_COPY_ALL, false);
-	php_stream_close(stream);
 	ZVAL_UNDEF(&decoded);
-	if (bytes) {
+	{
 		php_json_parser parser;
 
 		php_json_parser_init(&parser, &decoded, ZSTR_VAL(bytes), ZSTR_LEN(bytes), PHP_JSON_OBJECT_AS_ARRAY,
@@ -15524,10 +15598,10 @@ static void sharp_read_listener_table(zend_string *path, zval *table)
 	}
 
 	registry = pemalloc(sizeof(*registry), true);
-	registry->device = (zend_ulong) opened.sb.st_dev;
-	registry->inode = (zend_ulong) opened.sb.st_ino;
-	registry->size = (uint64_t) opened.sb.st_size;
-	registry->mtime_ns = sharp_mtime_ns(&opened.sb);
+	registry->device = (zend_ulong) status.st_dev;
+	registry->inode = (zend_ulong) status.st_ino;
+	registry->size = (uint64_t) status.st_size;
+	registry->mtime_ns = sharp_mtime_ns(&status);
 	sharp_registry_persist(&registry->table, &decoded);
 	zval_ptr_dtor(&decoded);
 	SHARP_REGISTRIES_LOCK();
@@ -15551,16 +15625,35 @@ static bool sharp_listener_table_stale(const char *path, size_t root_length, con
 		&& Z_ISUNDEF(SHARP_G(compile_command_report)) && !sharp_listener_inputs_current(path, root_length, table);
 }
 
-/* The path of the registry in the generation the request reads the root, the first root_length bytes of path, from. */
-static zend_string *sharp_listener_table_path(const char *path, size_t root_length)
+/* The compiled folder the request reads the root, the first root_length bytes of path, from, as sharp_compiled_folder
+ * gives it with ref, and the path of its registry, by which the request keeps the registry. A project with no
+ * generation has no compiled folder, NULL, and its registry's path is the root's .sharp/registry.json. */
+static zend_string *sharp_listener_table_path(const char *path, size_t root_length, zend_string **folder, bool *ref)
 {
-	zend_string *folder = sharp_compiled_folder(path, strlen(path), root_length, NULL);
-	zend_string *table_path = zend_string_concat2(ZSTR_VAL(folder), ZSTR_LEN(folder), "/" SHARP_LISTENERS,
-		sizeof("/" SHARP_LISTENERS) - 1);
+	*folder = sharp_compiled_folder(path, strlen(path), root_length, NULL, ref);
 
-	zend_string_release(folder);
+	return *folder ? zend_string_concat2(ZSTR_VAL(*folder), ZSTR_LEN(*folder), "/" SHARP_LISTENERS,
+		sizeof("/" SHARP_LISTENERS) - 1)
+		: zend_string_concat2(path, root_length, "/" SHARP_LISTENER_TABLE, sizeof("/" SHARP_LISTENER_TABLE) - 1);
+}
 
-	return table_path;
+/* Reads into table the registry of the root, the first root_length bytes of path, from the compiled folder the request
+ * reads it from, as sharp_read_listener_table reads it, and gives table_path its path. A project with no generation
+ * has no registry to read, and table stays undefined. */
+static void sharp_read_listener_table_of(const char *path, size_t root_length, zend_string **table_path, zval *table)
+{
+	zend_string *folder;
+	bool ref;
+
+	if (*table_path) {
+		zend_string_release(*table_path);
+	}
+	*table_path = sharp_listener_table_path(path, root_length, &folder, &ref);
+	ZVAL_UNDEF(table);
+	if (folder) {
+		sharp_read_listener_table(folder, ref, *table_path, table);
+		zend_string_release(folder);
+	}
 }
 
 /* The registry in the compiled folder of the root, the first root_length bytes of path, which the request keeps from
@@ -15570,26 +15663,25 @@ static zend_string *sharp_listener_table_path(const char *path, size_t root_leng
  * and returns NULL when the registry is damaged. */
 static HashTable *sharp_listener_table(const char *path, size_t root_length)
 {
-	zend_string *table_path = sharp_listener_table_path(path, root_length);
+	zend_string *folder, *table_path = sharp_listener_table_path(path, root_length, &folder, &(bool) {false});
 	zval *known = zend_hash_find(&SHARP_G(listener_tables), table_path);
 	zval table;
 
+	if (folder) {
+		zend_string_release(folder);
+	}
 	if (known) {
 		zend_string_release(table_path);
 		return Z_ARRVAL_P(known);
 	}
-	sharp_read_listener_table(table_path, &table);
+	sharp_read_listener_table_of(path, root_length, &table_path, &table);
 	/* A compile another request ran while this one waited for the lock may have written the registry, in a newer
 	 * generation, as the compile the request runs does. */
 	if (sharp_listener_table_stale(path, root_length, &table) && sharp_lock_compiles(path, root_length)) {
-		zend_string_release(table_path);
-		table_path = sharp_listener_table_path(path, root_length);
-		sharp_read_listener_table(table_path, &table);
+		sharp_read_listener_table_of(path, root_length, &table_path, &table);
 		if (sharp_listener_table_stale(path, root_length, &table)) {
 			sharp_run_compile_command(path, root_length);
-			zend_string_release(table_path);
-			table_path = sharp_listener_table_path(path, root_length);
-			sharp_read_listener_table(table_path, &table);
+			sharp_read_listener_table_of(path, root_length, &table_path, &table);
 		}
 		sharp_unlock_compiles();
 	}

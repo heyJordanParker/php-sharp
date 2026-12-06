@@ -79,7 +79,9 @@ RUN set -eux; \
 	; \
 	# PHP#: remove once the Debian base image ships apt 3.0.4, the CVE-2026-109518 fix.
 	apt-get install -y --no-install-recommends --only-upgrade apt libapt-pkg7.0; \
-	apt-get dist-clean
+	apt-get dist-clean; \
+	# PHP#: apt's and dpkg's logs and ldconfig's cache differ on every build, so the layer kept no digest (#1936).
+	rm -rf /var/lib/apt/lists/* /var/log/apt /var/log/dpkg.log /var/log/alternatives.log /var/cache/ldconfig/aux-cache
 
 ENV PHP_INI_DIR /usr/local/etc/php
 RUN set -eux; \
@@ -228,6 +230,59 @@ RUN docker-php-ext-enable sodium
 
 ENTRYPOINT ["docker-php-entrypoint"]
 
+# PHP#: the four pinned third-party extensions, built against php-base's engine from the tools stage's sources: igbinary,
+# imagick and redis, with igbinary as redis's serializer, for common, and excimer for dev. Each set's folder holds its
+# .so and .ini files under files/, laid out as in the image, and in packages the Debian packages its
+# install-php-extensions run left installed beyond php-base's, the runtime libraries it links, so install-php-extensions
+# stays the one place that knows them. The IMAGE job of .github/workflows/image.yml replaces the extensions stage with
+# --build-context extensions=…, the image it pushes under a hash of the extensions' inputs, so a run whose engine
+# headers, configure options and Dockerfiles are unchanged builds none of them.
+# imagick's `make install` generates its arginfo headers again with the gen_stub.php phpize copies into
+# /tmp/pear/temp/imagick/build, which downloads the PHP-Parser it pins when that folder lacks it. So the folder links
+# the tools stage's copy of that version first, and pecl deletes the link with its build folder.
+FROM php-base AS extension-build
+
+COPY --link --from=tools /runtime/install-php-extensions /usr/local/bin/install-php-extensions
+
+RUN --mount=type=bind,from=tools,source=/runtime/igbinary,target=/usr/src/igbinary,rw \
+	--mount=type=bind,from=tools,source=/runtime/imagick,target=/usr/src/imagick,rw \
+	--mount=type=bind,from=tools,source=/runtime/phpredis,target=/usr/src/phpredis,rw \
+	--mount=type=bind,from=tools,source=/runtime/excimer,target=/usr/src/excimer,rw \
+	--mount=type=bind,from=tools,source=/opt,target=/opt/tools \
+	set -eux; \
+	version=$(sed -n 's/^ *[$]version = "\(.*\)";$/\1/p' /usr/local/lib/php/build/gen_stub.php); \
+	if [ ! -d "/opt/tools/PHP-Parser-$version" ]; then \
+		echo "The tools image carries no PHP-Parser $version, which build/gen_stub.php pins. Pin it in sharp/docker/tools/Dockerfile." >&2; \
+		exit 1; \
+	fi; \
+	mkdir -p /tmp/pear/temp/imagick/build; \
+	ln -s "/opt/tools/PHP-Parser-$version" /tmp/pear/temp/imagick/build/; \
+	extension_dir=$(php -r 'echo ini_get("extension_dir");'); \
+	installed() { \
+		dpkg-query -W -f '${db:Status-Status} ${Package}\n' | awk '$1 == "installed" { print $2 }' | sort; \
+	}; \
+	build() { \
+		group=$1; \
+		shift; \
+		installed > /tmp/before; \
+		install-php-extensions "$@"; \
+		mkdir -p "/extensions/$group/files$extension_dir" "/extensions/$group/files$PHP_INI_DIR/conf.d"; \
+		installed | comm -13 /tmp/before - > "/extensions/$group/packages"; \
+	}; \
+	build common /usr/src/igbinary /usr/src/imagick /usr/src/phpredis; \
+	for name in igbinary imagick redis; do \
+		cp "$extension_dir/$name.so" "/extensions/common/files$extension_dir/"; \
+		cp "$PHP_INI_DIR/conf.d/docker-php-ext-$name.ini" "/extensions/common/files$PHP_INI_DIR/conf.d/"; \
+	done; \
+	build dev /usr/src/excimer; \
+	cp "$extension_dir/excimer.so" "/extensions/dev/files$extension_dir/"; \
+	cp "$PHP_INI_DIR/conf.d/docker-php-ext-excimer.ini" "/extensions/dev/files$PHP_INI_DIR/conf.d/"; \
+	cat /extensions/common/packages /extensions/dev/packages
+
+FROM scratch AS extensions
+
+COPY --from=extension-build /extensions/ /
+
 FROM php-base AS common
 
 WORKDIR /app
@@ -243,25 +298,18 @@ COPY --link --from=tools /runtime/install-php-extensions /usr/local/bin/install-
 
 # PHP#: the extensions beside PHP's own that link outside libraries and that framework images ship, so an app's image
 # builds none of them again on each release: the PostgreSQL drivers, gd, imagick, and redis with igbinary as its
-# serializer, which install-php-extensions installs first and builds redis against. It keeps each one's runtime
-# libraries and removes its build packages. The sources mount for this step alone, so none stays in the image.
-# imagick's `make install` generates its arginfo headers again with the gen_stub.php phpize copies into
-# /tmp/pear/temp/imagick/build, which downloads the PHP-Parser it pins when that folder lacks it. So the folder links
-# the tools stage's copy of that version first, and pecl deletes the link with its build folder.
-RUN --mount=type=bind,from=tools,source=/runtime/igbinary,target=/usr/src/igbinary,rw \
-	--mount=type=bind,from=tools,source=/runtime/imagick,target=/usr/src/imagick,rw \
-	--mount=type=bind,from=tools,source=/runtime/phpredis,target=/usr/src/phpredis,rw \
-	--mount=type=bind,from=tools,source=/opt,target=/opt/tools \
-	version=$(sed -n 's/^ *[$]version = "\(.*\)";$/\1/p' /usr/local/lib/php/build/gen_stub.php) && \
-	if [ ! -d "/opt/tools/PHP-Parser-$version" ]; then \
-		echo "The tools image carries no PHP-Parser $version, which build/gen_stub.php pins. Pin it in sharp/docker/tools/Dockerfile." >&2; \
-		exit 1; \
-	fi && \
-	mkdir -p /tmp/pear/temp/imagick/build && \
-	ln -s "/opt/tools/PHP-Parser-$version" /tmp/pear/temp/imagick/build/ && \
-	install-php-extensions gd pdo_pgsql pgsql /usr/src/igbinary /usr/src/imagick /usr/src/phpredis && \
-	# Remove files with non-deterministic content (embedded timestamps and mtimes) to keep image digests reproducible
-	rm -rf /var/lib/apt/lists/* /var/log/apt /var/log/dpkg.log /var/log/alternatives.log /var/cache/ldconfig/aux-cache
+# serializer. igbinary, imagick and redis come built from the extensions stage, with the Debian packages they link,
+# which this step installs. install-php-extensions builds gd and the PostgreSQL drivers from the engine's own sources,
+# keeps each one's runtime libraries and removes its build packages.
+COPY --link --from=extensions /common/files/ /
+RUN --mount=type=bind,from=extensions,source=/common/packages,target=/tmp/packages \
+	apt-get update && \
+	xargs --no-run-if-empty apt-get install -y --no-install-recommends < /tmp/packages && \
+	install-php-extensions gd pdo_pgsql pgsql && \
+	# Remove files with non-deterministic content (embedded timestamps and mtimes) to keep image digests reproducible,
+	# fontconfig's caches among them (#1936)
+	rm -rf /var/lib/apt/lists/* /var/log/apt /var/log/dpkg.log /var/log/alternatives.log /var/cache/ldconfig/aux-cache \
+		/var/cache/fontconfig
 
 # php-http, built in release against the engine php-base installed: its build.rs reads MAGO_ENGINE's bin/php-config
 # and links its lib/libphp.so. Its crates come from sapi/http/vendor, so cargo fetches none, and its toolchain is the
@@ -271,6 +319,8 @@ FROM php-base AS http
 
 COPY sapi/http /usr/src/php-sharp/sapi/http
 COPY ext/sharp /usr/src/php-sharp/ext/sharp
+COPY sharp/mago/Cargo.toml /usr/src/php-sharp/sharp/mago/Cargo.toml
+COPY sharp/mago/crates/objects /usr/src/php-sharp/sharp/mago/crates/objects
 COPY rust-toolchain.toml /usr/src/php-sharp/rust-toolchain.toml
 WORKDIR /usr/src/php-sharp/sapi/http
 RUN set -eux; \
@@ -337,9 +387,12 @@ RUN --mount=type=bind,from=tools,source=/opt,target=/opt/tools \
 # Mago's cache folder is /var/cache/mago for every user.
 FROM runner AS dev
 
-# PHP#: excimer, built as common builds imagick, so an app's development image builds it again on no release.
-RUN --mount=type=bind,from=tools,source=/runtime/excimer,target=/usr/src/excimer,rw \
-	install-php-extensions /usr/src/excimer && \
+# PHP#: excimer, from the extensions stage with the Debian packages it links, so an app's development image builds it
+# again on no release.
+COPY --link --from=extensions /dev/files/ /
+RUN --mount=type=bind,from=extensions,source=/dev/packages,target=/tmp/packages \
+	apt-get update && \
+	xargs --no-run-if-empty apt-get install -y --no-install-recommends < /tmp/packages && \
 	# Remove files with non-deterministic content (embedded timestamps and mtimes) to keep image digests reproducible
 	rm -rf /var/lib/apt/lists/* /var/log/apt /var/log/dpkg.log /var/log/alternatives.log /var/cache/ldconfig/aux-cache
 

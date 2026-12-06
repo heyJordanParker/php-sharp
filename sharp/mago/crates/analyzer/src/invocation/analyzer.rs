@@ -978,6 +978,7 @@ pub fn analyze_invocation<'ctx, 'arena>(
     let mut has_too_many_arguments = false;
     let mut has_named_argument_anomaly = false;
     let mut last_argument_offset: isize = -1;
+    let mut fitted_arguments = Vec::new();
     let mut non_closure_index = 0;
     let mut closure_index = 0;
 
@@ -1105,6 +1106,7 @@ pub fn analyze_invocation<'ctx, 'arena>(
             // A PHP# argument outside a type parameter's bound is reported once, by the issue that names the bound.
             let is_reported_by_its_bound =
                 context.dialect.is_sharp() && holds_violated_template(&base_parameter_type, &violated_templates);
+            let declared_parameter_type = context.dialect.is_sharp().then(|| base_parameter_type.clone());
 
             let final_parameter_type = resolve_parameter_type_for_invocation(
                 context,
@@ -1197,6 +1199,9 @@ pub fn analyze_invocation<'ctx, 'arena>(
                 }
             }
 
+            if let Some(declared_parameter_type) = declared_parameter_type {
+                fitted_arguments.push((declared_parameter_type, argument_value_type.clone()));
+            }
             if let Some(parameter_name) = parameter_ref.get_name() {
                 parameter_types.insert(parameter_name.0, argument_value_type);
             }
@@ -1347,6 +1352,7 @@ pub fn analyze_invocation<'ctx, 'arena>(
             expected_type,
             template_result,
             bound_before_arguments.as_ref(),
+            &fitted_arguments,
         );
         let return_type = inferred_type_replacer::replace(return_type, template_result, context.codebase);
 

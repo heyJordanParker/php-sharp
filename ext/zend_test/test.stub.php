@@ -367,6 +367,10 @@ function zend_test_override_libxml_global_state(): void {}
     function zend_new_singleton_array(): array {}
 
     function zend_test_set_local_var(string $name, mixed $value): bool {}
+
+    function zend_test_sharp_generation_read(string $root, string $path): ?string {}
+
+    function zend_test_sharp_generation_write(string $root, string $path, ?string $bytes): void {}
 }
 
 namespace ZendTestNS {

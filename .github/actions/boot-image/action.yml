@@ -1,7 +1,7 @@
 name: Build an app image on the runtime image and request its page
 description: >-
-  Compiles app/, a one-class PHP# app whose front controller public/Front.sharp writes "Served by php-http", with the
-  given mago, against sharp/composer's standard library compiled by the same mago, as an app's build does with
+  Compiles app/, a one-class PHP# app whose front controller public/Front.sharp writes "Served by php-http" to
+  its response, with the given mago, against sharp/composer's standard library compiled by the same mago, as an app's build does with
   vendor/bin/mago compile. Then builds app/Dockerfile's image FROM the runtime image, as an app's image is built, starts
   it on its default command, requests / on 8080, and stops it with docker stop, which must end it with exit 0 within
   30 seconds. A server that serves no page in 30 seconds, or a stop that fails, fails the step and prints the
@@ -29,12 +29,11 @@ runs:
         library="$RUNNER_TEMP/php-sharp-composer"
         cp -R "$GITHUB_ACTION_PATH/app" "$app"
         # The library's package as a release's php-sharp-composer tag ships it, which release.yml's COMPOSER writes: the
-        # tree's sharp/composer, with the units and the codex the given mago compiled it into as its .sharp folder.
-        mkdir -p "$library/.sharp"
+        # tree's sharp/composer, with the library the given mago compiled, as sharp/bin/package-library copies it.
+        mkdir -p "$library"
         git -C "$GITHUB_WORKSPACE" archive HEAD sharp/composer | tar -x -C "$library" --strip-components 2
         (cd "$GITHUB_WORKSPACE/sharp/composer" && "$MAGO" --no-version-check compile)
-        (cd "$GITHUB_WORKSPACE/sharp/composer/.sharp" && find . -type f \( -name '*.sharpc' -o -name library.codex \) \
-          -exec cp --parents {} "$library/.sharp/" \;)
+        "$GITHUB_WORKSPACE/sharp/bin/package-library" "$library"
         # Copied, not linked, so the app's image holds it.
         cat > "$app/composer.json" << JSON
         {

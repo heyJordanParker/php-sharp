@@ -158,7 +158,7 @@ pub(crate) struct Prover<'prover, 'program, 'ast, 'arena> {
     checked: &'prover CheckedProgram<'program>,
     reach: &'prover Reach,
     /// The fully qualified PHP name of the class-like that states the law.
-    full: &'prover [u8],
+    full: Word,
     /// The law as messages name it: `Money.timesKeepsCurrency`.
     place: String,
     law: &'ast LawNode<'arena>,
@@ -179,7 +179,7 @@ impl<'prover, 'program, 'ast, 'arena> Prover<'prover, 'program, 'ast, 'arena> {
     pub(crate) fn new(
         checked: &'prover CheckedProgram<'program>,
         reach: &'prover Reach,
-        full: &'prover [u8],
+        full: Word,
         place: String,
         law: &'ast LawNode<'arena>,
         statement: String,
@@ -580,10 +580,14 @@ impl<'prover, 'program, 'ast, 'arena> Prover<'prover, 'program, 'ast, 'arena> {
         let ClassLikeMemberSelector::Identifier(name) = &call.method else {
             return None;
         };
-        let full = self.checked.names().get(&class.name);
+        let full = word(self.checked.names().get(&class.name));
         let file = self.reach.class(full).map(|reached| reached.file);
 
-        Some((names::member(&names::full_name(full), name.value), file, call.argument_list.arguments.as_slice()))
+        Some((
+            names::member(&names::full_name(full.as_bytes()), name.value),
+            file,
+            call.argument_list.arguments.as_slice(),
+        ))
     }
 
     /// `(do … return (c)) = pure true`, the condition `expression` as a case hypothesis.

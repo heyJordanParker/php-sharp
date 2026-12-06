@@ -1988,7 +1988,7 @@ public List<int|string> values() => [];                            // compiles
 
 ### 11.1 Variance
 
-Variance is declared on the type parameter. Classes and interfaces can both declare it.
+Variance is declared on the type parameter. Classes, interfaces and enums declare it. A case's payload builds the enum's value, so an `out` parameter may appear in it, as in a constructor.
 
 - **`out TItem`:** the type only hands `TItem` out. A `PaginatedList<Order>` can then be used as a `PaginatedList<DatabaseEntity>`.
 - **`in TItem`:** the type only takes `TItem` in. A `Validator<DatabaseEntity>` can then be used as a `Validator<Order>`.
@@ -1996,6 +1996,17 @@ Variance is declared on the type parameter. Classes and interfaces can both decl
 
 The checker enforces the marker on every member. A member that breaks it is a compile error on that member's line.
 A private member may break the marker, and is then reachable only through `this`.
+
+<!-- example enum-variance: alone
+namespace App.EnumVariance;
+-->
+```csharp
+public enum Outcome<out T>
+{
+    case Done(T value);
+    public bool holds(T other) => false;   // compile error: `T` is declared `out`, so `holds` cannot take it in.
+}
+```
 
 When a missing marker blocks a substitution, the error names the marker to add:
 
@@ -6811,7 +6822,7 @@ fields[1].visibility == Visibility.Private;                 // true
 typeof(Map<string, int>).typeArguments() == [typeof(string), typeof(int)];   // true
 ```
 
-**`methods()` reads the methods a class declares.** It gives a `List<Method>` of every instance and static method, at every visibility, the class's own first and then those it inherits, in the order they are declared, without the constructor, which `constructor()` gives. It gives no method the compile makes for the engine, whose name holds `#`, as a class's `#fields`, and plain PHP's reflection, `get_class_methods()` and `method_exists()` find none either, since no PHP code can declare such a name. A `Method` has its `name`, its result `type` whole, `typeof(void)` for a `void` method and `typeof(never)` for a `never` one, which a `Class<void>` and a `Class<never>` hold, compare and key a `Map` as any class value, though no local is `void`, `isStatic`, `isVirtual`, `isAbstract`, `isOverride`, its `declaringClass` and `visibility`, as a `Property` has them, `attributes<TAttribute : Object>()`, and `parameters()`, a `List<Parameter>`. A `Parameter` has its `name`, `type`, `isOptional`, which holds when a call may leave it out, `isVariadic`, `hasConstantDefault`, which holds when it has a default that runs no code, `defaultValue()`, and `attributes<TAttribute : Object>()`. `defaultValue()` evaluates a default built from constants, by the rule a constant's value follows, as `null`, `0`, `[]`, `[:]`, a constant or an enum case, and throws `ValueError` for one that runs code, a `new`, a call or a lambda, without running any of it, so a reader reads it under any `uses` (section 29). A reader that fills a call's missing arguments leaves such an argument out, and the call runs the default under its own effects. A parameter without a default throws `OutOfRangeException`, as `first` does when nothing matches. The type arguments of the class value stand for the class's type parameters, a class value without them reads each as the type parameter itself, and a plain PHP method gives its PHP types as PHP# writes them, as `properties()` does:
+**`methods()` reads the methods a class declares.** It gives a `List<Method>` of every instance and static method, at every visibility, the class's own first and then those it inherits, in the order they are declared, without the constructor, which `constructor()` gives. A class value's member lists, and each fact a member reads, are read once and kept for the app's lifetime, so reading them again costs a lookup. It gives no method the compile makes for the engine, whose name holds `#`, as a class's `#fields`, and plain PHP's reflection, `get_class_methods()` and `method_exists()` find none either, since no PHP code can declare such a name. A `Method` has its `name`, its result `type` whole, `typeof(void)` for a `void` method and `typeof(never)` for a `never` one, which a `Class<void>` and a `Class<never>` hold, compare and key a `Map` as any class value, though no local is `void`, `isStatic`, `isVirtual`, `isAbstract`, `isOverride`, its `declaringClass` and `visibility`, as a `Property` has them, `attributes<TAttribute : Object>()`, and `parameters()`, a `List<Parameter>`. A `Parameter` has its `name`, `type`, `isOptional`, which holds when a call may leave it out, `isVariadic`, `hasConstantDefault`, which holds when it has a default that runs no code, `defaultValue()`, and `attributes<TAttribute : Object>()`. `defaultValue()` evaluates a default built from constants, by the rule a constant's value follows, as `null`, `0`, `[]`, `[:]`, a constant or an enum case, and throws `ValueError` for one that runs code, a `new`, a call or a lambda, without running any of it, so a reader reads it under any `uses` (section 29). A reader that fills a call's missing arguments leaves such an argument out, and the call runs the default under its own effects. A parameter without a default throws `OutOfRangeException`, as `first` does when nothing matches. The type arguments of the class value stand for the class's type parameters, a class value without them reads each as the type parameter itself, and a plain PHP method gives its PHP types as PHP# writes them, as `properties()` does:
 
 <!-- example declared-methods -->
 ```csharp
@@ -7840,10 +7851,39 @@ public class Import
 }
 ```
 
-- `main` is `public void main()`, `public ExitCode main()` or `public Result<ExitCode, TError> main()`. It takes no parameters, and any other `main` is a compile error.
+- `main` is `public void main()`, `public ExitCode main()` or `public Result<ExitCode, TError> main()`, or, for a web front controller, `public void main(HttpContext context)`, and any other `main` is a compile error. Under php-http, the request is `context.request`, the response is written only through `context.response`, and printing goes to the server's log.
 - When PHP runs the file as its script, the CLI's script, a server's script or `auto_prepend_file`, the engine builds the class through the container, as it builds a class that declares an `on` method, with no module binding, and calls `main`. Before it builds the class, the engine loads the project's Composer autoloader.
 - `ExitCode`, in `Sharp.System`, is the status a program ends with. `new ExitCode(code)` throws `ValueError` for a code outside 0 to 255, and `ExitCode.success` is 0 and `ExitCode.failure` is 1.
 - A `void` `main` returns to PHP, as a web front controller that names the `.sharp` file as the server's script does, and as a prepend does, so a script exits 0.
+
+<!-- example web-front-controller
+import Sharp.IO.Console;
+import Sharp.Net.Url;
+
+public static class Orders
+{
+    public static string describe(Any? id) => id is string text ? `order ${text}` : "no order";
+}
+-->
+```csharp
+import Sharp.Net.HttpContext;
+
+public class Front
+{
+    public void main(HttpContext context)   // compiles
+    {
+        const id = Url.parse(context.request.url).unwrap().queryValues().get("id");
+        context.response.status(200);
+        context.response.header("Content-Type", "text/plain");
+        context.response.write(Orders.describe(id));
+    }
+}
+
+public class Report
+{
+    public void main(HttpContext context, Console console) { }   // compile error: A class's `main` runs it as a program: …
+}
+```
 
 **Each way a program ends exits with its own code, so a failed program never exits 0,** after Rust's `Termination`: 0 is success, 1 is a failure the program returns, and 101 is a bug.
 
@@ -9006,7 +9046,7 @@ An expected failure, such as a declined card, is returned as a value. An excepti
 
 <!-- example result-enum: members -->
 ```csharp
-public enum Result<T, TError : Error>
+public enum Result<out T, out TError : Error>
 {
     case Ok(T value);
     case Err(TError error);                       // Err, so the case never shares a name with the Error interface
