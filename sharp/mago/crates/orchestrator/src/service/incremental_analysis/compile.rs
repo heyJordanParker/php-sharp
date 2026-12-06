@@ -3589,7 +3589,11 @@ mod tests {
     /// Each input a `.sharpc` file lists, read at the offsets `sharp_unit.h` gives.
     fn inputs(bytes: &[u8]) -> Vec<Input> {
         let word = |offset: usize| u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap()) as usize;
-        let (count, nodes, children) = (word(80), word(84), word(88));
+        let (count, nodes, children) = (
+            word(std::mem::offset_of!(sharp_unit_header, input_count)),
+            word(std::mem::offset_of!(sharp_unit_header, node_count)),
+            word(std::mem::offset_of!(sharp_unit_header, children_count)),
+        );
         let header = size_of::<sharp_unit_header>();
         let texts = header + 56 * count + 56 * nodes + 4 * children;
 
