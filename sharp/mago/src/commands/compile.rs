@@ -16,6 +16,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -2013,12 +2014,14 @@ struct Generation<'objects> {
     current: PathBuf,
     /// The root tree of the newest generation, or none while it has none.
     root: Option<ObjectId>,
-    /// The blob of each file of the newest generation, and its number in [`Generation::seen`], by its path under it.
-    held: HashMap<PathBuf, (ObjectId, usize)>,
+    /// The blob of each file of the newest generation, and its number in [`Generation::seen`], by the bytes of its path
+    /// under it, with `/` separators.
+    held: HashMap<Vec<u8>, (ObjectId, usize)>,
     /// Whether the compile wrote or kept each file of the newest generation, by its number.
     seen: Vec<AtomicBool>,
-    /// The blob of each file the compile wrote with other bytes than the newest generation's, by its path under it.
-    changed: Mutex<BTreeMap<PathBuf, ObjectId>>,
+    /// The blob of each file the compile wrote with other bytes than the newest generation's, by the bytes of its path
+    /// under it, with `/` separators.
+    changed: Mutex<BTreeMap<Vec<u8>, ObjectId>>,
     /// Every input the generation's compiled files record, each once, which [`Generation::publish`] lists in its
     /// [`unit::GENERATION_INPUTS`] file.
     inputs: Mutex<HashSet<unit::Input>>,
@@ -2040,12 +2043,16 @@ impl<'objects> Generation<'objects> {
         let current = unit::newest_generation(compiled_folder);
         let root = read_ref(&current);
         let mut held = HashMap::default();
-        let mut trees: Vec<(PathBuf, ObjectId)> = root.map(|root| (PathBuf::new(), root)).into_iter().collect();
+        let mut trees: Vec<(Vec<u8>, ObjectId)> = root.map(|root| (Vec::new(), root)).into_iter().collect();
         while let Some((folder, tree)) = trees.pop() {
             let read =
                 objects.read_tree(tree).map_err(|error| DatabaseError::io(IOAction::ReadFile, &current, error))?;
             for (name, kind, id) in read.iter() {
-                let path = folder.join(String::from_utf8_lossy(name).as_ref());
+                let mut path = folder.clone();
+                if !path.is_empty() {
+                    path.push(b'/');
+                }
+                path.extend_from_slice(name);
                 match kind {
                     Kind::Blob => {
                         let number = held.len();
@@ -2062,9 +2069,9 @@ impl<'objects> Generation<'objects> {
         Ok(Self { objects, batch, current, root, held, seen, changed: Mutex::default(), inputs: Mutex::default() })
     }
 
-    /// The path under the newest generation of `path`, a file readers will find there.
-    fn relative<'path>(&self, path: &'path Path) -> &'path Path {
-        path.strip_prefix(&self.current).unwrap_or(path)
+    /// The bytes of the path under the newest generation of `path`, a file readers will find there.
+    fn relative<'path>(&self, path: &'path Path) -> &'path [u8] {
+        bytes_under(&self.current, path).unwrap_or(path.as_os_str().as_encoded_bytes())
     }
 
     /// Writes `bytes` as the file readers will find at `path`, under the newest generation: the newest generation's blob
@@ -2088,7 +2095,7 @@ impl<'objects> Generation<'objects> {
             self.changed.lock().unwrap_or_else(PoisonError::into_inner).remove(relative);
         } else {
             self.batch.write_blob(bytes).map_err(|error| DatabaseError::io(IOAction::WriteFile, path, error))?;
-            self.changed.lock().unwrap_or_else(PoisonError::into_inner).insert(relative.to_path_buf(), id);
+            self.changed.lock().unwrap_or_else(PoisonError::into_inner).insert(relative.to_vec(), id);
         }
 
         Ok(!unchanged)
@@ -2152,26 +2159,38 @@ impl<'objects> Generation<'objects> {
 ///
 /// Returns the error of reading the generation's store.
 fn read_in_generation(generation: &Path, path: &Path) -> Result<Option<Vec<u8>>, DatabaseError> {
-    sharp::generation_file(generation, path.strip_prefix(generation).unwrap_or(path))
+    sharp::generation_file(generation, bytes_under(generation, path).map_or(path, path_of))
         .map_err(|error| DatabaseError::io(IOAction::ReadFile, path, error))
 }
 
+/// The bytes of `path` after `folder` and the `/` that follows it, or none when `path` names no file under `folder`.
+fn bytes_under<'path>(folder: &Path, path: &'path Path) -> Option<&'path [u8]> {
+    path.as_os_str().as_encoded_bytes().strip_prefix(folder.as_os_str().as_encoded_bytes())?.strip_prefix(b"/")
+}
+
+/// The path whose bytes are `bytes`, a part of a path's bytes that starts and ends at its ends or beside a `/`.
+fn path_of(bytes: &[u8]) -> &Path {
+    // SAFETY: `bytes` is a part of a path's encoded bytes split only beside an ASCII `/`, where `OsStr` may be split.
+    Path::new(unsafe { OsStr::from_encoded_bytes_unchecked(bytes) })
+}
+
+/// The bytes that open the folder of the generations' refs, wherever a `.sharp` folder is: `/.sharp/generations/`.
+static GENERATIONS_FOLDER: LazyLock<Vec<u8>> =
+    LazyLock::new(|| format!("/{}/{}/", unit::COMPILED_FOLDER, unit::GENERATIONS).into_bytes());
+
 /// The ref of the generation of a `.sharp` folder that `path` names a file of, or none when it names no such file.
-/// It reads each name of `path` once, from its end, since a compile asks it of each output it checks.
+/// It finds the last [`GENERATIONS_FOLDER`] in the path's bytes, then the generation's name up to the next `/`, since a
+/// compile asks it of each output it checks.
 fn generation_of(path: &Path) -> Option<&Path> {
-    let mut components = path.components();
-    components.next_back()?;
-    let mut under = None;
-    loop {
-        let before = components.clone();
-        let name = components.next_back()?;
-        if name.as_os_str() == unit::GENERATIONS
-            && components.clone().next_back().is_some_and(|above| above.as_os_str() == unit::COMPILED_FOLDER)
-        {
-            return under.map(|generation: std::path::Components<'_>| generation.as_path());
-        }
-        under = Some(before);
-    }
+    let bytes = path.as_os_str().as_encoded_bytes();
+    let folder = GENERATIONS_FOLDER.as_slice();
+    let opens = (0..=bytes.len().checked_sub(folder.len())?)
+        .rev()
+        .find(|&at| bytes[at] == b'/' && bytes[at..].starts_with(folder))?;
+    let name = opens + folder.len();
+    let ends = name + bytes[name..].iter().position(|&byte| byte == b'/')?;
+
+    (ends > name && ends + 1 < bytes.len()).then(|| path_of(&bytes[..ends]))
 }
 
 /// The file whose status stands for the output at `path`: the ref of the generation it is a file of, since a
@@ -3894,8 +3913,8 @@ fn is_unchanged(path: &Path, output: Option<&(Status, [u8; 16])>, verdicts: &Ver
 struct Verdicts {
     /// Which filesystems record every write, for the outputs' statuses.
     filesystems: Mutex<Filesystems>,
-    /// Whether the status of each output path the run checked was the recorded one.
-    held: Mutex<HashMap<PathBuf, bool>>,
+    /// Whether the status of each output the run checked was the recorded one, by the bytes of its path.
+    held: Mutex<HashMap<Vec<u8>, bool>>,
 }
 
 impl Verdicts {
@@ -3907,7 +3926,8 @@ impl Verdicts {
     /// Whether the status of the output at `path`, the status of its [`status_path`], is `recorded`, read once in the
     /// run.
     fn held(&self, path: &Path, recorded: Status) -> bool {
-        if let Some(held) = self.held.lock().unwrap_or_else(PoisonError::into_inner).get(path) {
+        let key = path.as_os_str().as_encoded_bytes();
+        if let Some(held) = self.held.lock().unwrap_or_else(PoisonError::into_inner).get(key) {
             return *held;
         }
         let on_disk = status_path(path);
@@ -3915,7 +3935,7 @@ impl Verdicts {
             let mut filesystems = self.filesystems.lock().unwrap_or_else(PoisonError::into_inner);
             Status::of(on_disk, &metadata, &mut filesystems) == recorded
         });
-        self.held.lock().unwrap_or_else(PoisonError::into_inner).insert(path.to_path_buf(), held);
+        self.held.lock().unwrap_or_else(PoisonError::into_inner).insert(key.to_vec(), held);
 
         held
     }

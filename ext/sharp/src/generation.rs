@@ -5,7 +5,6 @@
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
-use std::ffi::OsString;
 use std::io;
 use std::path::Path;
 use std::path::PathBuf;
@@ -147,11 +146,11 @@ fn newest_generation(compiled_folder: &Path) -> PathBuf {
 }
 
 /// The changes to a folder of a generation being published: the new blob of each file, or none where the file goes,
-/// and the changes to each folder in it, by name.
+/// and the changes to each folder in it, by the bytes of its name.
 #[derive(Default)]
 struct Changes {
-    files: BTreeMap<OsString, Option<ObjectId>>,
-    folders: BTreeMap<OsString, Changes>,
+    files: BTreeMap<Vec<u8>, Option<ObjectId>>,
+    folders: BTreeMap<Vec<u8>, Changes>,
 }
 
 /// Writes through `batch` the tree `previous`, or an empty one, with `changes` made to it, and gives its ID, or none
@@ -168,14 +167,12 @@ fn edit_tree(
         None => Tree::new(),
     };
     for (name, blob) in changes.files {
-        let name = name.into_encoded_bytes();
         match blob {
             Some(id) => tree.insert(name, Kind::Blob, id),
             None => tree.remove(&name),
         }
     }
     for (name, inner) in changes.folders {
-        let name = name.into_encoded_bytes();
         let held = tree
             .get(&name)
             .and_then(|(kind, id)| (kind == Kind::Tree).then_some(id));
@@ -192,8 +189,8 @@ fn edit_tree(
 }
 
 /// Publishes a generation of the `.sharp` folder `compiled_folder`, whose store is `objects`, made from the root tree
-/// `previous`, or from no file, with `changes` made to it: each path under the generation with the blob `batch` wrote
-/// or the store holds, or with none where the file goes. Writes the tree of each folder a change reaches through
+/// `previous`, or from no file, with `changes` made to it: the bytes of each path under the generation, with `/`
+/// separators, with the blob `batch` wrote or the store holds, or with none where the file goes. Writes the tree of each folder a change reaches through
 /// `batch`, puts the batch's pack in the store, then writes the root tree's ref in the `generations` folder, numbered
 /// one past the newest, which replaces no name, so a process that is running keeps reading the generation it started
 /// on. Gives the new ref's path.
@@ -206,15 +203,15 @@ pub fn publish_generation(
     batch: Batch<'_>,
     compiled_folder: &Path,
     previous: Option<ObjectId>,
-    changes: impl IntoIterator<Item = (PathBuf, Option<ObjectId>)>,
+    changes: impl IntoIterator<Item = (Vec<u8>, Option<ObjectId>)>,
 ) -> io::Result<PathBuf> {
     let mut root = Changes::default();
     for (path, blob) in changes {
         let mut folder = &mut root;
-        let mut parts: Vec<_> = path.iter().collect();
-        let name = parts.pop().unwrap_or_default().to_os_string();
+        let mut parts: Vec<&[u8]> = path.split(|&byte| byte == b'/').collect();
+        let name = parts.pop().unwrap_or_default().to_vec();
         for part in parts {
-            folder = folder.folders.entry(part.to_os_string()).or_default();
+            folder = folder.folders.entry(part.to_vec()).or_default();
         }
         folder.files.insert(name, blob);
     }
@@ -258,7 +255,7 @@ fn replace_generation_file(
         batch,
         compiled_folder,
         previous,
-        [(relative.to_path_buf(), blob)],
+        [(relative.as_os_str().as_encoded_bytes().to_vec(), blob)],
     )?;
 
     Ok(())
