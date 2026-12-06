@@ -13,6 +13,7 @@ use mago_sharp_bridge::unit::GENERATION_INPUTS;
 use mago_sharp_bridge::unit::Input;
 use mago_sharp_bridge::unit::Library;
 use mago_sharp_bridge::unit::Stamps;
+use mago_sharp_bridge::unit::generation_header;
 use mago_sharp_bridge::unit::header;
 use mago_sharp_bridge::unit::inputs;
 use mago_sharp_bridge::unit::inputs_changed;
@@ -111,12 +112,12 @@ fn compile_writes_an_autoload_script_that_requires_the_composer_autoloader() {
     );
 }
 
-/// Each compiled file names the standard library the project installs: the native fingerprint its package's
+/// Each generation names the standard library the project installs: the native fingerprint its package's
 /// `native.php` gives and the version Composer's `installed.json` lists, which the engine compares and names. A
 /// library with no `native.php` declares no native bodies, and one whose `native.php` gives no fingerprint fails the
 /// compile.
 #[test]
-fn compile_names_the_installed_standard_library_in_each_compiled_file() {
+fn compile_names_the_installed_standard_library_in_its_generation() {
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     let library = "vendor/heyjordanparker/php-sharp-composer";
@@ -135,7 +136,12 @@ fn compile_names_the_installed_standard_library_in_each_compiled_file() {
             "{{\"packages\": [{{\"name\": \"heyjordanparker/php-sharp-composer\", \"version\": \"{version}\"}}]}}\n"
         ),
     );
-    let named = |root: &Path| header(&generation_file(&compiled(root, "app/Order.sharp")).unwrap()).unwrap().library;
+    let named = |root: &Path| {
+        generation_header(&generation_file(&newest_generation(root).join(GENERATION_INPUTS)).unwrap())
+            .unwrap()
+            .0
+            .library
+    };
 
     write(
         root,
@@ -3730,8 +3736,7 @@ fn compile_lists_each_input_of_the_generation_s_compiled_files_once() {
     compile_succeeds(root);
 
     let listed = generation_file(&newest_generation(root).join(GENERATION_INPUTS)).unwrap();
-    assert!(header(&listed).is_ok(), "the list is a compiled file this bridge reads");
-    let listed = inputs(&listed).unwrap();
+    let (_, listed) = generation_header(&listed).unwrap();
     let mut recorded: Vec<Input> = ["app/Order.sharp", MONEY_PATH]
         .into_iter()
         .flat_map(|name| inputs(&generation_file(&compiled(root, name)).unwrap()).unwrap())
@@ -6563,12 +6568,13 @@ fn a_plain_php_sharp_value_error_leaves_the_standard_library_throwing_php_s_valu
 fn a_standard_library_compiled_file_of_another_release_is_refused() {
     let directory = library_project(&[("app/Order.sharp", ORDER)]);
     let root = directory.path();
-    let int = std::fs::canonicalize(root)
+    let listed = std::fs::canonicalize(root)
         .unwrap()
-        .join("vendor/heyjordanparker/php-sharp-composer/.sharp/generations/1/library/Sharp/Int.sharpc");
-    let mut bytes = generation_file(&int).unwrap();
+        .join("vendor/heyjordanparker/php-sharp-composer/.sharp/generations/1")
+        .join(GENERATION_INPUTS);
+    let mut bytes = generation_file(&listed).unwrap();
     bytes[24..40].copy_from_slice(&release_checker("0.0.1"));
-    replace_generation_file(&int, &bytes);
+    replace_generation_file(&listed, &bytes);
 
     let output = compile(root);
 
@@ -6577,7 +6583,7 @@ fn a_standard_library_compiled_file_of_another_release_is_refused() {
     assert!(
         printed(&output).contains(&format!(
             "{} was compiled by another release of PHP#, and mago is {version}. Reinstall heyjordanparker/php-sharp-composer {version}.",
-            int.display()
+            listed.display()
         )),
         "{}",
         printed(&output)

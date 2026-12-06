@@ -1166,7 +1166,6 @@ fn write_hosts_folder(
                 Ok(input)
             },
             |_, _, _| Ok(Default::default()),
-            BUILD_ID,
             library,
             |_| IssueCollection::default(),
         )
@@ -1180,6 +1179,7 @@ fn write_hosts_folder(
         folder,
         sources,
         server,
+        library,
         autoloader.as_deref(),
         compilations,
         hashes,
@@ -1201,7 +1201,7 @@ fn write_hosts_folder(
 }
 
 /// Writes into `folder`, for the extension hosts of the project at `root` with `configuration`, the folder's files
-/// beside the compiled files of `compiled`, which a compile made from `server`'s analysis and wrote as [`host_write`]
+/// beside the compiled files of `compiled`, its [`unit::GENERATION_INPUTS`] naming this checker build and `library`, which a compile made from `server`'s analysis and wrote as [`host_write`]
 /// writes them, and keeps the record of
 /// what the compile read and wrote in `folder`'s [`INPUTS`], which `record` starts, with `stamped`, the stamps the
 /// compile took, those of the files `autoloader` serves, from the run's `stamps`, and `inputs`, the listeners' inputs
@@ -1218,6 +1218,7 @@ fn write_hosts(
     folder: &Path,
     sources: &BTreeMap<String, Found>,
     server: &Server,
+    library: &unit::Library,
     autoloader: Option<&Autoloader>,
     (compilations, compiled_files): Compiled<Result<Written, DatabaseError>>,
     hashes: &mut FolderHashes,
@@ -1315,6 +1316,18 @@ fn write_hosts(
         keep(&table, hash, write_unless_held(&table, &bytes, hash, recorded_hash(root, outputs, &table, verdicts))?);
         written.insert(table);
     }
+
+    // A host's worker reads the checker build and the standard library its compiled files name from here, as a
+    // project's worker reads them from its generation's.
+    let stamps_path = folder.join(unit::GENERATION_INPUTS);
+    let bytes = unit::generation_inputs(Vec::new(), BUILD_ID, library);
+    let hash = unit::source_hash(&bytes);
+    keep(
+        &stamps_path,
+        hash,
+        write_unless_held(&stamps_path, &bytes, hash, recorded_hash(root, outputs, &stamps_path, verdicts))?,
+    );
+    written.insert(stamps_path);
 
     let report = refusal_report(database.read_only(), refused)?;
     let path = folder.join(REPORT);
@@ -1736,7 +1749,6 @@ fn write_hosts_reach(
         None,
         |path| stamps.stamp(path),
         |_, _, _| Ok(Default::default()),
-        BUILD_ID,
         library,
         |_| IssueCollection::default(),
     );
@@ -1755,6 +1767,9 @@ fn write_hosts_reach(
         }
     }
     write_if_changed(&folder.join(REPORT), &refusal_report(held, refused)?)?;
+    // A host worker reads the standard library its compiled files name from here, and starts before the compile of the
+    // whole project writes the folder's other files.
+    write_if_changed(&folder.join(unit::GENERATION_INPUTS), &unit::generation_inputs(Vec::new(), BUILD_ID, library))?;
 
     Ok(reach)
 }
@@ -2131,9 +2146,14 @@ impl<'objects> Generation<'objects> {
     /// # Errors
     ///
     /// Returns the error of writing a blob, a tree, the pack or the ref, or of deleting a generation or an object.
-    fn publish(self, compiled_folder: &Path) -> Result<(PathBuf, [u8; 16]), DatabaseError> {
+    fn publish(
+        self,
+        compiled_folder: &Path,
+        checker: [u8; 16],
+        library: &unit::Library,
+    ) -> Result<(PathBuf, [u8; 16]), DatabaseError> {
         let inputs = std::mem::take(&mut *self.inputs.lock().unwrap_or_else(PoisonError::into_inner));
-        let listed = unit::generation_inputs(inputs.into_iter().collect(), BUILD_ID);
+        let listed = unit::generation_inputs(inputs.into_iter().collect(), checker, library);
         let list = self.current.join(unit::GENERATION_INPUTS);
         self.write(&list, &listed)?;
         let Self { objects, batch, root, held, seen, changed, .. } = self;
@@ -2241,10 +2261,13 @@ fn publish_server_settings(compiled_folder: &Path, configuration: &Configuration
     for (_, number) in generation.held.values() {
         generation.seen[*number].store(true, Ordering::Relaxed);
     }
-    let inputs = read_in_generation(&current, &current.join(unit::GENERATION_INPUTS))?;
-    generation.record_inputs(inputs.and_then(|bytes| unit::inputs(&bytes)));
+    let listed = read_in_generation(&current, &current.join(unit::GENERATION_INPUTS))?;
+    let Some((header, inputs)) = listed.as_deref().and_then(unit::generation_header) else {
+        return Ok(());
+    };
+    generation.record_inputs(Some(inputs));
     generation.write(&path, &settings)?;
-    generation.publish(compiled_folder)?;
+    generation.publish(compiled_folder, header.checker, &header.library)?;
 
     Ok(())
 }
@@ -3060,7 +3083,6 @@ fn compiled(
                 checked.issues
             })
         },
-        checker,
         &library,
         |issues| hidden.shown(issues, &read_database),
     );
@@ -3182,7 +3204,7 @@ fn compiled(
             published.push((report, unit::source_hash(&bytes)));
         }
         generation.record_inputs(Some(compiled_files.inputs(kept_files)));
-        published.push(generation.publish(&compiled_folder)?);
+        published.push(generation.publish(&compiled_folder, checker, &library)?);
     }
     if let Some(record) = record.as_mut() {
         let newest = unit::newest_generation(&compiled_folder);
@@ -3288,6 +3310,7 @@ fn compiled(
             folder,
             &sources,
             &server,
+            &library,
             autoloader.as_deref(),
             compiled,
             &mut hashes,
@@ -4190,9 +4213,17 @@ pub(crate) fn library_codex(root: &Path, database: &impl DatabaseReader) -> Resu
         ));
     }
     let release = unit::release_checker(VERSION);
+    let generation = unit::newest_generation(&folder);
+    let stamps = generation.join(unit::GENERATION_INPUTS);
+    let released = read_in_generation(&generation, &stamps).ok().flatten();
+    if !released.as_deref().and_then(unit::generation_header).is_some_and(|(header, _)| header.checker == release) {
+        return Err(format!(
+            "{} was compiled by another release of PHP#, and mago is {VERSION}. {reinstall}",
+            stamps.display()
+        ));
+    }
     // The release named each library file from the package's folder, and the project names it from its own.
     let mut moved: HashMap<FileId, (FileId, Vec<u8>)> = HashMap::default();
-    let generation = unit::newest_generation(&folder);
     for file in &library {
         let source = source_path(root, file);
         let Ok(relative) = source.strip_prefix(&package) else {
@@ -4200,14 +4231,8 @@ pub(crate) fn library_codex(root: &Path, database: &impl DatabaseReader) -> Resu
         };
         moved.insert(released_id(root, &package, file), (file.id, file.name.to_vec()));
         let compiled = generation.join(relative).with_extension("sharpc");
-        let Ok(Some(bytes)) = read_in_generation(&generation, &compiled) else {
+        if !matches!(read_in_generation(&generation, &compiled), Ok(Some(_))) {
             return Err(format!("{} is missing, so {} can't run. {reinstall}", compiled.display(), source.display()));
-        };
-        if !unit::header(&bytes).is_ok_and(|header| header.checker == release) {
-            return Err(format!(
-                "{} was compiled by another release of PHP#, and mago is {VERSION}. {reinstall}",
-                compiled.display()
-            ));
         }
     }
     codex.relocate(|file_id| moved.get(&file_id).cloned());
@@ -5043,7 +5068,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         append_newline(&root, "app/Legacy.php");
 
         compile(&configuration, ColorChoice::Never).unwrap();
-        let listed = unit::inputs(&generation_inputs(&root)).unwrap();
+        let (_, listed) = unit::generation_header(&generation_inputs(&root)).unwrap();
 
         assert!(listed.iter().any(|input| input.path == b"composer.lock"), "{listed:?}");
     }
@@ -5189,7 +5214,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         std::fs::remove_dir_all(&compiled_folder).unwrap();
         compile(&configuration, ColorChoice::Never).unwrap();
 
-        let inputs = unit::inputs(&added).unwrap();
+        let (_, inputs) = unit::generation_header(&added).unwrap();
         assert!(inputs.iter().any(|input| input.path == b"app/Added.sharp"), "the added file is compiled: {inputs:?}");
         assert!(added == generation_inputs(&root), "the compile after the add isn't a compile from scratch");
     }

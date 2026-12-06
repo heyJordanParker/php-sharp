@@ -13,7 +13,7 @@ use cbindgen::Language;
 use cbindgen::Style;
 
 /// Writes the bridge's C header, `sharp_unit.h`, to `OUT_DIR`, and exports that folder to `ext/sharp` as
-/// `DEP_SHARP_BRIDGE_INCLUDE`. The header holds the compiled file's layout and its constants.
+/// `DEP_SHARP_BRIDGE_INCLUDE`. The header holds the compiled file's layout, its generation's header and their constants.
 fn main() {
     let crate_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
@@ -30,7 +30,12 @@ fn main() {
         after_includes: Some(format!("{}{}", constants(&kinds_source), kinds_macro(&kinds_source))),
         documentation_style: DocumentationStyle::C99,
         export: ExportConfig {
-            include: vec!["sharp_unit_header".to_owned(), "sharp_input".to_owned(), "sharp_node".to_owned()],
+            include: vec![
+                "sharp_unit_header".to_owned(),
+                "sharp_generation_header".to_owned(),
+                "sharp_input".to_owned(),
+                "sharp_node".to_owned(),
+            ],
             ..ExportConfig::default()
         },
         ..Config::default()

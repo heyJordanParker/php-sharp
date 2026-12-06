@@ -308,20 +308,12 @@ typedef enum sharp_value sharp_value;
 typedef uint8_t sharp_value;
 #endif // __STDC_VERSION__ >= 202311L
 
-// `len` bytes of UTF-8 at `offset` in the unit's texts, not NUL-terminated.
-typedef struct {
-  uint32_t offset;
-  uint32_t len;
-} sharp_str;
-
 // The first bytes of a `.sharpc` file. Every 16-byte hash is xxh3-128 in canonical big-endian order.
 typedef struct {
   // `SHARP_UNIT_MAGIC`.
   uint8_t magic[8];
   // `SHARP_UNIT_ABI` of the checker that wrote the file.
   uint8_t abi[16];
-  // The build ID of the checker that wrote the file.
-  uint8_t checker[16];
   // Names the compiled code.
   uint8_t key[16];
   uint8_t source_hash[16];
@@ -332,12 +324,6 @@ typedef struct {
   // A `SHARP_AST_STMT_LIST`.
   uint32_t root;
   uint32_t texts_size;
-  // The native fingerprint of the standard library the file was compiled against, which the engine compares with
-  // its own `SHARP_NATIVE`. All zero when the project holds no standard library.
-  uint8_t native_fingerprint[16];
-  // The version Composer installed that standard library at, which the engine's refusal names. Empty when Composer
-  // reports none.
-  sharp_str library_version;
   // The hash of every byte after the header: the inputs, the tree and the texts. The engine refuses a file whose
   // sections changed after it was written, as a damaged or partly written one.
   uint8_t sections_hash[16];
@@ -345,6 +331,31 @@ typedef struct {
   // records and the engine compares instead of the source's stamp.
   uint8_t declarations_hash[16];
 } sharp_unit_header;
+
+// `len` bytes of UTF-8 at `offset` in the unit's texts, not NUL-terminated.
+typedef struct {
+  uint32_t offset;
+  uint32_t len;
+} sharp_str;
+
+// The first bytes of a generation's [`GENERATION_INPUTS`] file, which names what every compiled file of the
+// generation was compiled by and against, so a compiled file holds its code alone.
+typedef struct {
+  // `SHARP_UNIT_MAGIC`.
+  uint8_t magic[8];
+  // `SHARP_UNIT_ABI` of the checker that wrote the generation.
+  uint8_t abi[16];
+  // The build ID of the checker that wrote the generation.
+  uint8_t checker[16];
+  // The native fingerprint of the standard library the generation's files were compiled against, which the engine
+  // compares with its own `SHARP_NATIVE`. All zero when the project holds no standard library.
+  uint8_t native_fingerprint[16];
+  // The version Composer installed that standard library at, which the engine's refusal names. Empty when Composer
+  // reports none.
+  sharp_str library_version;
+  uint32_t input_count;
+  uint32_t texts_size;
+} sharp_generation_header;
 
 // A file whose edit makes the compiled file's source due for a check.
 typedef struct {

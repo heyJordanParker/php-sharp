@@ -43,6 +43,7 @@ use mago_sharp_bridge::sharp_str;
 use mago_sharp_bridge::sharp_value;
 use mago_sharp_bridge::unit;
 use mago_sharp_bridge::unit::FormatError;
+use mago_sharp_bridge::unit::GenerationHeader;
 use mago_sharp_bridge::unit::Input;
 use mago_sharp_bridge::unit::Library;
 use mago_sharp_bridge::unit::Read;
@@ -51,12 +52,15 @@ use mago_sharp_bridge::unit::SHARP_UNIT_MAGIC;
 use mago_sharp_bridge::unit::Stamps;
 use mago_sharp_bridge::unit::compiled_path;
 use mago_sharp_bridge::unit::encode;
+use mago_sharp_bridge::unit::generation_header;
+use mago_sharp_bridge::unit::generation_inputs;
 use mago_sharp_bridge::unit::header;
 use mago_sharp_bridge::unit::inputs_changed;
 use mago_sharp_bridge::unit::is_stale;
 use mago_sharp_bridge::unit::key;
 use mago_sharp_bridge::unit::loaded_stamp;
 use mago_sharp_bridge::unit::restamp;
+use mago_sharp_bridge::unit::sharp_generation_header;
 use mago_sharp_bridge::unit::sharp_input;
 use mago_sharp_bridge::unit::sharp_unit_header;
 use mago_sharp_bridge::unit::source_hash;
@@ -73,7 +77,7 @@ fn lowered(source: &str) -> Unit {
 
 /// The compiled file of `source`, with the test key, declarations hash, inputs and standard library.
 fn encoded(source: &str) -> Vec<u8> {
-    encode(&lowered(source), source.as_bytes(), KEY, DECLARATIONS, &inputs(), CHECKER, &library())
+    encode(&lowered(source), source.as_bytes(), KEY, DECLARATIONS, &inputs())
 }
 
 const KEY: [u8; 16] = *b"0123456789abcdef";
@@ -194,8 +198,7 @@ fn an_absent_input_reads_back_as_an_all_zero_stamp_that_no_existing_file_has() {
     let absent =
         Input { path: b"composer.lock".to_vec(), size: 0, mtime_ns: 0, hash: [0; 16], declarations_hash: [0; 16] };
 
-    let decoded =
-        Decoded::new(&encode(&lowered(SOURCE), SOURCE.as_bytes(), KEY, DECLARATIONS, &[absent], CHECKER, &library()));
+    let decoded = Decoded::new(&encode(&lowered(SOURCE), SOURCE.as_bytes(), KEY, DECLARATIONS, &[absent]));
 
     let [input] = decoded.inputs[..] else { panic!("one input: {:?}", decoded.inputs.len()) };
     assert_eq!(decoded.text(input.path), b"composer.lock");
@@ -206,19 +209,16 @@ fn an_absent_input_reads_back_as_an_all_zero_stamp_that_no_existing_file_has() {
 #[test]
 fn a_compiled_file_reads_back_through_the_c_layout() {
     let lowered = lowered(SOURCE);
-    let decoded = Decoded::new(&encode(&lowered, SOURCE.as_bytes(), KEY, DECLARATIONS, &inputs(), CHECKER, &library()));
+    let decoded = Decoded::new(&encode(&lowered, SOURCE.as_bytes(), KEY, DECLARATIONS, &inputs()));
     let header = decoded.header;
 
     assert_eq!(header.magic, *b"SHARPC\0\0");
     assert_eq!(header.magic, SHARP_UNIT_MAGIC);
     assert_eq!(header.abi, SHARP_UNIT_ABI);
-    assert_eq!(header.checker, CHECKER);
     assert_eq!(header.key, KEY);
     assert_eq!(header.source_hash, xxh3_128(SOURCE.as_bytes()).to_be_bytes());
     assert_eq!(header.source_size, SOURCE.len() as u64);
     assert_eq!(header.root, lowered.root());
-    assert_eq!(header.native_fingerprint, *b"fedcba9876543210");
-    assert_eq!(decoded.text(header.library_version), b"0.3.2");
     assert_eq!(header.declarations_hash, DECLARATIONS);
 
     let read_inputs: Vec<_> = decoded
@@ -305,7 +305,7 @@ fn every_header_field_and_section_starts_aligned_for_its_type() {
         ("children_count", offset_of!(sharp_unit_header, children_count), align_of::<u32>()),
         ("root", offset_of!(sharp_unit_header, root), align_of::<u32>()),
         ("texts_size", offset_of!(sharp_unit_header, texts_size), align_of::<u32>()),
-        ("library_version", offset_of!(sharp_unit_header, library_version), align_of::<sharp_str>()),
+        ("generation's library_version", offset_of!(sharp_generation_header, library_version), align_of::<sharp_str>()),
         ("sharp_input.size", offset_of!(sharp_input, size), align_of::<u64>()),
         ("sharp_input.mtime_ns", offset_of!(sharp_input, mtime_ns), align_of::<i64>()),
     ] {
@@ -314,15 +314,7 @@ fn every_header_field_and_section_starts_aligned_for_its_type() {
 
     let lowered = lowered(SOURCE);
     for count in 0..=inputs().len() {
-        let decoded = Decoded::new(&encode(
-            &lowered,
-            SOURCE.as_bytes(),
-            KEY,
-            DECLARATIONS,
-            &inputs()[..count],
-            CHECKER,
-            &library(),
-        ));
+        let decoded = Decoded::new(&encode(&lowered, SOURCE.as_bytes(), KEY, DECLARATIONS, &inputs()[..count]));
         let [inputs_at, nodes_at, children_at, ..] = decoded.offsets;
 
         assert_eq!(inputs_at % align_of::<sharp_input>(), 0, "{count} inputs");
@@ -356,18 +348,15 @@ fn header_reads_the_fields_of_a_current_file() {
     let header = header(&bytes).unwrap();
 
     assert_eq!(header.abi, SHARP_UNIT_ABI);
-    assert_eq!(header.checker, CHECKER);
     assert_eq!(header.key, KEY);
     assert_eq!(header.source_hash, source_hash(SOURCE.as_bytes()));
     assert_eq!(header.source_hash, xxh3_128(SOURCE.as_bytes()).to_be_bytes());
     assert_eq!(header.source_size, SOURCE.len() as u64);
-    assert_eq!(header.library, library());
     assert_eq!(header.declarations_hash, DECLARATIONS);
 }
 
 #[test]
-fn header_refuses_a_short_file_a_wrong_magic_a_wrong_abi_a_wrong_length_changed_sections_and_a_library_version_past_its_texts()
- {
+fn header_refuses_a_short_file_a_wrong_magic_a_wrong_abi_a_wrong_length_and_changed_sections() {
     let bytes = encoded(SOURCE);
     let changed = |offset: usize| {
         let mut changed = bytes.clone();
@@ -388,10 +377,6 @@ fn header_refuses_a_short_file_a_wrong_magic_a_wrong_abi_a_wrong_length_changed_
     assert_eq!(header(&changed(size_of::<sharp_unit_header>())), Err(FormatError::Sections));
     assert_eq!(header(&changed(bytes.len() - 1)), Err(FormatError::Sections));
     assert_eq!(header(&changed(offset_of!(sharp_unit_header, sections_hash) + 15)), Err(FormatError::Sections));
-    assert_eq!(
-        header(&changed(offset_of!(sharp_unit_header, library_version) + offset_of!(sharp_str, len) + 3)),
-        Err(FormatError::Length)
-    );
 }
 
 fn write(root: &Path, name: &str, contents: &str) {
@@ -611,7 +596,7 @@ fn compiled_with_inputs(root: &Path, names: &[&str]) -> Vec<u8> {
         })
         .collect();
 
-    encode(&lowered(SOURCE), SOURCE.as_bytes(), KEY, DECLARATIONS, &inputs, CHECKER, &library())
+    encode(&lowered(SOURCE), SOURCE.as_bytes(), KEY, DECLARATIONS, &inputs)
 }
 
 /// The engine checks a compiled file's inputs before it runs it: the file is out of date once one changed.
@@ -717,14 +702,14 @@ fn a_declaration_input_is_current_while_the_compiled_file_of_its_import_names_it
     write(&root, "app/Report.sharp", SOURCE);
     write(&root, "app/Money.sharp", money);
     let declarations = |hash: [u8; 16]| {
-        let compiled = encode(&lowered(SOURCE), SOURCE.as_bytes(), KEY, hash, &[], CHECKER, &library());
+        let compiled = encode(&lowered(SOURCE), SOURCE.as_bytes(), KEY, hash, &[]);
         publish(&root, &[("app/Money.sharpc", compiled)]);
     };
     declarations([5; 16]);
     let mut imported = stamp(&root, b"app/Money.sharp").unwrap().unwrap();
     imported.declarations_hash = [5; 16];
     let inputs = [stamp(&root, b"app/Report.sharp").unwrap().unwrap(), imported];
-    let bytes = encode(&lowered(SOURCE), SOURCE.as_bytes(), KEY, DECLARATIONS, &inputs, CHECKER, &library());
+    let bytes = encode(&lowered(SOURCE), SOURCE.as_bytes(), KEY, DECLARATIONS, &inputs);
 
     assert!(
         !inputs_changed(&Stamps::new(&root), &unit::inputs(&bytes).unwrap()).unwrap(),
@@ -770,10 +755,7 @@ fn a_body_edit_of_one_file_leaves_every_other_file_s_declarations_as_they_were()
     let compiled = |name: &str, body: &str| {
         let source = SOURCE.replace("weekly", body);
         let declarations = source_hash(name.as_bytes());
-        (
-            format!("{name}.sharpc"),
-            encode(&lowered(&source), source.as_bytes(), KEY, declarations, &[], CHECKER, &library()),
-        )
+        (format!("{name}.sharpc"), encode(&lowered(&source), source.as_bytes(), KEY, declarations, &[]))
     };
     let generation = |edited: &str| -> Vec<(String, Vec<u8>)> {
         names.iter().map(|name| compiled(name, if name == "app/Shop/Item7" { edited } else { "weekly" })).collect()
@@ -796,28 +778,25 @@ fn a_body_edit_of_one_file_leaves_every_other_file_s_declarations_as_they_were()
 }
 
 /// A compile keeps a compiled file while it names the key the compile computes for its source, whatever its inputs'
-/// bytes, and not once another checker build wrote it, its sections changed, or it is no compiled file.
+/// bytes, and not once its sections changed or it is no compiled file.
 #[test]
-fn a_compiled_file_is_stale_once_its_key_changes_or_another_checker_build_wrote_it() {
+fn a_compiled_file_is_stale_once_its_key_changes() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     write(root, "app/Report.sharp", SOURCE);
     let bytes = compiled_with_inputs(root, &["app/Report.sharp"]);
-    let mut other_build = bytes.clone();
-    other_build[offset_of!(sharp_unit_header, checker)] ^= 1;
     let mut damaged = bytes.clone();
     *damaged.last_mut().unwrap() ^= 1;
 
-    assert!(!is_stale(&bytes, CHECKER, KEY));
+    assert!(!is_stale(&bytes, KEY));
     write(root, "app/Report.sharp", &format!("{SOURCE}\n"));
-    assert!(!is_stale(&bytes, CHECKER, KEY), "an input's bytes are no part of the key");
-    assert!(is_stale(&bytes, CHECKER, *b"fedcba9876543210"));
-    assert!(is_stale(&other_build, CHECKER, KEY));
-    assert!(is_stale(&damaged, CHECKER, KEY));
-    assert!(is_stale(b"not a compiled file", CHECKER, KEY));
+    assert!(!is_stale(&bytes, KEY), "an input's bytes are no part of the key");
+    assert!(is_stale(&bytes, *b"fedcba9876543210"));
+    assert!(is_stale(&damaged, KEY));
+    assert!(is_stale(b"not a compiled file", KEY));
 }
 
-/// A compiled file restamped with a new declarations hash, new inputs and a new standard library is the file the encoder
+/// A compiled file restamped with a new declarations hash and new inputs is the file the encoder
 /// writes for the same unit with them, and a restamp of no compiled file is none.
 #[test]
 fn a_restamped_compiled_file_is_the_one_the_encoder_writes_with_its_new_inputs() {
@@ -833,31 +812,48 @@ fn a_restamped_compiled_file_is_the_one_the_encoder_writes_with_its_new_inputs()
         Input { path: b"app/Money.sharp".to_vec(), size: 0, mtime_ns: 0, hash: [0; 16], declarations_hash: [2; 16] },
         Input { path: b"composer.lock".to_vec(), size: 4096, mtime_ns: -5, hash: [9; 16], declarations_hash: [0; 16] },
     ];
-    let other_library =
-        Library { native_fingerprint: *b"0000000000000001", version: b"v0.4.0-with-a-longer-name".to_vec() };
 
-    let restamped =
-        restamp(&encoded(SOURCE), [1; 16], &other_inputs, CHECKER, &other_library).expect("a compiled file restamps");
+    let restamped = restamp(&encoded(SOURCE), [1; 16], &other_inputs).expect("a compiled file restamps");
 
-    assert_eq!(restamped, encode(&unit, SOURCE.as_bytes(), KEY, [1; 16], &other_inputs, CHECKER, &other_library));
-    assert_eq!(restamp(&restamped, DECLARATIONS, &inputs(), CHECKER, &library()), Some(encoded(SOURCE)));
-    assert_eq!(restamp(b"not a compiled file", DECLARATIONS, &inputs(), CHECKER, &library()), None);
+    assert_eq!(restamped, encode(&unit, SOURCE.as_bytes(), KEY, [1; 16], &other_inputs));
+    assert_eq!(restamp(&restamped, DECLARATIONS, &inputs()), Some(encoded(SOURCE)));
+    assert_eq!(restamp(b"not a compiled file", DECLARATIONS, &inputs()), None);
 }
 
-/// The engine checks a compiled file's inputs whichever checker build wrote it, so a file another build wrote keeps its
-/// inputs current, and one that is no compiled file has none.
+/// A generation's inputs list names the checker build that wrote it and the standard library its files compiled
+/// against, and reads back with its inputs, so a compiled file names neither and an upgrade leaves it unchanged.
 #[test]
-fn a_compiled_file_another_checker_build_wrote_keeps_its_inputs_current() {
-    let directory = tempfile::tempdir().unwrap();
-    let root = directory.path();
-    write(root, "app/Report.sharp", SOURCE);
-    let mut other_build = compiled_with_inputs(root, &["app/Report.sharp"]);
-    other_build[offset_of!(sharp_unit_header, checker)] ^= 1;
+fn a_generation_s_header_names_its_checker_and_its_standard_library() {
+    let listed = generation_inputs(inputs(), CHECKER, &library());
+    let damaged = |offset: usize| {
+        let mut damaged = listed.clone();
+        damaged[offset] ^= 1;
+        damaged
+    };
 
-    assert!(!inputs_changed(&Stamps::new(root), &unit::inputs(&other_build).unwrap()).unwrap());
-    assert!(unit::inputs(b"not a compiled file").is_none());
-    write(root, "app/Report.sharp", &format!("{SOURCE}\n"));
-    assert!(inputs_changed(&Stamps::new(root), &unit::inputs(&other_build).unwrap()).unwrap());
+    let (header, read) = generation_header(&listed).expect("the inputs list reads back");
+
+    assert_eq!(header, GenerationHeader { checker: CHECKER, library: library() });
+    let mut sorted = inputs();
+    sorted.sort_by(|a, b| {
+        (&a.path, a.size, a.mtime_ns, a.hash, a.declarations_hash).cmp(&(
+            &b.path,
+            b.size,
+            b.mtime_ns,
+            b.hash,
+            b.declarations_hash,
+        ))
+    });
+    assert_eq!(read, sorted);
+    assert_eq!(generation_header(&damaged(0)), None);
+    assert_eq!(generation_header(&damaged(offset_of!(sharp_generation_header, abi) + 15)), None);
+    assert_eq!(generation_header(&listed[..listed.len() - 1]), None);
+    assert_eq!(
+        generation_header(&damaged(
+            offset_of!(sharp_generation_header, library_version) + offset_of!(sharp_str, len) + 3
+        )),
+        None
+    );
 }
 
 fn read(name: &str, fingerprint: u64) -> Read {
@@ -880,14 +876,14 @@ fn changing_only_an_inlined_body_changes_the_key() {
     let mut changed = reads();
     changed.inlined[0].fingerprint = xxhash_rust::xxh3::xxh3_64(b"return \\count($this->items);");
 
-    assert_ne!(key(CHECKER, source, &changed), key(CHECKER, source, &reads()));
+    assert_ne!(key(source, &changed), key(source, &reads()));
 }
 
 #[test]
 fn the_key_changes_with_the_source_and_with_each_read() {
     let source = source_hash(b"namespace App.Orders;");
-    let base = key(CHECKER, source, &reads());
-    assert_eq!(base, key(CHECKER, source, &reads()));
+    let base = key(source, &reads());
+    assert_eq!(base, key(source, &reads()));
 
     let mut changes: Vec<(&str, [u8; 16], Reads)> = vec![("the source", source_hash(b"namespace App.Bills;"), reads())];
     for (change, edit) in [
@@ -922,7 +918,7 @@ fn the_key_changes_with_the_source_and_with_each_read() {
     }
 
     for (change, source, reads) in changes {
-        assert_ne!(key(CHECKER, source, &reads), base, "{change}");
+        assert_ne!(key(source, &reads), base, "{change}");
     }
 }
 
@@ -934,7 +930,7 @@ fn the_key_ignores_the_order_and_repeats_of_reads() {
     shuffled.signatures.push(read("App\\Shared\\Money", 11));
     shuffled.bodies.push(read("App\\Shared\\Money::total", 13));
 
-    assert_eq!(key(CHECKER, source, &shuffled), key(CHECKER, source, &reads()));
+    assert_eq!(key(source, &shuffled), key(source, &reads()));
 }
 
 #[test]
@@ -947,10 +943,10 @@ fn a_body_edit_keeps_the_key_until_the_inferred_return_changes() {
         listed: Vec::new(),
         function_types: Vec::new(),
     };
-    let before = key(CHECKER, source, &total("int"));
+    let before = key(source, &total("int"));
 
-    assert_eq!(key(CHECKER, source, &total("int")), before, "the body changed and still returns int");
-    assert_ne!(key(CHECKER, source, &total("float")), before, "the body now returns float");
+    assert_eq!(key(source, &total("int")), before, "the body changed and still returns int");
+    assert_ne!(key(source, &total("float")), before, "the body now returns float");
 }
 
 /// The C header cbindgen writes for `ext/sharp`.
@@ -964,7 +960,6 @@ fn the_c_header_lays_out_every_type_as_the_bridge_does() {
     let assertions = [
         ("sizeof(sharp_unit_header)", size_of::<sharp_unit_header>()),
         ("offsetof(sharp_unit_header, abi)", offset_of!(sharp_unit_header, abi)),
-        ("offsetof(sharp_unit_header, checker)", offset_of!(sharp_unit_header, checker)),
         ("offsetof(sharp_unit_header, key)", offset_of!(sharp_unit_header, key)),
         ("offsetof(sharp_unit_header, source_hash)", offset_of!(sharp_unit_header, source_hash)),
         ("offsetof(sharp_unit_header, source_size)", offset_of!(sharp_unit_header, source_size)),
@@ -973,10 +968,17 @@ fn the_c_header_lays_out_every_type_as_the_bridge_does() {
         ("offsetof(sharp_unit_header, children_count)", offset_of!(sharp_unit_header, children_count)),
         ("offsetof(sharp_unit_header, root)", offset_of!(sharp_unit_header, root)),
         ("offsetof(sharp_unit_header, texts_size)", offset_of!(sharp_unit_header, texts_size)),
-        ("offsetof(sharp_unit_header, native_fingerprint)", offset_of!(sharp_unit_header, native_fingerprint)),
-        ("offsetof(sharp_unit_header, library_version)", offset_of!(sharp_unit_header, library_version)),
         ("offsetof(sharp_unit_header, sections_hash)", offset_of!(sharp_unit_header, sections_hash)),
         ("offsetof(sharp_unit_header, declarations_hash)", offset_of!(sharp_unit_header, declarations_hash)),
+        ("sizeof(sharp_generation_header)", size_of::<sharp_generation_header>()),
+        ("offsetof(sharp_generation_header, checker)", offset_of!(sharp_generation_header, checker)),
+        (
+            "offsetof(sharp_generation_header, native_fingerprint)",
+            offset_of!(sharp_generation_header, native_fingerprint),
+        ),
+        ("offsetof(sharp_generation_header, library_version)", offset_of!(sharp_generation_header, library_version)),
+        ("offsetof(sharp_generation_header, input_count)", offset_of!(sharp_generation_header, input_count)),
+        ("offsetof(sharp_generation_header, texts_size)", offset_of!(sharp_generation_header, texts_size)),
         ("sizeof(sharp_input)", size_of::<sharp_input>()),
         ("offsetof(sharp_input, size)", offset_of!(sharp_input, size)),
         ("offsetof(sharp_input, mtime_ns)", offset_of!(sharp_input, mtime_ns)),

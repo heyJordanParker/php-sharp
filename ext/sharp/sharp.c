@@ -84,7 +84,8 @@ bool sharp_generation_file(sharp_native_str generation, sharp_native_str relativ
 SHARP_KINDS(SHARP_KIND_IS_ZEND_KIND)
 ZEND_STATIC_ASSERT(SHARP_T_FILE == T_FILE, "SHARP_T_FILE differs from T_FILE");
 
-ZEND_STATIC_ASSERT(sizeof(sharp_unit_header) == 160, "a .sharpc header is 160 bytes");
+ZEND_STATIC_ASSERT(sizeof(sharp_unit_header) == 120, "a .sharpc header is 120 bytes");
+ZEND_STATIC_ASSERT(sizeof(sharp_generation_header) == 72, "a generation's header is 72 bytes");
 ZEND_STATIC_ASSERT(sizeof(sharp_input) == 56, "a .sharpc input is 56 bytes");
 ZEND_STATIC_ASSERT(sizeof(sharp_node) == 56, "a .sharpc node is 56 bytes");
 
@@ -430,6 +431,11 @@ typedef struct {
 	bool unlisted;
 	/* The path of that inputs list relative to the project, which the refusal names. */
 	char inputs_list[64];
+	/* Whether the generation's header named the standard library its files were compiled against, and the native
+	 * fingerprint and version it names. */
+	bool stamped;
+	uint8_t native_fingerprint[16];
+	zend_string *library_version;
 } sharp_compiled;
 
 static int64_t sharp_mtime_ns(const zend_stat_t *status)
@@ -603,12 +609,15 @@ typedef enum {
 
 /* A generation of a project's .sharp folder, which mago compile writes once and never changes: the path of its ref, the
  * descriptor of the ref under its shared lock while a request of the process reads it, else -1, how many requests do,
- * and whether every input its compiled files record was current when the process first checked it. */
+ * whether every input its compiled files record was current when the process first checked it, and the standard
+ * library its header names, once the process read it: its native fingerprint and its version, NULL until then. */
 typedef struct {
 	zend_string *ref;
 	int lock;
 	uint32_t readers;
 	sharp_generation_verdict verdict;
+	uint8_t native_fingerprint[16];
+	zend_string *library_version;
 } sharp_generation;
 
 /* A generation a request holds, and the name of the entry of its project's .sharp/generations folder, its number in
@@ -637,6 +646,9 @@ static void sharp_generation_free(zval *entry)
 		close(generation->lock);
 	}
 	zend_string_release(generation->ref);
+	if (generation->library_version) {
+		zend_string_release(generation->library_version);
+	}
 	pefree(generation, true);
 }
 
@@ -674,6 +686,7 @@ static sharp_generation *sharp_generation_at(const char *ref, size_t length)
 		generation->lock = -1;
 		generation->readers = 0;
 		generation->verdict = SHARP_GENERATION_UNCHECKED;
+		generation->library_version = NULL;
 		zend_hash_str_add_new_ptr(&sharp_generations, ref, length, generation);
 	}
 
@@ -1081,6 +1094,89 @@ static bool sharp_input_current(const sharp_compiled *compiled, const sharp_inpu
 	return current;
 }
 
+/* Whether bytes are a generation's inputs list this engine reads: its magic and ABI are this engine's, its length is
+ * the one its header gives, and the library version it names fits in its texts. */
+static bool sharp_generation_header_fits(const zend_string *bytes)
+{
+	const sharp_generation_header *header = (const sharp_generation_header *) ZSTR_VAL(bytes);
+
+	return ZSTR_LEN(bytes) >= sizeof(sharp_generation_header)
+		&& memcmp(header->magic, SHARP_UNIT_MAGIC, sizeof(header->magic)) == 0
+		&& memcmp(header->abi, SHARP_UNIT_ABI, sizeof(header->abi)) == 0
+		&& sizeof(sharp_generation_header) + sizeof(sharp_input) * (uint64_t) header->input_count + header->texts_size
+			== ZSTR_LEN(bytes)
+		&& (uint64_t) header->library_version.offset + header->library_version.len <= header->texts_size;
+}
+
+/* The version of the standard library the generation's inputs list bytes names, which sharp_generation_header_fits
+ * passed, and its native fingerprint, which fingerprint gets. */
+static zend_string *sharp_generation_library(const zend_string *bytes, uint8_t fingerprint[16], bool persistent)
+{
+	const sharp_generation_header *header = (const sharp_generation_header *) ZSTR_VAL(bytes);
+	const char *texts = ZSTR_VAL(bytes) + ZSTR_LEN(bytes) - header->texts_size;
+
+	memcpy(fingerprint, header->native_fingerprint, sizeof(header->native_fingerprint));
+
+	return zend_string_init(texts + header->library_version.offset, header->library_version.len, persistent);
+}
+
+/* Reads into compiled the standard library its generation's header names: the generation's, which the process reads
+ * once, or, for a host's folder of plain files, its inputs list's. compiled is left unstamped when there is none this
+ * engine reads. */
+static void sharp_stamp_library(sharp_compiled *compiled, sharp_generation *generation)
+{
+	zend_string *bytes;
+	bool ref;
+
+	if (generation) {
+		SHARP_GENERATIONS_LOCK();
+		if (generation->library_version) {
+			memcpy(compiled->native_fingerprint, generation->native_fingerprint, sizeof(compiled->native_fingerprint));
+			compiled->library_version = zend_string_init(ZSTR_VAL(generation->library_version),
+				ZSTR_LEN(generation->library_version), false);
+			compiled->stamped = true;
+		}
+		SHARP_GENERATIONS_UNLOCK();
+		if (compiled->stamped) {
+			return;
+		}
+		bytes = sharp_compiled_read(generation->ref, true, SHARP_GENERATION_INPUTS, sizeof(SHARP_GENERATION_INPUTS) - 1);
+		if (bytes && sharp_generation_header_fits(bytes)) {
+			uint8_t fingerprint[16];
+			zend_string *version = sharp_generation_library(bytes, fingerprint, true);
+
+			SHARP_GENERATIONS_LOCK();
+			if (!generation->library_version) {
+				memcpy(generation->native_fingerprint, fingerprint, sizeof(fingerprint));
+				generation->library_version = version;
+				version = NULL;
+			}
+			SHARP_GENERATIONS_UNLOCK();
+			if (version) {
+				zend_string_release(version);
+			}
+			compiled->library_version = sharp_generation_library(bytes, compiled->native_fingerprint, false);
+			compiled->stamped = true;
+		}
+	} else {
+		zend_string *folder = sharp_compiled_folder(ZSTR_VAL(compiled->source), ZSTR_LEN(compiled->source),
+			compiled->root_length, NULL, &ref);
+
+		if (!folder) {
+			return;
+		}
+		bytes = sharp_compiled_read(folder, ref, SHARP_GENERATION_INPUTS, sizeof(SHARP_GENERATION_INPUTS) - 1);
+		zend_string_release(folder);
+		if (bytes && sharp_generation_header_fits(bytes)) {
+			compiled->library_version = sharp_generation_library(bytes, compiled->native_fingerprint, false);
+			compiled->stamped = true;
+		}
+	}
+	if (bytes) {
+		zend_string_release(bytes);
+	}
+}
+
 /* The verdict on the generation whose ref is at ref, the project's root being the first root_length bytes of root:
  * current when every input its inputs list names is as it was compiled, stale when one isn't, and unlisted when it has
  * no list this engine reads, as an older mago writes. */
@@ -1089,27 +1185,22 @@ static sharp_generation_verdict sharp_generation_inputs_verdict(const zend_strin
 {
 	zend_string *bytes = sharp_compiled_read(ref, true, SHARP_GENERATION_INPUTS, sizeof(SHARP_GENERATION_INPUTS) - 1);
 	sharp_compiled compiled = {0};
-	const sharp_unit_header *header;
+	const sharp_generation_header *header;
 	const sharp_input *inputs;
 	sharp_generation_verdict verdict = SHARP_GENERATION_UNLISTED;
 
 	if (!bytes) {
 		return SHARP_GENERATION_UNLISTED;
 	}
-	header = (const sharp_unit_header *) ZSTR_VAL(bytes);
-	inputs = (const sharp_input *) (ZSTR_VAL(bytes) + sizeof(sharp_unit_header));
-	if (ZSTR_LEN(bytes) >= sizeof(sharp_unit_header)
-			&& memcmp(header->magic, SHARP_UNIT_MAGIC, sizeof(header->magic)) == 0
-			&& memcmp(header->abi, SHARP_UNIT_ABI, sizeof(header->abi)) == 0
-			&& header->node_count == 0 && header->children_count == 0
-			&& sizeof(sharp_unit_header) + sizeof(sharp_input) * (uint64_t) header->input_count + header->texts_size
-				== ZSTR_LEN(bytes)) {
+	header = (const sharp_generation_header *) ZSTR_VAL(bytes);
+	inputs = (const sharp_input *) (ZSTR_VAL(bytes) + sizeof(sharp_generation_header));
+	if (sharp_generation_header_fits(bytes)) {
 		compiled.source = (zend_string *) root;
 		compiled.root_length = root_length;
 		compiled.unit.texts = ZSTR_VAL(bytes) + ZSTR_LEN(bytes) - header->texts_size;
 		verdict = SHARP_GENERATION_CURRENT;
 		for (uint32_t i = 0; verdict != SHARP_GENERATION_UNLISTED && i < header->input_count; i++) {
-			if (!sharp_text_fits(header, inputs[i].path)) {
+			if ((uint64_t) inputs[i].path.offset + inputs[i].path.len > header->texts_size) {
 				verdict = SHARP_GENERATION_UNLISTED;
 			} else if (verdict == SHARP_GENERATION_CURRENT && !sharp_input_current(&compiled, &inputs[i])) {
 				verdict = SHARP_GENERATION_STALE;
@@ -1326,10 +1417,10 @@ static sharp_state sharp_check(sharp_compiled *compiled, const char *source, siz
 	compiled->unit.texts = (const char *) (compiled->unit.children + header->children_count);
 	compiled->unit.root = header->root;
 
-	if (!sharp_text_fits(header, header->library_version)) {
+	if (!compiled->stamped) {
 		return SHARP_NOT_COMPILED;
 	}
-	if (!sharp_native_current(header->native_fingerprint)) {
+	if (!sharp_native_current(compiled->native_fingerprint)) {
 		return SHARP_OTHER_LIBRARY;
 	}
 	if (compiled->unlisted) {
@@ -1389,6 +1480,9 @@ static void sharp_locate(sharp_compiled *compiled, const char *filename)
 			: SHARP_GENERATION_UNCHECKED;
 		compiled->trusted = verdict == SHARP_GENERATION_CURRENT;
 		compiled->unlisted = verdict == SHARP_GENERATION_UNLISTED;
+		if (compiled->bytes) {
+			sharp_stamp_library(compiled, generation);
+		}
 	}
 }
 
@@ -1397,6 +1491,9 @@ static void sharp_release(sharp_compiled *compiled)
 	zend_string_release(compiled->source);
 	if (compiled->bytes) {
 		zend_string_release(compiled->bytes);
+	}
+	if (compiled->library_version) {
+		zend_string_release(compiled->library_version);
 	}
 }
 
@@ -1518,13 +1615,9 @@ static ZEND_COLD void sharp_refuse(const sharp_compiled *compiled, sharp_state s
 			refusal = zend_strpprintf(0,
 				"%s was compiled for a different PHP# engine. Install the mago-sharp release that matches this engine.", name);
 			break;
-		case SHARP_OTHER_LIBRARY: {
-			const sharp_unit_header *header = (const sharp_unit_header *) ZSTR_VAL(compiled->bytes);
-
-			refusal = sharp_native_refusal(
-				compiled->unit.texts + header->library_version.offset, header->library_version.len);
+		case SHARP_OTHER_LIBRARY:
+			refusal = sharp_native_refusal(ZSTR_VAL(compiled->library_version), ZSTR_LEN(compiled->library_version));
 			break;
-		}
 		case SHARP_OUT_OF_DATE:
 			refusal = zend_strpprintf(0, "%s is out of date (%.*s changed). Run vendor/bin/mago compile.",
 				name, (int) compiled->changed_length, compiled->changed);
