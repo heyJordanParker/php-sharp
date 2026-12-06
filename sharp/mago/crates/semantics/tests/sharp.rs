@@ -4046,7 +4046,7 @@ fn an_extension_block_type_parameter_appears_in_its_receiver() {
         (
             "extension<out T>(List<T> items)",
             vec![
-                "5:15 An extension block's type parameter takes no `out`: only a class or an interface declares variance, so remove it.",
+                "5:15 An extension block's type parameter takes no `out`: only a class, an interface or an enum declares variance, so remove it.",
             ],
         ),
         (
@@ -6224,8 +6224,8 @@ fn a_type_parameter_list_that_declares_a_name_twice_is_an_error() {
     );
 }
 
-/// Only a class or an interface declares variance, spec section 11.1, so `in` or `out` on a method's type parameter
-/// is an error, and on a class's or an interface's is not.
+/// Only a class, an interface or an enum declares variance, spec section 11.1, so `in` or `out` on a method's type
+/// parameter is an error, and on a class's or an interface's is not.
 #[test]
 fn in_or_out_is_an_error_only_on_a_method_type_parameter() {
     let class = "namespace App.Tenant;\n\npublic class Box<out TItem, in TOther>\n{\n    public void run<out T, in TKey, TValue>() { }\n}\n";
@@ -6234,13 +6234,15 @@ fn in_or_out_is_an_error_only_on_a_method_type_parameter() {
     assert_eq!(
         issues(class),
         [
-            "5:21 A method's type parameter takes no `out`: only a class or an interface declares variance, so remove it.",
-            "5:28 A method's type parameter takes no `in`: only a class or an interface declares variance, so remove it.",
+            "5:21 A method's type parameter takes no `out`: only a class, an interface or an enum declares variance, so remove it.",
+            "5:28 A method's type parameter takes no `in`: only a class, an interface or an enum declares variance, so remove it.",
         ]
     );
     assert_eq!(
         issues(interface),
-        ["5:16 A method's type parameter takes no `in`: only a class or an interface declares variance, so remove it."]
+        [
+            "5:16 A method's type parameter takes no `in`: only a class, an interface or an enum declares variance, so remove it."
+        ]
     );
 }
 
