@@ -1,0 +1,12 @@
+namespace Served;
+
+// A service whose binding throws, so building it fails.
+public class Failing
+{
+    public string label => "failing";
+
+    public static Failing make()
+    {
+        throw new RuntimeException("the service failed to build");
+    }
+}

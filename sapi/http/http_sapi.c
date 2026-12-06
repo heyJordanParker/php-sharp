@@ -798,9 +798,11 @@ static void written_to_stderr(size_t before) {
   }
 }
 
-/* Starts the worker's PHP request on the build the server took last. A start whose load fails ends the PHP request it
- * started, so the next one starts from nothing, and what PHP printed meanwhile, such as the report of a unit out of date
- * or refused, goes to stderr instead of a response. The startup arms PHP's own timer for the limit EG(timeout_seconds)
+/* Starts the worker's PHP request on the build the server took last: the front controller loaded, and its services
+ * built, spec section 27, so no request pays for them. A start whose load or build fails ends the PHP request it
+ * started, so the next one starts from nothing. What PHP printed meanwhile, such as the report of a unit out of date or
+ * refused, or what a scoped service wrote as the build's scope disposed it, goes to stderr instead of a response. The
+ * startup arms PHP's own timer for the limit EG(timeout_seconds)
  * holds, which is set to 0 before it, so PHP's timer stays off: the heartbeat's http_time_out alone ends a request past
  * request-timeout, which a timer PHP armed would end first, with no 504. request-timeout's seconds go in after the
  * startup, so the error that ends such a request names them. */
@@ -810,7 +812,7 @@ static bool open_request(void) {
   EG(timeout_seconds) = 0;
   bool opened = php_request_startup() == SUCCESS;
   EG(timeout_seconds) = timeout_seconds;
-  if (opened && load_front_controller() == FAILURE) {
+  if (opened && (load_front_controller() == FAILURE || !sharp_build_program(front_class))) {
     if (EG(exception)) {
       zend_clear_exception();
     }
@@ -819,9 +821,8 @@ static bool open_request(void) {
   }
   if (opened) {
     worker_builds = taking;
-  } else {
-    written_to_stderr(before);
   }
+  written_to_stderr(before);
   return opened;
 }
 
