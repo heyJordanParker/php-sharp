@@ -4161,6 +4161,9 @@ fn library_package(root: &Path, file: &File) -> Result<PathBuf, String> {
 /// Fails when the folder lacks the codex or a compiled file of a library file, when another release wrote one, since
 /// the library's code is the code of the release that compiled it, or when the codex was compiled from other sources
 /// than the library's files beside it, as a crate whose hash differs from the one its dependent recorded is refused.
+///
+/// `sharp/bin/package-library` lists what a package's `.sharp` folder ships for this function and the engine to read,
+/// so a change to what they read changes that list with it.
 pub(crate) fn library_codex(root: &Path, database: &impl DatabaseReader) -> Result<Option<Arc<LibraryCodex>>, String> {
     let library: Vec<Arc<File>> =
         database.files().filter(|file| file.is_standard_library && file.file_type == FileType::Builtin).collect();
