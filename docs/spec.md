@@ -7840,10 +7840,39 @@ public class Import
 }
 ```
 
-- `main` is `public void main()`, `public ExitCode main()` or `public Result<ExitCode, TError> main()`. It takes no parameters, and any other `main` is a compile error.
+- `main` is `public void main()`, `public ExitCode main()` or `public Result<ExitCode, TError> main()`, or, for a web front controller, `public void main(HttpContext context)`, and any other `main` is a compile error. Under php-http, the request is `context.request`, the response is written only through `context.response`, and printing goes to the server's log.
 - When PHP runs the file as its script, the CLI's script, a server's script or `auto_prepend_file`, the engine builds the class through the container, as it builds a class that declares an `on` method, with no module binding, and calls `main`. Before it builds the class, the engine loads the project's Composer autoloader.
 - `ExitCode`, in `Sharp.System`, is the status a program ends with. `new ExitCode(code)` throws `ValueError` for a code outside 0 to 255, and `ExitCode.success` is 0 and `ExitCode.failure` is 1.
 - A `void` `main` returns to PHP, as a web front controller that names the `.sharp` file as the server's script does, and as a prepend does, so a script exits 0.
+
+<!-- example web-front-controller
+import Sharp.IO.Console;
+import Sharp.Net.Url;
+
+public static class Orders
+{
+    public static string describe(Any? id) => id is string text ? `order ${text}` : "no order";
+}
+-->
+```csharp
+import Sharp.Net.HttpContext;
+
+public class Front
+{
+    public void main(HttpContext context)   // compiles
+    {
+        const id = Url.parse(context.request.url).unwrap().queryValues().get("id");
+        context.response.status(200);
+        context.response.header("Content-Type", "text/plain");
+        context.response.write(Orders.describe(id));
+    }
+}
+
+public class Report
+{
+    public void main(HttpContext context, Console console) { }   // compile error: A class's `main` runs it as a program: …
+}
+```
 
 **Each way a program ends exits with its own code, so a failed program never exits 0,** after Rust's `Termination`: 0 is success, 1 is a failure the program returns, and 101 is a bug.
 

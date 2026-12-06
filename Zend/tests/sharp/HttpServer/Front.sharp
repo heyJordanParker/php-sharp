@@ -1,9 +1,11 @@
 namespace Served;
 
 import Imports.Words;
+import Sharp.Encoding.Query;
 import Sharp.Interop.PhpGlobals;
-import Sharp.Interop.Superglobal;
-import Sharp.IO.Console;
+import Sharp.Net.HttpContext;
+import Sharp.Net.HttpRequest;
+import Sharp.Net.HttpResponseWriter;
 import Sharp.System.ExitCode;
 import Sharp.System.Process;
 import Sharp.Time.Clock;
@@ -16,7 +18,6 @@ public class Front
     private static int served = 0;
 
     public Front(
-        private Console console,
         private PhpGlobals globals,
         private Process process,
         private Visit visit,
@@ -25,157 +26,143 @@ public class Front
         private Clock clock
     ) { }
 
-    public void main()
+    public void main(HttpContext context)
     {
-        const action = this.get("do");
+        const request = context.request;
+        const response = context.response;
+        const action = Front.get(request, "do");
         if (action == "show") {
-            this.show();
+            Front.show(request, response);
         } else if (action == "scoped") {
-            this.console.writeLine(`shared: ${this.page.shares(this.visit)}, disposed before: ${this.visit.disposed}`);
+            response.write(`shared: ${this.page.shares(this.visit)}, disposed before: ${this.visit.disposed}\n`);
         } else if (action == "singleton") {
-            this.console.writeLine(`singleton: ${this.counter.next()}`);
+            response.write(`singleton: ${this.counter.next()}\n`);
         } else if (action == "static") {
             Front.served = Front.served + 1;
-            this.console.writeLine(`static: ${Front.served}`);
+            response.write(`static: ${Front.served}\n`);
         } else if (action == "respond") {
-            Php.status(201);
-            Php.header("X-One: 1");
-            Php.header("X-Two: 2");
-            Php.headerRemove("X-Two");
-            Php.cookie("flavor", "mint");
-            this.console.write("made");
+            response.status(201);
+            response.header("X-One", "1");
+            response.cookie("flavor", "mint");
+            response.write("made");
         } else if (action == "code") {
-            Php.status(1000);
-            this.console.write("coded");
+            response.status(1000);
+            response.write("coded");
         } else if (action == "exit") {
-            this.console.write("bye");
+            response.write("bye");
             this.process.exit(ExitCode.success);
         } else if (action == "throw") {
             throw new RuntimeException("thrown");
         } else if (action == "write-then-throw") {
-            this.console.writeLine("written");
+            response.write("written\n");
             throw new RuntimeException("thrown");
         } else if (action == "fatal") {
             Php.fail("stopped", 256);
         } else if (action == "raise") {
             Php.set("memory_limit", "256M");
-            this.console.write("raised");
+            response.write("raised");
         } else if (action == "limit") {
-            this.console.write(`memory_limit ${Php.setting("memory_limit")}`);
+            response.write(`memory_limit ${Php.setting("memory_limit")}`);
         } else if (action == "form") {
-            this.console.write(`field: ${this.read(Superglobal.Post, "field")}`);
-        } else if (action == "upload") {
-            this.console.write(`file: ${this.upload()}`);
-        } else if (action == "fields-then-upload") {
-            const field = this.read(Superglobal.Post, "field");
-            this.console.write(`field: ${field} file: ${this.upload()}`);
+            response.write(`field: ${Front.field(request, "field")}`);
+        } else if (action == "upload" || action == "fields-then-upload") {
+            response.write(`body: ${request.body?.toText() ?? "-"}`);
         } else if (action == "input") {
-            this.console.write(`input: ${Words.read("php://input") ?? "-"}`);
+            response.write(`input: ${request.body?.toText() ?? "-"}`);
         } else if (action == "stream") {
-            this.console.write("first\n");
-            Php.flush();
+            response.write("first\n");
+            response.flush();
             Php.sleep(1);
-            this.console.write("second\n");
+            response.write("second\n");
         } else if (action == "finish") {
-            this.console.write("body");
-            Php.finishRequest();
+            response.write("body");
+            response.finish();
             Php.sleep(2);
         } else if (action == "hold") {
-            this.console.write("held\n");
-            Php.flush();
-            this.console.write(Words.read(this.get("fifo")) ?? "");
+            response.write("held\n");
+            response.flush();
+            response.write(Words.read(Front.get(request, "fifo")) ?? "");
         } else if (action == "finish-twice") {
-            this.console.write("body");
-            const first = Php.finishRequest();
-            this.console.write("later");
-            const second = Php.finishRequest();
-            this.console.writeError(`finished: ${first ? "true" : "false"}, then ${second ? "true" : "false"}\n`);
+            response.write("body");
+            response.finish();
+            response.write("later");
+            response.finish();
         } else if (action == "large") {
-            this.console.write(Php.pad("", 10000000, "0123456789"));
+            response.write(Php.pad("", 10000000, "0123456789"));
         } else if (action == "session") {
             Php.sessionStart();
-            this.console.write(`session: ${this.text(Php.sessionId())}`);
+            response.write(`session: ${Front.text(Php.sessionId())}`);
         } else if (action == "auth") {
-            const user = this.read(Superglobal.Server, "PHP_AUTH_USER");
-            const password = this.read(Superglobal.Server, "PHP_AUTH_PW");
-            this.console.write(`user: ${user}, password: ${password}, type: ${this.read(Superglobal.Server, "AUTH_TYPE")}`);
-        } else if (action == "port") {
-            this.console.write(`port: ${this.read(Superglobal.Server, "SERVER_PORT")}`);
+            response.write(`authorization: ${request.headers["Authorization"] ?? "-"}`);
         } else if (action == "putenv") {
             Php.putEnvironment("PHP_HTTP_PUT=set");
-            this.console.write(`env: ${this.text(Php.environment("PHP_HTTP_PUT"))}`);
+            response.write(`env: ${Front.text(Php.environment("PHP_HTTP_PUT"))}`);
         } else if (action == "getenv") {
-            this.console.write(`env: ${this.text(Php.environment("PHP_HTTP_PUT"))}`);
+            response.write(`env: ${Front.text(Php.environment("PHP_HTTP_PUT"))}`);
         } else if (action == "abort") {
-            this.abort("y", 0, 2000);
+            Front.abort(request, response, "y", 0, 2000);
         } else if (action == "fill") {
-            this.abort(Php.pad("", 262144, "y"), 80, 50);
+            Front.abort(request, response, Php.pad("", 262144, "y"), 80, 50);
         } else if (action == "shutdown") {
-            Shutdowns.record(this.get("file"));
-            this.console.write("registered");
+            Shutdowns.record(Front.get(request, "file"));
+            response.write("registered");
         } else if (action == "settings") {
             const visit = (this.globals.get("visits") is int visits ? visits : 0) + 1;
             this.globals.set("visits", visit);
-            this.console.write(`visit ${visit}: precision ${this.text(Php.setting("precision"))}, timezone ${this.text(Php.setting("date.timezone"))}`);
+            response.write(`visit ${visit}: precision ${Front.text(Php.setting("precision"))}, timezone ${Front.text(Php.setting("date.timezone"))}`);
             Php.set("precision", "5");
             Php.set("date.timezone", "Asia/Tokyo");
         } else if (action == "now") {
-            this.console.write(`now ${this.clock.timestamp()}`);
+            response.write(`now ${this.clock.timestamp()}`);
         } else if (action == "silence") {
-            this.console.write(Words.read("/no/such/file") ?? "missing");
+            response.write(Words.read("/no/such/file") ?? "missing");
         } else if (action == "level") {
-            this.console.write(`error_reporting ${Php.errorLevel()}`);
+            response.write(`error_reporting ${Php.errorLevel()}`);
         } else {
-            this.console.write("ok");
+            response.write("ok");
         }
     }
 
-    private void show()
+    private static void show(HttpRequest request, HttpResponseWriter response)
     {
-        this.console.writeLine(`name: ${this.get("name")}`);
-        this.console.writeLine(`cookie: ${this.read(Superglobal.Cookie, "flavor")}`);
-        this.console.writeLine(`header: ${this.read(Superglobal.Server, "HTTP_X_TEST")}`);
-        this.console.writeLine(`method: ${this.read(Superglobal.Server, "REQUEST_METHOD")}`);
-        this.console.writeLine(`query: ${this.read(Superglobal.Server, "QUERY_STRING")}`);
-        this.console.writeLine(`software: ${this.read(Superglobal.Server, "SERVER_SOFTWARE")}`);
-        this.console.writeLine(`request: ${this.read(Superglobal.Request, "name")}`);
-    }
-
-    // The name and the contents of the file the request uploaded as `upload`.
-    private string upload()
-    {
-        if (this.globals.read(Superglobal.Files, "upload") is Map<string, Any?> file) {
-            if (file["name"] is string name && file["tmp_name"] is string path) {
-                return `${name} ${Words.read(path) ?? "-"}`;
-            }
-        }
-
-        return "-";
+        response.write(`name: ${Front.get(request, "name")}\n`);
+        response.write(`cookie: ${request.headers["Cookie"] ?? "-"}\n`);
+        response.write(`header: ${request.headers["X-Test"] ?? "-"}\n`);
+        response.write(`method: ${request.method.value}\n`);
+        response.write(`query: ${Front.query(request) ?? "-"}\n`);
     }
 
     // Sends the response's head, writes and flushes `text` `before` times, then waits on a GET of `/sent` to the test's
     // port `report`, which answers once the client left. Then it writes and flushes `text` until `connection_aborted()`
     // reads 1 or it wrote `after` times, and reports what it read by a GET of `/<what it read>` on the same port.
-    private void abort(string text, int before, int after)
+    private static void abort(HttpRequest request, HttpResponseWriter response, string text, int before, int after)
     {
         Php.ignoreUserAbort(true);
-        Php.flush();
+        response.flush();
         for (let written = 0; written < before; written++) {
-            this.console.write(text);
-            Php.flush();
+            response.write(text);
+            response.flush();
         }
-        Words.read(`http://127.0.0.1:${this.get("report")}/sent`);
+        Words.read(`http://127.0.0.1:${Front.get(request, "report")}/sent`);
         for (let written = 0; written < after && Php.aborted() == 0; written++) {
-            this.console.write(text);
-            Php.flush();
+            response.write(text);
+            response.flush();
         }
-        Words.read(`http://127.0.0.1:${this.get("report")}/${Php.aborted()}`);
+        Words.read(`http://127.0.0.1:${Front.get(request, "report")}/${Php.aborted()}`);
     }
 
     // A PHP function's string, or `-` for its false.
-    private string text(string|bool value) => value is string text ? text : "-";
+    private static string text(string|bool value) => value is string text ? text : "-";
 
-    private string get(string key) => this.read(Superglobal.Get, key);
+    // The query of the request's url, the text after its `?`, or null. An HTTP/1.0 request with no Host gives a url
+    // with no host, which `Url.parse` refuses.
+    private static string? query(HttpRequest request) => request.url.split("?", 2).getOrNull(1);
 
-    private string read(Superglobal which, string key) => this.globals.read(which, key) is string value ? value : "-";
+    // The value of the query parameter `key` of the request's url, or `-`.
+    private static string get(HttpRequest request, string key)
+        => Query.values(Front.query(request) ?? "")[key] is string value ? value : "-";
+
+    // The value of the form field `key` of the request's urlencoded body, or `-`.
+    private static string field(HttpRequest request, string key)
+        => Query.values(request.body?.toText() ?? "")[key] is string value ? value : "-";
 }
