@@ -610,7 +610,8 @@ typedef enum {
 /* A generation of a project's .sharp folder, which mago compile writes once and never changes: the path of its ref, the
  * descriptor of the ref under its shared lock while a request of the process reads it, else -1, how many requests do,
  * whether every input its compiled files record was current when the process first checked it, and the standard
- * library its header names, once the process read it: its native fingerprint and its version, NULL until then. */
+ * library its header names, once the process read it: its native fingerprint and its version, NULL until then. A
+ * host's folder of plain files has a record too, by its path, which holds only that standard library. */
 typedef struct {
 	zend_string *ref;
 	int lock;
@@ -627,7 +628,8 @@ typedef struct {
 	char name[21];
 } sharp_held;
 
-/* Each generation the process has read, by its folder, so a server's process checks a generation once. */
+/* Each generation the process has read, by its ref, and each host's folder, by its path, so a server's process checks a
+ * generation and reads a folder's inputs list once. */
 static HashTable sharp_generations;
 #ifdef ZTS
 static MUTEX_T sharp_generations_lock;
@@ -1120,27 +1122,29 @@ static zend_string *sharp_generation_library(const zend_string *bytes, uint8_t f
 	return zend_string_init(texts + header->library_version.offset, header->library_version.len, persistent);
 }
 
-/* Reads into compiled the standard library its generation's header names: the generation's, which the process reads
- * once, or, for a host's folder of plain files, its inputs list's. compiled is left unstamped when there is none this
- * engine reads. */
+/* Reads into compiled the standard library its folder's inputs list names: the list of its generation, or of a host's
+ * folder of plain files, which the process reads once and keeps in the folder's record. compiled is left unstamped
+ * when the folder has no list this engine reads. */
 static void sharp_stamp_library(sharp_compiled *compiled, sharp_generation *generation)
 {
-	zend_string *bytes;
-	bool ref;
+	zend_string *folder = NULL, *bytes;
+	bool ref = true;
 
-	if (generation) {
-		SHARP_GENERATIONS_LOCK();
-		if (generation->library_version) {
-			memcpy(compiled->native_fingerprint, generation->native_fingerprint, sizeof(compiled->native_fingerprint));
-			compiled->library_version = zend_string_init(ZSTR_VAL(generation->library_version),
-				ZSTR_LEN(generation->library_version), false);
-			compiled->stamped = true;
-		}
-		SHARP_GENERATIONS_UNLOCK();
-		if (compiled->stamped) {
+	if (!generation) {
+		folder = sharp_compiled_folder(ZSTR_VAL(compiled->source), ZSTR_LEN(compiled->source), compiled->root_length,
+			NULL, &ref);
+		if (!folder) {
 			return;
 		}
-		bytes = sharp_compiled_read(generation->ref, true, SHARP_GENERATION_INPUTS, sizeof(SHARP_GENERATION_INPUTS) - 1);
+		SHARP_GENERATIONS_LOCK();
+		generation = sharp_generation_at(ZSTR_VAL(folder), ZSTR_LEN(folder));
+		SHARP_GENERATIONS_UNLOCK();
+		zend_string_release(folder);
+	}
+	SHARP_GENERATIONS_LOCK();
+	if (!generation->library_version) {
+		SHARP_GENERATIONS_UNLOCK();
+		bytes = sharp_compiled_read(generation->ref, ref, SHARP_GENERATION_INPUTS, sizeof(SHARP_GENERATION_INPUTS) - 1);
 		if (bytes && sharp_generation_header_fits(bytes)) {
 			uint8_t fingerprint[16];
 			zend_string *version = sharp_generation_library(bytes, fingerprint, true);
@@ -1155,26 +1159,19 @@ static void sharp_stamp_library(sharp_compiled *compiled, sharp_generation *gene
 			if (version) {
 				zend_string_release(version);
 			}
-			compiled->library_version = sharp_generation_library(bytes, compiled->native_fingerprint, false);
-			compiled->stamped = true;
 		}
-	} else {
-		zend_string *folder = sharp_compiled_folder(ZSTR_VAL(compiled->source), ZSTR_LEN(compiled->source),
-			compiled->root_length, NULL, &ref);
-
-		if (!folder) {
-			return;
+		if (bytes) {
+			zend_string_release(bytes);
 		}
-		bytes = sharp_compiled_read(folder, ref, SHARP_GENERATION_INPUTS, sizeof(SHARP_GENERATION_INPUTS) - 1);
-		zend_string_release(folder);
-		if (bytes && sharp_generation_header_fits(bytes)) {
-			compiled->library_version = sharp_generation_library(bytes, compiled->native_fingerprint, false);
-			compiled->stamped = true;
-		}
+		SHARP_GENERATIONS_LOCK();
 	}
-	if (bytes) {
-		zend_string_release(bytes);
+	if (generation->library_version) {
+		memcpy(compiled->native_fingerprint, generation->native_fingerprint, sizeof(compiled->native_fingerprint));
+		compiled->library_version = zend_string_init(ZSTR_VAL(generation->library_version),
+			ZSTR_LEN(generation->library_version), false);
+		compiled->stamped = true;
 	}
+	SHARP_GENERATIONS_UNLOCK();
 }
 
 /* The verdict on the generation whose ref is at ref, the project's root being the first root_length bytes of root:
