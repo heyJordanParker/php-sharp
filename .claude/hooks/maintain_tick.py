@@ -583,6 +583,17 @@ def report(measured=None, lane_rows=None):
     eta = next((re.match(r"\s*release ETA: (\S+) (\d\d-\d\d \d\d:\d\d)", line) for line in lines
                 if line.strip().startswith("release ETA: ")), None)
     box = f"{eta.group(1)} ships {eta.group(2)}" if eta else "No release in flight"
+    # A failed release run leaves its version a draft, and nothing publishes after it: on 12-06 0.13.88 and 0.13.89
+    # sat as drafts for 1.5 hours behind BOOT's failure (#1984) while this box said "No release in flight".
+    drafts = subprocess.run(["gh", "release", "list", "--repo", "heyJordanParker/php-sharp", "--limit", "5", "--json",
+                             "tagName,isDraft", "--jq", ".[]|select(.isDraft)|.tagName"],
+                            capture_output=True, text=True, timeout=60).stdout.split()
+    failed = subprocess.run(["gh", "run", "list", "--repo", "heyJordanParker/php-sharp", "--workflow", "release.yml",
+                             "--limit", "1", "--json", "databaseId,conclusion", "--jq",
+                             ".[]|select(.conclusion==\"failure\")|.databaseId"],
+                            capture_output=True, text=True, timeout=60).stdout.split()
+    if drafts and failed:
+        box = f"RELEASE BLOCKED: {', '.join(drafts)} drafts, release run {failed[0]} failed"
     studio = studio_gb()
     block = [f"Disk  {free_gb()} GB free here, {studio if studio is not None else 'unknown'} GB on the Studio", "", "Progress"]
     for line in lines:
