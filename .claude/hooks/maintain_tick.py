@@ -207,6 +207,16 @@ def stray():
     for where, machine in read["machines"].items():
         for found in machine["stray"]:
             lines.append(f"  {where} pid {found['pid']}, {found['age_min']} min, {found['cpu']}% CPU: {found['command'][:110]}")
+    # Every Mac job runs on the Studio's runner image, as GitHub's hosted runners serve each job from one image
+    # (#1681). On 12-06 the MacBook's runner, stopped on 11-25 with its registration kept, started again at a reboot,
+    # took release run 47653246415's Mac job and failed it on the language owner's MacBook.
+    launchd = subprocess.run(["launchctl", "list"], capture_output=True, text=True).stdout
+    lines += [f"  MacBook runs CI runner {line.split()[-1]}: launchctl bootout it, move its plist to the Trash, "
+              "and delete its registration" for line in launchd.splitlines() if "actions.runner." in line]
+    registered = subprocess.run(["gh", "api", "repos/heyJordanParker/php-sharp/actions/runners", "--jq", ".runners[].name"],
+                                capture_output=True, text=True, timeout=30).stdout.split()
+    lines += [f"  runner {name} is registered beside the Studio's image: delete its registration"
+              for name in registered if name != "jordan-studio-vm"]
     if not lines:
         return ""
     loads = ", ".join(f"{where} load {machine['load']}" for where, machine in read["machines"].items())
