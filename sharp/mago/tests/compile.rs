@@ -3126,6 +3126,8 @@ fn analyze_logs_each_phase_s_time_at_the_debug_level() {
             log.lines().filter_map(|line| line.split_once(&prefix)?.1.strip_suffix(" s.")?.parse::<f64>().ok()).count();
         assert!(took > 0, "no `Phase {phase} took … s.` line: {log}");
     }
+    let analysis = log.rfind("Phase analysis took ").unwrap();
+    assert!(log[analysis..].contains("Phase laws took "), "the analysis's law check logs its own `laws` phase: {log}");
     let named = process::output(
         Command::new(env!("CARGO_BIN_EXE_mago"))
             .args(["--no-version-check", "--colors", "never", "analyze", "app"])

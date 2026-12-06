@@ -425,8 +425,8 @@ impl AnalyzeCommand {
                 (server, issues)
             }
         };
-        let report = Phase::start("report");
         issues.extend(server.law_refusals()?);
+        let report = Phase::start("report");
         // Each issue that refused a file of the compile and that the analysis did not report, as a law left unproven.
         let refused: Vec<Issue> = match &compiled {
             Some((refused, _)) => {
