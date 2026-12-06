@@ -58,13 +58,16 @@ def body_of(command: str) -> str:
     return text
 
 
+def entries() -> str:
+    """Intake, then the archive an entry leaves for once every box is checked, which is when its brief is posted: on
+    12-06 #1982's dispatch found no ruling, and its pull request's REVIEW no diff box, both archived."""
+    return "\n".join(path.read_text() for path in (INTAKE, INTAKE.with_name("intake-archive.md")) if path.is_file())
+
+
 def entry_for(issue: str) -> str | None:
-    """The issue's entry, in intake or, once every box is checked, in the archive it leaves for: #1982's whole brief
-    was archived the minute its last box was checked, and its dispatch then found no ruling (12-06)."""
-    for path in (INTAKE, INTAKE.with_name("intake-archive.md")):
-        for section in (path.read_text().split("\n## ")[1:] if path.is_file() else []):
-            if re.search(rf"^\s*- \[[ x]\] issue: #{issue}\b", section, re.MULTILINE):
-                return section
+    for section in entries().split("\n## ")[1:]:
+        if re.search(rf"^\s*- \[[ x]\] issue: #{issue}\b", section, re.MULTILINE):
+            return section
     return None
 
 
@@ -315,7 +318,7 @@ def main() -> None:
     replying = [] if any(event.get("session_id", "").startswith(b) for b in builders) else re.findall(
         r"\bcmod sessions send \S+ .*?--reply-to (\d+)", command)
     for mail in replying:
-        if not re.search(rf"\bmail {mail}\b", INTAKE.read_text()):
+        if not re.search(rf"\bmail {mail}\b", entries()):
             deny(f"Mail {mail} has no intake entry. Enter it in ~/.claude/orchestrate/php-sharp/intake.md with "
                  f"`source: <session>, mail {mail}` and its triage boxes (TRIAGE.md), then send the answer.")
     # A REVIEW status admits a pull request's head to the queue (#1328, bors-ng's r+), so it follows my reading of that
@@ -325,7 +328,7 @@ def main() -> None:
         deny("Post each REVIEW on a head written out in full in the command, so this gate can match it to its diff box: "
              "a head in a variable or a loop goes unchecked (11-29, #1330 and #1331).")
     for head in heads:
-        if not re.search(rf"^- \[x\] diff {head[:11]}\b", INTAKE.read_text(), re.MULTILINE):
+        if not re.search(rf"^- \[x\] diff {head[:11]}\b", entries(), re.MULTILINE):
             deny(f"Head {head[:11]} has no `- [x] diff {head[:11]} (#<pr>): read: <what the diff does against each "
                  "criterion>, outside the brief: <each call it made, and my ruling, or none>` box in intake. Read the "
                  "diff first (SKILL.md section 5).")
