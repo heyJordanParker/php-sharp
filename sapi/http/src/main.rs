@@ -1,11 +1,13 @@
 //! php-http serves a PHP# app over HTTP/1.1 from inside the engine's process: `php-http <front controller> [--listen
-//! <address>]`. Each of the runtime's worker threads, one per CPU, keeps one PHP request open, and runs each HTTP request
-//! it polls inline, through http_sapi.c, which runs the front controller's `main` in a scope of its own. Once it accepts
-//! connections, its first line of standard output is `Now listening on: http://<address>`, or `https://` with a
-//! certificate, so `--listen 127.0.0.1:0` serves on a free port the kernel picks and says which.
+//! <address>]`. PHP runs only on its PHP workers, one thread per CPU, each of which keeps one PHP request open for its
+//! life and runs each HTTP request the queue hands it, through http_sapi.c, which runs the front controller's `main` in a
+//! scope of its own. Once it accepts connections, its first line of standard output is `Now listening on:
+//! http://<address>`, or `https://` with a certificate, so `--listen 127.0.0.1:0` serves on a free port the kernel picks
+//! and says which.
 //!
-//! The write path is uWebSockets': the thread that polls a connection owns it, parses its HTTP/1.1 with httparse, and
-//! runs its requests. A request's writes join its buffer, which goes out as one non-blocking socket write when the app
+//! The write path is uWebSockets': the runtime thread that polls a connection owns it and parses its HTTP/1.1 with
+//! httparse, and the next free PHP worker runs each of its requests, while the runtime's threads go on reading and
+//! writing every other connection. A request's writes join its buffer, which goes out as one non-blocking socket write when the app
 //! flushes, when the buffer passes 16 KiB, and when the request ends. A response that never flushed goes out whole with
 //! its length, and one whose first write went out early goes out in chunks. What the socket doesn't take waits for the
 //! socket to be writable before the connection reads its next request.
@@ -33,6 +35,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::task::Poll;
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -210,7 +213,7 @@ fn heartbeat(timeout: Duration) {
     loop {
         std::thread::sleep(HEARTBEAT);
         time_out_overdue(&lock(&WORKERS), Instant::now(), timeout, |timer| {
-            // SAFETY: the timer is a worker's, which lives as long as the runtime, and its request is in flight.
+            // SAFETY: the timer is a worker's, which lives as long as its thread, and its request is in flight.
             unsafe { http_time_out(timer as *mut c_void) };
         });
     }
@@ -734,6 +737,35 @@ struct Head {
     continues: bool,
 }
 
+/// A request a PHP worker runs, with the connection's state it reads: the connection's transport and peer, the buffer
+/// its head and a `Content-Length` body were read into, its head, its decoded chunks, and the offset past its body. The
+/// connection hands it to the queue, and gets it back once the request ends.
+struct Request {
+    transport: Transport,
+    peer: Peer,
+    buffer: Vec<u8>,
+    head: Head,
+    chunks: Chunks,
+    consumed: usize,
+}
+
+impl Request {
+    /// The request's body: the buffer's bytes after its head, or its decoded chunks.
+    fn body(&self) -> &[u8] {
+        match self.head.body {
+            Body::Length(_) => &self.buffer[self.head.length..self.consumed],
+            Body::Chunked => &self.chunks.body,
+        }
+    }
+}
+
+/// A request on the queue of PHP workers, and where its connection awaits it back with the bytes its response's writes
+/// left unsent and whether the connection serves another request.
+struct Job {
+    request: Request,
+    answered: tokio::sync::oneshot::Sender<(Request, Vec<u8>, bool)>,
+}
+
 /// How a request frames its body.
 enum Body {
     Length(usize),
@@ -1114,9 +1146,8 @@ async fn refuse(transport: &Transport, status: StatusCode) {
     }
 }
 
-/// One request, run on the thread that polls its connection, which holds the thread's PHP context, its response written
-/// to `transport` as the app flushes and as it ends. Its caller runs it inside `block_in_place`, so the worker's other
-/// connections go to another thread while PHP runs.
+/// One request, run on the PHP worker that took its job, on that worker's PHP context, its response written to
+/// `transport` as the app flushes and as it ends.
 fn respond(transport: &Transport, peer: &Peer, buffer: &[u8], head: &Head, body: &[u8]) {
     WRITING.with(|writing| {
         let mut writing = writing.borrow_mut();
@@ -1184,6 +1215,38 @@ fn respond(transport: &Transport, peer: &Peer, buffer: &[u8], head: &Head, body:
     });
 }
 
+/// One PHP worker's thread. It starts its own PHP context, which keeps one PHP request open across its HTTP requests,
+/// joins the heartbeat's workers when `timed`, and runs each job it takes from `queue`, one at a time, until the queue
+/// closes, then ends that PHP request. It enters `runtime` for its life, so a connection's transport works on it as on a
+/// runtime thread.
+fn work(queue: &Mutex<Receiver<Job>>, runtime: &tokio::runtime::Handle, timeout_seconds: i64, timed: bool) {
+    let _entered = runtime.enter();
+    // SAFETY: the thread starts its own PHP context once. A start that fails, as a unit out of date or refused makes it,
+    // leaves the worker serving: its requests answer 500 until a start succeeds.
+    unsafe { http_worker_start(timeout_seconds) };
+    if timed {
+        // SAFETY: the worker's timer lives as long as its thread.
+        let timer = unsafe { http_worker_timer() } as usize;
+        let worker = Arc::new(Worker { request_start: Mutex::default(), timer });
+        lock(&WORKERS).push(Arc::clone(&worker));
+        WORKER.set(Some(worker));
+    }
+    loop {
+        // The queue's lock ends with this statement, so the next free worker takes the next job while this one runs.
+        let taken = lock(queue).recv();
+        let Ok(Job { request, answered }) = taken else { break };
+        respond(&request.transport, &request.peer, &request.buffer, &request.head, request.body());
+        let (queued, keep_alive) = WRITING.with(|writing| {
+            let mut writing = writing.borrow_mut();
+            (std::mem::take(&mut writing.queued), writing.keep_alive)
+        });
+        // A connection the runtime dropped meanwhile leaves the request to end here.
+        let _ = answered.send((request, queued, keep_alive));
+    }
+    // SAFETY: the worker ends the PHP request it holds on its own thread, as it stops.
+    unsafe { http_worker_stop() };
+}
+
 /// The socket the server accepts connections on, which it binds before any worker starts.
 fn listener(address: SocketAddr) -> std::io::Result<std::net::TcpListener> {
     let socket = Socket::new(Domain::for_address(address), Type::STREAM, None)?;
@@ -1195,8 +1258,8 @@ fn listener(address: SocketAddr) -> std::io::Result<std::net::TcpListener> {
 }
 
 /// Accepts connections until a stop signal arrives, then drops the listener, which refuses every later one. With `tls`,
-/// each connection is HTTPS.
-async fn serve(listener: tokio::net::TcpListener, tls: Option<Arc<rustls::ServerConfig>>) {
+/// each connection is HTTPS. Each connection hands its requests to the PHP workers through `jobs`.
+async fn serve(listener: tokio::net::TcpListener, tls: Option<Arc<rustls::ServerConfig>>, jobs: SyncSender<Job>) {
     let port = listener.local_addr().map_or(0, |address| address.port());
     let server_port: Arc<CStr> = Arc::from(text(&port.to_string()).as_c_str());
     let mut stop = std::pin::pin!(STOP.notified());
@@ -1216,9 +1279,9 @@ async fn serve(listener: tokio::net::TcpListener, tls: Option<Arc<rustls::Server
             remote_port: text(&peer.port().to_string()),
             server_port: Arc::clone(&server_port),
         };
-        let tls = tls.clone();
+        let (tls, jobs) = (tls.clone(), jobs.clone());
         tokio::spawn(async move {
-            let _ = connection(stream, tls, &peer).await;
+            let _ = connection(stream, tls, peer, jobs).await;
         });
     }
 }
@@ -1228,8 +1291,14 @@ async fn serve(listener: tokio::net::TcpListener, tls: Option<Arc<rustls::Server
 /// response's writes left unsent go out before the next request is read. Each read waits until its stage's deadline:
 /// `keep-alive-timeout` before a request's first byte, `request-headers-timeout` from that byte to the head's end, and
 /// `min-request-body-data-rate` while the body arrives. With `tls`, the connection is a TLS session, whose handshake
-/// completes within the first read.
-async fn connection(stream: TcpStream, tls: Option<Arc<rustls::ServerConfig>>, peer: &Peer) -> std::io::Result<()> {
+/// completes within the first read. A request for the front controller goes on `jobs`, the PHP workers' queue, and the
+/// connection awaits it back.
+async fn connection(
+    stream: TcpStream,
+    tls: Option<Arc<rustls::ServerConfig>>,
+    mut peer: Peer,
+    jobs: SyncSender<Job>,
+) -> std::io::Result<()> {
     let tls = match tls {
         Some(config) => {
             let mut session = ServerConnection::new(config).map_err(std::io::Error::other)?;
@@ -1240,7 +1309,7 @@ async fn connection(stream: TcpStream, tls: Option<Arc<rustls::ServerConfig>>, p
         }
         None => None,
     };
-    let transport = Transport { stream, tls };
+    let mut transport = Transport { stream, tls };
     let mut buffer = Vec::with_capacity(16 * 1024);
     let mut head = Head {
         method: 0..0,
@@ -1364,10 +1433,6 @@ async fn connection(stream: TcpStream, tls: Option<Arc<rustls::ServerConfig>>, p
                 chunks.position
             }
         };
-        let body = match head.body {
-            Body::Length(_) => &buffer[head.length..consumed],
-            Body::Chunked => &chunks.body[..],
-        };
         let running = Running::start();
         let method = &buffer[head.method.clone()];
         let file =
@@ -1380,11 +1445,13 @@ async fn connection(stream: TcpStream, tls: Option<Arc<rustls::ServerConfig>>, p
                 head.keep_alive
             }
             None => {
-                tokio::task::block_in_place(|| respond(&transport, peer, &buffer, &head, body));
-                let (queued, keep_alive) = WRITING.with(|writing| {
-                    let mut writing = writing.borrow_mut();
-                    (std::mem::take(&mut writing.queued), writing.keep_alive)
-                });
+                let (answered, answer) = tokio::sync::oneshot::channel();
+                let request = Request { transport, peer, buffer, head, chunks, consumed };
+                if jobs.send(Job { request, answered }).is_err() {
+                    return Ok(());
+                }
+                let Ok((request, queued, keep_alive)) = answer.await else { return Ok(()) };
+                Request { transport, peer, buffer, head, chunks, .. } = request;
                 if !queued.is_empty() || transport.tls.is_some() {
                     write_all(&transport, &queued).await?;
                 }
@@ -1599,25 +1666,9 @@ fn main() -> ExitCode {
     let timeout_seconds =
         settings.request_timeout.map_or(0, |timeout| i64::try_from(timeout.as_secs()).unwrap_or(i64::MAX));
     let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    // The runtime's threads read and write the connections and never run PHP.
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(workers)
-        // Each thread that takes a worker's connections as PHP runs in `block_in_place` starts a PHP context of its own,
-        // so the threads stay at most twice the workers, where tokio allows 512 more.
-        .max_blocking_threads(workers)
-        .on_thread_start(move || {
-            // SAFETY: each runtime thread starts its own PHP context once. A start that fails, as a unit out of date or
-            // refused makes it, leaves the worker serving: its requests answer 500 until a start succeeds.
-            unsafe { http_worker_start(timeout_seconds) };
-            if timed {
-                // SAFETY: the worker's timer lives as long as its thread, which lives as long as the runtime.
-                let timer = unsafe { http_worker_timer() } as usize;
-                let worker = Arc::new(Worker { request_start: Mutex::default(), timer });
-                lock(&WORKERS).push(Arc::clone(&worker));
-                WORKER.set(Some(worker));
-            }
-        })
-        // SAFETY: each runtime thread ends the PHP request it holds on its own thread, as it stops.
-        .on_thread_stop(|| unsafe { http_worker_stop() })
         .enable_io()
         .enable_time()
         // A connection that yields after its response wakes behind every connection woken before it, never ahead of them.
@@ -1627,23 +1678,44 @@ fn main() -> ExitCode {
         eprintln!("php-http: the server's runtime failed to start");
         return ExitCode::FAILURE;
     };
+    // PHP runs only on the PHP workers, each holding one PHP context for its life, which take the requests from one
+    // queue in the order connections send them, so a request waits only while every worker runs one.
+    let (jobs, queue) = std::sync::mpsc::sync_channel::<Job>(workers);
+    let queue = Arc::new(Mutex::new(queue));
+    let mut php_workers = Vec::with_capacity(workers);
+    for number in 1..=workers {
+        let (queue, handle) = (Arc::clone(&queue), runtime.handle().clone());
+        let started = std::thread::Builder::new()
+            .name(format!("php-http worker {number}"))
+            .spawn(move || work(&queue, &handle, timeout_seconds, timed));
+        match started {
+            Ok(worker) => php_workers.push(worker),
+            Err(error) => {
+                eprintln!("php-http: PHP worker {number}: {error}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
     let served = runtime.block_on(async move {
         let listener = tokio::net::TcpListener::from_std(listener)?;
         println!("Now listening on: {scheme}://{}", listener.local_addr()?);
         tokio::spawn(follow_builds(generations, running.map(|(number, _)| number), take_build));
-        serve(listener, tls).await;
+        serve(listener, tls, jobs).await;
         Ok::<(), std::io::Error>(())
     });
     if let Err(error) = served {
         eprintln!("php-http: {address}: {error}");
         return ExitCode::FAILURE;
     }
-    // A stop that let every request finish shuts the engine down: the runtime's threads stop, each ending the PHP
-    // request it holds, then the engine's own request and its modules end on this thread, where it started. A stop that
-    // cut a request exits at once.
+    // A stop that let every request finish shuts the engine down: the runtime's end drops each connection and the queue's
+    // sender it holds, which closes the queue, so each PHP worker ends the PHP request it holds and stops, then the
+    // engine's own request and its modules end on this thread, where it started. A stop that cut a request exits at once.
     let code = finish_in_flight(Instant::now(), settings.shutdown_timeout);
     if code == 0 {
         drop(runtime);
+        for worker in php_workers {
+            let _ = worker.join();
+        }
         // SAFETY: php_embed_init started the engine on this thread, and every thread that ran PHP has stopped.
         unsafe { php_embed_shutdown() };
     }
@@ -1678,8 +1750,10 @@ mod tests {
         server.set_nonblocking(true).expect("a non-blocking server");
         let server = TcpStream::from_std(server).expect("the server's end on the runtime");
         let peer = Peer { remote_addr: text("127.0.0.1"), remote_port: text("1"), server_port: Arc::from(c"80") };
+        // No PHP worker takes the queue, which no test reaches.
+        let (jobs, _) = std::sync::mpsc::sync_channel(1);
         let served = tokio::spawn(async move {
-            let _ = connection(server, None, &peer).await;
+            let _ = connection(server, None, peer, jobs).await;
         });
         (client, served)
     }
