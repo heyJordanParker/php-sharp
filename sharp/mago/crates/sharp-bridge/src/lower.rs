@@ -6212,7 +6212,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
             return self.variable(expression.span(), &name);
         }
         if let Some((link, receiver)) = self.untested_link(expression) {
-            return self.null_safe_chain(expression, link, receiver);
+            return ensure_sufficient_stack(|| self.null_safe_chain(expression, link, receiver));
         }
 
         // A side that gives the value of a place that declares a type is read as that type, as the value is.
@@ -8132,43 +8132,35 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
         self.declaration(SHARP_AST_CLOSURE, 0, &span, &span, b"", &[parameters, uses, body, NULL, NULL])
     }
 
-    /// The highest null-safe link in `chain` that PHP's `?->` cannot write, a method value, a property call, a tuple's
-    /// named element or the call of its function, which run as an index read of the PHP list, an extension's member, a lazy operation of an `Iterable`, a call of a function that may be null, `f?.(x)`, or any link below a collection method call that runs as PHP on the array or below an
-    /// extension's member, which runs as a static call, with its receiver, when `chain` is a member
-    /// read, a call or an index whose chain holds one no conditional tests yet. A null there would reach the PHP
-    /// function, where `?->` skips only the rest of its own chain. PHP's `?->` never writes, so in the target of a
-    /// write, `=`, a compound assignment, `++` or `--`, every null-safe link is one, spec section 14.4. The walk stops
-    /// at a receiver a hidden variable holds, whose links its own conditional tests.
+    /// The highest null-safe link in `chain` that a conditional must test, with its receiver: any null-safe link with
+    /// a link after it, so a null receiver skips the whole rest of the chain whatever the lowering wraps a link in,
+    /// spec section 14.4, and a link that ends the chain when PHP's `?->` cannot write it: a method value, a property
+    /// call, a tuple's named element, an extension's member, a call by kind, an element call, an extern read, or the
+    /// call of a function that may be null, `f?.(x)`. PHP's `?->` never writes, so in the target of a write, `=`, a
+    /// compound assignment, `++` or `--`, every null-safe link is one. The walk stops at a receiver a hidden variable
+    /// holds, whose links its own conditional tests.
     fn untested_link<'chain, 'ast>(
         &self,
         chain: &'chain Expression<'ast>,
     ) -> Option<(&'chain Expression<'ast>, &'chain Expression<'ast>)> {
-        let (mut link, mut below_php_call) = self.changed_place(chain).map_or((chain, false), |place| (place, true));
+        let (mut link, mut followed) = self.changed_place(chain).map_or((chain, false), |place| (place, true));
         loop {
             if self.held_receivers.iter().any(|(span, _)| *span == link.span()) {
                 return None;
             }
+            let untested = !self.tested_links.contains(&link.span());
 
             link = match link {
-                Expression::Access(Access::Property(access)) => {
-                    below_php_call = below_php_call
-                        || self.types.extension(link).is_some()
-                        || self.is_extern_read(link, access.object, &access.property);
-
-                    access.object
-                }
-                Expression::Call(Call::Method(call)) => {
-                    below_php_call = below_php_call
-                        || self.types.extension(link).is_some()
-                        || self.types.members_by_kind(link).is_some();
-
-                    call.object
-                }
+                Expression::Access(Access::Property(access)) => access.object,
+                Expression::Call(Call::Method(call)) => call.object,
                 Expression::ArrayAccess(access) => access.array,
-                Expression::Parenthesized(parenthesized) => parenthesized.expression,
+                Expression::Parenthesized(parenthesized) => {
+                    link = parenthesized.expression;
+                    continue;
+                }
                 Expression::Access(Access::NullSafeProperty(access)) => {
-                    if !self.tested_links.contains(&link.span())
-                        && (below_php_call
+                    if untested
+                        && (followed
                             || self.types.extension(link).is_some()
                             || self.is_extern_read(link, access.object, &access.property)
                             || self.types.tuple_element_index(access.object, &access.property).is_some()
@@ -8180,8 +8172,8 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
                     access.object
                 }
                 Expression::Call(Call::NullSafeMethod(call)) => {
-                    if !self.tested_links.contains(&link.span())
-                        && (below_php_call
+                    if untested
+                        && (followed
                             || self.types.extension(link).is_some()
                             || self.types.members_by_kind(link).is_some()
                             || self.types.element_call(link).is_some()
@@ -8194,7 +8186,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
                 }
                 // PHP has no `?->` that calls a function, spec section 14.4's `f?.(x)`.
                 Expression::Call(Call::NullSafeFunction(call)) => {
-                    if !self.tested_links.contains(&link.span()) {
+                    if untested {
                         return Some((link, call.function));
                     }
 
@@ -8202,6 +8194,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
                 }
                 _ => return None,
             };
+            followed = true;
         }
     }
 

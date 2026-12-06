@@ -160,6 +160,7 @@
             "NamedVariadics\\": "NamedVariadics/",
             "NarrowedOverrides\\": "NarrowedOverrides/",
             "Nevers\\": "Nevers/",
+            "NullSafeChains\\": "NullSafeChains/",
             "NullSafeWrites\\": "NullSafeWrites/",
             "Observed\\": "Observers/",
             "Opcodes\\": "Opcodes/",
