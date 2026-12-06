@@ -177,9 +177,12 @@ def unowned():
             capture_output=True, text=True, timeout=30).stdout or "[]")
     except (subprocess.TimeoutExpired, json.JSONDecodeError) as error:
         return f"UNOWNED, ACT FIRST: the open issues couldn't be read: {error}.\n\n"
+    # An issue is held only by a lane line's `now:` or `open:` field, the work a builder is on: any other mention, as
+    # `next:`, `done:` or a waiting line, masked #1731's unwritten proposal and #1926's unrerun repro (retro 10:3xZ).
     with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/state.md"), encoding="utf-8") as fh:
-        lanes = [line for line in fh.read().splitlines() if re.match(r"- (engine|laws|CI|speed|waiting|release):", line)]
-    held = set(re.findall(r"#(\d+)", "\n".join(lanes)))
+        fields = [field for line in fh.read().splitlines() if re.match(r"- (engine|laws|CI|speed):", line)
+                  for field in line.split("|") if re.match(r"\s*(now|open):", field)]
+    held = set(re.findall(r"#(\d+)", "\n".join(fields)))
     missing = sorted(issue["number"] for issue in issues if str(issue["number"]) not in held)
     return (f"UNOWNED, ACT BEFORE ANY SPEED WORK: no lane line in state.md holds "
             f"{', '.join(f'#{number}' for number in missing)}: brief, run or propose each this tick, engine and laws "
@@ -660,7 +663,12 @@ def status(event, hook, prompt):
         # The language owner, 11-29: the status and its bars reach him on every tick by themselves, so the report goes
         # to him as the hook's systemMessage, which Claude Code shows the person, besides the maintainer's context.
         shown = report(measured, lane_rows)
-        context = f"{stale}{unowned_f.result()}{mods_f.result()}{reviews_f.result()}{failures_f.result()}{unread_f.result()}{retro()}{unworked(measured)}{lane_rows}\n\n{measured}\n\n{speed_entries(measured)}\n{kept}\n{upstream_f.result()}\n\n{bench}"
+        # While an issue sits unowned, the tick says nothing that asks for speed work, so no speed line outranks it
+        # (retro 10:3xZ, finding 3: two lanes spent 6.7 lane-hours on speed while ready bugs sat).
+        held = unowned_f.result()
+        speed = "" if held else f"{unworked(measured)}"
+        entries = "" if held else speed_entries(measured)
+        context = f"{stale}{held}{mods_f.result()}{reviews_f.result()}{failures_f.result()}{unread_f.result()}{retro()}{speed}{lane_rows}\n\n{measured}\n\n{entries}\n{kept}\n{upstream_f.result()}\n\n{bench}"
     json.dump({"systemMessage": shown, "hookSpecificOutput": {"hookEventName": hook, "additionalContext": context}},
               sys.stdout)
     return 0
@@ -670,6 +678,9 @@ def main():
     # `lanes` prints the lane lines alone, for the maintainer's watcher between ticks, and `report` the status block.
     if sys.argv[1:] == ["lanes"]:
         print(lanes())
+        return 0
+    if sys.argv[1:] == ["unowned"]:
+        print(unowned(), end="")
         return 0
     # The maintainer's turn doesn't end while a lane idles: on 12-03 the engine and CI lanes sat idle on the maintainer's
     # designs while turns ended on status replies, and the language owner asked "why are you idling if lanes are blocked
@@ -687,7 +698,11 @@ def main():
         # min", blocked every turn end as four idle lanes named "builder" (12-03 19:2xZ).
         _, _, stalled = lanes().partition("ACT FIRST:")
         idle = re.findall(r"(\w+) idle (\d+) min(?![^;.]*run going)", stalled)
-        if idle:
+        # A turn doesn't end while a blocking, server or bug issue has no builder (retro 10:3xZ, finding 1).
+        held = unowned()
+        if held:
+            print(json.dumps({"decision": "block", "reason": held.strip()}))
+        elif idle:
             print(json.dumps({"decision": "block", "reason": ", ".join(f"{lane} idle {minutes} min" for lane, minutes in idle)
                               + ": brief each idle lane's next batch, a research brief where its design lacks a fact, and "
                               "dispatch it before this turn ends (SKILL.md section 4)."}))

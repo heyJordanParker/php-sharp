@@ -81,6 +81,23 @@ def require_fresh_ruling(issue: str, within: int = 70) -> None:
              "ruling first, in a call of its own, then post or dispatch.")
 
 
+def require_ruling_after_last_post(issue: str) -> None:
+    """Each post rests on a ruling written after the post before it, a builder's question or report included: on 12-05
+    #1859's 12:26 Brief update went out on the 12:1x ruling of its research brief, and #1841's 13:52 answer to the
+    builder's 13:25 question on the 13:1x ruling of its brief."""
+    entry = entry_for(issue) or ""
+    stamps = [int(hour) * 60 + int(tens) * 10 for hour, tens in re.findall(r"\bruling (\d\d):(\d)x\b", entry)]
+    out = subprocess.run(["gh", "issue", "view", issue, "--repo", "heyJordanParker/php-sharp", "--json", "comments"],
+                         capture_output=True, text=True, timeout=30)
+    posts = [comment["createdAt"] for comment in json.loads(out.stdout or "{}").get("comments", [])]
+    if not posts or not stamps:
+        return
+    at = datetime.datetime.fromisoformat(posts[-1].replace("Z", "+00:00"))
+    if max(stamps) < at.hour * 60 + at.minute // 10 * 10:
+        deny(f"#{issue}'s newest ruling is older than its last post at {at:%H:%M}Z. Write this post's own ruling first, "
+             "in a call of its own (TRIAGE.md).")
+
+
 def in_progress(text: str) -> int:
     return len(re.findall(r"^## .*\(in progress\)", text, re.MULTILINE))
 
@@ -310,9 +327,7 @@ def main() -> None:
                  "criterion>, outside the brief: <each call it made, and my ruling, or none>` box in intake. Read the "
                  "diff first (SKILL.md section 5).")
         require_shippable(head)
-    # Each lane's batch holds at least two issues, so a stop on one never idles the lane (SKILL.md section 4): on 12-01
-    # every dispatch named one issue and the lanes sat idle 277 of 960 lane-minutes (retro 18:4xZ). Dispatches go
-    # through `cmod sessions send`, which the SendMessage check above never saw.
+    # Dispatches through `cmod sessions send` meet the same batch rules as SendMessage's.
     for match in re.finditer(r"\bcmod sessions send (\S+) [\"']?/implement([^\"'\n]*)", command):
         if match.group(1)[:8] in builders:
             require_dispatch(match.group(2))
@@ -334,11 +349,29 @@ def main() -> None:
         check(event, "comment", match.group(1), api_body(command[match.start():]))
 
 
+def require_nothing_unowned(issue: str) -> None:
+    """Refuses a brief or dispatch on a `Speed:` issue while the tick's UNOWNED line lists a blocking, server or bug
+    issue no builder holds: on 12-06 the server's last issues and two shipped fixes sat up to 4 h while 40 of 72 log
+    lines were speed work (retro 10:3xZ, finding 1; the language owner: "feature lanes & blocking work for other agents
+    being delayed by stupid shit is absurd")."""
+    title = subprocess.run(["gh", "issue", "view", issue, "--repo", "heyJordanParker/php-sharp", "--json", "title",
+                            "--jq", ".title"], capture_output=True, text=True, timeout=30).stdout
+    if not title.startswith("Speed:"):
+        return
+    held = subprocess.run([sys.executable, str(Path(__file__).with_name("maintain_tick.py")), "unowned"],
+                          capture_output=True, text=True, timeout=60).stdout.strip()
+    if held:
+        deny(f"#{issue} is speed work, and {held.split(': ', 1)[1]}. Speed waits until each has a builder.")
+
+
 def require_dispatch(batch: str) -> None:
-    """Refuses a dispatch that breaks SKILL.md section 4's batch rules."""
-    if len(re.findall(r"#\d+@", batch)) < 2:
-        deny("A lane's batch holds at least two issues (SKILL.md section 4). Brief the lane's next issue by rank, "
-             "then dispatch both as `/implement #<a>@<HH:MM> #<b>@<HH:MM>`.")
+    """Refuses a dispatch that breaks SKILL.md section 4's batch rules. A batch of one issue goes out: on 12-05 the
+    rule of two held a ready brief from an idle lane for an hour and made a red check filler (retro 14:2xZ, findings 1
+    and 4), and the next batch is briefed before this one returns instead."""
+    if not re.findall(r"#\d+@", batch):
+        deny("A dispatch names at least one issue as `/implement #<issue>@<HH:MM>`.")
+    for issue in re.findall(r"#(\d+)@", batch):
+        require_nothing_unowned(issue)
     # A dispatch names each newest comment's time written out, never a shell variable: twice on 12-02 a brief's post
     # and its dispatch shared one command, the gate refused it whole, and the next command's `$t` read no new comment,
     # so a lane got `#1472@` and `#1476@` with no brief behind them.
@@ -464,7 +497,11 @@ def require_ruling(issue: str, comments: list) -> None:
     if entry is None:
         deny(f"#{issue} has no entry in ~/.claude/orchestrate/php-sharp/intake.md. A Brief update is a ruling: triage it there first (TRIAGE.md).")
     last = max((at for at, comment in enumerate(comments) if "## Agent Brief" in comment["body"]), default=-1)
-    needed = sum(is_update(comment) for comment in comments[last + 1:]) + 1
+    # A research brief since the Agent Brief took its own ruling too, so an update counts past it: on 12-05 #1859's
+    # 12:26 update went out on the ruling of its 12:14 research brief.
+    needed = sum(is_update(comment) or (comment["body"].startswith("> *This was generated by AI during triage.*")
+                                         and "## Research brief" in comment["body"])
+                 for comment in comments[last + 1:]) + 1
     rulings = [line.strip() for line in entry.splitlines() if line.strip().startswith("- [x] ruling ")]
     # A ruling also names its search for what already does the same job: #1300's 18:44 ruling added a launcher test to
     # sharp/bin/check while sharp/composer/tests/LauncherTest.php already tested that launcher (11-29).
@@ -542,6 +579,29 @@ def precedent_refusal(clause: str) -> str:
             "system's. A better precedent replaces the system's line in precedents.md first.")
 
 
+def require_named_overlap(issue: str, text: str) -> None:
+    """Refuses an Agent Brief whose `**Files it changes:**` share a file with an open pull request of another issue,
+    unless its `**Overlap:**` paragraph names that pull request with the plan for it: which lane builds on whose branch,
+    or which one merges `origin/master` after the other lands. A merge queue tests stacked changes together, so an
+    overlap is merge work planned at the brief, never a conflict found in the queue: on 12-05 #1880's 14:45 brief went to
+    the CI lane on the five files the speed lane's open #1874 held, which waited on it, and #1874 conflicted when #1882
+    landed (retro 18:2xZ, finding 1). A lane lock was tried and dropped: #1891's files sat in both the engine's and the
+    laws' open pull requests, so no lane could take it."""
+    if "## Agent Brief" not in text:
+        return
+    section = text.split("**Files it changes:**", 1)[-1].split("\n**", 1)[0] if "**Files it changes:**" in text else ""
+    files = set(re.findall(r"`([\w.\-]+(?:/[\w.\-]+)+)`", section))
+    overlap = text.split("**Overlap:**", 1)[1].split("\n**", 1)[0] if "**Overlap:**" in text else ""
+    out = subprocess.run(["gh", "pr", "list", "--repo", "heyJordanParker/php-sharp", "--state", "open", "--limit", "100",
+                          "--json", "number,headRefName,files"], capture_output=True, text=True, timeout=30)
+    for pr in json.loads(out.stdout or "[]"):
+        held = sorted(files & {file["path"] for file in pr["files"]})
+        if held and pr["headRefName"] not in (f"issue/{issue}", f"blocking/{issue}") and f"#{pr['number']}" not in overlap:
+            deny(f"#{issue}'s brief changes {', '.join(held)}, which open #{pr['number']} ({pr['headRefName']}) holds. Read "
+                 f"`gh pr diff {pr['number']}` against the change, and name #{pr['number']} in an `**Overlap:**` paragraph "
+                 "with the plan: which lane builds on whose branch, or which merges origin/master after the other lands.")
+
+
 def require_listed_precedent(issue: str, lines: list) -> None:
     """The precedent box and the newest ruling, which the brief rests on, name the system's own precedent. Every clause
     written since 12-03 is checked as it is written, in require_one_in_progress."""
@@ -588,14 +648,46 @@ def require_newest_release(issue: str, lines: list) -> None:
              "Rerun the repro on it, then brief (TRIAGE.md step 3).")
 
 
+def require_backlog_read(issue: str) -> None:
+    """Refuses a new Agent Brief or Research brief while another open issue's newest comment is a builder's, unanswered
+    over 2 h: on 12-05 20:5xZ ten such results waited 2 to 6.5 h while new briefs went out, and #1915 was filed as a
+    duplicate of #1899, whose research no one had read (the language owner: "make sure you're triaging everything")."""
+    out = subprocess.run(["gh", "issue", "list", "--repo", "heyJordanParker/php-sharp", "--state", "open", "--limit", "100",
+                          "--json", "number,comments"], capture_output=True, text=True, timeout=30)
+    now = datetime.datetime.now(datetime.timezone.utc)
+    waiting = [f"#{each['number']}" for each in json.loads(out.stdout or "[]")
+               if str(each["number"]) != issue and each.get("comments")
+               and not each["comments"][-1]["body"].startswith("> *This was generated by AI during triage.*")
+               and (now - datetime.datetime.fromisoformat(each["comments"][-1]["createdAt"].replace("Z", "+00:00")))
+               .total_seconds() > 7200]
+    if waiting:
+        deny(f"A builder's result has waited over 2 h on {', '.join(waiting)}. Read each and answer it with its ruling, a "
+             "Brief update, a close or a whole brief, before a new brief goes out (SKILL.md section 5).")
+
+
 def check(event: dict, verb: str, issue: str | None, text: str) -> None:
     """Refuses one call that posts a brief or a ready-for-agent label before its intake entry is ready."""
     if verb == "comment" and issue and "Brief update:" in text and "## Agent Brief" not in text:
         comments = require_few_updates(issue)
         require_ruling(issue, comments)
+        require_ruling_after_last_post(issue)
     briefs = "## Agent Brief" in text or "## Research brief" in text or "ready-for-agent" in text
     if not briefs:
         return
+    # A builder's post carries no triage line, so a heading of a brief in it is its results, misnamed: on 12-05 the CI
+    # lane's #1868 results opened "## Research brief: the facts" and were refused for a ruling only the maintainer writes.
+    if verb == "comment" and "This was generated by AI during triage." not in text:
+        deny("A builder's results open with `## Research results, part <n>: <the finding>`, never a brief's heading. "
+             "Rename the heading and post again.")
+    # A `verified:` box filled from an issue's comments carries another agent's numbers: on 12-05 #1849, #1856 and #1872
+    # went out for research on a lane's report and each closed as no defect of PHP#'s (retro 14:2xZ, finding 2).
+    verified = re.search(r"^- \[x\] verified:.*$", entry_for(issue or "") or "", re.MULTILINE)
+    if verified and re.search(r"/comments\b|\bgh issue view\b", verified.group(0)):
+        deny(f"#{issue}'s `verified:` box reads an issue's comments, which hold another agent's claim. Reproduce it with "
+             "your own command on the released mago, CI's run log or the frozen project, then check the box (TRIAGE.md).")
+    if verb == "comment" and ("## Agent Brief" in text or "## Research brief" in text):
+        require_backlog_read(issue or "")
+        require_nothing_unowned(issue or "")
     if "## Research brief" in text and "## Agent Brief" not in text and "ready-for-agent" not in text:
         if entry_for(issue or "") is None:
             deny(f"#{issue} has no entry in ~/.claude/orchestrate/php-sharp/intake.md with its `issue:` box. Write it first (TRIAGE.md).")
@@ -605,6 +697,7 @@ def check(event: dict, verb: str, issue: str | None, text: str) -> None:
             deny(f"#{issue} already holds {RESEARCH} research briefs since its last Agent Brief, counting the issues it "
                  "continues. Brief the change its parts located as a whole `## Agent Brief` (TRIAGE.md).")
         require_fresh_ruling(issue, 30)
+        require_ruling_after_last_post(issue)
         return
     if verb == "create":
         deny("A new issue is filed needs-triage. Brief it once its intake entry in ~/.claude/orchestrate/php-sharp/intake.md has every box checked (TRIAGE.md).")
@@ -623,7 +716,9 @@ def check(event: dict, verb: str, issue: str | None, text: str) -> None:
                 "the Rust, C or C++ library that does the same job, and why the one chosen serves PHP# better."
                 if "built on" in missing else ""))
     require_fresh_ruling(issue, 30)
+    require_ruling_after_last_post(issue)
     require_tested_paths(issue, text)
+    require_named_overlap(issue, text)
     require_request(issue, entry, lines)
     require_listed_precedent(issue, lines)
     require_experiments_searched(issue, entry)
