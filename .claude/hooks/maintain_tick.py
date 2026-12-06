@@ -765,7 +765,10 @@ def main():
         # Only the ACT FIRST list names stalled lanes: with none stalled, the table's rows, as "php-sharp-builder idle 0
         # min", blocked every turn end as four idle lanes named "builder" (12-03 19:2xZ).
         _, _, stalled = lanes().partition("ACT FIRST:")
-        idle = re.findall(r"(\w+) idle (\d+) min(?![^;.]*run going)", stalled)
+        # A lane only watching its own run past RUN_LIMIT holds the turn too, since its next issue never waits on its run
+        # (SKILL.md section 4): excused here, the CI lane watched from 20:25Z to 23:23Z on 12-06 with no batch while every
+        # turn ended (retro 12-06 23:5xZ, finding 1).
+        idle = re.findall(r"(\w+) idle (\d+) min", stalled)
         # A lane with no builder or no work holds the turn as an idle one does (retro 12-06 13:5xZ, findings 1 and 8).
         idle = [f"{lane} idle {minutes} min" for lane, minutes in idle] + [
             f"{lane} has no {what}" for lane, what in re.findall(r"(\w+) has no (builder|work)", stalled)]
