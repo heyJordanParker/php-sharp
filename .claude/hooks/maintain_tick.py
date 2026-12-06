@@ -745,6 +745,24 @@ def main():
         idle = re.findall(r"(\w+) idle (\d+) min(?![^;.]*run going)", stalled)
         # A turn doesn't end while a blocking, server or bug issue has no builder (retro 10:3xZ, finding 1).
         held = unowned()
+        # A turn doesn't end while no Monitor runs or a release is stuck as a draft: on 12-06 the Monitor expired at
+        # 11:0xZ, its stale beat was only a line in the status, and 0.13.88 and 0.13.89 sat as drafts behind two failed
+        # release runs from 10:20Z until 12:09Z, found by a builder (#1984).
+        beat = os.path.expanduser("~/.claude/orchestrate/php-sharp/monitor.beat")
+        if not os.path.exists(beat) or time.time() - os.path.getmtime(beat) > 300:
+            held = ("MONITOR STOPPED: start the Monitor of ~/.claude/orchestrate/php-sharp/monitor.sh before this turn "
+                    "ends (SKILL.md section 1 step 4).\n" + held)
+        drafts = subprocess.run(["gh", "release", "list", "--repo", "heyJordanParker/php-sharp", "--limit", "5", "--json",
+                                 "tagName,isDraft", "--jq", ".[]|select(.isDraft)|.tagName"],
+                                capture_output=True, text=True, timeout=60).stdout.split()
+        failed = subprocess.run(["gh", "run", "list", "--repo", "heyJordanParker/php-sharp", "--workflow", "release.yml",
+                                 "--limit", "1", "--json", "databaseId,conclusion", "--jq",
+                                 ".[]|select(.conclusion==\"failure\")|.databaseId"],
+                                capture_output=True, text=True, timeout=60).stdout.split()
+        if drafts and failed and failed[0] not in open(STATE, encoding="utf-8").read():
+            held = (f"RELEASE BLOCKED: {', '.join(drafts)} drafts behind failed release run {failed[0]}: read its failed "
+                    "step, give its fix to the lane whose commit caused it, first in that lane's batch, and name the run "
+                    "in that lane's line in state.md.\n" + held)
         if held:
             print(json.dumps({"decision": "block", "reason": held.strip()}))
         elif idle:
