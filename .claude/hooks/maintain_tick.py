@@ -258,6 +258,11 @@ def lanes():
         listed = re.search(r"files: ([^|]+)", line)
         for path in (listed.group(1).split(",") if listed else []):
             owners.setdefault(path.strip(), []).append(lane)
+        # A lane with a builder and nothing to build is idle: on 12-06 the speed lane sat at `now: none` from 14:09Z to
+        # 14:29Z and the engine lane from 14:23Z to 14:30Z, and nothing held the maintainer's turn (retros 12-06 13:5xZ
+        # finding 8 and 14:3xZ finding 3).
+        if re.search(r"\| now: none", line):
+            stalled.append(f"{lane} has no work, now: none")
         match = re.search(r"agent (\w+) (\S+)", line)
         if not match:
             if line.split(":", 1)[1].strip().startswith("no builder"):
@@ -754,6 +759,9 @@ def main():
         # min", blocked every turn end as four idle lanes named "builder" (12-03 19:2xZ).
         _, _, stalled = lanes().partition("ACT FIRST:")
         idle = re.findall(r"(\w+) idle (\d+) min(?![^;.]*run going)", stalled)
+        # A lane with no builder or no work holds the turn as an idle one does (retro 12-06 13:5xZ, findings 1 and 8).
+        idle = [f"{lane} idle {minutes} min" for lane, minutes in idle] + [
+            f"{lane} has no {what}" for lane, what in re.findall(r"(\w+) has no (builder|work)", stalled)]
         # A turn doesn't end while a blocking, server or bug issue has no builder (retro 10:3xZ, finding 1).
         held = unowned()
         # A turn doesn't end while no Monitor runs or a release is stuck as a draft: on 12-06 the Monitor expired at
@@ -777,7 +785,7 @@ def main():
         if held:
             print(json.dumps({"decision": "block", "reason": held.strip()}))
         elif idle:
-            print(json.dumps({"decision": "block", "reason": ", ".join(f"{lane} idle {minutes} min" for lane, minutes in idle)
+            print(json.dumps({"decision": "block", "reason": ", ".join(idle)
                               + ": brief each idle lane's next batch, a research brief where its design lacks a fact, and "
                               "dispatch it before this turn ends (SKILL.md section 4)."}))
         return 0
