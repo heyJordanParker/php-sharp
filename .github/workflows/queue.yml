@@ -67,7 +67,10 @@ jobs:
       # still ready is then a batch alone, the oldest first, after a blocking/ one and ahead of every other, so one
       # broken change never holds the others and never rejoins a batch untested: #1934 failed a batch, rejoined the
       # next at the same head and failed it too (#1947). Passing alone lands it, failing alone leaves it out as above, and a
-      # push to its head clears the mark, which names the old head. A batch whose run failed only because
+      # push to its head clears the mark, which names the old head. A reviewer re-adds it at the same head by posting
+      # REVIEW at success on it again, after the mark, as bors-ng's r+ and the merge queue's re-add do, when the run
+      # failed on master's own bug: it is then a batch alone, as a marked one is, and a new REVIEW starts the queue
+      # through its status trigger (#1958). A batch whose run failed only because
       # a runner stopped answering, as sharp/bin/queue-lost-runner decides, tested no change that failed, so it goes to
       # staging once more, with the same pull requests at the same heads merged onto the same master, as Zuul's
       # `attempts` rerun a job whose node failed. A batch that already went once more fails as any batch does (#915).
@@ -87,6 +90,18 @@ jobs:
             ended=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs?check_name=LAND&filter=latest" \
               --jq "[.check_runs[] | select((.details_url | contains(\"/runs/$1/\")) and .status == \"completed\")] | length")
             ((ended > 0))
+          }
+          # Whether pull request $1 is left out at head $2: its newest comment that marks it failed alone at $2 is newer
+          # than the newest REVIEW status at success on $2, as a reviewer re-adds it by reviewing that head again (#1958).
+          # Both reads go through sharp/bin/network, as landed() reads.
+          left_out() {
+            local marked reviewed
+            marked=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/issues/$1/comments" --paginate \
+              --jq ".[] | select(.body | contains(\"<!-- queue: failed alone at $2 on \")) | .created_at" | sort | tail -n 1)
+            [[ -n $marked ]] || return 1
+            reviewed=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/commits/$2/statuses" --paginate \
+              --jq '.[] | select(.context == "REVIEW" and .state == "success") | .created_at' | sort | tail -n 1)
+            [[ -z $reviewed || ! $reviewed > $marked ]]
           }
           # Names a pull request the batch leaves out, and why, in the log and in the run's job summary.
           leaves_out() {
@@ -245,7 +260,7 @@ jobs:
                 read -r number head base < failed-batch.tsv
                 marker="<!-- queue: failed alone at $head on $base -->"
                 if ! gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" --paginate --jq '.[].body' | grep -qF "$marker"; then
-                  gh pr comment "$number" --body "$run failed with only this pull request in its batch, at $head on master's $base, so master stays where it was. The queue leaves this pull request out until its head moves: push the fix to its branch, or merge the master that fixes it.
+                  gh pr comment "$number" --body "$run failed with only this pull request in its batch, at $head on master's $base, so master stays where it was. The queue leaves this pull request out until its head moves or a reviewer reviews this head again: push the fix to its branch, merge the master that fixes it, or, when master's own bug failed it, post REVIEW at success on $head again.
           $marker"
                 fi
               else
@@ -304,8 +319,7 @@ jobs:
           # next.
           if ! $retry; then
             while IFS=$'\t' read -r number head _ branch _; do
-              if [[ $branch == blocking/* ]] && ! gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" --paginate \
-                --jq '.[].body' | grep -qF "<!-- queue: failed alone at $head on "; then
+              if [[ $branch == blocking/* ]] && ! left_out "$number" "$head"; then
                 only=$number
                 echo "#$number is a blocking/ pull request, so this batch takes it alone."
                 break
@@ -313,13 +327,13 @@ jobs:
             done < ready.tsv
           fi
           if ! $retry && [[ -z $only ]]; then
-            # A ready pull request a failed batch of several marked at its current head, and that hasn't failed alone
-            # there, is a batch alone, the oldest first, ahead of every other ready pull request but a blocking/ one
-            # (#1947).
+            # A ready pull request a failed batch of several marked at its current head, or that failed alone there and
+            # a reviewer re-added, and that isn't left out, is a batch alone, the oldest first, ahead of every other ready
+            # pull request but a blocking/ one, so it never rejoins a batch untested (#1947, #1958).
             while IFS=$'\t' read -r number head _; do
               comments=$(gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" --paginate --jq '.[].body')
-              if grep -qF "<!-- queue: failed in a batch at $head -->" <<< "$comments" \
-                && ! grep -qF "<!-- queue: failed alone at $head on " <<< "$comments"; then
+              if grep -qF -e "<!-- queue: failed in a batch at $head -->" -e "<!-- queue: failed alone at $head on " \
+                <<< "$comments" && ! left_out "$number" "$head"; then
                 only=$number
                 echo "#$number was in a failed batch at $head, so this batch takes it alone."
                 break
@@ -333,8 +347,7 @@ jobs:
             if [[ -n $only && " $only " != *" $number "* ]]; then
               continue
             fi
-            if gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" --paginate --jq '.[].body' \
-              | grep -qF "<!-- queue: failed alone at $head on "; then
+            if left_out "$number" "$head"; then
               leaves_out "#$number failed alone at $head, so it waits for a new head."
               continue
             fi
