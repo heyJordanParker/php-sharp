@@ -523,7 +523,7 @@ fn a_service_build_that_installs_a_handler_and_throws_answers_500_and_serves_aft
     std::fs::remove_file(project.root.join("failing")).expect("the failing file is removed");
     project.write("app/Index.sharp", &booted_index("fixed"));
     project.compile();
-    let fixed = within_two_seconds(|| server.get("/", &[]), |fixed| fixed.status == 200);
+    let fixed = within_two_seconds(|| server.get("/", &[]), |fixed| fixed.body == "booted 1 fixed");
 
     assert_eq!(
         (good.status, good.body.as_str()),
