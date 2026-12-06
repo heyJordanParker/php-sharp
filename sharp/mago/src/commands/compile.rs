@@ -2133,12 +2133,21 @@ fn read_in_generation(generation: &Path, path: &Path) -> Result<Option<Vec<u8>>,
 }
 
 /// The ref of the generation of a `.sharp` folder that `path` names a file of, or none when it names no such file.
+/// It reads each name of `path` once, from its end, since a compile asks it of each output it checks.
 fn generation_of(path: &Path) -> Option<&Path> {
-    path.ancestors().skip(1).find(|generation| {
-        let mut above = generation.ancestors().skip(1);
-        above.next().is_some_and(|generations| generations.file_name() == Some(unit::GENERATIONS.as_ref()))
-            && above.next().is_some_and(|compiled| compiled.file_name() == Some(unit::COMPILED_FOLDER.as_ref()))
-    })
+    let mut components = path.components();
+    components.next_back()?;
+    let mut under = None;
+    loop {
+        let before = components.clone();
+        let name = components.next_back()?;
+        if name.as_os_str() == unit::GENERATIONS
+            && components.clone().next_back().is_some_and(|above| above.as_os_str() == unit::COMPILED_FOLDER)
+        {
+            return under.map(|generation: std::path::Components<'_>| generation.as_path());
+        }
+        under = Some(before);
+    }
 }
 
 /// The file whose status stands for the output at `path`: the ref of the generation it is a file of, since a
@@ -3879,13 +3888,13 @@ impl Verdicts {
     /// Whether the status of the output at `path`, the status of its [`status_path`], is `recorded`, read once in the
     /// run.
     fn held(&self, path: &Path, recorded: Status) -> bool {
-        let path = status_path(path);
         if let Some(held) = self.held.lock().unwrap_or_else(PoisonError::into_inner).get(path) {
             return *held;
         }
-        let held = std::fs::metadata(path).is_ok_and(|metadata| {
+        let on_disk = status_path(path);
+        let held = std::fs::metadata(on_disk).is_ok_and(|metadata| {
             let mut filesystems = self.filesystems.lock().unwrap_or_else(PoisonError::into_inner);
-            Status::of(path, &metadata, &mut filesystems) == recorded
+            Status::of(on_disk, &metadata, &mut filesystems) == recorded
         });
         self.held.lock().unwrap_or_else(PoisonError::into_inner).insert(path.to_path_buf(), held);
 
