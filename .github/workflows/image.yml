@@ -91,7 +91,11 @@ jobs:
       # and BuildKit keeps the steps that ended in the job's builder. The flags are the ones docker/build-push-action
       # passed, its builder-id among them. The images name the version of the commit's Version trailer, which the build
       # passes to the Dockerfile as MAGO_RELEASE, and the checkout's one commit holds. A commit with none, as a
-      # pull request's own head, names the tree's 0.0.0.
+      # pull request's own head, names the tree's 0.0.0. SOURCE_DATE_EPOCH=0 sets the image config's and history's times to
+      # the epoch, and rewrite-timestamp clamps each layer entry newer than it to it, so a layer whose files are the same
+      # bytes keeps its digest from one release to the next, and a raise pulls only the layers whose files changed. The
+      # epoch is the constant 0, never the commit's time: on 0.13.60 and 0.13.62 the 770.8 MB Lean layer's 17,737 files
+      # were the same bytes, and only the build-time mtimes of 4 folders gave it a new digest (#1936).
       - name: Build and push the image by digest
         id: build
         run: &build-image |
@@ -103,10 +107,11 @@ jobs:
             --build-arg REGISTRY=ghcr.io/heyjordanparker \
             ${MAGO_RELEASE:+--build-arg "MAGO_RELEASE=$MAGO_RELEASE"} \
             --build-arg "SHARP_SOURCE_COMMIT=$GITHUB_SHA" \
+            --build-arg SOURCE_DATE_EPOCH=0 \
             --build-context "tools=$TOOLS" \
             --provenance "mode=max,builder-id=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT" \
             --sbom "$SBOM" \
-            --output type=image,name=ghcr.io/heyjordanparker/php-sharp,push-by-digest=true,name-canonical=true,push=true,compression=zstd,force-compression=true \
+            --output type=image,name=ghcr.io/heyjordanparker/php-sharp,push-by-digest=true,name-canonical=true,push=true,compression=zstd,force-compression=true,rewrite-timestamp=true \
             --metadata-file "$RUNNER_TEMP/$GITHUB_ACTION.json" \
             .
           echo "digest=$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/$GITHUB_ACTION.json")" >> "$GITHUB_OUTPUT"
