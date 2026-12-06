@@ -35,7 +35,6 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::task::Poll;
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -48,6 +47,7 @@ use serde::{Deserialize, Deserializer};
 use socket2::{Domain, SockRef, Socket, Type};
 use tokio::net::TcpStream;
 use tokio::sync::Notify;
+use tokio::sync::mpsc::{Receiver, Sender};
 
 // libphp calls ext/sharp's Rust functions, which this rlib holds.
 use sharp as _;
@@ -1233,8 +1233,8 @@ fn work(queue: &Mutex<Receiver<Job>>, runtime: &tokio::runtime::Handle, timeout_
     }
     loop {
         // The queue's lock ends with this statement, so the next free worker takes the next job while this one runs.
-        let taken = lock(queue).recv();
-        let Ok(Job { request, answered }) = taken else { break };
+        let taken = lock(queue).blocking_recv();
+        let Some(Job { request, answered }) = taken else { break };
         respond(&request.transport, &request.peer, &request.buffer, &request.head, request.body());
         let (queued, keep_alive) = WRITING.with(|writing| {
             let mut writing = writing.borrow_mut();
@@ -1259,7 +1259,7 @@ fn listener(address: SocketAddr) -> std::io::Result<std::net::TcpListener> {
 
 /// Accepts connections until a stop signal arrives, then drops the listener, which refuses every later one. With `tls`,
 /// each connection is HTTPS. Each connection hands its requests to the PHP workers through `jobs`.
-async fn serve(listener: tokio::net::TcpListener, tls: Option<Arc<rustls::ServerConfig>>, jobs: SyncSender<Job>) {
+async fn serve(listener: tokio::net::TcpListener, tls: Option<Arc<rustls::ServerConfig>>, jobs: Sender<Job>) {
     let port = listener.local_addr().map_or(0, |address| address.port());
     let server_port: Arc<CStr> = Arc::from(text(&port.to_string()).as_c_str());
     let mut stop = std::pin::pin!(STOP.notified());
@@ -1297,7 +1297,7 @@ async fn connection(
     stream: TcpStream,
     tls: Option<Arc<rustls::ServerConfig>>,
     mut peer: Peer,
-    jobs: SyncSender<Job>,
+    jobs: Sender<Job>,
 ) -> std::io::Result<()> {
     let tls = match tls {
         Some(config) => {
@@ -1447,7 +1447,7 @@ async fn connection(
             None => {
                 let (answered, answer) = tokio::sync::oneshot::channel();
                 let request = Request { transport, peer, buffer, head, chunks, consumed };
-                if jobs.send(Job { request, answered }).is_err() {
+                if jobs.send(Job { request, answered }).await.is_err() {
                     return Ok(());
                 }
                 let Ok((request, queued, keep_alive)) = answer.await else { return Ok(()) };
@@ -1679,8 +1679,9 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
     // PHP runs only on the PHP workers, each holding one PHP context for its life, which take the requests from one
-    // queue in the order connections send them, so a request waits only while every worker runs one.
-    let (jobs, queue) = std::sync::mpsc::sync_channel::<Job>(workers);
+    // queue in the order connections send them, so a request waits only while every worker runs one. A connection
+    // awaits room in a full queue, which leaves its runtime thread to read and write every other connection.
+    let (jobs, queue) = tokio::sync::mpsc::channel::<Job>(workers);
     let queue = Arc::new(Mutex::new(queue));
     let mut php_workers = Vec::with_capacity(workers);
     for number in 1..=workers {
@@ -1751,7 +1752,7 @@ mod tests {
         let server = TcpStream::from_std(server).expect("the server's end on the runtime");
         let peer = Peer { remote_addr: text("127.0.0.1"), remote_port: text("1"), server_port: Arc::from(c"80") };
         // No PHP worker takes the queue, which no test reaches.
-        let (jobs, _) = std::sync::mpsc::sync_channel(1);
+        let (jobs, _) = tokio::sync::mpsc::channel(1);
         let served = tokio::spawn(async move {
             let _ = connection(server, None, peer, jobs).await;
         });
