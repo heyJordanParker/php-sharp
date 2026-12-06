@@ -727,6 +727,11 @@ def check(event: dict, verb: str, issue: str | None, text: str) -> None:
         if research_parts(issue, frozenset({issue})) >= RESEARCH:
             deny(f"#{issue} already holds {RESEARCH} research briefs since its last Agent Brief, counting the issues it "
                  "continues. Brief the change its parts located as a whole `## Agent Brief` (TRIAGE.md).")
+        # A part names the build it measures: on 12-06 #1982's parts 3 and 4 measured an older program that printed to
+        # stderr, found only by part 5 (retro 12-06 23:5xZ, finding 5).
+        if not re.search(r"origin/master|\b\d+\.\d+\.\d+\b|\b[0-9a-f]{11,40}\b", text):
+            deny(f"#{issue}'s research brief names no build to measure. Name `origin/master`, a release version or a "
+                 "commit, so its counts come from one program (SKILL.md section 4).")
         require_fresh_ruling(issue, 30)
         require_ruling_after_last_post(issue)
         return
