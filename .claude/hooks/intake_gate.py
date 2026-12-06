@@ -6,6 +6,7 @@ import re
 import shlex
 import subprocess
 import sys
+import traceback
 from pathlib import Path
 
 INTAKE = Path.home() / ".claude/orchestrate/php-sharp/intake.md"
@@ -271,8 +272,7 @@ def proposed_red_checks(text: str) -> int:
     return sum(1 for entry in entries if "(red check)" in entry.split("\n", 1)[0] and re.search(r"^- \[.\] proposal:", entry, re.MULTILINE))
 
 
-def main() -> None:
-    event = json.load(sys.stdin)
+def main(event: dict) -> None:
     # SKILL.md's dispatch rule: a builder gets `/implement #<issue>@<HH:MM>` and nothing else, so it reloads its skill and
     # reads the ruling from the issue. The language owner, 11-28: "just submit your requests with implement".
     # Builders are addressed by name, "PHP# <lane> lane builder": on 12-04 every dispatch went to a name, which the agent
@@ -341,8 +341,8 @@ def main() -> None:
     # first): on 12-05 five issues were filed first and their entries written afterwards, filled.
     for title in re.findall(r"\bgh issue create\b[^\n]*?--title (?:\"([^\"]+)\"|'([^']+)')", command):
         title = title[0] or title[1]
-        entries = INTAKE.read_text().split("\n## ") if INTAKE.is_file() else []
-        if not any(entry.startswith(title) and re.search(r"^- \[ \] issue:", entry, re.MULTILINE) for entry in entries):
+        sections = entries().split("\n## ")
+        if not any(entry.startswith(title) and re.search(r"^- \[ \] issue:", entry, re.MULTILINE) for entry in sections):
             deny("File an issue only from its intake entry: write `## <this title>` with every box open, `- [ ] issue:` "
                  "among them, then file it and check the issue box (TRIAGE.md, Write it into intake first).")
     for match in re.finditer(r"\bgh issue (create|comment|edit)\b(?:\s+(\d+))?", command):
@@ -760,4 +760,12 @@ def check(event: dict, verb: str, issue: str | None, text: str) -> None:
             deny(f"#{issue}'s design rests on a fact that fails today:\n{run.stdout.strip()}")
 
 
-main()
+# A crash refuses the call, as a failed check does: from 16:01Z to 18:4xZ on 12-06 a local named `entries` shadowed
+# `entries()`, every REVIEW and mail check raised, and the hook's non-blocking exit let each call through (retro
+# 18:2xZ, finding 2). An edit of this file passes, so a crash can be fixed.
+EVENT = json.load(sys.stdin)
+try:
+    main(EVENT)
+except Exception:
+    if Path(EVENT.get("tool_input", {}).get("file_path", "")).resolve() != Path(__file__).resolve():
+        deny(f"The intake gate crashed, so it refuses the call. Fix .claude/hooks/intake_gate.py first:\n{traceback.format_exc()}")
