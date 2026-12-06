@@ -3991,7 +3991,13 @@ impl IncrementalAnalysisService {
             .chain(
                 answers_before
                     .iter()
-                    .filter(|(symbol, answer)| change_fingerprint(**symbol, &merged_codebase, &session) != **answer)
+                    .filter(|(symbol, answer)| {
+                        merged_codebase
+                            .function_likes
+                            .get(*symbol)
+                            .is_some_and(|method| method.return_from_body.is_some())
+                            || change_fingerprint(**symbol, &merged_codebase, &session) != **answer
+                    })
                     .map(|(symbol, _)| *symbol),
             )
             .collect();
