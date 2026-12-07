@@ -760,6 +760,14 @@ def require_ran_brief(issue: str, text: str) -> None:
         deny(f"#{issue}'s post holds code or commands, and its newest ruling holds no `ran: \\`<command>\\` <what it "
              "printed>`. Compile its PHP# lines with the released mago in a scratch project, stubbing each member the "
              "change adds, and run each command it names, or its `--help` or a dry run, then add the run to the ruling.")
+    # A count the brief asks for runs first where the brief names it: on 12-07 five dispatches asked for counts no run had
+    # made, callgrind with no Valgrind on the Studio twice, dhat, a noisy speed.php, and speed.php in an image with no
+    # rsync, and each builder came back blocked (retro 22:3xZ, finding 1).
+    ran = re.search(r"\bran: `([^`]+)`", newest).group(1)
+    for tool in ("speed.php", "cachegrind", "callgrind", "dhat", "sharp/docker/run"):
+        if tool in text and tool not in ran:
+            deny(f"#{issue}'s post asks for a run of `{tool}`, and its newest ruling's `ran:` never ran it. Run the "
+                 "count the brief asks for, on the machine and in the image it names, then write that run as `ran:`.")
 
 
 def check(event: dict, verb: str, issue: str | None, text: str) -> None:
