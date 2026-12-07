@@ -404,6 +404,23 @@ def main(event: dict) -> None:
     # entry, its ruling or its research count (retro 06:2xZ, findings 1, 3 and 5 recurring).
     for match in re.finditer(r"\bgh api\b[^\n]*?\brepos/[^/\s]+/[^/\s]+/issues/(\d+)/comments\b", command):
         check(event, "comment", match.group(1), api_body(command[match.start():]))
+    # An edited comment is a post too, checked as its issue's: on 12-07 22:43Z #2034's Brief update was rewritten through
+    # `gh api -X PATCH …/issues/comments/<id>`, which no check above read.
+    for match in re.finditer(r"\bgh api\b[^\n]*?\brepos/[^/\s]+/[^/\s]+/issues/comments/(\d+)\b", command):
+        url = subprocess.run(["gh", "api", f"repos/heyJordanParker/php-sharp/issues/comments/{match.group(1)}", "--jq",
+                              ".issue_url"], capture_output=True, text=True, timeout=30).stdout.strip()
+        check(event, "comment", url.rsplit("/", 1)[-1] or None, api_body(command[match.start():]))
+    # An issue closes as shipped only on the release that shipped it, its repro rerun there (SHIP.md section 2): #2025
+    # closed at 05:46Z on 12-07 with no rerun noted, and #1920 closed on v0.13.70 unrerun while the consumer still hit it
+    # (retro 12-07 06:24Z, finding 10).
+    for match in re.finditer(r"\bgh issue close\b[^\n]*", command):
+        invocation = match.group(0)
+        if re.search(r"not.planned|duplicate", invocation):
+            continue
+        if not re.search(r"v\d+\.\d+\.\d+", body_of(invocation)) or "`" not in body_of(invocation):
+            deny("Close an issue as shipped with `--comment` naming the release that shipped it, `v<version>`, and the "
+                 "repro or count you reran on it, in backticks, with what it printed (SHIP.md section 2). Close one that "
+                 "never shipped with `--reason \"not planned\"` and why.")
 
 
 def require_nothing_unowned(issue: str) -> None:
