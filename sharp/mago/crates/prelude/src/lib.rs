@@ -8,7 +8,9 @@
 //! ## Workflow
 //!
 //! 1.  **At Compile Time:** the crate's own `build.rs` analyzes every stub file once, encodes the result and writes it
-//!     to `prelude.bin` in its `OUT_DIR`, which the crate embeds as [`ENCODED`].
+//!     to `prelude.bin` in its `OUT_DIR`, which the crate embeds as [`ENCODED`], and the class-likes, scans and
+//!     function-likes of its codebase as one part to `prelude-entries.bin`, which the crate embeds as
+//!     [`ENCODED_ENTRIES`].
 //!
 //! 2.  **At Runtime:** every reader calls `Prelude::decode()` on [`ENCODED`] to reconstruct the prelude in memory.
 //!
@@ -37,6 +39,11 @@ pub use prelude::Prelude;
 /// The prelude the crate's build script encoded, which every reader decodes.
 #[allow(clippy::large_include_file)]
 pub const ENCODED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/prelude.bin"));
+
+/// The class-likes, their scans and the function-likes of the codebase [`ENCODED`] holds, as a codebase part, which a
+/// store's restore lays its stored parts over.
+#[allow(clippy::large_include_file)]
+pub const ENCODED_ENTRIES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/prelude-entries.bin"));
 
 impl Prelude {
     /// Decodes a prelude from a byte slice.

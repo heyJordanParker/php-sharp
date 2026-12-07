@@ -58,6 +58,9 @@ mod templates;
 ///
 /// It fills and derives only the entries that need it: those not populated yet, and the user-defined ones that are not
 /// safe. On a codebase built on a populated base, such as the prelude, that is the entries its own files added.
+///
+/// An entry population writes and leaves equal to what it was keeps the copy it had, as in
+/// [`populate_codebase_targeted`].
 #[allow(clippy::implicit_hasher)]
 pub fn populate_codebase(
     codebase: &mut CodebaseMetadata,
@@ -66,7 +69,7 @@ pub fn populate_codebase(
     safe_symbol_members: HashSet<SymbolIdentifier>,
 ) {
     let unpopulated = unpopulated_symbols(codebase, &safe_symbols, &safe_symbol_members);
-    populate_codebase_inner(codebase, symbol_references, safe_symbols, safe_symbol_members, unpopulated)
+    populate_keeping_unchanged(codebase, symbol_references, safe_symbols, safe_symbol_members, unpopulated);
 }
 
 /// The symbols a population must fill, by the criteria its steps apply: a class-like or a constant that is not populated,
@@ -125,6 +128,16 @@ fn is_safe_function_like(
 /// compares equal keeps its old revision, so a store that holds that copy still holds the entry.
 #[allow(clippy::implicit_hasher)]
 pub fn populate_codebase_targeted(
+    codebase: &mut CodebaseMetadata,
+    symbol_references: &mut SymbolReferences,
+    safe_symbols: WordSet,
+    safe_symbol_members: HashSet<SymbolIdentifier>,
+    dirty_symbols: HashSet<SymbolIdentifier>,
+) {
+    populate_keeping_unchanged(codebase, symbol_references, safe_symbols, safe_symbol_members, dirty_symbols);
+}
+
+fn populate_keeping_unchanged(
     codebase: &mut CodebaseMetadata,
     symbol_references: &mut SymbolReferences,
     safe_symbols: WordSet,
