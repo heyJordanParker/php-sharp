@@ -3668,6 +3668,9 @@ struct Record {
     /// Whether each filesystem's change time records writes, for the outputs' statuses.
     #[serde(skip)]
     filesystems: Filesystems,
+    /// The status of each [`status_path`] an output's status was taken from, by its bytes, or none when it had none.
+    #[serde(skip)]
+    statuses: HashMap<Vec<u8>, Option<Status>>,
 }
 
 impl Record {
@@ -3760,6 +3763,7 @@ impl Record {
             outputs: BTreeMap::new(),
             marker_file: Some(marker_file),
             lost: false,
+            statuses: HashMap::default(),
             filesystems,
         })
     }
@@ -3782,14 +3786,24 @@ impl Record {
     /// output with its status now.
     fn output(&mut self, path: &Path, hash: [u8; 16]) {
         let on_disk = status_path(path);
-        match std::fs::metadata(on_disk) {
-            Ok(metadata) => {
+        let key = on_disk.as_os_str().as_encoded_bytes();
+        let status = match self.statuses.get(key) {
+            Some(status) => *status,
+            None => {
+                let status = std::fs::metadata(on_disk)
+                    .ok()
+                    .map(|metadata| Status::of(on_disk, &metadata, &mut self.filesystems));
+                self.statuses.insert(key.to_vec(), status);
+                status
+            }
+        };
+        match status {
+            Some(status) => {
                 let name = output_name(&self.root, path);
-                let status = Status::of(on_disk, &metadata, &mut self.filesystems);
                 self.files.remove(&name);
                 self.outputs.insert(name, (status, hash));
             }
-            Err(_) => self.lost = true,
+            None => self.lost = true,
         }
     }
 
@@ -4002,7 +4016,7 @@ fn is_unchanged(path: &Path, output: Option<&(Status, [u8; 16])>, verdicts: &Ver
 struct Verdicts {
     /// Which filesystems record every write, for the outputs' statuses.
     filesystems: Mutex<Filesystems>,
-    /// Whether the status of each output the run checked was the recorded one, by the bytes of its path.
+    /// Whether the status of each output the run checked was the recorded one, by the bytes of its status path.
     held: Mutex<HashMap<Vec<u8>, bool>>,
 }
 
@@ -4013,13 +4027,13 @@ impl Verdicts {
     }
 
     /// Whether the status of the output at `path`, the status of its [`status_path`], is `recorded`, read once in the
-    /// run.
+    /// run for each status path.
     fn held(&self, path: &Path, recorded: Status) -> bool {
-        let key = path.as_os_str().as_encoded_bytes();
+        let on_disk = status_path(path);
+        let key = on_disk.as_os_str().as_encoded_bytes();
         if let Some(held) = self.held.lock().unwrap_or_else(PoisonError::into_inner).get(key) {
             return *held;
         }
-        let on_disk = status_path(path);
         let held = std::fs::metadata(on_disk).is_ok_and(|metadata| {
             let mut filesystems = self.filesystems.lock().unwrap_or_else(PoisonError::into_inner);
             Status::of(on_disk, &metadata, &mut filesystems) == recorded
