@@ -25,7 +25,7 @@ Write the test the first acceptance criterion names, and run it to watch it fail
 A speed change is tried, not designed first: build it, measure before and after on the brief's scenario in `benchmark/speed.php`'s counts the moment both are built, keep it with a gain, and revert it without one. When the after binary can't be built locally within 3 minutes, push it, and measure the released binaries of the release before it and the first release that carries it, from their release assets. A change with no gain is reverted in a new pull request. An experiment record rides in the lane's next code change. A profile picks what to try next. A speed change makes the work itself cheaper.
 Never: caching our own work, a skipped or reused check, a test off a platform, a swapped benchmark, a fallback attempt, or work moved to another machine.
 
-The frozen project a brief names is run, never read: a run reads only mago's output and the timings, and each round's clone and cache folder are deleted the moment that round's measures are logged. The shell's `rm` moves them to the Trash, which the maintainer empties: Finder's empty-trash event times out over `ssh`. No file, test, commit or comment names the consumer project.
+The frozen project a brief names is run, never read: a run reads only mago's output and the timings, and each round's clone and cache folder go to the Trash the moment that round's measures are logged. No file, test, commit or comment names the consumer project, or a class, law or file mago prints from its copy: count them.
 
 Finish each change to a commit, or revert it, before you start another: nothing stays staged, set aside or saved as a patch.
 
