@@ -787,9 +787,12 @@ def main():
         # (SKILL.md section 4): excused here, the CI lane watched from 20:25Z to 23:23Z on 12-06 with no batch while every
         # turn ended (retro 12-06 23:5xZ, finding 1).
         idle = re.findall(r"(\w+) idle (\d+) min", stalled)
-        # A lane with no builder or no work holds the turn as an idle one does (retro 12-06 13:5xZ, findings 1 and 8).
+        # A lane with no builder or no work holds the turn as an idle one does (retro 12-06 13:5xZ, findings 1 and 8), and so
+        # does a lane with no next batch briefed: printed and never held, it let lanes idle about 140 minutes between a
+        # report and the next brief from 14:28Z to 18:30Z on 12-07 (retro 18:4xZ, finding 2).
         idle = [f"{lane} idle {minutes} min" for lane, minutes in idle] + [
-            f"{lane} has no {what}" for lane, what in re.findall(r"(\w+) has no (builder|work)", stalled)]
+            f"{lane} has no {what}"
+            for lane, what in re.findall(r"(\w+) has no (builder|work|next batch briefed)", stalled)]
         # A turn doesn't end while a blocking, server or bug issue has no builder (retro 10:3xZ, finding 1).
         held = unowned()
         # A turn doesn't end while no Monitor runs or a release is stuck as a draft: on 12-06 the Monitor expired at
