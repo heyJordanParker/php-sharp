@@ -59,9 +59,14 @@ fi
 target="$root/sharp/build/$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)/mago"
 # Every file a rename publishes is written under a name with this process's id first, so two builds in one checkout
 # never rename each other's: two builders writing build.json.part both renamed it, and the second rename failed with
-# "No such file or directory". A build that fails leaves none of them.
-library=
-trap 'rm -f "$target"/*.json.part.$$ ${library:+"$library/system-libs.part.$$" "$library/libphp.a.part.$$"}' EXIT
+# "No such file or directory". Every temporary path joins `temporaries` before the run writes it, and the one trap removes
+# them when the run ends, whatever its result: a success, an error or a signal. A shell that a signal ends runs no EXIT
+# trap, so each signal that ends a run, `timeout`'s TERM among them, exits it instead.
+temporaries=()
+trap 'rm -rf -- ${temporaries[@]+"${temporaries[@]}"}' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # The PHP# engine mago links, which runs the extension hosts inside mago, one interpreter per analysis thread. It builds
 # with the options sharp/docker/runtime/configure-options prints, the runtime image's, so a host runs inside mago with
@@ -180,6 +185,7 @@ build_engine() {
     while IFS= read -r -d '' path; do
       INSTALL="$deps/install" perl -pi -e 's#\Q$ENV{INSTALL}\E#\@\@PREFIX\@\@#g' "$path"
     done < <(grep -rlI --null -- "$deps/install" "$stage" || true)
+    temporaries+=("$file.part.$$")
     tar -czf "$file.part.$$" -C "$stage" .
     mv "$file.part.$$" "$file"
     rm -rf "$stage"
@@ -229,6 +235,7 @@ build_engine() {
         echo "$status"' _ "$url")"
       if [[ $found == 200 ]]; then
         mkdir -p "$deps/packages"
+        temporaries+=("$file.part.$$")
         "$root/sharp/bin/network" curl --fail --silent --show-error --location --output "$file.part.$$" "$url"
         mv "$file.part.$$" "$file"
       elif [[ $found != 404 ]]; then
@@ -437,6 +444,7 @@ build_engine() {
         echo "$status"' _ "$url")"
       if [[ $found == 200 ]]; then
         mkdir -p "$deps/packages"
+        temporaries+=("$upstream_file.part.$$")
         "$root/sharp/bin/network" curl --fail --silent --show-error --location --output "$upstream_file.part.$$" "$url"
         mv "$upstream_file.part.$$" "$upstream_file"
       elif [[ $found != 404 ]]; then
@@ -485,6 +493,7 @@ build_engine() {
       [[ -d "$engine/$folder" ]] && existing+=("$folder")
     done
     mkdir -p "$deps/packages"
+    temporaries+=("$upstream_file.part.$$")
     (cd "$engine" && find "${existing[@]}" \( -type f -o -type l \) \( -name '*.lo' -o -name '*.o' \) -print0 \
       | tar --null -T - -czf "$upstream_file.part.$$")
     mv "$upstream_file.part.$$" "$upstream_file"
@@ -559,6 +568,7 @@ build_engine() {
       system=(c m pthread stdc++ c++ resolv z iconv xml2 icucore edit ncurses)
     fi
     archives=()
+    temporaries+=("$library/system-libs.part.$$" "$library/libphp.a.part.$$")
     : > "$library/system-libs.part.$$"
     read -r -a libs <<< "$("$install/bin/php-config" --libs)"
     for ((index = 0; index < ${#libs[@]}; index++)); do
@@ -623,6 +633,7 @@ build_engine() {
       while IFS= read -r name; do
         system_flags+=("-l$name")
       done < "$library/system-libs"
+      temporaries+=("$program.part.$$")
       "$record" "link bin/php" -- cc -pie -Wl,-O1 -Wl,--export-dynamic -o "$program.part.$$" "${cli_archives[@]}" \
         "$library/libphp.a" "$sharp_archive" "${system_flags[@]}"
       mv "$program.part.$$" "$program"
@@ -692,6 +703,7 @@ case $mode in
   crate) messages=$target/crate-$package.json ;;
   *) messages=$target/$mode.json ;;
 esac
+temporaries+=("$messages.part.$$")
 rm -f "$messages"
 mkdir -p "$target"
 jobs=$("$root/sharp/bin/jobs")
@@ -796,6 +808,7 @@ third_party_crates() {
       echo "$status"' _ "$url")"
     if [[ $found == 200 ]]; then
       mkdir -p "$target/packages"
+      temporaries+=("$file.part.$$")
       "$root/sharp/bin/network" curl --fail --silent --show-error --location --output "$file.part.$$" "$url"
       mv "$file.part.$$" "$file"
     elif [[ $found != 404 ]]; then
@@ -808,6 +821,7 @@ third_party_crates() {
   else
     # A folder of its own, so the package holds the third-party units alone, whatever the target folder holds.
     local staging="$target/third-party-crates.$$" errors wrapper
+    temporaries+=("$staging")
     rm -rf "$staging"
     mkdir -p "$staging" "$target/packages"
     wrapper="$staging/refuse-workspace-members"
@@ -830,9 +844,9 @@ third_party_crates() {
     done < <(sed -nE 's/^error: (could not compile|failed to run custom build command for) `([^` ]+).*/\2/p' "$errors")
     # On every core, with sharp.yml's zstd options for BUILD_LINUX's test binaries. tar pipes through zstd, since GNU
     # tar splits -I's argument into words and macOS's bsdtar opens it as one program name (#2041).
+    temporaries+=("$file.part.$$")
     (cd "$staging" && tar -cf - "$profile") | zstd -q -3 --long=30 -T0 -o "$file.part.$$"
     mv "$file.part.$$" "$file"
-    rm -rf "$staging"
     echo "The third-party crates built and packed into their package $package"
     if [[ -n ${MAGO_DEPS_PUBLISH:-} ]] \
       && ! gh release create "$package" "$file" --repo "$repository" --prerelease --latest=false --title "$package" \
