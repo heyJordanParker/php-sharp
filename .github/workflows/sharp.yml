@@ -251,7 +251,12 @@ jobs:
         run: sharp/docker/run sharp/bin/build-mago --engine --debug
       # cargo's --timings report of the build, uploaded below, so every run carries the split of its mago build by unit,
       # as a build profile is written on every build (#1249).
+      # sharp/bin/build-mago builds on the third-party crates' package, which a staging run publishes when it built it
+      # (#1802).
       - name: Build mago and its test binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAGO_DEPS_PUBLISH: ${{ github.event_name == 'push' && '1' || '' }}
         run: sharp/docker/run env MAGO_ENGINE=/src/sharp/build/linux-x86_64/install sharp/bin/build-mago --timings
       - name: Upload the timing report of the mago build
         if: ${{ !cancelled() }}
@@ -1112,8 +1117,11 @@ jobs:
         uses: ./.github/actions/setup-lean
       # mago and every test binary of the workspace, in the dev profile, which keeps the debug assertions and overflow
       # checks the tests need, linked with the engine the step before last built, as BUILD_LINUX builds them.
+      # On the third-party crates' package, which a staging run publishes when it built it (#1802).
       - name: Build mago and its test binaries
         env:
+          GH_TOKEN: ${{ github.token }}
+          MAGO_DEPS_PUBLISH: ${{ github.event_name == 'push' && '1' || '' }}
           MAGO_ENGINE: ${{ github.workspace }}/sharp/build/darwin-arm64/install
         run: sharp/bin/build-mago --quiet
       # One sharp/bin/test runs the PHP# suite and mago's workspace tests in one pool of the Mac's cores, the
