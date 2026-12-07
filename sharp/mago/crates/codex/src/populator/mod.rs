@@ -54,6 +54,9 @@ mod templates;
 /// - Calculate inheritance hierarchies (parent classes, interfaces, traits).
 /// - Determine method and property origins (declaring vs. appearing).
 /// - Build descendant maps for efficient lookup.
+///
+/// It fills and derives only the entries that need it: those not populated yet, and the user-defined ones that are not
+/// safe. On a codebase built on a populated base, such as the prelude, that is the entries its own files added.
 #[allow(clippy::implicit_hasher)]
 pub fn populate_codebase(
     codebase: &mut CodebaseMetadata,
@@ -61,7 +64,54 @@ pub fn populate_codebase(
     safe_symbols: WordSet,
     safe_symbol_members: HashSet<SymbolIdentifier>,
 ) {
-    populate_codebase_inner(codebase, symbol_references, safe_symbols, safe_symbol_members, None)
+    let unpopulated = unpopulated_symbols(codebase, &safe_symbols, &safe_symbol_members);
+    populate_codebase_inner(codebase, symbol_references, safe_symbols, safe_symbol_members, unpopulated)
+}
+
+/// The symbols a population must fill, by the criteria its steps apply: a class-like or a constant that is not populated,
+/// or is user-defined and not safe, as `(name, empty)`, and a function-like that is not populated, or is user-defined
+/// and not safe, as `(name, empty)` for a free function and `(class, member)` for a method.
+fn unpopulated_symbols(
+    codebase: &CodebaseMetadata,
+    safe_symbols: &WordSet,
+    safe_symbol_members: &HashSet<SymbolIdentifier>,
+) -> HashSet<SymbolIdentifier> {
+    let mut unpopulated: HashSet<SymbolIdentifier> = HashSet::default();
+    for (name, class_like) in &codebase.class_likes {
+        if !class_like.flags.is_populated() || (class_like.flags.is_user_defined() && !safe_symbols.contains(name)) {
+            unpopulated.insert((*name, empty_word()));
+        }
+    }
+    for (name, function_like) in &codebase.function_likes {
+        let is_safe = is_safe_function_like(name, function_like, safe_symbols, safe_symbol_members);
+        if !function_like.flags.is_populated() || (function_like.flags.is_user_defined() && !is_safe) {
+            unpopulated.insert(if name.0.is_empty() { (name.1, empty_word()) } else { *name });
+        }
+    }
+    for (name, constant) in &codebase.constants {
+        if !constant.flags.is_populated() || (constant.flags.is_user_defined() && !safe_symbols.contains(name)) {
+            unpopulated.insert((*name, empty_word()));
+        }
+    }
+
+    unpopulated
+}
+
+/// Whether the function-like `name` is as a population filled it before: a closure or arrow function always is, a free
+/// function when its name is safe, and a method when it or its class is.
+fn is_safe_function_like(
+    name: &(Word, Word),
+    function_like: &FunctionLikeMetadata,
+    safe_symbols: &WordSet,
+    safe_symbol_members: &HashSet<SymbolIdentifier>,
+) -> bool {
+    if function_like.get_kind().is_closure() || function_like.get_kind().is_arrow_function() {
+        true
+    } else if name.0.is_empty() {
+        safe_symbols.contains(&name.1)
+    } else {
+        safe_symbol_members.contains(name) || safe_symbols.contains(&name.0)
+    }
 }
 
 /// Populates the codebase with an optional set of dirty (invalidated) symbols for targeted iteration.
@@ -83,7 +133,7 @@ pub fn populate_codebase_targeted(
     let class_likes = copies(&codebase.class_likes);
     let scanned_class_likes = copies(&codebase.scanned_class_likes);
     let function_likes = copies(&codebase.function_likes);
-    populate_codebase_inner(codebase, symbol_references, safe_symbols, safe_symbol_members, Some(dirty_symbols));
+    populate_codebase_inner(codebase, symbol_references, safe_symbols, safe_symbol_members, dirty_symbols);
     keep_unchanged(&mut codebase.class_likes, class_likes);
     keep_unchanged(&mut codebase.scanned_class_likes, scanned_class_likes);
     keep_unchanged(&mut codebase.function_likes, function_likes);
@@ -118,32 +168,21 @@ fn populate_codebase_inner(
     symbol_references: &mut SymbolReferences,
     safe_symbols: WordSet,
     safe_symbol_members: HashSet<SymbolIdentifier>,
-    dirty_symbols: Option<HashSet<SymbolIdentifier>>,
+    dirty_symbols: HashSet<SymbolIdentifier>,
 ) {
-    if dirty_symbols.is_none() {
-        codebase.mark_every_entry_written();
-    }
     codebase.drop_modules_named_like_plain_classes();
     codebase.populate_class_like_aliases();
 
     // The dirty symbols hold the changed ones and the ones the cascade invalidated, so each class-like that is not safe
     // is among them: a child class whose parent's method was removed is invalidated though its file didn't change.
     let mut class_likes_to_repopulate = WordSet::default();
-    if let Some(dirty) = &dirty_symbols {
-        let dirty_class_names: WordSet = dirty.iter().map(|(name, _)| *name).collect();
-        for class_name in &dirty_class_names {
-            if let Some(metadata) = codebase.class_likes.get(class_name)
-                && (!metadata.flags.is_populated()
-                    || (metadata.flags.is_user_defined() && !safe_symbols.contains(class_name)))
-            {
-                class_likes_to_repopulate.insert(*class_name);
-            }
-        }
-    } else {
-        for (name, metadata) in &codebase.class_likes {
-            if !metadata.flags.is_populated() || (metadata.flags.is_user_defined() && !safe_symbols.contains(name)) {
-                class_likes_to_repopulate.insert(*name);
-            }
+    let dirty_class_names: WordSet = dirty_symbols.iter().map(|(name, _)| *name).collect();
+    for class_name in &dirty_class_names {
+        if let Some(metadata) = codebase.class_likes.get(class_name)
+            && (!metadata.flags.is_populated()
+                || (metadata.flags.is_user_defined() && !safe_symbols.contains(class_name)))
+        {
+            class_likes_to_repopulate.insert(*class_name);
         }
     }
 
@@ -187,48 +226,33 @@ fn populate_codebase_inner(
     let incremental = !safe_symbols.is_empty() || !safe_symbol_members.is_empty();
 
     // Each function-like's signature reads only the symbols, so they are populated at once, each thread into references
-    // of its own, which join the codebase's after. A targeted population visits only the dirty function-likes and those
-    // of the class-likes it fills again, which hold every one that is not safe.
-    let visited: Option<HashSet<(Word, Word)>> = dirty_symbols.as_ref().map(|dirty| {
-        let mut visited: HashSet<(Word, Word)> = HashSet::default();
-        for (name, member) in dirty {
-            visited.insert((*name, *member));
-            if member.is_empty() {
-                visited.insert((empty_word(), *name));
-            }
+    // of its own, which join the codebase's after. A population visits only the dirty function-likes and those of the
+    // class-likes it fills again, which hold every one that is not safe.
+    let mut visited: HashSet<(Word, Word)> = HashSet::default();
+    for (name, member) in &dirty_symbols {
+        visited.insert((*name, *member));
+        if member.is_empty() {
+            visited.insert((empty_word(), *name));
         }
-        for class_name in &class_likes_to_repopulate {
-            if let Some(class_like) = codebase.class_likes.get(class_name) {
-                visited.extend(
-                    class_like.methods.iter().chain(&class_like.pseudo_methods).map(|method| (*class_name, *method)),
-                );
-            }
+    }
+    for class_name in &class_likes_to_repopulate {
+        if let Some(class_like) = codebase.class_likes.get(class_name) {
+            visited.extend(
+                class_like.methods.iter().chain(&class_like.pseudo_methods).map(|method| (*class_name, *method)),
+            );
         }
-        visited.retain(|key| codebase.function_likes.contains_key(key));
-
-        visited
-    });
+    }
+    visited.retain(|key| codebase.function_likes.contains_key(key));
     let populated = Mutex::new(Vec::new());
     let populate_function_like = |name: &(Word, Word),
                                   function_like_metadata: &mut Shared<FunctionLikeMetadata>,
                                   references: &mut SymbolReferences| {
-        let is_dirty = dirty_symbols.as_ref().is_some_and(|dirty| dirty.contains(name));
         // A free function is keyed `(empty, name)`, and kept as a top-level symbol by its name.
-        let is_safe = if is_dirty {
-            false
-        } else if function_like_metadata.get_kind().is_closure()
-            || function_like_metadata.get_kind().is_arrow_function()
-        {
-            true
-        } else if name.0.is_empty() {
-            safe_symbols.contains(&name.1)
-        } else {
-            safe_symbol_members.contains(name) || safe_symbols.contains(&name.0)
-        };
+        let is_safe = !dirty_symbols.contains(name)
+            && is_safe_function_like(name, function_like_metadata, &safe_symbols, &safe_symbol_members);
 
         let force_repopulation = function_like_metadata.flags.is_user_defined() && !is_safe;
-        let skips_populated = dirty_symbols.is_some() || incremental;
-        if skips_populated && function_like_metadata.flags.is_populated() && !force_repopulation {
+        if function_like_metadata.flags.is_populated() && !force_repopulation {
             return;
         }
 
@@ -251,90 +275,44 @@ fn populate_codebase_inner(
             populated.push(*name);
         }
     };
-    let references = match &visited {
-        Some(visited) => {
-            let mut references = SymbolReferences::new();
-            for key in visited {
-                if let Some(function_like) = codebase.function_likes.get_mut(key) {
-                    populate_function_like(key, function_like, &mut references);
-                }
-            }
-
-            references
-        }
-        None => populate_in_chunks(codebase.function_likes.iter_mut(), populate_function_like),
-    };
+    let references = populate_in_chunks(
+        codebase.function_likes.iter_mut().filter(|(key, _)| visited.contains(*key)),
+        populate_function_like,
+    );
     symbol_references.extend(references);
     for key in populated.into_inner().unwrap_or_default() {
         codebase.mark_function_like_written(key);
     }
 
-    // Each class-like's types read only the symbols too, so they are populated at once the same way. A targeted
-    // population visits only the class-likes it fills again.
-    let populate_class_like =
+    // Each class-like's types read only the symbols too, so they are populated at once the same way. A population visits
+    // only the class-likes it fills again.
+    let references = populate_in_chunks(
+        codebase.class_likes.iter_mut().filter(|(name, _)| class_likes_to_repopulate.contains(*name)),
         |name: &Word, metadata: &mut Shared<ClassLikeMetadata>, references: &mut SymbolReferences| {
-            let force_repopulation = if dirty_symbols.is_some() {
-                if !class_likes_to_repopulate.contains(name) {
-                    return;
-                }
-
-                true
-            } else if incremental {
-                !safe_symbols.contains(name)
-            } else {
-                metadata.flags.is_user_defined()
-            };
-
-            if dirty_symbols.is_none() && incremental && metadata.flags.is_populated() && !force_repopulation {
-                return;
-            }
-
-            hierarchy::populate_class_like_types(*name, metadata, &codebase.symbols, references, force_repopulation);
-        };
-    let references = if dirty_symbols.is_some() {
-        let mut references = SymbolReferences::new();
-        for name in &class_likes_to_repopulate {
-            if let Some(metadata) = codebase.class_likes.get_mut(name) {
-                populate_class_like(name, metadata, &mut references);
-            }
-        }
-
-        references
-    } else {
-        populate_in_chunks(codebase.class_likes.iter_mut(), populate_class_like)
-    };
+            hierarchy::populate_class_like_types(*name, metadata, &codebase.symbols, references, true);
+        },
+    );
     symbol_references.extend(references);
 
-    if let Some(dirty) = &dirty_symbols {
-        let mut dirty_const_names: WordSet = WordSet::default();
-        for (name, member) in dirty {
-            if member.is_empty() {
-                dirty_const_names.insert(*name);
-            }
-        }
-
-        for const_name in dirty_const_names {
-            if let Some(constant) = codebase.constants.get_mut(&const_name) {
-                let force_repopulation = constant.flags.is_user_defined();
-                if constant.flags.is_populated() && !force_repopulation {
-                    continue;
-                }
-
-                populate_constant(const_name, constant, &codebase.symbols, symbol_references, force_repopulation);
-            }
-        }
-    } else {
-        for (name, constant) in &mut codebase.constants {
-            let force_repopulation = constant.flags.is_user_defined() && !safe_symbols.contains(name);
-            if incremental && constant.flags.is_populated() && !force_repopulation {
-                continue;
-            }
-
-            populate_constant(*name, constant, &codebase.symbols, symbol_references, force_repopulation);
+    let mut dirty_const_names: WordSet = WordSet::default();
+    for (name, member) in &dirty_symbols {
+        if member.is_empty() {
+            dirty_const_names.insert(*name);
         }
     }
 
-    refuse_missing_bounds(codebase, dirty_symbols.is_some());
+    for const_name in dirty_const_names {
+        if let Some(constant) = codebase.constants.get_mut(&const_name) {
+            let force_repopulation = constant.flags.is_user_defined();
+            if constant.flags.is_populated() && !force_repopulation {
+                continue;
+            }
+
+            populate_constant(const_name, constant, &codebase.symbols, symbol_references, force_repopulation);
+        }
+    }
+
+    refuse_missing_bounds(codebase);
 
     // A module's services are no symbol of their own, so every binding's service is populated each time.
     for module in &mut codebase.modules {
@@ -348,10 +326,8 @@ fn populate_codebase_inner(
     codebase.index_ancestors();
 
     if !incremental || !class_likes_to_repopulate.is_empty() {
-        let dirty_classes = if dirty_symbols.is_some() { Some(&class_likes_to_repopulate) } else { None };
-
-        docblock::inherit_method_docblocks(codebase, &safe_symbols, dirty_classes);
-        docblock::inherit_property_docblocks(codebase, &safe_symbols, dirty_classes);
+        docblock::inherit_method_docblocks(codebase, &safe_symbols, Some(&class_likes_to_repopulate));
+        docblock::inherit_property_docblocks(codebase, &safe_symbols, Some(&class_likes_to_repopulate));
     }
     populate_extern_signatures(codebase, symbol_references);
     codebase.populate_derived_maps();
@@ -495,14 +471,14 @@ fn populate_sealed_interfaces(codebase: &mut CodebaseMetadata) {
 /// checker refuses does, so its one error is the missing type's. The step refuses each such template's bound, and the
 /// bound of each type parameter a PHP# type names whose template it refused. Declaring a type a refused bound names
 /// runs a full analysis, which scans every bound again.
-fn refuse_missing_bounds(codebase: &mut CodebaseMetadata, targeted: bool) {
+fn refuse_missing_bounds(codebase: &mut CodebaseMetadata) {
     let CodebaseMetadata { symbols, class_likes, function_likes, written_class_likes, written_function_likes, .. } =
         codebase;
     let declares = |name: Word| symbols.get_kind(symbols.class_key(name)).is_some();
-    // A targeted population reads only the entries it wrote: a bound's type is a reference of its entry, so the cascade
-    // writes each entry whose bound names a type that changed.
-    let reads_class = |key: &Word| !targeted || written_class_likes.contains(key);
-    let reads_function = |key: &(Word, Word)| !targeted || written_function_likes.contains(key);
+    // A population reads only the entries it wrote: a bound's type is a reference of its entry, so the cascade writes
+    // each entry whose bound names a type that changed.
+    let reads_class = |key: &Word| written_class_likes.contains(key);
+    let reads_function = |key: &(Word, Word)| written_function_likes.contains(key);
 
     // Only a written bound is refused, so an entry with none stays as it is, and no copy of the codebase copies an entry
     // it shares.
@@ -749,6 +725,7 @@ mod tests {
     use mago_database::Database;
     use mago_database::DatabaseReader;
     use mago_database::file::File;
+    use mago_database::file::FileType;
     use mago_names::resolver::NameResolver;
     use mago_syntax::parser::parse_file;
     use mago_word::word;
@@ -756,14 +733,13 @@ mod tests {
     use super::*;
     use crate::scanner::scan_program;
 
-    /// The codebase of the one file `code` and the references its population records.
-    fn populated(code: &'static str) -> (CodebaseMetadata, SymbolReferences) {
-        let file = File::ephemeral(Cow::Borrowed(b"code.php"), Cow::Borrowed(code.as_bytes()));
+    /// Scans the file `path` of `file_type` holding `code` into `codebase`.
+    fn scan_into(codebase: &mut CodebaseMetadata, path: &'static str, file_type: FileType, code: &'static str) {
+        let file = File::new(Cow::Borrowed(path.as_bytes()), file_type, None, Cow::Borrowed(code.as_bytes()));
         let configuration =
             mago_database::DatabaseConfiguration::new(std::path::Path::new("/"), vec![], vec![], vec![], vec![])
                 .into_static();
         let database = Database::single(file, configuration);
-        let mut codebase = CodebaseMetadata::new();
         let arena = LocalArena::new();
         for file in database.files() {
             let program = parse_file(&arena, &file);
@@ -776,10 +752,60 @@ mod tests {
                 mago_php_version::PHPVersion::LATEST,
             ));
         }
+    }
+
+    /// The codebase of the one file `code` and the references its population records.
+    fn populated(code: &'static str) -> (CodebaseMetadata, SymbolReferences) {
+        let mut codebase = CodebaseMetadata::new();
+        scan_into(&mut codebase, "code.php", FileType::Host, code);
         let mut references = SymbolReferences::new();
         populate_codebase(&mut codebase, &mut references, WordSet::default(), HashSet::default());
 
         (codebase, references)
+    }
+
+    /// A population of files scanned on top of a populated base, as the prelude is, fills the entries it adds and leaves
+    /// each entry of the base as it was: the same copy, so a codebase that shares it copies nothing, and the rows made
+    /// from it.
+    #[test]
+    fn a_population_on_a_populated_base_fills_only_the_entries_it_adds() {
+        let mut codebase = CodebaseMetadata::new();
+        scan_into(
+            &mut codebase,
+            "base.php",
+            FileType::Builtin,
+            "<?php\nclass Apple {}\nclass Pear extends Apple {}\nfunction peel(Apple $apple): Pear { return new Pear(); }\n",
+        );
+        populate_codebase(&mut codebase, &mut SymbolReferences::new(), WordSet::default(), HashSet::default());
+
+        let class_likes: Vec<(Word, Shared<ClassLikeMetadata>)> =
+            codebase.class_likes.iter().map(|(name, class_like)| (*name, Shared::clone(class_like))).collect();
+        let function_likes: Vec<((Word, Word), Shared<FunctionLikeMetadata>)> =
+            codebase.function_likes.iter().map(|(key, function_like)| (*key, Shared::clone(function_like))).collect();
+        assert!(!class_likes.is_empty() && !function_likes.is_empty(), "the base holds entries");
+
+        scan_into(
+            &mut codebase,
+            "added.php",
+            FileType::Host,
+            "<?php\nclass Grape {}\nfunction pick(Grape $grape): void {}\n",
+        );
+        populate_codebase(&mut codebase, &mut SymbolReferences::new(), WordSet::default(), HashSet::default());
+
+        for (name, before) in &class_likes {
+            let now = codebase.class_likes.get(name).expect("a population keeps the base's class-likes");
+            assert!(Shared::ptr_eq(now, before), "{name} was copied by a population that adds other entries");
+            assert!(codebase.class_like_rows().contains_key(name), "{name} lost its row");
+        }
+        for (key, before) in &function_likes {
+            let now = codebase.function_likes.get(key).expect("a population keeps the base's function-likes");
+            assert!(Shared::ptr_eq(now, before), "{key:?} was copied by a population that adds other entries");
+        }
+        let grape = codebase.get_class_like(word("Grape")).expect("Grape is scanned");
+        assert!(grape.flags.is_populated(), "the class Grape that the population adds is populated");
+        assert!(codebase.class_like_rows().contains_key(&word("grape")), "Grape has a row");
+        let pick = codebase.function_likes.get(&(empty_word(), word("pick"))).expect("pick is scanned");
+        assert!(pick.flags.is_populated(), "the function pick that the population adds is populated");
     }
 
     /// Each closure is the source of the references its signature makes, as a function is, so two closures of one file
