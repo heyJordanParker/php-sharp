@@ -706,10 +706,9 @@ Each test proves one rule and fails on a real bug in it, with its forms as rows.
 **mago-sharp, `crates/sharp-bridge/tests/lower.rs`:**
 
 - `a_struct_is_a_final_class_whose_op_equality_compares_each_property`: the `final` class implementing `\Sharp\Struct`, its `readonly` properties and `op_Equality`.
-- `with_and_an_initializer_run_in_a_closure_bound_to_the_object`: the initializer's writes and `with`'s `clone`, with the shorthand.
 - `a_struct_key_goes_in_as_its_key_text_and_a_loop_reads_it_back`: `\Sharp\Map::key` in an index, a literal and a `Set` literal, and `\Sharp\Map::readKey` in a loop.
 - `equality_of_two_collections_compares_each_element_with_its_own_equality`: collection `==` through `\array_all` for a `List` and a `Map`.
-- `a_struct_parses_each_field_from_its_key_and_creates_itself_through_its_main_constructor` and `parse_reads_each_field_as_its_type`: `parse` and `tryParse` for each parameter kind (scalar, `T?`, a default value, enum, nested struct, `List`, `Map`, class instance, `Any?`).
+- `a_struct_parses_each_field_from_its_key_and_creates_itself_through_its_main_constructor`: `parse` and `tryParse` for each parameter kind (scalar, `T?`, a default value, enum, nested struct, `List`, `Map`, class instance, `Any?`).
 - `a_value_pattern_on_a_struct_runs_its_op_equality`: decision 7.
 
 **php-sharp, on the engine in all four opcache modes and both JITs:**
