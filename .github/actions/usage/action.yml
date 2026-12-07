@@ -164,18 +164,15 @@ runs:
         # wait_seconds is the job's own wait for a runner, its started_at less its created_at, from the job's record read
         # by its id, so sharp/bin/check ci-cost takes the wait out of the run's wall with the notices it already reads
         # (#1911). The run's jobs list can lack a short job as in progress on its runner, so it isn't read (#1943).
-        wait=$(/usr/bin/python3 - <<'PYTHON'
-        import json, os, urllib.request
+        wait=$("$GITHUB_WORKSPACE/sharp/bin/network" curl -sSfL -H "Authorization: Bearer $GH_TOKEN" \
+          -H "Accept: application/vnd.github+json" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/jobs/$JOB_ID" \
+          | /usr/bin/python3 -c '
+        import json, sys
         from datetime import datetime
-        request = urllib.request.Request(
-            f"{os.environ['GITHUB_API_URL']}/repos/{os.environ['GITHUB_REPOSITORY']}/actions/jobs/{os.environ['JOB_ID']}",
-            headers={"Authorization": f"Bearer {os.environ['GH_TOKEN']}", "Accept": "application/vnd.github+json"})
-        with urllib.request.urlopen(request, timeout=30) as response:
-            job = json.load(response)
+        job = json.load(sys.stdin)
         moment = lambda text: datetime.fromisoformat(text.replace("Z", "+00:00"))
         print(round((moment(job["started_at"]) - moment(job["created_at"])).total_seconds()))
-        PYTHON
-        )
+        ')
         echo "::notice title=usage::cpu_seconds=$cpu peak_mib=$(( $(< "$state/peak-kib") / 1024 ))$stolen peak_top=$(< "$state/peak-top") wait_seconds=$wait cpu=$model"
         exit_status=1
         if [[ $JOB_STATUS == success ]]; then
