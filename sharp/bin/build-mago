@@ -353,6 +353,10 @@ build_engine() {
   if [[ -f "$status" && " ${configured_options[*]} " != " ${options[*]} "* ]]; then
     clear_engine
   fi
+  # The engine's headers are the extensions image's key, so a build machine's hostname and kernel, which configure's
+  # PHP_UNAME takes from uname -a, must not reach php_config.h: two builds of one commit on two runners gave two keys.
+  # PHP_UNAME is the system and the machine type, and PHP_BUILD_SYSTEM takes the same value by its default.
+  php_uname="$(uname -s -m)"
   # The build configures again when what configure reads changed, as in sharp/bin/build: its options, the compilers in
   # CC and CXX, which configure writes into the Makefile, so ccache joins a build only through a configure, the macOS
   # every object declares, MACOSX_DEPLOYMENT_TARGET, which the compiler reads, the libraries in LIBS, which configure
@@ -362,7 +366,7 @@ build_engine() {
   inputs=(configure.ac '*.m4' '*.in' '*Makefile.frag' '*Makefile.global' Zend/zend_modules.h ':(exclude)sharp')
   configured="$(
     printf '%s\n' "${options[@]}" CONFIG_SHELL=/bin/dash "CC=${CC:-}" "CXX=${CXX:-}" "MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-}" \
-      "LIBS=${LIBS:-}" "${dependencies[@]}"
+      "PHP_UNAME=$php_uname" "LIBS=${LIBS:-}" "${dependencies[@]}"
     cd "$root"
     git ls-files -- "${inputs[@]}"
     git ls-files -z -- "${inputs[@]}" | xargs -0 git hash-object --
@@ -375,7 +379,7 @@ build_engine() {
   if [[ ! -f "$root/configure" || ! -f "$status" || ! -f "$stamp" || "$(< "$stamp")" != "$configured" ]]; then
     (cd "$root" && "$record" buildconf -- ./buildconf --force)
     mkdir -p "$engine"
-    (cd "$engine" && CONFIG_SHELL=/bin/dash "$record" configure -- /bin/dash "$root/configure" "${options[@]}")
+    (cd "$engine" && CONFIG_SHELL=/bin/dash "$record" configure -- /bin/dash "$root/configure" "${options[@]}" "PHP_UNAME=$php_uname")
     printf '%s\n' "$configured" > "$stamp"
   fi
   install_root=()
