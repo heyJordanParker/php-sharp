@@ -525,7 +525,9 @@ network_retries() {
 network_reads() {
   local refused line
   # shellcheck disable=SC2016 # The program is awk's own, whose $0 the shell must not expand.
-  refused="$(git -C "$root" ls-files -- .github sharp/bin | grep -vxE 'sharp/bin/(network|check|mac-runner)' \
+  # A sparse checkout, as WORKFLOWS' is, holds some tracked files off disk, which ls-files -t tags S, so only H is read.
+  refused="$(git -C "$root" ls-files -t -- .github sharp/bin | sed -n 's/^H //p' \
+    | grep -vxE 'sharp/bin/(network|check|mac-runner)' \
     | (cd "$root" && xargs awk '
       function unwrapped(text, pattern, at) {
         at = match(text, pattern)
