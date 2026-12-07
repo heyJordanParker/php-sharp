@@ -227,6 +227,14 @@ pub fn populate_class_like_metadata_iterative(
         merge_interface_metadata_from_parent_interface(metadata, codebase, direct_parent_interface, symbol_references);
     }
 
+    let parents =
+        metadata.direct_parent_class.iter().chain(&metadata.direct_parent_interfaces).chain(&metadata.used_traits);
+    symbol_references.add_class_like_parents(
+        codebase.file_name(metadata.span.file_id).unwrap_or_else(empty_word),
+        classlike_name,
+        parents.copied().collect(),
+    );
+
     for required_class in sorted_atoms(metadata.require_extends.iter().copied()) {
         merge_metadata_from_required_class_like(metadata, codebase, required_class, symbol_references);
     }

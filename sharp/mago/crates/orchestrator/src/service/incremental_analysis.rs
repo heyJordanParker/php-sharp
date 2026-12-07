@@ -1974,7 +1974,6 @@ impl IncrementalAnalysisService {
         self.file_states = file_states;
         let mut codebase = state.codebase.into_owned();
         codebase.join(joined);
-        codebase.populate_derived_maps();
         self.codebase = codebase;
         self.effects.take();
         *self.queries.get_mut().unwrap_or_else(PoisonError::into_inner) = Some(StoredQueries {
@@ -2192,6 +2191,9 @@ impl IncrementalAnalysisService {
             joined.push(part);
         }
         if !joined.is_empty() {
+            for part in &joined {
+                self.codebase.mark_entries_written(part);
+            }
             self.codebase.join(joined);
             self.codebase.populate_derived_maps();
         }
@@ -2269,17 +2271,34 @@ impl IncrementalAnalysisService {
     /// Gives each method of the populated `codebase` that takes its return from its body, unless a file of `skipped`
     /// declares it, the return it declares, which the analysis then replaces with what its body returns, as an
     /// analysis from scratch does: a file `scanned` gave it just now, and any other file's comes from its last scan.
+    /// Forgets the Inherits edges of the class-likes each changed file declared before, so population records the
+    /// edges of the class-likes it declares now, and a class-like the edit removed leaves none.
+    fn forget_inherits_of_changed_files(
+        &self,
+        references: &mut SymbolReferences,
+        new_file_scans: &[(FileId, CodebaseMetadata)],
+    ) {
+        for (file_id, _) in new_file_scans {
+            if let Some(state) = self.file_states.get(file_id) {
+                references.remove_inherits_of_class_likes(&state.entry_keys.class_like_names);
+            }
+        }
+    }
+
     fn declare_body_returns(
         &mut self,
         codebase: &mut CodebaseMetadata,
         scanned: impl Fn(&FileId) -> bool,
         skipped: &HashSet<FileId>,
     ) {
-        let marked: HashMap<(Word, Word), FileId> = codebase
-            .function_likes
-            .iter()
+        // A method whose return comes from its body is one declared before, or one this pass wrote.
+        let marked: HashMap<(Word, Word), FileId> = self
+            .declared_returns
+            .keys()
+            .chain(codebase.written_function_likes())
+            .filter_map(|key| Some((*key, codebase.function_likes.get(key)?)))
             .filter(|(_, method)| method.return_from_body.is_some())
-            .map(|(key, method)| (*key, method.span.file_id))
+            .map(|(key, method)| (key, method.span.file_id))
             .collect();
         self.declared_returns.retain(|key, _| marked.contains_key(key));
         for (key, file_id) in marked {
@@ -3258,7 +3277,9 @@ impl IncrementalAnalysisService {
             return Ok(Pass::Done(AnalysisResult::new(SymbolReferences::new())));
         }
 
-        let current_file_names: WordSet = source_files.iter().map(|file| mago_word::word(file.name.as_ref())).collect();
+        // The built-in files stay in the project, so the references their class-likes' population recorded stay too.
+        let current_file_names: WordSet =
+            self.database.files().map(|file| mago_word::word(file.name.as_ref())).collect();
 
         let mut changed_files = Vec::new();
         let mut unchanged_file_ids = Vec::with_capacity(source_files.len());
@@ -3813,6 +3834,7 @@ impl IncrementalAnalysisService {
             let previous_native_symbol_references = std::mem::take(&mut self.native_symbol_references);
             let mut symbol_references = SymbolReferences::clone(&previous_native_symbol_references);
             symbol_references.retain_references_from_files(&current_file_names);
+            self.forget_inherits_of_changed_files(&mut symbol_references, &new_file_scans);
 
             // Collect file names for file-level reference cleanup
             let changed_file_names: Vec<mago_word::Word> = new_file_scans
@@ -4017,7 +4039,7 @@ impl IncrementalAnalysisService {
         merged_codebase.safe_symbols.clear();
         merged_codebase.safe_symbol_members.clear();
 
-        merged_codebase.mark_safe_symbols(&diff, &self.native_symbol_references);
+        let (_, invalid_symbols) = merged_codebase.mark_safe_symbols(&diff, &self.native_symbol_references);
 
         let mut safe_symbols = std::mem::take(&mut merged_codebase.safe_symbols);
         safe_symbols.retain(|name| !scanned_classes.contains(name));
@@ -4030,14 +4052,18 @@ impl IncrementalAnalysisService {
         let previous_native_symbol_references = std::mem::take(&mut self.native_symbol_references);
         let mut symbol_references = SymbolReferences::clone(&previous_native_symbol_references);
         symbol_references.retain_references_from_files(&current_file_names);
+        self.forget_inherits_of_changed_files(&mut symbol_references, &new_file_scans);
         symbol_references.remove_dirty_symbol_references(&dirty_symbols);
 
+        // The cascade's invalidated symbols populate again too, though their references stand.
+        let mut populated_symbols = dirty_symbols.clone();
+        populated_symbols.extend(invalid_symbols);
         populate_codebase_targeted(
             &mut merged_codebase,
             &mut symbol_references,
             safe_symbols,
             safe_symbol_members,
-            dirty_symbols,
+            populated_symbols,
         );
         let changed_symbols: HashSet<SymbolIdentifier> = diff
             .get_changed()
@@ -9190,6 +9216,28 @@ mod tests {
         service.update_database(db.read_only());
         service.analyze_incremental(None).expect("Incremental failed.");
         assert_matches_full(&service, &db, "cycle 3: user code changed");
+    }
+
+    /// An edit that removes a class from a file, with its parent unchanged, leaves no Inherits edge from that class.
+    #[test]
+    fn test_watch_a_class_removed_from_a_file_leaves_no_inherits_edge() {
+        let base = "<?php\nclass Base {}\n";
+        let child = "<?php\nclass Child extends Base {}\nclass Other {}\n";
+        let mut db = make_database(vec![("src/Base.php", base), ("src/Child.php", child)]);
+        let mut service = make_watch_service(&db);
+        service.analyze().expect("Initial analysis failed.");
+        let inherits_from_child = |service: &IncrementalAnalysisService| {
+            service.native_symbol_references.cascade_edges().any(|edge| {
+                matches!(edge, mago_codex::reference::CascadeEdge::Inherits { class, .. } if class == mago_word::word("child"))
+            })
+        };
+        assert!(inherits_from_child(&service), "the first analysis records the edge");
+
+        db.update(FileId::new(b"src/Child.php"), Cow::Owned(b"<?php\nclass Other {}\n".to_vec()));
+        service.update_database(db.read_only());
+        service.analyze_incremental(None).expect("Incremental failed.");
+
+        assert!(!inherits_from_child(&service), "the removed class keeps an Inherits edge");
     }
 
     /// Alternating body and signature changes in the same file.

@@ -391,17 +391,37 @@ fn write_methods<'codebase>(
         }
         ClassFilter::Descendants(class) => {
             let class = codebase.class_key(class);
-            for class_like in codebase.class_likes.values() {
+            let descendants = codebase.all_class_like_descendants.get(&class).into_iter().flatten();
+            for class_like in descendants.filter_map(|descendant| codebase.class_likes.get(descendant)) {
                 if class_like.name != class && codebase.is_instance_of(class_like.name, class) {
                     collect(class_like);
                 }
             }
         }
-        ClassFilter::Any => {
-            for class_like in codebase.class_likes.values() {
-                collect(class_like);
+        // A method that carries an attribute is a method of the class that declares it and of each of its descendants.
+        ClassFilter::Any => match &carrying {
+            Some(carrying) => {
+                let mut classes: Vec<Word> = carrying
+                    .iter()
+                    .flat_map(|methods| methods.iter())
+                    .flat_map(|method| {
+                        let class = method.get_class_name();
+                        std::iter::once(class)
+                            .chain(codebase.all_class_like_descendants.get(&class).into_iter().flatten().copied())
+                    })
+                    .collect();
+                classes.sort_unstable_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+                classes.dedup();
+                for class_like in classes.iter().filter_map(|class| codebase.class_likes.get(class)) {
+                    collect(class_like);
+                }
             }
-        }
+            None => {
+                for class_like in codebase.class_likes.values() {
+                    collect(class_like);
+                }
+            }
+        },
     }
 
     if matches.len() > MAXIMUM_METHOD_PROJECTIONS {
@@ -731,10 +751,10 @@ fn list_constants(
 /// The names of every class-like `filter` selects, as a class-like listing answers.
 pub(super) fn class_like_names(codebase: &CodebaseMetadata, filter: u8) -> impl Iterator<Item = Word> + '_ {
     codebase
-        .class_likes
+        .class_like_rows()
         .values()
-        .filter(move |metadata| class_like_matches(metadata.kind, filter))
-        .map(|metadata| metadata.original_name)
+        .filter(move |row| class_like_matches(row.kind, filter))
+        .map(|row| row.original_name)
 }
 
 /// The names of every function, as a function listing answers.

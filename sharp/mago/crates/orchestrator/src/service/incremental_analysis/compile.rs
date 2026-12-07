@@ -41,7 +41,6 @@ use mago_database::error::DatabaseError;
 use mago_database::file::File;
 use mago_database::file::FileId;
 use mago_database::file::FileType;
-use mago_names::PROGRAM_ENTRY;
 use mago_names::resolver::NameResolver;
 use mago_names::short_name;
 use mago_objects::Batch;
@@ -914,11 +913,10 @@ impl IncrementalAnalysisService {
     pub fn listeners(&self) -> Vec<Listener> {
         let mut listeners: Vec<(Word, u32, Listener)> = self
             .codebase
-            .function_likes
+            .listener_rows()
             .iter()
-            .filter(|(_, method)| !method.listens.is_empty())
             .filter_map(|((class, _), method)| {
-                let class = self.codebase.class_likes.get(class)?;
+                let class = self.codebase.class_like_rows().get(class)?;
                 let events = method
                     .listens
                     .iter()
@@ -944,7 +942,7 @@ impl IncrementalAnalysisService {
                         class: class.original_name,
                         method: method.original_name,
                         events,
-                        takes_event: !method.parameters.is_empty(),
+                        takes_event: method.takes_event,
                     },
                 ))
             })
@@ -961,25 +959,32 @@ impl IncrementalAnalysisService {
     /// every variant.
     #[must_use]
     pub fn families(&self) -> Vec<Family> {
-        let mut families: Vec<Family> = self
-            .codebase
-            .class_likes
-            .values()
-            .filter(|class| class.flags.is_sharp())
-            .filter_map(|family| {
-                let key = word(
-                    family
-                        .tag_key(&self.codebase)
-                        .or_else(|| self.codebase.stores_as_value(family.name).then_some(&b""[..]))?,
-                );
-                let variants = self
+        let rows = self.codebase.class_like_rows();
+        let mut families: Vec<Family> = rows
+            .iter()
+            .filter(|(_, row)| row.flags.is_sharp())
+            .filter_map(|(name, family)| {
+                let key = family.tag_key.or_else(|| family.stores_as_value.then(mago_word::empty_word))?;
+                let mut variants: Vec<(Option<Word>, Word, Word)> = self
                     .codebase
-                    .variants(family)
+                    .all_class_like_descendants
+                    .get(name)
                     .into_iter()
-                    .filter_map(|(name, variant)| Some((word(name?), variant.original_name)))
+                    .flatten()
+                    .filter_map(|descendant| rows.get(descendant))
+                    .filter(|variant| variant.flags.is_sharp() && variant.is_variant_kind)
+                    .map(|variant| (variant.variant_name, variant.name, variant.original_name))
                     .collect();
+                variants.sort_by(|(a, a_class, _), (b, b_class, _)| {
+                    a.as_ref()
+                        .map(Word::as_bytes)
+                        .cmp(&b.as_ref().map(Word::as_bytes))
+                        .then(a_class.as_bytes().cmp(b_class.as_bytes()))
+                });
+                let variants =
+                    variants.into_iter().filter_map(|(name, _, original_name)| Some((name?, original_name))).collect();
 
-                Some(Family { file_id: family.span.file_id, class: family.original_name, key, variants })
+                Some(Family { file_id: family.file_id, class: family.original_name, key, variants })
             })
             .collect();
         families.sort_by(|a, b| a.class.as_bytes().cmp(b.class.as_bytes()));
@@ -2025,12 +2030,20 @@ impl IncrementalAnalysisService {
         };
         let names_sharp_type =
             |name: &Word| self.codebase.get_class_like(*name).is_some_and(|class| class.flags.is_sharp());
-        let declarations: HashSet<_> = self
+        // A plain PHP class below a PHP# type is among the descendants of a PHP# class-like.
+        let rows = self.codebase.class_like_rows();
+        let below_sharp: WordSet = self
             .codebase
-            .class_likes
-            .values()
+            .all_class_like_descendants
+            .iter()
+            .filter(|(parent, _)| rows.get(*parent).is_some_and(|row| row.flags.is_sharp()))
+            .flat_map(|(_, descendants)| descendants.iter().copied())
+            .filter(|class| rows.get(class).is_some_and(|row| in_plain_php_file(&row.file_id)))
+            .collect();
+        let declarations: HashSet<_> = below_sharp
+            .iter()
+            .filter_map(|class| self.codebase.class_likes.get(class))
             .filter(|class| class.all_parent_classes.iter().chain(&class.all_parent_interfaces).any(names_sharp_type))
-            .filter(|class| in_plain_php_file(&class.span.file_id))
             .map(|class| class.name_span.unwrap_or(class.span))
             .collect();
 
@@ -2070,31 +2083,44 @@ impl IncrementalAnalysisService {
 
             span.map(|span| span.file_id)
         };
+        let rows = self.codebase.class_like_rows();
+        let member_key = |class: Word, member: &mago_codex::signature::DefSignatureNode| {
+            if !member.is_function || rows.get(&self.codebase.class_key(class)).is_some_and(|row| row.exact_names) {
+                member.name
+            } else {
+                member.name.to_ascii_lowercase()
+            }
+        };
         let mut signatures: Vec<_> = self.codebase.file_signatures.iter().collect();
         signatures.sort_unstable_by_key(|(file_id, _)| **file_id);
         let mut declarations: HashMap<SymbolIdentifier, (FileId, u64)> = HashMap::default();
         for (file_id, signature) in signatures {
             for node in &signature.ast_nodes {
-                let replaces = kept(node.name, node.is_function) == Some(*file_id);
+                // Which file the codebase keeps matters only for a name an earlier file declared too.
+                let mut replaces: Option<bool> = None;
                 let mut declare = |symbol: SymbolIdentifier, hash: u64| {
-                    if replaces || !declarations.contains_key(&symbol) {
+                    if !declarations.contains_key(&symbol)
+                        || *replaces.get_or_insert_with(|| kept(node.name, node.is_function) == Some(*file_id))
+                    {
                         declarations.insert(symbol, (*file_id, hash));
                     }
                 };
                 declare((node.name, empty_word()), node.signature_hash);
                 for child in &node.children {
-                    declare((node.name, super::member_key(&self.codebase, node.name, child)), child.signature_hash);
+                    declare((node.name, member_key(node.name, child)), child.signature_hash);
                 }
             }
         }
 
         let mut bodies: HashMap<FileId, HashSet<FileId>> = HashMap::default();
-        let from_body = self
-            .codebase
-            .function_likes
-            .iter()
-            .filter(|(_, method)| method.return_from_body.is_some() && method.return_type_metadata.is_some());
-        for (method, _) in from_body {
+        // The methods whose return comes from their body are the ones the service declared returns for.
+        let from_body = self.declared_returns.keys().filter(|key| {
+            self.codebase
+                .function_likes
+                .get(*key)
+                .is_some_and(|method| method.return_from_body.is_some() && method.return_type_metadata.is_some())
+        });
+        for method in from_body {
             let Some((_, method_file, _)) = self.declared(&declarations, *method) else {
                 continue;
             };
@@ -2251,18 +2277,20 @@ impl IncrementalAnalysisService {
     /// Where the modules of each namespace are, for [`Self::module_inputs`], once this analysis's modules are recorded.
     fn module_files(&self) -> ModuleFiles {
         let mut namespaces: HashMap<FileId, Vec<u8>> = HashMap::default();
-        // A machine's case classes are named under the machine, so a file's own namespace is the shortest of its
-        // class-likes'.
-        for class in self.codebase.class_likes.values() {
-            let namespace = namespace_of(class.original_name.as_bytes());
-            namespaces
-                .entry(class.span.file_id)
-                .and_modify(|held| {
-                    if namespace.len() < held.len() {
-                        *held = namespace.to_vec();
-                    }
-                })
-                .or_insert_with(|| namespace.to_vec());
+        // A machine's case classes are named under the machine, so a file's own namespace is the shortest of the
+        // class-likes its state keeps.
+        let rows = self.codebase.class_like_rows();
+        for (file_id, state) in &self.file_states {
+            let shortest = state
+                .entry_keys
+                .class_like_names
+                .iter()
+                .filter_map(|name| rows.get(name))
+                .map(|row| namespace_of(row.original_name.as_bytes()))
+                .min_by_key(|namespace| namespace.len());
+            if let Some(namespace) = shortest {
+                namespaces.insert(*file_id, namespace.to_vec());
+            }
         }
         for import in &self.codebase.namespace_imports {
             namespaces.entry(import.span.file_id).or_insert_with(|| import.namespace.as_bytes().to_vec());
@@ -2297,19 +2325,9 @@ impl IncrementalAnalysisService {
 
             true
         });
-        let built = self
-            .codebase
-            .function_likes
-            .iter()
-            .filter(|((class, _), method)| {
-                !method.listens.is_empty()
-                    || (method.original_name.as_bytes() == PROGRAM_ENTRY.as_bytes()
-                        && self.codebase.class_likes.get(class).is_some_and(|class| {
-                            class.flags.is_sharp() && class.kind.is_class() && !class.flags.is_struct()
-                        }))
-            })
-            .map(|(_, method)| method.span.file_id)
-            .collect();
+        let programs = rows.values().filter(|row| row.declares_program_entry).map(|row| row.file_id);
+        let built =
+            self.codebase.listener_rows().values().map(|listener| listener.span.file_id).chain(programs).collect();
 
         ModuleFiles { recorded: self.modules(), folders, namespaces, built }
     }
@@ -2935,7 +2953,7 @@ impl<'service> CascadeWalk<'service> {
             reaches: HashMap::default(),
         };
 
-        for edge in service.native_symbol_references.cascade_edges(&service.codebase) {
+        for edge in service.native_symbol_references.cascade_edges() {
             match edge {
                 CascadeEdge::Signature { from, to } | CascadeEdge::Attribute { from, to, signature: true } => {
                     if !walk.signature.contains_key(&from) && !from.1.is_empty() {
@@ -3415,7 +3433,7 @@ impl<'service> Dependencies<'service> {
     fn top_level_references(&self, name: Word) -> &[SymbolIdentifier] {
         let references = self.top_level.get_or_init(|| {
             let mut references: HashMap<Word, Vec<SymbolIdentifier>> = HashMap::default();
-            for edge in self.service.native_symbol_references.cascade_edges(&self.service.codebase) {
+            for edge in self.service.native_symbol_references.cascade_edges() {
                 if let CascadeEdge::File { file, to } = edge {
                     references.entry(file).or_default().push(to);
                 }
@@ -5902,7 +5920,7 @@ mod tests {
             service.codebase.safe_symbols.clear();
             service.codebase.safe_symbol_members.clear();
             let unchanged: Vec<FileId> = files.iter().copied().filter(|file_id| *file_id != edited.id).collect();
-            let invalid_files = service.codebase.mark_safe_symbols(&diff, &service.native_symbol_references);
+            let (invalid_files, _) = service.codebase.mark_safe_symbols(&diff, &service.native_symbol_references);
 
             let codebase = &service.codebase;
             let reached_files = unchanged.iter().filter(|file_id| {

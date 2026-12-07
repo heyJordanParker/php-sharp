@@ -1275,7 +1275,7 @@ pub(crate) fn check_uses(
             let short = short_name(class.original_name);
             context
                 .codebase
-                .class_likes
+                .class_like_rows()
                 .values()
                 .find(|effect| {
                     effect.flags.is_abstract_effect()
@@ -1315,7 +1315,7 @@ pub(crate) fn check_uses(
         // scratch gives it.
         let nameable: Vec<_> = context
             .codebase
-            .class_likes
+            .class_like_rows()
             .values()
             .filter(|class| {
                 let name = class.original_name;

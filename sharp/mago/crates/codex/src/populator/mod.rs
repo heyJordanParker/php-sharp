@@ -1,11 +1,11 @@
 use std::sync::Arc;
+use std::sync::Mutex;
 
 use indexmap::IndexMap;
 use mago_hash::HashMap;
 use mago_hash::HashSet;
 
 use mago_word::Word;
-use mago_word::WordMap;
 use mago_word::WordSet;
 use mago_word::empty_word;
 use rayon::iter::ParallelIterator;
@@ -120,34 +120,21 @@ fn populate_codebase_inner(
     safe_symbol_members: HashSet<SymbolIdentifier>,
     dirty_symbols: Option<HashSet<SymbolIdentifier>>,
 ) {
+    if dirty_symbols.is_none() {
+        codebase.mark_every_entry_written();
+    }
     codebase.drop_modules_named_like_plain_classes();
     codebase.populate_class_like_aliases();
 
+    // The dirty symbols hold the changed ones and the ones the cascade invalidated, so each class-like that is not safe
+    // is among them: a child class whose parent's method was removed is invalidated though its file didn't change.
     let mut class_likes_to_repopulate = WordSet::default();
     if let Some(dirty) = &dirty_symbols {
-        let mut dirty_class_names = WordSet::default();
-        for (name, _) in dirty {
-            dirty_class_names.insert(*name);
-        }
-
+        let dirty_class_names: WordSet = dirty.iter().map(|(name, _)| *name).collect();
         for class_name in &dirty_class_names {
             if let Some(metadata) = codebase.class_likes.get(class_name)
                 && (!metadata.flags.is_populated()
                     || (metadata.flags.is_user_defined() && !safe_symbols.contains(class_name)))
-            {
-                class_likes_to_repopulate.insert(*class_name);
-            }
-        }
-
-        // Also repopulate user-defined classes that were invalidated by the
-        // cascade (not in safe_symbols) but are not directly in dirty_symbols.
-        // This handles e.g. a child class whose parent's method was removed:
-        // the child is invalidated (not safe) but its file didn't change,
-        // so it's not in dirty_symbols.
-        for (class_name, metadata) in &codebase.class_likes {
-            if metadata.flags.is_user_defined()
-                && !safe_symbols.contains(class_name)
-                && !class_likes_to_repopulate.contains(class_name)
             {
                 class_likes_to_repopulate.insert(*class_name);
             }
@@ -181,9 +168,15 @@ fn populate_codebase_inner(
         }
         classlike_info.key_header_names(&codebase.symbols);
     }
+    for class_like_name in &class_likes_to_repopulate {
+        codebase.mark_class_like_written(*class_like_name);
+    }
     // An `extern` line's attributes join each class-like after it starts again from its scan.
     codebase.apply_extern_attributes();
 
+    // The rows of what was written, and the direct descendants it names, before the sealed interfaces read them.
+    codebase.populate_class_like_rows();
+    codebase.index_direct_parents();
     populate_sealed_interfaces(codebase);
 
     let sorted_classes = sorter::sort_class_likes(codebase, &class_likes_to_repopulate);
@@ -194,66 +187,122 @@ fn populate_codebase_inner(
     let incremental = !safe_symbols.is_empty() || !safe_symbol_members.is_empty();
 
     // Each function-like's signature reads only the symbols, so they are populated at once, each thread into references
-    // of its own, which join the codebase's after.
-    let references =
-        populate_in_chunks(codebase.function_likes.iter_mut(), |name, function_like_metadata, references| {
-            let is_closure_or_arrow =
-                function_like_metadata.get_kind().is_closure() || function_like_metadata.get_kind().is_arrow_function();
-            let is_dirty = dirty_symbols.as_ref().is_some_and(|dirty| dirty.contains(name));
-            let is_safe = if is_dirty {
-                false
-            } else if is_closure_or_arrow {
-                true
-            } else if name.1.is_empty() {
-                safe_symbols.contains(&name.0)
-            } else {
-                safe_symbol_members.contains(name) || safe_symbols.contains(&name.0)
-            };
-
-            let force_repopulation = function_like_metadata.flags.is_user_defined() && !is_safe;
-            let skips_populated = dirty_symbols.is_some() || incremental;
-            if skips_populated && function_like_metadata.flags.is_populated() && !force_repopulation {
-                return;
+    // of its own, which join the codebase's after. A targeted population visits only the dirty function-likes and those
+    // of the class-likes it fills again, which hold every one that is not safe.
+    let visited: Option<HashSet<(Word, Word)>> = dirty_symbols.as_ref().map(|dirty| {
+        let mut visited: HashSet<(Word, Word)> = HashSet::default();
+        for (name, member) in dirty {
+            visited.insert((*name, *member));
+            if member.is_empty() {
+                visited.insert((empty_word(), *name));
             }
-
-            let reference_source = if function_like_metadata.get_kind().is_closure() {
-                ReferenceSource::Symbol(true, name.1)
-            } else if name.1.is_empty() {
-                ReferenceSource::Symbol(true, name.0)
-            } else {
-                ReferenceSource::ClassLikeMember(true, name.0, name.1)
-            };
-
-            signatures::populate_function_like_metadata(
-                function_like_metadata,
-                &codebase.symbols,
-                &reference_source,
-                references,
-                force_repopulation,
-            );
-        });
-    symbol_references.extend(references);
-
-    // Each class-like's types read only the symbols too, so they are populated at once the same way.
-    let references = populate_in_chunks(codebase.class_likes.iter_mut(), |name, metadata, references| {
-        let force_repopulation = if dirty_symbols.is_some() {
-            if !class_likes_to_repopulate.contains(name) {
-                return;
+        }
+        for class_name in &class_likes_to_repopulate {
+            if let Some(class_like) = codebase.class_likes.get(class_name) {
+                visited.extend(
+                    class_like.methods.iter().chain(&class_like.pseudo_methods).map(|method| (*class_name, *method)),
+                );
             }
+        }
+        visited.retain(|key| codebase.function_likes.contains_key(key));
 
+        visited
+    });
+    let populated = Mutex::new(Vec::new());
+    let populate_function_like = |name: &(Word, Word),
+                                  function_like_metadata: &mut Shared<FunctionLikeMetadata>,
+                                  references: &mut SymbolReferences| {
+        let is_dirty = dirty_symbols.as_ref().is_some_and(|dirty| dirty.contains(name));
+        // A free function is keyed `(empty, name)`, and kept as a top-level symbol by its name.
+        let is_safe = if is_dirty {
+            false
+        } else if function_like_metadata.get_kind().is_closure()
+            || function_like_metadata.get_kind().is_arrow_function()
+        {
             true
-        } else if incremental {
-            !safe_symbols.contains(name)
+        } else if name.0.is_empty() {
+            safe_symbols.contains(&name.1)
         } else {
-            metadata.flags.is_user_defined()
+            safe_symbol_members.contains(name) || safe_symbols.contains(&name.0)
         };
 
-        if dirty_symbols.is_none() && incremental && metadata.flags.is_populated() && !force_repopulation {
+        let force_repopulation = function_like_metadata.flags.is_user_defined() && !is_safe;
+        let skips_populated = dirty_symbols.is_some() || incremental;
+        if skips_populated && function_like_metadata.flags.is_populated() && !force_repopulation {
             return;
         }
 
-        hierarchy::populate_class_like_types(*name, metadata, &codebase.symbols, references, force_repopulation);
-    });
+        let reference_source = if function_like_metadata.get_kind().is_closure() {
+            ReferenceSource::Symbol(true, name.1)
+        } else if name.1.is_empty() {
+            ReferenceSource::Symbol(true, name.0)
+        } else {
+            ReferenceSource::ClassLikeMember(true, name.0, name.1)
+        };
+
+        signatures::populate_function_like_metadata(
+            function_like_metadata,
+            &codebase.symbols,
+            &reference_source,
+            references,
+            force_repopulation,
+        );
+        if let Ok(mut populated) = populated.lock() {
+            populated.push(*name);
+        }
+    };
+    let references = match &visited {
+        Some(visited) => {
+            let mut references = SymbolReferences::new();
+            for key in visited {
+                if let Some(function_like) = codebase.function_likes.get_mut(key) {
+                    populate_function_like(key, function_like, &mut references);
+                }
+            }
+
+            references
+        }
+        None => populate_in_chunks(codebase.function_likes.iter_mut(), populate_function_like),
+    };
+    symbol_references.extend(references);
+    for key in populated.into_inner().unwrap_or_default() {
+        codebase.mark_function_like_written(key);
+    }
+
+    // Each class-like's types read only the symbols too, so they are populated at once the same way. A targeted
+    // population visits only the class-likes it fills again.
+    let populate_class_like =
+        |name: &Word, metadata: &mut Shared<ClassLikeMetadata>, references: &mut SymbolReferences| {
+            let force_repopulation = if dirty_symbols.is_some() {
+                if !class_likes_to_repopulate.contains(name) {
+                    return;
+                }
+
+                true
+            } else if incremental {
+                !safe_symbols.contains(name)
+            } else {
+                metadata.flags.is_user_defined()
+            };
+
+            if dirty_symbols.is_none() && incremental && metadata.flags.is_populated() && !force_repopulation {
+                return;
+            }
+
+            hierarchy::populate_class_like_types(*name, metadata, &codebase.symbols, references, force_repopulation);
+        };
+    let references = if dirty_symbols.is_some() {
+        let mut references = SymbolReferences::new();
+        for name in &class_likes_to_repopulate {
+            if let Some(metadata) = codebase.class_likes.get_mut(name) {
+                populate_class_like(name, metadata, &mut references);
+            }
+        }
+
+        references
+    } else {
+        populate_in_chunks(codebase.class_likes.iter_mut(), populate_class_like)
+    };
     symbol_references.extend(references);
 
     if let Some(dirty) = &dirty_symbols {
@@ -285,7 +334,7 @@ fn populate_codebase_inner(
         }
     }
 
-    refuse_missing_bounds(codebase);
+    refuse_missing_bounds(codebase, dirty_symbols.is_some());
 
     // A module's services are no symbol of their own, so every binding's service is populated each time.
     for module in &mut codebase.modules {
@@ -294,45 +343,9 @@ fn populate_codebase_inner(
         }
     }
 
-    if !incremental || !class_likes_to_repopulate.is_empty() {
-        let mut direct_classlike_descendants: WordMap<WordSet> = WordMap::default();
-        let mut all_classlike_descendants: WordMap<WordSet> = WordMap::default();
-
-        for (class_like_name, class_like_metadata) in &codebase.class_likes {
-            for parent_interface in &class_like_metadata.all_parent_interfaces {
-                all_classlike_descendants.entry(*parent_interface).or_default().insert(*class_like_name);
-            }
-
-            for parent_interface in &class_like_metadata.direct_parent_interfaces {
-                direct_classlike_descendants.entry(*parent_interface).or_default().insert(*class_like_name);
-            }
-
-            for parent_class in &class_like_metadata.all_parent_classes {
-                all_classlike_descendants.entry(*parent_class).or_default().insert(*class_like_name);
-            }
-
-            for used_trait in &class_like_metadata.used_traits {
-                all_classlike_descendants.entry(*used_trait).or_default().insert(*class_like_name);
-            }
-
-            if let Some(parent_class) = &class_like_metadata.direct_parent_class {
-                direct_classlike_descendants.entry(*parent_class).or_default().insert(*class_like_name);
-            }
-        }
-
-        for (parent_name, children) in &direct_classlike_descendants {
-            // A parent whose children are unchanged is left as it is, so a codebase that shares it copies it only when
-            // its children change.
-            if let Some(parent_metadata) = codebase.class_likes.get_mut(parent_name)
-                && parent_metadata.child_class_likes.as_ref() != Some(children)
-            {
-                parent_metadata.child_class_likes = Some(children.clone());
-            }
-        }
-
-        codebase.all_class_like_descendants = all_classlike_descendants;
-        codebase.direct_classlike_descendants = direct_classlike_descendants;
-    }
+    // Each class-like written moves between the class-likes above it, as population gave them.
+    codebase.index_direct_parents();
+    codebase.index_ancestors();
 
     if !incremental || !class_likes_to_repopulate.is_empty() {
         let dirty_classes = if dirty_symbols.is_some() { Some(&class_likes_to_repopulate) } else { None };
@@ -431,47 +444,48 @@ fn populate_sealed_interfaces(codebase: &mut CodebaseMetadata) {
         &name[..name.iter().rposition(|&byte| byte == b'\\').unwrap_or(0)]
     }
 
-    /// Whether `class_like` declares `interface` among its interfaces, or one of them extends it.
-    fn implements(codebase: &CodebaseMetadata, class_like: &ClassLikeMetadata, interface: Word) -> bool {
-        let mut pending: Vec<Word> = class_like.direct_parent_interfaces.iter().copied().collect();
-        let mut seen = WordSet::default();
-        while let Some(parent) = pending.pop() {
-            if parent == interface {
-                return true;
-            }
-            if seen.insert(parent)
-                && let Some(parent) = codebase.class_likes.get(&parent)
-            {
-                pending.extend(parent.direct_parent_interfaces.iter().copied());
-            }
-        }
-
-        false
-    }
-
+    // The sealed interfaces are read from the rows, and each one's implementers from the direct descendants: the classes
+    // and enums of its namespace that declare it among their interfaces, or declare an interface that extends it.
     let sealed: Vec<Word> =
-        codebase.class_likes.iter().filter(|(_, metadata)| metadata.flags.is_sealed()).map(|(name, _)| *name).collect();
+        codebase.class_like_rows().iter().filter(|(_, row)| row.flags.is_sealed()).map(|(name, _)| *name).collect();
 
     for interface in sealed {
-        let implementers: WordSet = codebase
+        let mut implementers = WordSet::default();
+        let mut pending = vec![interface];
+        let mut seen = WordSet::default();
+        while let Some(parent) = pending.pop() {
+            let Some(children) = codebase.direct_classlike_descendants.get(&parent) else {
+                continue;
+            };
+            for child in children {
+                let Some(row) = codebase.class_like_rows().get(child) else {
+                    continue;
+                };
+                if row.kind.is_interface() {
+                    if seen.insert(*child) {
+                        pending.push(*child);
+                    }
+                } else if (row.kind.is_class() || row.kind.is_enum()) && namespace(child) == namespace(&interface) {
+                    implementers.insert(*child);
+                }
+            }
+        }
+        let changed = codebase
             .class_likes
-            .iter()
-            .filter(|(name, metadata)| {
-                (metadata.kind.is_class() || metadata.kind.is_enum())
-                    && namespace(name) == namespace(&interface)
-                    && implements(codebase, metadata, interface)
-            })
-            .map(|(name, _)| *name)
-            .collect();
+            .get(&interface)
+            .is_some_and(|metadata| metadata.permitted_inheritors.as_ref() != Some(&implementers));
 
         // Each member holds the set too, as a member of an enum's does, so a `match` knows it for one of the set. An
         // interface that extends the sealed one holds none: its own implementers are only a part of the set.
         for implementer in &implementers {
+            if !changed && !codebase.written_class_likes.contains(implementer) {
+                continue;
+            }
             if let Some(metadata) = codebase.class_likes.get_mut(implementer) {
                 metadata.permitted_inheritors.get_or_insert_default().extend(implementers.iter().copied());
             }
         }
-        if let Some(metadata) = codebase.class_likes.get_mut(&interface) {
+        if changed && let Some(metadata) = codebase.class_likes.get_mut(&interface) {
             metadata.permitted_inheritors = Some(implementers);
         }
     }
@@ -481,18 +495,28 @@ fn populate_sealed_interfaces(codebase: &mut CodebaseMetadata) {
 /// checker refuses does, so its one error is the missing type's. The step refuses each such template's bound, and the
 /// bound of each type parameter a PHP# type names whose template it refused. Declaring a type a refused bound names
 /// runs a full analysis, which scans every bound again.
-fn refuse_missing_bounds(codebase: &mut CodebaseMetadata) {
-    let CodebaseMetadata { symbols, class_likes, function_likes, .. } = codebase;
+fn refuse_missing_bounds(codebase: &mut CodebaseMetadata, targeted: bool) {
+    let CodebaseMetadata { symbols, class_likes, function_likes, written_class_likes, written_function_likes, .. } =
+        codebase;
     let declares = |name: Word| symbols.get_kind(symbols.class_key(name)).is_some();
+    // A targeted population reads only the entries it wrote: a bound's type is a reference of its entry, so the cascade
+    // writes each entry whose bound names a type that changed.
+    let reads_class = |key: &Word| !targeted || written_class_likes.contains(key);
+    let reads_function = |key: &(Word, Word)| !targeted || written_function_likes.contains(key);
 
     // Only a written bound is refused, so an entry with none stays as it is, and no copy of the codebase copies an entry
     // it shares.
-    let sharp_classes = class_likes.values_mut().filter(|class| {
-        class.flags.is_sharp() && class.template_types.values().any(|template| template.written_bound.is_some())
-    });
-    let sharp_functions = function_likes.values_mut().filter(|function| {
-        function.flags.is_sharp() && function.template_types.values().any(|template| template.written_bound.is_some())
-    });
+    let sharp_classes =
+        class_likes.iter_mut().filter(|(key, _)| reads_class(key)).map(|(_, class)| class).filter(|class| {
+            class.flags.is_sharp() && class.template_types.values().any(|template| template.written_bound.is_some())
+        });
+    let sharp_functions =
+        function_likes.iter_mut().filter(|(key, _)| reads_function(key)).map(|(_, function)| function).filter(
+            |function| {
+                function.flags.is_sharp()
+                    && function.template_types.values().any(|template| template.written_bound.is_some())
+            },
+        );
     // The type parameters whose bound names a missing type: the checker's refusals are refused where they are scanned.
     let mut refused: HashSet<(GenericParent, Word)> = HashSet::default();
     for template_types in sharp_classes
@@ -514,7 +538,11 @@ fn refuse_missing_bounds(codebase: &mut CodebaseMetadata) {
     }
 
     let read = |union: &mut TUnion| refuse_type_parameters(union, &refused);
-    for class in class_likes.values_mut().filter(|class| class.flags.is_sharp()).map(|class| &mut **class) {
+    for class in class_likes
+        .iter_mut()
+        .filter(|(key, class)| reads_class(key) && class.flags.is_sharp())
+        .map(|(_, class)| &mut **class)
+    {
         for template in class.template_types.values_mut() {
             read_template(template, &read);
         }
@@ -533,8 +561,10 @@ fn refuse_missing_bounds(codebase: &mut CodebaseMetadata) {
             read(parameter);
         }
     }
-    for function in
-        function_likes.values_mut().filter(|function| function.flags.is_sharp()).map(|function| &mut **function)
+    for function in function_likes
+        .iter_mut()
+        .filter(|(key, function)| reads_function(key) && function.flags.is_sharp())
+        .map(|(_, function)| &mut **function)
     {
         for template in function.template_types.values_mut() {
             read_template(template, &read);
