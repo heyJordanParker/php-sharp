@@ -371,3 +371,61 @@ fn stdin_input_reports_the_error_its_content_causes_in_a_reader() {
     );
     assert_eq!(output.status.code(), Some(1), "{}", String::from_utf8_lossy(&output.stderr));
 }
+
+/// The newest generation ref of the `.sharp` folder of the project at `workspace`, by its name.
+fn newest_generation(workspace: &Path) -> String {
+    std::fs::read_dir(workspace.join(".sharp/generations"))
+        .unwrap()
+        .filter_map(|entry| entry.unwrap().file_name().to_str()?.parse::<u64>().ok())
+        .max()
+        .unwrap()
+        .to_string()
+}
+
+/// A check of unsaved content keeps nothing of it: the compile after it has nothing to do, and the `.sharp` folder keeps
+/// the generation the last compile published.
+#[test]
+fn a_stdin_check_writes_nothing_of_its_content() {
+    if !can_run_mago() {
+        return;
+    }
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let workspace = temp_dir.path();
+
+    std::fs::create_dir_all(workspace.join("src/Alpha")).unwrap();
+    std::fs::create_dir_all(workspace.join("src/Beta")).unwrap();
+    std::fs::write(workspace.join("composer.json"), "{\"type\": \"library\"}\n").unwrap();
+    std::fs::write(workspace.join("mago.toml"), "php-version = \"8.5\"\n\n[source]\npaths = [\"src\"]\n").unwrap();
+    std::fs::write(
+        workspace.join("src/Alpha/First.sharp"),
+        "namespace Repro.Alpha;\n\nimport Repro.Beta.Second;\n\npublic final class First\n{\n    public string name() => new Second().name();\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        workspace.join("src/Beta/Second.sharp"),
+        "namespace Repro.Beta;\n\npublic final class Second\n{\n    public string name() => \"second\";\n}\n",
+    )
+    .unwrap();
+    let compile = || {
+        process::output(Command::new(mago_bin()).args([
+            "--workspace",
+            workspace.to_str().unwrap(),
+            "--no-version-check",
+            "compile",
+        ]))
+        .unwrap()
+    };
+
+    let compiled = compile();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let before = newest_generation(workspace);
+
+    let without_name = "namespace Repro.Beta;\n\npublic final class Second\n{\n}\n";
+    let (output, _) = run_mago_stdin("analyze", workspace, "src/Beta/Second.sharp", without_name, &[]);
+    assert_eq!(output.status.code(), Some(1), "{}", String::from_utf8_lossy(&output.stderr));
+
+    let again = compile();
+    assert!(again.status.success(), "{}", String::from_utf8_lossy(&again.stderr));
+    assert_eq!(newest_generation(workspace), before, "the check published a generation");
+}
