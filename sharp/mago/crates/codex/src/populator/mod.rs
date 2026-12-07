@@ -13,6 +13,7 @@ use rayon::slice::ParallelSliceMut;
 
 use crate::metadata::CodebaseMetadata;
 use crate::metadata::class_like::ClassLikeMetadata;
+use crate::metadata::class_like::TemplateTypes;
 use crate::metadata::constant::ConstantMetadata;
 use crate::metadata::flags::MetadataFlags;
 use crate::metadata::function_like::FunctionLikeMetadata;
@@ -476,29 +477,12 @@ fn refuse_missing_bounds(codebase: &mut CodebaseMetadata) {
         codebase;
     let declares = |name: Word| symbols.get_kind(symbols.class_key(name)).is_some();
     // A population reads only the entries it wrote: a bound's type is a reference of its entry, so the cascade writes
-    // each entry whose bound names a type that changed.
-    let reads_class = |key: &Word| written_class_likes.contains(key);
-    let reads_function = |key: &(Word, Word)| written_function_likes.contains(key);
-
+    // each entry whose bound names a type that changed. Each written key is looked up, so the cost follows what was
+    // written and not what the codebase holds.
+    //
     // Only a written bound is refused, so an entry with none stays as it is, and no copy of the codebase copies an entry
     // it shares.
-    let sharp_classes =
-        class_likes.iter_mut().filter(|(key, _)| reads_class(key)).map(|(_, class)| class).filter(|class| {
-            class.flags.is_sharp() && class.template_types.values().any(|template| template.written_bound.is_some())
-        });
-    let sharp_functions =
-        function_likes.iter_mut().filter(|(key, _)| reads_function(key)).map(|(_, function)| function).filter(
-            |function| {
-                function.flags.is_sharp()
-                    && function.template_types.values().any(|template| template.written_bound.is_some())
-            },
-        );
-    // The type parameters whose bound names a missing type: the checker's refusals are refused where they are scanned.
-    let mut refused: HashSet<(GenericParent, Word)> = HashSet::default();
-    for template_types in sharp_classes
-        .map(|class| &mut class.template_types)
-        .chain(sharp_functions.map(|function| &mut function.template_types))
-    {
+    let refuse_templates = |template_types: &mut TemplateTypes, refused: &mut HashSet<(GenericParent, Word)>| {
         refuse_bounds(template_types.iter_mut(), declares);
         refused.extend(
             template_types
@@ -508,17 +492,38 @@ fn refuse_missing_bounds(codebase: &mut CodebaseMetadata) {
                 })
                 .map(|(name, template)| (template.defining_entity, *name)),
         );
+    };
+    let has_written_bound =
+        |template_types: &TemplateTypes| template_types.values().any(|template| template.written_bound.is_some());
+    // The type parameters whose bound names a missing type: the checker's refusals are refused where they are scanned.
+    let mut refused: HashSet<(GenericParent, Word)> = HashSet::default();
+    for key in written_class_likes.iter() {
+        if let Some(class) = class_likes.get_mut(key)
+            && class.flags.is_sharp()
+            && has_written_bound(&class.template_types)
+        {
+            refuse_templates(&mut class.template_types, &mut refused);
+        }
+    }
+    for key in written_function_likes.iter() {
+        if let Some(function) = function_likes.get_mut(key)
+            && function.flags.is_sharp()
+            && has_written_bound(&function.template_types)
+        {
+            refuse_templates(&mut function.template_types, &mut refused);
+        }
     }
     if refused.is_empty() {
         return;
     }
 
     let read = |union: &mut TUnion| refuse_type_parameters(union, &refused);
-    for class in class_likes
-        .iter_mut()
-        .filter(|(key, class)| reads_class(key) && class.flags.is_sharp())
-        .map(|(_, class)| &mut **class)
-    {
+    for key in written_class_likes.iter() {
+        let Some(class) = class_likes.get_mut(key) else { continue };
+        if !class.flags.is_sharp() {
+            continue;
+        }
+        let class = &mut **class;
         for template in class.template_types.values_mut() {
             read_template(template, &read);
         }
@@ -537,11 +542,12 @@ fn refuse_missing_bounds(codebase: &mut CodebaseMetadata) {
             read(parameter);
         }
     }
-    for function in function_likes
-        .iter_mut()
-        .filter(|(key, function)| reads_function(key) && function.flags.is_sharp())
-        .map(|(_, function)| &mut **function)
-    {
+    for key in written_function_likes.iter() {
+        let Some(function) = function_likes.get_mut(key) else { continue };
+        if !function.flags.is_sharp() {
+            continue;
+        }
+        let function = &mut **function;
         for template in function.template_types.values_mut() {
             read_template(template, &read);
         }
