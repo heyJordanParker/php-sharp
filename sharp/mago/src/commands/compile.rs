@@ -181,7 +181,7 @@ const INPUTS: &str = "inputs.json";
 const COMPILED_FILES: &str = "compiled.bin";
 
 /// The ref, in the `.sharp` folder beside `current`, that names the tree of the last compile's analysis in the
-/// project's [`OBJECTS`] store in the hosts' folder, as `Server::persist` stores it under [`analysis_key`]: the codebase
+/// project's [`ANALYSIS_STORE`] in the hosts' folder, as `Server::persist` stores it under [`analysis_key`]: the codebase
 /// part of each file, the reference graphs and each file's state, and beside them what the analysis with the extension
 /// hosts after the compile holds apart from them, under the [`hosts_key`] of those hosts. A compile whose record holds
 /// in all but its source files restores it and rechecks the files that changed since, as watch mode does, and the
@@ -190,13 +190,15 @@ const COMPILED_FILES: &str = "compiled.bin";
 /// nothing to do never reads it.
 const ANALYSIS: &str = "analysis";
 
-/// The project's content-addressed store in its hosts' folder, in mago's cache outside the project, as Git's object
-/// database keeps one, which holds what the `.sharp` folder's [`ANALYSIS`] ref reaches.
-const OBJECTS: &str = "objects";
+/// The project's content-addressed store of its analysis in its hosts' folder, in mago's cache outside the project, as
+/// Git's object database keeps one, which holds what the `.sharp` folder's [`ANALYSIS`] ref reaches. The folder's
+/// generations keep their own [`sharp::OBJECTS`] store, so a read of the analysis indexes and maps none of their
+/// objects.
+const ANALYSIS_STORE: &str = "analysis";
 
-/// The store in the hosts' folder `hosts_folder`.
+/// The analysis store in the hosts' folder `hosts_folder`.
 pub(crate) fn objects(hosts_folder: &Path) -> Objects {
-    Objects::at(hosts_folder.join(OBJECTS))
+    Objects::at(hosts_folder.join(ANALYSIS_STORE))
 }
 
 /// The folder in mago's cache that holds each project's hosts' folder, its store.
@@ -371,8 +373,7 @@ fn store_analysis(
     if stored != Some(root) {
         write_ref(&path, root).map_err(|error| DatabaseError::io(IOAction::WriteFile, &path, error))?;
     }
-    let roots: Vec<ObjectId> = std::iter::once(root).chain(generation_roots(hosts_folder)).collect();
-    if let Err(error) = objects.collect(&roots) {
+    if let Err(error) = objects.collect(&[root]) {
         tracing::warn!(
             "The analysis store in {} keeps objects no analysis reaches: {error}",
             objects.folder().display()
@@ -620,6 +621,8 @@ struct LastCompile {
     compiled_files: CompiledFiles,
     /// The hash of the record it wrote.
     hashes: FolderHashes,
+    /// The status and hash of each file it wrote or kept, by name, as the record keeps them.
+    outputs: Outputs,
     /// The stamp of each source file and source listing it stamped, which holds until the file or a file of the folder
     /// changes.
     stamps: HashMap<Vec<u8>, unit::Input>,
@@ -736,6 +739,7 @@ impl HostsCompile {
             let analysis = record.as_ref().and_then(|record| {
                 Some((stored_analysis(&compiled_folder)?, analysis_key(configuration, record.marker)))
             });
+            let outputs = record.map(|mut record| std::mem::take(&mut record.outputs));
             let last = LastCompile::analyzed(
                 configuration,
                 root,
@@ -744,6 +748,7 @@ impl HostsCompile {
                 &listing,
                 &sources,
                 filesystems,
+                outputs.unwrap_or_default(),
                 analysis.as_ref(),
             )?;
             (None, Some(last), recorded)
@@ -955,6 +960,8 @@ fn compile_into(
         .and_then(|record| {
             Some((stored_analysis(&root.join(unit::COMPILED_FOLDER))?, analysis_key(configuration, record.marker)))
         });
+    // The last compile's outputs, which this one deletes when it no longer writes them.
+    let outputs = last_record.map(|mut record| std::mem::take(&mut record.outputs)).unwrap_or_default();
     // A record the compile can't delete is in a folder it then fails to write its compiled files to.
     let _ = std::fs::remove_file(&record_path);
     let record = Record::start(
@@ -975,6 +982,7 @@ fn compile_into(
         listing,
         sources,
         filesystems,
+        outputs,
         analysis.as_ref(),
     )?;
     stamps.load(last.server.database().files());
@@ -1055,6 +1063,7 @@ impl LastCompile {
         listing: &Listing,
         sources: &BTreeMap<String, Found>,
         filesystems: Filesystems,
+        outputs: Outputs,
         analysis: Option<&(ObjectId, Vec<u8>)>,
     ) -> Result<Self, Error> {
         let (database, _) =
@@ -1085,6 +1094,7 @@ impl LastCompile {
                 BUILD_ID,
                 configuration_hash(configuration),
             ),
+            outputs,
             stamps: HashMap::new(),
         })
     }
@@ -1107,7 +1117,15 @@ fn write_hosts_folder(
     stamps: &unit::Stamps,
 ) -> Result<Option<Recompiled>, Error> {
     let LastCompile {
-        server, autoloader, sources, library, compiled_files: last_compiled, hashes, stamps: kept, ..
+        server,
+        autoloader,
+        sources,
+        library,
+        compiled_files: last_compiled,
+        hashes,
+        outputs,
+        stamps: kept,
+        ..
     } = last;
     // A file whose errors the lowering does not survive is refused, whatever panic message its lowering printed.
     let printing = std::panic::take_hook();
@@ -1130,7 +1148,7 @@ fn write_hosts_folder(
         Ok(input)
     };
     let generation = stamps.generation();
-    let objects = objects(folder);
+    let objects = Objects::at(folder.join(sharp::OBJECTS));
     let hosts = Generation::start(&objects, folder)?;
     let compilations = {
         let (compiled, mut intact, write) = (
@@ -1155,7 +1173,7 @@ fn write_hosts_folder(
     std::panic::set_hook(printing);
     let compilations = compilations?.0;
     let inputs = listener_inputs(server.database(), remembered)?;
-    let (recompiled, compiled_files) = write_hosts(
+    let (recompiled, next_outputs, compiled_files) = write_hosts(
         configuration,
         root,
         folder,
@@ -1166,11 +1184,13 @@ fn write_hosts_folder(
         compilations,
         hosts,
         hashes,
+        outputs,
         in_path_order(stamped),
         &inputs,
         record,
         stamps,
     )?;
+    *outputs = next_outputs;
     *last_compiled = compiled_files;
     kept.extend(fresh.into_inner().unwrap_or_else(PoisonError::into_inner).into_iter().map(|input| {
         let path = input.path.clone();
@@ -1202,11 +1222,12 @@ fn write_hosts(
     (compilations, compiled_files): Compiled<Result<Written, DatabaseError>>,
     hosts: Generation<'_>,
     hashes: &mut FolderHashes,
+    outputs: &Outputs,
     mut stamped: Vec<Stamp>,
     inputs: &[unit::Input],
     mut record: Option<Record>,
     stamps: &unit::Stamps,
-) -> Result<(Option<Recompiled>, CompiledFiles), Error> {
+) -> Result<(Option<Recompiled>, Outputs, CompiledFiles), Error> {
     let record_path = folder.join(INPUTS);
     let database = server.database();
     stamped.extend(served_stamps(stamps, database, autoloader)?);
@@ -1279,8 +1300,7 @@ fn write_hosts(
     hosts.write(&current.join(COMPILED_FILES), &compiled_files.encode(BUILD_ID, configuration_hash(configuration))?)?;
     hosts.record_inputs(Some(compiled_files.inputs(kept_files)));
     let changed = hosts.changes();
-    let analysis: Vec<ObjectId> = stored_analysis(&root.join(unit::COMPILED_FOLDER)).into_iter().collect();
-    hosts.publish(compiled_files.every_file_inputs(), folder, BUILD_ID, library, &analysis)?;
+    hosts.publish(compiled_files.every_file_inputs(), folder, BUILD_ID, library)?;
     let newest = unit::newest_generation(folder);
     if let Some(record) = record.as_mut()
         && let Ok(bytes) = std::fs::read(&newest)
@@ -1288,10 +1308,17 @@ fn write_hosts(
         record.output(&newest, unit::source_hash(&bytes));
     }
 
-    let mut kept: BTreeSet<PathBuf> =
-        [COMPILE_LOCK, WRITE_LOCK, INPUTS, ROOT, unit::GENERATIONS].into_iter().map(|name| folder.join(name)).collect();
+    let mut kept: BTreeSet<PathBuf> = [COMPILE_LOCK, WRITE_LOCK, INPUTS, ROOT, unit::GENERATIONS, sharp::OBJECTS]
+        .into_iter()
+        .map(|name| folder.join(name))
+        .collect();
     kept.extend(record.as_ref().and_then(Record::marker_path));
-    let deleted = delete_all_but(folder, &kept, &folder.join(OBJECTS))?;
+    let next_outputs = record.as_ref().map(|record| record.outputs.clone()).unwrap_or_default();
+    let deleted = if outputs.is_empty() {
+        delete_all_but(folder, &kept, &folder.join(ANALYSIS_STORE))?
+    } else {
+        delete_outputs_but(root, folder, outputs, &kept)?
+    };
     hashes.record = match record {
         Some(record) => {
             let listed = inputs.iter().map(|input| recorded(&input.path, Some(input)));
@@ -1300,14 +1327,17 @@ fn write_hosts(
         None => None,
     };
 
-    Ok(((changed || deleted > 0).then_some(Recompiled { files: recompiled, classes }), compiled_files))
+    Ok(((changed || deleted > 0).then_some(Recompiled { files: recompiled, classes }), next_outputs, compiled_files))
 }
 
-/// The bytes of the [`COMPILED_FILES`] of the newest generation of the hosts' `folder`, or none when it holds none.
+/// The bytes of the [`COMPILED_FILES`] of the newest generation of the hosts' `folder`, or none when it holds none,
+/// read from the generation's root tree alone, so the run keeps no map of the generation's files.
 fn held_compiled_files(folder: &Path) -> Option<Vec<u8>> {
-    let newest = unit::newest_generation(folder);
+    let objects = Objects::at(folder.join(sharp::OBJECTS));
+    let root = read_ref(&unit::newest_generation(folder))?;
+    let (_, compiled_files) = objects.read_tree(root).ok()?.get(COMPILED_FILES.as_bytes())?;
 
-    read_in_generation(&newest, &newest.join(COMPILED_FILES)).ok().flatten()
+    objects.read_blob(compiled_files).ok()
 }
 
 /// The compiled file of a file of the project at `root`, whose source files are `sources`, in the hosts' generation
@@ -1673,7 +1703,7 @@ fn holds_compiled(
     let held = record.is_some_and(|record| {
         let generation = stamps.generation();
         let newest = unit::newest_generation(folder);
-        let objects = objects(folder);
+        let objects = Objects::at(folder.join(sharp::OBJECTS));
         let Ok(in_newest) = generation_files(&objects, &newest, read_ref(&newest)) else {
             return false;
         };
@@ -1751,7 +1781,7 @@ fn write_hosts_reach(
     let held = server.database().read_only();
     let folder = &hosts.folder;
     make_hosts_folder(folder, root);
-    let objects = objects(folder);
+    let objects = Objects::at(folder.join(sharp::OBJECTS));
     let generation_of_hosts = Generation::start(&objects, folder)?;
     generation_of_hosts.keep_all();
     let every_file = generation_of_hosts.keep_inputs()?;
@@ -1789,11 +1819,10 @@ fn write_hosts_reach(
     }
     let current = generation_of_hosts.current.clone();
     generation_of_hosts.write(&current.join(REPORT), &refusal_report(held, refused)?)?;
-    let analysis: Vec<ObjectId> = stored_analysis(&root.join(unit::COMPILED_FOLDER)).into_iter().collect();
     // A host worker reads the standard library its compiled files name from the generation, and starts before the
     // compile of the whole project publishes the folder's other files.
     let inputs = every_file.map(|every_file| every_file.inputs).unwrap_or_default();
-    generation_of_hosts.publish(inputs, folder, BUILD_ID, library, &analysis)?;
+    generation_of_hosts.publish(inputs, folder, BUILD_ID, library)?;
 
     Ok(reach)
 }
@@ -2181,7 +2210,7 @@ impl<'objects> Generation<'objects> {
     /// Writes the generation's [`unit::GENERATION_INPUTS`] file, which lists `every_file`, the inputs every compiled
     /// file reads beside its own, first, publishes the generation as
     /// [`sharp::publish_generation`] publishes one, then deletes each generation and object of `compiled_folder` no
-    /// process reads, as [`collect_generations`] does with `kept`. Gives the inputs file's path and the hash of its bytes, which the record keeps as an output, so a
+    /// process reads. Gives the inputs file's path and the hash of its bytes, which the record keeps as an output, so a
     /// compile with nothing else to do writes it again when it is gone.
     ///
     /// # Errors
@@ -2193,7 +2222,6 @@ impl<'objects> Generation<'objects> {
         compiled_folder: &Path,
         checker: [u8; 16],
         library: &unit::Library,
-        kept: &[ObjectId],
     ) -> Result<(PathBuf, [u8; 16]), DatabaseError> {
         let inputs = std::mem::take(&mut *self.inputs.lock().unwrap_or_else(PoisonError::into_inner));
         let listed = unit::generation_inputs(every_file, inputs.into_iter().collect(), checker, library);
@@ -2209,7 +2237,7 @@ impl<'objects> Generation<'objects> {
             .chain(gone.map(|(path, _)| (path, None)));
         sharp::publish_generation(objects, batch, compiled_folder, root, changes)
             .map_err(|error| DatabaseError::io(IOAction::WriteFile, &compiled_folder.join(unit::GENERATIONS), error))?;
-        collect_generations(objects, compiled_folder, kept)?;
+        collect_generations(objects, compiled_folder)?;
 
         Ok((list, unit::source_hash(&listed)))
     }
@@ -2345,7 +2373,7 @@ fn publish_server_settings(compiled_folder: &Path, configuration: &Configuration
         return Ok(());
     };
     generation.write(&path, &settings)?;
-    generation.publish(every_file.inputs, compiled_folder, every_file.checker, &every_file.library, &[])?;
+    generation.publish(every_file.inputs, compiled_folder, every_file.checker, &every_file.library)?;
 
     Ok(())
 }
@@ -2355,14 +2383,13 @@ fn publish_server_settings(compiled_folder: &Path, configuration: &Configuration
 /// newest one and each other one whose ref a process holds a shared lock on: one whose exclusive lock the compile gets
 /// without waiting is no generation, and the compile holds that lock while it deletes the ref, so no process takes the
 /// shared one meanwhile. A generation an earlier release wrote, which [`old_generations`] lists, goes by the same lock
-/// check first, so a process still reading one keeps its files. `kept` are the roots of the store's other refs, as the
-/// hosts' folder's store keeps the project's analysis beside the hosts' generations.
+/// check first, so a process still reading one keeps its files.
 ///
 /// # Errors
 ///
 /// Returns the error of reading the folder or a ref, of opening a ref or a lock file, or of deleting a file, a folder
 /// or an object.
-fn collect_generations(objects: &Objects, compiled_folder: &Path, kept: &[ObjectId]) -> Result<(), DatabaseError> {
+fn collect_generations(objects: &Objects, compiled_folder: &Path) -> Result<(), DatabaseError> {
     collect_old_generations(compiled_folder)?;
     let newest = unit::newest_generation(compiled_folder);
     let generations = compiled_folder.join(unit::GENERATIONS);
@@ -2371,7 +2398,7 @@ fn collect_generations(objects: &Objects, compiled_folder: &Path, kept: &[Object
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(error) => return Err(DatabaseError::io(IOAction::OpenFolder, &generations, error)),
     };
-    let mut roots: Vec<ObjectId> = read_ref(&newest).into_iter().chain(kept.iter().copied()).collect();
+    let mut roots: Vec<ObjectId> = read_ref(&newest).into_iter().collect();
     for entry in listed {
         let entry = entry.map_err(|error| DatabaseError::io(IOAction::WalkFolder, &generations, error))?;
         let path = entry.path();
@@ -2392,15 +2419,6 @@ fn collect_generations(objects: &Objects, compiled_folder: &Path, kept: &[Object
     objects.collect(&roots).map_err(|error| DatabaseError::io(IOAction::DeleteFile, objects.folder(), error))?;
 
     Ok(())
-}
-
-/// The root tree of each generation of the compiled folder `compiled_folder`, as its refs name them.
-fn generation_roots(compiled_folder: &Path) -> Vec<ObjectId> {
-    std::fs::read_dir(compiled_folder.join(unit::GENERATIONS))
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| read_ref(&entry.ok()?.path()))
-        .collect()
 }
 
 /// The file each process reading a generation an earlier release wrote holds a shared lock on, in the generation's
@@ -2863,7 +2881,7 @@ fn compiled(
     {
         if writing.is_some() {
             publish_server_settings(&compiled_folder, configuration)?;
-            collect_generations(&Objects::at(compiled_folder.join(sharp::OBJECTS)), &compiled_folder, &[])?;
+            collect_generations(&Objects::at(compiled_folder.join(sharp::OBJECTS)), &compiled_folder)?;
         }
         drop(writing);
         let refused_library = record.outcome.refused_library;
@@ -3139,7 +3157,7 @@ fn compiled(
     // The generation of the hosts' folder the compile writes, from the newest one, which the reach published.
     let hosts_objects = hosts.as_ref().map(|(hosts, ..)| {
         make_hosts_folder(&hosts.folder, &root);
-        self::objects(&hosts.folder)
+        Objects::at(hosts.folder.join(sharp::OBJECTS))
     });
     let hosts_generation = hosts
         .as_ref()
@@ -3297,13 +3315,7 @@ fn compiled(
             published.push((report, unit::source_hash(&bytes)));
         }
         generation.record_inputs(Some(compiled_files.inputs(kept_files)));
-        published.push(generation.publish(
-            compiled_files.every_file_inputs(),
-            &compiled_folder,
-            checker,
-            &library,
-            &[],
-        )?);
+        published.push(generation.publish(compiled_files.every_file_inputs(), &compiled_folder, checker, &library)?);
     }
     if let Some(record) = record.as_mut() {
         let newest = unit::newest_generation(&compiled_folder);
@@ -3397,10 +3409,11 @@ fn compiled(
     let listed = inputs.iter().map(|input| recorded(&input.path, Some(input)));
     // A current hosts' folder keeps the record the lock read, and a stale one the record this compile writes there.
     let mut hosts_recorded = held.as_ref().and_then(|(.., recorded)| *recorded).filter(|_| hosts.is_none());
-    if let (Some((hosts, _, record, mut hashes)), Some(compiled), Some(stamped), Some(generation)) =
+    if let (Some((hosts, previous, record, mut hashes)), Some(compiled), Some(stamped), Some(generation)) =
         (hosts, hosts_compiled, hosts_stamped, hosts_generation)
     {
         let folder = &hosts.folder;
+        let no_outputs = Outputs::new();
         write_hosts(
             configuration,
             &root,
@@ -3412,6 +3425,7 @@ fn compiled(
             compiled,
             generation,
             &mut hashes,
+            previous.as_ref().map_or(&no_outputs, |record| &record.outputs),
             stamped,
             &inputs,
             record,
@@ -4671,6 +4685,40 @@ fn files(count: usize) -> String {
     if count == 1 { "1 PHP# file".to_string() } else { format!("{count} PHP# files") }
 }
 
+/// Deletes each file of `outputs`, the files the last compile into `folder` of the project at `root` wrote or kept, that
+/// is not in `kept` or under a folder of it, then each folder under `folder` those deletes leave empty, so a file mago
+/// never wrote stays, as git leaves a file it doesn't track. Returns how many files it deleted.
+fn delete_outputs_but(
+    root: &Path,
+    folder: &Path,
+    outputs: &Outputs,
+    kept: &BTreeSet<PathBuf>,
+) -> Result<usize, DatabaseError> {
+    let mut deleted = 0;
+    let mut emptied = BTreeSet::new();
+    for path in outputs.keys().map(|name| root.join(name)) {
+        if kept.iter().any(|kept| path.starts_with(kept)) || !path.starts_with(folder) {
+            continue;
+        }
+        match std::fs::remove_file(&path) {
+            Ok(()) => deleted += 1,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(DatabaseError::io(IOAction::DeleteFile, &path, error)),
+        }
+        emptied.extend(path.ancestors().skip(1).take_while(|parent| *parent != folder).map(Path::to_path_buf));
+    }
+    for parent in emptied.iter().rev() {
+        match std::fs::remove_dir(parent) {
+            Ok(()) => {}
+            Err(error)
+                if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::DirectoryNotEmpty) => {}
+            Err(error) => return Err(DatabaseError::io(IOAction::DeleteFolder, parent, error)),
+        }
+    }
+
+    Ok(deleted)
+}
+
 /// Deletes every file under `folder` that is not in `kept` and not under the folder `owned`, which the Lean step owns,
 /// then every folder left empty, `folder` included. Returns how many files it deleted.
 fn delete_all_but(folder: &Path, kept: &BTreeSet<PathBuf>, owned: &Path) -> Result<usize, DatabaseError> {
@@ -4850,6 +4898,18 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         files
     }
 
+    /// Each file of the newest generation of the hosts' `folder`, by its path in the generation, with its bytes.
+    fn held_files(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+        let newest = unit::newest_generation(folder);
+        let objects = Objects::at(folder.join(sharp::OBJECTS));
+
+        generation_files(&objects, &newest, read_ref(&newest))
+            .unwrap()
+            .into_iter()
+            .map(|(path, (id, _))| (PathBuf::from(String::from_utf8(path).unwrap()), objects.read_blob(id).unwrap()))
+            .collect()
+    }
+
     /// Each file under `folder` that `run` wrote, added or deleted.
     fn written_under(folder: &Path, run: impl FnOnce()) -> BTreeSet<PathBuf> {
         let before = files_as_written(folder);
@@ -4961,7 +5021,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         );
         compile(&configuration, ColorChoice::Never).unwrap();
         let hosts = HostsCompile::new(&configuration).unwrap().folder;
-        let leaving = files_as_written(&hosts)
+        let leaving = held_files(&hosts)
             .into_keys()
             .find(|path| path.components().any(|part| part.as_os_str() == "Gone"))
             .expect("the hosts' folder holds the compiled file of app/Gone/Leaving.sharp");
@@ -4970,9 +5030,11 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
 
         std::fs::remove_dir_all(root.join("app/Gone")).unwrap();
         compile(&configuration, ColorChoice::Never).unwrap();
+        let held = held_files(&hosts);
 
-        assert!(!leaving.exists(), "{} is still there", leaving.display());
-        assert!(!leaving.parent().unwrap().exists(), "{} is still there", leaving.parent().unwrap().display());
+        assert!(!held.contains_key(&leaving), "{} is still there", leaving.display());
+        let left = leaving.parent().unwrap();
+        assert!(!held.keys().any(|path| path.starts_with(left)), "{} is still there", left.display());
         assert_eq!(std::fs::read_to_string(&foreign).ok().as_deref(), Some("kept\n"));
     }
 
@@ -4987,11 +5049,11 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         let hosts_folder = |root: &Path, configuration: &Configuration| {
             compile(configuration, ColorChoice::Never).unwrap();
             let folder = HostsCompile::new(configuration).unwrap().folder;
-            let report = std::fs::read_to_string(folder.join(REPORT)).unwrap();
-            let compiled: BTreeSet<PathBuf> = files_as_written(&folder)
+            let held = held_files(&folder);
+            let report = String::from_utf8(held[Path::new(REPORT)].clone()).unwrap();
+            let compiled: BTreeSet<PathBuf> = held
                 .into_keys()
                 .filter(|path| path.extension().is_some_and(|extension| extension == "sharpc"))
-                .map(|path| path.strip_prefix(&folder).map_or(path.clone(), Path::to_path_buf))
                 .collect();
 
             (folder, report.replace(&root.display().to_string(), "<root>"), compiled)
@@ -5096,10 +5158,11 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         assert_eq!(recorded(), written, "the compile had nothing to do");
 
         write(&root, "vendor/acme/rate/src/Rate.php", &rate("string"));
-        let paced = std::fs::read(folder.path().join("app/Paced.sharpc")).unwrap();
+        let paced = || held_files(folder.path()).remove(Path::new("app/Paced.sharpc")).unwrap();
+        let before = paced();
 
         assert!(matches!(compile(), HostsChange::Recompiled(_)), "the vendor edit compiles again");
-        assert_ne!(std::fs::read(folder.path().join("app/Paced.sharpc")).unwrap(), paced);
+        assert_ne!(paced(), before);
     }
 
     /// The hosts' compile refuses a standard library of another release as `mago compile` does, with the same message,
@@ -5228,27 +5291,6 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         assert!(compiled_files(&root, &names) == before, "a compiled file was written again");
     }
 
-    /// Each file of a hosts' folder but its record of inputs and the store of the analysis, by its path in the folder.
-    fn folder_files(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
-        let mut files = BTreeMap::new();
-        let mut folders = vec![folder.to_path_buf()];
-        while let Some(below) = folders.pop() {
-            for entry in std::fs::read_dir(below).unwrap() {
-                let path = entry.unwrap().path();
-                if path == folder.join(OBJECTS) {
-                    continue;
-                }
-                if path.is_dir() {
-                    folders.push(path);
-                } else if path != folder.join(INPUTS) {
-                    files.insert(path.strip_prefix(folder).unwrap().to_path_buf(), std::fs::read(&path).unwrap());
-                }
-            }
-        }
-
-        files
-    }
-
     /// A watch compiles each edit for its hosts from its last compile, and each round writes the folder a fresh compile
     /// of the tree writes, its record of the compiled files byte for byte included, keeps a record that stands for the
     /// tree, and writes no compiled file whose bytes the edit leaves.
@@ -5258,7 +5300,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         let folder = tempfile::tempdir().unwrap();
         let mut hosts = HostsCompile::at(&configuration, &root, folder.path());
         assert!(matches!(hosts.compile_whole(true).unwrap(), HostsChange::Recompiled(_)), "a fresh folder is written");
-        let written = |name: &str| std::fs::metadata(folder.path().join(name)).unwrap().modified().unwrap();
+        let held = |name: &str| held_files(folder.path()).remove(Path::new(name));
         let round = |hosts: &mut HostsCompile, changed: &str| {
             let orchestrator = whole_workspace(&configuration, ColorChoice::Never, false).unwrap();
             let (database, _) = project_database(&orchestrator, &root).unwrap();
@@ -5266,7 +5308,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
 
             let fresh = tempfile::tempdir().unwrap();
             HostsCompile::at(&configuration, &root, fresh.path()).compile_whole(false).unwrap();
-            assert_eq!(folder_files(folder.path()), folder_files(fresh.path()), "after the change of {changed}");
+            assert_eq!(held_files(folder.path()), held_files(fresh.path()), "after the change of {changed}");
             let mut filesystems = Filesystems::new();
             let sources = source_files(&root, &listing(&configuration), &mut filesystems, None);
             let stamps = unit::Stamps::new(&root);
@@ -5285,13 +5327,13 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
             change
         };
 
-        let paced = written("app/Paced.sharpc");
+        let paced = held("app/Paced.sharpc");
         write(&root, "app/Order.sharp", "namespace App;\n\npublic class Order\n{\n    public int total() => 2;\n}\n");
         let HostsChange::Recompiled(Recompiled { files, .. }) = round(&mut hosts, "app/Order.sharp") else {
             panic!("the body edit compiles again");
         };
         assert_eq!(files, std::iter::once(FileId::new(b"app/Order.sharp")).collect::<HashSet<_>>());
-        assert_eq!(written("app/Paced.sharpc"), paced, "the compiled file of Paced is not written again");
+        assert_eq!(held("app/Paced.sharpc"), paced, "the compiled file of Paced keeps its bytes");
 
         write(&root, "vendor/acme/rate/src/Rate.php", &rate("string"));
         let HostsChange::Recompiled(Recompiled { files, .. }) = round(&mut hosts, "vendor/acme/rate/src/Rate.php")
@@ -5306,11 +5348,11 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
             "namespace App;\n\npublic class Invoice\n{\n    public int total() => 3;\n}\n",
         );
         assert!(matches!(round(&mut hosts, "app/Invoice.sharp"), HostsChange::Recompiled(_)), "a new file compiles");
-        assert!(folder.path().join("app/Invoice.sharpc").exists());
+        assert!(held("app/Invoice.sharpc").is_some());
 
         std::fs::remove_file(root.join("app/Invoice.sharp")).unwrap();
         assert!(matches!(round(&mut hosts, "app/Invoice.sharp"), HostsChange::Recompiled(_)), "a deleted file is gone");
-        assert!(!folder.path().join("app/Invoice.sharpc").exists());
+        assert!(held("app/Invoice.sharpc").is_none());
     }
 
     /// A watch that starts on a folder another run compiled, as each watch after the first does, compiles each round
@@ -5325,7 +5367,8 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         let (database, _) =
             project_database(&whole_workspace(&configuration, ColorChoice::Never, false).unwrap(), &root).unwrap();
         assert!(matches!(hosts.recompile(&database, &[]).unwrap(), HostsChange::Unchanged), "the folder is current");
-        let paced = std::fs::read(folder.path().join("app/Paced.sharpc")).unwrap();
+        let paced = || held_files(folder.path()).remove(Path::new("app/Paced.sharpc")).unwrap();
+        let before = paced();
 
         write(&root, "app/Order.sharp", "namespace App;\n\npublic class Order\n{\n    public int total() => 2;\n}\n");
         write(&root, "vendor/acme/rate/src/Rate.php", &rate("string"));
@@ -5338,7 +5381,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         };
 
         assert_eq!(files, std::iter::once(FileId::new(b"app/Order.sharp")).collect::<HashSet<_>>());
-        assert_eq!(std::fs::read(folder.path().join("app/Paced.sharpc")).unwrap(), paced);
+        assert_eq!(paced(), before);
     }
 
     /// A compile's walk keeps the entries the last compile's walk read of each folder whose status holds, so after an
@@ -5632,7 +5675,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         let (environment, hosts) = cache_at(cache.path());
         let now = SystemTime::now();
         for (store, age) in [("unused", 31 * DAY), ("used", 29 * DAY)] {
-            std::fs::create_dir_all(hosts.join(store).join(OBJECTS)).unwrap();
+            std::fs::create_dir_all(hosts.join(store).join(ANALYSIS_STORE)).unwrap();
             dated(&hosts.join(store), now, age);
         }
 

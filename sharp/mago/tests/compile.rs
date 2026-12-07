@@ -6591,7 +6591,7 @@ fn a_compile_after_a_damaged_analysis_analyzes_from_scratch() {
             let root = std::fs::canonicalize(root).unwrap();
             let project: String =
                 source_hash(root.as_os_str().as_encoded_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
-            let store = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache/mago/hosts").join(project).join("objects");
+            let store = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache/mago/hosts").join(project).join("analysis");
             let objects = files_under(&store);
             assert!(!objects.is_empty(), "the analysis is in {}", store.display());
             for object in objects {
