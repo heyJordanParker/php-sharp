@@ -1,10 +1,10 @@
 #!/bin/sh
 set -eu
 
-# Prints the runtime image's ./configure options, one per line, in docker-library's zts order, for
-# runtime.Dockerfile's thread-safe engine. The Dockerfile passes them after its own --build and paths, so the line
-# the image ships is the one sharp/README.md tells a source build to run. The order keeps php -i's "Configure Command"
-# as docker-library's images print it.
+# Prints the runtime image's ./configure options, one per line, in docker-library's zts order, for the thread-safe
+# engine sharp/bin/build-mago --engine builds, which runtime.Dockerfile ships as built, so the line the image ships is the
+# one sharp/README.md tells a source build to run. The order keeps php -i's "Configure Command" as docker-library's
+# images print it.
 
 if [ $# -ne 0 ]; then
 	echo "usage: sharp/docker/runtime/configure-options" >&2
@@ -44,10 +44,10 @@ echo --enable-sysvshm
 echo --with-pdo-mysql
 # --enable-mysqlnd is included here because it's harder to compile after the fact than extensions are (since it's a plugin for several extensions, not an extension in itself)
 echo --enable-mysqlnd
-# https://wiki.php.net/rfc/argon2_password_hash
-echo --with-password-argon2
+# PHP#: sodium is built in, and its archive holds Argon2's own functions, so password_hash's ARGON2ID runs on it and no
+# libargon2 links beside it
 # https://wiki.php.net/rfc/libsodium
-echo --with-sodium=shared
+echo --with-sodium
 # always build against system sqlite3 (https://github.com/php/php-src/commit/6083a387a81dbbd66d6316a3a12a63f06d5f7109)
 echo --with-pdo-sqlite=/usr
 echo --with-sqlite3=/usr
@@ -55,7 +55,8 @@ echo --with-sqlite3=/usr
 echo --with-curl
 echo --with-iconv
 echo --with-openssl
-echo --with-readline
+# PHP#: readline runs on libedit, since GNU readline is GPL, which mago can't link
+echo --with-libedit
 echo --with-zlib
 
 # https://github.com/docker-library/php/pull/1259
@@ -73,9 +74,12 @@ if command -v dpkg-architecture > /dev/null; then
 	echo --with-libdir="lib/$multiarch"
 fi
 
+# PHP#: the embed SAPI builds as a static library, which mago and php-http link
 # https://github.com/docker-library/php/pull/939#issuecomment-730501748
-echo --enable-embed
+echo --enable-embed=static
 
 echo --enable-zts
+echo --with-config-file-path=/usr/local/etc/php
+echo --with-config-file-scan-dir=/usr/local/etc/php/conf.d
 # https://externals.io/message/118859
 echo --disable-zend-signals

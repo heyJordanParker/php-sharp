@@ -65,12 +65,15 @@ trap 'rm -f "$target"/*.json.part.$$ ${library:+"$library/system-libs.part.$$" "
 
 # The PHP# engine mago links, which runs the extension hosts inside mago, one interpreter per analysis thread. It builds
 # with the options sharp/docker/runtime/configure-options prints, the runtime image's, so a host runs inside mago with
-# the extensions an app runs with. Four options change: the embed SAPI builds as a static library, which mago links
-# into its own binary, but for Linux's debug engine, whose libphp.so php-http links, and whose
-# shared build compiles the same objects, since the CLI and phpdbg keep libtool's static objects on, each shared
-# extension links in too, since a static engine loads no shared extension, readline
-# runs on libedit, since GNU readline is GPL, which mago can't link, and the Argon2 password hashes come from sodium,
-# whose archive holds Argon2's own functions under the names libargon2's archive gives them, so one link can't hold both.
+# the extensions an app runs with, and the image ships this engine's install as it is. One option changes: the embed
+# SAPI builds as a static library, which mago links into its own binary, but for Linux's debug engine, whose libphp.so
+# php-http links, and whose shared build compiles the same objects, since the CLI and phpdbg keep libtool's static
+# objects on. A debug engine installs in its build folder, where the suites run it in place. Any other engine's prefix is
+# /usr/local, as in the image, installed with INSTALL_ROOT into $engine/root, and $engine/install is its /usr/local
+# folder. Its readers outside the image treat that folder as a sysroot: they read php-config's --prefix and put the
+# folder in its place in each path php-config prints. It compiles with the image's flags, as the image's extensions do,
+# and its bin/php links from the packed libphp.a and the libraries system-libs names, as mago and php-http link, so it
+# needs only what they need from the system.
 # MAGO_ENGINE names an engine built elsewhere, as a CI job builds one with --engine first, which mago links as it is.
 build_engine() {
   platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
@@ -83,13 +86,16 @@ build_engine() {
   if $debug && [[ "$(uname -s)" == Linux ]]; then
     shared=true
   fi
-  options=(--prefix="$engine/install")
+  install="$engine/install"
+  if $debug; then
+    prefix="$install"
+  else
+    prefix=/usr/local
+  fi
+  options=(--prefix="$prefix")
   while IFS= read -r option; do
     case "$option" in
-      --enable-embed) if $shared; then options+=("$option"); else options+=(--enable-embed=static); fi ;;
-      --with-readline) options+=(--with-libedit) ;;
-      --with-password-argon2) ;;
-      *=shared) options+=("${option%=shared}") ;;
+      --enable-embed=static) if $shared; then options+=(--enable-embed); else options+=("$option"); fi ;;
       *) options+=("$option") ;;
     esac
   done < <("$root/sharp/docker/runtime/configure-options")
@@ -102,6 +108,11 @@ build_engine() {
   # stay before it, as ASAN's -fsanitize=address does.
   if $debug; then
     options+=(--enable-debug --enable-zend-test=shared "CFLAGS=${CFLAGS:+$CFLAGS }-O0")
+  elif [[ "$(uname -s)" == Linux ]]; then
+    # The runtime image's flags, which its extensions build with too: stack protection, position-independent code, -O2
+    # and the linker's hash-bucket sort.
+    image_cflags="-fstack-protector-strong -fpic -fpie -O2 -D_LARGEFILE_SOURCE -D_FILE_OFFSET_BITS=64"
+    options+=("CFLAGS=$image_cflags" "CPPFLAGS=$image_cflags" "LDFLAGS=-Wl,-O1 -pie")
   fi
   # Empties the engine's folder but the mago build that sharp/build/<os>-<arch> holds beside a debug engine.
   clear_engine() {
@@ -367,6 +378,12 @@ build_engine() {
     (cd "$engine" && CONFIG_SHELL=/bin/dash "$record" configure -- /bin/dash "$root/configure" "${options[@]}")
     printf '%s\n' "$configured" > "$stamp"
   fi
+  install_root=()
+  if ! $debug; then
+    mkdir -p "$engine/root$prefix"
+    ln -sfn "root$prefix" "$install"
+    install_root=(INSTALL_ROOT="$engine/root")
+  fi
 
   # make builds only what the libphp link names, each .lo with its .o, and ext/sharp's libsharp.a among them, never the
   # link itself or a binary: libtool's static libphp.a holds no object, since it takes ext/sharp's libsharp.a for one
@@ -375,6 +392,13 @@ build_engine() {
   # The cargo build of ext/sharp's Rust library, which make runs, reads CARGO_BUILD_JOBS as its jobs.
   # shellcheck disable=SC2016 # The variables are make's, which make expands.
   read -r -a linked <<< "$(make -s -C "$engine" -f Makefile -f - print-objects <<< 'print-objects: ; @echo $(PHP_GLOBAL_OBJS) $(PHP_SAPI_OBJS)')"
+  # A Linux engine's bin/php links from the engine's objects and the CLI's own, which make builds here and never links.
+  cli=false
+  cli_objects=()
+  if ! $debug && [[ "$(uname -s)" == Linux ]]; then
+    cli=true
+    read -r -a cli_objects <<< "$(make -s -C "$engine" -f Makefile -f - print-cli-objects <<< 'print-cli-objects: ; @echo $(PHP_GLOBAL_OBJS) $(PHP_BINARY_OBJS) $(PHP_CLI_OBJS)')"
+  fi
   # A debug engine also makes the two binaries the PHP# suite runs, from the same objects, and on Linux the libphp.so
   # php-http links.
   programs=()
@@ -385,13 +409,13 @@ build_engine() {
     programs+=(libphp.la)
   fi
   CARGO_BUILD_JOBS="$("$root/sharp/bin/jobs")" "$record" make -- \
-    make -C "$engine" -j"$("$root/sharp/bin/jobs")" "${linked[@]}" "${programs[@]}" >/dev/null
-  # The install copies the headers, php-config and phpize, which change only with a configure or a header, never with
-  # an object, so it runs only when one of those is newer than the last install.
-  installed="$engine/install/installed"
+    make -C "$engine" -j"$("$root/sharp/bin/jobs")" "${linked[@]}" "${cli_objects[@]}" "${programs[@]}" >/dev/null
+  # The install copies the headers, php-config, phpize and the build files phpize reads, which change only with a
+  # configure or a header, never with an object, so it runs only when one of those is newer than the last install.
+  installed="$install/installed"
   if [[ ! -f $installed || $stamp -nt $installed ]] || [[ -n "$(find "$root/Zend" "$root/main" "$root/TSRM" "$root/ext" \
     "$root/sapi/embed" "$engine/main" "$engine/Zend" -name '*.h' -newer "$installed" -print -quit)" ]]; then
-    "$record" "make install" -- make -C "$engine" install-headers install-programs >/dev/null
+    "$record" "make install" -- make -C "$engine" "${install_root[@]}" install-headers install-programs install-build >/dev/null
     touch "$installed"
   fi
   # A debug engine's shared zend_test builds and installs into the extension folder its php reads, where the phpt
@@ -400,7 +424,7 @@ build_engine() {
     "$record" "make install-modules" -- make -C "$engine" -j"$("$root/sharp/bin/jobs")" install-modules >/dev/null
   fi
   # libphp.so changes with any object, so its install runs whenever the link made a newer one.
-  if $shared && [[ ! -f "$engine/install/lib/libphp.so" || "$engine/libs/libphp.so" -nt "$engine/install/lib/libphp.so" ]]; then
+  if $shared && [[ ! -f "$install/lib/libphp.so" || "$engine/libs/libphp.so" -nt "$install/lib/libphp.so" ]]; then
     "$record" "make install-sapi" -- make -C "$engine" install-sapi >/dev/null
   fi
 
@@ -409,12 +433,13 @@ build_engine() {
   # standard library of its own, so mago links ext/sharp's crate as a Rust library instead, beside its own code.
   # system-libs names the libraries left to the system, one rustc link-lib per line, which the engine crate links. The
   # archive is current while no object is newer than it, so a build of an unchanged tree packs nothing.
-  library="$engine/install/lib"
+  library="$install/lib"
   objects=()
+  sharp_archive=
   for object in "${linked[@]}"; do
     case "$object" in
       *.lo) objects+=("$engine/${object%.lo}.o") ;;
-      */libsharp.a) ;;
+      */libsharp.a) sharp_archive="$engine/$object" ;;
       *) echo "the libphp link names $object, which is neither an object nor ext/sharp's library" >&2; exit 1 ;;
     esac
   done
@@ -432,8 +457,9 @@ build_engine() {
     # library outside that list links from its archive, found where the engine's link looks, then in the system's own
     # library folder, which on Debian is the multiarch one.
     folders=("$deps/install/lib")
-    read -r -a ldflags <<< "$("$engine/install/bin/php-config" --ldflags)"
+    read -r -a ldflags <<< "$("$install/bin/php-config" --ldflags)"
     for flag in "${ldflags[@]}"; do
+      [[ $flag == -L"$prefix" || $flag == -L"$prefix"/* ]] && flag="-L$install${flag#-L"$prefix"}"
       [[ $flag == -L* ]] && folders+=("${flag#-L}")
     done
     if [[ "$(uname -s)" == Linux ]]; then
@@ -444,7 +470,7 @@ build_engine() {
     fi
     archives=()
     : > "$library/system-libs.part.$$"
-    read -r -a libs <<< "$("$engine/install/bin/php-config" --libs)"
+    read -r -a libs <<< "$("$install/bin/php-config" --libs)"
     for ((index = 0; index < ${#libs[@]}; index++)); do
       flag=${libs[index]}
       case "$flag" in
@@ -487,6 +513,30 @@ build_engine() {
     mv "$library/system-libs.part.$$" "$library/system-libs"
     mv "$library/libphp.a.part.$$" "$library/libphp.a"
   fi
+
+  # bin/php of a Linux engine, linked as PHP links it: every object of the engine and the CLI's own, so a shared
+  # extension finds each symbol it needs in bin/php, which exports them, then the libraries libphp.a holds, ext/sharp's
+  # Rust library, which it leaves out, and the libraries system-libs names.
+  if $cli; then
+    program="$install/bin/php"
+    relink=false
+    for object in "${cli_objects[@]}"; do
+      [[ $object == *.lo && "$engine/${object%.lo}.o" -nt $program ]] && relink=true
+    done
+    if [[ ! -x $program || $library/libphp.a -nt $program ]] || $relink; then
+      cli_archives=()
+      for object in "${cli_objects[@]}"; do
+        [[ $object == *.lo ]] && cli_archives+=("$engine/${object%.lo}.o")
+      done
+      system_flags=()
+      while IFS= read -r name; do
+        system_flags+=("-l$name")
+      done < "$library/system-libs"
+      "$record" "link bin/php" -- cc -pie -Wl,-O1 -Wl,--export-dynamic -o "$program.part.$$" "${cli_archives[@]}" \
+        "$library/libphp.a" "$sharp_archive" "${system_flags[@]}"
+      mv "$program.part.$$" "$program"
+    fi
+  fi
 }
 if [[ $mode == engine || -z ${MAGO_ENGINE:-} ]]; then
   build_engine
@@ -514,7 +564,7 @@ build_php_http() {
     echo "cargo built no test binary of sapi/http's tests/http.rs or of its src/main.rs" >&2
     exit 1
   fi
-  cp "$engine/sapi/http/target/debug/php-http" "$engine/install/bin/php-http"
+  cp "$engine/sapi/http/target/debug/php-http" "$install/bin/php-http"
   cp "$tests" "$engine/sapi/http/php-http-tests"
   cp "$units" "$engine/sapi/http/php-http-unit-tests"
 }

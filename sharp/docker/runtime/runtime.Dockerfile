@@ -2,9 +2,10 @@
 # the image builds with BuildKit's own Dockerfile frontend. The WORKFLOWS job of .github/workflows/sharp.yml fails on
 # one under sharp/docker.
 #
-# docker-library/php 8.5/trixie/zts at f6048b5f6e3c2202ee082665a4ccc0d90de291a3, built from this repository's source
-# instead of the php.net tarball, then a build stage that compiles php-http, PHP#'s server in sapi/http, against that
-# engine, and a runtime stage that runs it. In a container the app listens on plain HTTP on 8080, and a proxy in front
+# docker-library/php 8.5/trixie/zts at f6048b5f6e3c2202ee082665a4ccc0d90de291a3, with the engine sharp/bin/build-mago
+# --engine builds, which a CI job puts in the context under sharp/build/linux-<arch>-engine/install and this image
+# compiles no PHP from, then a build stage that compiles php-http, PHP#'s server in sapi/http, against that engine, and a
+# runtime stage that runs it. In a container the app listens on plain HTTP on 8080, and a proxy in front
 # of it terminates TLS and compresses, as an app's container behind a load balancer does (#1533).
 #
 
@@ -34,7 +35,7 @@ RUN set -eux; \
 	; \
 	apt-get dist-clean
 
-COPY . /usr/src/php
+COPY --exclude=sharp/build . /usr/src/php
 
 RUN set -eux; \
 	cd /usr/src/php; \
@@ -48,8 +49,8 @@ RUN set -eux; \
 # writes. Docker's default store keys a layer by every layer beneath it, so a version raise downloads every layer above
 # the first one that changed, and the 770.8 MB Lean layer above PHP's build came again on every raise (#1936). base is
 # the fixed bottom: one layer of every Debian package the images run with, which are phpize's build packages, as
-# docker-library's image keeps them, PHP's runtime libraries, and the libraries imagick, gd and the PostgreSQL drivers
-# link, each named here.
+# docker-library's image keeps them, the libraries the engine's CLI loads, and the libraries imagick, gd and the
+# PostgreSQL drivers link, each named here.
 FROM ${BASE_IMAGE} AS base
 
 # dependencies required for running "phpize"
@@ -94,13 +95,10 @@ RUN set -eux; \
 		curl \
 		xz-utils \
 # PHP#: the runtime libraries of PHP's build, which its configure options link.
-		libargon2-1 \
+		libedit2 \
 		libicu76 \
-		libonig5 \
-		libreadline8t64 \
 		libsodium23 \
 		libxml2 \
-		libzip5 \
 # PHP#: the runtime libraries of gd and the PostgreSQL drivers, which php-build's install-php-extensions builds.
 		libavif16 \
 		libpq5 \
@@ -208,89 +206,15 @@ RUN set -eux; \
 	chmod 1777 /folders/var/www/html; \
 	chmod 0777 /folders/var/cache/mago
 
-# PHP#: PHP's build, sodium's enable and the gd and PostgreSQL drivers' builds, whose /usr/local tree the images copy as
-# one layer above every fixed one. The build packages it installs, and its apt and dpkg state, never leave the stage.
+# PHP#: the engine, which sharp/bin/build-mago --engine built as it ships, installed for /usr/local, and the gd and
+# PostgreSQL drivers' builds, whose /usr/local tree the images copy as one layer above every fixed one. The engine is
+# the context's: a CI job downloads its platform's into sharp/build, and each file is stripped in the copy's own layer.
 FROM base AS php-build
 
-RUN mkdir -p "$PHP_INI_DIR/conf.d"
-
-COPY --from=source /usr/src/php.tar.xz /usr/src/
-
-COPY sharp/docker/runtime/docker-php-source /usr/local/bin/
-
-# PHP#: the release's version, which ext/sharp/Makefile.frag writes into the engine, or else the root package's 0.0.0 in
-# sharp/mago/Cargo.toml (#1164).
-ARG MAGO_RELEASE
-# PHP#: the commit the source is a checkout of, which ext/sharp/Makefile.frag names in the engine's build ID, since the
-# source holds no .git (#1230).
-ARG SHARP_SOURCE_COMMIT
-
-RUN --mount=type=bind,from=tools,source=/runtime/install-pear-nozlib.phar,target=/tmp/install-pear-nozlib.phar \
+RUN --mount=type=bind,source=sharp/build,target=/engine \
 	set -eux; \
-	\
-	savedAptMark="$(apt-mark showmanual)"; \
-	apt-get update; \
-	apt-get install -y --no-install-recommends \
-		git \
-		libargon2-dev \
-		libcurl4-openssl-dev \
-		libicu-dev \
-		libonig-dev \
-		libreadline-dev \
-		libsodium-dev \
-		libsqlite3-dev \
-		libssl-dev \
-		libxml2-dev \
-		libzip-dev \
-		rustup \
-		zlib1g-dev \
-	; \
-	\
-	export \
-		CFLAGS="$PHP_CFLAGS" \
-		CPPFLAGS="$PHP_CPPFLAGS" \
-		LDFLAGS="$PHP_LDFLAGS" \
-# https://github.com/php/php-src/blob/d6299206dd828382753453befd1b915491b741c6/configure.ac#L1496-L1511
-		PHP_BUILD_PROVIDER='https://github.com/heyJordanParker/php-sharp' \
-		PHP_UNAME='Linux - Docker' \
-	; \
-	docker-php-source extract; \
-	cd /usr/src/php; \
-	gnuArch="$(dpkg-architecture --query DEB_BUILD_GNU_TYPE)"; \
-	debMultiarch="$(dpkg-architecture --query DEB_BUILD_MULTIARCH)"; \
-# https://bugs.php.net/bug.php?id=74125
-	if [ ! -d /usr/include/curl ]; then \
-		ln -sT "/usr/include/$debMultiarch/curl" /usr/local/include/curl; \
-	fi; \
-	case "$gnuArch" in \
-		'i686-linux-'*) \
-			# php zend jit assumes SSE registers, xmm0-7, are available (and "Pentium4"/SSE2 is a reasonable baseline)
-			# https://github.com/php/php-src/pull/22832
-			# so, allow it and use SSE/SSE2 floating-point unit instead of the legacy stack
-			export \
-				CFLAGS="$CFLAGS -msse2 -mfpmath=sse" \
-				CPPFLAGS="$CPPFLAGS -msse2 -mfpmath=sse" \
-			; \
-			;; \
-	esac; \
-	test "$PHP_INI_DIR" != "${PHP_INI_DIR%/php}"; \
-# PHP#: the options are sharp/docker/runtime/configure-options's, one per line, so $options splits into one word each.
-# Its own line, so its failure stops the build. configure and the libtool it writes run under dash, as
-# sharp/bin/build-mago's engine does: under bash, libtool's shell around each of the 864 objects took 174.3 of make's
-# 499.9 CPU-s outside the compiler (#1801).
-	options="$(sharp/docker/runtime/configure-options)"; \
-	CONFIG_SHELL=/bin/dash /bin/dash ./configure \
-		--build="$gnuArch" \
-		--sysconfdir="${PHP_INI_DIR%/php}" \
-		--with-config-file-path="$PHP_INI_DIR" \
-		--with-config-file-scan-dir="$PHP_INI_DIR/conf.d" \
-		$options \
-	; \
-	make -j "$(nproc)"; \
-# PHP#: the PEAR installer is the tools image's, which make install reads from pear/ in place of downloading it from
-# pear.php.net, so no outage can stop a release.
-	cp /tmp/install-pear-nozlib.phar pear/; \
-	make install; \
+	mkdir -p "$PHP_INI_DIR/conf.d"; \
+	cp -a /engine/linux-*-engine/install/. /usr/local/; \
 	find \
 		/usr/local \
 		-type f \
@@ -299,44 +223,20 @@ RUN --mount=type=bind,from=tools,source=/runtime/install-pear-nozlib.phar,target
 			strip --strip-all "$@" || : \
 		' -- '{}' + \
 	; \
-	make clean; \
-	\
-# https://github.com/docker-library/php/issues/692 (copy default example "php.ini" files somewhere easily discoverable)
-	cp -v php.ini-* "$PHP_INI_DIR/"; \
-	\
-	cd /; \
-	docker-php-source delete; \
-	rm -rf ~/.cargo ~/.rustup; \
-	\
-# reset apt-mark's "manual" list so that "purge --auto-remove" will remove all build dependencies
-	apt-mark auto '.*' > /dev/null; \
-	[ -z "$savedAptMark" ] || apt-mark manual $savedAptMark; \
-	find /usr/local -type f -executable -exec ldd '{}' ';' \
-		| awk '/=>/ { so = $(NF-1); if (index(so, "/usr/local/") == 1) { next }; gsub("^/(usr/)?", "", so); printf "*%s\n", so }' \
-		| sort -u \
-		| xargs -rt dpkg-query --search \
-# https://manpages.debian.org/trixie/dpkg/dpkg-query.1.en.html#S (we ignore diversions and it'll be really unusual for more than one package to provide any given .so file)
-		| awk 'sub(":$", "", $1) { print $1 }' \
-		| sort -u \
-		| xargs -r apt-mark manual \
-	; \
-	apt-get purge -y --auto-remove -o APT::AutoRemove::RecommendsImportant=false; \
-	apt-get dist-clean; \
-	\
-# update pecl channel definitions https://github.com/docker-library/php/issues/443
-	pecl update-channels; \
-	rm -rf /tmp/pear ~/.pearrc; \
-	\
 # smoke test
 	php --version; \
 	test "$(php -r 'echo PHP_VERSION;')" = "$PHP_VERSION"; \
 	test "$(php -r 'echo PHP_ZTS;')" = 1; \
 	php --ri sharp
 
-COPY sharp/docker/runtime/docker-php-ext-* sharp/docker/runtime/zts/docker-php-entrypoint /usr/local/bin/
+# https://github.com/docker-library/php/issues/692 (copy default example "php.ini" files somewhere easily discoverable)
+COPY php.ini-development php.ini-production "$PHP_INI_DIR/"
 
-# sodium was built as a shared module (so that it can be replaced later if so desired), so let's enable it too (https://github.com/docker-library/php/issues/598)
-RUN docker-php-ext-enable sodium
+COPY --from=source /usr/src/php.tar.xz /usr/src/
+
+COPY sharp/docker/runtime/docker-php-source /usr/local/bin/
+
+COPY sharp/docker/runtime/docker-php-ext-* sharp/docker/runtime/zts/docker-php-entrypoint /usr/local/bin/
 
 COPY --from=tools /runtime/install-php-extensions /usr/local/bin/install-php-extensions
 
@@ -352,8 +252,8 @@ RUN install-php-extensions gd pdo_pgsql pgsql
 # so the step fails when its install-php-extensions run leaves one installed beyond php-build's, and names each to add
 # to base's install. dev's packages file lists the ones excimer's run leaves installed, which dev installs. The IMAGE job
 # of .github/workflows/image.yml replaces the extensions stage with --build-context extensions=…, the image it pushes
-# under a hash of the extensions' inputs, so a run whose engine headers, configure options and Dockerfiles are unchanged
-# builds none of them.
+# under a hash of the extensions' inputs, so a run whose engine, headers and Dockerfiles are unchanged builds none of
+# them.
 # imagick's `make install` generates its arginfo headers again with the gen_stub.php phpize copies into
 # /tmp/pear/temp/imagick/build, which downloads the PHP-Parser it pins when that folder lacks it. So the folder links
 # the tools stage's copy of that version first, and pecl deletes the link with its build folder.
@@ -407,7 +307,7 @@ FROM scratch AS extensions
 COPY --from=extension-build /extensions/ /
 
 # php-http, built in release against the engine php-build installed: its build.rs reads MAGO_ENGINE's bin/php-config
-# and links its lib/libphp.so. Its crates come from sapi/http/vendor, so cargo fetches none, and its toolchain is the
+# and links its lib/libphp.a. Its crates come from sapi/http/vendor, so cargo fetches none, and its toolchain is the
 # one the repository's rust-toolchain.toml pins, which rustup installs as the engine's step does. The stage
 # starts from php-build, so it builds while the extensions stage builds.
 FROM php-build AS http
