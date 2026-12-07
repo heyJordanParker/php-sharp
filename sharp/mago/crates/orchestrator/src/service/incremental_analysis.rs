@@ -926,6 +926,7 @@ struct PlainLayer {
     hosts: Vec<u8>,
     file_states: HashMap<FileId, Shared<FileState>>,
     codebase: CodebaseMetadata,
+    prelude_entries: CodebaseEntries,
     native_symbol_references: Shared<SymbolReferences>,
     external_symbol_references: Shared<SymbolReferences>,
     late_symbol_references: Shared<SymbolReferences>,
@@ -1535,7 +1536,7 @@ impl IncrementalAnalysisService {
         let parts = codebase.parts(&keys);
         let mut rest = parts.part(keys.len());
         let mut shared = rest.split_off_shared_entries();
-        shared.remove_entries_shared_with(&self.prelude_entries);
+        shared.remove_entries_shared_with(plain.map_or(&self.prelude_entries, |plain| &plain.prelude_entries));
         let mut entries = codebase.file_entries(&keys);
         entries.truncate(keys.len());
         let left = vec![shared.shared_entries()];
@@ -2102,6 +2103,7 @@ impl IncrementalAnalysisService {
             hosts,
             file_states: self.file_states.clone(),
             codebase: self.codebase.clone(),
+            prelude_entries: std::mem::replace(&mut self.prelude_entries, CodebaseMetadata::default().shared_entries()),
             native_symbol_references: std::mem::take(&mut self.native_symbol_references),
             external_symbol_references: std::mem::take(&mut self.external_symbol_references),
             late_symbol_references: std::mem::take(&mut self.late_symbol_references),
@@ -6235,6 +6237,52 @@ mod tests {
             only_incremental.is_empty() && only_full.is_empty(),
             "Only in the restored service's analysis: {only_incremental:?}\nOnly in the full analysis: {only_full:?}"
         );
+    }
+
+    /// The hosts' analysis decodes the prelude again, so the store keeps the prelude's entries the analysis without the
+    /// hosts held, which is the copy the store compares against.
+    #[test]
+    fn a_store_with_the_hosts_holds_no_prelude_entry_its_analysis_never_changed() {
+        let failure = "<?php\nclass Failure extends Exception { public function label(): string { return 'a'; } }\n";
+        let describe = "<?php\nfunction describe(Failure $failure): string { return $failure->getMessage(); }\n";
+        let decoded = || {
+            let mago_prelude::Prelude { metadata, symbol_references, .. } =
+                mago_prelude::Prelude::decode(mago_prelude::ENCODED).expect("the prelude decodes");
+
+            (metadata, symbol_references)
+        };
+        let db = make_database(vec![("src/a.php", failure), ("src/b.php", describe)]);
+        let mut service = IncrementalAnalysisService::new(
+            db.read_only(),
+            decoded,
+            Settings::default(),
+            ParserSettings::default(),
+            Arc::clone(&PLUGIN_REGISTRY),
+        );
+        service.analyze().expect("the analysis runs");
+        let registry = Arc::clone(&service.plugin_registry);
+        service.analyze_with_hosts(registry, b"hosts".to_vec(), &CanonicalFolders::default()).expect("the hosts run");
+        let store = tempfile::tempdir().unwrap();
+        let objects = Objects::at(store.path());
+        let root = service.persist(b"key", 0, &objects).expect("the state is stored").expect("the service holds state");
+        let tree = objects.read_tree(root).expect("the tree reads");
+        let (_, id) = tree.get(SHARED).expect("the tree holds the shared part");
+        let stored = objects.read_blob(id).expect("the shared part reads");
+        let (_, shared, _) = decode_part::<PartBlob>(&stored).expect("the shared part decodes");
+        let (prelude, _) = prelude();
+
+        assert!(shared.class_likes.contains_key(&word("exception")));
+        let prelude_classes = shared
+            .class_likes
+            .iter()
+            .filter(|(name, entry)| prelude.class_likes.get(*name).is_some_and(|own| **own == ***entry))
+            .count();
+        let prelude_functions = shared
+            .function_likes
+            .iter()
+            .filter(|(key, entry)| prelude.function_likes.get(*key).is_some_and(|own| **own == ***entry))
+            .count();
+        assert_eq!((prelude_classes, prelude_functions), (0, 0));
     }
 
     #[test]
