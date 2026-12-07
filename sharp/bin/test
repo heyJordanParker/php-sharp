@@ -674,7 +674,7 @@ if $mago && ! { $cargo_built && $build; }; then
       exit 1
     fi
   else
-    elan toolchain install "$toolchain"
+    "$root/sharp/bin/network" elan toolchain install "$toolchain"
   fi
   if $build; then
     part "sharp/bin/build-mago"
