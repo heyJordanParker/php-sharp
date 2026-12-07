@@ -516,9 +516,10 @@ build_engine() {
 
   # bin/php of a Linux engine, linked as PHP links it: every object of the engine and the CLI's own, so a shared
   # extension finds each symbol it needs in bin/php, which exports them, then the libraries libphp.a holds, ext/sharp's
-  # Rust library, which it leaves out, and the libraries system-libs names.
+  # Rust library, which it leaves out, and the libraries system-libs names. It links at sapi/cli/php, where make's
+  # install-pear finds the CLI it installs PEAR and PECL with, into the staged install.
   if $cli; then
-    program="$install/bin/php"
+    program="$engine/sapi/cli/php"
     relink=false
     for object in "${cli_objects[@]}"; do
       [[ $object == *.lo && "$engine/${object%.lo}.o" -nt $program ]] && relink=true
@@ -535,6 +536,12 @@ build_engine() {
       "$record" "link bin/php" -- cc -pie -Wl,-O1 -Wl,--export-dynamic -o "$program.part.$$" "${cli_archives[@]}" \
         "$library/libphp.a" "$sharp_archive" "${system_flags[@]}"
       mv "$program.part.$$" "$program"
+    fi
+    if [[ ! -x $install/bin/php || $program -nt $install/bin/php ]]; then
+      install -m 0755 "$program" "$install/bin/php"
+    fi
+    if [[ ! -x $install/bin/pecl || $program -nt $install/bin/pecl ]]; then
+      "$record" "make install-pear" -- make -C "$engine" "${install_root[@]}" install-pear >/dev/null
     fi
   fi
 }

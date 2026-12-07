@@ -223,6 +223,9 @@ RUN --mount=type=bind,source=sharp/build,target=/engine \
 			strip --strip-all "$@" || : \
 		' -- '{}' + \
 	; \
+# update pecl channel definitions https://github.com/docker-library/php/issues/443
+	pecl update-channels; \
+	rm -rf /tmp/pear ~/.pearrc; \
 # smoke test
 	php --version; \
 	test "$(php -r 'echo PHP_VERSION;')" = "$PHP_VERSION"; \
