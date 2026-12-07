@@ -398,22 +398,29 @@ build_engine() {
     install_root=(INSTALL_ROOT="$engine/root")
   fi
 
-  # PHP 8.5.13's own folders, which PHP# doesn't change, so the same source compiles to the same objects until a header,
-  # a configure input or the compiler changes: 976 of the 1,666 objects every engine build compiled. Each is a package,
-  # as static_library's libraries are, named deps-objects-<recipe>-<target>. The recipe hashes what the objects depend
+  # Every folder of the engine's objects but ext/sharp, which holds PHP#'s own: Zend, main, TSRM, sapi and each ext
+  # folder, so the same source compiles to the same objects until a file of these folders, a header, a configure input
+  # or the compiler changes. Make compiled 319 sources of them, 230.1 of its 324.9 CPU-s, on a build that installed the
+  # 485 objects of 35 folders (#2111), and the recipe already hashes every file they depend on. Each is a package, as
+  # static_library's libraries are, named deps-objects-<recipe>-<target>. The recipe hashes what the objects depend
   # on: what configure is stamped with, taking the checkout's folder out, the compiler's version, the content of each
   # tracked file in these folders and of every tracked header the engine includes, none of them in a tests folder, which
   # no object reads and a CI checkout leaves out, and the platform, with the macOS it targets on a Mac and the system
-  # it was built on on Linux. A folder PHP# changes leaves this list. A build that
+  # it was built on on Linux. A change to a file of these folders is a new recipe, so one staging run builds every
+  # object and publishes the package. A build that
   # finds no objects of these folders for its configure installs the package from the prerelease of the same name, each
   # .lo with its .o and its .libs entry as make left them, which libtool links the non-PIC object to the PIC one
-  # (experiment 11-30-1332), and sets their modification times after their sources', so make builds only the rest. With
-  # no such release it builds every object, and packs these folders' after make. A staging run, whose MAGO_DEPS_PUBLISH
-  # is set, publishes the package it built.
-  upstream_folders=(main ext/bcmath ext/calendar ext/ctype ext/dom ext/exif ext/fileinfo ext/filter ext/ftp ext/hash
-    ext/iconv ext/lexbor ext/libxml ext/mysqlnd ext/pcntl ext/pcre ext/pdo_mysql ext/pdo_sqlite ext/phar ext/posix
-    ext/random ext/shmop ext/simplexml ext/sockets ext/sodium ext/sqlite3 ext/sysvmsg ext/sysvsem ext/sysvshm
-    ext/tokenizer ext/uri ext/xmlreader ext/xmlwriter ext/zip ext/zlib)
+  # (experiment 11-30-1332), and sets their modification times to one moment after their sources', so make builds only
+  # the rest. The package holds every file make wrote in these folders, the sources, headers and tools it generates
+  # beside the objects, since a missing one is built again and compiles each object that includes it, as ir_emit_aarch64.h
+  # does ext/opcache's. With no such release it builds every object, and packs these folders' after make. A staging run,
+  # whose MAGO_DEPS_PUBLISH is set, publishes the package it built.
+  upstream_folders=(Zend main TSRM sapi)
+  local ext_folder
+  for ext_folder in "$root"/ext/*/; do
+    ext_folder=${ext_folder%/}
+    [[ ${ext_folder##*/} == sharp ]] || upstream_folders+=("ext/${ext_folder##*/}")
+  done
   upstream_pack=false
   if [[ ! -f $upstream_marker ]]; then
     local recipe system found='' url
@@ -454,9 +461,9 @@ build_engine() {
     fi
     if [[ -f $upstream_file ]]; then
       tar -xzf "$upstream_file" -C "$engine"
-      tar -tzf "$upstream_file" | tr '\n' '\0' | (cd "$engine" && xargs -0 touch)
-      echo "The engine's upstream objects installed from their package $upstream_package"
       printf '%s\n' "$upstream_package" > "$upstream_marker"
+      tar -tzf "$upstream_file" | tr '\n' '\0' | (cd "$engine" && xargs -0 touch -r "$upstream_marker")
+      echo "The engine's upstream objects installed from their package $upstream_package"
     else
       upstream_pack=true
     fi
@@ -494,7 +501,9 @@ build_engine() {
     done
     mkdir -p "$deps/packages"
     temporaries+=("$upstream_file.part.$$")
-    (cd "$engine" && find "${existing[@]}" \( -type f -o -type l \) \( -name '*.lo' -o -name '*.o' \) -print0 \
+    outputs=()
+    for program in "${programs[@]}"; do outputs+=(! -path "$program"); done
+    (cd "$engine" && find "${existing[@]}" \( -type f -o -type l \) -newer "$stamp" "${outputs[@]}" -print0 \
       | tar --null -T - -czf "$upstream_file.part.$$")
     mv "$upstream_file.part.$$" "$upstream_file"
     echo "The engine's upstream objects built and packed into their package $upstream_package"
