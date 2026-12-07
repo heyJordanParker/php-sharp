@@ -333,6 +333,20 @@ def lanes():
         if kind != "php-sharp-builder":
             stalled.append(f"{lane} runs {kind}, not php-sharp-builder")
     stalled += [f"{' and '.join(held)} both hold {path}" for path, held in owners.items() if len(held) > 1]
+    # state.md holds three lane lines, each `open:` naming only open pull requests: on 12-07 four slips fired SPLIT and
+    # the laws line's `open:` still named PR #2088 after it merged (retro 18:4xZ, finding 9).
+    builders = [line for line in lines if re.search(r"\bagent \w+ php-sharp-builder\b", line)]
+    if len(builders) < 3:
+        stalled.append(f"state.md holds {len(builders)} lane lines, not 3: write each lane's line back")
+    named = {number for line in builders for field in re.findall(r"\| open: ([^|]*)", line)
+             for number in re.findall(r"PR #(\d+)", field)}
+    if named:
+        still = subprocess.run(["gh", "pr", "list", "--repo", "heyJordanParker/php-sharp", "--state", "open", "--limit",
+                                "100", "--json", "number", "--jq", ".[].number"],
+                               capture_output=True, text=True, timeout=30).stdout.split()
+        if still:
+            stalled += [f"state.md's open: names PR #{number}, which is no longer open: move it to log.md"
+                        for number in sorted(named - set(still))]
     # Each tick updates state.md (SKILL.md 1.8), and a tick comes every 30 minutes: on 11-30 it went unwritten from
     # 15:41Z to 18:4xZ through six ticks while four issues were filed and briefed (retro, 18:3xZ).
     unchanged = int((time.time() - os.path.getmtime(STATE)) // 60)
