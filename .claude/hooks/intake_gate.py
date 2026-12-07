@@ -476,6 +476,15 @@ def require_shippable(head: str) -> None:
     if paths and all(p.startswith("benchmark/experiments/") for p in paths):
         deny(f"#{out} changes only benchmark/experiments/, so it runs CI for a log line. Close it and have the line ride in "
              "its lane's next change (SKILL.md section 5).")
+    # The spec is the language owner's: on 12-07 PR #2088 merged a section 27 sentence with no record of whose words it
+    # carried (retros 14:28Z finding 7, 18:30Z finding 3). So a head that changes it lands only on a `specimen:` box.
+    if any(p in ("docs/spec.md", "sharp/bin/spec") for p in paths):
+        section = next((part for part in entries().split("\n## ") if f"- [x] diff {head[:11]}" in part), "")
+        if not re.search(r"^- \[x\] specimen: \S", section, re.MULTILINE):
+            deny(f"#{out} changes docs/spec.md or sharp/bin/spec, and its intake entry holds no `- [x] specimen: <the "
+                 "language owner's approved program from the rulings record, or the spec sentence the change applies, "
+                 "quoted>` box. Write it from the record, then REVIEW (AGENT-BRIEF.md, new syntax reaches the spec only as "
+                 "he approved it).")
     texts = [pr.get("body") or ""] + [f"{c.get('messageHeadline', '')}\n{c.get('messageBody', '')}" for c in pr.get("commits", [])]
     if any(re.search(r"\b(close[sd]?|fix(e[sd])?|resolve[sd]?) #\d+", text, re.IGNORECASE) for text in texts):
         deny(f"#{out} closes its issue on merge: its description or a commit says `Closes #N`. A lane writes `Refs #N` "
