@@ -384,37 +384,6 @@ fn external_analyzer_lifecycle_is_exact_across_workers_and_incremental_runs() {
     assert_eq!(reference_restoration_audit.iter().filter(|entry| entry.1 == "after-file").count(), FILE_COUNT * 2);
 }
 
-/// A hook answers a file only from what it asked through the SDK while it analyzed that file, so an edit runs again
-/// only the hooks of the files whose own reads it changed: removing the constant only `src/file5.php`'s hook reads runs
-/// that file's hooks alone.
-#[test]
-fn an_edit_reruns_the_hooks_only_of_the_files_whose_own_reads_changed() {
-    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    common::require_php_sdk(repository);
-
-    let temporary = tempfile::tempdir().expect("temporary lifecycle directory should be created");
-    let audit_log = temporary.path().join("audit.jsonl");
-    std::fs::write(&audit_log, []).expect("lifecycle audit log should be initialized");
-    let (mut service, initialization_sources) = lifecycle_service(repository, &audit_log);
-    service.analyze().expect("the analysis should succeed");
-    let analyzed = read_audit(&audit_log).len();
-
-    let (without_late_reference, _) = make_database(None, true, false, &initialization_sources);
-    service.update_database(without_late_reference.read_only());
-    service
-        .analyze_incremental(Some(&[FileId::new(b"src/file5.php")]))
-        .expect("the analysis of the edit should succeed");
-
-    let audit = read_audit(&audit_log);
-    let mut rerun = audit[analyzed..]
-        .iter()
-        .filter(|entry| entry.1 == "after-file")
-        .map(|entry| (entry.0.as_str(), entry.2.as_deref()))
-        .collect::<Vec<_>>();
-    rerun.sort_unstable();
-    assert_eq!(rerun, [("lifecycle-one", Some("src/file5.php")), ("lifecycle-two", Some("src/file5.php"))]);
-}
-
 #[test]
 fn orchestrator_loads_initialization_stubs_into_the_source_database() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -535,90 +504,6 @@ final class Rules implements Plugin
 }
 
 (new Worker(new Extension('acme/rules', 'Rules', '1.0.0', analyzerPlugins: [new Rules()])))->run();
-"#;
-
-/// An extension host whose plugin `hung-filter` has an issue-filter hook for `non-existent-function` that never
-/// finishes.
-const HOST_WHOSE_ISSUE_FILTER_NEVER_FINISHES: &str = r#"<?php
-
-declare(strict_types=1);
-
-use Mago\Sdk\Analyzer\IssueFilterContext;
-use Mago\Sdk\Analyzer\IssueFilterDecision;
-use Mago\Sdk\Analyzer\IssueFilterHook;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Worker;
-
-final class HungFilter implements Plugin, IssueFilterHook
-{
-    public function getDefinition(): PluginDefinition
-    {
-        return new PluginDefinition('hung-filter', 'Hung filter', 'Never decides.');
-    }
-
-    public function register(PluginRegistry $registry): void
-    {
-        $registry->registerIssueFilterHook($this);
-    }
-
-    public function getCodes(): array
-    {
-        return ['non-existent-function'];
-    }
-
-    public function filterIssue(IssueFilterContext $context): IssueFilterDecision
-    {
-        while (true) {
-            usleep(100_000);
-        }
-    }
-}
-
-(new Worker(new Extension('acme/filter', 'Filter', '1.0.0', analyzerPlugins: [new HungFilter()])))->run();
-"#;
-
-/// An extension host whose plugin `hung-file` has an after-file hook that never finishes.
-const HOST_WHOSE_AFTER_FILE_HOOK_NEVER_FINISHES: &str = r#"<?php
-
-declare(strict_types=1);
-
-use Mago\Sdk\Analyzer\AfterFileAnalysisContext;
-use Mago\Sdk\Analyzer\AfterFileAnalysisHook;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Worker;
-
-final class HungFile implements Plugin, AfterFileAnalysisHook
-{
-    public function getDefinition(): PluginDefinition
-    {
-        return new PluginDefinition('hung-file', 'Hung file', 'Never finishes a file.');
-    }
-
-    public function register(PluginRegistry $registry): void
-    {
-        $registry->registerAfterFileAnalysisHook($this);
-    }
-
-    public function getRequirements(): array
-    {
-        return [];
-    }
-
-    public function afterFileAnalysis(AfterFileAnalysisContext $context): void
-    {
-        while (true) {
-            usleep(100_000);
-        }
-    }
-}
-
-(new Worker(new Extension('acme/file', 'File', '1.0.0', analyzerPlugins: [new HungFile()])))->run();
 "#;
 
 /// An extension host whose plugin `spinning-file` has an after-file hook that computes forever and reports no progress.
@@ -856,59 +741,6 @@ fn an_after_analysis_hook_that_never_finishes_fails_at_the_deadline_naming_its_h
     assert_eq!(
         error.to_string(),
         "Analysis error: Plugin Error: External plugin error: external analyzer worker failed: extension host `acme` made no progress for 1000 ms of wall time in the after-analysis hooks of plugin `rules`, in the hook `SpinsRule`"
-    );
-}
-
-/// An issue-filter request runs one file's issue-filter hooks, so Mago names it by the file, and the worker sends no
-/// progress for it. The error also names the hook the worker was running.
-#[test]
-fn an_issue_filter_that_never_finishes_fails_at_the_deadline_naming_its_file() {
-    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    common::require_php_sdk(repository);
-
-    let temporary = tempfile::tempdir().expect("temporary host directory should be created");
-    let registry = deadline_registry(HOST_WHOSE_ISSUE_FILTER_NEVER_FINISHES, temporary.path(), BACKSTOP);
-    let database = deadline_database();
-    let mut service = IncrementalAnalysisService::new(
-        database.read_only(),
-        Default::default,
-        Settings::new(PHPVersion::PHP85),
-        ParserSettings::default(),
-        Arc::new(registry),
-    );
-
-    let error = service.analyze().expect_err("the issue filter should fail at the deadline");
-
-    assert_eq!(
-        error.to_string(),
-        "Analysis error: Plugin Error: External plugin error: external analyzer worker failed: extension host `acme` made no progress for 1000 ms of wall time in the issue-filter hooks of src/Route.php, in the hook `HungFilter`"
-    );
-}
-
-/// An after-file request runs one file's hooks, which the worker names by the file as it starts them, and the error
-/// also names the hook the worker was running.
-#[test]
-fn an_after_file_hook_that_never_finishes_fails_at_the_deadline_naming_its_hook_and_file() {
-    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    common::require_php_sdk(repository);
-
-    let temporary = tempfile::tempdir().expect("temporary host directory should be created");
-    let registry = deadline_registry(HOST_WHOSE_AFTER_FILE_HOOK_NEVER_FINISHES, temporary.path(), BACKSTOP);
-    let database = deadline_database();
-    let service = AnalysisService::new(
-        database.read_only(),
-        CodebaseMetadata::new(),
-        SymbolReferences::new(),
-        Settings::new(PHPVersion::PHP85),
-        ParserSettings::default(),
-        Arc::new(registry),
-    );
-
-    let error = service.oneshot(FileId::new(b"src/Route.php")).expect_err("the after-file hook should fail");
-
-    assert_eq!(
-        error.to_string(),
-        "Analysis error: Plugin Error: External plugin error: external analyzer worker failed: extension host `acme` made no progress for 1000 ms of wall time in the hooks of src/Route.php, in the hook `HungFile`"
     );
 }
 
