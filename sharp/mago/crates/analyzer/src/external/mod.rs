@@ -66,8 +66,9 @@ pub use reads::Listing;
 use reads::RecordedReads;
 use reads::ResponseReads;
 pub use reads::SessionReads;
+pub use reads::SymbolRead;
 pub use reads::change_fingerprint;
-pub use reads::symbol_answer;
+pub use reads::read_answer;
 
 mod error;
 mod lifecycle;
@@ -246,8 +247,8 @@ impl ExternalAnalysisSession {
     }
 
     /// Records what the callbacks read while Mago analyzed `file_id`, or what the before-analysis hooks read, with the
-    /// answer each listing they read got from `codebase`, the codebase they read, and the class loads their worker
-    /// reported with them.
+    /// answer each symbol and listing they read got from `codebase`, the codebase they read, and the class loads their
+    /// worker reported with them.
     fn record_reads(
         &self,
         file_id: Option<FileId>,

@@ -184,8 +184,9 @@ final class ServerProofPlugin implements Plugin, BeforeAnalysisHook, NodeAnalysi
 /**
  * An after-file hook that reads the codebase: in a file marked `reads: Class::method` it reports
  * the method's visibility, each parameter that takes on effects and whether the compiler generated
- * the method, in a file marked `lists: classes` every class name, and in a file
- * marked `compares: Class` whether the class is a `Base`. Each report counts the hook's runs in
+ * the method, in a file marked `finds: Class` whether the class exists, in a file marked
+ * `lists: classes` every class name, and in a file marked `compares: Class` whether the class is a
+ * `Base`. Each report counts the hook's runs in
  * this worker, so a test sees whether Mago ran it again.
  */
 final class ServerReadsPlugin implements Plugin, AfterFileAnalysisHook
@@ -214,11 +215,27 @@ final class ServerReadsPlugin implements Plugin, AfterFileAnalysisHook
         $listing = strpos($contents, 'lists: classes');
         $comparison = strpos($contents, 'compares: ');
         $call = strpos($contents, 'calls: ');
-        if ($read === false && $listing === false && $comparison === false && $call === false) {
+        $find = strpos($contents, 'finds: ');
+        if ($read === false && $listing === false && $comparison === false && $call === false && $find === false) {
             return;
         }
 
         ++$this->runs;
+        if ($find !== false) {
+            $start = $find + strlen('finds: ');
+            $end = $start + strcspn($contents, " \t\n\v\f\r", $start);
+            $class = substr($contents, $start, $end - $start);
+            $found = $context->codebase->getClassLike($class) === null ? 'missing' : 'found';
+            $context->report(
+                Level::Warning,
+                'find',
+                Issue::at(
+                    "Run {$this->runs}: `{$class}` is {$found}.",
+                    new SourceLocation($context->analysis->file, new Span($start, $end)),
+                ),
+            );
+        }
+
         if ($read !== false) {
             $start = $read + strlen('reads: ');
             $end = $start + strcspn($contents, " \t\n\v\f\r", $start);

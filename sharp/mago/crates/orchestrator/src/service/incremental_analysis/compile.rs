@@ -767,10 +767,11 @@ impl IncrementalAnalysisService {
     /// byte order.
     fn plugin_reads(&self) -> Vec<SymbolIdentifier> {
         let mut reads: Vec<SymbolIdentifier> =
-            super::code_reads(&self.file_states, &self.pass_reads).symbols.keys().copied().collect();
+            super::code_reads(&self.file_states, &self.pass_reads).symbols.keys().map(|read| read.symbol).collect();
         reads.sort_unstable_by(|(class, member), (other_class, other_member)| {
             (class.as_bytes(), member.as_bytes()).cmp(&(other_class.as_bytes(), other_member.as_bytes()))
         });
+        reads.dedup();
 
         reads
     }
@@ -2077,7 +2078,7 @@ impl IncrementalAnalysisService {
         let mut shared_signatures: Vec<(Read, FileId)> = extension_reads
             .symbols
             .keys()
-            .flat_map(|&(name, _)| self.with_ancestors(name))
+            .flat_map(|read| self.with_ancestors(read.symbol.0))
             .filter_map(|symbol| declared((symbol, empty_word())))
             .map(|(target, target_file, hash)| (Read { name: target.0, fingerprint: hash }, target_file))
             .collect();
