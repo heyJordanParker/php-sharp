@@ -296,11 +296,12 @@ fn a_law_s_search_travels_with_its_theorem_and_no_generated_module_holds_it() {
     assert!(search.contains("protected def «App».«Shared».«Money».«addKeepsCurrency».«$breaking»"), "{search}");
 }
 
-/// A law the fixed steps prove and a law they leave unproven end in the same runner, which imports Lean's search, and
-/// the unproven law's proof ends as it always did: here, with the case Lean's search leaves open.
+/// A law the fixed steps prove ends in one runner, which imports only the runtime library. A law they leave unproven
+/// goes on to a second runner, with Lean's search, which ends its proof as it always did: here, with the case Lean's
+/// search leaves open.
 #[cfg(unix)]
 #[test]
-fn a_law_the_fixed_steps_leave_unproven_goes_on_to_lean_s_search_in_the_same_runner() {
+fn a_law_the_fixed_steps_leave_unproven_goes_on_to_lean_s_search() {
     let purse = LAWFUL_MONEY
         .replace("Money", "Purse")
         .replace("this.amount + other.amount, this.currency", "this.amount + other.amount, other.currency");
@@ -314,17 +315,21 @@ fn a_law_the_fixed_steps_leave_unproven_goes_on_to_lean_s_search_in_the_same_run
     .unwrap();
 
     let names = |request: &[u8], text: &str| request.windows(text.len()).any(|window| window == text.as_bytes());
-    let requests: Vec<Vec<u8>> = std::fs::read_dir(lake.path().join("started"))
+    let mut requests: Vec<Vec<u8>> = std::fs::read_dir(lake.path().join("started"))
         .unwrap()
         .map(|entry| std::fs::read(entry.unwrap().path()).unwrap())
         .collect();
-    assert_eq!(requests.len(), 1, "one runner started");
-    let request = &requests[0];
-    assert!(names(request, "Sharp.Lean.Proof"), "the runner proves with Lean's search");
+    requests.sort_by_key(|request| names(request, "Sharp.Lean.Proof"));
+    assert_eq!(requests.len(), 2, "two runners started");
+    let [steps, search] = [&requests[0], &requests[1]];
+    assert!(!names(steps, "Sharp.Lean.Proof"), "the first runner imports only the runtime library");
     assert!(
-        names(request, "«App».«Shared».«Money».«addKeepsCurrency».proof")
-            && names(request, "«App».«Shared».«Purse».«addKeepsCurrency».proof")
+        names(steps, "«App».«Shared».«Money».«addKeepsCurrency».proof")
+            && names(steps, "«App».«Shared».«Purse».«addKeepsCurrency».proof")
     );
+    assert!(names(search, "Sharp.Lean.Proof"), "the second runner proves with Lean's search");
+    assert!(!names(search, "«App».«Shared».«Money».«addKeepsCurrency».proof"), "the proven law is not proved again");
+    assert!(names(search, "«App».«Shared».«Purse».«addKeepsCurrency».proof"));
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
     assert!(
         printed(&output)
