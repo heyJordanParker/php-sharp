@@ -213,7 +213,7 @@ build_engine() {
     if [[ ! -f "$file" ]]; then
       # A server error fails the lookup with curl --fail's words, so sharp/bin/network runs it again (#2063).
       # shellcheck disable=SC2016 # The program is the lookup's own, whose $1 and $status the shell must not expand.
-      found="$("$root/sharp/bin/network" bash -c 'status=$(curl --silent --location --output /dev/null --write-out "%{http_code}" "$1") || exit
+      found="$("$root/sharp/bin/network" bash -c 'status=$(curl --silent --show-error --location --output /dev/null --write-out "%{http_code}" "$1") || exit
         if [[ $status == 5?? ]]; then echo "returned error: $status" >&2; exit 1; fi
         echo "$status"' _ "$url")"
       if [[ $found == 200 ]]; then
@@ -642,7 +642,7 @@ third_party_crates() {
   if [[ ! -f $file ]]; then
     # A server error fails the lookup with curl --fail's words, so sharp/bin/network runs it again (#2063).
     # shellcheck disable=SC2016 # The program is the lookup's own, whose $1 and $status the shell must not expand.
-    found="$("$root/sharp/bin/network" bash -c 'status=$(curl --silent --location --output /dev/null --write-out "%{http_code}" "$1") || exit
+    found="$("$root/sharp/bin/network" bash -c 'status=$(curl --silent --show-error --location --output /dev/null --write-out "%{http_code}" "$1") || exit
       if [[ $status == 5?? ]]; then echo "returned error: $status" >&2; exit 1; fi
       echo "$status"' _ "$url")"
     if [[ $found == 200 ]]; then
