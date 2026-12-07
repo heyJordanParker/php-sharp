@@ -2537,18 +2537,20 @@ fn project_server(configuration: &Configuration, orchestrator: &Orchestrator<'_>
         .with_package_files(package_files))
 }
 
-/// The [`project_server`] as a scan only, with the analysis the last compile of the project left restored while every
-/// input of that compile but the source files is current, so its first scan rescans only what changed since. The
-/// compile keeps that analysis under the key of `configuration` without its extension hosts, and never writes it here.
+/// The [`project_server`] with the analysis the last compile of the project left restored while every input of that
+/// compile but the source files is current, so its first pass rechecks only what changed since: with the part of the
+/// extension hosts whose key is `hosts`, as [`hosted`] restores it, or without it. The compile keeps that analysis under
+/// the key of `configuration` without its extension hosts, and never writes it here.
 ///
 /// # Errors
 ///
 /// Returns the error of loading the project, of reading the library's codex, or of restoring the analysis.
-pub(crate) fn restored_scan_server(
+pub(crate) fn restored_server(
     configuration: &Configuration,
     orchestrator: &Orchestrator<'_>,
+    hosts: Option<&[u8]>,
 ) -> Result<Server, Error> {
-    let mut server = project_server(configuration, orchestrator)?.scan_only();
+    let mut server = project_server(configuration, orchestrator)?;
     let workspace = configuration.source.workspace.as_path();
     let root = workspace.canonicalize().map_err(|error| Error::CanonicalizingPath(workspace.to_path_buf(), error))?;
     let compiled_folder = root.join(unit::COMPILED_FOLDER);
@@ -2566,7 +2568,7 @@ pub(crate) fn restored_scan_server(
         && let Some(tree) = stored_analysis(&compiled_folder)
     {
         let store = objects(&hosts_folder_of(configuration, &root)?);
-        server.restore(&store, tree, &analysis_key(configuration, record.marker), None, &folders)?;
+        server.restore(&store, tree, &analysis_key(configuration, record.marker), hosts, &folders)?;
     }
 
     Ok(server)
@@ -4104,7 +4106,7 @@ fn configuration_hash(configuration: &Configuration) -> [u8; 16] {
 /// The key the analysis with the extension hosts of `configuration` is stored under after the [`analysis_key`] of the
 /// compile it follows: the hash of each enabled host's name, file, environment and PHP settings and of its file's code,
 /// so a changed host analyzes every file again once.
-fn hosts_key(configuration: &Configuration) -> [u8; 16] {
+pub(crate) fn hosts_key(configuration: &Configuration) -> [u8; 16] {
     let hosts: Vec<String> = configuration
         .extension_hosts
         .iter()
@@ -4709,6 +4711,11 @@ fn delete_all_but(folder: &Path, kept: &BTreeSet<PathBuf>, owned: &Path) -> Resu
     }
 
     Ok(deleted)
+}
+
+/// Whether `file` is a file of a Composer package, under `vendor/`.
+pub(crate) fn is_package_file(file: &File) -> bool {
+    package_of(&file.name).is_some()
 }
 
 /// The Composer package of the file named `name`, as `vendor/package`, or none outside `vendor/`.
