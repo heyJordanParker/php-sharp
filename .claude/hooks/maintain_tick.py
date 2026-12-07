@@ -325,6 +325,10 @@ def lanes():
         # its posted brief, as a dispatch does.
         if not done and not re.search(r"next: #\d+@\d\d:\d\d", line):
             stalled.append(f"{lane} has no next batch briefed: brief it and write `next: #<issue>@<HH:MM>, …` on its state.md line")
+        # Every lane works toward a target the report names: on 12-07 22:0xZ all three lanes read "moves no target" while
+        # each worked a speed target, since their state.md lines had lost the `target:` field.
+        if not re.search(r"\| target: [^|]+\|", line):
+            stalled.append(f"{lane} has no next batch briefed for a target: write `target: <a TARGETS name>` on its state.md line")
         # Builders run as the php-sharp-builder agent, whose definition declares ssh: enabled (SKILL.md section 4).
         if kind != "php-sharp-builder":
             stalled.append(f"{lane} runs {kind}, not php-sharp-builder")
