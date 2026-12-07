@@ -1,0 +1,6 @@
+namespace Repro;
+
+public class BareBox<out TItem>
+{
+    public BareBox(public List<TItem> entries { get; }) { }
+}

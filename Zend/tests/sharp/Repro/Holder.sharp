@@ -1,0 +1,10 @@
+namespace Repro;
+
+import Sharp.Encoding.Json;
+
+public class Holder
+{
+    public Holder(public Box<Node> nodes { get; }) { }
+
+    public static Holder parsed(string json) => Json.parse<Holder>(json).unwrap();
+}

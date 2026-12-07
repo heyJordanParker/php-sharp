@@ -18456,9 +18456,8 @@ fn a_struct_whose_fields_all_have_equality_compares_by_value() {
 /// Spec section 10: a struct can be generic, and each of its type arguments decides what its property of that type
 /// parameter does. `==` compares `Pair<int, string>` and refuses `Pair<Plan, int>`, whose `first` is a class with no
 /// `operator ==`, a `Map` keys by `Pair<int, string>`, and `parse` gives the struct with the call's type arguments. It
-/// reads a field of a type parameter only as its input holds it, so it refuses a type argument it builds first: a
-/// struct, a `Map`, a `Set` or an enum case. A plain property names its type arguments, and its own `TFirst` reads
-/// as the type argument.
+/// reads a field of a type parameter as its type argument, whatever that type builds: a struct, a `Map`, a `Set` or an
+/// enum case. A plain property names its type arguments, and its own `TFirst` reads as the type argument.
 #[test]
 fn a_generic_struct_takes_its_type_arguments_for_equality_keys_and_parse() {
     let declared = [
@@ -18472,21 +18471,11 @@ fn a_generic_struct_takes_its_type_arguments_for_equality_keys_and_parse() {
     ];
     let sharp = "namespace Demo;\n\nclass Compare\n{\n    public bool numbers(Pair<int, string> a, Pair<int, string> b) => a == b;\n\n    public bool plans(Pair<Plan, int> a, Pair<Plan, int> b) => a == b;\n\n    public int keyed(Map<Pair<int, string>, int> counts) => counts.count();\n\n    public int parsed(Map<string, Any> input) => Pair<int, string>.parse(input).unwrap().first;\n\n    public string? tried(Map<string, Any> input) => Pair<int, string>.parse(input).ok()?.second;\n\n    public int left(Pair<int, string> pair) => pair.left();\n\n    public Any spots(Map<string, Any> input) => Pair<Spot, int>.parse(input).unwrap();\n\n    public Any maps(Map<string, Any> input) => Pair<Map<string, int>, int>.parse(input).unwrap();\n\n    public Any sets(Map<string, Any> input) => Pair<List<Set<int>>, int>.parse(input).unwrap();\n\n    public Any sizes(Map<string, Any> input) => Pair<Size, int>.parse(input).unwrap();\n\n    public Any lists(Map<string, Any> input) => Pair<List<int>, string?>.parse(input).unwrap();\n}\n";
 
-    let built = |line_column: &str, argument: &str| {
-        format!(
-            "{line_column} invalid-struct `Pair.parse` can't read `first`: `{argument}` is a type argument `parse` builds, and it reads a field of a type parameter only as its input holds it. | Called here. | `parse` reads each field from a value, and that value names an enum case by its backing value."
-        )
-    };
-
     assert_eq!(each_file(issues, &declared, &PARSE_LIBRARY), vec![Vec::<String>::new(); 4]);
     assert_eq!(
         worded(("src/Demo/Compare.sharp", sharp), &[declared.as_slice(), PARSE_LIBRARY.as_slice()].concat()),
         [
             "7:64 invalid-operand `Pair` can't compare by value: `first` is a `Plan`, which declares no `operator ==`. | This is `Pair<Plan, int>`. | This is `Pair<Plan, int>`. | A struct compares by value, property by property, with each property's own `==`.".to_owned(),
-            built("17:49", "Spot"),
-            built("19:48", "Map<string, int>"),
-            built("21:48", "Set<int>"),
-            built("23:49", "Size"),
         ]
     );
 }

@@ -7,7 +7,6 @@ use mago_codex::metadata::property::PropertyMetadata;
 use mago_codex::ttype::TType;
 use mago_codex::ttype::TypeRef;
 use mago_codex::ttype::atomic::TAtomic;
-use mago_codex::ttype::atomic::array::TArray;
 use mago_codex::ttype::atomic::object::TObject;
 use mago_codex::ttype::atomic::scalar::TScalar;
 use mago_codex::ttype::get_array_parameters;
@@ -760,8 +759,7 @@ fn unreadable_part(
 }
 
 /// The part of the field `field` of the struct or class `class`, read with `type_arguments`, that `parse` can't read,
-/// with why, as [`unreadable_part`] finds it in the field's type as those type arguments give it. A field of a type
-/// parameter reads through the walk alone, so a type argument with a part `parse` builds first is refused for it.
+/// with why, as [`unreadable_part`] finds it in the field's type as those type arguments give it.
 fn unreadable_field(
     codebase: &CodebaseMetadata,
     class: &ClassLikeMetadata,
@@ -769,34 +767,8 @@ fn unreadable_field(
     field: &ParsedField<'_>,
     visiting: &mut Vec<Word>,
 ) -> Option<(TAtomic, &'static str)> {
-    let used = field.r#type.get_template_types();
-    let built = class.template_types.iter().zip(type_arguments).find_map(|((name, _), type_argument)| {
-        used.iter()
-            .any(|used| matches!(used, TAtomic::GenericParameter(parameter) if parameter.parameter_name == *name))
-            .then(|| built_part(type_argument))
-            .flatten()
-    });
-    if let Some(part) = built {
-        return Some((
-            part.clone(),
-            "is a type argument `parse` builds, and it reads a field of a type parameter only as its input holds it",
-        ));
-    }
     let localized =
         inferred_type_replacer::replace(field.r#type, &class_type_arguments(class, type_arguments), codebase);
 
     unreadable_part(codebase, &localized, visiting)
-}
-
-/// The part of `r#type` that `parse` builds before the walk checks the value: a struct or a class through its own
-/// `parse`, an enum case from its backing value, or a `Map` or a `Set` from the array plain PHP passes, also inside a
-/// `List`. The bridge writes one `parse` for a generic type, which reads a field of a type parameter through the walk
-/// alone, so it reads a type argument that holds none of them. A type argument is written, as `List<Address>`, so a
-/// `List` of it has no known elements.
-fn built_part(r#type: &TUnion) -> Option<&TAtomic> {
-    r#type.types.iter().find_map(|atomic| match atomic {
-        TAtomic::Object(_) | TAtomic::Array(TArray::Keyed(_) | TArray::Set(_)) => Some(atomic),
-        TAtomic::Array(TArray::List(list)) => built_part(&list.element_type),
-        _ => None,
-    })
 }

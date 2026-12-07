@@ -1,0 +1,9 @@
+namespace Repro;
+
+import Sharp.Key;
+
+[Key("leaf")]
+public class Leaf : Node
+{
+    public Leaf(public string name { get; }) { }
+}

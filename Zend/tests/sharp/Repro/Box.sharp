@@ -1,0 +1,11 @@
+namespace Repro;
+
+public class Box<out TItem>
+{
+    public Box(public List<TItem> entries { get; }) { }
+
+    public static Result<Box<TItem>, ParseError> parse(Any? value) => match (List<TItem>.parse(value)) {
+        Result.Ok(List<TItem> entries) => Result.Ok(new Box<TItem>(entries)),
+        Result.Err(ParseError error) => Result.Err(error),
+    };
+}
