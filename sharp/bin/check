@@ -528,8 +528,10 @@ network_retries() {
 # job: COMPLETES' bare gh api read of the pull request's commits failed run 47772417208 on "gh: Server Error (HTTP
 # 502)", the fourth job a bare read failed after #1111, #1476 and #1635 (#2063). A read is gh api with no --method or
 # with --method GET, gh run list, gh release view, list or download, gh pr view or list, gh issue list, a curl call
-# with its options to any host but localhost, docker pull and docker login. A write runs once, since a write GitHub
-# applied and then answered with a 502 would be applied twice. Each line of .github and sharp/bin that isn't a
+# with its options to any host but localhost, docker pull and docker login, and a Python urllib.request or urlopen(
+# call, which a read through sharp/bin/network can't wrap, so it is refused wherever it stands: the usage step's
+# one read of the job's record, in Python, failed SPEED's job on "HTTP Error 502: Bad Gateway" (#2112). A write runs
+# once, since a write GitHub applied and then answered with a 502 would be applied twice. Each line of .github and sharp/bin that isn't a
 # comment is read, a line continued with \ as part of the line its command starts on, and a read with no
 # sharp/bin/network before it on that line is refused. sharp/bin/network runs the reads and this file names them, so
 # neither is read, and sharp/bin/mac-runner builds the Mac runner by hand, where no workflow runs it.
@@ -561,6 +563,7 @@ network_reads() {
         if (unwrapped(logical, boundary "gh (run list|release (view|list|download)|pr (view|list)|issue list)( |$)")) read = 1
         if (unwrapped(logical, boundary "curl -") && logical !~ /localhost/) read = 1
         if (unwrapped(logical, boundary "docker (pull|login)( |$)")) read = 1
+        if (logical ~ /urllib\.request|urlopen\(/) read = 1
         if (read) print FILENAME ":" first
         logical = ""
       }'))"
