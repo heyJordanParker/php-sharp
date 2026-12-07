@@ -4713,6 +4713,11 @@ fn delete_all_but(folder: &Path, kept: &BTreeSet<PathBuf>, owned: &Path) -> Resu
     Ok(deleted)
 }
 
+/// Whether `file` is a file of a Composer package, under `vendor/`.
+pub(crate) fn is_package_file(file: &File) -> bool {
+    package_of(&file.name).is_some()
+}
+
 /// The Composer package of the file named `name`, as `vendor/package`, or none outside `vendor/`.
 fn package_of(name: &[u8]) -> Option<String> {
     let mut parts = name.strip_prefix(VENDOR)?.splitn(3, |byte| *byte == b'/');

@@ -87,6 +87,7 @@ use crate::commands::compile::Recompiled;
 use crate::commands::compile::compile_for_hosts;
 use crate::commands::compile::compile_with_hosts;
 use crate::commands::compile::hosts_key;
+use crate::commands::compile::is_package_file;
 use crate::commands::compile::release_hosts_folders;
 use crate::commands::compile::restored_server;
 use crate::commands::outcome::CommandOutcome;
@@ -373,7 +374,8 @@ impl AnalyzeCommand {
             }
             // A check of named files, staged files or standard input that reads the files as the compile reads them
             // rechecks, from the analysis the last compile left with its hosts' part, only what its files change, and
-            // keeps nothing of it, so content that is not saved never reaches the stored analysis.
+            // keeps nothing of it, so content that is not saved never reaches the stored analysis. It reports nothing in
+            // a Composer package's files, which that analysis holds as the compile's own.
             Loaded::Nothing
                 if (scope.is_some() || self.stdin_input)
                     && !self.scan_only
@@ -420,6 +422,16 @@ impl AnalyzeCommand {
                     }
                     None => server.analyze_changed()?.issues,
                 };
+                let database = server.database();
+                let issues = issues
+                    .into_iter()
+                    .filter(|issue| {
+                        !issue
+                            .primary_span()
+                            .and_then(|span| database.get_ref(&span.file_id).ok())
+                            .is_some_and(is_package_file)
+                    })
+                    .collect();
                 (server, issues)
             }
             loaded => {
