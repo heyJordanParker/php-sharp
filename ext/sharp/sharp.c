@@ -6068,10 +6068,37 @@ static sharp_type_node *sharp_class_value_read(const zend_string *value, sharp_t
 	return given && reader->at == reader->end && !reader->names ? given : NULL;
 }
 
-/* The class value of `type`, as typeof gives it: a class's name, or the text of any other type. */
+/* The engine's class of the collection `built_in`, which `typeof(List)`, `typeof(Map)` and `typeof(Set)` hold, or NULL
+ * for a type that is no collection. */
+static const char *sharp_collection_class(sharp_built_in built_in)
+{
+	switch (built_in) {
+		case SHARP_BUILT_IN_LIST: return "Sharp\\List";
+		case SHARP_BUILT_IN_MAP: return "Sharp\\Map";
+		case SHARP_BUILT_IN_SET: return "Sharp\\Set";
+		default: return NULL;
+	}
+}
+
+/* sharp_collection_class's names of List, Map and Set, interned at module startup. */
+static zend_string *sharp_collection_classes[3];
+
+/* The class value of `type`, as typeof gives it: a class's name, the engine's class of a collection written without
+ * type arguments, or the text of any other type. */
 static zend_string *sharp_type_class_value(const sharp_type *type)
 {
-	return type->class_name ? type->class_name : type->text;
+	if (type->class_name) {
+		return type->class_name;
+	}
+	if (type->kind == SHARP_TYPE_NAMED && !type->count) {
+		switch (type->built_in) {
+			case SHARP_BUILT_IN_LIST: return sharp_collection_classes[0];
+			case SHARP_BUILT_IN_MAP: return sharp_collection_classes[1];
+			case SHARP_BUILT_IN_SET: return sharp_collection_classes[2];
+			default: break;
+		}
+	}
+	return type->text;
 }
 
 static int sharp_text_compare(const void *left, const void *right)
@@ -8965,12 +8992,11 @@ ZEND_FUNCTION(Sharp_Internal_genericDefinition)
 	}
 	/* `typeof(List)`, `typeof(Map)` and `typeof(Set)` hold the engine's class of the collection, so the definition of
 	 * a collection type is that class value, which `==` finds equal to theirs. */
-	switch (type->built_in) {
-		case SHARP_BUILT_IN_LIST: RETURN_STRING("Sharp\\List");
-		case SHARP_BUILT_IN_MAP: RETURN_STRING("Sharp\\Map");
-		case SHARP_BUILT_IN_SET: RETURN_STRING("Sharp\\Set");
-		default: RETURN_STRINGL(ZSTR_VAL(type->text), strcspn(ZSTR_VAL(type->text), "<"));
+	const char *collection = sharp_collection_class(type->built_in);
+	if (collection) {
+		RETURN_STRING(collection);
 	}
+	RETURN_STRINGL(ZSTR_VAL(type->text), strcspn(ZSTR_VAL(type->text), "<"));
 }
 
 /* Appends the type parameters of the built-in type `type`, a SHARP_TYPE_NAMED, as sharp_class_parameters spells a
@@ -11947,11 +11973,26 @@ bool sharp_type_list_holds(const sharp_type *list, zval *value, bool binds)
 		return false;
 	}
 	ZVAL_DEREF(value);
-	if (!binds || Z_TYPE_P(value) != IS_ARRAY) {
+	if (!binds) {
 		return true;
 	}
 
 	const sharp_type *holding = sharp_type_holding(type, value);
+	/* A string a `Class<T>` test binds is the class value typeof gives the type it names, spec section 25. */
+	if (Z_TYPE_P(value) == IS_STRING && holding->kind == SHARP_TYPE_NAMED && holding->built_in == SHARP_BUILT_IN_CLASS) {
+		const sharp_type *named = sharp_class_value_of(Z_STR_P(value));
+		if (!named) {
+			return false;
+		}
+		zend_string *class_value = zend_string_copy(sharp_type_class_value(named));
+		zval_ptr_dtor(value);
+		ZVAL_STR(value, class_value);
+		return true;
+	}
+	if (Z_TYPE_P(value) != IS_ARRAY) {
+		return true;
+	}
+
 	zval plan, crossed;
 	sharp_type_plan(&plan, holding);
 	if (Z_TYPE(plan) == IS_NULL) {
@@ -20725,6 +20766,11 @@ static PHP_MINIT_FUNCTION(sharp)
 {
 	REGISTER_INI_ENTRIES();
 	sharp_container_dispose.function_name = zend_string_init_interned(ZEND_STRL("Sharp\\Container::dispose"), true);
+	const sharp_built_in collections[] = {SHARP_BUILT_IN_LIST, SHARP_BUILT_IN_MAP, SHARP_BUILT_IN_SET};
+	for (size_t i = 0; i < 3; i++) {
+		const char *name = sharp_collection_class(collections[i]);
+		sharp_collection_classes[i] = zend_string_init_interned(name, strlen(name), true);
+	}
 	sharp_ce_sequence = register_class_Sharp_Internal_Sequence(zend_ce_aggregate);
 	sharp_ce_sequence->create_object = sharp_sequence_create;
 	sharp_ce_sequence->get_iterator = sharp_sequence_get_iterator;

@@ -17,6 +17,7 @@ public class TypeTests
         Any? integer = typeof(int);
         Any? boxed = typeof(Box<Order>);
         Any? dotted = "TypeTests.RushOrder";
+        Set<Class<Order>> rushes = [typeof(RushOrder)];
         return [
             pair is int|[int, string],
             triple is int|[int, string],
@@ -51,6 +52,10 @@ public class TypeTests
             boxed is Class<Object>,
             dotted is Class<Order>,
             match (dotted) { Class<Order> type => new (type)() is RushOrder, default => false },
+            match (dotted) { Class<Order> type => type == typeof(RushOrder), default => false },
+            (dotted as Class<Order>) == typeof(RushOrder),
+            match (dotted) { Class<Order> type => rushes.contains(type), default => false },
+            typeof(Shelf).methods()[0].parameters()[0].type == typeof(List),
             pair is [int, string]|int,
             swapped is [int, string]|int,
             pair is [int, string] p && p[1] == "a",
