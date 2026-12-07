@@ -1937,7 +1937,12 @@ impl IncrementalAnalysisService {
                 .autoloader
                 .as_ref()
                 .map(|autoloader| {
-                    autoloader.read(&autoloader.path_of(&served.name), folders, |id| self.database.get(&id).ok(), recorded)
+                    autoloader.read(
+                        &autoloader.path_of(&served.name),
+                        folders,
+                        |id| self.database.get(&id).ok(),
+                        recorded,
+                    )
                 })
                 .transpose()?
                 .flatten()
@@ -2086,7 +2091,12 @@ impl IncrementalAnalysisService {
                 .autoloader
                 .as_ref()
                 .map(|autoloader| {
-                    autoloader.read(&autoloader.path_of(&entry.name), folders, |id| self.database.get(&id).ok(), recorded)
+                    autoloader.read(
+                        &autoloader.path_of(&entry.name),
+                        folders,
+                        |id| self.database.get(&id).ok(),
+                        recorded,
+                    )
                 })
                 .transpose()?
                 .flatten()

@@ -3791,7 +3791,7 @@ impl Record {
             }
         }
         if let Some(baseline) = &configuration.analyzer.baseline {
-            inputs.push(stamp(baseline.as_os_str().as_encoded_bytes())?);
+            inputs.push(stamp(&File::logical_name(&configuration.source.workspace, baseline))?);
         }
 
         Some(Self {
@@ -4125,12 +4125,22 @@ struct Found(Status, Option<String>);
 
 /// The hash of the settings of `configuration` that change what a compile writes: the PHP version, the sources, and the
 /// parser's and the analyzer's settings, from their debug form, which holds every field, the ones serde skips included,
-/// as the deprecated `perform-heuristic-checks`. The extension hosts, the threads, the stack size, the version checks,
+/// as the deprecated `perform-heuristic-checks`. The hash holds no path of the project's own folder, so a copy of the
+/// project shares its compile: the sources' workspace is left empty, and the baseline is its path below the workspace,
+/// or its absolute path when it lies outside it. The baseline's bytes are an input of the record, so its content stays
+/// checked. The extension hosts, the threads, the stack size, the version checks,
 /// the linter's, the formatter's and the guard's settings, the editor URL, the configuration file and the command-line
 /// flags change nothing a compile writes, since every compile lowers from the analysis without the hosts, and the hosts'
 /// analysis after it only reports, so runs that differ only there share one compile. [`hosts_key`] keys the hosts'.
 fn configuration_hash(configuration: &Configuration) -> [u8; 16] {
     let Configuration { php_version, source, parser, analyzer, .. } = configuration;
+    let mut analyzer = analyzer.clone();
+    analyzer.baseline = analyzer.baseline.map(|baseline| match baseline.strip_prefix(&source.workspace) {
+        Ok(below) => below.to_path_buf(),
+        Err(_) => baseline,
+    });
+    let mut source = source.clone();
+    source.workspace = PathBuf::new();
 
     unit::source_hash(format!("{php_version:?}{source:?}{parser:?}{analyzer:?}").as_bytes())
 }

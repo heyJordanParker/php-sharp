@@ -4134,6 +4134,12 @@ fn a_compile_with_nothing_to_do_writes_nothing_and_prints_what_the_last_compile_
 #[test]
 fn a_project_copied_with_its_sharp_folder_has_nothing_to_do_in_its_new_folder() {
     let directory = project(ORDER, MONEY);
+    write(directory.path(), "baseline.toml", "variant = \"loose\"\nissues = []\n");
+    write(
+        directory.path(),
+        "mago.toml",
+        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[analyzer]\nbaseline = \"baseline.toml\"\n",
+    );
     let counting = |root: &Path| {
         process::output(command(root, "never").env("MAGO_LOG", "debug").env("MAGO_REPORTING_FORMAT", "emacs")).unwrap()
     };
@@ -4145,7 +4151,8 @@ fn a_project_copied_with_its_sharp_folder_has_nothing_to_do_in_its_new_folder() 
     assert_ne!(phases(&full), 0, "the first compile runs its phases");
     let written = compiled_bytes(directory.path(), "app/Order.sharp");
     let copy = tempfile::tempdir().unwrap();
-    let copied = process::output(Command::new("cp").arg("-a").arg(directory.path().join(".")).arg(copy.path())).unwrap();
+    let copied =
+        process::output(Command::new("cp").arg("-a").arg(directory.path().join(".")).arg(copy.path())).unwrap();
     assert!(copied.status.success(), "{}", printed(&copied));
     drop(directory);
 
