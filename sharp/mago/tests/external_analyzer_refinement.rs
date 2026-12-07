@@ -706,3 +706,78 @@ fn a_sharp_caller_of_a_chain_of_returns_taken_from_bodies_names_every_file_and_c
         assert!(inputs.contains(&file.to_string()), "a cycle of body returns: {file} in {inputs:?}");
     }
 }
+
+/// What a compile of `incremental` into a folder whose last compile kept `last` and wrote `previous` gives: the bytes
+/// of each file it accepted, by name, the record it keeps, and each path it stamped.
+fn compiled_keeping(
+    incremental: &mut IncrementalAnalysisService,
+    last: CompiledFiles,
+    previous: &BTreeMap<FileId, Vec<u8>>,
+) -> (BTreeMap<FileId, Vec<u8>>, CompiledFiles, Vec<String>) {
+    let inputs = std::sync::Mutex::new(Vec::new());
+    let ((compiled, kept), _) = incremental
+        .compile(
+            Folder {
+                last,
+                compiled: &|file| Ok(previous.get(&file.id).cloned()),
+                intact: &mut |_| false,
+                write: &|_, bytes| bytes,
+            },
+            None,
+            |path| {
+                inputs.lock().unwrap().push(String::from_utf8_lossy(path).into_owned());
+                Ok(None)
+            },
+            |_, _, _| Ok(Default::default()),
+            &Library::default(),
+            |issues| issues,
+        )
+        .expect("the compile runs");
+    let compiled = compiled
+        .into_iter()
+        .map(|(file_id, compilation)| match compilation {
+            Compilation::Accepted(bytes) => (file_id, bytes),
+            other => panic!("{file_id:?} is not accepted: {other:?}"),
+        })
+        .collect();
+    let kept = CompiledFiles::decode(&kept.encode([7; 16], [0; 16]).expect("the record encodes"), [7; 16], [0; 16]);
+
+    (compiled, kept, inputs.into_inner().unwrap())
+}
+
+/// `src/SharpConsumer.sharp` reads the return `Relay::make` takes from its body, which reads the return
+/// `Factory::make` takes from its own. An edit to the consumer alone lowers it again and analyzes neither class again,
+/// and its inputs still name the factory's file two bodies away.
+#[test]
+fn a_body_read_two_files_away_is_an_input_of_a_kept_file_s_reader() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+
+    let consumer = "namespace Proof;\n\nimport Proof.Relay as ProofRelay;\n\nextern ProofRelay uses none;\n\npublic class SharpConsumer\n{\n    public Any unwrap(Relay source)\n    {\n        return source.make();\n    }\n}\n";
+    let (mut database, _) = factory_database("special");
+    database.add(File::new(
+        Cow::Borrowed(b"src/Relay.php"),
+        FileType::Host,
+        None,
+        Cow::Owned(relay("Relay", "Factory").into_bytes()),
+    ));
+    let consumer_id = database.add(File::new(
+        Cow::Borrowed(b"src/SharpConsumer.sharp"),
+        FileType::Host,
+        None,
+        Cow::Borrowed(consumer.as_bytes()),
+    ));
+    let mut incremental = service(&database, registry(repository));
+    incremental.analyze().expect("the analysis runs");
+    let (before, last, _) = compiled_keeping(&mut incremental, CompiledFiles::default(), &BTreeMap::new());
+
+    database.update(consumer_id, Cow::Owned(format!("{consumer}\n").into_bytes()));
+    incremental.update_database(database.read_only());
+    incremental.analyze_incremental(Some(&[consumer_id])).expect("the analysis of the edit runs");
+    let (after, _, inputs) = compiled_keeping(&mut incremental, last, &before);
+
+    assert_ne!(before[&consumer_id], after[&consumer_id], "the edit lowers the consumer again");
+    for file in ["src/Factory.php", "src/Relay.php"] {
+        assert!(inputs.contains(&file.to_string()), "{file} in {inputs:?}");
+    }
+}

@@ -3727,8 +3727,8 @@ fn compile_reports_a_link_to_a_file_outside_the_project_and_writes_no_compiled_f
     );
 }
 
-/// A generation lists every input its compiled files record, once each, so the engine checks them at a process's first
-/// load without opening a compiled file.
+/// A generation lists the inputs every file reads first, `composer.lock` among them, then every input its compiled files
+/// record, once each, so the engine checks them at a process's first load without opening a compiled file.
 #[test]
 fn compile_lists_each_input_of_the_generation_s_compiled_files_once() {
     let directory = project(ORDER, MONEY);
@@ -3736,18 +3736,21 @@ fn compile_lists_each_input_of_the_generation_s_compiled_files_once() {
     compile_succeeds(root);
 
     let listed = generation_file(&newest_generation(root).join(GENERATION_INPUTS)).unwrap();
-    let (_, listed) = generation_header(&listed).unwrap();
+    let (header, listed) = generation_header(&listed).unwrap();
+    let (every_file, own) = listed.split_at(header.every_file_count as usize);
     let mut recorded: Vec<Input> = ["app/Order.sharp", MONEY_PATH]
         .into_iter()
         .flat_map(|name| inputs(&generation_file(&compiled(root, name)).unwrap()).unwrap())
+        .filter(|input| !every_file.contains(input))
         .collect();
+    assert!(every_file.iter().any(|input| input.path == b"composer.lock"), "{every_file:?}");
     assert!(recorded.iter().any(|input| input.path == b"app/Order.sharp"), "{recorded:?}");
     recorded.sort_by(|a, b| a.path.cmp(&b.path).then(a.hash.cmp(&b.hash)));
     recorded.dedup();
-    let mut sorted = listed.clone();
+    let mut sorted = own.to_vec();
     sorted.sort_by(|a, b| a.path.cmp(&b.path).then(a.hash.cmp(&b.hash)));
     sorted.dedup();
-    assert_eq!(sorted.len(), listed.len(), "each input is listed once");
+    assert_eq!(sorted.len(), own.len(), "each input is listed once");
     assert_eq!(sorted, recorded, "the list holds every input of both compiled files, and nothing else");
 }
 
