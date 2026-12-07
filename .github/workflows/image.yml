@@ -220,6 +220,44 @@ jobs:
         run: |
           # shellcheck disable=SC2086 # EXTENSIONS and DEV_EXTENSIONS are lists of extensions.
           docker run --rm --volume "$PWD:/src" --workdir /src "$IMAGE" php sharp/bin/php-extensions $EXTENSIONS $DEV_EXTENSIONS
+      # php-http can't start its engine without a compiled project, so these two steps read what the dynamic loader
+      # resolves: each symbol a shared extension needs from the engine that the image's php defines, php-http defines too (#2120).
+      - name: Check that php-http defines each engine symbol the image's shared extensions need
+        env:
+          IMAGE: ghcr.io/heyjordanparker/php-sharp@${{ steps.build.outputs.digest }}
+        run: |
+          docker run --rm -i "$IMAGE" sh -s <<'SCRIPT'
+          status=0
+          extension_dir=$(php -r 'echo ini_get("extension_dir");')
+          nm -D --defined-only /usr/local/bin/php | awk 'NF == 3 { print $3 }' | sort -u > /tmp/php-defined
+          nm -D --defined-only /usr/local/bin/php-http | awk 'NF == 3 { print $3 }' | sort -u > /tmp/php-http-defined
+          for extension in "$extension_dir"/*.so; do
+            nm -D --undefined-only "$extension" | awk 'NF == 2 { print $2 }' | sort -u | comm -12 - /tmp/php-defined | comm -23 - /tmp/php-http-defined > /tmp/missing
+            while read -r symbol; do
+              echo "::error::php-http defines no $symbol, which $(basename "$extension") needs"
+              status=1
+            done < /tmp/missing
+          done
+          exit $status
+          SCRIPT
+      - name: Check that the -dev image's php-http defines each engine symbol its shared extensions need
+        env:
+          IMAGE: ghcr.io/heyjordanparker/php-sharp@${{ steps.dev.outputs.digest }}
+        run: |
+          docker run --rm -i "$IMAGE" sh -s <<'SCRIPT'
+          status=0
+          extension_dir=$(php -r 'echo ini_get("extension_dir");')
+          nm -D --defined-only /usr/local/bin/php | awk 'NF == 3 { print $3 }' | sort -u > /tmp/php-defined
+          nm -D --defined-only /usr/local/bin/php-http | awk 'NF == 3 { print $3 }' | sort -u > /tmp/php-http-defined
+          for extension in "$extension_dir"/*.so; do
+            nm -D --undefined-only "$extension" | awk 'NF == 2 { print $2 }' | sort -u | comm -12 - /tmp/php-defined | comm -23 - /tmp/php-http-defined > /tmp/missing
+            while read -r symbol; do
+              echo "::error::php-http defines no $symbol, which $(basename "$extension") needs"
+              status=1
+            done < /tmp/missing
+          done
+          exit $status
+          SCRIPT
       # Each file is named by its image's digest and holds the commit the image was built from. release.yml's PUBLISH
       # reads them from the green staging run of the commit it releases.
       - name: Keep the digests for PUBLISH
