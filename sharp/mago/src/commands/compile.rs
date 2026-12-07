@@ -2283,6 +2283,11 @@ fn status_path(path: &Path) -> &Path {
     generation_of(path).unwrap_or(path)
 }
 
+/// The status of the file at `path`, read with `filesystems`, or none when it can't be read.
+fn status_of(path: &Path, filesystems: &mut Filesystems) -> Option<Status> {
+    std::fs::metadata(path).ok().map(|metadata| Status::of(path, &metadata, filesystems))
+}
+
 /// The bytes of the file at `path`, an output of a compile: read through its generation's ref when it is a file of one,
 /// or else from the disk, or none when it can't be read.
 fn read_output(path: &Path) -> Option<Vec<u8>> {
@@ -3668,7 +3673,7 @@ struct Record {
     /// Whether each filesystem's change time records writes, for the outputs' statuses.
     #[serde(skip)]
     filesystems: Filesystems,
-    /// The status of each [`status_path`] an output's status was taken from, by its bytes, or none when it had none.
+    /// The status of the ref of each generation an output is a file of, by the ref's bytes, or none when it had none.
     #[serde(skip)]
     statuses: HashMap<Vec<u8>, Option<Status>>,
 }
@@ -3785,17 +3790,19 @@ impl Record {
     /// Keeps the file at `path`, which the compile wrote or kept with bytes whose [`unit::source_hash`] is `hash`, as an
     /// output with its status now.
     fn output(&mut self, path: &Path, hash: [u8; 16]) {
-        let on_disk = status_path(path);
-        let key = on_disk.as_os_str().as_encoded_bytes();
-        let status = match self.statuses.get(key) {
-            Some(status) => *status,
-            None => {
-                let status = std::fs::metadata(on_disk)
-                    .ok()
-                    .map(|metadata| Status::of(on_disk, &metadata, &mut self.filesystems));
-                self.statuses.insert(key.to_vec(), status);
-                status
+        let status = match generation_of(path) {
+            Some(generation) => {
+                let key = generation.as_os_str().as_encoded_bytes();
+                match self.statuses.get(key) {
+                    Some(status) => *status,
+                    None => {
+                        let status = status_of(generation, &mut self.filesystems);
+                        self.statuses.insert(key.to_vec(), status);
+                        status
+                    }
+                }
             }
+            None => status_of(path, &mut self.filesystems),
         };
         match status {
             Some(status) => {
