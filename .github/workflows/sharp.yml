@@ -469,9 +469,11 @@ jobs:
     needs: [CHANGES, BUILD_MAGO_ENGINE]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    # contents: write publishes the third-party crates' package the test-run build makes, as sharp/bin/build-mago
+    # explains.
     permissions:
       actions: write
-      contents: read
+      contents: write
     steps:
       # As CHANGES' checkout explains. The checks read the sharp/mago workspace, whose tests include sharp/composer's
       # library and a benchmark/laws program, and the standard library's analysis reads sharp/composer and sharp/harness.
@@ -535,9 +537,12 @@ jobs:
       # cargo hakari's check of the workspace-hack crate, the PHP SDK's tests, the fuzz crate's Cargo.lock, no
       # file watcher in the bridge, the PHP SDK's generated NodeKind and rustfmt, then the test-run mago, which
       # analyzes the standard library and formats, lints and analyzes the Composer code, with the issues as annotations.
-      # sharp/bin/build-mago --test-run builds that mago, linking BUILD_MAGO_ENGINE's engine.
+      # sharp/bin/build-mago --test-run builds that mago, linking BUILD_MAGO_ENGINE's engine, on the third-party crates'
+      # package, which a staging run publishes when it built it (#2041).
       - name: Mago's checks, and the test-run mago
         env:
+          GH_TOKEN: ${{ github.token }}
+          MAGO_DEPS_PUBLISH: ${{ github.event_name == 'push' && '1' || '' }}
           MAGO_ENGINE: ${{ github.workspace }}/sharp/build/linux-x86_64-engine/install
           MAGO_REPORTING_FORMAT: github
         run: sharp/bin/check mago-checks
