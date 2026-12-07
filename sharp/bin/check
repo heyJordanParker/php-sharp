@@ -479,6 +479,16 @@ network_retries() {
     echo "sharp/bin/network printed '$printed' after $(< "$tries") tries of a command gh's HTTP 502 failed once, not 'try 2' after 2." >&2
     return 1
   fi
+  # curl's own failures: a server's error under --fail, and a stall under --speed-limit (#2063).
+  local error
+  for error in 'curl: (56) The requested URL returned error: 502' 'curl: (28) Operation too slow. Less than 1000000 bytes/sec transferred the last 10 seconds'; do
+    echo 0 > "$tries"
+    printed="$("$root/sharp/bin/network" bash -c "$command" _ "$tries" 1 "$error" 1 2> /dev/null)" || true
+    if [[ $printed != 'try 2' || $(< "$tries") != 2 ]]; then
+      echo "sharp/bin/network printed '$printed' after $(< "$tries") tries of a command '$error' failed once, not 'try 2' after 2." >&2
+      return 1
+    fi
+  done
   # The login of PACKAGES on run 46834070055, whose connection ghcr.io closed before it answered.
   local login='Error response from daemon: Get "https://ghcr.io/v2/": Get "https://ghcr.io/token?account=heyJordanParker&client_id=docker&offline_token=true&service=ghcr.io": EOF'
   echo 0 > "$tries"
@@ -502,6 +512,49 @@ network_retries() {
     echo "sharp/bin/network exited $status after $(< "$tries") tries of a command the network failed every time, not 4 after 3." >&2
     return 1
   fi
+}
+# Every network read CI runs goes through sharp/bin/network, so one HTTP 502, timeout or reset connection never fails a
+# job: COMPLETES' bare gh api read of the pull request's commits failed run 47772417208 on "gh: Server Error (HTTP
+# 502)", the fourth job a bare read failed after #1111, #1476 and #1635 (#2063). A read is gh api with no --method or
+# with --method GET, gh run list, gh release view, list or download, gh pr view or list, gh issue list, a curl call
+# with its options to any host but localhost, docker pull and docker login. A write runs once, since a write GitHub
+# applied and then answered with a 502 would be applied twice. Each line of .github and sharp/bin that isn't a
+# comment is read, a line continued with \ as part of the line its command starts on, and a read with no
+# sharp/bin/network before it on that line is refused. sharp/bin/network runs the reads and this file names them, so
+# neither is read, and sharp/bin/mac-runner builds the Mac runner by hand, where no workflow runs it.
+network_reads() {
+  local refused line
+  # shellcheck disable=SC2016 # The program is awk's own, whose $0 the shell must not expand.
+  refused="$(git -C "$root" ls-files -- .github sharp/bin | grep -vxE 'sharp/bin/(network|check|mac-runner)' \
+    | (cd "$root" && xargs awk '
+      function unwrapped(text, pattern, at) {
+        at = match(text, pattern)
+        if (at == 0) return 0
+        wrapper = index(text, "sharp/bin/network")
+        return wrapper == 0 || wrapper > at
+      }
+      FNR == 1 { logical = ""; first = 0 }
+      {
+        line = $0
+        if (logical == "") {
+          if (line ~ /^[[:space:]]*(#|\/\/)/) next
+          first = FNR
+        }
+        if (line ~ /\\$/) { logical = logical substr(line, 1, length(line) - 1) " "; next }
+        logical = logical line
+        boundary = "(^|[^[:alnum:]_/.-])"
+        read = 0
+        if (unwrapped(logical, boundary "gh api( |$)") && logical !~ /--method[ =](POST|PATCH|PUT|DELETE)/) read = 1
+        if (unwrapped(logical, boundary "gh (run list|release (view|list|download)|pr (view|list)|issue list)( |$)")) read = 1
+        if (unwrapped(logical, boundary "curl -") && logical !~ /localhost/) read = 1
+        if (unwrapped(logical, boundary "docker (pull|login)( |$)")) read = 1
+        if (read) print FILENAME ":" first
+        logical = ""
+      }'))"
+  for line in $refused; do
+    echo "$line reads the network without sharp/bin/network. Run the read as sharp/bin/network <command>, which tries it 3 times." >&2
+  done
+  [[ -z $refused ]]
 }
 # sharp/bin/release-notes writes a release's notes from the ## Changelog sections of its pull requests, and with no
 # entry prints its empty case, which queue.yml reads as no release to start (#1125). Each folder under
@@ -575,6 +628,7 @@ gate_workflows() {
   step lint_workflows
   step queue_lost_runner
   step network_retries
+  step network_reads
   step release_notes
   step test_parts
   step declared_test_parts

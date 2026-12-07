@@ -631,7 +631,7 @@ jobs:
           NOTES: ${{ runner.temp }}/release-notes.md
         run: |
           tag="v$VERSION"
-          if ! release=$(gh release view "$tag" --json isDraft,targetCommitish \
+          if ! release=$(sharp/bin/network gh release view "$tag" --json isDraft,targetCommitish \
             --jq '[.isDraft, .targetCommitish] | @tsv' 2> view-error.txt); then
             grep -q "release not found" view-error.txt || { cat view-error.txt >&2; exit 1; }
             release=''
@@ -649,7 +649,8 @@ jobs:
           if [[ -z $release ]]; then
             gh release create "$tag" --draft --target "$GITHUB_SHA" --title "$tag" --notes-file "$NOTES"
           fi
-          gh release view "$tag" --json assets --jq '.assets[] | [.name, .size, .state] | @tsv' > draft-assets.tsv
+          sharp/bin/network gh release view "$tag" --json assets --jq '.assets[] | [.name, .size, .state] | @tsv' \
+            > draft-assets.tsv
           while IFS= read -r asset; do
             size=$(($(wc -c < "assets/$asset")))
             printf '%s\t%s\n' "$asset" "$size" >> expected-sizes.tsv
@@ -663,8 +664,8 @@ jobs:
             fi
             gh release upload "$tag" "assets/$asset"
           done < expected-assets.txt
-          gh release view "$tag" --json assets --jq '.assets[] | select(.state == "uploaded") | [.name, .size] | @tsv' \
-            | sort > released-sizes.tsv
+          sharp/bin/network gh release view "$tag" --json assets \
+            --jq '.assets[] | select(.state == "uploaded") | [.name, .size] | @tsv' | sort > released-sizes.tsv
           sort -o expected-sizes.tsv expected-sizes.tsv
           diff -u expected-sizes.tsv released-sizes.tsv || {
             echo "::error::Draft release $tag holds different assets or sizes than expected, so it stays a draft."
@@ -731,7 +732,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           published="$RUNNER_TEMP/published"
-          gh release download "v$VERSION" --dir "$published"
+          sharp/bin/network gh release download "v$VERSION" --dir "$published"
           if ! (cd "$published" && sha256sum --check --strict "mago-$VERSION-sha256sums.txt"); then
             echo "::error::An asset of release v$VERSION has a SHA-256 other than its sums file names, so no Composer tag is pushed."
             exit 1
@@ -1118,7 +1119,7 @@ jobs:
         run: |
           since=$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%SZ)
           for file in sharp.yml fuzz.yml base-images.yml; do
-            started=$(gh run list --workflow "$file" --event workflow_dispatch --branch master --limit 1 \
+            started=$(sharp/bin/network gh run list --workflow "$file" --event workflow_dispatch --branch master --limit 1 \
               --json startedAt --jq '.[0].startedAt // ""')
             if [[ -z $started || $started < "$since" ]]; then
               echo "$file's newest dispatch on master started ${started:-never}, so it runs on this release."

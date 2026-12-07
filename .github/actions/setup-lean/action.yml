@@ -17,19 +17,11 @@ runs:
         if command -v elan > /dev/null && lake +"$toolchain" --version && lean +"$toolchain" --version; then
           exit 0
         fi
-        for attempt in 1 2 3; do
-          # elan-init only sets the default toolchain, so the toolchain install is what downloads Lean.
-          if curl -sSfL https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --no-modify-path --default-toolchain "$toolchain"; then
-            if elan toolchain install "$toolchain" && lake +"$toolchain" --version && lean +"$toolchain" --version; then
-              exit 0
-            fi
-            # A failed download can leave a toolchain elan calls installed although its lake cannot run.
-            elan toolchain uninstall "$toolchain"
-          fi
-          if [[ $attempt != 3 ]]; then
-            echo "Retrying the Lean install in $((attempt * 15)) seconds (retry $attempt of 2)" >&2
-            sleep $((attempt * 15))
-          fi
-        done
-        echo "::error::Lean $toolchain did not install and run after 3 attempts. The output above names the cause."
-        exit 1
+        # Each download runs through sharp/bin/network, which runs it again when the network fails it (#2063).
+        installer="$RUNNER_TEMP/elan-init.sh"
+        sharp/bin/network curl -sSfL https://elan.lean-lang.org/elan-init.sh -o "$installer"
+        sh "$installer" -y --no-modify-path --default-toolchain "$toolchain"
+        # elan-init only sets the default toolchain, so the toolchain install is what downloads Lean.
+        sharp/bin/network elan toolchain install "$toolchain"
+        lake +"$toolchain" --version
+        lean +"$toolchain" --version

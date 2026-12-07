@@ -211,10 +211,14 @@ build_engine() {
     local file="$deps/packages/$package.tar.gz"
     local url="https://github.com/$repository/releases/download/$package/$package.tar.gz"
     if [[ ! -f "$file" ]]; then
-      found="$(curl --silent --location --output /dev/null --write-out '%{http_code}' --retry 3 "$url")"
+      # A server error fails the lookup with curl --fail's words, so sharp/bin/network runs it again (#2063).
+      # shellcheck disable=SC2016 # The program is the lookup's own, whose $1 and $status the shell must not expand.
+      found="$("$root/sharp/bin/network" bash -c 'status=$(curl --silent --location --output /dev/null --write-out "%{http_code}" "$1") || exit
+        if [[ $status == 5?? ]]; then echo "returned error: $status" >&2; exit 1; fi
+        echo "$status"' _ "$url")"
       if [[ $found == 200 ]]; then
         mkdir -p "$deps/packages"
-        curl --fail --silent --show-error --location --retry 3 --output "$file.part.$$" "$url"
+        "$root/sharp/bin/network" curl --fail --silent --show-error --location --output "$file.part.$$" "$url"
         mv "$file.part.$$" "$file"
       elif [[ $found != 404 ]]; then
         echo "$url answered HTTP $found, so $name $version's package can't be read" >&2
@@ -243,7 +247,8 @@ build_engine() {
     if [[ -n ${MAGO_DEPS_PUBLISH:-} ]] \
       && ! gh release create "$package" "$file" --repo "$repository" --prerelease --latest=false --title "$package" \
         --notes "$name $version, built by sharp/bin/build-mago for $built_for." \
-      && ! gh release view "$package" --repo "$repository" --json assets --jq '.assets[].name' | grep -qx "$package.tar.gz"
+      && ! "$root/sharp/bin/network" gh release view "$package" --repo "$repository" --json assets \
+        --jq '.assets[].name' | grep -qx "$package.tar.gz"
     then
       echo "$package couldn't be published" >&2
       exit 1
@@ -629,10 +634,14 @@ third_party_crates() {
   local url="https://github.com/$repository/releases/download/$package/$package.tar.zst"
   local found=''
   if [[ ! -f $file ]]; then
-    found="$(curl --silent --location --output /dev/null --write-out '%{http_code}' --retry 3 "$url")"
+    # A server error fails the lookup with curl --fail's words, so sharp/bin/network runs it again (#2063).
+    # shellcheck disable=SC2016 # The program is the lookup's own, whose $1 and $status the shell must not expand.
+    found="$("$root/sharp/bin/network" bash -c 'status=$(curl --silent --location --output /dev/null --write-out "%{http_code}" "$1") || exit
+      if [[ $status == 5?? ]]; then echo "returned error: $status" >&2; exit 1; fi
+      echo "$status"' _ "$url")"
     if [[ $found == 200 ]]; then
       mkdir -p "$target/packages"
-      curl --fail --silent --show-error --location --retry 3 --output "$file.part.$$" "$url"
+      "$root/sharp/bin/network" curl --fail --silent --show-error --location --output "$file.part.$$" "$url"
       mv "$file.part.$$" "$file"
     elif [[ $found != 404 ]]; then
       echo "$url answered HTTP $found, so the third-party crates' package can't be read" >&2
@@ -673,7 +682,8 @@ third_party_crates() {
     if [[ -n ${MAGO_DEPS_PUBLISH:-} ]] \
       && ! gh release create "$package" "$file" --repo "$repository" --prerelease --latest=false --title "$package" \
         --notes "The third-party crates of cargo ${command[*]}, built by sharp/bin/build-mago for $built_for." \
-      && ! gh release view "$package" --repo "$repository" --json assets --jq '.assets[].name' | grep -qx "$package.tar.zst"
+      && ! "$root/sharp/bin/network" gh release view "$package" --repo "$repository" --json assets \
+        --jq '.assets[].name' | grep -qx "$package.tar.zst"
     then
       echo "$package couldn't be published" >&2
       exit 1
