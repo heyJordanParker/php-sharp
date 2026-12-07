@@ -46,7 +46,7 @@ runs:
         TOKEN: ${{ github.token }}
       run: |
         repository=${IMAGE%:*}
-        status=$(curl --silent --head --output /dev/null --write-out '%{http_code}' \
+        status=$(sharp/bin/network curl --silent --head --output /dev/null --write-out '%{http_code}' \
           --header "Authorization: Bearer $(printf '%s' "$TOKEN" | base64 --wrap=0)" \
           --header 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' \
           "https://ghcr.io/v2/${repository#ghcr.io/}/manifests/${IMAGE##*:}")
@@ -81,7 +81,7 @@ runs:
         IMAGE: ${{ steps.image.outputs.name }}
       run: |
         debs="$RUNNER_TEMP/engine-packages"
-        docker pull --quiet "$IMAGE"
+        sharp/bin/network docker pull --quiet "$IMAGE"
         # The image is FROM scratch and has no command, so docker create takes one it never runs.
         container=$(docker create "$IMAGE" none)
         docker cp "$container:/debs" "$debs"

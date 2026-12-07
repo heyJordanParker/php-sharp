@@ -32,7 +32,8 @@ runs:
         if [[ -n $RANGE ]]; then
           body+=$'\n\n'"It tests the commits $RANGE: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/${RANGE/../...}"
         fi
-        issue=$(gh issue list --state open --search "\"$TITLE\" in:title" --json number,title --jq '[.[] | select(.title == env.TITLE)][0].number // empty')
+        issue=$(sharp/bin/network gh issue list --state open --search "\"$TITLE\" in:title" --json number,title \
+          --jq '[.[] | select(.title == env.TITLE)][0].number // empty')
         if [[ -n $issue ]]; then
           gh issue comment "$issue" --body "$body"
         else

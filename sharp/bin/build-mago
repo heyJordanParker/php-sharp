@@ -211,10 +211,14 @@ build_engine() {
     local file="$deps/packages/$package.tar.gz"
     local url="https://github.com/$repository/releases/download/$package/$package.tar.gz"
     if [[ ! -f "$file" ]]; then
-      found="$(curl --silent --location --output /dev/null --write-out '%{http_code}' --retry 3 "$url")"
+      # A server error fails the lookup with curl --fail's words, so sharp/bin/network runs it again (#2063).
+      # shellcheck disable=SC2016 # The program is the lookup's own, whose $1 and $status the shell must not expand.
+      found="$("$root/sharp/bin/network" bash -c 'status=$(curl --silent --show-error --location --output /dev/null --write-out "%{http_code}" "$1") || exit
+        if [[ $status == 5?? ]]; then echo "returned error: $status" >&2; exit 1; fi
+        echo "$status"' _ "$url")"
       if [[ $found == 200 ]]; then
         mkdir -p "$deps/packages"
-        curl --fail --silent --show-error --location --retry 3 --output "$file.part.$$" "$url"
+        "$root/sharp/bin/network" curl --fail --silent --show-error --location --output "$file.part.$$" "$url"
         mv "$file.part.$$" "$file"
       elif [[ $found != 404 ]]; then
         echo "$url answered HTTP $found, so $name $version's package can't be read" >&2
@@ -243,7 +247,8 @@ build_engine() {
     if [[ -n ${MAGO_DEPS_PUBLISH:-} ]] \
       && ! gh release create "$package" "$file" --repo "$repository" --prerelease --latest=false --title "$package" \
         --notes "$name $version, built by sharp/bin/build-mago for $built_for." \
-      && ! gh release view "$package" --repo "$repository" --json assets --jq '.assets[].name' | grep -qx "$package.tar.gz"
+      && ! "$root/sharp/bin/network" gh release view "$package" --repo "$repository" --json assets \
+        --jq '.assets[].name' | grep -qx "$package.tar.gz"
     then
       echo "$package couldn't be published" >&2
       exit 1
@@ -326,9 +331,15 @@ build_engine() {
     export LIBS
   fi
 
-  # A build configured with other options builds from nothing, for the reasons sharp/bin/build gives.
+  # A build configured with other options builds from nothing, for the reasons sharp/bin/build gives. config.status
+  # --config quotes each option for the shell, so an option holding a space, as the AddressSanitizer build's CFLAGS,
+  # is read back with eval before it is compared, and both sides join the same words (#2065).
   status="$engine/config.status"
-  if [[ -f "$status" && " $("$status" --config) " != " ${options[*]} "* ]]; then
+  local -a configured_options=()
+  if [[ -f "$status" ]]; then
+    eval "configured_options=($("$status" --config))"
+  fi
+  if [[ -f "$status" && " ${configured_options[*]} " != " ${options[*]} "* ]]; then
     clear_engine
   fi
   # The build configures again when what configure reads changed, as in sharp/bin/build: its options, the compilers in
@@ -557,20 +568,27 @@ messages_to_file() {
     fi
   done
 }
-# The test-run mago's third-party crates, each package of its unit graph that isn't a workspace member, at the features
-# that graph gives it, are a package, as static_library's libraries are: they compiled from source on every CI run, 391
-# compiles and 65 build-script runs, 234.0 of a clean build's 1,023.5 CPU-seconds on the Studio (#2041). The package's
-# name holds a hash of what their build reads beside their sources, each workspace manifest, Cargo.lock,
+# The third-party crates of the tests, bin and test-run modes' builds, each package of the mode's unit graph that isn't a
+# workspace member, at the features that graph gives it, are a package, as static_library's libraries are: they
+# compiled from source on every CI run, 391 compiles and 65 build-script runs, 234.0 of a clean test-run build's
+# 1,023.5 CPU-seconds on the Studio (#2041, #1802). It takes the mode's profile folder and a cargo build of
+# the mode's profile, features and targets, since cargo test has no --keep-going, so the package holds exactly the
+# third-party units that mode's build reads. The package's name
+# holds a hash of what their build reads beside their sources, that command, each workspace manifest, Cargo.lock,
 # rust-toolchain.toml, each cargo configuration file cargo reads from the folder it runs in and from CARGO_HOME, and
 # RUSTFLAGS, and the platform, with the macOS it targets on a Mac and the system it was built on on Linux. A run that
 # finds no install of it installs it from the prerelease of the same name, and builds the crates alone when no such
 # release exists: a RUSTC_WORKSPACE_WRAPPER refuses each workspace member's compile, and --keep-going builds every unit
-# that needs none of them. A staging run, whose MAGO_DEPS_PUBLISH is set, publishes the package it built. The package
-# holds the test-run profile folder, which extracts into the target folder, its files keeping the times the build gave
-# them, so cargo finds every third-party unit fresh: a copy whose files were all touched to one time rebuilt 223 of the
-# 391 (#2041).
+# that needs none of them. The mode's own RUSTC_WORKSPACE_WRAPPER, clippy-driver in tests, applies only to workspace
+# members, so it changes no third-party unit. A staging run, whose MAGO_DEPS_PUBLISH is set, publishes the package it
+# built. The package holds the profile folder, which extracts into the target folder, its files keeping the times the
+# build gave them, so cargo finds every third-party unit fresh: a copy whose files were all touched to one time rebuilt
+# 223 of the 391 (#2041).
 third_party_crates() {
-  local built="$target/test-run/third-party-crates.built" folder name path recipe target_name built_for
+  local profile=$1
+  shift
+  local -a command=("$@")
+  local built="$target/$profile/third-party-crates.built" folder name path recipe target_name built_for
   local -a manifests=() members=() configs=()
   local metadata
   metadata="$(RUSTUP_TOOLCHAIN=$toolchain "$cargo" metadata --locked --no-deps --format-version 1 \
@@ -599,6 +617,7 @@ third_party_crates() {
         cat "$path"
       done
       printf 'RUSTFLAGS=%s\n' "${RUSTFLAGS:-}"
+      printf 'cargo %s\n' "${command[*]}"
     } | shasum -a 256 | cut -c1-12)"
   local platform
   platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
@@ -621,10 +640,14 @@ third_party_crates() {
   local url="https://github.com/$repository/releases/download/$package/$package.tar.zst"
   local found=''
   if [[ ! -f $file ]]; then
-    found="$(curl --silent --location --output /dev/null --write-out '%{http_code}' --retry 3 "$url")"
+    # A server error fails the lookup with curl --fail's words, so sharp/bin/network runs it again (#2063).
+    # shellcheck disable=SC2016 # The program is the lookup's own, whose $1 and $status the shell must not expand.
+    found="$("$root/sharp/bin/network" bash -c 'status=$(curl --silent --show-error --location --output /dev/null --write-out "%{http_code}" "$1") || exit
+      if [[ $status == 5?? ]]; then echo "returned error: $status" >&2; exit 1; fi
+      echo "$status"' _ "$url")"
     if [[ $found == 200 ]]; then
       mkdir -p "$target/packages"
-      curl --fail --silent --show-error --location --retry 3 --output "$file.part.$$" "$url"
+      "$root/sharp/bin/network" curl --fail --silent --show-error --location --output "$file.part.$$" "$url"
       mv "$file.part.$$" "$file"
     elif [[ $found != 404 ]]; then
       echo "$url answered HTTP $found, so the third-party crates' package can't be read" >&2
@@ -645,7 +668,7 @@ third_party_crates() {
       'exec "$@"' > "$wrapper"
     chmod +x "$wrapper"
     errors="$staging/errors"
-    target=$staging RUSTC_WORKSPACE_WRAPPER=$wrapper cargo_in_target build --profile test-run --bin mago --keep-going \
+    target=$staging RUSTC_WORKSPACE_WRAPPER=$wrapper cargo_in_target "${command[@]}" --keep-going \
       > /dev/null 2> "$errors" || true
     # Only workspace members, which the wrapper refused, may fail. Cargo names each failed package between backticks.
     # shellcheck disable=SC2016 # The backticks are cargo's, matched as they are.
@@ -658,14 +681,15 @@ third_party_crates() {
     done < <(sed -nE 's/^error: (could not compile|failed to run custom build command for) `([^` ]+).*/\2/p' "$errors")
     # On every core, with sharp.yml's zstd options for BUILD_LINUX's test binaries. tar pipes through zstd, since GNU
     # tar splits -I's argument into words and macOS's bsdtar opens it as one program name (#2041).
-    (cd "$staging" && tar -cf - test-run) | zstd -q -3 --long=30 -T0 -o "$file.part.$$"
+    (cd "$staging" && tar -cf - "$profile") | zstd -q -3 --long=30 -T0 -o "$file.part.$$"
     mv "$file.part.$$" "$file"
     rm -rf "$staging"
     echo "The third-party crates built and packed into their package $package"
     if [[ -n ${MAGO_DEPS_PUBLISH:-} ]] \
       && ! gh release create "$package" "$file" --repo "$repository" --prerelease --latest=false --title "$package" \
-        --notes "The third-party crates of the test-run mago, built by sharp/bin/build-mago for $built_for." \
-      && ! gh release view "$package" --repo "$repository" --json assets --jq '.assets[].name' | grep -qx "$package.tar.zst"
+        --notes "The third-party crates of cargo ${command[*]}, built by sharp/bin/build-mago for $built_for." \
+      && ! "$root/sharp/bin/network" gh release view "$package" --repo "$repository" --json assets \
+        --jq '.assets[].name' | grep -qx "$package.tar.zst"
     then
       echo "$package couldn't be published" >&2
       exit 1
@@ -685,15 +709,17 @@ case $mode in
     # build compiles every target a clippy of --all-targets reaches. mago-allocator's rayon and mago-prelude's build are
     # the gated features whose code the tests leave off, so it turns them on. mago's dhat-heap swaps the allocator, and
     # no CI build turns it on.
+    third_party_crates debug build --workspace --all-targets --features mago-allocator/rayon,mago-prelude/build "$@"
     RUSTC_WORKSPACE_WRAPPER="$(dirname "$cargo")/clippy-driver" CARGO_BUILD_WARNINGS=deny \
       cargo_in_target test --workspace --no-run --features mago-allocator/rayon,mago-prelude/build "$@" \
       > "$messages.part.$$"
     ;;
   bin)
+    third_party_crates debug build --workspace --test suite "$@"
     cargo_in_target test --workspace --no-run --test suite "$@" > "$messages.part.$$"
     ;;
   test-run)
-    third_party_crates
+    third_party_crates test-run build --profile test-run --bin mago "$@"
     cargo_in_target build --profile test-run --bin mago "$@" > "$messages.part.$$"
     ;;
   profiling)

@@ -161,7 +161,8 @@ jobs:
 
           Open a pull request from \`$BRANCH\` into \`$GITHUB_REF_NAME\`, so CI builds and scans the runtime images on the new bases.
           MARKDOWN
-          issue="$(gh issue list --state open --search "in:title \"$TITLE\"" --json number,title --jq "map(select(.title == env.TITLE)) | .[0].number // empty")"
+          issue="$(sharp/bin/network gh issue list --state open --search "in:title \"$TITLE\"" --json number,title \
+            --jq "map(select(.title == env.TITLE)) | .[0].number // empty")"
           if [[ -z $issue ]]; then
             gh issue create --title "$TITLE" --body-file "$RUNNER_TEMP/issue.md"
           else

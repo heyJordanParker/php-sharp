@@ -74,10 +74,16 @@ status="$build_dir/config.status"
 # keeps mago, which sharp/bin/build-mago builds there from sharp/mago alone.
 # php-src's Makefile tracks no header either, so a build configured with other flags, such as one without
 # --enable-zts, would link the objects it compiled into this one: it builds from nothing too. config.status prints the
-# flags it was configured with, then the variables configure keeps, such as PKG_CONFIG_PATH.
+# flags it was configured with, then the variables configure keeps, such as PKG_CONFIG_PATH. It quotes each one for the
+# shell, so a flag holding a space is read back with eval before it is compared, and both sides join the same words
+# (#2065).
+configured_flags=()
+if [[ -f "$status" ]]; then
+  eval "configured_flags=($("$status" --config))"
+fi
 if $clean; then
   rm -rf "$build_dir"
-elif [[ -f "$status" && ( ! -f "$root/configure" || " $("$status" --config) " != " ${flags[*]} "* ) ]]; then
+elif [[ -f "$status" && ( ! -f "$root/configure" || " ${configured_flags[*]} " != " ${flags[*]} "* ) ]]; then
   find "$build_dir" -mindepth 1 -maxdepth 1 ! -name mago -exec rm -rf {} +
 fi
 
