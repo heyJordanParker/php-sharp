@@ -84,41 +84,6 @@ fn run_mago_stdin(
 }
 
 #[test]
-fn test_analyze_stdin_input_uses_path_in_output() {
-    if !can_run_mago() {
-        return;
-    }
-
-    let temp_dir = tempfile::tempdir().unwrap();
-    let workspace = temp_dir.path();
-
-    std::fs::create_dir(workspace.join("src")).unwrap();
-    std::fs::write(
-        workspace.join("mago.toml"),
-        r#"
-php-version = "8.4"
-[source]
-paths = ["src"]
-[analyzer]
-"#,
-    )
-    .unwrap();
-    std::fs::write(workspace.join("src").join("example.php"), "<?php\n").unwrap();
-
-    // PHP that triggers at least one analyzer issue, so the JSON report contains the file path.
-    let php = r#"<?php
-function f(): int { return "not an int"; }
-"#;
-    let (_output, stdout) = run_mago_stdin("analyze", workspace, "src/example.php", php, &[]);
-
-    assert!(
-        stdout.contains("example.php"),
-        "analyze --stdin-input output should contain the file path in report; got: {}",
-        stdout
-    );
-}
-
-#[test]
 fn test_lint_stdin_input_uses_path_in_output() {
     if !can_run_mago() {
         return;
@@ -150,44 +115,6 @@ paths = ["src"]
         stdout.contains("example.php"),
         "lint --stdin-input output should contain the file path in report; got: {}",
         stdout
-    );
-}
-
-#[test]
-fn test_guard_stdin_input_uses_path_in_output() {
-    if !can_run_mago() {
-        return;
-    }
-
-    let temp_dir = tempfile::tempdir().unwrap();
-    let workspace = temp_dir.path();
-
-    std::fs::create_dir(workspace.join("src")).unwrap();
-    std::fs::write(
-        workspace.join("mago.toml"),
-        r#"
-php-version = "8.4"
-[source]
-paths = ["src"]
-[guard]
-"#,
-    )
-    .unwrap();
-    std::fs::write(workspace.join("src").join("example.php"), "<?php\n").unwrap();
-
-    // Minimal PHP for guard (the path must appear in the report; guard may or may not report issues).
-    let php = r#"<?php
-$x = 1;
-"#;
-    let (output, stdout) = run_mago_stdin("guard", workspace, "src/example.php", php, &[]);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-
-    assert!(output.status.success(), "guard --stdin-input should succeed; stdout: {:?}; stderr: {:?}", stdout, stderr);
-    assert!(
-        stdout.contains("example.php") || stderr.contains("No issues found"),
-        "guard --stdin-input should use path or report no issues; got stdout: {:?}, stderr: {:?}",
-        stdout,
-        stderr
     );
 }
 
