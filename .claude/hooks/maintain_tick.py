@@ -835,6 +835,13 @@ def main():
         # unworked across 30 retros from 12-02 to 12-07 (retro 18:4xZ, finding 1).
         with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/intake.md"), encoding="utf-8") as fh:
             entries = re.split(r"(?m)^(?=## )", fh.read())
+        # Nor while a consumer's report sits unfiled: the migrator's request of 07:24Z on 12-07 sat with every box open for
+        # 3.2 h while two lanes built speed work (retro 10:3xZ, finding 9).
+        for entry in entries:
+            source = re.search(r"(?m)^source: (.*)$", entry)
+            if source and re.search(r"\bmigrator|\bconsumer", source.group(1), re.I) and re.search(r"(?m)^- \[ \] issue:", entry):
+                held = (f"CONSUMER, ACT FIRST: `{entry.split(chr(10), 1)[0][3:70]}` is a consumer's report with no issue: "
+                        "file and triage it before speed work.\n" + held)
         now = datetime.datetime.now(datetime.timezone.utc)
         for entry in entries:
             stamp = re.match(r"## Retro (\d\d)-(\d\d) (\d\d):(\d)", entry)
