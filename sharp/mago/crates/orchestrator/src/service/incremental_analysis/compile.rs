@@ -119,7 +119,7 @@ type Lowered = Result<(LoweredUnit, Translation), IssueCollection>;
 
 /// A file that keeps its compiled file: the compiled file's bytes, none when the compile keeps it unread, and what the
 /// last compile kept of it, taken out of the last record, which the next record holds in its place.
-type KeptFile = (Option<Vec<u8>>, CompiledFile);
+type KeptFile = (Option<Vec<u8>>, StoredFile);
 
 /// A folder [`IncrementalAnalysisService::compile`] compiles into.
 pub struct Folder<'folder, Written = Vec<u8>> {
@@ -292,7 +292,7 @@ struct LoweredUnit {
 /// number of threads.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct CompiledFiles {
-    files: BTreeMap<Vec<u8>, CompiledFile>,
+    files: BTreeMap<Vec<u8>, StoredFile>,
     /// Each `.sharp` file the last compile refused, by its name, so the next compile refuses it again without lowering
     /// it while its refusal holds.
     refused: BTreeMap<Vec<u8>, RefusedFile>,
@@ -362,7 +362,7 @@ impl CheckedLaw {
 
 /// What the next compile into a folder keeps of one file.
 enum Record {
-    Accepted(CompiledFile),
+    Accepted(StoredFile),
     Refused(RefusedFile),
 }
 
@@ -390,6 +390,82 @@ struct CompiledFile {
     /// The file's own inputs, beside the inputs of every file, each by its place in [`CompiledFiles::paths`], with
     /// whether the file reads it through its declarations, in path order. None for a refusal.
     inputs: Vec<(PathId, bool)>,
+}
+
+/// A [`CompiledFile`] of [`CompiledFiles`] with the bytes it was decoded from, none for one a compile made or changed. The
+/// record stores each file as one byte string, the bincode of the compiled file, so a compile that keeps a file whose bytes
+/// still hold writes them as they are and encodes only the files it made.
+#[derive(Debug, Clone)]
+struct StoredFile {
+    file: CompiledFile,
+    bytes: Option<Vec<u8>>,
+}
+
+impl StoredFile {
+    /// A compiled file a compile made, whose bytes the record encodes when it is written.
+    fn made(file: CompiledFile) -> Self {
+        Self { file, bytes: None }
+    }
+}
+
+impl std::ops::Deref for StoredFile {
+    type Target = CompiledFile;
+
+    fn deref(&self) -> &CompiledFile {
+        &self.file
+    }
+}
+
+impl Serialize for StoredFile {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        match &self.bytes {
+            Some(bytes) => serializer.serialize_bytes(bytes),
+            None => serializer.serialize_bytes(
+                &bincode::serde::encode_to_vec(&self.file, bincode::config::standard())
+                    .map_err(serde::ser::Error::custom)?,
+            ),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for StoredFile {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct Bytes;
+
+        impl serde::de::Visitor<'_> for Bytes {
+            type Value = Vec<u8>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("the bytes of a compiled file")
+            }
+
+            fn visit_bytes<E>(self, bytes: &[u8]) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(bytes.to_vec())
+            }
+
+            fn visit_byte_buf<E>(self, bytes: Vec<u8>) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(bytes)
+            }
+        }
+
+        let bytes = deserializer.deserialize_byte_buf(Bytes)?;
+        let (file, _) =
+            bincode::serde::decode_from_slice(&bytes, bincode::config::standard()).map_err(serde::de::Error::custom)?;
+
+        Ok(Self { file, bytes: Some(bytes) })
+    }
 }
 
 /// What the files' analysis read from other files, as [`IncrementalAnalysisService::reads`] gives it: the files whose
@@ -488,9 +564,14 @@ impl CompiledFiles {
     /// Makes [`Self::paths`] each path a file of [`Self::files`] or [`Self::every_file`] names, by the compile's id in
     /// `stamps`, which holds its stamp, in byte order, with the hash of the declarations a file reads through it that
     /// `declared` holds, and makes each of them name its paths by their places there.
-    fn place_paths(&mut self, stamps: &HashMap<PathId, Input>, declared: &HashMap<PathId, [u8; 16]>) {
+    fn place_paths(
+        &mut self,
+        stamps: &HashMap<PathId, Input>,
+        declared: &HashMap<PathId, [u8; 16]>,
+        last: &[RecordedPath],
+    ) {
         let mut named: Vec<bool> = Vec::new();
-        let own = self.files.values().flat_map(|file| &file.inputs).map(|(id, _)| id);
+        let own = self.files.values().flat_map(|stored| &stored.file.inputs).map(|(id, _)| id);
         for id in own.chain(&self.every_file) {
             let id = *id as usize;
             if named.len() <= id {
@@ -506,9 +587,17 @@ impl CompiledFiles {
             places[id as usize] = PathId::try_from(self.paths.len()).unwrap_or(PathId::MAX);
             self.paths.push(RecordedPath { path, size, mtime_ns, hash, declarations_hash });
         }
-        let own = self.files.values_mut().flat_map(|file| &mut file.inputs).map(|(id, _)| id);
+        let own = self.files.values_mut().flat_map(|stored| &mut stored.file.inputs).map(|(id, _)| id);
         for id in own.chain(&mut self.every_file) {
             *id = places[*id as usize];
+        }
+        // A file's bytes name its inputs by their places, which hold only while `last`'s paths are these paths in this order.
+        if self.paths.len() != last.len()
+            || self.paths.iter().zip(last).any(|(path, recorded)| path.path != recorded.path)
+        {
+            for stored in self.files.values_mut() {
+                stored.bytes = None;
+            }
         }
     }
 
@@ -1457,7 +1546,7 @@ impl IncrementalAnalysisService {
         };
         let recorded = |file: &File| match target.folder.last.refused.get(file.name.as_ref()) {
             Some(RefusedFile::Laws(record, _)) => Some(record.as_ref()),
-            _ => target.folder.last.files.get(file.name.as_ref()),
+            _ => target.folder.last.files.get(file.name.as_ref()).map(|stored| &stored.file),
         };
         let asked: Vec<&File> = files
             .iter()
@@ -1812,12 +1901,13 @@ impl IncrementalAnalysisService {
                     });
                 }
                 let declarations_hash = read_by_declarations.get(&file.id).copied().unwrap_or_default();
-                if let Some((bytes, mut record)) = kept {
+                if let Some((bytes, StoredFile { file: mut record, bytes: stored })) = kept {
                     if let Some(issues) = issues {
                         let refusal = CompiledFile { inputs: Vec::new(), ..record };
                         return Ok(refused_with(file, issues.clone(), RefusedFile::Laws(Box::new(refusal), issues)));
                     }
                     let Some(paths) = paths else {
+                        let inputs = record.inputs.len();
                         record.inputs.retain_mut(|(place, _)| match at(*place) {
                             Some(id) => {
                                 *place = id;
@@ -1825,8 +1915,13 @@ impl IncrementalAnalysisService {
                             }
                             None => false,
                         });
+                        let stored = stored.filter(|_| record.inputs.len() == inputs);
 
-                        return Ok((file, Compilation::Kept, Some(Record::Accepted(record))));
+                        return Ok((
+                            file,
+                            Compilation::Kept,
+                            Some(Record::Accepted(StoredFile { file: record, bytes: stored })),
+                        ));
                     };
                     let inputs = stamped(&paths);
                     let stamps = stamps_hash(declarations_hash, &inputs);
@@ -1834,7 +1929,7 @@ impl IncrementalAnalysisService {
                     let next = CompiledFile { stamps, inputs: own_inputs(&paths), ..record };
                     let bytes = match bytes {
                         None if unchanged => {
-                            return Ok((file, Compilation::Kept, Some(Record::Accepted(next))));
+                            return Ok((file, Compilation::Kept, Some(Record::Accepted(StoredFile::made(next)))));
                         }
                         Some(bytes) => bytes,
                         None => compiled(file)?.filter(|bytes| !unit::is_stale(bytes, key)).ok_or_else(|| {
@@ -1848,7 +1943,11 @@ impl IncrementalAnalysisService {
                         unreachable!("a compiled file the compile keeps is one `unit::is_stale` read");
                     };
 
-                    return Ok((file, Compilation::Accepted(write(file, bytes)), Some(Record::Accepted(next))));
+                    return Ok((
+                        file,
+                        Compilation::Accepted(write(file, bytes)),
+                        Some(Record::Accepted(StoredFile::made(next))),
+                    ));
                 }
                 let LoweredUnit { unit, forms, namespace_classes, reaches_extension } =
                     match &lowerings[lowered[&file.id]].0 {
@@ -1895,7 +1994,11 @@ impl IncrementalAnalysisService {
                 Ok((
                     file,
                     Compilation::Accepted(write(file, bytes)),
-                    Some(Record::Accepted(CompiledFile { stamps, inputs: own_inputs(&paths), ..next })),
+                    Some(Record::Accepted(StoredFile::made(CompiledFile {
+                        stamps,
+                        inputs: own_inputs(&paths),
+                        ..next
+                    }))),
                 ))
             })
             .collect();
@@ -1921,7 +2024,7 @@ impl IncrementalAnalysisService {
             compilations.push((file.id, compilation));
         }
         compilations.extend(self.unlinkable_plain_php_classes(&target.errors));
-        next.place_paths(stamps, &declared);
+        next.place_paths(stamps, &declared, &last.paths);
 
         Ok((compilations, next))
     }
@@ -5491,6 +5594,63 @@ mod tests {
 
         assert_eq!(whole(&kept_compiled), whole(&compile(&mut analyzed(&edited), empty_stamp)));
         assert_eq!(keys, 1, "the compile computes the key of the edited file alone");
+    }
+
+    /// The bytes of the record of `edited`'s compile after `base`'s, which keeps each file whose key holds, the bytes of the
+    /// record of a clean compile of `edited`, each as the record is written and read back between compiles, and how many
+    /// of the first record's files hold the bytes they were read from.
+    fn records_after_an_edit(base: &Database<'static>, edited: &Database<'static>) -> (Vec<u8>, Vec<u8>, usize) {
+        let mut warm = analyzed(base);
+        let (before, last, _) =
+            compile_keeping(&mut warm, CompiledFiles::default(), &BTreeMap::new(), database_stamp(base), |_| false);
+        let last = CompiledFiles::decode(&last.encode(CHECKER, [0; 16]).expect("the record encodes"), CHECKER, [0; 16]);
+        warm.update_database(edited.read_only());
+        warm.analyze_incremental(None).expect("the warm path runs");
+        let (_, kept, _) = compile_keeping(&mut warm, last, &before, database_stamp(edited), |_| true);
+        let (_, clean, _) = compile_keeping(
+            &mut analyzed(edited),
+            CompiledFiles::default(),
+            &BTreeMap::new(),
+            database_stamp(edited),
+            |_| false,
+        );
+
+        (
+            kept.encode(CHECKER, [0; 16]).expect("the record encodes"),
+            clean.encode(CHECKER, [0; 16]).expect("the record encodes"),
+            kept.files.values().filter(|stored| stored.bytes.is_some()).count(),
+        )
+    }
+
+    /// A newline appended to one file keeps the bytes of every other file's entry, and the record the edit's compile writes
+    /// is the one a clean compile of the edited tree writes.
+    #[test]
+    fn a_record_written_after_a_newline_edit_encodes_what_a_clean_compile_encodes() {
+        let base = shop_project(&shop(MONEY, RATE));
+        let edited = shop_project(&shop(&format!("{MONEY}\n"), RATE));
+
+        let (kept, clean, reused) = records_after_an_edit(&base, &edited);
+
+        assert!(kept == clean, "the record after the edit differs from the record of a clean compile");
+        assert!(reused > 0, "{reused}");
+    }
+
+    /// A file whose path sorts before every recorded path, and which another file reads, moves the place of every path
+    /// in the record, so no file keeps its bytes, and the record is the one a clean compile writes.
+    #[test]
+    fn a_record_written_after_a_file_whose_path_sorts_first_joins_encodes_what_a_clean_compile_encodes() {
+        let rates = RATES.replace("Money.CENTS", "Money.CENTS + Aaa.ONE");
+        let first = "namespace App;\n\npublic class Aaa\n{\n    public const int ONE = 1;\n}\n";
+        let base = shop_project(&shop(MONEY, RATE));
+        let mut files = shop(MONEY, RATE);
+        files.iter_mut().find(|(name, _)| *name == "app/Rates.sharp").expect("the shop has Rates").1 = rates;
+        files.push(("app/Aaa.sharp", first.to_string()));
+        let edited = shop_project(&files);
+
+        let (kept, clean, reused) = records_after_an_edit(&base, &edited);
+
+        assert!(kept == clean, "the record after the edit differs from the record of a clean compile");
+        assert_eq!(reused, 0);
     }
 
     /// A call that leaves out a library method's last arguments inlines the method's form for that call, which the
