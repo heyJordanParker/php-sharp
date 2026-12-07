@@ -1321,7 +1321,7 @@ fn write_hosts(
     // A host's worker reads the checker build and the standard library its compiled files name from here, as a
     // project's worker reads them from its generation's.
     let stamps_path = folder.join(unit::GENERATION_INPUTS);
-    let bytes = unit::generation_inputs(Vec::new(), BUILD_ID, library);
+    let bytes = unit::generation_inputs(Vec::new(), Vec::new(), BUILD_ID, library);
     let hash = unit::source_hash(&bytes);
     keep(
         &stamps_path,
@@ -1823,7 +1823,10 @@ fn write_hosts_reach(
     write_if_changed(&folder.join(REPORT), &refusal_report(held, refused)?)?;
     // A host worker reads the standard library its compiled files name from here, and starts before the compile of the
     // whole project writes the folder's other files.
-    write_if_changed(&folder.join(unit::GENERATION_INPUTS), &unit::generation_inputs(Vec::new(), BUILD_ID, library))?;
+    write_if_changed(
+        &folder.join(unit::GENERATION_INPUTS),
+        &unit::generation_inputs(Vec::new(), Vec::new(), BUILD_ID, library),
+    )?;
 
     Ok(reach)
 }
@@ -2197,7 +2200,8 @@ impl<'objects> Generation<'objects> {
         self.inputs.lock().unwrap_or_else(PoisonError::into_inner).extend(inputs.unwrap_or_default());
     }
 
-    /// Writes the generation's [`unit::GENERATION_INPUTS`] file, publishes the generation as
+    /// Writes the generation's [`unit::GENERATION_INPUTS`] file, which lists `every_file`, the inputs every compiled
+    /// file reads beside its own, first, publishes the generation as
     /// [`sharp::publish_generation`] publishes one, then deletes each generation and object of `compiled_folder` no
     /// process reads. Gives the inputs file's path and the hash of its bytes, which the record keeps as an output, so a
     /// compile with nothing else to do writes it again when it is gone.
@@ -2207,12 +2211,13 @@ impl<'objects> Generation<'objects> {
     /// Returns the error of writing a blob, a tree, the pack or the ref, or of deleting a generation or an object.
     fn publish(
         self,
+        every_file: Vec<unit::Input>,
         compiled_folder: &Path,
         checker: [u8; 16],
         library: &unit::Library,
     ) -> Result<(PathBuf, [u8; 16]), DatabaseError> {
         let inputs = std::mem::take(&mut *self.inputs.lock().unwrap_or_else(PoisonError::into_inner));
-        let listed = unit::generation_inputs(inputs.into_iter().collect(), checker, library);
+        let listed = unit::generation_inputs(every_file, inputs.into_iter().collect(), checker, library);
         let list = self.current.join(unit::GENERATION_INPUTS);
         self.write(&list, &listed)?;
         let Self { objects, batch, root, held, seen, changed, .. } = self;
@@ -2321,12 +2326,13 @@ fn publish_server_settings(compiled_folder: &Path, configuration: &Configuration
         generation.seen[*number].store(true, Ordering::Relaxed);
     }
     let listed = read_in_generation(&current, &current.join(unit::GENERATION_INPUTS))?;
-    let Some((header, inputs)) = listed.as_deref().and_then(unit::generation_header) else {
+    let Some((header, mut inputs)) = listed.as_deref().and_then(unit::generation_header) else {
         return Ok(());
     };
+    let every_file = inputs.drain(..header.every_file_count as usize).collect();
     generation.record_inputs(Some(inputs));
     generation.write(&path, &settings)?;
-    generation.publish(compiled_folder, header.checker, &header.library)?;
+    generation.publish(every_file, compiled_folder, header.checker, &header.library)?;
 
     Ok(())
 }
@@ -3264,7 +3270,7 @@ fn compiled(
             published.push((report, unit::source_hash(&bytes)));
         }
         generation.record_inputs(Some(compiled_files.inputs(kept_files)));
-        published.push(generation.publish(&compiled_folder, checker, &library)?);
+        published.push(generation.publish(compiled_files.every_file_inputs(), &compiled_folder, checker, &library)?);
     }
     if let Some(record) = record.as_mut() {
         let newest = unit::newest_generation(&compiled_folder);
@@ -5173,6 +5179,42 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         let (_, listed) = unit::generation_header(&generation_inputs(&root)).unwrap();
 
         assert!(listed.iter().any(|input| input.path == b"composer.lock"), "{listed:?}");
+    }
+
+    /// The bytes of each compiled file of the project at `root`'s newest generation, by its source's name.
+    fn compiled_files(root: &Path, names: &[&str]) -> Vec<Vec<u8>> {
+        let generation = unit::newest_generation(&root.join(unit::COMPILED_FOLDER));
+
+        names
+            .iter()
+            .map(|name| {
+                let compiled = generation.join(name).with_extension("sharpc");
+
+                read_in_generation(&generation, &compiled).unwrap().unwrap()
+            })
+            .collect()
+    }
+
+    /// A `composer update` that rewrites `composer.lock` with the same packages publishes a new generation whose
+    /// inputs list names the new `composer.lock`, and whose compiled files are the bytes the last compile wrote.
+    #[test]
+    fn a_changed_composer_lock_writes_no_compiled_file_again() {
+        let names = ["app/Order.sharp", "app/Shelf.sharp"];
+        let (_directory, root, configuration) = shelved_project();
+        write(&root, "composer.lock", "{\"content-hash\": \"1\", \"packages\": []}\n");
+        compile(&configuration, ColorChoice::Never).unwrap();
+        let before = compiled_files(&root, &names);
+        write(&root, "composer.lock", "{\"content-hash\": \"2\", \"packages\": []}\n");
+
+        compile(&configuration, ColorChoice::Never).unwrap();
+        let (_, listed) = unit::generation_header(&generation_inputs(&root)).unwrap();
+        let lock = std::fs::read(root.join("composer.lock")).unwrap();
+
+        assert!(
+            listed.iter().any(|input| input.path == b"composer.lock" && input.hash == unit::source_hash(&lock)),
+            "{listed:?}"
+        );
+        assert!(compiled_files(&root, &names) == before, "a compiled file was written again");
     }
 
     /// Each file of a hosts' folder but its record of inputs and the store of the analysis, by its path in the folder.

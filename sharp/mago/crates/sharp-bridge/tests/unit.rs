@@ -821,10 +821,12 @@ fn a_restamped_compiled_file_is_the_one_the_encoder_writes_with_its_new_inputs()
 }
 
 /// A generation's inputs list names the checker build that wrote it and the standard library its files compiled
-/// against, and reads back with its inputs, so a compiled file names neither and an upgrade leaves it unchanged.
+/// against, and reads back with its inputs, the ones every file reads first, so a compiled file names none of them and
+/// an upgrade leaves it unchanged.
 #[test]
 fn a_generation_s_header_names_its_checker_and_its_standard_library() {
-    let listed = generation_inputs(inputs(), CHECKER, &library());
+    let every_file = inputs().split_off(inputs().len() - 1);
+    let listed = generation_inputs(every_file.clone(), inputs(), CHECKER, &library());
     let damaged = |offset: usize| {
         let mut damaged = listed.clone();
         damaged[offset] ^= 1;
@@ -833,8 +835,8 @@ fn a_generation_s_header_names_its_checker_and_its_standard_library() {
 
     let (header, read) = generation_header(&listed).expect("the inputs list reads back");
 
-    assert_eq!(header, GenerationHeader { checker: CHECKER, library: library() });
-    let mut sorted = inputs();
+    assert_eq!(header, GenerationHeader { checker: CHECKER, library: library(), every_file_count: 1 });
+    let mut sorted: Vec<Input> = inputs().into_iter().filter(|input| !every_file.contains(input)).collect();
     sorted.sort_by(|a, b| {
         (&a.path, a.size, a.mtime_ns, a.hash, a.declarations_hash).cmp(&(
             &b.path,
@@ -844,8 +846,9 @@ fn a_generation_s_header_names_its_checker_and_its_standard_library() {
             b.declarations_hash,
         ))
     });
-    assert_eq!(read, sorted);
+    assert_eq!(read, [every_file, sorted].concat());
     assert_eq!(generation_header(&damaged(0)), None);
+    assert_eq!(generation_header(&damaged(offset_of!(sharp_generation_header, every_file_count) + 3)), None);
     assert_eq!(generation_header(&damaged(offset_of!(sharp_generation_header, abi) + 15)), None);
     assert_eq!(generation_header(&listed[..listed.len() - 1]), None);
     assert_eq!(
@@ -979,6 +982,7 @@ fn the_c_header_lays_out_every_type_as_the_bridge_does() {
         ("offsetof(sharp_generation_header, library_version)", offset_of!(sharp_generation_header, library_version)),
         ("offsetof(sharp_generation_header, input_count)", offset_of!(sharp_generation_header, input_count)),
         ("offsetof(sharp_generation_header, texts_size)", offset_of!(sharp_generation_header, texts_size)),
+        ("offsetof(sharp_generation_header, every_file_count)", offset_of!(sharp_generation_header, every_file_count)),
         ("sizeof(sharp_input)", size_of::<sharp_input>()),
         ("offsetof(sharp_input, size)", offset_of!(sharp_input, size)),
         ("offsetof(sharp_input, mtime_ns)", offset_of!(sharp_input, mtime_ns)),
