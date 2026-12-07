@@ -372,6 +372,7 @@ build_engine() {
     git ls-files -z -- "${inputs[@]}" | xargs -0 git hash-object --
   )"
   stamp="$engine/configured-from"
+  upstream_marker="$engine/upstream-objects"
   # configure and the libtool it writes run under dash, as Debian's /bin/sh is, where macOS's /bin/sh is bash: libtool's
   # own shell around each object cost more CPU than the compile it wraps. On the Studio, an empty-folder debug engine
   # took libtool 450.1 CPU-s under bash and 325.4 under dash, make 629.4 CPU-s in 100.2 s against 487.8 in 77.4 s, and
@@ -381,12 +382,76 @@ build_engine() {
     mkdir -p "$engine"
     (cd "$engine" && CONFIG_SHELL=/bin/dash "$record" configure -- /bin/dash "$root/configure" "${options[@]}" "PHP_UNAME=$php_uname")
     printf '%s\n' "$configured" > "$stamp"
+    rm -f "$upstream_marker"
   fi
   install_root=()
   if ! $debug; then
     mkdir -p "$engine/root$prefix"
     ln -sfn "root$prefix" "$install"
     install_root=(INSTALL_ROOT="$engine/root")
+  fi
+
+  # PHP 8.5.13's own folders, which PHP# doesn't change, so the same source compiles to the same objects until a header,
+  # a configure input or the compiler changes: 976 of the 1,666 objects every engine build compiled. Each is a package,
+  # as static_library's libraries are, named deps-objects-<recipe>-<target>. The recipe hashes what the objects depend
+  # on: what configure is stamped with, taking the checkout's folder out, the compiler's version, the content of each
+  # tracked file in these folders and of every tracked header the engine includes, none of them in a tests folder, which
+  # no object reads and a CI checkout leaves out, and the platform, with the macOS it targets on a Mac and the system
+  # it was built on on Linux. A folder PHP# changes leaves this list. A build that
+  # finds no objects of these folders for its configure installs the package from the prerelease of the same name, each
+  # .lo with its .o and its .libs entry as make left them, which libtool links the non-PIC object to the PIC one
+  # (experiment 11-30-1332), and sets their modification times after their sources', so make builds only the rest. With
+  # no such release it builds every object, and packs these folders' after make. A staging run, whose MAGO_DEPS_PUBLISH
+  # is set, publishes the package it built.
+  upstream_folders=(main ext/bcmath ext/calendar ext/ctype ext/dom ext/exif ext/fileinfo ext/filter ext/ftp ext/hash
+    ext/iconv ext/lexbor ext/libxml ext/mysqlnd ext/pcntl ext/pcre ext/pdo_mysql ext/pdo_sqlite ext/phar ext/posix
+    ext/random ext/shmop ext/simplexml ext/sockets ext/sodium ext/sqlite3 ext/sysvmsg ext/sysvsem ext/sysvshm
+    ext/tokenizer ext/uri ext/xmlreader ext/xmlwriter ext/zip ext/zlib)
+  upstream_pack=false
+  if [[ ! -f $upstream_marker ]]; then
+    local recipe system found='' url
+    recipe="$({
+        printf '%s\n' "${configured//"$root"/@@ROOT@@}"
+        "${CC:-cc}" --version
+        cd "$root"
+        git ls-files -z -- "${upstream_folders[@]}" ':(exclude)*/tests/*' | xargs -0 git hash-object --
+        git ls-files -z -- 'Zend/*.h' 'main/*.h' 'TSRM/*.h' 'ext/*.h' ':(exclude)*/tests/*' | xargs -0 git hash-object --
+      } | shasum -a 256 | cut -c1-12)"
+    if [[ "$(uname -s)" == Darwin ]]; then
+      upstream_target="aarch64-apple-darwin-macos$MACOSX_DEPLOYMENT_TARGET"
+      upstream_built_for="$platform, macOS $MACOSX_DEPLOYMENT_TARGET"
+    else
+      # shellcheck source=/dev/null # The system's own os-release, which names its distribution and release.
+      system="$(. /etc/os-release && printf '%s%s' "$ID" "$VERSION_ID")"
+      upstream_target="$platform-$system"
+      upstream_built_for="$platform, $system"
+    fi
+    upstream_package="deps-objects-$recipe-$upstream_target"
+    upstream_file="$deps/packages/$upstream_package.tar.gz"
+    url="https://github.com/$repository/releases/download/$upstream_package/$upstream_package.tar.gz"
+    if [[ ! -f $upstream_file ]]; then
+      # A server error fails the lookup with curl --fail's words, so sharp/bin/network runs it again (#2063).
+      # shellcheck disable=SC2016 # The program is the lookup's own, whose $1 and $status the shell must not expand.
+      found="$("$root/sharp/bin/network" bash -c 'status=$(curl --silent --show-error --location --output /dev/null --write-out "%{http_code}" "$1") || exit
+        if [[ $status == 5?? ]]; then echo "returned error: $status" >&2; exit 1; fi
+        echo "$status"' _ "$url")"
+      if [[ $found == 200 ]]; then
+        mkdir -p "$deps/packages"
+        "$root/sharp/bin/network" curl --fail --silent --show-error --location --output "$upstream_file.part.$$" "$url"
+        mv "$upstream_file.part.$$" "$upstream_file"
+      elif [[ $found != 404 ]]; then
+        echo "$url answered HTTP $found, so the engine's upstream objects' package can't be read" >&2
+        exit 1
+      fi
+    fi
+    if [[ -f $upstream_file ]]; then
+      tar -xzf "$upstream_file" -C "$engine"
+      tar -tzf "$upstream_file" | tr '\n' '\0' | (cd "$engine" && xargs -0 touch)
+      echo "The engine's upstream objects installed from their package $upstream_package"
+      printf '%s\n' "$upstream_package" > "$upstream_marker"
+    else
+      upstream_pack=true
+    fi
   fi
 
   # make builds only what the libphp link names, each .lo with its .o, and ext/sharp's libsharp.a among them, never the
@@ -414,6 +479,27 @@ build_engine() {
   fi
   CARGO_BUILD_JOBS="$("$root/sharp/bin/jobs")" "$record" make -- \
     make -C "$engine" -j"$("$root/sharp/bin/jobs")" "${linked[@]}" "${cli_objects[@]}" "${programs[@]}" >/dev/null
+  if $upstream_pack; then
+    existing=()
+    for folder in "${upstream_folders[@]}"; do
+      [[ -d "$engine/$folder" ]] && existing+=("$folder")
+    done
+    mkdir -p "$deps/packages"
+    (cd "$engine" && find "${existing[@]}" \( -type f -o -type l \) \( -name '*.lo' -o -name '*.o' \) -print0 \
+      | tar --null -T - -czf "$upstream_file.part.$$")
+    mv "$upstream_file.part.$$" "$upstream_file"
+    echo "The engine's upstream objects built and packed into their package $upstream_package"
+    if [[ -n ${MAGO_DEPS_PUBLISH:-} ]] \
+      && ! gh release create "$upstream_package" "$upstream_file" --repo "$repository" --prerelease --latest=false \
+        --title "$upstream_package" --notes "The objects of PHP 8.5.13's own folders, built by sharp/bin/build-mago for $upstream_built_for." \
+      && ! "$root/sharp/bin/network" gh release view "$upstream_package" --repo "$repository" --json assets \
+        --jq '.assets[].name' | grep -qx "$upstream_package.tar.gz"
+    then
+      echo "$upstream_package couldn't be published" >&2
+      exit 1
+    fi
+    printf '%s\n' "$upstream_package" > "$upstream_marker"
+  fi
   # The install copies the headers, php-config, phpize and the build files phpize reads, which change only with a
   # configure or a header, never with an object, so it runs only when one of those is newer than the last install.
   installed="$install/installed"
