@@ -476,14 +476,18 @@ impl<'references> SymbolReferenceParts<'references> {
         self.parts[..index].iter().filter_map(|part| map(part).get(source)).collect()
     }
 
-    /// Visits each reference `map` holds in one of the parts once.
-    fn for_each_in<K, T, S>(&self, map: impl Fn(&SymbolReferences) -> &Targets<K, S>, mut visit: impl FnMut(&K, &T))
-    where
+    /// Visits each reference `map` holds in one of the parts once, from each source `from` keeps.
+    fn for_each_in<K, T, S>(
+        &self,
+        map: impl Fn(&SymbolReferences) -> &Targets<K, S>,
+        from: impl Fn(&K) -> bool,
+        mut visit: impl FnMut(&K, &T),
+    ) where
         K: Eq + Hash + 'references,
         S: TargetSet<T> + 'references,
     {
         for (index, part) in self.parts.iter().enumerate() {
-            for (source, targets) in map(part).iter() {
+            for (source, targets) in map(part).iter().filter(|(source, _)| from(source)) {
                 let held = self.held_before(index, &map, source);
                 for target in
                     targets.targets().filter(|target| !held.iter().any(|earlier| earlier.contains_target(target)))
@@ -598,18 +602,42 @@ impl<'references> SymbolReferenceParts<'references> {
     }
 
     /// Visits every recorded reference without materializing a copy of the graph.
-    pub fn for_each_reference(&self, mut visit: impl FnMut(ReferenceOrigin, SymbolIdentifier, SymbolReferenceKind)) {
+    pub fn for_each_reference(&self, visit: impl FnMut(ReferenceOrigin, SymbolIdentifier, SymbolReferenceKind)) {
+        self.for_each_reference_where(|_| true, |_| true, visit);
+    }
+
+    /// Visits each recorded reference whose origin is one of `files`, or a symbol or member of one of `symbols`.
+    pub fn for_each_reference_from(
+        &self,
+        files: &WordSet,
+        symbols: &WordSet,
+        visit: impl FnMut(ReferenceOrigin, SymbolIdentifier, SymbolReferenceKind),
+    ) {
+        self.for_each_reference_where(|symbol| symbols.contains(&symbol.0), |file| files.contains(file), visit);
+    }
+
+    /// Visits each recorded reference whose origin `from_symbol` or `from_file` keeps.
+    fn for_each_reference_where(
+        &self,
+        from_symbol: impl Fn(&SymbolIdentifier) -> bool,
+        from_file: impl Fn(&Word) -> bool,
+        mut visit: impl FnMut(ReferenceOrigin, SymbolIdentifier, SymbolReferenceKind),
+    ) {
         let symbols =
             |map: fn(&SymbolReferences) -> &Targets<SymbolIdentifier, Vec<SymbolIdentifier>>,
              kind,
              visit: &mut dyn FnMut(ReferenceOrigin, SymbolIdentifier, SymbolReferenceKind)| {
-                self.for_each_in(map, |source, target| visit(ReferenceOrigin::Symbol(*source), *target, kind));
+                self.for_each_in(map, &from_symbol, |source, target| {
+                    visit(ReferenceOrigin::Symbol(*source), *target, kind);
+                });
             };
         let symbol_sets =
             |map: fn(&SymbolReferences) -> &Targets<SymbolIdentifier, StableSet<SymbolIdentifier>>,
              kind,
              visit: &mut dyn FnMut(ReferenceOrigin, SymbolIdentifier, SymbolReferenceKind)| {
-                self.for_each_in(map, |source, target| visit(ReferenceOrigin::Symbol(*source), *target, kind));
+                self.for_each_in(map, &from_symbol, |source, target| {
+                    visit(ReferenceOrigin::Symbol(*source), *target, kind);
+                });
             };
         symbols(|part| &part.symbol_references_to_symbols.to, SymbolReferenceKind::Body, &mut visit);
         symbols(|part| &part.attribute_references.to, SymbolReferenceKind::Body, &mut visit);
@@ -622,6 +650,7 @@ impl<'references> SymbolReferenceParts<'references> {
         );
         self.for_each_in(
             |part| &part.functionlike_references_to_functionlike_returns,
+            |source| function_like_symbol_identifier(source).is_some_and(|source| from_symbol(&source)),
             |source, target| {
                 if let (Some(source), Some(target)) =
                     (function_like_symbol_identifier(source), function_like_symbol_identifier(target))
@@ -634,13 +663,17 @@ impl<'references> SymbolReferenceParts<'references> {
             |map: fn(&SymbolReferences) -> &Targets<Word, Vec<SymbolIdentifier>>,
              kind,
              visit: &mut dyn FnMut(ReferenceOrigin, SymbolIdentifier, SymbolReferenceKind)| {
-                self.for_each_in(map, |source, target| visit(ReferenceOrigin::File(*source), *target, kind));
+                self.for_each_in(map, &from_file, |source, target| {
+                    visit(ReferenceOrigin::File(*source), *target, kind);
+                });
             };
         let file_sets =
             |map: fn(&SymbolReferences) -> &Targets<Word, StableSet<SymbolIdentifier>>,
              kind,
              visit: &mut dyn FnMut(ReferenceOrigin, SymbolIdentifier, SymbolReferenceKind)| {
-                self.for_each_in(map, |source, target| visit(ReferenceOrigin::File(*source), *target, kind));
+                self.for_each_in(map, &from_file, |source, target| {
+                    visit(ReferenceOrigin::File(*source), *target, kind);
+                });
             };
         files(|part| &part.file_references_to_symbols.to, SymbolReferenceKind::Body, &mut visit);
         files(|part| &part.file_references_to_symbols_in_signature.to, SymbolReferenceKind::Signature, &mut visit);
@@ -1158,6 +1191,16 @@ impl SymbolReferences {
     #[inline]
     pub fn for_each_reference(&self, visit: impl FnMut(ReferenceOrigin, SymbolIdentifier, SymbolReferenceKind)) {
         SymbolReferenceParts::from(self).for_each_reference(visit);
+    }
+
+    /// Visits each recorded reference whose origin is one of `files`, or a symbol or member of one of `symbols`.
+    pub fn for_each_reference_from(
+        &self,
+        files: &WordSet,
+        symbols: &WordSet,
+        visit: impl FnMut(ReferenceOrigin, SymbolIdentifier, SymbolReferenceKind),
+    ) {
+        SymbolReferenceParts::from(self).for_each_reference_from(files, symbols, visit);
     }
 
     /// Each symbol, member and file whose body, signature or attributes reference `target`.
