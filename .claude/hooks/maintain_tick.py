@@ -802,6 +802,21 @@ def main():
             for lane, what in re.findall(r"(\w+) has no (builder|work|next batch briefed)", stalled)]
         # A turn doesn't end while a blocking, server or bug issue has no builder (retro 10:3xZ, finding 1).
         held = unowned()
+        # Nor while a retro's finding sits open past two ticks: printed as ACT FIRST lines and never held, 180 boxes sat
+        # unworked across 30 retros from 12-02 to 12-07 (retro 18:4xZ, finding 1).
+        with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/intake.md"), encoding="utf-8") as fh:
+            entries = re.split(r"(?m)^(?=## )", fh.read())
+        now = datetime.datetime.now(datetime.timezone.utc)
+        for entry in entries:
+            stamp = re.match(r"## Retro (\d\d)-(\d\d) (\d\d):(\d)", entry)
+            if not stamp or not re.search(r"(?m)^\s*- \[ \]", entry):
+                continue
+            month, day, hour, tens = map(int, stamp.groups())
+            at = now.replace(month=month, day=day, hour=hour, minute=tens * 10, second=0, microsecond=0)
+            if (now - at).total_seconds() > 3600:
+                held = (f"RETRO UNWORKED: `{entry.split(chr(10), 1)[0][3:70]}` has open boxes past two ticks. Fix each "
+                        "finding at its root, as a program check where one can catch it, and check its box with the "
+                        "commit and the run that shows it.\n" + held)
         # A turn doesn't end while no Monitor runs or a release is stuck as a draft: on 12-06 the Monitor expired at
         # 11:0xZ, its stale beat was only a line in the status, and 0.13.88 and 0.13.89 sat as drafts behind two failed
         # release runs from 10:20Z until 12:09Z, found by a builder (#1984).
