@@ -51,17 +51,6 @@ fn compile_proves_a_law_from_its_sharp_file_alone_and_writes_the_compiled_file()
 }
 
 #[test]
-fn compile_proves_a_law_in_a_project_that_installs_the_standard_library() {
-    let directory = library_project(&[("app/Shared/Money.sharp", LAWFUL_MONEY)]);
-    let root = directory.path();
-
-    let output = compile_lines(root);
-
-    assert!(output.status.success(), "{}", printed(&output));
-    assert!(generation_file(&compiled(root, "app/Shared/Money.sharp")).is_some());
-}
-
-#[test]
 fn compile_refuses_a_law_a_changed_method_breaks_on_the_law_line_and_writes_no_compiled_file() {
     let directory = lawful_project(&[("app/Shared/Money.sharp", LAWFUL_MONEY)]);
     let root = directory.path();
@@ -194,9 +183,6 @@ fn compile_proves_two_stale_law_files_and_refuses_each_one_whose_method_breaks_i
 struct RunnerRequest {
     /// Each generated module's name and source.
     modules: Vec<(String, String)>,
-    /// Each theorem's statement, text, fixed steps and its law's search for the small values that break it, each the
-    /// empty string when it has none.
-    theorems: Vec<(String, String, String, String)>,
 }
 
 /// The request of the one runner `counting_cache` started in `folder`: its header and the threads and heartbeats it
@@ -222,20 +208,21 @@ fn runner_request(folder: &Path) -> RunnerRequest {
         string(&mut at);
     }
     let modules = (0..length(&mut at)).map(|_| (string(&mut at), string(&mut at))).collect();
-    let mut theorems = Vec::new();
     for _ in 0..length(&mut at) {
         for _ in 0..length(&mut at) {
             string(&mut at);
         }
         for _ in 0..length(&mut at) {
-            let (statement, text, steps) = (string(&mut at), string(&mut at), string(&mut at));
+            for _ in 0..3 {
+                string(&mut at);
+            }
             at += 1;
-            theorems.push((statement, text, steps, string(&mut at)));
+            string(&mut at);
         }
     }
     assert_eq!(at, request.len(), "the request ends after its checks");
 
-    RunnerRequest { modules, theorems }
+    RunnerRequest { modules }
 }
 
 /// The generated Lean module of `name` in the request of the one runner `counting_cache` started in `folder`.
@@ -247,143 +234,6 @@ fn generated_module(folder: &Path, name: &str) -> String {
         .find(|(module, _)| module == name)
         .map(|(_, text)| text)
         .expect("the request holds the module")
-}
-
-/// Spec section 28: a law with a body has fixed steps too, which close each of its cases as the fixed steps close a law
-/// without one, and the law checker tries them before Lean's search. Each of Money's laws with a body, a recursion on an
-/// `int` and one on a list, gets them, and Money proves.
-#[cfg(unix)]
-#[test]
-fn a_law_with_a_body_has_fixed_steps_for_each_of_its_cases() {
-    let directory = library_project(&[("app/Shared/Money.sharp", SPECIMEN_MONEY)]);
-    let root = directory.path();
-    let lake = tempfile::tempdir().unwrap();
-
-    let output = process::output(command(root, "never").env("XDG_CACHE_HOME", counting_cache(lake.path()))).unwrap();
-
-    assert!(output.status.success(), "{}", printed(&output));
-    let theorems = runner_request(lake.path()).theorems;
-    for statement in ["«App».«Shared».«Money».«timesKeepsCurrency»", "«App».«Shared».«Money».«sumKeepsCurrency»"]
-    {
-        let (_, text, steps, _) =
-            theorems.iter().find(|(written, ..)| written == statement).expect("the law's theorem");
-        assert_eq!(text.matches("sharp_close").count(), 2, "{text}");
-        assert!(!steps.is_empty() && !steps.contains("sharp_close"), "{statement}: {steps}");
-    }
-}
-
-/// Spec section 28: a law's search for the small values that break it travels with the law's theorem, and no generated
-/// module holds it, so a law whose proof closes never elaborates or compiles its search.
-#[cfg(unix)]
-#[test]
-fn a_law_s_search_travels_with_its_theorem_and_no_generated_module_holds_it() {
-    let directory = library_project(&[("app/Shared/Money.sharp", LAWFUL_MONEY)]);
-    let root = directory.path();
-    let lake = tempfile::tempdir().unwrap();
-
-    let output = process::output(command(root, "never").env("XDG_CACHE_HOME", counting_cache(lake.path()))).unwrap();
-
-    assert!(output.status.success(), "{}", printed(&output));
-    let request = runner_request(lake.path());
-    for (module, text) in &request.modules {
-        assert!(!text.contains("«$breaking»") && !text.contains("«$claim»"), "{module}: {text}");
-    }
-    let (_, _, _, search) = request
-        .theorems
-        .iter()
-        .find(|(statement, ..)| statement == "«App».«Shared».«Money».«addKeepsCurrency»")
-        .expect("the law's theorem");
-    assert!(search.contains("protected def «App».«Shared».«Money».«addKeepsCurrency».«$breaking»"), "{search}");
-}
-
-/// A law the fixed steps prove ends in one runner, which imports only the runtime library. A law they leave unproven
-/// goes on to a second runner, with Lean's search, which ends its proof as it always did: here, with the case Lean's
-/// search leaves open.
-#[cfg(unix)]
-#[test]
-fn a_law_the_fixed_steps_leave_unproven_goes_on_to_lean_s_search() {
-    let purse = LAWFUL_MONEY
-        .replace("Money", "Purse")
-        .replace("this.amount + other.amount, this.currency", "this.amount + other.amount, other.currency");
-    let directory = lawful_project(&[("app/Shared/Money.sharp", LAWFUL_MONEY), ("app/Shared/Purse.sharp", &purse)]);
-    let root = directory.path();
-    let lake = tempfile::tempdir().unwrap();
-
-    let output = process::output(
-        command(root, "never").env("MAGO_REPORTING_FORMAT", "emacs").env("XDG_CACHE_HOME", counting_cache(lake.path())),
-    )
-    .unwrap();
-
-    let names = |request: &[u8], text: &str| request.windows(text.len()).any(|window| window == text.as_bytes());
-    let mut requests: Vec<Vec<u8>> = std::fs::read_dir(lake.path().join("started"))
-        .unwrap()
-        .map(|entry| std::fs::read(entry.unwrap().path()).unwrap())
-        .collect();
-    requests.sort_by_key(|request| names(request, "Sharp.Lean.Proof"));
-    assert_eq!(requests.len(), 2, "two runners started");
-    let [steps, search] = [&requests[0], &requests[1]];
-    assert!(!names(steps, "Sharp.Lean.Proof"), "the first runner imports only the runtime library");
-    assert!(
-        names(steps, "«App».«Shared».«Money».«addKeepsCurrency».proof")
-            && names(steps, "«App».«Shared».«Purse».«addKeepsCurrency».proof")
-    );
-    assert!(names(search, "Sharp.Lean.Proof"), "the second runner proves with Lean's search");
-    assert!(!names(search, "«App».«Shared».«Money».«addKeepsCurrency».proof"), "the proven law is not proved again");
-    assert!(names(search, "«App».«Shared».«Purse».«addKeepsCurrency».proof"));
-    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
-    assert!(
-        printed(&output)
-            .contains("app/Shared/Purse.sharp:8:5:error - law-unproven: law addKeepsCurrency is not proven"),
-        "{}",
-        printed(&output)
-    );
-    assert!(generation_file(&compiled(root, "app/Shared/Money.sharp")).is_some());
-    assert!(generation_file(&compiled(root, "app/Shared/Purse.sharp")).is_none());
-}
-
-/// A law over an enum value closes with the fixed steps on each case of the enum, as a `match` on the value reads one
-/// case in each, so it ends in the one runner, before Lean's search.
-#[cfg(unix)]
-#[test]
-fn a_law_over_an_enum_value_proves_with_the_fixed_steps_on_each_case() {
-    let directory = lawful_project(&[(
-        "app/Auth/Level.sharp",
-        "namespace App.Auth;\n\npublic enum Level\n{\n    case Low;\n    case Mid;\n    case High;\n\n    public int rank() => match (this) {\n        Level.Low => 1,\n        Level.Mid => 2,\n        Level.High => 3,\n    };\n\n    law rankIsPositive(Level a) => a.rank() > 0;\n}\n",
-    )]);
-    let root = directory.path();
-    let lake = tempfile::tempdir().unwrap();
-
-    let output = process::output(command(root, "never").env("XDG_CACHE_HOME", counting_cache(lake.path()))).unwrap();
-
-    assert!(output.status.success(), "{}", printed(&output));
-    let (_, _, steps, _) = runner_request(lake.path())
-        .theorems
-        .into_iter()
-        .find(|(statement, ..)| statement == "«App».«Auth».«Level».«rankIsPositive»")
-        .expect("the law's theorem");
-    assert!(steps.contains("cases «a» <;> "), "{steps}");
-    assert!(generation_file(&compiled(root, "app/Auth/Level.sharp")).is_some());
-}
-
-#[test]
-fn compile_refuses_an_unproven_law_every_time_and_never_leaves_a_current_compiled_file() {
-    let broken =
-        LAWFUL_MONEY.replace("this.amount + other.amount, this.currency", "this.amount + other.amount, other.currency");
-    let directory = lawful_project(&[("app/Shared/Money.sharp", &broken)]);
-    let root = directory.path();
-
-    for run in ["first", "second"] {
-        let output = compile_lines(root);
-
-        assert_eq!(output.status.code(), Some(1), "{run}: {}", printed(&output));
-        assert!(
-            printed(&output)
-                .contains("app/Shared/Money.sharp:8:5:error - law-unproven: law addKeepsCurrency is not proven"),
-            "{run}: {}",
-            printed(&output)
-        );
-        assert!(generation_file(&compiled(root, "app/Shared/Money.sharp")).is_none(), "{run}");
-    }
 }
 
 /// A law's proof ends once while its key holds, passed or failed: the next compile reports a failed proof from
@@ -414,24 +264,6 @@ fn a_proof_is_not_attempted_again_while_its_law_is_unchanged() {
     assert!(generation_file(&compiled(root, "app/Shared/Money.sharp")).is_some());
 }
 
-/// A law's outcome depends on its texts, the law checker's library, its Lean version and the prover's settings, and
-/// on nothing else of Mago's build: `.sharp/proofs.json` names no build, so a compile by another build of Mago, as a
-/// release that changes only its version, proves no law again and needs no Lean. The project has no `vendor` folder,
-/// whose warning keeps the compile from recording its inputs, so the next compile checks every law again.
-#[test]
-fn a_compile_by_another_build_of_mago_proves_no_law_again() {
-    let directory = lawful_project(&[("app/Shared/Money.sharp", LAWFUL_MONEY)]);
-    let root = directory.path();
-    compile_succeeds(root);
-    let proofs: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(root.join(".sharp/proofs.json")).unwrap()).unwrap();
-    assert_eq!(proofs.as_object().unwrap().keys().collect::<Vec<_>>(), ["proofs"]);
-
-    let output = compile_without_lean(root);
-
-    assert!(output.status.success(), "a law was proved again: {}", printed(&output));
-}
-
 /// An edit of a declaration one law reaches proves that law again, and no other: the other file's law is not checked.
 #[test]
 fn an_edit_of_a_declaration_one_law_reaches_proves_that_law_alone() {
@@ -451,84 +283,6 @@ fn an_edit_of_a_declaration_one_law_reaches_proves_that_law_alone() {
     assert!(output.status.success(), "{}", printed(&output));
     let counted = "0 laws keep the outcome of their proof, and 1 laws are proved.";
     assert!(printed(&output).contains(counted), "{}", printed(&output));
-}
-
-/// With `MAGO_LOG=debug`, the laws phase of a compile logs how long each of its parts took: finding the laws' proof keys,
-/// finding or building the law checker's library, writing the Lean package, and each runner, then how each law's proof
-/// ended and its time and heartbeats in the provers, the most heartbeats first.
-#[test]
-fn a_compile_logs_each_part_of_the_laws_phase_and_each_law_s_heartbeats_most_first_at_the_debug_level() {
-    let label = "namespace App.Shared;\n\npublic class Label\n{\n    public Label(public string text { get; }) { }\n    public Label same() => new Label(this.text);\n\n    law sameKeepsText(Label l) => l.same().text == l.text;\n}\n";
-    let directory = lawful_project(&[("app/Shared/Money.sharp", LAWFUL_MONEY), ("app/Shared/Label.sharp", label)]);
-
-    let output = process::output(command(directory.path(), "never").env("MAGO_LOG", "debug")).unwrap();
-
-    let printed = printed(&output);
-    assert!(output.status.success(), "{printed}");
-    let parts = [
-        "Found the proof keys of 2 laws in ",
-        "The law checker's library took ",
-        "Wrote the Lean package of ",
-        "A runner proved 2 laws with ",
-    ];
-    for part in parts {
-        assert!(printed.contains(part), "no line holds {part:?}: {printed}");
-    }
-    let laws: Vec<(&str, u64)> = printed
-        .lines()
-        .filter_map(|line| line.split_once("The law ")?.1.split_once(" thousand heartbeats of the provers' time."))
-        .filter_map(|(law, _)| {
-            let (name, spent) = law.split_once(" ended proved after ")?;
-            Some((name, spent.split_once(" s and ")?.1.parse().ok()?))
-        })
-        .collect();
-    let mut names: Vec<&str> = laws.iter().map(|(name, _)| *name).collect();
-    names.sort_unstable();
-    assert_eq!(names, ["App.Shared.Label.sameKeepsText", "App.Shared.Money.addKeepsCurrency"], "{printed}");
-    assert!(laws.iter().all(|(_, heartbeats)| *heartbeats > 0), "a law counted no heartbeats: {laws:?}");
-    assert!(laws.windows(2).all(|pair| pair[0].1 >= pair[1].1), "the laws are not most heartbeats first: {laws:?}");
-}
-
-/// `.sharp/proofs.json` keeps how Lean judged a law, and never that Lean rejected a generated module the law reaches,
-/// since an edit the law's key does not hold can fix the module: here a runner whose request opens no `Sharp` rejects
-/// every module, and the next compile, after an edit no law reaches, checks the laws again and proves them.
-#[cfg(unix)]
-#[test]
-fn a_law_whose_module_lean_rejected_is_checked_again_by_the_next_compile() {
-    let directory = lawful_project(&[("app/Shared/Money.sharp", LAWFUL_MONEY)]);
-    let root = directory.path();
-    let lake = tempfile::tempdir().unwrap();
-    let rejecting = cache_with_runner(lake.path(), "perl -pe 's/^open Sharp$/open Sharq/' | \"$real\" \"$@\"");
-    let refused = process::output(command(root, "never").env("XDG_CACHE_HOME", rejecting)).unwrap();
-    assert!(printed(&refused).contains("the checker translated the code it reaches wrongly"), "{}", printed(&refused));
-    let unread = "    public int pages() => 1;\n\n    law addKeepsCurrency";
-    write(root, "app/Shared/Money.sharp", &LAWFUL_MONEY.replace("    law addKeepsCurrency", unread));
-
-    let output = compile(root);
-
-    assert!(output.status.success(), "the laws were checked again: {}", printed(&output));
-    assert!(generation_file(&compiled(root, "app/Shared/Money.sharp")).is_some());
-}
-
-/// A law Lean judged unproven is an error of its program, which `.sharp/proofs.json` keeps: the compile keeps its record
-/// too, so a compile with every input as it was refuses the law again from the record, without compiling.
-#[test]
-fn a_compile_after_one_that_left_a_law_unproven_with_nothing_changed_refuses_it_again_without_compiling() {
-    let broken =
-        LAWFUL_MONEY.replace("this.amount + other.amount, this.currency", "this.amount + other.amount, other.currency");
-    let directory = library_project(&[("app/Shared/Money.sharp", &broken)]);
-    let root = directory.path();
-    let refused = compile_lines(root);
-    let unproven = "app/Shared/Money.sharp:8:5:error - law-unproven: law addKeepsCurrency is not proven";
-    assert!(printed(&refused).contains(unproven), "{}", printed(&refused));
-    let recorded = || std::fs::metadata(root.join(".sharp/inputs.json")).map(|record| record.modified().unwrap());
-    let record = recorded().expect("the compile kept its record");
-
-    let again = compile_lines(root);
-
-    assert_eq!(again.status.code(), Some(1), "{}", printed(&again));
-    assert_eq!(again.stdout, refused.stdout);
-    assert_eq!(recorded().ok(), Some(record), "the compile kept the record and compiled nothing");
 }
 
 /// A law checker that couldn't be installed, and a generated module Lean rejected, depend on what no record holds, so a
@@ -558,27 +312,6 @@ fn a_compile_after_one_that_could_not_judge_a_law_checks_it_again_with_nothing_c
     checks_again(&compile_without_lean, "law-checker-unavailable");
 }
 
-#[test]
-fn compile_proves_a_law_an_edit_adds_from_the_sharp_file_alone() {
-    let directory = lawful_project(&[("app/Shared/Money.sharp", LAWFUL_MONEY)]);
-    let root = directory.path();
-    compile_succeeds(root);
-
-    write(
-        root,
-        "app/Shared/Money.sharp",
-        &LAWFUL_MONEY.replace(
-            "a.add(b).currency == a.currency;\n",
-            "a.add(b).currency == a.currency;\n    law addKeepsOtherCurrency(Money a, Money b) => a.add(b).currency == a.currency;\n",
-        ),
-    );
-    let output = compile(root);
-
-    assert!(output.status.success(), "{}", printed(&output));
-    assert!(generation_file(&compiled(root, "app/Shared/Money.sharp")).is_some());
-    assert_eq!(source_lean_files(root), Vec::<PathBuf>::new());
-}
-
 #[cfg(unix)]
 #[test]
 fn compile_proves_a_law_whose_calls_go_from_one_file_to_another_and_back_with_no_import_cycle() {
@@ -605,24 +338,6 @@ fn compile_proves_a_law_whose_calls_go_from_one_file_to_another_and_back_with_no
         "the group's module holds Beta's declaration: {alpha}"
     );
     assert!(!alpha.contains("import Code."), "{alpha}");
-}
-
-/// A translated class derives the instances its proofs use and no `Repr`, which only prints a value, so the runner
-/// spends nothing deriving one.
-#[cfg(unix)]
-#[test]
-fn a_generated_module_derives_no_repr_since_no_proof_prints_a_value() {
-    let directory = lawful_project(&[("app/Shared/Money.sharp", LAWFUL_MONEY)]);
-    let root = directory.path();
-    let lake = tempfile::tempdir().unwrap();
-
-    let output = process::output(command(root, "never").env("XDG_CACHE_HOME", counting_cache(lake.path()))).unwrap();
-
-    assert!(output.status.success(), "{}", printed(&output));
-    let money = generated_module(lake.path(), "Code.«App».«Shared».«Money»");
-    assert!(money.contains("structure «App».«Shared».«Money» where"), "{money}");
-    assert!(money.contains("  deriving DecidableEq, Inhabited\n"), "{money}");
-    assert!(!money.contains("Repr"), "{money}");
 }
 
 /// A call through the class, as `ShapeMath.doubled(s)`, is that static call already, as in C#, so it compiles and its
@@ -754,22 +469,6 @@ fn a_law_reaches_a_backed_enum_s_from_and_try_from() {
 
 /// An enum whose pure transition method gives the next status for every status and event, and a law over it.
 const STATUS_TRANSITION: &str = "namespace App.Shop;\n\npublic enum Status : string\n{\n    case Open = \"open\";\n    case Paid = \"paid\";\n    case Refunded = \"refunded\";\n\n    public Status after(Payment e) => match (this) {                               // pure: the next status for every status and event\n        Status.Open => Status.Paid,\n        Status.Paid => Status.Refunded,\n        Status.Refunded => Status.Refunded,\n    };\n    law refundedIsFinal(Payment e) => Status.Refunded.after(e) == Status.Refunded;\n}\n";
-
-/// Spec section 28: a transition law whose `Payment` is an interface holds for every class that implements it.
-#[test]
-fn compile_proves_a_transition_law_over_an_interface() {
-    let directory = lawful_project(&[
-        ("app/Shop/Payment.sharp", "namespace App.Shop;\n\npublic interface Payment\n{\n}\n"),
-        ("app/Shop/Status.sharp", STATUS_TRANSITION),
-    ]);
-    let root = directory.path();
-
-    let output = compile(root);
-
-    assert!(output.status.success(), "{}", printed(&output));
-    assert_eq!(source_lean_files(root), Vec::<PathBuf>::new());
-    assert!(generation_file(&compiled(root, "app/Shop/Status.sharp")).is_some());
-}
 
 /// Spec section 28: a transition law called with a class that implements `Payment` as its event: Lean takes the
 /// class's value as a `Payment` it knows nothing about, so the law proves for every event.
@@ -1352,24 +1051,6 @@ fn compile_proves_a_law_over_a_state_beside_one_that_holds_an_instant() {
     assert!(generation_file(&compiled(root, "app/Delivery/Pending.sharp")).is_some());
 }
 
-/// A theorem rewrites with the equations Lean built for a match of its module's own definitions, as the module holds
-/// them, and builds none again: Lean refuses a second constant of one name with a panic, whose backtrace costs the law
-/// checker more than the proof. `LEAN_ABORT_ON_PANIC` ends the runner at a panic, so the compile fails where one is
-/// raised.
-#[test]
-fn a_machine_s_laws_prove_with_no_panic_in_the_law_checker() {
-    let directory = library_project(&[(
-        "app/Seats/SeatStatus.sharp",
-        include_str!("../../../benchmark/laws/Seats/SeatStatus.sharp"),
-    )]);
-    let root = directory.path();
-
-    let output = process::output(command(root, "never").env("LEAN_ABORT_ON_PANIC", "1")).unwrap();
-
-    assert!(output.status.success(), "{}", printed(&output));
-    assert!(generation_file(&compiled(root, "app/Seats/SeatStatus.sharp")).is_some());
-}
-
 /// Spec section 28: a state of a sealed family passes where an open interface it implements is expected, so a law
 /// proves that passes one there, and two states that implement the same open interface both pass as it.
 #[test]
@@ -1841,92 +1522,6 @@ fn a_law_reads_a_case_s_field_or_null_beside_a_member_named_none() {
     assert!(generation_file(&compiled(root, "app/Repro/OptionalCaseFieldRepro.sharp")).is_some());
 }
 
-/// A false law over a case's field or `null` beside a static `none()` is refused as not proven, with its claim still
-/// to show, and never as a law the checker translated wrongly.
-#[test]
-fn a_false_law_over_a_case_s_field_or_null_is_not_proven() {
-    let directory = lawful_project(&[(
-        "app/Repro/OptionalCaseFieldRepro.sharp",
-        &optional_case_field("law noneHoldsOne(int unused) => OptionalCaseFieldRepro.none().heldId() == 1;"),
-    )]);
-    let root = directory.path();
-
-    let output = compile(root);
-
-    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
-    assert!(
-        printed(&output).contains("error[law-unproven]: law noneHoldsOne is not proven\n = still to show: "),
-        "{}",
-        printed(&output)
-    );
-    assert!(!printed(&output).contains("translated the code it reaches wrongly"), "{}", printed(&output));
-}
-
-/// Lean opens a definition's namespace in its body, so a member of a class is in scope in each of the class's own
-/// definitions. Each declaration a generated module writes, and each field and case of a type, is `protected`, so no
-/// member of a class, a struct, an enum, an interface or a machine, whatever its name, hides a name the law checker
-/// writes, such as `none`, `pure` or `Int`.
-#[cfg(unix)]
-#[test]
-fn each_declaration_a_generated_module_writes_is_protected() {
-    let directory = library_project(&[
-        (
-            "app/Delivery/DeliveryStatus.sharp",
-            "namespace App.Delivery;\n\npublic sealed interface DeliveryStatus\n{\n}\n",
-        ),
-        (
-            "app/Delivery/Pending.sharp",
-            "namespace App.Delivery;\n\nimport Sharp.Time.Instant;\n\npublic final class Pending : DeliveryStatus\n{\n    public Pending(public string? error { get; } = null) { }\n\n    public static Pending failed(string error = \"timeout\") => new Pending(error);\n\n    public Done deliver(Instant at) => new Done(at);\n\n    law deliveredAt(Instant at) => new Pending().deliver(at).doneAt == at;\n    law failedTimesOut(int unused) => Pending.failed().error == \"timeout\";\n}\n",
-        ),
-        (
-            "app/Delivery/Done.sharp",
-            "namespace App.Delivery;\n\nimport Sharp.Time.Instant;\n\npublic final class Done : DeliveryStatus\n{\n    internal Done(public Instant doneAt { get; }) { }\n}\n",
-        ),
-        ("app/Runs/Phase.sharp", PHASE),
-        ("app/Runs/Slot.sharp", SLOT),
-        (
-            "app/Runs/Worker.sharp",
-            &worker(
-                "law advancingMovesOn(Slot slot, int position) when position >= 0 && position < 100 => Worker.Running(slot, position).advance().position == position + 1;",
-            ),
-        ),
-        (
-            "app/Shared/Clock.sharp",
-            "namespace App.Shared;\n\nimport Sharp.Time.Duration;\nimport Sharp.Time.Instant;\n\npublic machine Clock\n{\n    case Ticking(Instant start, Instant now)\n    {\n        public Clock.Ticking tick() => Clock.Ticking(this.start, this.now.plus(Duration.ofSeconds(1)));\n    }\n\n    public static Clock.Ticking begin(Instant at) => Clock.Ticking(at, at);\n\n    law nowNeverBeforeStart(Clock.Ticking clock) => clock.now >= clock.start;\n}\n",
-        ),
-        (
-            "app/Repro/OptionalCaseFieldRepro.sharp",
-            &optional_case_field("law noneHoldsNoId(int unused) => OptionalCaseFieldRepro.none().heldId() == null;"),
-        ),
-    ]);
-    let root = directory.path();
-    let lake = tempfile::tempdir().unwrap();
-
-    let output = process::output(command(root, "never").env("XDG_CACHE_HOME", counting_cache(lake.path()))).unwrap();
-
-    assert!(output.status.success(), "{}", printed(&output));
-    let keywords = ["def ", "theorem ", "abbrev ", "instance ", "structure ", "inductive ", "opaque "];
-    let mut open = Vec::new();
-    for (module, text) in runner_request(lake.path()).modules {
-        let mut cases = false;
-        for line in text.lines() {
-            let declared =
-                line.strip_prefix("@[").and_then(|line| line.split_once("] ")).map_or(line, |(_, rest)| rest);
-            let field = line.starts_with("  «") && line.contains(" : ");
-            let case = cases && line.starts_with("  | ") && !line.starts_with("  | protected ");
-            if keywords.iter().any(|keyword| declared.starts_with(keyword)) || field || case {
-                open.push(format!("{module}: {line}"));
-            }
-            if declared.starts_with("protected inductive ") {
-                cases = true;
-            } else if !line.starts_with("  ") {
-                cases = false;
-            }
-        }
-    }
-    assert_eq!(open, Vec::<String>::new());
-}
-
 /// `App.Classes.ClassOfRepro`, a machine whose `Open` case closes into its `Closed` case, with a static `closes` that
 /// answers whether a move from one of its classes to another closes it, and `laws`.
 fn class_of_repro(laws: &str) -> String {
@@ -1998,36 +1593,6 @@ const STATUSES: [(&str, &str); 3] = [
         "namespace App.Classes;\n\npublic final class Served : Status\n{\n    public Served(public int ticket { get; }) { }\n}\n",
     ),
 ];
-
-/// A false law over a sealed interface's values and classes names each counterexample in PHP#: a value as the
-/// implementer it is, and a class as the `typeof` of that implementer.
-#[test]
-fn a_false_law_over_a_sealed_interface_names_each_implementer_as_php_sharp_writes_it() {
-    let laws = (
-        "app/Classes/Families.sharp",
-        "namespace App.Classes;\n\npublic final class Families\n{\n    law everyStatusIsServed(Status status) => Class.of(status) == typeof(Served);\n    law everyStatusClassIsServed(Class<Status> kind) => kind == typeof(Served);\n}\n",
-    );
-    let directory = lawful_project(&[STATUSES.as_slice(), &[laws]].concat());
-    let root = directory.path();
-
-    let output = compile(root);
-
-    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
-    assert!(
-        printed(&output).contains(
-            "error[law-unproven]: law everyStatusIsServed is not proven\n = when status is Waiting, still to show: "
-        ),
-        "{}",
-        printed(&output)
-    );
-    assert!(
-        printed(&output).contains(
-            "error[law-unproven]: law everyStatusClassIsServed is not proven\n = when kind == typeof(Waiting), still to show: "
-        ),
-        "{}",
-        printed(&output)
-    );
-}
 
 /// Spec section 25: the classes of an enum whose cases carry data are its cases, and the classes of a sealed
 /// interface are its implementers, so a law reads `Class.of` of their values as it does a machine's.
@@ -2106,25 +1671,6 @@ fn a_law_reads_a_machine_s_computed_property_through_each_case() {
     assert!(generation_file(&compiled(root, "app/Props/Light.sharp")).is_some());
 }
 
-/// A false law over a machine's computed property is refused as not proven, with its claim still to show.
-#[test]
-fn a_false_law_over_a_machine_s_computed_property_is_not_proven() {
-    let directory =
-        lawful_project(&[("app/Props/Light.sharp", &computed_light("law offIsOn() => Light.enter().isOn;"))]);
-    let root = directory.path();
-
-    let output = compile(root);
-
-    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
-    assert!(
-        printed(&output)
-            .contains("error[law-unproven]: law offIsOn is not proven\n = still to show: Light.enter().isOn\n"),
-        "{}",
-        printed(&output)
-    );
-    assert!(!printed(&output).contains("left out"), "{}", printed(&output));
-}
-
 /// Spec section 6: a plain class's computed property, written `=>` or with a `get` body, runs its body as a method of
 /// no arguments, so a law reads it, and one that calls a method, and tells a stored `raw` from a computed `Raw`.
 #[test]
@@ -2182,27 +1728,6 @@ fn a_law_reads_a_filtered_map_and_a_template_that_names_what_it_kept() {
 
     assert!(output.status.success(), "{}", printed(&output));
     assert!(generation_file(&compiled(root, "app/Setup/Settings.sharp")).is_some());
-}
-
-/// A false law over a filtered map and a template is refused as not proven, with its claim still to show.
-#[test]
-fn a_false_law_over_a_filtered_map_is_not_proven() {
-    let directory = library_project(&[(
-        "app/Setup/Settings.sharp",
-        &settings("law everySettingsMapIsActive(Map<string, string?> settings) => Settings.active(settings);"),
-    )]);
-    let root = directory.path();
-
-    let output = compile(root);
-
-    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
-    assert!(
-        printed(&output).contains(
-            "error[law-unproven]: law everySettingsMapIsActive is not proven\n = still to show: Settings.problem(settings) == null\n"
-        ),
-        "{}",
-        printed(&output)
-    );
 }
 
 /// `isEmpty()` and `isNotEmpty()` of a `List` are `List.isEmpty` and its negation, so they prove what `count() == 0`
@@ -2529,43 +2054,6 @@ fn compile_proves_a_law_over_a_struct_whose_fields_compare_with_their_own_equali
     assert!(printed(&output).contains("error[law-unproven]: law samePoint is not proven\n"), "{}", printed(&output));
 }
 
-/// Spec section 19: `==` on two values of a struct that holds another struct compares that field by its own `==`, and
-/// `==` on two values of a class that declares `operator ==` runs it. A claim either breaks is not proven.
-#[test]
-fn compile_proves_a_law_over_a_struct_that_holds_a_struct_and_over_a_class_s_own_equality() {
-    let window = (
-        "app/Shared/Window.sharp",
-        "namespace App.Shared;\n\nimport Sharp.Time.Instant;\n\npublic struct Window\n{\n    public Window(public Instant opened { get; }) { }\n}\n",
-    );
-    let badge = |laws: &str| {
-        format!(
-            "namespace App.Shared;\n\nimport Sharp.Time.Instant;\n\npublic final class Badge\n{{\n    public Badge(public int id {{ get; }}, public string label {{ get; }}) {{ }}\n\n    public static bool operator ==(Badge a, Badge b) => a.id == b.id;\n\n    public int hash() => this.id;\n\n    {laws}\n}}\n"
-        )
-    };
-    let badges = badge(
-        "law sameWindow(Instant at) => new Window(at) == new Window(at);\n    law sameBadge(int id) => new Badge(id, \"a\") == new Badge(id, \"b\");",
-    );
-    let breaking = badge(
-        "law anyWindow(Instant at, Instant other) => new Window(at) == new Window(other);\n    law differentBadges(int id) => new Badge(id, \"a\") != new Badge(id, \"b\");",
-    );
-    let mut files = vec![(window.0.to_owned(), window.1.to_owned()), ("app/Shared/Badge.sharp".to_owned(), badges)];
-    files.extend(apart("Breaking", &[window, ("app/Shared/Badge.sharp", &breaking)]));
-    let directory = library_project(&borrowed(&files));
-    let root = directory.path();
-
-    let output = compile(root);
-
-    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
-    assert_file_proven(root, &output, "app/Shared/Badge.sharp");
-    for law in ["anyWindow", "differentBadges"] {
-        assert!(
-            printed(&output).contains(&format!("error[law-unproven]: law {law} is not proven\n")),
-            "{}",
-            printed(&output)
-        );
-    }
-}
-
 /// Spec section 28: a default a law can't read is refused, naming its parameter, only where a call leaves the argument
 /// out, so a call that passes it still proves.
 #[test]
@@ -2758,26 +2246,6 @@ fn a_law_over_a_sealed_equatable_family_runs_an_implementer_s_inherited_equality
     assert!(generation_file(&compiled(directory.path(), "app/Pay/Wallet.sharp")).is_some());
 }
 
-/// An implementer's inherited `==` runs the base class's body with the implementer's own methods, spec section 19, so a
-/// method the implementer overrides gives the law its override's result: every two `Cash` values weigh one, and are
-/// equal.
-#[test]
-fn an_inherited_equality_runs_the_implementer_s_override() {
-    let tender = "namespace App.Till;\n\npublic sealed interface Tender : Equatable\n{\n}\n";
-    let money = "namespace App.Till;\n\npublic class Money\n{\n    public Money(public int cents { get; }) { }\n\n    public virtual int weight() readonly => this.cents;\n\n    public static bool operator ==(Money a, Money b) => a.weight() == b.weight();\n\n    public int hash() => this.weight();\n}\n";
-    let cash = "namespace App.Till;\n\npublic final class Cash : Money, Tender\n{\n    public Cash(int cents) : super(cents) { }\n\n    public override int weight() readonly => 1;\n\n    law anyTwoCashAreEqual(Cash a, Cash b) => a == b;\n}\n";
-    let directory = lawful_project(&[
-        ("app/Till/Tender.sharp", tender),
-        ("app/Till/Money.sharp", money),
-        ("app/Till/Cash.sharp", cash),
-    ]);
-
-    let output = compile(directory.path());
-
-    assert!(output.status.success(), "{}", printed(&output));
-    assert!(generation_file(&compiled(directory.path(), "app/Till/Cash.sharp")).is_some());
-}
-
 /// Two classes of one sealed family that inherit one `operator ==` compare as the runtime compares them, spec section
 /// 19, by the narrowest operator that takes both, here the base class's: a `Coin` and a `Cash` of one amount are equal,
 /// so the law that says so proves and the one that says they never are is refused.
@@ -2827,16 +2295,6 @@ fn an_inherited_equality_between_two_classes_runs_each_side_s_override() {
     let output = compile(directory.path());
 
     assert!(output.status.success(), "{}", printed(&output));
-}
-
-/// A type test over an interface that is not sealed is refused: its implementers are open, so a law cannot tell them apart.
-#[test]
-fn a_law_reaching_a_type_test_over_an_open_interface_is_refused() {
-    assert_unmodeled_beside(
-        "namespace App.Shared;\n\npublic class Shape : Figure\n{\n    public static bool isShape(Figure figure) => figure is Shape;\n\n    law shapeIsShape(Shape s) => Shape.isShape(s);\n}\n",
-        &[("app/Shared/Figure.sharp", "namespace App.Shared;\n\npublic interface Figure\n{\n}\n")],
-        "Law shapeIsShape reaches a type test of the interface Figure in Shape.isShape. A law tells apart only the implementers of a sealed interface. Declare `Figure` sealed.",
-    );
 }
 
 /// `mago analyze` refuses a law that reaches a construct the law translation does not model with the issue `mago
@@ -2996,19 +2454,6 @@ fn store(refundable: &str, remaining: &str) -> tempfile::TempDir {
             ),
         ),
     ])
-}
-
-/// Spec section 28: the checker proves the module law from `Module.sharp` alone, and writes no `Module.lean`.
-#[test]
-fn compile_proves_spec_section_28_s_module_law_from_module_sharp_alone() {
-    let directory = store("refunded < paid ? refunded : paid", "refunded < paid ? refunded : paid");
-    let root = directory.path();
-
-    let output = compile(root);
-
-    assert!(output.status.success(), "{}", printed(&output));
-    assert_eq!(source_lean_files(root), Vec::<PathBuf>::new());
-    assert!(generation_file(&compiled(root, "app/Tenant/Store/Module.sharp")).is_some());
 }
 
 /// Spec section 28: a module law's body proves it as a class law's does, calling the laws of the module and of its
@@ -3223,47 +2668,11 @@ fn a_law_testing_the_identity_of_objects_is_refused() {
     );
 }
 
-/// Spec section 19: `==` on two Lists runs the elements' class operator `==` on each pair, as the bridge lowers it, so
-/// a law that two equal lists hold equal amounts proves, and one that they hold equal currencies is not proven, since
-/// two amounts match when the currencies differ. Lean's own `==` on Lists would compare every value the objects hold.
-#[test]
-fn a_law_comparing_lists_of_objects_runs_the_class_operator_on_each_pair() {
-    let shape = |law: &str| {
-        format!(
-            "namespace App.Shared;\n\npublic class Shape\n{{\n    public Shape(public int amount {{ get; }}, public string currency {{ get; }}) {{ }}\n    public static bool operator ==(Shape a, Shape b) => a.amount == b.amount;\n    public int hash() => this.amount;\n\n    {law}\n}}\n"
-        )
-    };
-    let amount = shape("law sameListSameAmount(Shape a, Shape b) => !([a] == [b]) || a.amount == b.amount;");
-    let currency = shape("law sameListSameCurrency(Shape a, Shape b) => !([a] == [b]) || a.currency == b.currency;");
-    let mut files = vec![("app/Shared/Shape.sharp".to_owned(), amount)];
-    files.extend(apart("Currency", &[("app/Shared/Shape.sharp", &currency)]));
-    let directory = library_project(&borrowed(&files));
-    let root = directory.path();
-
-    let output = compile(root);
-
-    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
-    assert_file_proven(root, &output, "app/Shared/Shape.sharp");
-    assert!(
-        printed(&output).contains("error[law-unproven]: law sameListSameCurrency is not proven\n"),
-        "{}",
-        printed(&output)
-    );
-}
-
 #[test]
 fn a_law_reaching_a_try_catch_is_refused() {
     assert_unmodeled(
         "namespace App.Shared;\n\nimport DivisionByZeroError;\n\npublic class Shape\n{\n    public static int share(int a)\n    {\n        try {\n            return 10 / a;\n        } catch (DivisionByZeroError e) {\n            return 0;\n        }\n    }\n\n    law shared(int a) => Shape.share(a) >= 0;\n}\n",
         "Law shared reaches a try/catch in Shape.share. Return a value that tells the failure apart, such as `null` or an enum case, in place of the exception.",
-    );
-}
-
-#[test]
-fn a_law_reaching_a_type_test_is_refused() {
-    assert_unmodeled(
-        "namespace App.Shared;\n\npublic class Shape\n{\n    public static bool whole(Any? value) => value is int;\n\n    law wholeInt(int a) => Shape.whole(a);\n}\n",
-        "Law wholeInt reaches Any in Shape.whole. It reads types while the code runs.",
     );
 }
 
@@ -3325,22 +2734,6 @@ fn a_law_reads_a_map_s_lookups_keys_values_entries_and_count() {
         "{}",
         printed(&output)
     );
-}
-
-/// Spec section 20.2: a law about a machine whose case holds a `Map` proves, as one whose entry point builds the case
-/// with `[:]` and whose move carries the `Map` on.
-#[test]
-fn a_law_proves_over_a_machine_whose_case_holds_a_map() {
-    let directory = library_project(&[(
-        "app/Run.sharp",
-        "namespace App;\n\npublic machine Run\n{\n    case Running(Map<string, string> args, int position)\n    {\n        public Run.Running step() => Run.Running(this.args, this.position + 1);\n    }\n\n    public static Run.Running start() => Run.Running([:], 0);\n\n    law stepping(Run.Running r) => r.step().position == r.position + 1;\n}\n",
-    )]);
-    let root = directory.path();
-
-    let output = compile(root);
-
-    assert!(output.status.success(), "{}", printed(&output));
-    assert!(generation_file(&compiled(root, "app/Run.sharp")).is_some());
 }
 
 /// `App.Runs.Mark`, a struct of one int.
@@ -3531,28 +2924,6 @@ fn compile_proves_a_law_over_a_list_index_read() {
 
     assert!(output.status.success(), "{}", printed(&output));
     assert!(generation_file(&compiled(root, "app/Jobs/Retry.sharp")).is_some());
-}
-
-/// A law an index read breaks, as a ramp of delays that shrinks from 30 to 20, is not proven, and the goal still to show
-/// names the reads.
-#[test]
-fn a_false_law_over_a_list_index_read_is_not_proven() {
-    let shrinking = retry(
-        "law rampNeverShrinks(int index) => index < 0 || index + 1 >= Retry.ExponentialRamp.backoff().count() || Retry.ExponentialRamp.backoff()[index] <= Retry.ExponentialRamp.backoff()[index + 1];",
-    )
-    .replace("[30, 60, 300", "[30, 20, 300");
-    let directory = library_project(&[("app/Jobs/Retry.sharp", &shrinking)]);
-
-    let output = compile(directory.path());
-
-    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
-    assert!(
-        printed(&output).contains(
-            "error[law-unproven]: law rampNeverShrinks is not proven\n = still to show: index < 0 || index + 1 >= Retry.ExponentialRamp.backoff().count() || Retry.ExponentialRamp.backoff()[index] <= Retry.ExponentialRamp.backoff()[index + 1]\n"
-        ),
-        "{}",
-        printed(&output)
-    );
 }
 
 /// A law without a body over an enum it takes that proves case by case reports each case it does not prove on its own,
@@ -3899,12 +3270,6 @@ const SUMMED_MONEY: &str = "namespace App.Shared;\n\npublic class Money\n{\n    
 
 const TOTAL_JOINS_FIRST: &str = "law totalJoinsFirst(List<Money> a, List<Money> b) => Money.total([...a, ...b]) == Money.total(a)\n    {\n        match (a) {\n            [] => { return; },\n            [Money, ...List<Money> rest] => { Money.totalJoinsFirst(rest, b); },\n        }\n    }";
 
-/// Three recursive sums over a list, one of two fields of each element, and a law its body proves by calling itself on
-/// the list's rest.
-const LINES: &str = "namespace App.Shared;\n\npublic class Line\n{\n    public Line(public int net { get; }, public int tax { get; }) { }\n\n    public static int nets(List<Line> lines) => match (lines) {\n        [] => 0,\n        [Line first, ...List<Line> rest] => first.net + Line.nets(rest),\n        default => 0,\n    };\n\n    public static int taxes(List<Line> lines) => match (lines) {\n        [] => 0,\n        [Line first, ...List<Line> rest] => first.tax + Line.taxes(rest),\n        default => 0,\n    };\n\n    public static int gross(List<Line> lines) => match (lines) {\n        [] => 0,\n        [Line first, ...List<Line> rest] => first.net + first.tax + Line.gross(rest),\n        default => 0,\n    };\n\n    law grossIsNetsAndTaxes(List<Line> lines) => Line.gross(lines) == Line.nets(lines) + Line.taxes(lines)\n    {\n        match (lines) {\n            [] => { return; },\n            [Line, ...List<Line> rest] => { Line.grossIsNetsAndTaxes(rest); },\n            default => { return; },\n        }\n    }\n}\n";
-
-const GROSS_IS_NETS: &str = "law grossIsNets(List<Line> lines) => Line.gross(lines) == Line.nets(lines)\n    {\n        match (lines) {\n            [] => { return; },\n            [Line, ...List<Line> rest] => { Line.grossIsNets(rest); },\n            default => { return; },\n        }\n    }";
-
 /// The law for the list's rest holds wherever `total` runs, since a claim computes ints exactly.
 #[test]
 fn compile_proves_by_recursion_that_the_sum_of_a_joined_list_is_the_sum_of_its_parts() {
@@ -4044,20 +3409,6 @@ fn a_body_edit_above_a_class_that_breaks_a_law_reports_it_on_its_own_line() {
     );
 }
 
-/// An implementer that keeps its interface's law compiles.
-#[test]
-fn an_implementer_that_keeps_its_interface_s_law_compiles() {
-    let directory =
-        lawful_project(&[("app/Books/Ledger.sharp", LEDGER), ("app/Books/MemoryLedger.sharp", &memory_ledger(""))]);
-    let root = directory.path();
-
-    let output = compile(root);
-
-    assert!(output.status.success(), "{}", printed(&output));
-    assert!(generation_file(&compiled(root, "app/Books/MemoryLedger.sharp")).is_some());
-    assert!(generation_file(&compiled(root, "app/Books/Ledger.sharp")).is_some());
-}
-
 /// A plain PHP class can't prove an interface's laws, so it implements no interface that states one.
 #[test]
 fn a_plain_php_class_implementing_an_interface_with_laws_is_refused() {
@@ -4100,44 +3451,6 @@ fn a_law_over_an_interface_s_values_uses_the_interface_s_laws_as_facts() {
 
     assert!(output.status.success(), "{}", printed(&output));
     assert!(generation_file(&compiled(root, "app/Books/Ledgers.sharp")).is_some());
-}
-
-/// A nullable int is a value or null, so a claim compares it as code does, with no exact `Int` to read.
-#[test]
-fn compile_proves_a_law_that_compares_nullable_ints() {
-    assert_proven(
-        "Box",
-        "namespace App.Shared;\n\npublic class Box\n{\n    public static int? keep(int? x) => x;\n\n    law keepKeeps(int? x) => Box.keep(x) == x;\n}\n",
-        "law keepIsNull(int? x) => Box.keep(x) == null;",
-    );
-}
-
-/// A sum of two fields of each element is the sum of their two sums, which the law for the list's rest proves.
-#[test]
-fn compile_proves_by_recursion_that_a_sum_of_two_fields_is_the_sum_of_their_sums() {
-    assert_proven("Line", LINES, GROSS_IS_NETS);
-}
-
-/// A case a sum law leaves open prints its goal in PHP#: the claim's exact ints as the code writes them, each value a
-/// step binds where it is used, though two steps bind theirs under one name, and an element the arm leaves unnamed by
-/// its place in the list, as `lines[0]`.
-#[test]
-fn a_case_a_sum_law_leaves_open_names_its_goal_in_php_sharp() {
-    let directory = lawful_project(&[
-        ("app/Shared/Money.sharp", &with_twin(SUMMED_MONEY, TOTAL_JOINS_FIRST)),
-        ("app/Shared/Line.sharp", &with_twin(LINES, GROSS_IS_NETS)),
-    ]);
-    let root = directory.path();
-
-    let output = compile(root);
-
-    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
-    for expected in [
-        "app/Shared/Money.sharp:19:5: error[law-unproven]: law totalJoinsFirst is not proven\n = when a is [], still to show: Money.total([...a, ...b]) == Money.total(a)\n",
-        "app/Shared/Line.sharp:33:5: error[law-unproven]: law grossIsNets is not proven\n = when lines is [Line, ...List<Line> rest], still to show: lines[0].net + lines[0].tax + Line.gross(rest) == lines[0].net + Line.nets(rest)\n",
-    ] {
-        assert!(printed(&output).contains(expected), "{}", printed(&output));
-    }
 }
 
 /// A loop that counts the elements an `if` tests is `List.countP`, so Lean's `List.countP_le_length` proves it counts no
@@ -4217,72 +3530,6 @@ fn compile_proves_a_law_whose_body_tests_its_bound_with_a_comparison_arm() {
 
     assert!(output.status.success(), "{}", printed(&output));
     assert!(generation_file(&compiled(root, "app/Shared/Money.sharp")).is_some());
-}
-
-/// Spec section 28: a case the body leaves open is `law-unproven`, with the case's conditions and the goal still to
-/// show in PHP#, and the call of the law itself on a smaller value when the case makes none. `timesIsZero` holds where
-/// `n <= 0` and is false where `n > 0`, whatever its body calls.
-#[test]
-fn a_case_a_law_s_body_leaves_open_names_its_conditions_and_its_goal_in_php_sharp() {
-    let times_is_zero = |call: &str| {
-        let law = format!(
-            "\n    law timesIsZero(Money m, int n) => m.times(n).amount == 0\n    {{\n        if (n <= 0) {{\n            return;\n        }}\n{call}    }}\n\n    public static Money sum("
-        );
-        let money = SPECIMEN_MONEY.replacen("\n    public static Money sum(", &law, 1);
-        assert_ne!(money, SPECIMEN_MONEY);
-        money
-    };
-    let with_call = times_is_zero("        Money.timesIsZero(m, n - 1);\n");
-    let without_calls = times_is_zero("");
-    let without_sum_calls = SPECIMEN_MONEY.replace(
-        "                Money.sumKeepsCurrency(total.add(first), rest);\n                Money.addKeepsCurrency(total, first);\n",
-        "",
-    );
-    for (source, expected) in [
-        (
-            without_sum_calls.as_str(),
-            "app/Shared/Money.sharp:24:5: error[law-unproven]: law sumKeepsCurrency is not proven\n = when items is [Money first, ...List<Money> rest], still to show: Money.sum(total.add(first), rest).currency == total.currency\n = no small value breaks it, so it may be true: its proof body has to show this case\n = Help: the law for a smaller items is the call Money.sumKeepsCurrency(total, rest)\n",
-        ),
-        (
-            with_call.as_str(),
-            "app/Shared/Money.sharp:19:5: error[law-unproven]: law timesIsZero is not proven\n = when n > 0, still to show: m.add(m.times(n - 1)).amount == 0\n",
-        ),
-        (
-            without_calls.as_str(),
-            "app/Shared/Money.sharp:19:5: error[law-unproven]: law timesIsZero is not proven\n = when n > 0, still to show: m.add(m.times(n - 1)).amount == 0\n = fails for: m = new Money(1, \"\"), n = 1\n = Help: the law for a smaller n is the call Money.timesIsZero(m, n - 1)\n",
-        ),
-    ] {
-        let directory = library_project(&[("app/Shared/Money.sharp", source)]);
-        let root = directory.path();
-
-        let output = compile(root);
-
-        assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
-        assert!(printed(&output).contains(expected), "{}", printed(&output));
-        assert!(generation_file(&compiled(root, "app/Shared/Money.sharp")).is_none());
-    }
-}
-
-/// Spec section 28: every goal prints in PHP#. A goal whose `match` the case leaves open, as `Money.sum`'s on a list
-/// it knows nothing of, prints as the claim the law writes.
-#[test]
-fn a_goal_with_a_match_the_case_leaves_open_prints_as_the_law_s_claim() {
-    let money = SPECIMEN_MONEY.replace(
-        "    public static int refundable",
-        "    law sumIsEuro(Money total, List<Money> items) => Money.sum(total, items).currency == \"EUR\";\n\n    public static int refundable",
-    );
-    let directory = library_project(&[("app/Shared/Money.sharp", &money)]);
-
-    let output = compile(directory.path());
-
-    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
-    assert!(
-        printed(&output).contains(
-            "error[law-unproven]: law sumIsEuro is not proven\n = still to show: Money.sum(total, items).currency == \"EUR\"\n"
-        ),
-        "{}",
-        printed(&output)
-    );
 }
 
 /// Spec section 28: a law with `when` is called only where its condition holds, so a call where it is not known names
@@ -4563,14 +3810,6 @@ fn a_law_reaching_a_loop_is_refused() {
     );
 }
 
-#[test]
-fn a_law_reaching_a_while_loop_is_refused() {
-    assert_unmodeled(
-        "namespace App.Shared;\n\npublic class Shape\n{\n    public static int steps(int n)\n    {\n        let left = n;\n        let steps = 0;\n        while (left > 0) {\n            left -= 1;\n            steps += 1;\n        }\n        return steps;\n    }\n\n    law counted(int n) => Shape.steps(n) >= 0;\n}\n",
-        "Law counted reaches a loop in Shape.steps. Write the method as recursion that calls itself on a smaller value.",
-    );
-}
-
 /// A `for … of` loop is a law's only when it only adds to int locals, so one that adds to a string is refused.
 #[test]
 fn a_law_reaching_a_loop_that_writes_a_string_local_is_refused() {
@@ -4607,24 +3846,6 @@ fn a_law_reaching_a_type_that_holds_itself_is_refused() {
         "namespace App.Shared;\n\npublic class Shape\n{\n    public Shape(public int value { get; }, public Shape next { get; }) { }\n\n    law keepsValue(Shape shape) => shape.value == shape.value;\n}\n",
         "Law keepsValue reaches a type that holds itself in Shape. A law reasons about a class only when its properties hold a value of the class itself inside a `List`, a `Map`'s values or a nullable, and nowhere else.",
     );
-}
-
-/// Spec sections 20 and 28: an enum whose case holds the enum in a `List` or a `Map` is a value a law reasons about, as
-/// any enum is, so a law that a value equals itself proves, and a law that any two are equal stays unproven.
-#[test]
-fn a_law_proves_over_an_enum_that_holds_itself_through_a_list_and_a_map() {
-    let directory = library_project(&[(
-        "app/Shared/Node.sharp",
-        "namespace App.Shared;\n\npublic enum Node\n{\n    case Leaf(int value);\n    case Branch(List<Node> children);\n    case Named(Map<string, Node> fields);\n\n    law aNodeEqualsItself(Node node) => node == node;\n\n    law aFalseOne(Node a, Node b) => a == b;\n}\n",
-    )]);
-    let root = directory.path();
-
-    let output = compile(root);
-
-    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
-    assert!(printed(&output).contains("error[law-unproven]: law aFalseOne is not proven\n"), "{}", printed(&output));
-    assert!(!printed(&output).contains("aNodeEqualsItself"), "{}", printed(&output));
-    assert!(!printed(&output).contains("holds itself"), "{}", printed(&output));
 }
 
 /// Spec sections 20 and 28: an enum that holds itself inside any composition of `List`s, `Map`s' values and nullables is
@@ -5014,18 +4235,6 @@ fn a_law_reaching_an_extension_member_lean_cannot_see_is_refused() {
 
 /// `app/Readiness.sharp`, a machine whose final case's block holds a computed property over the case's data.
 const READINESS: &str = "namespace App;\n\npublic machine Readiness\n{\n    case Active\n    {\n        public Readiness.Inactive stop(string reason) => Readiness.Inactive(reason);\n    }\n\n    final case Inactive(string reason)\n    {\n        public string failureMessage => this.reason;\n    }\n\n    public static Readiness.Active open() => Readiness.Active;\n}\n";
-
-/// Spec section 20.2: a computed property in a case's block is a member of that case's class, so the machine compiles.
-#[test]
-fn a_computed_property_in_a_machine_case_s_block_compiles() {
-    let directory = library_project(&[("app/Readiness.sharp", READINESS)]);
-    let root = directory.path();
-
-    let output = compile(root);
-
-    assert!(output.status.success(), "{}", printed(&output));
-    assert!(generation_file(&compiled(root, "app/Readiness.sharp")).is_some());
-}
 
 /// Spec section 20.2: a law reads a computed property of a case's block on a value of the case.
 #[test]

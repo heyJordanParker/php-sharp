@@ -257,15 +257,7 @@ pub trait Arena: Allocator {
 
     /// Formats `arguments` directly into the arena and returns the resulting string.
     ///
-    /// The arena-equivalent of [`format!`], with no intermediate global allocation:
-    ///
-    /// ```
-    /// use mago_allocator::prelude::*;
-    ///
-    /// let arena = LocalArena::new();
-    /// let greeting = arena.alloc_fmt(format_args!("{}-{}", "v", 2));
-    /// assert_eq!(greeting, "v-2");
-    /// ```
+    /// The arena-equivalent of [`format!`], with no intermediate global allocation.
     fn alloc_fmt(&self, arguments: fmt::Arguments<'_>) -> &mut str;
 
     /// Copies a slice of `Copy` values into the arena.

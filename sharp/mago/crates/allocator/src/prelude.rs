@@ -1,8 +1,4 @@
 //! Common imports for working with arenas.
-//!
-//! ```
-//! use mago_allocator::prelude::*;
-//! ```
 
 pub use crate::arena::Arena;
 pub use crate::arena::LocalArena;

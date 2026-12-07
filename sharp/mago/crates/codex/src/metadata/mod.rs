@@ -850,21 +850,6 @@ impl CodebaseMetadata {
         self.written_class_likes.insert(name);
     }
 
-    /// Records every entry as written, and forgets every row and every map made from rows, so a population of the
-    /// whole codebase makes each of them again.
-    pub(crate) fn mark_every_entry_written(&mut self) {
-        self.written_class_likes.extend(self.class_likes.keys().copied());
-        self.written_function_likes.extend(self.function_likes.keys().copied());
-        self.short_names.clear();
-        self.interop_names.clear();
-        self.methods_by_attribute.clear();
-        self.class_like_rows.clear();
-        self.listener_rows.clear();
-        self.class_like_parents.clear();
-        self.all_class_like_descendants.clear();
-        self.direct_classlike_descendants.clear();
-    }
-
     /// The row of each class-like, by its key.
     #[must_use]
     pub fn class_like_rows(&self) -> &WordMap<ClassLikeRow> {
@@ -1255,13 +1240,6 @@ impl CodebaseMetadata {
     }
 
     /// Checks if a class exists in the codebase, by [`Self::class_key`].
-    ///
-    /// # Examples
-    /// ```ignore
-    /// if codebase.class_exists("MyClass") {
-    ///     // MyClass is a class
-    /// }
-    /// ```
     #[inline]
     #[must_use]
     pub fn class_exists(&self, name: Word) -> bool {

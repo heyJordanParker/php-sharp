@@ -128,16 +128,6 @@ where
     /// This method allows you to run a closure that reports issues and capture them
     /// in a `IssueCollection` without permanently adding the issues to the main collector.
     /// This is useful for speculative analysis.
-    ///
-    /// # Example
-    ///
-    /// ```rust,ignore
-    /// let issues = collector.record(|c| {
-    ///     c.report(Issue::error("speculative error"));
-    /// });
-    ///
-    /// // `issues` contains the speculative error, but the main collector is unchanged.
-    /// ```
     #[inline]
     pub fn record<F, T>(&mut self, f: F) -> (T, IssueCollection)
     where

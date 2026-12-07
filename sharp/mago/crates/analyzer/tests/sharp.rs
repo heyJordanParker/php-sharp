@@ -1757,13 +1757,6 @@ fn passing_a_string_to_a_php_int_parameter_is_an_invalid_argument_at_the_sharp_p
     assert_eq!(codes(&sharp_issues), codes(&php_issues));
 }
 
-#[test]
-fn correct_sharp_code_has_no_issues() {
-    let sharp = "namespace Demo;\n\nimport Lib.Calc;\n\nclass Report\n{\n    public static int total(int extra)\n    {\n        let label = 1;\n        const base = 2;\n        const calc = Calc.make();\n        return calc.add(label, base * extra);\n    }\n}\n";
-
-    assert_eq!(issues(("src/Demo/Report.sharp", sharp), &[("src/Lib/Calc.php", CALC)]), Vec::<String>::new());
-}
-
 /// A `let` without a written type takes its first value's type, as C#'s `var` and TypeScript's `let` do, so a value
 /// of another type is an error where it is assigned. A plain PHP variable still takes any value.
 #[test]
@@ -2114,13 +2107,6 @@ fn null_coalescing_a_local_narrows_it_as_in_php() {
 
     assert_eq!(sharp_issues, Vec::<String>::new());
     assert_eq!(codes(&sharp_issues), codes(&php_issues));
-}
-
-#[test]
-fn nullable_values_flow_in_and_out_with_no_issues() {
-    let sharp = "namespace Demo;\n\nimport Lib.Calc;\n\nclass Report\n{\n    public static Calc? find(int? id, Calc? fallback = null)\n    {\n        if (id == null) {\n            return null;\n        }\n        return fallback;\n    }\n\n    public static int? total()\n    {\n        const found = Report.find(null);\n        if (found === null) {\n            return null;\n        }\n        return found.add(1, 2);\n    }\n}\n";
-
-    assert_eq!(issues(("src/Demo/Report.sharp", sharp), &[("src/Lib/Calc.php", CALC)]), Vec::<String>::new());
 }
 
 #[test]

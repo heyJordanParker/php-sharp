@@ -76,11 +76,7 @@ where
 
 /// Collect an iterator into an arena-allocated collection.
 ///
-/// The arena-equivalent of [`Iterator::collect`]:
-///
-/// ```ignore
-/// let evens: Vec<i32, A> = (0..10).filter(|n| n % 2 == 0).collect_in(arena);
-/// ```
+/// The arena-equivalent of [`Iterator::collect`].
 pub trait CollectIn: Iterator + Sized {
     /// Collects this iterator into `C`, allocating its storage in `alloc`.
     #[inline]

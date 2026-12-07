@@ -20,8 +20,9 @@ runs:
         # Each download runs through sharp/bin/network, which runs it again when the network fails it (#2063).
         installer="$RUNNER_TEMP/elan-init.sh"
         sharp/bin/network curl -sSfL https://elan.lean-lang.org/elan-init.sh -o "$installer"
-        sh "$installer" -y --no-modify-path --default-toolchain "$toolchain"
-        # elan-init only sets the default toolchain, so the toolchain install is what downloads Lean.
+        # The installer installs no toolchain, so the retried install below is the one download of Lean.
+        sh "$installer" -y --no-modify-path --default-toolchain none
         sharp/bin/network elan toolchain install "$toolchain"
+        elan default "$toolchain"
         lake +"$toolchain" --version
         lean +"$toolchain" --version

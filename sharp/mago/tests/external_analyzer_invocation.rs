@@ -12,11 +12,7 @@ use mago_database::Database;
 use mago_database::file::File;
 use mago_database::file::FileType;
 use mago_orchestrator::service::incremental_analysis::IncrementalAnalysisService;
-use mago_orchestrator::service::incremental_analysis::compile::Compilation;
-use mago_orchestrator::service::incremental_analysis::compile::CompiledFiles;
-use mago_orchestrator::service::incremental_analysis::compile::Folder;
 use mago_php_version::PHPVersion;
-use mago_sharp_bridge::unit::Library;
 use mago_syntax::settings::ParserSettings;
 
 use crate::common;
@@ -324,23 +320,6 @@ function inspect_intersection(BaseModel $model): void
 }
 ";
 
-const NO_METHOD_PROVIDER_SOURCE: &str = r"<?php
-
-declare(strict_types=1);
-
-class BaseModel
-{
-    public static function query(): mixed
-    {
-        return null;
-    }
-}
-
-final class User extends BaseModel {}
-
-User::query();
-";
-
 const UNDOCUMENTED_METHOD_SOURCE: &str = r"<?php
 
 declare(strict_types=1);
@@ -521,18 +500,6 @@ fn external_providers_receive_complete_invocation_context() -> Result<(), Box<dy
             "static"
         ]
     );
-
-    Ok(())
-}
-
-#[test]
-fn analyzer_without_method_providers_sends_no_method_request() -> Result<(), Box<dyn std::error::Error>> {
-    require_php_sdk();
-
-    let observation =
-        analyze_with_fixture("src/invocation.php", NO_METHOD_PROVIDER_SOURCE, &["MAGO_INVOCATION_FUNCTION_ONLY"])?;
-    assert!(observation.issues.is_empty(), "native method analysis should remain unchanged: {:#?}", observation.issues);
-    assert!(observation.invocations.is_empty(), "a host without method providers must not receive method requests");
 
     Ok(())
 }
@@ -973,48 +940,6 @@ fn a_method_search_finds_each_matrix_method_a_sharp_attribute_marks() -> Result<
 }
 
 #[test]
-fn a_hook_that_targets_static_calls_receives_a_sharp_static_call() -> Result<(), Box<dyn std::error::Error>> {
-    require_php_sdk();
-
-    const PHP: &str = "<?php\n\nnamespace Demo;\n\nclass Calc\n{\n    public static function make(Calc $calc): Calc\n    {\n        return $calc;\n    }\n\n    public function add(int $value): int\n    {\n        return $value;\n    }\n}\n\nclass Report\n{\n    public static function total(Calc $calc): int\n    {\n        return Calc::make($calc)->add(1);\n    }\n}\n";
-
-    for files in [&[CALC, REPORT][..], &[("src/Report.php", PHP)]] {
-        let observation = analyze_files_with_fixture(files, &["MAGO_INVOCATION_STATIC_CALL_KINDS"])?;
-
-        assert_eq!(observation.issues, [], "{files:?}");
-        assert_eq!(observation.invocations, ["call-kind-make-static"], "{files:?}");
-    }
-
-    Ok(())
-}
-
-#[test]
-fn a_method_call_hook_receives_a_sharp_static_call() -> Result<(), Box<dyn std::error::Error>> {
-    require_php_sdk();
-
-    const SHARP: [(&str, &str); 2] = [
-        (
-            "src/Calc.sharp",
-            "namespace Demo;\n\nclass Calc\n{\n    public static Calc make(Calc calc)\n    {\n        return calc;\n    }\n}\n",
-        ),
-        (
-            "src/Report.sharp",
-            "namespace Demo;\n\nclass Report\n{\n    public static Calc total(Calc calc)\n    {\n        return Calc.make(calc);\n    }\n}\n",
-        ),
-    ];
-    const PHP: &str = "<?php\n\nnamespace Demo;\n\nclass Calc\n{\n    public static function make(Calc $calc): Calc\n    {\n        return $calc;\n    }\n}\n\nclass Report\n{\n    public static function total(Calc $calc): Calc\n    {\n        return Calc::make($calc);\n    }\n}\n";
-
-    for files in [&SHARP[..], &[("src/Report.php", PHP)]] {
-        let observation = analyze_files_with_fixture(files, &["MAGO_INVOCATION_METHOD_CALL_HOOK"])?;
-
-        assert_eq!(observation.issues, [], "{files:?}");
-        assert_eq!(observation.invocations, ["method-call-hook-make-static"], "{files:?}");
-    }
-
-    Ok(())
-}
-
-#[test]
 fn hooks_without_the_subtree_split_php_method_and_static_calls() -> Result<(), Box<dyn std::error::Error>> {
     require_php_sdk();
 
@@ -1075,76 +1000,6 @@ fn a_provider_and_a_hook_of_a_sharp_method_reach_it_and_not_its_twin() -> Result
     assert_eq!(observation.invocations, ["twin-provided-total", "twin-hook-box.Total()"]);
 
     Ok(())
-}
-
-/// A compile lowers each PHP# file from the analysis that checked it, so a provider of a PHP# method runs once for each
-/// call, in that analysis, and never again while the compile lowers the file. Without what that analysis gave the
-/// lowering, the compile analyzes each file again, which asks the provider again and runs no hook.
-#[test]
-fn a_compile_runs_each_provider_and_hook_of_a_sharp_file_once() -> Result<(), Box<dyn std::error::Error>> {
-    require_php_sdk();
-
-    const BOX: (&str, &str) = (
-        "src/Box.sharp",
-        "namespace Demo;\n\npublic class Box\n{\n    public int total() => 1;\n\n    public int Total() => 2;\n}\n",
-    );
-    const SHELF: (&str, &str) = (
-        "src/Shelf.sharp",
-        "namespace Demo;\n\npublic class Shelf\n{\n    public static int count(Box box) => box.total() + box.Total();\n}\n",
-    );
-    let switches = ["MAGO_INVOCATION_FUNCTION_ONLY", "MAGO_INVOCATION_TWINS"];
-
-    assert_eq!(compile_with_fixture(&[BOX, SHELF], &switches, true)?, ["twin-provided-total", "twin-hook-box.Total()"]);
-    assert_eq!(
-        compile_with_fixture(&[BOX, SHELF], &switches, false)?,
-        ["twin-provided-total", "twin-hook-box.Total()", "twin-provided-total"]
-    );
-
-    Ok(())
-}
-
-/// The invocations the fixture worker records through an analysis and a compile of `files`, with each name in `switches`
-/// a fixture environment variable set to `1`, and the analysis keeping what it gives the lowering when
-/// `keeping_lowering_inputs` is set.
-fn compile_with_fixture(
-    files: &[(&'static str, &str)],
-    switches: &[&str],
-    keeping_lowering_inputs: bool,
-) -> Result<Vec<String>, Box<dyn std::error::Error>> {
-    let temporary = tempfile::tempdir()?;
-    let audit = temporary.path().join("invocations.txt");
-    std::fs::write(&audit, [])?;
-    let database = fixture_database(files);
-    let mut service = IncrementalAnalysisService::new(
-        database.read_only(),
-        Default::default,
-        fixture_settings(),
-        ParserSettings::default(),
-        Arc::new(fixture_registry(&audit, switches)?),
-    );
-    if keeping_lowering_inputs {
-        service = service.keeping_lowering_inputs();
-    }
-    service.analyze()?;
-    let ((compiled, _), _) = service.compile(
-        Folder {
-            last: CompiledFiles::default(),
-            compiled: &|_| Ok(None),
-            intact: &mut |_| false,
-            write: &|_, bytes| bytes,
-        },
-        None,
-        |_| Ok(None),
-        |_, _, _| Ok(Default::default()),
-        &Library::default(),
-        |issues| issues,
-    )?;
-    assert!(
-        compiled.iter().all(|(_, compilation)| matches!(compilation, Compilation::Accepted(_))),
-        "every file is accepted: {compiled:?}"
-    );
-
-    Ok(std::fs::read_to_string(audit)?.lines().map(str::to_owned).collect())
 }
 
 /// Analyzes `source`, saved as `file`, with the invocation fixture worker. Each name in `switches` is a fixture

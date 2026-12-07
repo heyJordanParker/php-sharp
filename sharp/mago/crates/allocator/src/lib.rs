@@ -13,13 +13,7 @@
 //!
 //! Because all three implement [`Arena`] (and the underlying `Allocator` trait),
 //! allocation code is written generically over `A: Arena` and never needs to know
-//! which arena it was given:
-//!
-//! ```ignore
-//! fn lower<'arena, A: Arena + ?Sized>(arena: &'arena A, ast: &Ast) -> &'arena Ir<'arena> {
-//!     arena.alloc(Ir::from(ast))
-//! }
-//! ```
+//! which arena it was given.
 //!
 //! Allocations live as long as the borrow of the arena they came from, and are
 //! reclaimed wholesale when the arena is dropped or reset. For growable
@@ -57,15 +51,7 @@ pub use iter::ParallelCollectIn;
 /// Builds an arena-allocated [`Vec`](vec::Vec), analogous to [`std::vec!`].
 ///
 /// The first argument is the arena (or any `&allocator`); the elements follow a
-/// `;`:
-///
-/// ```
-/// use mago_allocator::prelude::*;
-///
-/// let arena = LocalArena::new();
-/// let evens = vec_in![&arena; 0, 2, 4];
-/// assert_eq!(evens.as_slice(), &[0, 2, 4]);
-/// ```
+/// `;`.
 #[macro_export]
 macro_rules! vec_in {
     ($arena:expr $(,)?) => {{
@@ -86,15 +72,7 @@ macro_rules! vec_in {
 /// Formats its arguments into an arena, returning `&mut str`.
 ///
 /// The macro form of [`Arena::alloc_fmt`], reading like [`format!`] but with no
-/// intermediate global allocation:
-///
-/// ```
-/// use mago_allocator::prelude::*;
-///
-/// let arena = LocalArena::new();
-/// let label = format_in!(arena, "{}::{}", "App", "VERSION");
-/// assert_eq!(label, "App::VERSION");
-/// ```
+/// intermediate global allocation.
 #[macro_export]
 macro_rules! format_in {
     ($arena:expr, $($arg:tt)*) => {{

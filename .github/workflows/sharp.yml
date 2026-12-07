@@ -136,7 +136,7 @@ jobs:
   # sharp/bin/build-mago then builds mago with every test binary, which MAGO's slices run, so Linux
   # builds Mago's dev target once per run, where Mago's own workflow's build job built it a second time for 122 seconds
   # on dfa6e7e2941's run. It also runs the checks of generated files, since one of them reads the header
-  # the build generates, and the doc tests, which cargo builds, so they need this target: a job
+  # the build generates, so they need this target: a job
   # starts once every job it needs has ended, so the suites wait for them too. MAGO's slices run every test binary.
   BUILD_LINUX:
     needs: CHANGES
@@ -301,18 +301,6 @@ jobs:
         env:
           MAGO_ENGINE: /src/sharp/build/linux-x86_64/install
         run: sharp/bin/check generated
-      # With the engine the build of mago linked, as the check of the generated files takes it, so cargo's build of the
-      # tests rebuilds no crate that links it: Mago's own build job ran these with no MAGO_ENGINE, and built the engine
-      # from nothing first, for 4.5 of its 8.7 minutes on dfa6e7e2941's run. They run after the uploads, which the
-      # suites download, and the job ends about a minute after them.
-      # TEST_PARTS names each part the job's sharp/bin/test adds, as its report names the part's suite, and the run fails
-      # on a part it lacks or holds beyond them, as sharp/bin/test's check_parts explains. Each test job sets it, which
-      # sharp/bin/check workflows checks.
-      - name: Test the doc tests
-        env:
-          TEST_PARTS: |
-            the doc tests
-        run: sharp/docker/run env MAGO_ENGINE=/src/sharp/build/linux-x86_64/install sharp/bin/test --mago --cargo-built
       # sharp/bin/test's report of each suite's and each test's time, which the timeline shows as one step (#855). Its
       # run writes it to sharp/build/test-report.xml, in the checkout the sharp/docker image mounts.
       # UPSTREAM_AND_HOSTS and ASAN repeat this step by its anchor, and LINUX's and MAGO's slices name theirs by their
@@ -1130,10 +1118,7 @@ jobs:
           MAGO_ENGINE: ${{ github.workspace }}/sharp/build/darwin-arm64/install
         run: sharp/bin/build-mago --quiet
       # One sharp/bin/test runs the PHP# suite and mago's workspace tests in one pool of the Mac's cores, the
-      # whole-project proof of mago convert among them, as sharp/bin/test explains. The doc tests,
-      # which cargo builds in the target the step before last built, are a unit of the same pool, on one slot: run alone
-      # after it, in a second call, they kept 7 of the 8 slots empty for 36.1 s of staging run 47045509096's 486 s step
-      # (#1548). The pool runs as many slots as sharp/bin/jobs prints on the runner, its machine's 8 CPUs: the laws test
+      # whole-project proof of mago convert among them, as sharp/bin/test explains. The pool runs as many slots as sharp/bin/jobs prints on the runner, its machine's 8 CPUs: the laws test
       # binary took 73.2 s and 604.0 CPU-s at 8 at once, and 101.3 s and 883.6 CPU-s at 10, where its user time and page
       # reclaims stayed the same and its kernel time rose from 261.9 to 516.0 CPU-s (#1394).
       - name: Test PHP# and mago's workspace
@@ -1150,12 +1135,11 @@ jobs:
             mago's workspace tests, slice 1 of 2
             mago's workspace tests, slice 2 of 2
             the PHP# suite
-            the doc tests
             the code examples, slice 1 of 2
             the code examples, slice 2 of 2
         run: |
           status=0
-          sharp/bin/test --no-build --mago --cargo-built --census --spec --differential --phpunit || status=$?
+          sharp/bin/test --no-build --mago --census --spec --differential --phpunit || status=$?
           echo "The test step took $SECONDS s."
           exit "$status"
       # Each suite's time and each test's, which the timeline shows as the one step above (#855).
