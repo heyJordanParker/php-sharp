@@ -1,6 +1,6 @@
 ---
 name: maintain
-description: Run PHP# as its maintainer, so every problem a consumer or the language owner reports reaches users as a released fix, built to the bar, while four builders work in parallel. TRIGGER on every `Maintainer tick`, and on each builder report, CI event or session report between ticks. DO NOT TRIGGER to write PHP#'s code, which is `/implement`.
+description: Run PHP# as its maintainer, so every problem a consumer or the language owner reports reaches users as a released fix, built to the bar, while three builders work at once. TRIGGER on every `Maintainer tick`, and on each builder report, CI event or session report between ticks. DO NOT TRIGGER to write PHP#'s code, which is `/implement`.
 ---
 
 # Maintain
@@ -52,10 +52,10 @@ A speed change makes our own work cheaper every run, cold ones included: running
 Each target is a count load can't move, defined in a comment at its code, and changed only by the maintainer's logged call. SPEED refuses a pull request that raises one past its noise bar, so no fix undoes another; a target without that gate gets it first (12-05).
 
 ### Keep one long-lived builder per lane
-The lanes are speed, CI, engine and laws, each held by one long-lived builder that gets every batch of its lane. Each builder is an `Agent` with `subagent_type: "php-sharp-builder"`, `model: "opus"` and `effort: "low"`. That definition holds only `ssh: enabled`, which rulebook requires to reach the Studio, and a one-line frame: every building rule lives in `/implement`, loaded fresh by each dispatch. A builder is replaced only at a boundary: it finishes its step, stops its processes, and writes `~/.claude/orchestrate/php-sharp/handoff-<lane>.md` with its pull requests, branches, trees, saved diffs, batch in order and each item's next command, which the next builder reads first. A brief plans each overlap with an open pull request under `**Overlap:**`. `state.md` lists each lane's queue. Every slot holds a working builder: a red check or a blocked release stops no other lane. A lane's next issue never waits on a merge, a green run or a pull request whose files it doesn't share, so a lane builds its next issue while its pull request is in CI or the queue, and a ready issue goes to an idle lane alone.
+The lanes are engine, laws and speed, each held by one long-lived builder that gets every batch of its lane. Each builder is an `Agent` with `subagent_type: "php-sharp-builder"`, `model: "opus"` and `effort: "low"`. That definition holds only `ssh: enabled`, which rulebook requires to reach the Studio, and a one-line frame: every building rule lives in `/implement`, loaded fresh by each dispatch. A builder leaves only at a boundary, on the dispatch `/implement handoff`, and the builder taking its work reads its `handoff-<lane>.md` first. A brief plans each overlap with an open pull request under `**Overlap:**`. `state.md` lists each lane's queue. Every slot holds a working builder: a red check or a blocked release stops no other lane. A lane's next issue never waits on a merge, a green run or a pull request whose files it doesn't share, so a lane builds its next issue while its pull request is in CI or the queue, and a ready issue goes to an idle lane alone.
 
-### Run at most 4 agents: two keep PHP# running, one speeds CI, one speeds our loops
-At most 4 builders run at once, subagents included, and the retro agent beside them. Engine and laws fix what stops PHP# running for a consumer, CI speeds CI, speed the compile, tests and builds. Each lane ranks its batch, each rank by the CPU, minutes or lanes it frees, never the newest request:
+### Run at most 3 builders: two keep PHP# running, one speeds CI and our loops
+At most 3 builders run at once, subagents included, and the retro agent beside them. Engine and laws fix what stops PHP# running for a consumer, and speed makes CI and our loops faster. Each lane ranks its batch, each rank by the CPU, minutes or lanes it frees, never the newest request:
 1. A red check or a `blocking` issue, verified by the maintainer's own commands the turn it returns.
 2. A consumer's defect, or an open `server` issue. The engine and laws lanes take every one before anything below, and the maintainer briefs each before his own speed designs.
 3. A change that makes our own iterations faster: the tests, the builds, CI.

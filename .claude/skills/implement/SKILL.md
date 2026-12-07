@@ -57,14 +57,18 @@ Every build, test and measurement runs on the Mac Studio, as [studio.md](referen
 ## 5. Commit and push
 
 Commit each issue the moment its acceptance criteria pass, and push it. Each issue's pull request holds only that issue's commits, on its branch made from `origin/master`, since a commit lands or fails with the pull request that carries it. An issue that changes a file your own open pull request changes branches from that pull request's branch instead, so the two never conflict (#1815).
-1. In your worktree, on that branch, run `git add -- <files only you changed>`, then commit with `git commit -F <message-file>` as a call of its own, the message ending in `Refs #<issue>`, never `Closes`: the commit rule lets this repository commit without `/commit` only when the call is that one command, and refuses a `git commit` inside `export … && …`.
+1. In your worktree, on that branch, run `git add -- <files only you changed>`, then commit with `git commit -F <message-file>` as a call of its own, the message ending in `Refs #<issue>`, never `Closes`.
 2. Check that `git status --short` lists none of your files, and that `git log --oneline origin/master..HEAD` lists only this issue's commits, and the stacked pull request's.
-3. Push with `git push origin <branch>`, then `gh pr create --base master --head <branch> --fill` and `gh pr merge <branch> --auto --merge`, which need no other approval. A fix to your pull request is a new commit on the same branch, pushed, never a rebase or a force-push. Every commit is signed, so never `-c commit.gpgsign=false`. Never open a draft pull request, turn auto-merge off, push while the pull request's batch is on `staging`, push an empty commit, or cancel or rerun a CI run by hand. Then start one `Monitor` of your pull request's failed jobs and build on: each failed job's fix goes first. An issue is done when its pull request merges.
+3. Push with `git push origin <branch>`, then `gh pr create --base master --head <branch> --fill` and `gh pr merge <branch> --auto --merge`. A fix to your pull request is a new commit on the same branch, pushed, never a rebase or a force-push. Every commit is signed, so never `-c commit.gpgsign=false`. Never open a draft pull request, push while its batch is on `staging`, or push an empty commit. Then start one `Monitor` of your pull request's failed jobs and build on: each failed job's fix goes first. An issue is done when its pull request merges.
 
 The pull request's `## Changelog`, the release notes, says what a user can do that the last release couldn't. A change no user sees has none, and a `ci`, `test`, `docs`, `build` or `refactor` title, never `feat`, `fix` or `perf`.
 
 The repository is open source, so commits, pull requests and docs never name a consumer project, the people behind PHP#, or another programming language as precedent.
 
 ## 6. Report
+
+IF the task is `/implement handoff`:
+### Hand your lane over
+Finish your step, stop your processes, and write `~/.claude/orchestrate/php-sharp/handoff-<lane>.md`: each open pull request, your trees, the batch left in order, and each item's next command. Report its path.
 
 Once pushed, send the report to the maintainer with `cmod sessions send 345d8519 "<report>"` and end. Per issue: the commit, each acceptance criterion with the command you ran and its output, then each failure outside the brief this batch hit, with its command and output.

@@ -1,6 +1,6 @@
 ---
 name: php-sharp-builder
-description: Builds one PHP# lane's batch of briefed issues through /implement, on the Mac Studio over ssh. Started by the PHP# maintainer for the engine, laws, CI or speed lane.
+description: Builds one PHP# lane's batch of briefed issues through /implement, on the Mac Studio over ssh. Started by the PHP# maintainer for the engine, laws or speed lane.
 model: opus
 ssh: enabled
 ---

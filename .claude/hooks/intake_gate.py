@@ -285,6 +285,10 @@ def main(event: dict) -> None:
         given = event.get("tool_input", {})
         if re.search(r"\blane builder$", given.get("to", "")):
             message = given.get("message", "").strip()
+            # A lane closes as a worker hands over its card (precedents.md, the loop's lanes): 12-07 the language owner
+            # cut four lanes to three, "be graceful, get them to hand off".
+            if message == "/implement handoff":
+                return
             if not re.fullmatch(r"/implement( #\d+@\d\d:\d\d)+", message):
                 deny("A builder gets `/implement #<issue>@<HH:MM>` and nothing else. Post the ruling or correction on the "
                      "issue as a `Brief update:`, or change .claude/skills/implement/SKILL.md, then send the dispatch.")
