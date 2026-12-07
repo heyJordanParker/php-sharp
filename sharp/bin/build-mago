@@ -331,9 +331,15 @@ build_engine() {
     export LIBS
   fi
 
-  # A build configured with other options builds from nothing, for the reasons sharp/bin/build gives.
+  # A build configured with other options builds from nothing, for the reasons sharp/bin/build gives. config.status
+  # --config quotes each option for the shell, so an option holding a space, as the AddressSanitizer build's CFLAGS,
+  # is read back with eval before it is compared, and both sides join the same words (#2065).
   status="$engine/config.status"
-  if [[ -f "$status" && " $("$status" --config) " != " ${options[*]} "* ]]; then
+  local -a configured_options=()
+  if [[ -f "$status" ]]; then
+    eval "configured_options=($("$status" --config))"
+  fi
+  if [[ -f "$status" && " ${configured_options[*]} " != " ${options[*]} "* ]]; then
     clear_engine
   fi
   # The build configures again when what configure reads changed, as in sharp/bin/build: its options, the compilers in
