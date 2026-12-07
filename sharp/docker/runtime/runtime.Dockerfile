@@ -99,7 +99,7 @@ RUN set -eux; \
 		libicu76 \
 		libsodium23 \
 		libxml2 \
-# PHP#: the runtime libraries of gd and the PostgreSQL drivers, which php-build's install-php-extensions builds.
+# PHP#: the runtime libraries of gd and the PostgreSQL drivers, which the extensions stage's install-php-extensions builds.
 		libavif16 \
 		libpq5 \
 		libxpm4 \
@@ -206,9 +206,9 @@ RUN set -eux; \
 	chmod 1777 /folders/var/www/html; \
 	chmod 0777 /folders/var/cache/mago
 
-# PHP#: the engine, which sharp/bin/build-mago --engine built as it ships, installed for /usr/local, and the gd and
-# PostgreSQL drivers' builds, whose /usr/local tree the images copy as one layer above every fixed one. The engine is
-# the context's: a CI job downloads its platform's into sharp/build, and each file is stripped in the copy's own layer.
+# PHP#: the engine, which sharp/bin/build-mago --engine built as it ships, installed for /usr/local, whose /usr/local
+# tree the images copy as one layer above every fixed one. The engine is the context's: a CI job downloads its
+# platform's into sharp/build, and each file is stripped in the copy's own layer.
 FROM base AS php-build
 
 RUN --mount=type=bind,source=sharp/build,target=/engine \
@@ -243,14 +243,10 @@ COPY sharp/docker/runtime/docker-php-ext-* sharp/docker/runtime/zts/docker-php-e
 
 COPY --from=tools /runtime/install-php-extensions /usr/local/bin/install-php-extensions
 
-# PHP#: the extensions beside PHP's own that link outside libraries and that framework images ship, so an app's image
-# builds none of them again on each release: the PostgreSQL drivers and gd, built from the engine's own sources, whose
-# runtime libraries base installs. imagick, and redis with igbinary as its serializer, come built from the extensions
-# stage.
-RUN install-php-extensions gd pdo_pgsql pgsql
-
-# PHP#: the four pinned third-party extensions, built against php-build's engine from the tools stage's sources: igbinary,
-# imagick and redis, with igbinary as redis's serializer, for common, and excimer for dev. Each set's folder holds its
+# PHP#: the seven extensions PHP# pins, built against php-build's engine, so an app's image builds none of them again on
+# each release: PHP's three that link outside libraries and that framework images ship, gd, pdo_pgsql and pgsql, from the
+# engine's own sources, and the four third-party ones from the tools stage's sources: igbinary, imagick and redis, with
+# igbinary as redis's serializer, for common, and excimer for dev. Each set's folder holds its
 # .so and .ini files under files/, laid out as in the image. base names the Debian packages common's extensions link,
 # so the step fails when its install-php-extensions run leaves one installed beyond php-build's, and names each to add
 # to base's install. dev's packages file lists the ones excimer's run leaves installed, which dev installs. The IMAGE job
@@ -260,6 +256,8 @@ RUN install-php-extensions gd pdo_pgsql pgsql
 # imagick's `make install` generates its arginfo headers again with the gen_stub.php phpize copies into
 # /tmp/pear/temp/imagick/build, which downloads the PHP-Parser it pins when that folder lacks it. So the folder links
 # the tools stage's copy of that version first, and pecl deletes the link with its build folder.
+# The engine installs no extension, so its extension folder is created first: install-php-extensions resolves that folder
+# with realpath, which is empty for a folder that does not exist, and then finds no .so of any extension it builds.
 FROM php-build AS extension-build
 
 COPY --link --from=tools /runtime/install-php-extensions /usr/local/bin/install-php-extensions
@@ -278,6 +276,7 @@ RUN --mount=type=bind,from=tools,source=/runtime/igbinary,target=/usr/src/igbina
 	mkdir -p /tmp/pear/temp/imagick/build; \
 	ln -s "/opt/tools/PHP-Parser-$version" /tmp/pear/temp/imagick/build/; \
 	extension_dir=$(php -r 'echo ini_get("extension_dir");'); \
+	mkdir -p "$extension_dir"; \
 	installed() { \
 		dpkg-query -W -f '${db:Status-Status} ${Package}\n' | awk '$1 == "installed" { print $2 }' | sort; \
 	}; \
@@ -289,13 +288,13 @@ RUN --mount=type=bind,from=tools,source=/runtime/igbinary,target=/usr/src/igbina
 		mkdir -p "/extensions/$group/files$extension_dir" "/extensions/$group/files$PHP_INI_DIR/conf.d"; \
 		installed | comm -13 /tmp/before - > "/tmp/$group-packages"; \
 	}; \
-	build common /usr/src/igbinary /usr/src/imagick /usr/src/phpredis; \
+	build common gd pdo_pgsql pgsql /usr/src/igbinary /usr/src/imagick /usr/src/phpredis; \
 	if [ -s /tmp/common-packages ]; then \
-		echo "base installs none of these packages, which igbinary, imagick or redis link. Add each to base's apt-get install in sharp/docker/runtime/runtime.Dockerfile:" >&2; \
+		echo "base installs none of these packages, which gd, pgsql, pdo_pgsql, igbinary, imagick or redis link. Add each to base's apt-get install in sharp/docker/runtime/runtime.Dockerfile:" >&2; \
 		cat /tmp/common-packages >&2; \
 		exit 1; \
 	fi; \
-	for name in igbinary imagick redis; do \
+	for name in gd pdo_pgsql pgsql igbinary imagick redis; do \
 		cp "$extension_dir/$name.so" "/extensions/common/files$extension_dir/"; \
 		cp "$PHP_INI_DIR/conf.d/docker-php-ext-$name.ini" "/extensions/common/files$PHP_INI_DIR/conf.d/"; \
 	done; \

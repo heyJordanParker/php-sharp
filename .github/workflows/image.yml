@@ -94,17 +94,17 @@ jobs:
         run: |
           sharp/bin/download-artifact "mago-engine-linux-$(uname -m)" "$RUNNER_TEMP"
           tar --zstd -xf "$RUNNER_TEMP/mago-engine.tar.zst"
-      # The Dockerfile's extensions stage, the four pinned third-party extensions and the Debian packages they link, is
-      # the image pushed under a hash of what can change them: every tracked header of the engine, the engine's own
-      # headers and php-config, which hold its configure options and flags, the two Dockerfiles that build them, which
-      # pin their sources, install-php-extensions and the base images, and the platform, hashed as sharp/bin/build
-      # hashes its inputs. A hash
-      # with no image yet builds and pushes it here, with the build's arguments, so the image build after it reuses
-      # php-base from the job's builder (#1955).
+      # The Dockerfile's extensions stage, the seven pinned extensions and the Debian packages they link, is the image
+      # pushed under a hash of what can change them: every tracked header of the engine, the sources gd, pgsql and
+      # pdo_pgsql build from, the engine's own headers and php-config, which hold its configure options and flags, the
+      # two Dockerfiles that build them, which pin their sources, install-php-extensions and the base images, and the
+      # platform, hashed as sharp/bin/build hashes its inputs. A hash with no image yet builds and pushes it here, with
+      # the build's arguments, so the image build after it reuses php-base from the job's builder (#1955).
       - name: Take or build the extensions image for the extensions stage
         run: |
           fingerprint=$( {
             git ls-files -z -- 'Zend/*.h' 'main/*.h' 'TSRM/*.h' 'ext/*.h' 'sapi/embed/*.h' | xargs -0 git hash-object --
+            git ls-files -z -- ext/gd ext/pgsql ext/pdo_pgsql | xargs -0 git hash-object --
             engine="sharp/build/linux-$(uname -m)-engine/install"
             find "$engine/include" "$engine/bin/php-config" -type f | sort | xargs git hash-object --
             git hash-object sharp/docker/runtime/runtime.Dockerfile sharp/docker/tools/Dockerfile

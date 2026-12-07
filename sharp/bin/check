@@ -313,10 +313,11 @@ release() {
   fi
 }
 
-# The SPEED gate's baseline is what SPEED counted in the newest green push run of the measured commit's merge base with
+# The SPEED gate's baseline is what SPEED counted in the newest green push run of the counted commit's merge base with
 # master, or of that base's newest ancestor with one, its speed artifact: a change is compared with the commit it was
 # built on, as rustc-perf compares a commit with its parent, so a speed gain that lands on master after a branch leaves
-# it fails no pull request (#1778), and no file in the tree holds a count. On a push to master the merge base is the
+# it fails no pull request (#1778), and no file in the tree holds a count. On a pull request run the counted commit is
+# the merge of the head into the base tip, so the merge base is that tip. On a push to master the merge base is the
 # commit itself. A commit no push ran on, as the merge that brought the queue in (#843), counts its newest ancestor's,
 # and a staging batch that never landed counts none: run 45671195524's SPEED failed when only master's tip counted,
 # while the tip's own run hadn't ended. The artifact names the run, whichever workflow ran SPEED, which moved into
