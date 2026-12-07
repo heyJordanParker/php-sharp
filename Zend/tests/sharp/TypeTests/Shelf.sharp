@@ -1,0 +1,6 @@
+namespace TypeTests;
+
+public class Shelf
+{
+    public bool holds(List items) => true;
+}
