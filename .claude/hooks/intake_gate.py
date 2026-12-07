@@ -765,7 +765,7 @@ def require_ran_brief(issue: str, text: str) -> None:
     # rsync, and each builder came back blocked (retro 22:3xZ, finding 1).
     ran = re.search(r"\bran: `([^`]+)`", newest).group(1)
     for tool in ("speed.php", "cachegrind", "callgrind", "dhat", "sharp/docker/run"):
-        if tool in text and tool not in ran:
+        if tool in text and (tool not in ran or ran.startswith("trace ")):
             deny(f"#{issue}'s post asks for a run of `{tool}`, and its newest ruling's `ran:` never ran it. Run the "
                  "count the brief asks for, on the machine and in the image it names, then write that run as `ran:`.")
 
