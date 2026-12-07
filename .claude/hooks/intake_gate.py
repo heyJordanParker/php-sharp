@@ -66,10 +66,11 @@ def entries() -> str:
 
 
 def entry_for(issue: str) -> str | None:
-    for section in entries().split("\n## ")[1:]:
-        if re.search(rf"^\s*- \[[ x]\] issue: #{issue}\b", section, re.MULTILINE):
-            return section
-    return None
+    # An issue's later cut gets an entry of its own, so its rulings are read from every entry that holds it: on 12-07
+    # #2057's 21:5x ruling sat in its cut 2 entry while the gate read cut 1's and refused the dispatch.
+    found = [section for section in entries().split("\n## ")[1:]
+             if re.search(rf"^\s*- \[[ x]\] issue: #{issue}\b", section, re.MULTILINE)]
+    return "\n## ".join(found) or None
 
 
 def require_fresh_ruling(issue: str, within: int = 70) -> None:
@@ -318,6 +319,18 @@ def main(event: dict) -> None:
         return
     if path == str(INTAKE):
         require_one_in_progress(event)
+        return
+    # A target's budget line is read from CI's own records the tick it is written: each job's usage notice and each
+    # step's time in the run's jobs API. On 12-07 the CI CPU budget carried "Unmeasured" on 8 of 11 lines for two days
+    # while those records held every number (the language owner: "why the fuck do we still have unmeasured shit?").
+    if re.search(r"/proposals/target-[^/]+\.md$", path):
+        given = event.get("tool_input", {})
+        written = given.get("content", "") + given.get("new_string", "")
+        if re.search(r"\bunmeasured\b|\bnot measured\b", written, re.IGNORECASE):
+            deny("A target's budget line holds its number, never `unmeasured`. Read it from CI's records now: each job's "
+                 "`cpu_seconds` with `gh api repos/heyJordanParker/php-sharp/check-runs/<job>/annotations` and each "
+                 "step's seconds from `gh api repos/heyJordanParker/php-sharp/actions/runs/<run>/jobs`, or from a "
+                 "profile you run; a count CI keeps nowhere goes to a research brief the same tick, named on the line.")
         return
     # An idle lane gets its batch before any SOP or hook work (SKILL.md section 1 step 6): the 12-05 10:4xZ retro found
     # about 345 of 976 lane-minutes idle, the longest gaps (engine 21 minutes, CI 18) while the maintainer reworked this
