@@ -32,6 +32,7 @@ use std::time::SystemTime;
 
 use clap::ColorChoice;
 use clap::Parser;
+use rayon::iter::IndexedParallelIterator;
 use rayon::iter::IntoParallelRefIterator;
 use rayon::iter::ParallelIterator;
 use serde::Deserialize;
@@ -1483,6 +1484,8 @@ struct Restored<'a> {
     root: &'a Path,
     sources: &'a BTreeMap<String, Found>,
     names: OnceLock<RestoredNames>,
+    /// The files whose `extern` lines or `extern namespace` lines the restored analysis holds.
+    extern_files: OnceLock<HashSet<FileId>>,
 }
 
 /// The names the restored analysis holds each file naming: the targets of its class-likes' references, by the file, and
@@ -1493,6 +1496,29 @@ struct RestoredNames {
 }
 
 impl Restored<'_> {
+    /// Whether `file` states an `extern` line or an `extern namespace` line, from the restored analysis, when the last
+    /// compile recorded the file as it is now.
+    fn declares_extern(&self, file: &File) -> Option<bool> {
+        let name = String::from_utf8_lossy(&file.name);
+        let found = self.sources.get(name.as_ref())?;
+        if !the_source_is_current(self.record, self.root, &name, found) {
+            return None;
+        }
+        let extern_files = self.extern_files.get_or_init(|| {
+            let codebase = self.server.codebase();
+
+            codebase
+                .externs
+                .values()
+                .flatten()
+                .map(|line| line.span.file_id)
+                .chain(codebase.extern_namespaces.iter().map(|line| line.span.file_id))
+                .collect()
+        });
+
+        Some(extern_files.contains(&file.id))
+    }
+
     /// The names `file` names, from the restored analysis, when the last compile recorded the file as it is now and the
     /// analysis holds it: every target of each body and signature reference its class-likes make, their attributes'
     /// included, and of each reference its top-level code makes.
@@ -1538,8 +1564,9 @@ impl Restored<'_> {
 
 /// What the extension hosts of `hosts` load as their workers start among the files of the project's `database` at
 /// `root`: each enabled host's file and every PHP# file under the folder that holds it, as a package is its folder, every
-/// PHP# file that [`declares_extern`] lines, whose declarations apply to every file as an analysis of the whole project
-/// applies them, every file of the project those files name, and every file those name in turn. A file's names are those
+/// PHP# file that states an `extern` line or an `extern namespace` line, whose declarations apply to every file as an
+/// analysis of the whole project applies them, by the `restored` analysis for a file it holds unchanged and by a parse
+/// of each other file whose text [`declares_extern`], every file of the project those files name, and every file those name in turn. A file's names are those
 /// its scan names, every name its code resolves and each class-like a `@var` tag of its bodies names, as an analysis's
 /// scan finds the class-likes a file reaches, and a file the `restored` analysis holds unchanged takes its names from
 /// that analysis's references in place of a parse. A name reaches the file its namespace's folder holds under its last part,
@@ -1573,10 +1600,7 @@ fn hosts_reach(
             declaring.insert(ascii_lowercase_word(name.as_bytes()), index);
         }
     }
-    let scan = |file: &File| {
-        if let Some(names) = restored.and_then(|restored| restored.names(file)) {
-            return names;
-        }
+    let parse = |file: &File| {
         let arena = LocalArena::new();
         let program = parse_file_with_settings(&arena, file, parser);
         let names = NameResolver::new(&arena).resolve_in(
@@ -1590,15 +1614,31 @@ fn hosts_reach(
         reached.extend(names.iter().map(|(_, _, name, _)| mago_word::word(name)));
         reached.extend(var_tag_class_likes(&arena, program));
 
-        reached
+        (!metadata.externs.is_empty() || !metadata.extern_namespaces.is_empty(), reached)
     };
+    let scan = |file: &File| restored.and_then(|restored| restored.names(file)).unwrap_or_else(|| parse(file).1);
 
     let mut taken = vec![false; files.len()];
     let mut reach = HashSet::default();
     let mut folders = BTreeMap::new();
     let mut wave: Vec<usize> = Vec::new();
-    for (index, file) in files.iter().enumerate() {
-        if is_lowered(file) && declares_extern(file) && !std::mem::replace(&mut taken[index], true) {
+    let mut parsed: Vec<Option<Vec<Word>>> = vec![None; files.len()];
+    let starts: Vec<(usize, bool, Option<Vec<Word>>)> = files
+        .par_iter()
+        .enumerate()
+        .filter(|(_, file)| is_lowered(file))
+        .map(|(index, file)| match restored.and_then(|restored| restored.declares_extern(file)) {
+            Some(states) => (index, states, None),
+            None if !declares_extern(file) => (index, false, None),
+            None => {
+                let (states, names) = parse(file);
+                (index, states, Some(names))
+            }
+        })
+        .collect();
+    for (index, states, names) in starts {
+        parsed[index] = names;
+        if states && !std::mem::replace(&mut taken[index], true) {
             wave.push(index);
         }
     }
@@ -1638,15 +1678,29 @@ fn hosts_reach(
             break;
         }
         reach.extend(wave.iter().map(|&index| files[index].id));
-        names = wave.par_iter().flat_map_iter(|&index| scan(&files[index])).collect();
+        let scanned: Vec<Option<Vec<Word>>> = wave.iter().map(|&index| parsed[index].take()).collect();
+        names = wave
+            .par_iter()
+            .zip(scanned)
+            .flat_map_iter(|(&index, scanned)| scanned.unwrap_or_else(|| scan(&files[index])))
+            .collect();
         wave.clear();
     }
+    #[cfg(test)]
+    HOSTS_REACHES.lock().unwrap_or_else(PoisonError::into_inner).push((
+        root.to_path_buf(),
+        files
+            .iter()
+            .filter(|file| reach.contains(&file.id))
+            .map(|file| String::from_utf8_lossy(&file.name).into_owned())
+            .collect(),
+    ));
 
     HostsReach { root: root.to_path_buf(), files: reach, folders, written: Vec::new() }
 }
 
-/// Whether `file`'s text holds the word `extern`, as each file with an `extern` line's does, so [`hosts_reach`] takes
-/// the files that declare plain PHP without parsing the others.
+/// Whether `file`'s text holds the word `extern`, as each file with an `extern` line's does, so [`hosts_reach`] parses
+/// only those files to find the ones that state one.
 fn declares_extern(file: &File) -> bool {
     file.contents().split(|byte| !(byte.is_ascii_alphanumeric() || *byte == b'_')).any(|word| word == b"extern")
 }
@@ -2046,6 +2100,11 @@ struct Generation<'objects> {
 /// them, which the tests of what an edit compile reads count.
 #[cfg(test)]
 static HOSTS_CHECKS: Mutex<Vec<(PathBuf, bool)>> = Mutex::new(Vec::new());
+
+/// The root of each walk of [`hosts_reach`] and the names of the files it reached, which the tests of what the
+/// hosts load compare.
+#[cfg(test)]
+static HOSTS_REACHES: Mutex<Vec<(PathBuf, BTreeSet<String>)>> = Mutex::new(Vec::new());
 
 impl<'objects> Generation<'objects> {
     /// Starts a generation of the `.sharp` folder `compiled_folder`, whose store is `objects`, from the files of its
@@ -2987,6 +3046,7 @@ fn compiled(
                         root: &root,
                         sources: &sources,
                         names: OnceLock::new(),
+                        extern_files: OnceLock::new(),
                     })
                     .as_ref(),
             )
@@ -4960,6 +5020,48 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
 
         assert_eq!(checked("app/Paced.sharp"), vec![(hosts.clone(), true)], "an edit of a file no host reaches");
         assert_eq!(checked("app/Order.sharp"), vec![(hosts.clone(), false)], "an edit of the file the host reaches");
+    }
+
+    /// The hosts load each file that states an `extern` line or an `extern namespace` line, whose declarations apply to
+    /// every file, and a file whose only `extern` is an extern property no file names stays out, so an edit of another
+    /// file reaches what a compile from scratch reaches.
+    #[test]
+    fn an_edit_reaches_the_host_files_a_cold_compile_reaches() {
+        require_php_sdk();
+        let (_directory, root, configuration) = boxed_project();
+        write(&root, "vendor/acme/globals/helpers.php", "<?php\n\nfunction helper(): int\n{\n    return 1;\n}\n");
+        write(
+            &root,
+            "vendor/acme/model/src/Model.php",
+            "<?php\n\nnamespace Acme;\n\nclass Model\n{\n    public function __get(string $name): mixed\n    {\n        return 1;\n    }\n}\n",
+        );
+        write(&root, "app/Stubs/Rates.sharp", "namespace App.Stubs;\n\nimport Acme.Rate;\n\nextern Rate uses none;\n");
+        write(
+            &root,
+            "app/Stubs/Globals.sharp",
+            "namespace App.Stubs;\n\nimport Acme.Globals;\n\nextern namespace Acme.Globals for helper;\n",
+        );
+        write(
+            &root,
+            "app/Priced.sharp",
+            "namespace App;\n\nimport Acme.Model;\n\npublic class Priced : Model\n{\n    public extern int price { get; }\n}\n",
+        );
+        let reached = || {
+            compile(&configuration, ColorChoice::Never).unwrap();
+            let mut reaches = HOSTS_REACHES.lock().unwrap_or_else(PoisonError::into_inner);
+            let reach = reaches.iter().rev().find(|(walked, _)| *walked == root).map(|(_, reach)| reach.clone());
+            reaches.retain(|(walked, _)| *walked != root);
+
+            reach.expect("the compile walks what the hosts reach")
+        };
+
+        let cold = reached();
+        append_newline(&root, "app/Order.sharp");
+        let edit = reached();
+
+        assert_eq!(edit, cold, "an edit reaches what a compile from scratch reaches");
+        assert!(cold.contains("app/Stubs/Rates.sharp") && cold.contains("app/Stubs/Globals.sharp"), "{cold:?}");
+        assert!(!cold.contains("app/Priced.sharp"), "an extern property no file names starts no walk: {cold:?}");
     }
 
     /// A `vendor/` file a PHP# file calls is no input of its compiled file, which `composer.lock` stands for, so the
