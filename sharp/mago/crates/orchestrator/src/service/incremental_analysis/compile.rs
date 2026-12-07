@@ -150,7 +150,7 @@ pub type Compiled<Written = Vec<u8>> = (Vec<(FileId, Compilation<Written>)>, Com
 
 #[cfg(test)]
 thread_local! {
-    /// How many keys [`IncrementalAnalysisService::current_key`] computed on this thread.
+    /// The name of each file whose key [`IncrementalAnalysisService::current_key`] computed on this thread.
     static CURRENT_KEYS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
