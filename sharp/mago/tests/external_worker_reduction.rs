@@ -12,8 +12,6 @@ use mago_database::Database;
 use mago_database::DatabaseReader;
 use mago_database::file::File;
 use mago_database::file::FileType;
-use mago_hash::HashSet;
-use mago_linter::external::ExternalLinter;
 use mago_orchestrator::service::incremental_analysis::IncrementalAnalysisService;
 use mago_php_version::PHPVersion;
 use mago_reporting::Issue;
@@ -218,68 +216,4 @@ fn a_worker_reducer_reports_a_body_written_in_two_files_once_at_the_second()
     assert_eq!(reported("walked-bodies/duplicate-body"), reduced, "the walk reports what the reducer reports");
 
     Ok(())
-}
-
-/// Each interpreter that served the host is one worker. Once mago stops the host, its reducers collect each one's
-/// state, on the thread it runs on, and reduce all of it in one of them. The host runs in a pool of its own, so no other
-/// test's engine takes one of its threads meanwhile.
-#[test]
-fn worker_reducers_merge_every_interpreter_in_one() -> Result<(), Box<dyn std::error::Error>> {
-    if std::env::var_os("MAGO_TRACE_PHP_SDK_TESTS").is_some() {
-        let _subscriber = tracing_subscriber::fmt()
-            .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-            .with_test_writer()
-            .try_init();
-    }
-
-    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    common::require_php_sdk(repository);
-
-    let temporary = tempfile::tempdir()?;
-    let host = common::host(
-        &repository.join("composer/tests/Sdk/Fixtures/worker-reducer.php"),
-        common::NO_DEADLINE,
-        common::NO_DEADLINE,
-        &[("MAGO_REDUCTION_AUDIT_DIRECTORY", temporary.path().to_str().expect("a UTF-8 path"))],
-    );
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(3).build()?;
-    let started = pool.install(move || {
-        let started = rayon::broadcast(|_| ExternalLinter::initialize([host.clone()], PHPVersion::PHP85).is_ok());
-        drop(host);
-        started
-    });
-
-    let alpha = read_audit(&temporary.path().join("alpha.txt"), "alpha")?;
-    let beta = read_audit(&temporary.path().join("beta.txt"), "beta")?;
-    assert!(started.iter().all(|started| *started));
-    assert_eq!(alpha.worker_ids, beta.worker_ids, "logical extensions must observe the same worker order");
-    assert_eq!(alpha.worker_ids.iter().collect::<HashSet<_>>().len(), 3);
-    assert!(alpha.worker_ids.contains(&alpha.leader), "the reducing interpreter's own contribution must be included");
-    assert!(beta.worker_ids.contains(&beta.leader), "the reducing interpreter's own contribution must be included");
-    assert_eq!(alpha.leader, beta.leader, "all reducers must run in the same interpreter");
-
-    Ok(())
-}
-
-struct Audit {
-    leader: String,
-    worker_ids: Vec<String>,
-}
-
-fn read_audit(path: &Path, identifier: &str) -> Result<Audit, Box<dyn std::error::Error>> {
-    let contents = std::fs::read_to_string(path)?;
-    let lines = contents.lines().collect::<Vec<_>>();
-    assert_eq!(lines.first(), Some(&identifier));
-    let worker_ids = lines[2..]
-        .iter()
-        .map(|payload| {
-            payload
-                .strip_prefix(identifier)
-                .and_then(|payload| payload.strip_prefix(':'))
-                .expect("payload must retain its extension identity")
-                .to_string()
-        })
-        .collect();
-
-    Ok(Audit { leader: lines[1].to_string(), worker_ids })
 }

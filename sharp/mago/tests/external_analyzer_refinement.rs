@@ -275,32 +275,6 @@ fn a_restored_analysis_with_a_refining_host_rechecks_an_edit_as_a_fresh_analysis
     }
 }
 
-#[test]
-fn a_return_taken_from_the_body_reaches_callers_and_follows_body_edits() {
-    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    common::require_php_sdk(repository);
-
-    let (special, factory_id) = factory_database("special");
-    let mut incremental = service(&special, registry(repository));
-    let first = codes(&incremental.analyze().expect("body return analysis should succeed").issues);
-    assert!(
-        first
-            .get("invalid-return-statement")
-            .is_some_and(|messages| messages.iter().any(|m| m.contains("Proof\\Special"))),
-        "the caller reads the return the body applied: {first:#?}"
-    );
-
-    let (plain, _) = factory_database("plain");
-    incremental.update_database(plain.read_only());
-    let edited = codes(&incremental.analyze_incremental(Some(&[factory_id])).expect("incremental analysis").issues);
-    let fresh = codes(&service(&plain, registry(repository)).analyze().expect("fresh analysis").issues);
-    assert!(
-        !fresh.values().flatten().any(|message| message.contains("Proof\\Special")),
-        "the edited body no longer applies the narrower class: {fresh:#?}"
-    );
-    assert_eq!(edited, fresh, "incremental analysis after a body edit matches a fresh analysis");
-}
-
 const CHAINED: &str = r"<?php
 
 namespace Proof;

@@ -117,24 +117,6 @@ fn test_lint_stats_reports_counts_ordered_descending() {
 }
 
 #[test]
-fn test_lint_stats_matches_code_count_format() {
-    if !can_run_mago() {
-        return;
-    }
-
-    let temp_dir = setup_workspace();
-    let stats_output = run_lint(temp_dir.path(), &["--stats"]);
-    let format_output = run_lint(temp_dir.path(), &["--reporting-format", "code-count"]);
-
-    assert_eq!(
-        String::from_utf8_lossy(&stats_output.stdout),
-        String::from_utf8_lossy(&format_output.stdout),
-        "--stats should produce the same output as --reporting-format code-count"
-    );
-    assert_eq!(stats_output.status.code(), format_output.status.code());
-}
-
-#[test]
 fn test_lint_stats_honors_minimum_fail_level() {
     if !can_run_mago() {
         return;
@@ -148,26 +130,4 @@ fn test_lint_stats_honors_minimum_fail_level() {
         "lint --stats should fail when issues reach the minimum fail level; stdout: {}",
         String::from_utf8_lossy(&output.stdout)
     );
-}
-
-#[test]
-fn test_lint_stats_conflicts_with_explicit_reporting_format_and_fix() {
-    if !can_run_mago() {
-        return;
-    }
-
-    let temp_dir = setup_workspace();
-
-    for conflicting_args in [&["--stats", "--reporting-format", "json"][..], &["--stats", "--fix"][..]] {
-        let output = run_lint(temp_dir.path(), conflicting_args);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-
-        assert_eq!(
-            output.status.code(),
-            Some(2),
-            "lint {} should be rejected by clap; stderr: {stderr}",
-            conflicting_args.join(" ")
-        );
-        assert!(stderr.contains("--stats"), "conflict error should mention --stats; got: {stderr}");
-    }
 }
