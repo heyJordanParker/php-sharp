@@ -131,7 +131,7 @@ impl Reach {
         whole: impl Fn(FileId) -> bool,
     ) -> Reach {
         let mut edges: HashMap<SymbolIdentifier, Vec<SymbolIdentifier>> = HashMap::default();
-        for edge in references.cascade_edges(codebase) {
+        for edge in references.cascade_edges() {
             if let CascadeEdge::Signature { from, to } | CascadeEdge::Body { from, to } = edge {
                 edges.entry(keyed(codebase, from)).or_default().push(keyed(codebase, to));
             }

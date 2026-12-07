@@ -541,16 +541,9 @@ fn summarize<'ast, 'arena>(
 /// run, spec section 29. PHP takes only a constant expression for a property, so a plain PHP one runs no code.
 pub(crate) fn initial_values(codebase: &CodebaseMetadata) -> Vec<(Word, Word)> {
     codebase
-        .class_likes
+        .class_like_rows()
         .values()
-        .filter(|class_like| class_like.flags.is_sharp())
-        .flat_map(|class_like| {
-            class_like
-                .properties
-                .iter()
-                .filter(|(_, metadata)| metadata.flags.has_default())
-                .map(|(property, _)| (class_like.name, *property))
-        })
+        .flat_map(|row| row.initial_values().iter().map(|property| (row.name, *property)))
         .collect()
 }
 

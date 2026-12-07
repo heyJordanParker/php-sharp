@@ -6,6 +6,7 @@ use mago_hash::HashMap;
 use mago_hash::HashSet;
 use mago_word::ascii_lowercase_word;
 use mago_word::empty_word;
+use smallvec::SmallVec;
 
 use mago_word::StableMap;
 use mago_word::StableSet;
@@ -389,7 +390,14 @@ pub struct SymbolReferences {
 
     /// Maps a logical file name to properties read from top-level code or a file-scoped closure.
     file_property_read_references: StableMap<Word, StableSet<SymbolIdentifier>>,
+
+    /// The parents each class-like inherits from, its direct parent class, its direct parent interfaces and its used
+    /// traits, by the class-like, under the logical name of the file that declares it, as population records them.
+    class_like_parents: StableMap<Word, SmallVec<[(Word, ClassLikeParents); 1]>>,
 }
+
+/// The parents one class-like inherits from, which a class-like with at most three holds inline.
+type ClassLikeParents = SmallVec<[Word; 3]>;
 
 /// Each source's targets, as every map of [`SymbolReferences`] holds them: a [`References`]'s sorted lists, or a set.
 type Targets<K, S> = StableMap<K, S>;
@@ -708,6 +716,7 @@ impl SymbolReferences {
             && self.property_read_references.is_empty()
             && self.file_property_write_references.is_empty()
             && self.file_property_read_references.is_empty()
+            && self.class_like_parents.is_empty()
     }
 
     /// Counts the total number of body references from symbols and files.
@@ -1185,6 +1194,34 @@ impl SymbolReferences {
         for (k, v) in other.file_property_read_references {
             self.file_property_read_references.entry(k).or_default().extend(v);
         }
+
+        for (file, classes) in other.class_like_parents {
+            for (class, parents) in classes {
+                self.insert_class_like_parents(file, class, parents);
+            }
+        }
+    }
+
+    /// Forgets the parents each of `classes` inherits from, as a file that declared them changes, so population records
+    /// the parents of the class-likes the file declares now.
+    pub fn remove_inherits_of_class_likes(&mut self, classes: &[Word]) {
+        for declared in self.class_like_parents.values_mut() {
+            declared.retain(|(class, _)| !classes.contains(class));
+        }
+        self.class_like_parents.retain(|_, declared| !declared.is_empty());
+    }
+
+    /// Records the parents `class`, declared in the file named `file`, inherits from, in place of any it held.
+    pub fn add_class_like_parents(&mut self, file: Word, class: Word, parents: Vec<Word>) {
+        self.insert_class_like_parents(file, class, SmallVec::from_slice(&parents));
+    }
+
+    fn insert_class_like_parents(&mut self, file: Word, class: Word, parents: ClassLikeParents) {
+        let declared = self.class_like_parents.entry(file).or_default();
+        match declared.iter_mut().find(|(declared_class, _)| *declared_class == class) {
+            Some((_, held)) => *held = parents,
+            None => declared.push((class, parents)),
+        }
     }
 
     /// Visits every recorded reference without materializing a copy of the graph.
@@ -1286,10 +1323,7 @@ impl SymbolReferences {
     ///
     /// [`Self::get_invalid_symbols`] walks these edges forward from a change. A walk backward from a file, to the
     /// changes that reach it, reads the same edges, so the two never disagree on what an edge is.
-    pub fn cascade_edges<'edges>(
-        &'edges self,
-        codebase: &'edges CodebaseMetadata,
-    ) -> impl Iterator<Item = CascadeEdge> + 'edges {
+    pub fn cascade_edges(&self) -> impl Iterator<Item = CascadeEdge> + '_ {
         let signature = self.symbol_references_to_symbols_in_signature.iter().flat_map(|(from, references)| {
             references.iter().map(move |to| CascadeEdge::Signature { from: *from, to: *to })
         });
@@ -1309,13 +1343,8 @@ impl SymbolReferences {
             self.file_references_to_symbols.iter().chain(&self.file_references_to_symbols_in_signature).flat_map(
                 |(file, references)| references.iter().map(move |to| CascadeEdge::File { file: *file, to: *to }),
             );
-        let inherits = codebase.class_likes.iter().flat_map(|(class, metadata)| {
-            metadata
-                .direct_parent_class
-                .iter()
-                .chain(&metadata.direct_parent_interfaces)
-                .chain(&metadata.used_traits)
-                .map(move |parent| CascadeEdge::Inherits { class: *class, parent: *parent })
+        let inherits = self.class_like_parents.values().flatten().flat_map(|(class, parents)| {
+            parents.iter().map(move |parent| CascadeEdge::Inherits { class: *class, parent: *parent })
         });
 
         signature.chain(body).chain(attribute).chain(file).chain(inherits)
@@ -1379,13 +1408,8 @@ impl SymbolReferences {
             .map(|(class, _)| *class)
             .collect();
         if !changed_parents.is_empty() {
-            for (class, metadata) in &codebase.class_likes {
-                let mut parents = metadata
-                    .direct_parent_class
-                    .iter()
-                    .chain(&metadata.direct_parent_interfaces)
-                    .chain(&metadata.used_traits);
-                if parents.any(|parent| changed_parents.contains(parent)) {
+            for (class, parents) in self.class_like_parents.values().flatten() {
+                if parents.iter().any(|parent| changed_parents.contains(parent)) {
                     partially_invalid_symbols.insert(*class);
                 }
             }
@@ -1590,6 +1614,8 @@ impl SymbolReferences {
         self.file_references_to_symbols_in_signature.retain(|name, _| file_names.contains(name));
         self.file_property_write_references.retain(|name, _| file_names.contains(name));
         self.file_property_read_references.retain(|name, _| file_names.contains(name));
+        // The standard library's class-likes, populated with no file of the project, stay.
+        self.class_like_parents.retain(|name, _| name.is_empty() || file_names.contains(name));
     }
 
     /// Removes all references *originating from* symbols/members that are marked as invalid.
@@ -1894,6 +1920,61 @@ mod tests {
     /// An attribute's references are `Attribute` edges, which every other reader takes as the signature and body
     /// references [`SymbolReferences::add_reference`] records for the same calls.
     #[test]
+    fn a_class_like_s_inherits_edges_stand_until_population_forgets_the_class_like() {
+        use std::borrow::Cow;
+
+        use mago_allocator::LocalArena;
+        use mago_database::Database;
+        use mago_database::DatabaseReader;
+        use mago_database::file::File;
+        use mago_names::resolver::NameResolver;
+        use mago_syntax::parser::parse_file;
+
+        let code = "<?php\nclass Base {}\ninterface Shape {}\ntrait Logs {}\nclass Child extends Base implements Shape {\n    use Logs;\n}\n";
+        let file = File::ephemeral(Cow::Borrowed(b"code.php"), Cow::Borrowed(code.as_bytes()));
+        let configuration =
+            mago_database::DatabaseConfiguration::new(std::path::Path::new("/"), vec![], vec![], vec![], vec![])
+                .into_static();
+        let database = Database::single(file, configuration);
+        let mut codebase = CodebaseMetadata::new();
+        let arena = LocalArena::new();
+        for file in database.files() {
+            let program = parse_file(&arena, &file);
+            let resolved_names = NameResolver::new(&arena).resolve(program);
+            codebase.extend(crate::scanner::scan_program(
+                &arena,
+                &file,
+                program,
+                &resolved_names,
+                mago_php_version::PHPVersion::LATEST,
+            ));
+        }
+        let mut references = SymbolReferences::new();
+        crate::populator::populate_codebase(&mut codebase, &mut references, WordSet::default(), HashSet::default());
+        let key = |name: &str| codebase.symbols.class_key(word(name));
+        let child = key("Child");
+        let inherits = |references: &SymbolReferences| {
+            let mut parents: Vec<Word> = references
+                .cascade_edges()
+                .filter_map(|edge| match edge {
+                    CascadeEdge::Inherits { class, parent } if class == child => Some(parent),
+                    _ => None,
+                })
+                .collect();
+            parents.sort_unstable();
+            parents
+        };
+        let mut parents = vec![key("Base"), key("Shape"), key("Logs")];
+        parents.sort_unstable();
+
+        assert_eq!(inherits(&references), parents);
+        references.remove_references_from_files(&WordSet::from_iter([word("code.php")]));
+        assert_eq!(inherits(&references), parents);
+        references.remove_inherits_of_class_likes(&[child]);
+        assert_eq!(inherits(&references), Vec::<Word>::new());
+    }
+
+    #[test]
     fn an_attribute_s_references_are_attribute_edges_read_as_the_references_they_stand_for() {
         let class = (word("order"), empty_word());
         let method = (word("order"), word("total"));
@@ -1911,8 +1992,8 @@ mod tests {
         let code = record(SymbolReferences::add_reference);
         let codebase = CodebaseMetadata::default();
 
-        assert!(code.cascade_edges(&codebase).all(|edge| !matches!(edge, CascadeEdge::Attribute { .. })));
-        assert!(attributes.cascade_edges(&codebase).all(|edge| matches!(edge, CascadeEdge::Attribute { .. })));
+        assert!(code.cascade_edges().all(|edge| !matches!(edge, CascadeEdge::Attribute { .. })));
+        assert!(attributes.cascade_edges().all(|edge| matches!(edge, CascadeEdge::Attribute { .. })));
         let visited = |references: &SymbolReferences| {
             let mut visited = HashSet::default();
             references.for_each_reference(|source, target, kind| {

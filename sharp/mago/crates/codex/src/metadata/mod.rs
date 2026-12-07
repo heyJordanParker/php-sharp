@@ -5,6 +5,8 @@ use std::collections::hash_map::Entry;
 use mago_hash::HashMap;
 use mago_hash::HashSet;
 use mago_word::StableMap;
+use mago_word::StableSet;
+use smallvec::SmallVec;
 
 use mago_database::file::DevPackage;
 use mago_database::file::File;
@@ -53,6 +55,7 @@ use crate::metadata::shared::Shared;
 use crate::metadata::ttype::TypeMetadata;
 use crate::reference::SymbolReferences;
 use crate::signature::FileSignature;
+use crate::symbol::SymbolIdentifier;
 use crate::symbol::SymbolKind;
 use crate::symbol::Symbols;
 use crate::ttype::TType;
@@ -109,6 +112,102 @@ pub enum Member {
     Constant(Word),
 }
 
+/// What each walk over every class-like reads of one class-like.
+///
+/// Population makes it from the class-like and the entries its file declares with it each time it writes the
+/// class-like, so the walk reads the rows and no class-like.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ClassLikeRow {
+    /// The class-like's full name, as [`ClassLikeMetadata::name`] holds it.
+    pub name: Word,
+    /// The name the class-like is declared by.
+    pub original_name: Word,
+    pub kind: SymbolKind,
+    pub flags: MetadataFlags,
+    /// The file that declares the class-like.
+    pub file_id: FileId,
+    /// Whether the class-like is a variant a family's `parse` can build, as [`ClassLikeMetadata::is_variant_kind`]
+    /// answers.
+    pub is_variant_kind: bool,
+    /// Whether the class-like counts toward its short name, as [`CodebaseMetadata::shares_short_name`] counts.
+    pub counts_short_name: bool,
+    /// Whether the class-like keys its methods by their exact names, as [`ClassLikeMetadata::exact_names`] says.
+    pub exact_names: bool,
+    /// What only a PHP# family, machine, variant or class with initial values has, which most class-likes have none of.
+    sharp: Option<Box<SharpRow>>,
+}
+
+impl ClassLikeRow {
+    /// The key `[Tag("…")]` names, as [`ClassLikeMetadata::tag_key`] reads it.
+    #[must_use]
+    pub fn tag_key(&self) -> Option<Word> {
+        self.sharp.as_ref().and_then(|sharp| sharp.tag_key)
+    }
+
+    /// Whether the class-like is a machine that stores as its case's value, as [`CodebaseMetadata::stores_as_value`]
+    /// answers.
+    #[must_use]
+    pub fn stores_as_value(&self) -> bool {
+        self.sharp.as_ref().is_some_and(|sharp| sharp.stores_as_value)
+    }
+
+    /// The name the class-like goes by as a variant, as [`CodebaseMetadata::variant_name`] gives it.
+    #[must_use]
+    pub fn variant_name(&self) -> Option<Word> {
+        self.sharp.as_ref().and_then(|sharp| sharp.variant_name)
+    }
+
+    /// The properties of a PHP# class-like that declare an initial value, by name.
+    #[must_use]
+    pub fn initial_values(&self) -> &[Word] {
+        self.sharp.as_ref().map_or(&[], |sharp| &sharp.initial_values)
+    }
+
+    /// Whether the class-like is a PHP# class, not a struct, that declares the program's entry method, so its file builds
+    /// the program.
+    #[must_use]
+    pub fn declares_program_entry(&self) -> bool {
+        self.sharp.as_ref().is_some_and(|sharp| sharp.declares_program_entry)
+    }
+}
+
+/// The parts of a [`ClassLikeRow`] that most class-likes leave at their defaults, so a row holds them only when one is set.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+struct SharpRow {
+    tag_key: Option<Word>,
+    stores_as_value: bool,
+    variant_name: Option<Word>,
+    initial_values: Box<[Word]>,
+    declares_program_entry: bool,
+}
+
+/// What a listener of the codebase reads of a method that listens, spec section 21, which population makes each time it
+/// writes the method.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ListenerRow {
+    /// The name the method is declared by.
+    pub original_name: Word,
+    /// Where the method is declared.
+    pub span: Span,
+    /// The event types the method listens to.
+    pub listens: Vec<TUnion>,
+    /// Whether the method takes a parameter, the event.
+    pub takes_event: bool,
+}
+
+/// The parents a class-like is a descendant of, as the descendants maps last took it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+struct ClassLikeParents {
+    /// The class and interfaces it names directly, as `direct_classlike_descendants` holds it under them.
+    direct: SmallVec<[Word; 2]>,
+    /// Every class, interface and trait above it, as `all_class_like_descendants` holds it under them.
+    all: Box<[Word]>,
+}
+
 /// Holds all analyzed information about the symbols, structures, and relationships within a codebase.
 ///
 /// This acts as the central repository for metadata gathered during static analysis,
@@ -125,18 +224,39 @@ pub struct CodebaseMetadata {
     /// codebase shares until it changes the entry.
     pub class_likes: WordMap<Shared<ClassLikeMetadata>>,
     /// How many class-likes of the project, its vendors and the standard library have each short name, by the short
-    /// name in lowercase. Made again on each population.
-    #[cfg_attr(feature = "serde", serde(skip))]
+    /// name in lowercase. Each population counts the class-likes it wrote again, by their rows.
+    #[cfg_attr(feature = "serde", serde(default))]
     short_names: WordMap<u32>,
     /// The methods an interop attribute, spec section 23, gives a PHP function name with a string literal, by their
-    /// keys in `function_likes`, under the attribute's name and that PHP name in lowercase, as PHP's function names
-    /// ignore case. Made again on each population.
+    /// keys in `function_likes`, sorted, under the attribute's name and that PHP name in lowercase, as PHP's function
+    /// names ignore case. Each population makes again the rows of the function-likes it wrote.
+    #[cfg_attr(feature = "serde", serde(default))]
+    interop_names: StableMap<(Word, Word), Vec<(Word, Word)>>,
+    /// The methods that carry each attribute, by their keys in `function_likes`, under the attribute's class key. Each
+    /// population makes again the rows of the function-likes it wrote.
+    #[cfg_attr(feature = "serde", serde(default))]
+    methods_by_attribute: WordMap<StableSet<MethodIdentifier>>,
+    /// What each walk over every class-like reads of one, by its key, as [`ClassLikeRow`] holds it. Each population
+    /// makes again the rows of the class-likes it wrote, so such a walk reads the rows and no class-like.
+    #[cfg_attr(feature = "serde", serde(default))]
+    class_like_rows: WordMap<ClassLikeRow>,
+    /// Each method that listens, spec section 21, by its key in `function_likes`, as [`ListenerRow`] holds it. Each
+    /// population makes again the rows of the function-likes it wrote.
+    #[cfg_attr(feature = "serde", serde(default))]
+    listener_rows: StableMap<(Word, Word), ListenerRow>,
+    /// The parents each class-like is a descendant of in `all_class_like_descendants` and
+    /// `direct_classlike_descendants`, by its key, so population moves the class-likes it wrote between the parents they
+    /// name, and reads no other class-like.
+    #[cfg_attr(feature = "serde", serde(default))]
+    class_like_parents: WordMap<ClassLikeParents>,
+    /// The keys of the class-likes a merge, a removal or a population wrote since the codebase's issues were last
+    /// taken, whose rows the next population makes again and whose issues [`Self::take_issues`] takes.
     #[cfg_attr(feature = "serde", serde(skip))]
-    interop_names: HashMap<(Word, Word), Vec<(Word, Word)>>,
-    /// The methods that carry each attribute, by their keys in `function_likes`, under the attribute's class key. Made
-    /// again on each population.
+    pub(crate) written_class_likes: WordSet,
+    /// The keys of the function-likes a merge, a removal, a population or a body's return wrote since the codebase's
+    /// issues were last taken, as `written_class_likes` holds the class-likes'.
     #[cfg_attr(feature = "serde", serde(skip))]
-    methods_by_attribute: HashMap<Word, HashSet<MethodIdentifier>>,
+    pub(crate) written_function_likes: HashSet<(Word, Word)>,
     #[cfg_attr(feature = "serde", serde(default))]
     pub class_like_aliases: WordMap<Word>,
     #[cfg_attr(feature = "serde", serde(default))]
@@ -171,9 +291,10 @@ pub struct CodebaseMetadata {
     #[cfg_attr(feature = "serde", serde(default))]
     pub namespace_imports: Vec<NamespaceImportMetadata>,
     /// Each import of `namespace_imports` that closes a cycle, by its span: the import, then the shortest chain of
-    /// imports that leads from the namespace it imports back to its file's. Made again on each population.
-    #[cfg_attr(feature = "serde", serde(skip))]
-    import_cycles: HashMap<Span, Vec<NamespaceImportMetadata>>,
+    /// imports that leads from the namespace it imports back to its file's. Made again on each population from the
+    /// imports alone.
+    #[cfg_attr(feature = "serde", serde(default))]
+    import_cycles: StableMap<Span, Vec<NamespaceImportMetadata>>,
     /// Map from the lowercase name of a PHP# extension member, spec section 26, to every extension member of that name:
     /// its span and the static method it runs as, in span order.
     #[cfg_attr(feature = "serde", serde(default))]
@@ -186,6 +307,11 @@ pub struct CodebaseMetadata {
     pub safe_symbols: WordSet,
     /// Set of specific members `(SymbolFQCN, MemberName)` that are considered safe/validated.
     pub safe_symbol_members: HashSet<(Word, Word)>,
+    /// The class-likes, keyed as `(name, empty)`, and the function-likes whose attributes the `extern` lines of each
+    /// file joined, by that file, as [`Self::apply_extern_attributes`] records them, so
+    /// [`Self::remove_entries_by_keys`] takes a gone file's attributes from those entries alone.
+    #[cfg_attr(feature = "serde", serde(default))]
+    extern_attribute_targets: HashMap<FileId, Vec<(Word, Word)>>,
     /// Each `FileSignature` contains a hierarchical tree of `DefSignatureNode` representing
     /// top-level symbols (classes, functions, constants) and their nested members (methods, properties).
     pub file_signatures: HashMap<FileId, FileSignature>,
@@ -351,9 +477,14 @@ impl CodebaseParts<'_> {
         let CodebaseMetadata {
             infer_types_from_usage,
             class_likes,
-            short_names: _,
-            interop_names: _,
-            methods_by_attribute: _,
+            short_names,
+            interop_names,
+            methods_by_attribute,
+            class_like_rows,
+            listener_rows,
+            class_like_parents,
+            written_class_likes: _,
+            written_function_likes: _,
             class_like_aliases,
             class_like_alias_declarations,
             class_like_aliases_dirty: _,
@@ -365,12 +496,13 @@ impl CodebaseParts<'_> {
             modules: _,
             extern_namespaces: _,
             namespace_imports: _,
-            import_cycles: _,
+            import_cycles,
             extensions: _,
             all_class_like_descendants,
             direct_classlike_descendants,
             safe_symbols,
             safe_symbol_members,
+            extern_attribute_targets,
             file_signatures,
             patch_class_likes: _,
             patch_function_likes: _,
@@ -384,6 +516,13 @@ impl CodebaseParts<'_> {
         let unowned = |file: &FileId| !self.files.contains_key(file);
         let mut rest = CodebaseMetadata {
             infer_types_from_usage: *infer_types_from_usage,
+            short_names: short_names.clone(),
+            interop_names: interop_names.clone(),
+            methods_by_attribute: methods_by_attribute.clone(),
+            class_like_rows: class_like_rows.clone(),
+            listener_rows: listener_rows.clone(),
+            class_like_parents: class_like_parents.clone(),
+            import_cycles: import_cycles.clone(),
             class_like_aliases: class_like_aliases.clone(),
             symbols: symbols.clone(),
             extern_signatures: extern_signatures.clone(),
@@ -391,6 +530,7 @@ impl CodebaseParts<'_> {
             direct_classlike_descendants: direct_classlike_descendants.clone(),
             safe_symbols: safe_symbols.clone(),
             safe_symbol_members: safe_symbol_members.clone(),
+            extern_attribute_targets: extern_attribute_targets.clone(),
             standard_library_files: standard_library_files.iter().copied().filter(unowned).collect(),
             test_files: test_files.iter().copied().filter(unowned).collect(),
             ..CodebaseMetadata::default()
@@ -626,9 +766,14 @@ impl CodebaseMetadata {
             self.symbols.add_symbol_name(*alias, metadata.kind);
         }
 
-        // Each class-like takes its aliases only when they changed, so a codebase that shares it copies it only then.
-        for (name, metadata) in &mut self.class_likes {
-            let mut aliases = aliases_of.remove(name).unwrap_or_default();
+        // Only a class-like an alias names, before or now, holds aliases. Each takes its aliases only when they changed,
+        // so a codebase that shares it copies it only then.
+        let named: WordSet = previous_aliases.values().chain(self.class_like_aliases.values()).copied().collect();
+        for name in named {
+            let Some(metadata) = self.class_likes.get_mut(&name) else {
+                continue;
+            };
+            let mut aliases = aliases_of.remove(&name).unwrap_or_default();
             aliases.sort_unstable();
             if metadata.aliases != aliases {
                 metadata.aliases = aliases;
@@ -639,40 +784,169 @@ impl CodebaseMetadata {
         aliases_changed
     }
 
-    /// Makes again each map the codebase's encoding leaves out, as each population ends by: the import cycles, the
-    /// short names and the interop names. A codebase decoded to analyze again makes them once it is decoded.
+    /// Makes again the import cycles, from the imports alone, and the rows and maps of each entry written since the
+    /// last population, as each population ends by.
     pub fn populate_derived_maps(&mut self) {
         self.populate_import_cycles();
-        self.populate_short_names();
-        self.populate_interop_names();
+        self.populate_class_like_rows();
+        self.populate_function_like_rows();
+        self.index_direct_parents();
+        self.index_ancestors();
     }
 
-    /// Counts the class-likes of each short name that [`Self::shares_short_name`] reads.
-    pub(crate) fn populate_short_names(&mut self) {
-        let mut short_names = WordMap::default();
-        for (name, metadata) in &self.class_likes {
-            let name = name.as_bytes();
-            if !metadata.flags.is_built_in() || (name.len() > 6 && name[..6].eq_ignore_ascii_case(b"Sharp\\")) {
-                *short_names.entry(short_name_key(name)).or_insert(0) += 1;
+    /// Records each class-like and function-like `part` holds as written, so the next [`Self::populate_derived_maps`]
+    /// makes their rows again once `part` joins the codebase in place of the entries it replaces.
+    pub fn mark_entries_written(&mut self, part: &CodebaseMetadata) {
+        self.written_class_likes.extend(part.class_likes.keys().copied());
+        self.written_function_likes.extend(part.function_likes.keys().copied());
+    }
+
+    /// Records that `key`'s function-like changed, so the next population makes its rows again and
+    /// [`Self::take_issues`] takes its issues.
+    pub fn mark_function_like_written(&mut self, key: (Word, Word)) {
+        self.written_function_likes.insert(key);
+    }
+
+    /// The keys of the function-likes written since the codebase's issues were last taken.
+    #[must_use]
+    pub fn written_function_likes(&self) -> &HashSet<(Word, Word)> {
+        &self.written_function_likes
+    }
+
+    pub(crate) fn mark_class_like_written(&mut self, name: Word) {
+        self.written_class_likes.insert(name);
+    }
+
+    /// Records every entry as written, and forgets every row and every map made from rows, so a population of the
+    /// whole codebase makes each of them again.
+    pub(crate) fn mark_every_entry_written(&mut self) {
+        self.written_class_likes.extend(self.class_likes.keys().copied());
+        self.written_function_likes.extend(self.function_likes.keys().copied());
+        self.short_names.clear();
+        self.interop_names.clear();
+        self.methods_by_attribute.clear();
+        self.class_like_rows.clear();
+        self.listener_rows.clear();
+        self.class_like_parents.clear();
+        self.all_class_like_descendants.clear();
+        self.direct_classlike_descendants.clear();
+    }
+
+    /// The row of each class-like, by its key.
+    #[must_use]
+    pub fn class_like_rows(&self) -> &WordMap<ClassLikeRow> {
+        &self.class_like_rows
+    }
+
+    /// The row of the class-like `name` names, by [`Self::class_key`].
+    #[must_use]
+    pub fn class_like_row(&self, name: Word) -> Option<&ClassLikeRow> {
+        self.class_like_rows.get(&self.class_key(name))
+    }
+
+    /// The row of each method that listens, by its key in `function_likes`.
+    #[must_use]
+    pub fn listener_rows(&self) -> &StableMap<(Word, Word), ListenerRow> {
+        &self.listener_rows
+    }
+
+    /// Makes again the row of each class-like written since the codebase's issues were last taken, and counts its short
+    /// name again.
+    pub(crate) fn populate_class_like_rows(&mut self) {
+        let names: Vec<Word> = self.written_class_likes.iter().copied().collect();
+        for name in names {
+            let row = self.class_likes.get(&name).map(|class_like| self.make_class_like_row(class_like));
+            let counted = self.class_like_rows.get(&name).is_some_and(|row| row.counts_short_name);
+            let counts = row.as_ref().is_some_and(|row| row.counts_short_name);
+            if counted != counts {
+                let key = short_name_key(name.as_bytes());
+                if counts {
+                    *self.short_names.entry(key).or_insert(0) += 1;
+                } else if let Some(count) = self.short_names.get_mut(&key) {
+                    *count -= 1;
+                    if *count == 0 {
+                        self.short_names.remove(&key);
+                    }
+                }
+            }
+            match row {
+                Some(row) => {
+                    self.class_like_rows.insert(name, row);
+                }
+                None => {
+                    self.class_like_rows.remove(&name);
+                }
             }
         }
-
-        self.short_names = short_names;
     }
 
-    /// Groups the methods each interop attribute gives the same PHP function name, which [`Self::interop_namesakes`]
-    /// reads, and the methods that carry each attribute, which [`Self::methods_with_attribute`] reads. A method's first
-    /// attribute of a mark is the one that names its function.
-    pub(crate) fn populate_interop_names(&mut self) {
-        let mut interop_names: HashMap<(Word, Word), Vec<(Word, Word)>> = HashMap::default();
-        let mut methods_by_attribute: HashMap<Word, HashSet<MethodIdentifier>> = HashMap::default();
-        for (key, function_like) in &self.function_likes {
+    fn make_class_like_row(&self, class_like: &ClassLikeMetadata) -> ClassLikeRow {
+        let name = class_like.name.as_bytes();
+        let sharp = class_like.flags.is_sharp();
+
+        let sharp_row = SharpRow {
+            tag_key: class_like.tag_key(self).map(word),
+            stores_as_value: self.machine_stores_as_value(class_like),
+            variant_name: self.variant_name(class_like).map(word),
+            initial_values: if sharp {
+                class_like
+                    .properties
+                    .iter()
+                    .filter(|(_, property)| property.flags.has_default())
+                    .map(|(property, _)| *property)
+                    .collect()
+            } else {
+                Box::default()
+            },
+            declares_program_entry: sharp
+                && class_like.kind.is_class()
+                && !class_like.flags.is_struct()
+                && class_like.methods.contains(&word(mago_names::PROGRAM_ENTRY)),
+        };
+
+        ClassLikeRow {
+            name: class_like.name,
+            original_name: class_like.original_name,
+            kind: class_like.kind,
+            flags: class_like.flags,
+            file_id: class_like.span.file_id,
+            is_variant_kind: class_like.is_variant_kind(),
+            counts_short_name: !class_like.flags.is_built_in()
+                || (name.len() > 6 && name[..6].eq_ignore_ascii_case(b"Sharp\\")),
+            exact_names: class_like.exact_names,
+            sharp: (sharp_row != SharpRow::default()).then(|| Box::new(sharp_row)),
+        }
+    }
+
+    /// Takes the rows of each function-like written since the codebase's issues were last taken out of the interop
+    /// names, the methods by attribute and the listeners, then adds the rows of each that is still in the codebase. A
+    /// method's first attribute of a mark is the one that names its function.
+    pub(crate) fn populate_function_like_rows(&mut self) {
+        if self.written_function_likes.is_empty() {
+            return;
+        }
+        let written = &self.written_function_likes;
+        for keys in self.interop_names.values_mut() {
+            keys.retain(|key| !written.contains(key));
+        }
+        self.interop_names.retain(|_, keys| !keys.is_empty());
+        for methods in self.methods_by_attribute.values_mut() {
+            methods.retain(|method| !written.contains(&(method.get_class_name(), method.get_method_name())));
+        }
+        self.methods_by_attribute.retain(|_, methods| !methods.is_empty());
+        self.listener_rows.retain(|key, _| !written.contains(key));
+
+        let keys: Vec<(Word, Word)> = self.written_function_likes.iter().copied().collect();
+        for key in keys {
+            let Some(function_like) = self.function_likes.get(&key) else {
+                continue;
+            };
             if function_like.method_metadata.is_none() {
                 continue;
             }
             for attribute in &function_like.attributes {
-                methods_by_attribute
-                    .entry(self.class_key(attribute.name))
+                self.methods_by_attribute
+                    .entry(self.symbols.class_key(attribute.name))
                     .or_default()
                     .insert(MethodIdentifier::new(key.0, key.1));
             }
@@ -685,13 +959,118 @@ impl CodebaseMetadata {
                 if let Some(ConstantExpression::String(name)) =
                     attribute.arguments.first().and_then(|argument| argument.value.as_ref())
                 {
-                    interop_names.entry((attribute.name, name.to_ascii_lowercase())).or_default().push(*key);
+                    let keys = self.interop_names.entry((attribute.name, name.to_ascii_lowercase())).or_default();
+                    if let Err(at) = keys.binary_search(&key) {
+                        keys.insert(at, key);
+                    }
                 }
             }
+            if !function_like.listens.is_empty() {
+                let row = ListenerRow {
+                    original_name: function_like.original_name,
+                    span: function_like.span,
+                    listens: function_like.listens.clone(),
+                    takes_event: !function_like.parameters.is_empty(),
+                };
+                self.listener_rows.insert(key, row);
+            }
         }
+    }
 
-        self.interop_names = interop_names;
-        self.methods_by_attribute = methods_by_attribute;
+    /// Moves each class-like written since the codebase's issues were last taken between the parents it names directly,
+    /// in `direct_classlike_descendants`, as its entry names them now, and gives the class-likes it leaves or joins
+    /// below each parent. Each parent whose direct descendants changed, and each written class-like that has direct
+    /// descendants, holds them as its `child_class_likes`, as population gives them.
+    pub(crate) fn index_direct_parents(&mut self) {
+        let names: Vec<Word> = self.written_class_likes.iter().copied().collect();
+        let mut changed = WordSet::default();
+        for name in names {
+            let direct: Vec<Word> = self
+                .class_likes
+                .get(&name)
+                .map(|class_like| {
+                    class_like.direct_parent_interfaces.iter().chain(&class_like.direct_parent_class).copied().collect()
+                })
+                .unwrap_or_default();
+            let before = self.class_like_parents.get(&name).map(|parents| parents.direct.clone()).unwrap_or_default();
+            if before.as_slice() == direct.as_slice() {
+                continue;
+            }
+            for parent in &before {
+                if let Some(children) = self.direct_classlike_descendants.get_mut(parent) {
+                    children.remove(&name);
+                    if children.is_empty() {
+                        self.direct_classlike_descendants.remove(parent);
+                    }
+                }
+                changed.insert(*parent);
+            }
+            for parent in &direct {
+                self.direct_classlike_descendants.entry(*parent).or_default().insert(name);
+                changed.insert(*parent);
+            }
+            self.class_like_parents.entry(name).or_default().direct = SmallVec::from_slice(&direct);
+        }
+        self.give_children(&changed);
+    }
+
+    /// Moves each class-like written since the codebase's issues were last taken between the class-likes above it, in
+    /// `all_class_like_descendants`, as its entry names them now.
+    pub(crate) fn index_ancestors(&mut self) {
+        let names: Vec<Word> = self.written_class_likes.iter().copied().collect();
+        for name in names {
+            let all: Vec<Word> = self
+                .class_likes
+                .get(&name)
+                .map(|class_like| {
+                    class_like
+                        .all_parent_interfaces
+                        .iter()
+                        .chain(&class_like.all_parent_classes)
+                        .chain(&class_like.used_traits)
+                        .copied()
+                        .collect()
+                })
+                .unwrap_or_default();
+            let before = self.class_like_parents.get(&name).map(|parents| parents.all.clone()).unwrap_or_default();
+            if *before == *all {
+                continue;
+            }
+            for parent in &before {
+                if let Some(descendants) = self.all_class_like_descendants.get_mut(parent) {
+                    descendants.remove(&name);
+                    if descendants.is_empty() {
+                        self.all_class_like_descendants.remove(parent);
+                    }
+                }
+            }
+            for parent in &all {
+                self.all_class_like_descendants.entry(*parent).or_default().insert(name);
+            }
+            self.class_like_parents.entry(name).or_default().all = all.into_boxed_slice();
+        }
+        let gone: Vec<Word> =
+            self.written_class_likes.iter().copied().filter(|name| !self.class_likes.contains_key(name)).collect();
+        for name in gone {
+            self.class_like_parents.remove(&name);
+        }
+    }
+
+    /// Gives each class-like of `changed`, and each written one, the direct descendants `direct_classlike_descendants`
+    /// holds for it as its `child_class_likes`, when it holds others. A class-like left without any keeps the ones it
+    /// held, as a population of the whole codebase leaves it.
+    fn give_children(&mut self, changed: &WordSet) {
+        let parents: Vec<Word> = changed.iter().chain(self.written_class_likes.iter()).copied().collect();
+        for parent in parents {
+            let Some(children) = self.direct_classlike_descendants.get(&parent) else {
+                continue;
+            };
+            if let Some(metadata) = self.class_likes.get_mut(&parent)
+                && metadata.child_class_likes.as_ref() != Some(children)
+            {
+                metadata.child_class_likes = Some(children.clone());
+            }
+        }
     }
 
     /// Finds each import that closes a cycle of imports between namespaces, spec section 23. The namespaces of one
@@ -723,7 +1102,7 @@ impl CodebaseMetadata {
         }
 
         let mut walks: HashMap<usize, Vec<Option<usize>>> = HashMap::default();
-        let mut cycles = HashMap::default();
+        let mut cycles = StableMap::default();
         for (own, &(from, start)) in edges.iter().enumerate() {
             if from == start || parts[from] != parts[start] {
                 continue;
@@ -918,7 +1297,7 @@ impl CodebaseMetadata {
     /// [`Self::class_key`] keys, or `None` when no method carries it.
     #[must_use]
     pub fn methods_with_attribute(&self, attribute: Word) -> Option<&HashSet<MethodIdentifier>> {
-        self.methods_by_attribute.get(&self.class_key(attribute))
+        self.methods_by_attribute.get(&self.class_key(attribute)).map(|methods| &**methods)
     }
 
     /// Checks if a class or trait exists in the codebase, by [`Self::class_key`].
@@ -1671,9 +2050,11 @@ impl CodebaseMetadata {
     /// family.
     #[must_use]
     pub fn stores_as_value(&self, class: Word) -> bool {
-        let Some(metadata) = self.get_class_like(class) else {
-            return false;
-        };
+        self.class_like_row(class).is_some_and(|row| row.stores_as_value())
+    }
+
+    /// Whether the class-like `metadata` is a machine that stores as its case's value, for its row.
+    fn machine_stores_as_value(&self, metadata: &ClassLikeMetadata) -> bool {
         let Some(machine) = &metadata.machine else {
             return false;
         };
@@ -2345,7 +2726,11 @@ impl CodebaseMetadata {
     ///
     /// # Returns
     /// Returns the logical names of files whose top-level code references an invalidated symbol.
-    pub fn mark_safe_symbols(&mut self, diff: &CodebaseDiff, references: &SymbolReferences) -> WordSet {
+    pub fn mark_safe_symbols(
+        &mut self,
+        diff: &CodebaseDiff,
+        references: &SymbolReferences,
+    ) -> (WordSet, HashSet<SymbolIdentifier>) {
         let (invalid_symbols, partially_invalid, invalid_files) = references.get_invalid_symbols(self, diff);
 
         // Mark all symbols in 'keep' set as safe (unless invalidated by cascade)
@@ -2363,30 +2748,44 @@ impl CodebaseMetadata {
             }
         }
 
-        invalid_files
+        let mut invalid_symbols = invalid_symbols;
+        invalid_symbols.extend(partially_invalid.into_iter().map(|name| (name, empty_word())));
+
+        (invalid_files, invalid_symbols)
     }
 
     /// Drops each PHP# module whose name a plain PHP class holds in any case, with its members, as [`Self::extend`]
     /// drops a module that shares its key with a plain PHP class, spec section 32: the module keys its exact name and
     /// the class its lowercase name, spec section 24, and plain PHP finds the class in any case. The module's file then
     /// reports it as a duplicate.
+    /// The modules are the ones the rows hold and the class-likes written since the rows were made, which have none yet.
     pub(crate) fn drop_modules_named_like_plain_classes(&mut self) {
         let modules: Vec<Word> = self
-            .class_likes
+            .class_like_rows
             .iter()
-            .filter(|(key, metadata)| {
+            .filter(|(_, row)| row.flags.is_module())
+            .map(|(key, _)| *key)
+            .chain(self.written_class_likes.iter().copied())
+            .collect::<WordSet>()
+            .into_iter()
+            .filter(|key| {
                 let lowercase = ascii_lowercase_word(key.as_bytes());
-                metadata.flags.is_module()
-                    && lowercase != **key
+                lowercase != *key
+                    && self.class_likes.get(key).is_some_and(|metadata| metadata.flags.is_module())
                     && self.class_likes.get(&lowercase).is_some_and(|plain| !plain.flags.is_sharp())
             })
-            .map(|(key, _)| *key)
             .collect();
 
         for module in modules {
+            let methods: Vec<(Word, Word)> =
+                self.function_likes.keys().filter(|(class, _)| *class == module).copied().collect();
+            for method in methods {
+                self.function_likes.remove(&method);
+                self.written_function_likes.insert(method);
+            }
             self.class_likes.remove(&module);
             self.symbols.remove(module);
-            self.function_likes.retain(|(class, _), _| *class != module);
+            self.written_class_likes.insert(module);
         }
     }
 
@@ -2395,6 +2794,8 @@ impl CodebaseMetadata {
     /// When both metadata have the same priority, the one whose file's name sorts first is kept, as
     /// [`should_replace_metadata`] decides, for the same result whatever order the files are scanned in.
     pub fn extend(&mut self, other: CodebaseMetadata) {
+        self.written_class_likes.extend(other.class_likes.keys().copied());
+        self.written_function_likes.extend(other.function_likes.keys().copied());
         self.file_names.extend(other.file_names);
         self.standard_library_files.extend(other.standard_library_files);
         let class_likes_changed = !other.class_likes.is_empty();
@@ -2499,6 +2900,8 @@ impl CodebaseMetadata {
     /// a full clone of the source metadata's outer HashMap/WordMap structures. Only
     /// individual entries that need insertion are cloned.
     pub fn extend_ref(&mut self, other: &CodebaseMetadata) {
+        self.written_class_likes.extend(other.class_likes.keys().copied());
+        self.written_function_likes.extend(other.function_likes.keys().copied());
         self.file_names.extend(other.file_names.iter().map(|(file, name)| (*file, *name)));
         let class_likes_changed = !other.class_likes.is_empty();
         for (k, v) in &other.class_likes {
@@ -2635,7 +3038,14 @@ impl CodebaseMetadata {
             .filter(|declaration| !declaration.attributes.is_empty())
             .filter_map(|declaration| Some((self.extern_declaration(declaration)?, declaration.attributes.clone())))
             .collect();
+        self.extern_attribute_targets.clear();
         for ((class, member), added) in lines {
+            for attribute in &added {
+                let targets = self.extern_attribute_targets.entry(attribute.span.file_id).or_default();
+                if !targets.contains(&(class, member)) {
+                    targets.push((class, member));
+                }
+            }
             let attributes = if member.is_empty() {
                 self.class_likes.get_mut(&class).map(|class_like| &mut class_like.attributes)
             } else {
@@ -2644,9 +3054,18 @@ impl CodebaseMetadata {
             let Some(attributes) = attributes else {
                 continue;
             };
+            let mut joined = false;
             for attribute in &added {
                 if !attributes.contains(attribute) {
                     attributes.push(attribute.clone());
+                    joined = true;
+                }
+            }
+            if joined {
+                if member.is_empty() {
+                    self.written_class_likes.insert(class);
+                } else {
+                    self.written_function_likes.insert((class, member));
                 }
             }
         }
@@ -2803,6 +3222,7 @@ impl CodebaseMetadata {
                 working.apply_patch(patch_entry, &inherited);
             }
             self.class_likes.insert(fqcn, working);
+            self.written_class_likes.insert(fqcn);
         }
 
         let func_keys: Vec<(Word, Word)> = self.patch_function_likes.keys().copied().collect();
@@ -2816,6 +3236,7 @@ impl CodebaseMetadata {
                     if let Some(p) = self.patch_function_likes.get(&key) {
                         let materialized = p.clone();
                         self.function_likes.insert(key, materialized.into());
+                        self.written_function_likes.insert(key);
                     }
                     continue;
                 }
@@ -2838,6 +3259,7 @@ impl CodebaseMetadata {
                 working.apply_patch(patch_entry);
             }
             self.function_likes.insert(key, working);
+            self.written_function_likes.insert(key);
         }
 
         let const_keys: Vec<Word> = self.patch_constants.keys().copied().collect();
@@ -2932,6 +3354,8 @@ impl CodebaseMetadata {
             self.class_like_aliases_dirty = true;
         }
 
+        self.written_class_likes.extend(keys.class_like_names.iter().copied());
+        self.written_function_likes.extend(keys.function_like_keys.iter().copied());
         for k in &keys.class_like_names {
             self.class_likes.remove(k);
             self.scanned_class_likes.remove(k);
@@ -2972,14 +3396,27 @@ impl CodebaseMetadata {
         // An `extern` line of a file that goes takes its attributes away from what it declares. An entry that holds none of
         // them stays as it is, so no copy of the codebase copies an entry it shares.
         let removed = |attribute: &AttributeMetadata| removed_files.contains(&attribute.span.file_id);
-        for class_like in self.class_likes.values_mut() {
-            if class_like.attributes.iter().any(removed) {
-                class_like.attributes.retain(|attribute| !removed(attribute));
-            }
-        }
-        for function_like in self.function_likes.values_mut() {
-            if function_like.attributes.iter().any(removed) {
-                function_like.attributes.retain(|attribute| !removed(attribute));
+        let targets: Vec<(Word, Word)> =
+            keys.file_ids.iter().filter_map(|file| self.extern_attribute_targets.remove(file)).flatten().collect();
+        for (class, member) in targets {
+            let attributes = if member.is_empty() {
+                self.class_likes
+                    .get_mut(&class)
+                    .filter(|class_like| class_like.attributes.iter().any(removed))
+                    .map(|class_like| &mut class_like.attributes)
+            } else {
+                self.function_likes
+                    .get_mut(&(class, member))
+                    .filter(|function_like| function_like.attributes.iter().any(removed))
+                    .map(|function_like| &mut function_like.attributes)
+            };
+            if let Some(attributes) = attributes {
+                attributes.retain(|attribute| !removed(attribute));
+                if member.is_empty() {
+                    self.written_class_likes.insert(class);
+                } else {
+                    self.written_function_likes.insert((class, member));
+                }
             }
         }
         self.modules.retain(|module| !removed_files.contains(&module.span.file_id));
@@ -3142,6 +3579,11 @@ impl CodebaseMetadata {
                 short_names: _,
                 interop_names: _,
                 methods_by_attribute: _,
+                class_like_rows: _,
+                listener_rows: _,
+                class_like_parents: _,
+                written_class_likes: _,
+                written_function_likes: _,
                 class_like_aliases: _,
                 class_like_alias_declarations,
                 class_like_aliases_dirty: _,
@@ -3159,6 +3601,7 @@ impl CodebaseMetadata {
                 direct_classlike_descendants: _,
                 safe_symbols: _,
                 safe_symbol_members: _,
+                extern_attribute_targets: _,
                 file_signatures,
                 patch_class_likes,
                 patch_function_likes,
@@ -3204,19 +3647,26 @@ impl CodebaseMetadata {
         }
     }
 
-    /// Takes all issues from the codebase metadata.
+    /// Takes the issues of each entry written since they were last taken, and of each constant and patch.
     pub fn take_issues(&mut self, user_defined: bool) -> IssueCollection {
         let mut issues = IssueCollection::new();
 
-        // An entry without issues is left as it is, so no copy of the codebase copies an entry it shares to take none.
-        for meta in self.class_likes.values_mut() {
+        // Only an entry written since the issues were last taken holds any. An entry without issues is left as it is, so
+        // no copy of the codebase copies an entry it shares to take none.
+        for name in std::mem::take(&mut self.written_class_likes) {
+            let Some(meta) = self.class_likes.get_mut(&name) else {
+                continue;
+            };
             if (user_defined && !meta.flags.is_user_defined()) || meta.issues.is_empty() {
                 continue;
             }
             issues.extend(meta.take_issues());
         }
 
-        for meta in self.function_likes.values_mut() {
+        for key in std::mem::take(&mut self.written_function_likes) {
+            let Some(meta) = self.function_likes.get_mut(&key) else {
+                continue;
+            };
             if (user_defined && !meta.flags.is_user_defined()) || meta.issues.is_empty() {
                 continue;
             }
