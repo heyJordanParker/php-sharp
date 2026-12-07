@@ -348,11 +348,12 @@ RUN install-php-extensions gd pdo_pgsql pgsql
 
 # PHP#: the four pinned third-party extensions, built against php-build's engine from the tools stage's sources: igbinary,
 # imagick and redis, with igbinary as redis's serializer, for common, and excimer for dev. Each set's folder holds its
-# .so and .ini files under files/, laid out as in the image, and in packages the Debian packages its
-# install-php-extensions run left installed beyond php-build's, the runtime libraries it links, so install-php-extensions
-# stays the one place that knows them. The IMAGE job of .github/workflows/image.yml replaces the extensions stage with
-# --build-context extensions=…, the image it pushes under a hash of the extensions' inputs, so a run whose engine
-# headers, configure options and Dockerfiles are unchanged builds none of them.
+# .so and .ini files under files/, laid out as in the image. base names the Debian packages common's extensions link,
+# so the step fails when its install-php-extensions run leaves one installed beyond php-build's, and names each to add
+# to base's install. dev's packages file lists the ones excimer's run leaves installed, which dev installs. The IMAGE job
+# of .github/workflows/image.yml replaces the extensions stage with --build-context extensions=…, the image it pushes
+# under a hash of the extensions' inputs, so a run whose engine headers, configure options and Dockerfiles are unchanged
+# builds none of them.
 # imagick's `make install` generates its arginfo headers again with the gen_stub.php phpize copies into
 # /tmp/pear/temp/imagick/build, which downloads the PHP-Parser it pins when that folder lacks it. So the folder links
 # the tools stage's copy of that version first, and pecl deletes the link with its build folder.
@@ -383,17 +384,23 @@ RUN --mount=type=bind,from=tools,source=/runtime/igbinary,target=/usr/src/igbina
 		installed > /tmp/before; \
 		install-php-extensions "$@"; \
 		mkdir -p "/extensions/$group/files$extension_dir" "/extensions/$group/files$PHP_INI_DIR/conf.d"; \
-		installed | comm -13 /tmp/before - > "/extensions/$group/packages"; \
+		installed | comm -13 /tmp/before - > "/tmp/$group-packages"; \
 	}; \
 	build common /usr/src/igbinary /usr/src/imagick /usr/src/phpredis; \
+	if [ -s /tmp/common-packages ]; then \
+		echo "base installs none of these packages, which igbinary, imagick or redis link. Add each to base's apt-get install in sharp/docker/runtime/runtime.Dockerfile:" >&2; \
+		cat /tmp/common-packages >&2; \
+		exit 1; \
+	fi; \
 	for name in igbinary imagick redis; do \
 		cp "$extension_dir/$name.so" "/extensions/common/files$extension_dir/"; \
 		cp "$PHP_INI_DIR/conf.d/docker-php-ext-$name.ini" "/extensions/common/files$PHP_INI_DIR/conf.d/"; \
 	done; \
 	build dev /usr/src/excimer; \
+	mv /tmp/dev-packages /extensions/dev/packages; \
 	cp "$extension_dir/excimer.so" "/extensions/dev/files$extension_dir/"; \
 	cp "$PHP_INI_DIR/conf.d/docker-php-ext-excimer.ini" "/extensions/dev/files$PHP_INI_DIR/conf.d/"; \
-	cat /extensions/common/packages /extensions/dev/packages
+	cat /extensions/dev/packages
 
 FROM scratch AS extensions
 

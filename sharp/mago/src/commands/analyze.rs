@@ -56,6 +56,7 @@ use mago_composer::autoload::vendor_folder;
 use mago_database::Database;
 use mago_database::DatabaseConfiguration;
 use mago_database::DatabaseReader;
+use mago_database::file::File;
 use mago_database::file::FileId;
 use mago_database::file::FileType;
 use mago_database::membership::CanonicalFolders;
@@ -85,8 +86,10 @@ use crate::commands::compile::Loaded;
 use crate::commands::compile::Recompiled;
 use crate::commands::compile::compile_for_hosts;
 use crate::commands::compile::compile_with_hosts;
+use crate::commands::compile::hosts_key;
+use crate::commands::compile::is_package_file;
 use crate::commands::compile::release_hosts_folders;
-use crate::commands::compile::restored_scan_server;
+use crate::commands::compile::restored_server;
 use crate::commands::outcome::CommandOutcome;
 use crate::commands::stdin_input;
 use crate::config::Configuration;
@@ -362,11 +365,73 @@ impl AnalyzeCommand {
                     && substitutions.is_empty() =>
             {
                 let load = Phase::start("load");
-                let mut server = restored_scan_server(&configuration, &orchestrator)?;
+                let mut server = restored_server(&configuration, &orchestrator, None)?.scan_only();
                 load_inputs_duration = load_inputs_start.map(|s| s.elapsed());
                 load.end();
                 service_run_start = trace_enabled.then(Instant::now);
                 let issues = server.analyze_changed()?.issues;
+                (server, issues)
+            }
+            // A check of named files, staged files or standard input that reads the files as the compile reads them
+            // rechecks, from the analysis the last compile left with its hosts' part, only what its files change, and
+            // keeps nothing of it, so content that is not saved never reaches the stored analysis. It reports nothing in
+            // a Composer package's files, which that analysis holds as the compile's own.
+            Loaded::Nothing
+                if (scope.is_some() || self.stdin_input)
+                    && !self.scan_only
+                    && !self.no_stubs
+                    && substitutions.is_empty() =>
+            {
+                let load = Phase::start("load");
+                let hosts = configuration
+                    .extension_hosts
+                    .values()
+                    .any(|host| host.enabled)
+                    .then(|| hosts_key(&configuration).to_vec());
+                let mut server = restored_server(&configuration, &orchestrator, hosts.as_deref())?;
+                if let Some((name, content)) = stdin_override {
+                    let database = server.database_mut();
+                    match database.get_id(name.as_bytes()) {
+                        Some(id) => {
+                            database.update(id, Cow::Owned(content));
+                        }
+                        None => {
+                            let path = workspace.join(&name);
+                            database.add(File::new(
+                                Cow::Owned(name.into_bytes()),
+                                FileType::Host,
+                                Some(path),
+                                Cow::Owned(content),
+                            ));
+                        }
+                    }
+                }
+                orchestrator.add_external_initialization_files(server.database_mut())?;
+                load_inputs_duration = load_inputs_start.map(|s| s.elapsed());
+                load.end();
+                service_run_start = trace_enabled.then(Instant::now);
+                let issues = match hosts {
+                    Some(hosts) => {
+                        server
+                            .analyze_with_hosts(
+                                orchestrator.get_analyzer_plugin_registry(),
+                                hosts,
+                                &CanonicalFolders::default(),
+                            )?
+                            .issues
+                    }
+                    None => server.analyze_changed()?.issues,
+                };
+                let database = server.database();
+                let issues = issues
+                    .into_iter()
+                    .filter(|issue| {
+                        !issue
+                            .primary_span()
+                            .and_then(|span| database.get_ref(&span.file_id).ok())
+                            .is_some_and(is_package_file)
+                    })
+                    .collect();
                 (server, issues)
             }
             loaded => {
