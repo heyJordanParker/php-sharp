@@ -77,16 +77,16 @@ const PROOF_STEPS: &str = "Sharp.Lean.Proof";
 /// The module of the runtime library that states a law, all a theorem in the [`Form::Steps`] form needs.
 const LAW_STATEMENT: &str = "Sharp.Lean.Law";
 
-/// The rewrites of the fixed steps' first pass, beside the definitions the law uses: `sharp_step`, the simp set of
-/// `Sharp/Lean/Steps.lean` whose lemmas `Sharp/Lean/Law.lean` tags, so the library builds its index once, and the
-/// simprocs that decide an `if`'s condition and a case no value reaches. The set holds the monad's steps, a law's claim
-/// and each choice it makes, a fact about the values a step binds, which a law's `when` and a body's `sharp_call%` state
-/// and `Sharp/Lean/Proof.lean`'s search reads one by one too, a goal over a value one of several branches gives, which
-/// holds when it holds for each, the facts a case holds, split one by one, the comparisons, `b ≤ a` as `¬ a < b` on an
-/// `int` and on the exact `Int` a condition computes, so a fact that one comparison states decides a test that the other
-/// writes, and a value a nullable side holds or lacks. An int step stays folded, so two steps that compute from the same
-/// values stay one term, which `simp_all` reads as one value, as a law that runs a method twice needs, as `at.plus(d)` in
-/// a claim and in a method it calls.
+/// The rewrites of the fixed steps' first pass, beside the definitions the law uses: `sharp_step`, the simp set
+/// `Sharp/Lean/Steps.lean` builds into the checker, whose lemmas `Sharp/Lean/Law.lean` tags, so the library builds its
+/// index once, and the simprocs that decide an `if`'s condition and a case no value reaches. The set holds the monad's
+/// steps, a law's claim and each choice it makes, a fact about the values a step binds, which a law's `when` and a
+/// body's `sharp_call%` state and `Sharp/Lean/Proof.lean`'s search reads one by one too, a goal over a value one of
+/// several branches gives, which holds when it holds for each, the facts a case holds, split one by one, the
+/// comparisons, `b ≤ a` as `¬ a < b` on an `int` and on the exact `Int` a condition computes, so a fact that one
+/// comparison states decides a test that the other writes, and a value a nullable side holds or lacks. An int step
+/// stays folded, so two steps that compute from the same values stay one term, which `simp_all` reads as one value, as
+/// a law that runs a method twice needs, as `at.plus(d)` in a claim and in a method it calls.
 const MERGING_REWRITES: &[&str] = &["sharp_step", "↓reduceIte", "reduceCtorEq"];
 
 /// The rewrites of the fixed steps' second pass and of their last rewrite of a goal the passes leave open: `sharp_full`,

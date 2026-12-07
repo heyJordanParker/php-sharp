@@ -30,6 +30,7 @@ the next runner gets the module among the request's stopped ones, which refuse e
 elaborating them again.
 -/
 import Sharp.Lean.Proof
+import Sharp.Lean.SimpAll
 import Lean.Elab.Frontend
 
 open Lean Elab

@@ -1,9 +1,17 @@
 name = "sharp"
-defaultTargets = ["Sharp", "sharp-lean"]
+defaultTargets = ["Sharp.Lean.Steps", "Sharp", "sharp-lean"]
+
+# The simp sets and the syntax of `sharp_simp_all`, built into the law checker, so this library, which holds their module
+# alone, is a plugin of the library below. Lean loads a plugin by the initializer its library's name gives, and the one
+# the module `Sharp.Lean.Steps` provides is `initialize_sharp_Sharp_Lean_Steps`, so the library is named as the module is.
+[[lean_lib]]
+name = "Sharp.Lean.Steps"
+roots = ["Sharp.Lean.Steps"]
 
 [[lean_lib]]
 name = "Sharp"
-roots = ["Sharp.Lean.Int", "Sharp.Lean.Steps", "Sharp.Lean.Law", "Sharp.Lean.Proof", "Sharp.Lean.String", "Sharp.Lean.Map", "Sharp.Lean.Interface"]
+roots = ["Sharp.Lean.Int", "Sharp.Lean.SimpAll", "Sharp.Lean.Law", "Sharp.Lean.Proof", "Sharp.Lean.String", "Sharp.Lean.Map", "Sharp.Lean.Interface"]
+plugins = ["Sharp.Lean.Steps:shared"]
 
 # Imports the modules Mago names, so it exports its own symbols to Lean's interpreter.
 [[lean_exe]]
