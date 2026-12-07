@@ -325,3 +325,49 @@ function g() { return 1; }
         count_disk, count_stdin_dot
     );
 }
+
+/// An unsaved edit that breaks a file reading the edited one fails the check, as the compile refuses it: the reader's
+/// error is reported in the reader.
+#[test]
+fn stdin_input_reports_the_error_its_content_causes_in_a_reader() {
+    if !can_run_mago() {
+        return;
+    }
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let workspace = temp_dir.path();
+
+    std::fs::create_dir_all(workspace.join("src/Alpha")).unwrap();
+    std::fs::create_dir_all(workspace.join("src/Beta")).unwrap();
+    std::fs::write(workspace.join("composer.json"), "{\"type\": \"library\"}\n").unwrap();
+    std::fs::write(workspace.join("mago.toml"), "php-version = \"8.5\"\n\n[source]\npaths = [\"src\"]\n").unwrap();
+    std::fs::write(
+        workspace.join("src/Alpha/First.sharp"),
+        "namespace Repro.Alpha;\n\nimport Repro.Beta.Second;\n\npublic final class First\n{\n    public string name() => new Second().name();\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        workspace.join("src/Beta/Second.sharp"),
+        "namespace Repro.Beta;\n\npublic final class Second\n{\n    public string name() => \"second\";\n}\n",
+    )
+    .unwrap();
+
+    let compiled = process::output(Command::new(mago_bin()).args([
+        "--workspace",
+        workspace.to_str().unwrap(),
+        "--no-version-check",
+        "compile",
+    ]))
+    .unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+
+    let without_name = "namespace Repro.Beta;\n\npublic final class Second\n{\n}\n";
+    let (output, stdout) = run_mago_stdin("analyze", workspace, "src/Beta/Second.sharp", without_name, &[]);
+
+    let (_, files) = parse_issues_json(&stdout).expect("a JSON report");
+    assert!(
+        stdout.contains("non-existent-method") && files.iter().any(|file| file == "src/Alpha/First.sharp"),
+        "the reader's error is reported in the reader: {stdout}"
+    );
+    assert_eq!(output.status.code(), Some(1), "{}", String::from_utf8_lossy(&output.stderr));
+}

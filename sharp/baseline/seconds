@@ -269,7 +269,6 @@
 4	sharp/mago/tests/main.rs::compile::the_hosts_compile_keeps_its_record_whatever_its_worker_threads_log
 4	sharp/mago/tests/main.rs::scoped_check::a_draft_in_an_excluded_folder_is_checked_in_place_of_the_file_it_replaces
 4	sharp/mago/tests/main.rs::scoped_check::a_draft_outside_the_project_is_checked_in_place_of_the_file_it_replaces
-4	sharp/mago/tests/main.rs::scoped_check::a_scoped_check_runs_node_hooks_only_in_the_named_files
 4	sharp/mago/tests/main.rs::scoped_check::every_way_of_naming_a_file_checks_it_against_the_whole_project
 4	sharp/mago/tests/main.rs::sharp::a_member_read_through_data_is_no_string_fixed_at_compile_time
 4	sharp/mago/tests/main.rs::sharp::a_tested_list_passes_where_a_non_empty_list_is_required
@@ -408,7 +407,7 @@
 2	sharp/mago/tests/main.rs::compile::compile_warns_again_until_the_cause_of_its_warning_is_gone
 2	sharp/mago/tests/main.rs::compile::compiles_of_one_tree_write_the_same_record_on_any_number_of_threads
 2	sharp/mago/tests/main.rs::scoped_check::a_project_with_no_source_paths_is_checked_whole_around_the_named_file
-2	sharp/mago/tests/main.rs::scoped_check::a_scoped_check_reports_what_a_whole_check_reports_in_the_named_file
+2	sharp/mago/tests/main.rs::scoped_check::a_named_check_reports_every_issue_the_whole_check_reports
 2	sharp/mago/tests/main.rs::sharp::a_generated_baseline_leaves_out_a_sharp_error_and_keeps_a_php_error
 2	sharp/mago/tests/main.rs::sharp::a_mixin_method_that_returns_this_gives_the_receivers_type
 2	sharp/mago/tests/main.rs::sharp::an_ignore_entry_and_a_baseline_entry_still_hide_a_php_error

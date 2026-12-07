@@ -48,7 +48,7 @@ fi
 exit 0
 ```
 
-`--staged` finds staged files and only processes those. For `fmt --staged`, formatted files are re-staged automatically. For `lint --staged` and `analyze --staged`, when combined with `--fix`, fixed files are re-staged.
+`--staged` finds staged files. `lint --staged` and `fmt --staged` process only those, and `fmt --staged` re-stages the formatted files. `analyze --staged` checks the staged content against the whole project and reports every issue, so an edit that breaks another file fails the commit. With `--fix`, `lint --staged` and `analyze --staged` fix only staged files and re-stage them.
 
 ### Auto-fix and auto-format staged files
 
