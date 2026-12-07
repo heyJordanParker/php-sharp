@@ -357,7 +357,10 @@ def targets():
     try:
         out = subprocess.run([sys.executable, script], capture_output=True, text=True, timeout=30)
     except subprocess.TimeoutExpired:
-        return f"TICK INPUT MISSING: {script} took over 30 s. Fix that before any other step of this tick."
+        # Under `taskpolicy -c utility` its GitHub and git reads ran 30 to 50 s against 8 to 11 s at normal priority, four
+        # runs each on 12-07 21:3xZ, so the report runs at normal priority: it reads, and builds nothing.
+        return (f"TICK INPUT MISSING: {script} took over 30 s. Run the report at normal priority, never under taskpolicy, "
+                "then fix whatever else slows it before any other step of this tick.")
     if out.returncode != 0 or not out.stdout.strip():
         return f"TICK INPUT MISSING: {script} exited {out.returncode}: {out.stderr.strip()[-400:]}. Fix that first."
     return out.stdout.strip()
