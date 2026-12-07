@@ -87,6 +87,7 @@ RUN set -eux; \
 		echo 'Pin-Priority: -1'; \
 	} > /etc/apt/preferences.d/no-debian-php; \
 	apt-get update; \
+	apt-get upgrade -y --no-install-recommends; \
 	apt-get install -y --no-install-recommends \
 		$PHPIZE_DEPS \
 		ca-certificates \
@@ -188,10 +189,6 @@ RUN set -eux; \
 		xfonts-encodings \
 		xfonts-utils \
 	; \
-	# PHP#: remove once the Debian base image ships apt 3.0.4, the CVE-2026-109518 fix.
-	apt-get install -y --no-install-recommends --only-upgrade apt libapt-pkg7.0; \
-	# TODO: remove once the php base images ship the CVE-2026-111497 fix
-	apt-get install -y --no-install-recommends --only-upgrade libbrotli1; \
 	apt-get dist-clean; \
 	# PHP#: apt's and dpkg's logs, ldconfig's cache and fontconfig's caches differ on every build, so the layer kept no
 	# digest (#1936).
