@@ -802,6 +802,21 @@ def main():
             for lane, what in re.findall(r"(\w+) has no (builder|work|next batch briefed)", stalled)]
         # A turn doesn't end while a blocking, server or bug issue has no builder (retro 10:3xZ, finding 1).
         held = unowned()
+        # Nor while the maintainer's process files differ from master's with no sop/ pull request carrying them: each lane
+        # works from origin/master, and from 12-06 01:23Z to 12-08 the SOP commits stayed on this checkout, so the 12-07
+        # rule to count speed in sharp/docker's image never reached a builder (retros 12-07 02:3xZ finding 3, 15:2xZ
+        # finding 2).
+        repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        subprocess.run(["git", "-C", repo, "fetch", "-q", "origin", "master"], capture_output=True, timeout=60)
+        drift = subprocess.run(["git", "-C", repo, "diff", "--name-only", "origin/master", "HEAD", "--", ".claude",
+                                "rulebook.config.ts"], capture_output=True, text=True, timeout=30).stdout.split()
+        carried = subprocess.run(["gh", "pr", "list", "--repo", "heyJordanParker/php-sharp", "--state", "open", "--search",
+                                  "head:sop/", "--json", "number", "--jq", "length"],
+                                 capture_output=True, text=True, timeout=60).stdout.strip()
+        if drift and carried == "0":
+            held = (f"SOP NOT LANDED: {len(drift)} process files differ from origin/master ({', '.join(drift[:4])}) and no "
+                    "sop/ pull request carries them. Open one from worktrees/maintainer-1683, branched from origin/master, "
+                    "with auto-merge on, so every builder reads them.\n" + held)
         # Nor while a retro's finding sits open past two ticks: printed as ACT FIRST lines and never held, 180 boxes sat
         # unworked across 30 retros from 12-02 to 12-07 (retro 18:4xZ, finding 1).
         with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/intake.md"), encoding="utf-8") as fh:
