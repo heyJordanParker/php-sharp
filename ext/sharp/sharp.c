@@ -17876,7 +17876,12 @@ static void sharp_read_value(const sharp_type *type, zval *value, sharp_read *re
 		if (parse && (parse->common.fn_flags & ZEND_ACC_STATIC) && parse->common.num_args >= 1
 				&& (!ZEND_TYPE_IS_SET(parse->common.arg_info[0].type)
 					|| ZEND_TYPE_CONTAINS_CODE(parse->common.arg_info[0].type, Z_TYPE_P(value)))) {
-			zend_call_known_function(parse, NULL, ce, &built, 1, value, NULL);
+			/* A generic class's `parse` runs with the type arguments of the type read, as a written
+			 * `Box<Node>.parse(value)` runs. */
+			const char *open = memchr(ZSTR_VAL(type->text), '<', ZSTR_LEN(type->text));
+			const sharp_type *arguments =
+				open ? sharp_type_list(open + 1, ZSTR_VAL(type->text) + ZSTR_LEN(type->text) - open - 2) : NULL;
+			zend_call_known_function_with_type_arguments(parse, NULL, ce, &built, 1, value, arguments);
 			if (EG(exception)) {
 				zval_ptr_dtor(&built);
 				ZVAL_UNDEF(&built);
@@ -18296,7 +18301,7 @@ zend_result sharp_read_stored_form(zend_class_entry *ce, zval *stored, const zva
 		/* A backed struct builds through its own `parse` of its value. */
 		zval *value = zend_hash_str_find(Z_ARRVAL_P(stored), "value", sizeof("value") - 1);
 		if (value) {
-			zend_call_known_function(parse, NULL, ce, built, 1, value, NULL);
+			zend_call_known_function_with_type_arguments(parse, NULL, ce, built, 1, value, arguments);
 			if (!EG(exception)) {
 				/* An `Err`'s whole-value problem, which no walk here takes, is the stored form's. */
 				sharp_read_parsed(&read, built);
