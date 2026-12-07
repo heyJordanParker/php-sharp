@@ -212,8 +212,12 @@ def require_ran_reads(event: dict, added: str, kept: str) -> None:
     if not new:
         return
     since = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S")
-    calls = "\n".join((result.get("input") or {}).get("command", "") for result in session_results(event)
-                      if result.get("name") == "Bash" and result.get("at", "") >= since)
+    # A command whose output goes to /dev/null was run to pass this check, never read: the retro of 12-02 02:3xZ found
+    # `| head >/dev/null` reads, and on 12-07 23:0x the maintainer ran `gh api … | tail -3 >/dev/null` before a post.
+    calls = "\n".join(command for result in session_results(event)
+                      if result.get("name") == "Bash" and result.get("at", "") >= since
+                      for command in [(result.get("input") or {}).get("command", "")]
+                      if not re.search(r"(?<![2&])>\s*/dev/null", command))
     for command in new:
         tokens = [word.strip("'\"") for word in command.split()[1:] if len(word.strip("'\"")) >= 8]
         if tokens and not any(token in calls for token in tokens):
