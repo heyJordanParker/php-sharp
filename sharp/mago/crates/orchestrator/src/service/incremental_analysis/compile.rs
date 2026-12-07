@@ -453,8 +453,8 @@ impl CompiledFiles {
 
     /// Every input the compiled files of `kept` name in their headers, each once, from [`Self::paths`]: each path with
     /// the stamp it holds there, and the hash of the declarations a file reads through it, or all zero where a file
-    /// counts it by its stamp, as the header names it. The inputs every file names are among them, `composer.lock`
-    /// included, which a project's files name, though the standard library's leave it out.
+    /// counts it by its stamp, as the header names it. The inputs every file reads, which [`Self::every_file_inputs`]
+    /// gives, are among them only where a kept file names one itself.
     pub fn inputs(&self, kept: impl IntoIterator<Item = FileId>) -> Vec<Input> {
         let kept: HashSet<FileId> = kept.into_iter().collect();
         // Whether a kept file names each path by its stamp, then through its declarations.
@@ -463,11 +463,6 @@ impl CompiledFiles {
         for (place, by_declarations) in files.flat_map(|(_, file)| &file.inputs) {
             if let Some(named) = named.get_mut(*place as usize) {
                 named[usize::from(*by_declarations)] = true;
-            }
-        }
-        for place in &self.every_file {
-            if let Some(named) = named.get_mut(*place as usize) {
-                named[0] = true;
             }
         }
         let mut inputs = Vec::new();
@@ -480,6 +475,23 @@ impl CompiledFiles {
         }
 
         inputs
+    }
+
+    /// The inputs every compiled file reads beside its own, `composer.lock` included, each with the stamp it holds,
+    /// as the generation's inputs list names them first.
+    #[must_use]
+    pub fn every_file_inputs(&self) -> Vec<Input> {
+        self.every_file
+            .iter()
+            .filter_map(|place| self.paths.get(*place as usize))
+            .map(|RecordedPath { path, size, mtime_ns, hash, .. }| Input {
+                path: path.clone(),
+                size: *size,
+                mtime_ns: *mtime_ns,
+                hash: *hash,
+                declarations_hash: [0; 16],
+            })
+            .collect()
     }
 
     /// Each class a file of these runs as, and each class-like a refused file declares, by its full PHP name, with the
@@ -602,36 +614,6 @@ impl<'names> InputNames<'names> {
         }
 
         (names, places)
-    }
-}
-
-/// The inputs every compiled file of one compile names, in path order: the source files every file reads and
-/// `composer.lock`, which a standard library file, which stamps its own sources alone, leaves out.
-struct EveryFileInputs {
-    paths: Vec<InputPath>,
-    composer_lock: PathId,
-}
-
-impl EveryFileInputs {
-    /// The inputs of `file`, whose compiled file names `own` beside the inputs of every file, in path order, each once,
-    /// as [`in_path_order`] keeps it.
-    fn of<'inputs>(&'inputs self, file: &File, own: &'inputs [InputPath]) -> impl Iterator<Item = InputPath> + 'inputs {
-        let left_out = file.is_standard_library.then_some(self.composer_lock);
-        let mut every_file = self.paths.iter().copied().filter(move |(id, _)| Some(*id) != left_out).peekable();
-        let mut own = own.iter().copied().peekable();
-
-        std::iter::from_fn(move || match (every_file.peek().copied(), own.peek().copied()) {
-            (Some(shared), Some(named)) if shared.0 == named.0 => {
-                every_file.next();
-                own.next();
-
-                Some(shared.min(named))
-            }
-            (Some(shared), Some(named)) if shared < named => every_file.next(),
-            (Some(_), None) => every_file.next(),
-            (_, Some(_)) => own.next(),
-            (None, None) => None,
-        })
     }
 }
 
@@ -1327,11 +1309,8 @@ impl IncrementalAnalysisService {
         for inputs in std::iter::once(&mut first_inputs).chain(hosts_inputs.as_mut()) {
             inputs.input_paths.values_mut().for_each(in_place);
         }
-        let every_file = EveryFileInputs { paths: every_file_paths, composer_lock: places[composer_lock as usize] };
-        let mut counts: Vec<usize> = files
-            .iter()
-            .filter_map(|file| Some(every_file.of(file, first_inputs.input_paths.get(&file.id)?).count()))
-            .collect();
+        let mut counts: Vec<usize> =
+            files.iter().filter_map(|file| Some(first_inputs.input_paths.get(&file.id)?.len())).collect();
         counts.sort_unstable();
         tracing::debug!(
             "Found the inputs of {} PHP# files: a median of {} inputs, and {} at most.",
@@ -1347,9 +1326,10 @@ impl IncrementalAnalysisService {
             std::iter::once((&first, &first_inputs))
                 .chain(hosts.as_ref().zip(hosts_inputs.as_ref()))
                 .flat_map(|(target, inputs)| {
-                    files.iter().filter(|file| inputs.accepted(target, file, &lowerings)).flat_map(|file| {
-                        every_file.of(file, inputs.input_paths.get(&file.id).map_or(&[][..], Vec::as_slice))
-                    })
+                    files
+                        .iter()
+                        .filter(|file| inputs.accepted(target, file, &lowerings))
+                        .flat_map(|file| inputs.input_paths.get(&file.id).into_iter().flatten().copied())
                 })
                 .map(|(id, _)| id)
                 .filter(|id| !stamps.contains_key(id) && !std::mem::replace(&mut seen[*id as usize], true))
@@ -1365,7 +1345,7 @@ impl IncrementalAnalysisService {
             &files,
             &lowerings,
             &reads,
-            &every_file,
+            &every_file_paths,
             &stamps,
             &first_recorded,
             standard_library,
@@ -1377,7 +1357,7 @@ impl IncrementalAnalysisService {
                 &files,
                 &lowerings,
                 &reads,
-                &every_file,
+                &every_file_paths,
                 &stamps,
                 &hosts_recorded,
                 standard_library,
@@ -1660,7 +1640,8 @@ impl IncrementalAnalysisService {
     /// The compilation of each of `files` in `target`'s folder, with its `inputs`, in file name order, then of each plain PHP file the
     /// folder refuses, as [`Self::unlinkable_plain_php_classes`] finds them, and the [`CompiledFiles`] the next compile
     /// into the folder keeps files by. A file the folder keeps or lowered from `lowerings` compiles with what `reads`
-    /// holds it read, its inputs beside `every_file`'s with the stamp `stamps` holds of each, and `standard_library`.
+    /// holds it read, its own inputs with the stamp `stamps` holds of each, and `standard_library`. `every_file` names
+    /// the inputs every file reads, which the record keeps and the generation's inputs list names.
     /// The files compile at once, and the folder's `write` takes each accepted file's bytes as soon as they are made.
     ///
     /// A file the folder keeps carries its record into the next one. One kept with no inputs built, as [`Self::inputs`]
@@ -1674,7 +1655,7 @@ impl IncrementalAnalysisService {
         files: &[Arc<File>],
         lowerings: &[Lowering],
         reads: &ProjectReads,
-        every_file: &EveryFileInputs,
+        every_file: &[InputPath],
         stamps: &HashMap<PathId, Input>,
         recorded: &[Option<PathId>],
         standard_library: &Library,
@@ -1696,11 +1677,8 @@ impl IncrementalAnalysisService {
             .filter_map(|(place, _)| Some((at(*place)?, last.paths.get(*place as usize)?.declarations_hash)))
             .collect();
         declared.extend(input_paths.values().flatten().filter(|(_, hash)| *hash != [0; 16]).copied());
-        let stamped = |file: &File, own: &[InputPath]| -> Vec<Input> {
-            every_file
-                .of(file, own)
-                .map(|(id, declarations_hash)| Input { declarations_hash, ..stamps[&id].clone() })
-                .collect()
+        let stamped = |own: &[InputPath]| -> Vec<Input> {
+            own.iter().map(|&(id, declarations_hash)| Input { declarations_hash, ..stamps[&id].clone() }).collect()
         };
         // Each file the folder keeps or lowered, in file name order, with the issues that refuse it, its inputs, what it
         // keeps and the refusal it keeps.
@@ -1745,7 +1723,7 @@ impl IncrementalAnalysisService {
 
                         return Ok((file, Compilation::Kept, Some(Record::Accepted(record))));
                     };
-                    let inputs = stamped(file, &paths);
+                    let inputs = stamped(&paths);
                     let stamps = stamps_hash(declarations_hash, &inputs);
                     let (unchanged, key) = (stamps == record.stamps, record.key);
                     let next = CompiledFile { stamps, inputs: own_inputs(&paths), ..record };
@@ -1805,7 +1783,7 @@ impl IncrementalAnalysisService {
                     return Ok(refused_with(file, issues.clone(), RefusedFile::Laws(Box::new(next), issues)));
                 }
                 let paths = paths.unwrap_or_default();
-                let inputs = stamped(file, &paths);
+                let inputs = stamped(&paths);
                 let stamps = stamps_hash(declarations_hash, &inputs);
                 let bytes = encode(unit, file.contents(), key, declarations_hash, &inputs);
 
@@ -1816,7 +1794,7 @@ impl IncrementalAnalysisService {
                 ))
             })
             .collect();
-        let every_file_ids = every_file.paths.iter().map(|(id, _)| *id).collect();
+        let every_file_ids = every_file.iter().map(|(id, _)| *id).collect();
         let mut next =
             CompiledFiles { every_file: every_file_ids, library: standard_library.clone(), ..CompiledFiles::default() };
         let mut compilations = Vec::with_capacity(made.len());
@@ -3988,7 +3966,7 @@ mod tests {
     }
 
     #[test]
-    fn a_file_names_its_source_its_namespaces_module_files_each_file_whose_edit_reanalyzes_it_and_composer_lock() {
+    fn a_file_names_its_source_its_namespaces_module_files_and_each_file_whose_edit_reanalyzes_it() {
         let database = shop_project(&shop(MONEY, RATE));
         let mut service = analyzed(&database);
 
@@ -3996,36 +3974,30 @@ mod tests {
 
         assert_eq!(
             input_paths(accepted(&compiled, "app/Order.sharp")),
-            ["app/Module.sharp", "app/Money.sharp", "app/Order.sharp", "composer.lock", "lib/Rate.php"],
+            ["app/Module.sharp", "app/Money.sharp", "app/Order.sharp", "lib/Rate.php"],
             "a vendor file is left to composer.lock"
         );
         assert_eq!(
             input_paths(accepted(&compiled, "app/Unrelated.sharp")),
-            ["app/Module.sharp", "app/Unrelated.sharp", "composer.lock"]
+            ["app/Module.sharp", "app/Unrelated.sharp"]
         );
     }
 
     #[test]
-    fn a_standard_library_file_names_its_own_source_alone_and_a_project_file_composer_lock() {
+    fn a_standard_library_file_names_its_own_source_alone() {
         let database = project(&[(TEXT_PATH, TEXT), ("app/Title.sharp", TITLE)]);
 
         let compiled = compile(&mut analyzed(&database), empty_stamp);
 
         // PHP# compiles the library at its release, so its file is stale only when its own source changes.
         assert_eq!(input_paths(accepted(&compiled, TEXT_PATH)), [TEXT_PATH]);
-        assert_eq!(
-            input_paths(accepted(&compiled, "app/Title.sharp")),
-            ["app/Module.sharp", "app/Title.sharp", "composer.lock"]
-        );
     }
 
     #[test]
     fn an_input_no_file_is_at_is_stored_absent_as_an_all_zero_stamp() {
         let database = project(&[("app/Order.sharp", ORDER)]);
-        let stamp = database_stamp(&database);
 
-        let compiled =
-            compile(&mut analyzed(&database), |path| if path == b"composer.lock" { Ok(None) } else { stamp(path) });
+        let compiled = compile(&mut analyzed(&database), database_stamp(&database));
 
         assert_eq!(
             inputs(accepted(&compiled, "app/Order.sharp")),
@@ -4038,7 +4010,6 @@ mod tests {
                     hash: source_hash(ORDER.as_bytes()),
                     declarations_hash: [0; 16],
                 },
-                absent(b"composer.lock"),
             ]
         );
     }
@@ -4089,11 +4060,11 @@ mod tests {
 
         assert_eq!(
             input_paths(accepted(&compiled, "app/Paced.sharp")),
-            ["app/Module.sharp", "app/Paced.sharp", "composer.lock", "lib/Rate.php", "lib/aliases.php"]
+            ["app/Module.sharp", "app/Paced.sharp", "lib/Rate.php", "lib/aliases.php"]
         );
         assert_eq!(
             input_paths(accepted(&compiled, "app/Unrelated.sharp")),
-            ["app/Module.sharp", "app/Unrelated.sharp", "composer.lock"]
+            ["app/Module.sharp", "app/Unrelated.sharp"]
         );
     }
 
@@ -4114,25 +4085,11 @@ mod tests {
 
         assert_eq!(
             input_paths(accepted(&compiled, "app/Paced.sharp")),
-            [
-                "app/Module.sharp",
-                "app/Paced.sharp",
-                "composer.lock",
-                "lib/Rate.php",
-                "lib/aliases.php",
-                "lib/rapid.php"
-            ]
+            ["app/Module.sharp", "app/Paced.sharp", "lib/Rate.php", "lib/aliases.php", "lib/rapid.php"]
         );
         assert_eq!(
             input_paths(accepted(&compiled, "app/Fitted.sharp")),
-            [
-                "app/Fitted.sharp",
-                "app/Module.sharp",
-                "composer.lock",
-                "lib/Rate.php",
-                "lib/aliases.php",
-                "lib/rapid.php"
-            ]
+            ["app/Fitted.sharp", "app/Module.sharp", "lib/Rate.php", "lib/aliases.php", "lib/rapid.php"]
         );
     }
 
@@ -4159,11 +4116,11 @@ mod tests {
 
         assert_eq!(
             input_paths(accepted(&compiled, "app/Bare.sharp")),
-            ["app/Bare.sharp", "app/Module.sharp", "composer.lock", "lib/Rate.php", "lib/aliases.php"]
+            ["app/Bare.sharp", "app/Module.sharp", "lib/Rate.php", "lib/aliases.php"]
         );
         assert_eq!(
             input_paths(accepted(&compiled, "app/BareFit.sharp")),
-            ["app/BareFit.sharp", "app/Module.sharp", "composer.lock", "lib/Rate.php", "lib/aliases.php"]
+            ["app/BareFit.sharp", "app/Module.sharp", "lib/Rate.php", "lib/aliases.php"]
         );
     }
 
@@ -4200,14 +4157,7 @@ mod tests {
 
         assert_eq!(
             input_paths(accepted(&compiled, "app/Prefix.sharp")),
-            [
-                "app/*.sharp",
-                "app/Externs.sharp",
-                "app/Module.sharp",
-                "app/Prefix.sharp",
-                "composer.lock",
-                "lib/helpers.php"
-            ]
+            ["app/*.sharp", "app/Externs.sharp", "app/Module.sharp", "app/Prefix.sharp", "lib/helpers.php"]
         );
     }
 
@@ -4275,7 +4225,7 @@ mod tests {
 
         assert_eq!(
             input_paths(accepted(&compiled, "app/Page.sharp")),
-            ["app/HasDesign.sharp", "app/HasSlug.php", "app/Module.sharp", "app/Page.sharp", "composer.lock"]
+            ["app/HasDesign.sharp", "app/HasSlug.php", "app/Module.sharp", "app/Page.sharp"]
         );
     }
 
@@ -6570,14 +6520,7 @@ mod tests {
 
         assert_eq!(
             input_paths(accepted(&compiled, "app/Shop/Report.sharp")),
-            [
-                "app/Module.sharp",
-                "app/Shop/Module.sharp",
-                "app/Shop/Report.sharp",
-                "composer.lock",
-                "lib/Pdf.php",
-                "lib/version.php"
-            ]
+            ["app/Module.sharp", "app/Shop/Module.sharp", "app/Shop/Report.sharp", "lib/Pdf.php", "lib/version.php"]
         );
     }
 
@@ -7148,18 +7091,12 @@ mod tests {
 
         let compiled = compile(&mut analyzed(&database), database_stamp(&database));
 
-        assert_eq!(input_paths(accepted(&compiled, packaged)), ["composer.lock", packaged]);
+        assert_eq!(input_paths(accepted(&compiled, packaged)), [packaged]);
 
         let inputs = inputs(accepted(&compiled, "app/App/Here.sharp"));
         assert_eq!(
             inputs.iter().map(|input| String::from_utf8_lossy(&input.path)).collect::<Vec<_>>(),
-            [
-                "app/App/Here.sharp",
-                "app/App/Module.sharp",
-                "app/App/Position.php",
-                "app/App/Position.sharp",
-                "composer.lock"
-            ]
+            ["app/App/Here.sharp", "app/App/Module.sharp", "app/App/Position.php", "app/App/Position.sharp"]
         );
         for input in &inputs[2..4] {
             assert_eq!((input.size, input.mtime_ns, input.hash), (0, 0, [0; 16]), "{input:?} is stamped absent");
@@ -7202,18 +7139,17 @@ mod tests {
                 "app/App/Listed.sharp",
                 "app/App/Module.sharp",
                 "app/App/Plain.sharp",
-                "app/App/Report.sharp",
-                "composer.lock"
+                "app/App/Report.sharp"
             ]
         );
         assert_eq!(
             input_paths(accepted(&compiled, "app/App/Plain.sharp")),
-            ["app/App/Module.sharp", "app/App/Plain.sharp", "composer.lock"]
+            ["app/App/Module.sharp", "app/App/Plain.sharp"]
         );
         assert_eq!(
             input_paths(accepted(&compiled, "app/App/Listed.sharp")),
-            ["app/App/Listed.sharp", "app/App/Module.sharp", "composer.lock"]
+            ["app/App/Listed.sharp", "app/App/Module.sharp"]
         );
-        assert_eq!(input_paths(accepted(&compiled, packaged)), ["composer.lock", packaged]);
+        assert_eq!(input_paths(accepted(&compiled, packaged)), [packaged]);
     }
 }

@@ -85,7 +85,7 @@ SHARP_KINDS(SHARP_KIND_IS_ZEND_KIND)
 ZEND_STATIC_ASSERT(SHARP_T_FILE == T_FILE, "SHARP_T_FILE differs from T_FILE");
 
 ZEND_STATIC_ASSERT(sizeof(sharp_unit_header) == 120, "a .sharpc header is 120 bytes");
-ZEND_STATIC_ASSERT(sizeof(sharp_generation_header) == 72, "a generation's header is 72 bytes");
+ZEND_STATIC_ASSERT(sizeof(sharp_generation_header) == 76, "a generation's header is 76 bytes");
 ZEND_STATIC_ASSERT(sizeof(sharp_input) == 56, "a .sharpc input is 56 bytes");
 ZEND_STATIC_ASSERT(sizeof(sharp_node) == 56, "a .sharpc node is 56 bytes");
 
@@ -436,6 +436,10 @@ typedef struct {
 	bool stamped;
 	uint8_t native_fingerprint[16];
 	zend_string *library_version;
+	/* The inputs every file of its generation reads beside its own, as sharp_every_file_inputs holds them in the
+	 * generation's record, and how many. */
+	const zend_string *every_file;
+	uint32_t every_file_count;
 } sharp_compiled;
 
 static int64_t sharp_mtime_ns(const zend_stat_t *status)
@@ -609,9 +613,10 @@ typedef enum {
 
 /* A generation of a project's .sharp folder, which mago compile writes once and never changes: the path of its ref, the
  * descriptor of the ref under its shared lock while a request of the process reads it, else -1, how many requests do,
- * whether every input its compiled files record was current when the process first checked it, and the standard
- * library its header names, once the process read it: its native fingerprint and its version, NULL until then. A
- * host's folder of plain files has a record too, by its path, which holds only that standard library. */
+ * whether every input its compiled files record was current when the process first checked it, and what its header
+ * names, once the process read it: the standard library's native fingerprint and version, NULL until then, and the
+ * inputs every file reads beside its own. A host's folder of plain files has a record too, by its path, which holds
+ * only that standard library. */
 typedef struct {
 	zend_string *ref;
 	int lock;
@@ -619,6 +624,8 @@ typedef struct {
 	sharp_generation_verdict verdict;
 	uint8_t native_fingerprint[16];
 	zend_string *library_version;
+	zend_string *every_file;
+	uint32_t every_file_count;
 } sharp_generation;
 
 /* A generation a request holds, and the name of the entry of its project's .sharp/generations folder, its number in
@@ -650,6 +657,9 @@ static void sharp_generation_free(zval *entry)
 	zend_string_release(generation->ref);
 	if (generation->library_version) {
 		zend_string_release(generation->library_version);
+	}
+	if (generation->every_file) {
+		zend_string_release(generation->every_file);
 	}
 	pefree(generation, true);
 }
@@ -689,6 +699,8 @@ static sharp_generation *sharp_generation_at(const char *ref, size_t length)
 		generation->readers = 0;
 		generation->verdict = SHARP_GENERATION_UNCHECKED;
 		generation->library_version = NULL;
+		generation->every_file = NULL;
+		generation->every_file_count = 0;
 		zend_hash_str_add_new_ptr(&sharp_generations, ref, length, generation);
 	}
 
@@ -1107,7 +1119,40 @@ static bool sharp_generation_header_fits(const zend_string *bytes)
 		&& memcmp(header->abi, SHARP_UNIT_ABI, sizeof(header->abi)) == 0
 		&& sizeof(sharp_generation_header) + sizeof(sharp_input) * (uint64_t) header->input_count + header->texts_size
 			== ZSTR_LEN(bytes)
-		&& (uint64_t) header->library_version.offset + header->library_version.len <= header->texts_size;
+		&& (uint64_t) header->library_version.offset + header->library_version.len <= header->texts_size
+		&& header->every_file_count <= header->input_count;
+}
+
+/* The first every_file_count inputs of the inputs list bytes, which sharp_generation_header_fits read, as one
+ * persistent string: their table, then their paths, each input's path rewritten to its place there. NULL when a path
+ * lies past the list's texts. */
+static zend_string *sharp_every_file_inputs(const zend_string *bytes)
+{
+	const sharp_generation_header *header = (const sharp_generation_header *) ZSTR_VAL(bytes);
+	const sharp_input *inputs = (const sharp_input *) (ZSTR_VAL(bytes) + sizeof(sharp_generation_header));
+	const char *texts = ZSTR_VAL(bytes) + ZSTR_LEN(bytes) - header->texts_size;
+	size_t table = sizeof(sharp_input) * header->every_file_count, length = table;
+	zend_string *held;
+	sharp_input *held_inputs;
+	uint32_t at = 0;
+
+	for (uint32_t i = 0; i < header->every_file_count; i++) {
+		if ((uint64_t) inputs[i].path.offset + inputs[i].path.len > header->texts_size) {
+			return NULL;
+		}
+		length += inputs[i].path.len;
+	}
+	held = zend_string_alloc(length, true);
+	held_inputs = (sharp_input *) ZSTR_VAL(held);
+	memcpy(held_inputs, inputs, table);
+	for (uint32_t i = 0; i < header->every_file_count; i++) {
+		memcpy(ZSTR_VAL(held) + table + at, texts + inputs[i].path.offset, inputs[i].path.len);
+		held_inputs[i].path.offset = at;
+		at += inputs[i].path.len;
+	}
+	ZSTR_VAL(held)[length] = '\0';
+
+	return held;
 }
 
 /* The version of the standard library the generation's inputs list bytes names, which sharp_generation_header_fits
@@ -1145,7 +1190,9 @@ static void sharp_stamp_library(sharp_compiled *compiled, sharp_generation *gene
 	if (!generation->library_version) {
 		SHARP_GENERATIONS_UNLOCK();
 		bytes = sharp_compiled_read(generation->ref, ref, SHARP_GENERATION_INPUTS, sizeof(SHARP_GENERATION_INPUTS) - 1);
-		if (bytes && sharp_generation_header_fits(bytes)) {
+		zend_string *every_file = bytes && sharp_generation_header_fits(bytes) ? sharp_every_file_inputs(bytes) : NULL;
+
+		if (every_file) {
 			uint8_t fingerprint[16];
 			zend_string *version = sharp_generation_library(bytes, fingerprint, true);
 
@@ -1153,11 +1200,17 @@ static void sharp_stamp_library(sharp_compiled *compiled, sharp_generation *gene
 			if (!generation->library_version) {
 				memcpy(generation->native_fingerprint, fingerprint, sizeof(fingerprint));
 				generation->library_version = version;
+				generation->every_file = every_file;
+				generation->every_file_count = ((const sharp_generation_header *) ZSTR_VAL(bytes))->every_file_count;
 				version = NULL;
+				every_file = NULL;
 			}
 			SHARP_GENERATIONS_UNLOCK();
 			if (version) {
 				zend_string_release(version);
+			}
+			if (every_file) {
+				zend_string_release(every_file);
 			}
 		}
 		if (bytes) {
@@ -1169,6 +1222,8 @@ static void sharp_stamp_library(sharp_compiled *compiled, sharp_generation *gene
 		memcpy(compiled->native_fingerprint, generation->native_fingerprint, sizeof(compiled->native_fingerprint));
 		compiled->library_version = zend_string_init(ZSTR_VAL(generation->library_version),
 			ZSTR_LEN(generation->library_version), false);
+		compiled->every_file = generation->every_file;
+		compiled->every_file_count = generation->every_file_count;
 		compiled->stamped = true;
 	}
 	SHARP_GENERATIONS_UNLOCK();
@@ -1433,6 +1488,19 @@ static sharp_state sharp_check(sharp_compiled *compiled, const char *source, siz
 	}
 	if (!sharp_native_current(compiled->native_fingerprint)) {
 		return SHARP_OTHER_LIBRARY;
+	}
+	if (!compiled->trusted && compiled->every_file_count) {
+		const sharp_input *every_file = (const sharp_input *) ZSTR_VAL(compiled->every_file);
+		sharp_compiled listed = *compiled;
+
+		listed.unit.texts = (const char *) (every_file + compiled->every_file_count);
+		for (uint32_t i = 0; i < compiled->every_file_count; i++) {
+			if (!sharp_input_current(&listed, &every_file[i])) {
+				compiled->changed = listed.unit.texts + every_file[i].path.offset;
+				compiled->changed_length = every_file[i].path.len;
+				return SHARP_OUT_OF_DATE;
+			}
+		}
 	}
 	if (source && !compiled->trusted) {
 		uint8_t hash[16];

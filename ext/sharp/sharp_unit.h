@@ -12,7 +12,7 @@
 #endif
 
 #define SHARP_UNIT_MAGIC "\x53\x48\x41\x52\x50\x43\x00\x00"
-#define SHARP_UNIT_ABI "\x1f\x54\x16\x85\x0f\x5b\xdc\x94\x09\x9e\x02\x26\xb1\x5d\x8e\x16"
+#define SHARP_UNIT_ABI "\x9f\x74\xb9\x0d\x12\xc8\x4d\xb0\xd1\x4c\x24\x73\x79\x7c\x0e\x81"
 
 #define SHARP_KINDS(X) \
   X(ZVAL) \
@@ -355,6 +355,9 @@ typedef struct {
   sharp_str library_version;
   uint32_t input_count;
   uint32_t texts_size;
+  // How many of the inputs, listed first, every compiled file of the generation reads beside its own: the sources
+  // every file reads and `composer.lock`. The engine checks them for a file of a generation it didn't find current.
+  uint32_t every_file_count;
 } sharp_generation_header;
 
 // A file whose edit makes the compiled file's source due for a check.

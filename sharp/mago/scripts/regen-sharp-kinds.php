@@ -6,7 +6,7 @@ declare(strict_types=1);
  * Prints the PHP# bridge's `sharp_kind` enum, generated from php-src's `Zend/zend_ast.h`, one `SHARP_T_<NAME>`
  * constant per php-src token the lowering writes as an attr, read from php-sharp's generated
  * `Zend/zend_language_parser.h`, and `SHARP_UNIT_ABI`: the hash of that kind table, those tokens, the layouts of the
- * compiled file's structs and `REVISION`. It hashes no PHP# mark.
+ * compiled file's and its generation's structs and `REVISION`. It hashes no PHP# mark.
  *
  * `just regen-sharp-kinds <path to Zend/zend_ast.h> <path to Zend/zend_language_parser.h>` writes it to
  * `crates/sharp-bridge/src/kind.rs`.
@@ -74,7 +74,7 @@ $layout = '';
 $sources = dirname(__DIR__) . '/crates/sharp-bridge/src/';
 foreach ([
     'lib.rs' => ['sharp_str', 'sharp_value', 'sharp_node'],
-    'unit.rs' => ['sharp_unit_header', 'sharp_input'],
+    'unit.rs' => ['sharp_unit_header', 'sharp_generation_header', 'sharp_input'],
 ] as $file => $types) {
     $source = file_get_contents($sources . $file);
     if ($source === false) {

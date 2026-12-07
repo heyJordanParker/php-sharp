@@ -129,6 +129,9 @@ pub struct sharp_generation_header {
     pub library_version: sharp_str,
     pub input_count: u32,
     pub texts_size: u32,
+    /// How many of the inputs, listed first, every compiled file of the generation reads beside its own: the sources
+    /// every file reads and `composer.lock`. The engine checks them for a file of a generation it didn't find current.
+    pub every_file_count: u32,
 }
 
 /// A file whose edit makes the compiled file's source due for a check.
@@ -159,13 +162,14 @@ const _: () = {
     assert!(offset_of!(sharp_unit_header, texts_size) == 80, "texts_size is at 80");
     assert!(offset_of!(sharp_unit_header, sections_hash) == 84, "sections_hash is at 84");
     assert!(offset_of!(sharp_unit_header, declarations_hash) == 100, "declarations_hash is at 100");
-    assert!(size_of::<sharp_generation_header>() == 72, "the generation's header is 72 bytes");
+    assert!(size_of::<sharp_generation_header>() == 76, "the generation's header is 76 bytes");
     assert!(offset_of!(sharp_generation_header, abi) == 8, "a generation's abi is at 8");
     assert!(offset_of!(sharp_generation_header, checker) == 24, "a generation's checker is at 24");
     assert!(offset_of!(sharp_generation_header, native_fingerprint) == 40, "its native_fingerprint is at 40");
     assert!(offset_of!(sharp_generation_header, library_version) == 56, "its library_version is at 56");
     assert!(offset_of!(sharp_generation_header, input_count) == 64, "its input_count is at 64");
     assert!(offset_of!(sharp_generation_header, texts_size) == 68, "its texts_size is at 68");
+    assert!(offset_of!(sharp_generation_header, every_file_count) == 72, "its every_file_count is at 72");
     assert!(size_of::<sharp_input>() == 56, "an input is 56 bytes");
     assert!(offset_of!(sharp_input, size) == 8, "an input's size is at 8");
     assert!(offset_of!(sharp_input, mtime_ns) == 16, "an input's mtime_ns is at 16");
@@ -240,12 +244,13 @@ pub struct Header {
     pub declarations_hash: [u8; 16],
 }
 
-/// What a generation's header names: the build ID of the checker that wrote it, and the standard library its files
-/// compiled against.
+/// What a generation's header names: the build ID of the checker that wrote it, the standard library its files
+/// compiled against, and how many of its inputs, listed first, every compiled file reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GenerationHeader {
     pub checker: [u8; 16],
     pub library: Library,
+    pub every_file_count: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -943,18 +948,30 @@ fn decode_inputs(table: &[u8], texts: &[u8], base: usize) -> Option<Vec<Input>> 
         .collect()
 }
 
-/// The bytes of a generation's [`GENERATION_INPUTS`] file, which lists its unique `inputs`.
+/// The bytes of a generation's [`GENERATION_INPUTS`] file, which lists `every_file`, the inputs every compiled file
+/// reads beside its own, in path order, then each other of its unique `inputs`.
 ///
-/// Its header names `checker`, the build ID of the checker that wrote the generation, and `library`, the standard
-/// library its files compiled against. The table of the inputs follows, in byte order of their fields, then the texts:
-/// the library's version and the inputs' paths.
+/// Its header names `checker`, the build ID of the checker that wrote the generation, `library`, the standard library
+/// its files compiled against, and how many inputs `every_file` holds. The table of the inputs follows, the other
+/// inputs in byte order of their fields, then the texts: the library's version and the inputs' paths.
 ///
 /// # Panics
 ///
 /// Panics when a section holds more than a 32-bit size can say.
 #[must_use]
-pub fn generation_inputs(mut inputs: Vec<Input>, checker: [u8; 16], library: &Library) -> Vec<u8> {
-    inputs.sort_by(|a, b| {
+pub fn generation_inputs(
+    mut every_file: Vec<Input>,
+    mut inputs: Vec<Input>,
+    checker: [u8; 16],
+    library: &Library,
+) -> Vec<u8> {
+    every_file.sort_by(|a, b| a.path.cmp(&b.path));
+    every_file.dedup();
+    inputs.retain(|input| !every_file.contains(input));
+    let every_file_count = size("every-file inputs", every_file.len());
+    every_file.extend(inputs);
+    let mut inputs = every_file;
+    inputs[every_file_count as usize..].sort_by(|a, b| {
         (&a.path, a.size, a.mtime_ns, a.hash, a.declarations_hash).cmp(&(
             &b.path,
             b.size,
@@ -974,6 +991,7 @@ pub fn generation_inputs(mut inputs: Vec<Input>, checker: [u8; 16], library: &Li
         library_version,
         input_count: size("inputs", inputs.len()),
         texts_size: size("texts", texts.len()),
+        every_file_count,
     };
     let mut bytes = vec![0; size_of::<sharp_generation_header>()];
     put(&mut bytes, offset_of!(sharp_generation_header, magic), &header.magic);
@@ -983,6 +1001,7 @@ pub fn generation_inputs(mut inputs: Vec<Input>, checker: [u8; 16], library: &Li
     put_text(&mut bytes, offset_of!(sharp_generation_header, library_version), header.library_version);
     put(&mut bytes, offset_of!(sharp_generation_header, input_count), &header.input_count.to_le_bytes());
     put(&mut bytes, offset_of!(sharp_generation_header, texts_size), &header.texts_size.to_le_bytes());
+    put(&mut bytes, offset_of!(sharp_generation_header, every_file_count), &header.every_file_count.to_le_bytes());
     for input in &inputs {
         bytes.extend_from_slice(&input_bytes(input));
     }
@@ -1017,12 +1036,18 @@ pub fn generation_header(bytes: &[u8]) -> Option<(GenerationHeader, Vec<Input>)>
     let version_start = word(version_at + offset_of!(sharp_str, offset));
     let version = texts.get(version_start..version_start + word(version_at + offset_of!(sharp_str, len)))?;
     let inputs = decode_inputs(&bytes[table], texts, 0)?;
+    let every_file_count = word(offset_of!(sharp_generation_header, every_file_count));
+    if every_file_count > inputs.len() {
+        return None;
+    }
     let library = Library {
         native_fingerprint: hash(offset_of!(sharp_generation_header, native_fingerprint)),
         version: version.to_vec(),
     };
 
-    Some((GenerationHeader { checker: hash(offset_of!(sharp_generation_header, checker)), library }, inputs))
+    let checker = hash(offset_of!(sharp_generation_header, checker));
+
+    Some((GenerationHeader { checker, library, every_file_count: every_file_count as u32 }, inputs))
 }
 
 /// The `declarations_hash` the compiled file of the source `path`, under `root`, in `generation` names, or all zero when it has no
