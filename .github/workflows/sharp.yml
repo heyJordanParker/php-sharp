@@ -627,7 +627,9 @@ jobs:
   # moves master only to a staging commit whose run passed, so a commit that proves or compiles slower never reaches
   # master. What it counted is the run's speed artifact, and a landed push run's is the baseline of every change after
   # it. It runs in the sharp/docker image, which carries valgrind, Composer and the pinned Lean, so it downloads none of
-  # them. MAGO_CHECKS builds the binary against a glibc older than the image's, as its comment explains.
+  # them. MAGO_CHECKS builds the binary against a glibc older than the image's, as its comment explains. A pull request
+  # run counts the merge of its head into the base tip, as MAGO_CHECKS built it, so its baseline is that tip's, while
+  # speed.json names the pull request's head.
   SPEED:
     needs: [CHANGES, MAGO_CHECKS]
     runs-on: ubuntu-latest
@@ -679,7 +681,7 @@ jobs:
       - name: Download what master's newest green push run counted
         env:
           GH_TOKEN: ${{ github.token }}
-        run: sharp/bin/check --speed-baseline sharp/build/speed/baseline "${{ github.event.pull_request.head.sha || github.sha }}"
+        run: sharp/bin/check --speed-baseline sharp/build/speed/baseline "${{ github.sha }}"
       - name: Count what proving and compiling cost, against master's
         env:
           COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}

@@ -55,11 +55,13 @@ pub(crate) fn resolve_body_returns(
     session: Option<&ExternalAnalysisSession>,
 ) -> Result<(), OrchestratorError> {
     let given = files.iter().map(|file| file.id).collect::<HashSet<_>>();
+    // A method of a given file was written this pass, as its file was scanned or the codebase populated whole.
     let marked = codebase
-        .function_likes
+        .written_function_likes()
         .iter()
+        .filter_map(|key| Some((*key, codebase.function_likes.get(key)?)))
         .filter(|(_, method)| method.return_from_body.is_some() && given.contains(&method.span.file_id))
-        .map(|(key, method)| (*key, method.span.file_id))
+        .map(|(key, method)| (key, method.span.file_id))
         .collect::<Vec<_>>();
 
     if marked.is_empty() {

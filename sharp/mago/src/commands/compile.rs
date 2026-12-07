@@ -1265,9 +1265,9 @@ fn write_hosts(
     }
     let classes = server
         .codebase()
-        .class_likes
+        .class_like_rows()
         .values()
-        .filter(|class| recompiled.contains(&class.span.file_id))
+        .filter(|class| recompiled.contains(&class.file_id))
         .map(|class| ascii_lowercase_word(class.original_name.as_bytes()))
         .collect();
 
@@ -1529,8 +1529,8 @@ impl Restored<'_> {
             }
         });
         let mut by_class_like_file: HashMap<FileId, Vec<Word>> = HashMap::default();
-        for class_like in self.server.codebase().class_likes.values() {
-            let names = by_class_like_file.entry(class_like.span.file_id).or_default();
+        for class_like in self.server.codebase().class_like_rows().values() {
+            let names = by_class_like_file.entry(class_like.file_id).or_default();
             names.extend(by_symbol.get(&ascii_lowercase_word(class_like.name.as_bytes())).into_iter().flatten());
         }
 
