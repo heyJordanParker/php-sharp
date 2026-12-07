@@ -135,8 +135,9 @@ pub(crate) fn check(
             break;
         }
         let asked: Vec<&Check<'_>> = left.iter().map(|index| &checks[*index]).collect();
-        let request = encode(if one_thread { 1 } else { threads }, heartbeats, stopped, modules, &asked)?;
-        let (output, waited) = run(library, &request)?;
+        let answering = if one_thread { 1 } else { threads };
+        let request = encode(answering, heartbeats, stopped, modules, &asked)?;
+        let (output, waited) = run(library, &request, answering)?;
         let finished = !waited && output.status.success();
         for (index, answer) in decode(&output.stdout, &asked, finished, stopped).map_err(io::Error::other)? {
             answers[left[index]] = Some(answer);
@@ -205,10 +206,11 @@ fn failure(output: &Output, waited: bool) -> io::Error {
     io::Error::other(format!("the law checker {failure}. Run vendor/bin/mago compile with MAGO_LOG=debug to see why"))
 }
 
-/// Runs the runner on one request and returns how it exited, what it wrote, and whether Mago ended it at
-/// `library::deadline()`, which counts from the last thing it wrote.
-fn run(library: &Path, request: &[u8]) -> io::Result<(Output, bool)> {
-    library::output_before_deadline(&mut library::runner_command(library)?, request)
+/// Runs the runner on one request, with Lean's task pool held to the `threads` the request answers on, and returns how
+/// it exited, what it wrote, and whether Mago ended it at `library::deadline()`, which counts from the last thing it
+/// wrote.
+fn run(library: &Path, request: &[u8], threads: usize) -> io::Result<(Output, bool)> {
+    library::output_before_deadline(&mut library::runner_command(library, threads)?, request)
 }
 
 /// A `Check` request: the threads to answer on, the heartbeats of each theorem in thousands, each module an earlier
