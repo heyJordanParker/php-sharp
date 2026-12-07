@@ -55,6 +55,7 @@ public class TypeTests
             match (dotted) { Class<Order> type => type == typeof(RushOrder), default => false },
             (dotted as Class<Order>) == typeof(RushOrder),
             match (dotted) { Class<Order> type => rushes.contains(type), default => false },
+            typeof(Shelf).methods()[0].parameters()[0].type == typeof(List),
             pair is [int, string]|int,
             swapped is [int, string]|int,
             pair is [int, string] p && p[1] == "a",
