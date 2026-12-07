@@ -301,7 +301,7 @@ class NoSuperUse
 ```
 
 - `Child`'s constructor lowers to a `__construct(\Demo\Row $row)` with no `parent::__construct`, as PHP runs a constructor. `Base`'s promoted `readonly` `$row` is never set, so `child()` throws PHP's `Error` "must not be accessed before initialization". The checker accepted it.
-- `Inherits` has no constructor and a non-constant initial value, so `Lowering::class` gives it `public function __construct()` holding `$this->label = strtoupper('x');` (the test `a_class_with_a_non_constant_initial_value_and_no_constructor_gets_one` in `crates/sharp-bridge/tests/lower.rs`). That constructor takes no arguments and never calls `Base`'s. The analyzer checks `new Inherits(new Row())` against `Base`'s inherited constructor and accepts it, while the engine drops the argument, so `inherits()` throws the same `Error`.
+- `Inherits` has no constructor and a non-constant initial value, so `Lowering::class` gives it `public function __construct()` holding `$this->label = strtoupper('x');`. That constructor takes no arguments and never calls `Base`'s. The analyzer checks `new Inherits(new Row())` against `Base`'s inherited constructor and accepts it, while the engine drops the argument, so `inherits()` throws the same `Error`.
 
 - Mechanism: parser, CST, names, semantics, analyzer, bridge.
   - Parser: `parse_optional_constructor_initializer` reads `:`, then `super` or `this`, then an argument list, after a constructor's parameters. Any other word after `:` is one error: "A constructor passes control with `: super(…)` or `: this(…)`."

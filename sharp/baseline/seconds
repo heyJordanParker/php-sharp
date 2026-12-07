@@ -335,7 +335,6 @@
 2	sharp/mago/crates/orchestrator/src/lib.rs::service::incremental_analysis::compile::tests::a_compile_that_keeps_each_file_whose_key_holds_matches_a_clean_compile_after_each_edit
 2	sharp/mago/crates/sharp-bridge/tests/main.rs::lower::a_bool_in_a_template_is_its_text_read_by_the_bool
 2	sharp/mago/crates/sharp-bridge/tests/main.rs::lower::a_bound_writes_a_type_parameter_of_its_own_class_as_any
-2	sharp/mago/crates/sharp-bridge/tests/main.rs::lower::a_bytes_parameter_and_result_take_the_php_string_too
 2	sharp/mago/crates/sharp-bridge/tests/main.rs::lower::a_call_a_method_tag_declares_is_a_method_call_beside_a_private_property_of_its_name
 2	sharp/mago/crates/sharp-bridge/tests/main.rs::lower::a_form_that_reads_a_global_constant_inlines_the_same_tree_in_any_namespace
 2	sharp/mago/crates/sharp-bridge/tests/main.rs::lower::the_unit_names_each_form_it_inlines_with_its_fingerprint
