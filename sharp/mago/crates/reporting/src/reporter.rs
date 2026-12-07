@@ -133,19 +133,6 @@ impl Reporter {
     /// # Errors
     ///
     /// Returns a [`ReportingError`] if formatting or writing the issues fails.
-    ///
-    /// # Examples
-    ///
-    /// ```ignore
-    /// // Write to a buffer for testing
-    /// let mut buffer = Vec::new();
-    /// reporter.report_to(issues, None, &mut buffer)?;
-    /// let output = String::from_utf8(buffer)?;
-    ///
-    /// // Write to a file
-    /// let mut file = File::create("report.txt")?;
-    /// reporter.report_to(issues, None, &mut file)?;
-    /// ```
     pub fn report_to<W>(
         &self,
         mut issues: IssueCollection,

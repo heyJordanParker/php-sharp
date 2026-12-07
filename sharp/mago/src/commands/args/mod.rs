@@ -13,15 +13,7 @@
 //!
 //! These argument structs use the builder pattern with [`clap::Parser`] to define
 //! reusable CLI argument sets. Commands that need reporting functionality can
-//! flatten these structs into their own argument definitions:
-//!
-//! ```ignore
-//! #[derive(Parser)]
-//! struct MyCommand {
-//!     #[clap(flatten)]
-//!     reporting: ReportingArgs,
-//! }
-//! ```
+//! flatten these structs into their own argument definitions.
 //!
 //! This ensures consistent behavior and documentation across all commands that
 //! support reporting or baseline functionality.

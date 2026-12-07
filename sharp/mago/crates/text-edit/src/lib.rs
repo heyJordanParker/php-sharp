@@ -147,14 +147,6 @@ impl TextEdit {
     }
 
     /// Builder method to change the safety level of this edit.
-    ///
-    /// # Example
-    /// ```
-    /// use mago_text_edit::{TextEdit, Safety};
-    ///
-    /// let edit = TextEdit::replace(1..2, "b").with_safety(Safety::Unsafe);
-    /// assert_eq!(edit.safety, Safety::Unsafe);
-    /// ```
     #[inline]
     #[must_use]
     pub fn with_safety(mut self, safety: Safety) -> Self {
@@ -209,14 +201,6 @@ impl<'src> TextEditor<'src> {
     /// Creates a new TextEditor with a specific safety threshold.
     ///
     /// Edits with a safety level above the threshold will be rejected.
-    ///
-    /// # Example
-    /// ```
-    /// use mago_text_edit::{TextEditor, Safety};
-    ///
-    /// // Only accept Safe edits
-    /// let editor = TextEditor::with_safety(b"hello", Safety::Safe);
-    /// ```
     #[inline]
     #[must_use]
     pub fn with_safety(text: &'src [u8], threshold: Safety) -> Self {

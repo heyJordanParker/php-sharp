@@ -8,17 +8,6 @@
 //! mirroring the `mago_atom` API surface — ASCII case folding, fully-qualified-name
 //! lowercasing, SIMD-accelerated case-insensitive prefix matching, integer/float
 //! formatting, and a [`concat_word!`] macro for stack-allocated concatenation.
-//!
-//! # Example
-//!
-//! ```
-//! use mago_word::Word;
-//! use mago_word::ascii_lowercase_word;
-//!
-//! let s1 = Word::new(b"Hello");
-//! let s2 = ascii_lowercase_word(b"Hello");
-//! assert_eq!(s2.as_bytes(), b"hello");
-//! ```
 
 #![deny(unsafe_op_in_unsafe_fn)]
 

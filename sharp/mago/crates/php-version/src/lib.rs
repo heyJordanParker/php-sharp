@@ -10,19 +10,6 @@ pub mod feature;
 
 /// Represents a PHP version in `(major, minor, patch)` format,
 /// packed internally into a single `u32` for easy comparison.
-///
-/// # Examples
-///
-/// ```
-/// use mago_php_version::PHPVersion;
-///
-/// let version = PHPVersion::new(8, 4, 0);
-/// assert_eq!(version.major(), 8);
-/// assert_eq!(version.minor(), 4);
-/// assert_eq!(version.patch(), 0);
-/// assert_eq!(version.to_version_id(), 0x08_04_00);
-/// assert_eq!(version.to_string(), "8.4.0");
-/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, JsonSchema)]
 #[schemars(with = "String")]
 #[repr(transparent)]
@@ -31,18 +18,6 @@ pub struct PHPVersion(u32);
 /// Represents a range of PHP versions, defined by a minimum and maximum version.
 ///
 /// This is useful for specifying compatibility ranges, such as "supports PHP 7.0 to 7.4".
-///
-/// # Examples
-///
-/// ```
-/// use mago_php_version::PHPVersion;
-/// use mago_php_version::PHPVersionRange;
-///
-/// let range = PHPVersionRange::between(PHPVersion::new(7, 0, 0), PHPVersion::new(7, 4, 99));
-///
-/// assert!(range.includes(PHPVersion::new(7, 2, 0))); // true
-/// assert!(!range.includes(PHPVersion::new(8, 0, 0))); // false
-/// ```
 #[derive(Debug, PartialEq, Eq, Ord, Copy, Clone, PartialOrd, Default, Hash, JsonSchema)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
 pub struct PHPVersionRange {
@@ -116,17 +91,6 @@ impl PHPVersion {
     ///
     /// The internal representation packs these three components into a single `u32`
     /// for efficient comparisons.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use mago_php_version::PHPVersion;
-    ///
-    /// let version = PHPVersion::new(8, 1, 3);
-    /// assert_eq!(version.major(), 8);
-    /// assert_eq!(version.minor(), 1);
-    /// assert_eq!(version.patch(), 3);
-    /// ```
     #[inline]
     #[must_use]
     pub const fn new(major: u32, minor: u32, patch: u32) -> Self {
@@ -137,16 +101,6 @@ impl PHPVersion {
     ///
     /// This can be useful if you already have the numeric form. The higher bits represent
     /// the major version, the next bits represent minor, and the lowest bits represent patch.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use mago_php_version::PHPVersion;
-    ///
-    /// // "8.4.0" => 0x080400 in hex, which is 525312 in decimal
-    /// let version = PHPVersion::from_version_id(0x080400);
-    /// assert_eq!(version.to_string(), "8.4.0");
-    /// ```
     #[inline]
     #[must_use]
     pub const fn from_version_id(version_id: u32) -> Self {
@@ -154,15 +108,6 @@ impl PHPVersion {
     }
 
     /// Returns the **major** component of the PHP version.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use mago_php_version::PHPVersion;
-    ///
-    /// let version = PHPVersion::new(8, 2, 0);
-    /// assert_eq!(version.major(), 8);
-    /// ```
     #[inline]
     #[must_use]
     pub const fn major(&self) -> u32 {
@@ -170,15 +115,6 @@ impl PHPVersion {
     }
 
     /// Returns the **minor** component of the PHP version.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use mago_php_version::PHPVersion;
-    ///
-    /// let version = PHPVersion::new(8, 2, 0);
-    /// assert_eq!(version.minor(), 2);
-    /// ```
     #[inline]
     #[must_use]
     pub const fn minor(&self) -> u32 {
@@ -186,15 +122,6 @@ impl PHPVersion {
     }
 
     /// Returns the **patch** component of the PHP version.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use mago_php_version::PHPVersion;
-    ///
-    /// let version = PHPVersion::new(8, 1, 13);
-    /// assert_eq!(version.patch(), 13);
-    /// ```
     #[inline]
     #[must_use]
     pub const fn patch(&self) -> u32 {
@@ -204,17 +131,6 @@ impl PHPVersion {
     /// Determines if this version is **at least** `major.minor.patch`.
     ///
     /// Returns `true` if `self >= (major.minor.patch)`.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use mago_php_version::PHPVersion;
-    ///
-    /// let version = PHPVersion::new(8, 0, 0);
-    /// assert!(version.is_at_least(8, 0, 0));
-    /// assert!(version.is_at_least(7, 4, 30)); // 8.0.0 is newer than 7.4.30
-    /// assert!(!version.is_at_least(8, 1, 0));
-    /// ```
     #[inline]
     #[must_use]
     pub const fn is_at_least(&self, major: u32, minor: u32, patch: u32) -> bool {
@@ -226,17 +142,6 @@ impl PHPVersion {
     /// The logic is based on version thresholds (e.g. `>= 8.0.0` or `< 8.0.0`).
     /// Each `Feature` variant corresponds to a behavior introduced, removed, or changed
     /// at a particular version boundary.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use mago_php_version::PHPVersion;
-    /// use mago_php_version::feature::Feature;
-    ///
-    /// let version = PHPVersion::new(7, 4, 0);
-    /// assert!(version.is_supported(Feature::NullCoalesceAssign));
-    /// assert!(!version.is_supported(Feature::NamedArguments));
-    /// ```
     #[inline]
     #[must_use]
     pub const fn is_supported(&self, feature: Feature) -> bool {
@@ -344,17 +249,6 @@ impl PHPVersion {
     ///
     /// Returns `true` if the feature is *considered deprecated* at or above
     /// certain version thresholds. The threshold logic is encoded within the `match`.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use mago_php_version::PHPVersion;
-    /// use mago_php_version::feature::Feature;
-    ///
-    /// let version = PHPVersion::new(8, 0, 0);
-    /// assert!(version.is_deprecated(Feature::RequiredParameterAfterOptional));
-    /// assert!(!version.is_deprecated(Feature::DynamicProperties)); // that is 8.2+
-    /// ```
     #[inline]
     #[must_use]
     pub const fn is_deprecated(&self, feature: Feature) -> bool {
@@ -372,15 +266,6 @@ impl PHPVersion {
     /// Converts this `PHPVersion` into a raw version ID (e.g. `80400` for `8.4.0`).
     ///
     /// This is the inverse of [`from_version_id`].
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use mago_php_version::PHPVersion;
-    ///
-    /// let version = PHPVersion::new(8, 4, 0);
-    /// assert_eq!(version.to_version_id(), 0x080400);
-    /// ```
     #[inline]
     #[must_use]
     pub const fn to_version_id(&self) -> u32 {

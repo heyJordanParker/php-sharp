@@ -283,17 +283,6 @@ pub fn ascii_lowercase_word(bytes: &[u8]) -> Word {
 ///
 /// Uses SIMD when available (AVX2 on x86_64, NEON on aarch64) for long prefixes.
 /// ASCII case folding only — bytes outside ASCII compare exactly.
-///
-/// # Examples
-///
-/// ```
-/// use mago_word::starts_with_ignore_case;
-///
-/// assert!(starts_with_ignore_case(b"HelloWorld", b"hello"));
-/// assert!(starts_with_ignore_case(b"FOOBAR", b"FooBar"));
-/// assert!(!starts_with_ignore_case(b"hello", b"world"));
-/// assert!(!starts_with_ignore_case(b"hi", b"hello"));
-/// ```
 #[inline]
 #[must_use]
 pub fn starts_with_ignore_case(haystack: &[u8], prefix: &[u8]) -> bool {

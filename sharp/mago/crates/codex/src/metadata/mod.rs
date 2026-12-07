@@ -1207,13 +1207,6 @@ impl CodebaseMetadata {
     }
 
     /// Checks if a class exists in the codebase, by [`Self::class_key`].
-    ///
-    /// # Examples
-    /// ```ignore
-    /// if codebase.class_exists("MyClass") {
-    ///     // MyClass is a class
-    /// }
-    /// ```
     #[inline]
     #[must_use]
     pub fn class_exists(&self, name: Word) -> bool {
