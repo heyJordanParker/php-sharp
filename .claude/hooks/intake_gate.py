@@ -641,15 +641,18 @@ def misnamed_precedents(text: str) -> list:
     system but copied Go's httptest: "use a singular SYSTEM precedent"; that day's rulings had also cited rustc's
     SmallVec under the type checker, Rust's process API under the engine, and make and rust-lang's CI under Cargo and
     GitHub's merge queue."""
-    named = precedents()
-    clauses = re.findall(r"precedent: ([^;\n]*)", text)
+    # The clause is the system's whole line, verbatim, since a clause free after the precedent's name credited it with
+    # rules it lacks: #1615's rulings gave rustc-perf "a change that makes a measured cost worse goes back" (retro
+    # 22:3xZ, finding 3). The design's own copy and departures follow as `; copied:` and `; departure:`.
+    lines = [line[2:] for line in PRECEDENTS.read_text().splitlines() if line.startswith("- ")]
+    clauses = re.findall(r"precedent: ([^\n]*)", text)
     return [clause for clause in clauses
-            if not any(clause.startswith(f"{system}: {precedent}") for system, precedent in named.items())]
+            if not any(clause.startswith(line) and not re.match(r"\w", clause[len(line):]) for line in lines)]
 
 
 def precedent_refusal(clause: str) -> str:
-    return (f"The precedent `{clause[:120]}` isn't a system of precedents.md followed by that system's own precedent. "
-            "Write `precedent: <system>: <its precedent>: <how the design copies it>, <each departure and why>`, from: "
+    return (f"The precedent `{clause[:120]}` isn't a whole line of precedents.md. Write `precedent: <the system's whole "
+            "line, verbatim>; copied: <how the design copies it>; departure: <each mechanism it lacks, and why>`, from: "
             + "; ".join(f"{system}: {precedent}" for system, precedent in precedents().items())
             + ". Copy mechanisms from that one precedent: one it lacks is a departure with its reason, never a second "
             "system's. A better precedent replaces the system's line in precedents.md first.")
