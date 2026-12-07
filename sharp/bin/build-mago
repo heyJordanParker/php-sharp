@@ -395,8 +395,9 @@ build_engine() {
   # a configure input or the compiler changes: 976 of the 1,666 objects every engine build compiled. Each is a package,
   # as static_library's libraries are, named deps-objects-<recipe>-<target>. The recipe hashes what the objects depend
   # on: what configure is stamped with, taking the checkout's folder out, the compiler's version, the content of each
-  # tracked file in these folders and of every tracked header the engine includes, and the platform, with the macOS it
-  # targets on a Mac and the system it was built on on Linux. A folder PHP# changes leaves this list. A build that
+  # tracked file in these folders and of every tracked header the engine includes, none of them in a tests folder, which
+  # no object reads and a CI checkout leaves out, and the platform, with the macOS it targets on a Mac and the system
+  # it was built on on Linux. A folder PHP# changes leaves this list. A build that
   # finds no objects of these folders for its configure installs the package from the prerelease of the same name, each
   # .lo with its .o and its .libs entry as make left them, which libtool links the non-PIC object to the PIC one
   # (experiment 11-30-1332), and sets their modification times after their sources', so make builds only the rest. With
@@ -413,8 +414,8 @@ build_engine() {
         printf '%s\n' "${configured//"$root"/@@ROOT@@}"
         "${CC:-cc}" --version
         cd "$root"
-        git ls-files -z -- "${upstream_folders[@]}" | xargs -0 git hash-object --
-        git ls-files -z -- 'Zend/*.h' 'main/*.h' 'TSRM/*.h' 'ext/*.h' | xargs -0 git hash-object --
+        git ls-files -z -- "${upstream_folders[@]}" ':(exclude)*/tests/*' | xargs -0 git hash-object --
+        git ls-files -z -- 'Zend/*.h' 'main/*.h' 'TSRM/*.h' 'ext/*.h' ':(exclude)*/tests/*' | xargs -0 git hash-object --
       } | shasum -a 256 | cut -c1-12)"
     if [[ "$(uname -s)" == Darwin ]]; then
       upstream_target="aarch64-apple-darwin-macos$MACOSX_DEPLOYMENT_TARGET"
