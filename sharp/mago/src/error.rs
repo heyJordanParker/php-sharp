@@ -54,15 +54,7 @@ use crate::version_check::VersionPinParseError;
 /// # Error Propagation
 ///
 /// The error type implements [`From`] for common underlying error types, enabling
-/// ergonomic error propagation using the `?` operator:
-///
-/// ```ignore
-/// fn load_config() -> Result<Config, Error> {
-///     let content = std::fs::read_to_string("mago.toml")?; // io::Error -> Error
-///     let config: Config = toml::from_str(&content)?;      // toml::de::Error -> Error
-///     Ok(config)
-/// }
-/// ```
+/// ergonomic error propagation using the `?` operator.
 ///
 /// # Error Chain
 ///

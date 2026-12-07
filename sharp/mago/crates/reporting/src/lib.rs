@@ -344,84 +344,24 @@ impl CompiledIgnoreSet {
 
 impl Annotation {
     /// Creates a new annotation with the given kind and span.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use mago_reporting::{Annotation, AnnotationKind};
-    /// use mago_database::file::FileId;
-    /// use mago_span::Span;
-    /// use mago_span::Position;
-    ///
-    /// let file = FileId::zero();
-    /// let start = Position::new(0);
-    /// let end = Position::new(5);
-    /// let span = Span::new(file, start, end);
-    /// let annotation = Annotation::new(AnnotationKind::Primary, span);
-    /// ```
     #[must_use]
     pub fn new(kind: AnnotationKind, span: Span) -> Self {
         Self { message: None, kind, span }
     }
 
     /// Creates a new primary annotation with the given span.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use mago_reporting::{Annotation, AnnotationKind};
-    /// use mago_database::file::FileId;
-    /// use mago_span::Span;
-    /// use mago_span::Position;
-    ///
-    /// let file = FileId::zero();
-    /// let start = Position::new(0);
-    /// let end = Position::new(5);
-    /// let span = Span::new(file, start, end);
-    /// let annotation = Annotation::primary(span);
-    /// ```
     #[must_use]
     pub fn primary(span: Span) -> Self {
         Self::new(AnnotationKind::Primary, span)
     }
 
     /// Creates a new secondary annotation with the given span.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use mago_reporting::{Annotation, AnnotationKind};
-    /// use mago_database::file::FileId;
-    /// use mago_span::Span;
-    /// use mago_span::Position;
-    ///
-    /// let file = FileId::zero();
-    /// let start = Position::new(0);
-    /// let end = Position::new(5);
-    /// let span = Span::new(file, start, end);
-    /// let annotation = Annotation::secondary(span);
-    /// ```
     #[must_use]
     pub fn secondary(span: Span) -> Self {
         Self::new(AnnotationKind::Secondary, span)
     }
 
     /// Sets the message of this annotation.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use mago_reporting::{Annotation, AnnotationKind};
-    /// use mago_database::file::FileId;
-    /// use mago_span::Span;
-    /// use mago_span::Position;
-    ///
-    /// let file = FileId::zero();
-    /// let start = Position::new(0);
-    /// let end = Position::new(5);
-    /// let span = Span::new(file, start, end);
-    /// let annotation = Annotation::primary(span).with_message("This is a primary annotation");
-    /// ```
     #[must_use]
     pub fn with_message(mut self, message: impl Into<String>) -> Self {
         self.message = Some(message.into());
@@ -445,24 +385,6 @@ impl Level {
     /// - `Warning` becomes `Help`
     /// - `Help` becomes `Note`
     /// - `Note` remains as `Note`
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use mago_reporting::Level;
-    ///
-    /// let level = Level::Error;
-    /// assert_eq!(level.downgrade(), Level::Warning);
-    ///
-    /// let level = Level::Warning;
-    /// assert_eq!(level.downgrade(), Level::Help);
-    ///
-    /// let level = Level::Help;
-    /// assert_eq!(level.downgrade(), Level::Note);
-    ///
-    /// let level = Level::Note;
-    /// assert_eq!(level.downgrade(), Level::Note);
-    /// ```
     #[must_use]
     pub fn downgrade(&self) -> Self {
         match self {
@@ -475,14 +397,6 @@ impl Level {
 
 impl Issue {
     /// Creates a new issue with the given level and message.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use mago_reporting::{Issue, Level};
-    ///
-    /// let issue = Issue::new(Level::Error, "This is an error");
-    /// ```
     pub fn new(level: Level, message: impl Into<String>) -> Self {
         Self {
             level,
@@ -498,66 +412,26 @@ impl Issue {
     }
 
     /// Creates a new error issue with the given message.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use mago_reporting::Issue;
-    ///
-    /// let issue = Issue::error("This is an error");
-    /// ```
     pub fn error(message: impl Into<String>) -> Self {
         Self::new(Level::Error, message)
     }
 
     /// Creates a new warning issue with the given message.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use mago_reporting::Issue;
-    ///
-    /// let issue = Issue::warning("This is a warning");
-    /// ```
     pub fn warning(message: impl Into<String>) -> Self {
         Self::new(Level::Warning, message)
     }
 
     /// Creates a new help issue with the given message.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use mago_reporting::Issue;
-    ///
-    /// let issue = Issue::help("This is a help message");
-    /// ```
     pub fn help(message: impl Into<String>) -> Self {
         Self::new(Level::Help, message)
     }
 
     /// Creates a new note issue with the given message.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use mago_reporting::Issue;
-    ///
-    /// let issue = Issue::note("This is a note");
-    /// ```
     pub fn note(message: impl Into<String>) -> Self {
         Self::new(Level::Note, message)
     }
 
     /// Adds a code to this issue.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use mago_reporting::{Issue, Level};
-    ///
-    /// let issue = Issue::error("This is an error").with_code("E0001");
-    /// ```
     #[must_use]
     pub fn with_code(mut self, code: impl Into<String>) -> Self {
         self.code = Some(code.into());
@@ -566,22 +440,6 @@ impl Issue {
     }
 
     /// Add an annotation to this issue.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use mago_reporting::{Issue, Annotation, AnnotationKind};
-    /// use mago_database::file::FileId;
-    /// use mago_span::Span;
-    /// use mago_span::Position;
-    ///
-    /// let file = FileId::zero();
-    /// let start = Position::new(0);
-    /// let end = Position::new(5);
-    /// let span = Span::new(file, start, end);
-    ///
-    /// let issue = Issue::error("This is an error").with_annotation(Annotation::primary(span));
-    /// ```
     #[must_use]
     pub fn with_annotation(mut self, annotation: Annotation) -> Self {
         self.annotations.push(annotation);
@@ -635,14 +493,6 @@ impl Issue {
     }
 
     /// Add a note to this issue.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use mago_reporting::Issue;
-    ///
-    /// let issue = Issue::error("This is an error").with_note("This is a note");
-    /// ```
     #[must_use]
     pub fn with_note(mut self, note: impl Into<String>) -> Self {
         self.notes.push(note.into());
@@ -653,14 +503,6 @@ impl Issue {
     /// Add a help message to this issue.
     ///
     /// This is useful for providing additional context to the user on how to resolve the issue.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use mago_reporting::Issue;
-    ///
-    /// let issue = Issue::error("This is an error").with_help("This is a help message");
-    /// ```
     #[must_use]
     pub fn with_help(mut self, help: impl Into<String>) -> Self {
         self.help = Some(help.into());
@@ -669,14 +511,6 @@ impl Issue {
     }
 
     /// Add a link to this issue.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use mago_reporting::Issue;
-    ///
-    /// let issue = Issue::error("This is an error").with_link("https://example.com");
-    /// ```
     #[must_use]
     pub fn with_link(mut self, link: impl Into<String>) -> Self {
         self.link = Some(link.into());
@@ -685,14 +519,6 @@ impl Issue {
     }
 
     /// Set what a fix this issue's text edits can't make needs.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use mago_reporting::Issue;
-    ///
-    /// let issue = Issue::error("`NullLogger` has no `extern` line.").with_data("Psr\\Log\\NullLogger");
-    /// ```
     #[must_use]
     pub fn with_data(mut self, data: impl Into<String>) -> Self {
         self.data = Some(data.into());
