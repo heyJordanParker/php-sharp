@@ -460,10 +460,12 @@ unsafe extern "C" {
     fn http_take_build(r#ref: *const c_char, length: usize);
 }
 
-/// The peer of one connection, and the port of the listener that accepted it, as `$_SERVER` holds them.
+/// The peer of one connection, and the port of the listener that accepted it, as `$_SERVER` holds them, and the
+/// connection's local address and port, the authority of a request that names no `Host`.
 struct Peer {
     remote_addr: CString,
     remote_port: CString,
+    authority: CString,
     server_port: Arc<CStr>,
 }
 
@@ -899,7 +901,8 @@ fn has_token(value: &[u8], token: &[u8]) -> bool {
 }
 
 /// Parses the head at the start of `buffer` into `head`, with hyper's limits and framing rules: a `Transfer-Encoding`
-/// whose last coding isn't `chunked`, or one on HTTP/1.0, and two different `Content-Length`s are malformed, and a
+/// whose last coding isn't `chunked`, or one on HTTP/1.0, two different `Content-Length`s, two `Host`s, and an HTTP/1.1
+/// head with no `Host` are malformed, and a
 /// `Transfer-Encoding` beside a `Content-Length` frames the body and ends the connection after it.
 fn parse(buffer: &[u8], head: &mut Head) -> Parsed {
     let settings = settings();
@@ -941,11 +944,14 @@ fn parse(buffer: &[u8], head: &mut Head) -> Parsed {
     let mut chunked = None;
     let mut close = false;
     let mut keep_alive = false;
+    let mut hosts = 0;
     head.continues = false;
     for header in request.headers.iter() {
         head.fields.push((range(header.name.as_bytes()), range(header.value)));
         let name = header.name.as_bytes();
-        if name.eq_ignore_ascii_case(b"content-length") {
+        if name.eq_ignore_ascii_case(b"host") {
+            hosts += 1;
+        } else if name.eq_ignore_ascii_case(b"content-length") {
             let Some(value) =
                 std::str::from_utf8(header.value).ok().and_then(|value| value.trim().parse::<usize>().ok())
             else {
@@ -967,6 +973,9 @@ fn parse(buffer: &[u8], head: &mut Head) -> Parsed {
         } else if name.eq_ignore_ascii_case(b"expect") {
             head.continues = header.value.eq_ignore_ascii_case(b"100-continue");
         }
+    }
+    if hosts > 1 || (hosts == 0 && !head.old) {
+        return Parsed::Malformed;
     }
     head.body = match (chunked, length) {
         (Some(false), _) => return Parsed::Malformed,
@@ -1274,7 +1283,7 @@ fn respond(transport: &Transport, peer: &Peer, buffer: &[u8], head: &Head, body:
     FIELDS.with(|cell| {
         let mut fields = cell.borrow_mut();
         fields.clear();
-        let mut host: &[u8] = b"";
+        let mut host = peer.authority.as_bytes();
         let mut content_type: &[u8] = b"";
         for (name, value) in &head.fields {
             let (name, value) = (&buffer[name.clone()], &buffer[value.clone()]);
@@ -1355,9 +1364,11 @@ fn serve(listener: std::net::TcpListener, tls: Option<Arc<rustls::ServerConfig>>
         if stream.set_nonblocking(true).is_err() {
             continue;
         }
+        let Ok(local) = stream.local_addr() else { continue };
         let peer = Peer {
             remote_addr: text(&peer.ip().to_string()),
             remote_port: text(&peer.port().to_string()),
+            authority: text(&local.to_string()),
             server_port: Arc::clone(&server_port),
         };
         let tls = tls.clone();
@@ -1904,7 +1915,12 @@ mod tests {
         let (server, _) = listener.accept().expect("the server's end");
         server.set_nonblocking(true).expect("a non-blocking server");
         let server = TcpStream::from_std(server).expect("the server's end on the runtime");
-        let peer = Peer { remote_addr: text("127.0.0.1"), remote_port: text("1"), server_port: Arc::from(c"80") };
+        let peer = Peer {
+            remote_addr: text("127.0.0.1"),
+            remote_port: text("1"),
+            authority: text("127.0.0.1:80"),
+            server_port: Arc::from(c"80"),
+        };
         let served = tokio::spawn(async move {
             let _ = connection(server, None, &peer, &Generation::new(1, 0)).await;
         });
