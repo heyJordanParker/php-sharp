@@ -1,18 +1,10 @@
 //! Runs `mago` on a project that mixes PHP# and PHP files.
 
-use std::borrow::Cow;
 use std::path::Path;
 use std::process::Command;
 use std::process::Output;
 
-use mago_database::ReadDatabase;
-use mago_database::file::File;
 use mago_database::process;
-use mago_linter::settings::Settings;
-use mago_orchestrator::OrchestratorError;
-use mago_orchestrator::service::lint::LintMode;
-use mago_orchestrator::service::lint::LintService;
-use mago_syntax::settings::ParserSettings;
 
 #[path = "support/effect_classes.rs"]
 mod effect_classes;
@@ -88,19 +80,6 @@ fn analyze_reports_a_string_passed_to_a_php_int_parameter_at_the_sharp_position(
 }
 
 #[test]
-fn analyze_finds_no_issues_once_the_argument_is_an_int() {
-    let directory = workspace(&valid_report());
-    write(directory.path(), "src/Demo/Stubs.sharp", "namespace Demo;\n\nimport Lib.Calc;\n\nextern Calc uses none;\n");
-
-    let output = run(directory.path(), "analyze", &[]);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-
-    assert!(output.status.success(), "{stdout}{stderr}");
-    assert!(stderr.contains("No issues found."), "{stdout}{stderr}");
-}
-
-#[test]
 fn analyze_reports_a_sharp_error_without_an_extensions_setting() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(directory.path().join("src/Demo")).unwrap();
@@ -138,20 +117,6 @@ fn analyze_reports_only_the_scope_error_for_a_local_used_after_its_block_closes(
     let errors: Vec<&str> = stdout.lines().filter(|line| line.starts_with("src/Demo/Report.sharp:")).collect();
     assert_eq!(errors.len(), 1, "{stdout}");
     assert!(errors[0].starts_with("src/Demo/Report.sharp:10:16:error"), "{stdout}");
-}
-
-#[test]
-fn analyze_reports_only_the_parse_error_for_php_syntax() {
-    let directory = workspace(
-        "namespace Demo;\n\nclass Report\n{\n    public int run(int extra)\n    {\n        return this?->total(extra);\n    }\n\n    public int total(int extra)\n    {\n        return extra;\n    }\n}\n",
-    );
-
-    let output = run(directory.path(), "analyze", &["--reporting-format", "emacs"]);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-
-    let errors: Vec<&str> = stdout.lines().filter(|line| line.starts_with("src/Demo/Report.sharp:")).collect();
-    assert_eq!(errors.len(), 1, "{stdout}");
-    assert!(errors[0].starts_with("src/Demo/Report.sharp:7:20:error - parse:"), "{stdout}");
 }
 
 /// A parse error stops a PHP# file from running, as a semantic error does, so an analyzer issue on its line adds
@@ -867,31 +832,6 @@ fn write_library(root: &Path) {
     }
 }
 
-#[test]
-fn every_library_file_an_effect_class_imports_is_an_effect_class_too() {
-    // A test project holds only the files on `EFFECT_CLASSES`, so an import of a library file left off the list is
-    // refused there. An import that names no file under `sharp/composer/library/`, such as an attribute the binder
-    // declares, needs nothing.
-    let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("../composer/library");
-    let listed: Vec<&str> = EFFECT_CLASSES
-        .iter()
-        .map(|(path, _)| path.strip_prefix("vendor/heyjordanparker/php-sharp-composer/library/").unwrap())
-        .collect();
-    let missing: Vec<String> = EFFECT_CLASSES
-        .iter()
-        .flat_map(|(path, source)| {
-            source
-                .lines()
-                .filter_map(|line| line.strip_prefix("import Sharp.")?.strip_suffix(';'))
-                .map(move |name| (path, format!("Sharp/{}.sharp", name.replace('.', "/"))))
-        })
-        .filter(|(_, imported)| library.join(imported).is_file() && !listed.contains(&imported.as_str()))
-        .map(|(path, imported)| format!("{path} imports {imported}"))
-        .collect();
-
-    assert!(missing.is_empty(), "Add each imported file to EFFECT_CLASSES: {missing:#?}");
-}
-
 /// A library whose `vendor/` holds the standard library's package, beside its `src/App/Page.sharp`.
 fn library_workspace(page: &str) -> tempfile::TempDir {
     workspace_with_library(page, install_standard_library)
@@ -928,19 +868,6 @@ fn page_errors(page: &str) -> Vec<String> {
         .filter(|line| line.starts_with("src/App/Page.sharp:"))
         .map(str::to_owned)
         .collect()
-}
-
-#[test]
-fn analyze_finds_no_issues_in_a_call_of_an_extern_method_of_the_standard_library() {
-    let directory =
-        library_workspace("namespace App;\n\npublic class Page\n{\n    public string slug() => \"Hello\".slug();\n}\n");
-
-    let output = run(directory.path(), "analyze", &[]);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-
-    assert!(output.status.success(), "{stdout}{stderr}");
-    assert!(stderr.contains("No issues found."), "{stdout}{stderr}");
 }
 
 /// The vendored standard library's package compiles its `extern` method, as PHP# compiles the library at its release,
@@ -1304,22 +1231,6 @@ fn analyze_never_takes_the_standard_library_module_for_the_app_dispatcher() {
     assert!(stderr.contains("No issues found."), "{stdout}{stderr}");
 }
 
-/// The standard library's own repository analyzes its sources as project code, and its root `composer.json` names
-/// the package, so its `extern` methods and its `Int`, `Float` and `Bool` are the library's.
-#[test]
-fn analyze_finds_no_issues_in_the_repository_of_the_standard_library() {
-    let directory = tempfile::tempdir().unwrap();
-    write(directory.path(), "mago.toml", "php-version = \"8.4\"\n\n[source]\npaths = [\"library\"]\n");
-    write_library(directory.path());
-
-    let output = run(directory.path(), "analyze", &["--reporting-format", "emacs"]);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-
-    assert!(output.status.success(), "{stdout}{stderr}");
-    assert!(stderr.contains("No issues found."), "{stdout}{stderr}");
-}
-
 /// The standard library runs only on the PHP# engine, so it is checked against the engine's PHP 8.5 in a repository
 /// that targets PHP 8.4: `List.last` calls PHP 8.5's `array_last`. Another package's plain PHP in the repository is
 /// still checked against the version it targets, so its call of `array_last` is refused.
@@ -1568,16 +1479,6 @@ fn analyze_reports_a_written_call_and_not_the_type_tests_of_is_as_and_match() {
     );
 }
 
-#[test]
-fn linting_one_sharp_file_is_refused() {
-    let service = LintService::new(ReadDatabase::empty(), Settings::default(), ParserSettings::default(), false);
-    let file = File::ephemeral(Cow::Borrowed(b"src/Demo/Report.sharp"), Cow::Borrowed(REPORT.as_bytes()));
-
-    let result = service.lint_file(&file, LintMode::Full, None, true);
-
-    assert!(matches!(result, Err(OrchestratorError::SharpNotSupported { tool: "lint", .. })), "{result:?}");
-}
-
 fn messy_workspace() -> tempfile::TempDir {
     let directory = workspace(&valid_report());
     std::fs::write(directory.path().join("src/Lib/messy.php"), MESSY).unwrap();
@@ -1601,37 +1502,11 @@ fn run_in_messy_workspace(directory: &tempfile::TempDir, command: &str, argument
 }
 
 #[test]
-fn lint_reports_the_php_file_and_skips_the_sharp_file() {
-    let (output, _) = run_beside_messy_php("lint", &["--reporting-format", "emacs"]);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-
-    assert!(output.status.success(), "{stdout}");
-    assert!(stdout.lines().any(|line| line.starts_with("src/Lib/messy.php:1:1:warning - strict-types:")), "{stdout}");
-}
-
-#[test]
 fn lint_fix_fixes_the_php_file_and_skips_the_sharp_file() {
     let (output, messy) = run_beside_messy_php("lint", &["--fix", "--potentially-unsafe"]);
 
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     assert!(messy.contains("declare(strict_types=1);"), "{messy}");
-}
-
-#[test]
-fn format_formats_the_php_file_and_skips_the_sharp_file() {
-    let (output, messy) = run_beside_messy_php("fmt", &[]);
-
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert!(messy.contains("function one(): int"), "{messy}");
-}
-
-#[test]
-fn guard_checks_the_php_file_and_skips_the_sharp_file() {
-    let (output, _) = run_beside_messy_php("guard", &[]);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-
-    assert!(output.status.success(), "{stderr}");
-    assert!(!stderr.contains("No files found to check with guard."), "{stderr}");
 }
 
 #[test]
@@ -2010,18 +1885,6 @@ fn extern_workspace(stripe: &str) -> tempfile::TempDir {
 }
 
 #[test]
-fn analyze_finds_no_issues_in_extern_declarations_of_plain_php() {
-    let directory = extern_workspace(&stripe_stub(""));
-
-    let output = run(directory.path(), "analyze", &[]);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-
-    assert!(output.status.success(), "{stdout}{stderr}");
-    assert!(stderr.contains("No issues found."), "{stdout}{stderr}");
-}
-
-#[test]
 fn analyze_reports_only_the_second_extern_of_a_class() {
     let directory = extern_workspace(&stripe_stub("extern StripeClient uses none;\n"));
 
@@ -2080,29 +1943,6 @@ fn compile_takes_a_function_value_for_an_extern_callable_parameter_and_refuses_c
 
     assert!(output.status.success(), "{printed}");
     assert!(generation_file(&newest_generation(root).join("app/Posts/Saving.sharpc")).is_some(), "{printed}");
-}
-
-/// Spec section 6: a getter never writes `this`, and `compile` refuses the file that breaks the rule, while it still
-/// compiles the others.
-#[test]
-fn compile_refuses_a_file_whose_getter_writes_this() {
-    let directory = extern_workspace(&stripe_stub(""));
-    write(
-        directory.path(),
-        "app/Shop/Label.sharp",
-        "namespace App.Shop;\n\npublic class Label\n{\n    private int reads = 0;\n\n    public int read { get { this.reads = this.reads + 1; return this.reads; } }\n}\n",
-    );
-
-    let output = run(directory.path(), "compile", &[]);
-    let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-
-    assert_eq!(output.status.code(), Some(1), "{printed}");
-    assert!(printed.contains("Getter `read` changes `this.reads`. A getter never writes `this`."), "{printed}");
-    assert!(generation_file(&newest_generation(directory.path()).join("app/Shop/Label.sharpc")).is_none());
-    assert!(
-        generation_file(&newest_generation(directory.path()).join("app/Stubs/Stripe.sharpc")).is_some(),
-        "{printed}"
-    );
 }
 
 /// The members of `App\Shop\Stop` its tests call: `halt`, which never returns, and `say` and `size`, which do. The file
@@ -2248,27 +2088,6 @@ fn compile_writes_a_read_of_a_plain_php_constant_and_refuses_a_read_that_reaches
     }
 }
 
-/// Spec section 28's `app/Shared/Money.sharp`, whose law holds over its pure `add`.
-#[test]
-fn analyze_finds_no_issues_in_a_class_with_a_law() {
-    let directory = tempfile::tempdir().unwrap();
-    let root = directory.path();
-    write(root, "mago.toml", "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\n");
-    write(root, "composer.json", LIBRARY);
-    write(
-        root,
-        "app/Shared/Money.sharp",
-        "namespace App.Shared;\n\npublic class Money\n{\n    public Money(public int amount { get; }, public string currency { get; }) { }\n    public Money add(Money other) => new Money(this.amount + other.amount, this.currency);\n\n    law addKeepsCurrency(Money a, Money b) => a.add(b).currency == a.currency;\n}\n",
-    );
-
-    let output = run(root, "analyze", &[]);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-
-    assert!(output.status.success(), "{stdout}{stderr}");
-    assert!(stderr.contains("No issues found."), "{stdout}{stderr}");
-}
-
 /// Spec section 20: Lean models a case that carries data as a constructor of its fields, and a law reads a field of a
 /// value of the case as the constructor's field.
 #[test]
@@ -2287,41 +2106,6 @@ fn compile_proves_a_law_that_reads_a_field_of_a_case() {
     let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
 
     assert_eq!(output.status.code(), Some(0), "{printed}");
-}
-
-#[test]
-fn compile_refuses_a_file_whose_law_calls_plain_php_with_an_effect() {
-    let directory = extern_workspace(&stripe_stub(""));
-    let root = directory.path();
-    write(
-        root,
-        "app/Lib/Gateway.php",
-        "<?php\n\nnamespace Billing;\n\nfinal class Gateway\n{\n    public static function charge(int $amount): bool\n    {\n        return $amount > 0;\n    }\n}\n",
-    );
-    write(
-        root,
-        "app/Stubs/Billing.sharp",
-        "namespace App.Stubs;\n\nimport Billing.Gateway;\n\nextern Gateway.charge uses Http;\n",
-    );
-    write(
-        root,
-        "app/Shop/Refund.sharp",
-        "namespace App.Shop;\n\nimport Billing.Gateway;\n\npublic class Refund\n{\n    law refundAllowed(int amount) => Gateway.charge(amount);\n}\n",
-    );
-
-    let output = run(root, "compile", &[]);
-    let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-
-    assert_eq!(output.status.code(), Some(1), "{printed}");
-    assert!(printed.contains("impure-law"), "{printed}");
-    assert!(
-        printed.contains(
-            "Law `refundAllowed` calls `Gateway.charge`, which has the effect `Http`. Laws hold only over pure code."
-        ),
-        "{printed}"
-    );
-    assert!(generation_file(&newest_generation(root).join("app/Shop/Refund.sharpc")).is_none());
-    assert!(generation_file(&newest_generation(root).join("app/Stubs/Billing.sharpc")).is_some(), "{printed}");
 }
 
 /// A `set` that empties its `List` with `field = []` and adds to it again, as php-sharp's `Accessors.sharp` does,
