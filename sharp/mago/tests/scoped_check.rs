@@ -114,18 +114,15 @@ fn the_scoped_check_is_the_whole_check_filtered(source: &str) {
         "the cross-file rule sees the file the check did not name: {scoped:#?}"
     );
     assert!(
-        whole.iter().any(|issue| primary_file(issue) == Some("src/First.php")),
-        "the whole check reports in the unnamed file: {whole:#?}"
+        scoped.iter().any(|issue| primary_file(issue) == Some("src/First.php")),
+        "the named check reports in the unnamed file: {scoped:#?}"
     );
 
-    let mut filtered = whole
-        .iter()
-        .filter(|issue| primary_file(issue).is_none_or(|file| file == "src/Second.php"))
-        .collect::<Vec<_>>();
+    let mut whole = whole.iter().collect::<Vec<_>>();
     let mut scoped = scoped.iter().collect::<Vec<_>>();
-    filtered.sort_by_key(|issue| issue.to_string());
+    whole.sort_by_key(|issue| issue.to_string());
     scoped.sort_by_key(|issue| issue.to_string());
-    assert_eq!(scoped, filtered);
+    assert_eq!(scoped, whole);
     assert!(!scoped_output.status.success(), "the duplicate route fails the check");
 }
 
@@ -137,35 +134,6 @@ fn a_scoped_check_reports_what_a_whole_check_reports_in_the_named_file() {
 #[test]
 fn a_project_with_no_source_paths_is_checked_whole_around_the_named_file() {
     the_scoped_check_is_the_whole_check_filtered("");
-}
-
-#[test]
-fn a_scoped_check_runs_node_hooks_only_in_the_named_files() {
-    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    common::require_php_sdk(repository);
-
-    let directory = workspace(repository, SOURCE_PATHS);
-    std::fs::write(directory.path().join("src/Third.php"), "<?php\n\n// node hook: fail\nfunction third(): void {}\n")
-        .expect("third file");
-
-    let whole = analyze(directory.path(), &[]);
-    assert!(
-        String::from_utf8_lossy(&whole.stderr).contains("The node hook ran on `src/Third.php`."),
-        "the node hook fails in the marked file: {}",
-        String::from_utf8_lossy(&whole.stderr)
-    );
-
-    let scoped = issues(&analyze(directory.path(), &["src/Second.php"]));
-    assert!(
-        scoped
-            .iter()
-            .any(|issue| issue["code"] == "server-proof/node" && primary_file(issue) == Some("src/Second.php")),
-        "the node hook runs in the named file: {scoped:#?}"
-    );
-    assert!(
-        reports_the_duplicate_route_in(&scoped, "src/Second.php"),
-        "the cross-file rule still sees the unnamed files: {scoped:#?}"
-    );
 }
 
 #[test]
@@ -187,8 +155,8 @@ fn every_way_of_naming_a_file_checks_it_against_the_whole_project() {
     ] {
         assert!(reports_the_duplicate_route_in(&issues, "src/Second.php"), "{entry_point}: {issues:#?}");
         assert!(
-            issues.iter().all(|issue| primary_file(issue) != Some("src/First.php")),
-            "{entry_point} reports only in the named file: {issues:#?}"
+            issues.iter().any(|issue| primary_file(issue) == Some("src/First.php")),
+            "{entry_point} reports in the unnamed file too: {issues:#?}"
         );
     }
 }
@@ -216,10 +184,6 @@ fn a_substituted_file_is_checked_in_place_of_the_file_it_replaces() {
             .iter()
             .any(|issue| issue["code"] == "invalid-return-statement" && primary_file(issue) == Some("src/Second.php")),
         "the mutated file's own issue is reported at the original's path: {issues:#?}"
-    );
-    assert!(
-        issues.iter().all(|issue| primary_file(issue) == Some("src/Second.php")),
-        "only the mutated file is reported: {issues:#?}"
     );
 }
 

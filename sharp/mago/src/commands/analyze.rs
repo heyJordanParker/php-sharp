@@ -56,7 +56,6 @@ use mago_composer::autoload::vendor_folder;
 use mago_database::Database;
 use mago_database::DatabaseConfiguration;
 use mago_database::DatabaseReader;
-use mago_database::file::File;
 use mago_database::file::FileId;
 use mago_database::file::FileType;
 use mago_database::membership::CanonicalFolders;
@@ -133,12 +132,11 @@ enum WatchOutcome {
     alias = "analyse",
 )]
 pub struct AnalyzeCommand {
-    /// Specific files or directories to report issues for.
+    /// Specific files or directories to read beside the source paths.
     ///
-    /// When provided, the analyzer still analyzes every source file in mago.toml,
-    /// plus these paths, so checks that compare files see the whole project. It
-    /// reports only the issues in the specified files or directories, plus issues
-    /// that name no file.
+    /// The analyzer analyzes every source file in mago.toml, plus these paths,
+    /// and reports the whole project's issues, so an edit that breaks a file
+    /// reading a named file fails the check. `--fix` fixes only these paths.
     ///
     /// This is useful for targeted analysis, testing changes, or integrating
     /// with development workflows and CI systems.
@@ -418,9 +416,6 @@ impl AnalyzeCommand {
                 if self.scan_only {
                     server = server.scan_only();
                 }
-                if let Some(scope) = scope {
-                    server = server.scoped_to(named_by(scope));
-                }
                 let issues = server.analyze()?.issues;
                 (server, issues)
             }
@@ -442,6 +437,10 @@ impl AnalyzeCommand {
         issues.filter_out_ignored(&ignore_set, |file_id| {
             database.get_ref(&file_id).ok().map(|f| String::from_utf8_lossy(&f.name).into_owned())
         });
+
+        if let Some(scope) = &scope {
+            issues = fixes_only_in(scope, database, issues);
+        }
 
         let baseline = if self.scan_only { None } else { configuration.analyzer.baseline.as_deref() };
         let baseline_variant = configuration.analyzer.baseline_variant;
@@ -603,9 +602,6 @@ impl AnalyzeCommand {
         restart_receiver: &mpsc::Receiver<String>,
     ) -> Result<WatchOutcome, Error> {
         let mut server = Server::new(watcher.database().clone(), self.prelude(), server_settings(&orchestrator));
-        if let Some(scope) = scope {
-            server = server.scoped_to(named_by(scope));
-        }
 
         tracing::info!("Watching {} for changes...", configuration.source.workspace.display());
         tracing::info!("Running initial analysis...");
@@ -632,7 +628,7 @@ impl AnalyzeCommand {
             &configuration.source.workspace,
         );
 
-        report(&processor, &orchestrator, &mut server, issues);
+        report(&processor, &orchestrator, &mut server, issues, scope.as_ref());
 
         tracing::info!("Initial analysis complete. Watching for changes...");
 
@@ -675,7 +671,7 @@ impl AnalyzeCommand {
                 server.database().get_ref(&file_id).ok().map(|f| String::from_utf8_lossy(&f.name).into_owned())
             });
 
-            report(&processor, &orchestrator, &mut server, issues);
+            report(&processor, &orchestrator, &mut server, issues, scope.as_ref());
 
             tracing::info!("Analysis complete. Watching for changes...");
         }
@@ -701,8 +697,13 @@ fn report(
     orchestrator: &Orchestrator<'_>,
     server: &mut Server,
     issues: IssueCollection,
+    scope: Option<&WorkspaceMatcher>,
 ) {
     let database = server.database();
+    let issues = match scope {
+        Some(scope) => fixes_only_in(scope, database, issues),
+        None => issues,
+    };
     let issues: IssueCollection = issues
         .into_iter()
         .filter(|issue| {
@@ -778,8 +779,22 @@ fn scope_to(
 }
 
 /// Whether `scope`, the paths `mago analyze` names, names `file`, each file's real path resolved for its own check.
-fn named_by(scope: WorkspaceMatcher) -> impl Fn(&File) -> bool + Send + Sync + 'static {
-    move |file| file.path.as_deref().is_some_and(|path| scope.contains(path, &CanonicalFolders::default()))
+/// `issues`, each one reported outside `scope` without its edits, so `--fix` writes only the named files.
+fn fixes_only_in(scope: &WorkspaceMatcher, database: &Database<'_>, issues: IssueCollection) -> IssueCollection {
+    issues
+        .into_iter()
+        .map(|mut issue| {
+            let named = issue
+                .primary_span()
+                .and_then(|span| database.get_ref(&span.file_id).ok())
+                .and_then(|file| file.path.as_deref())
+                .is_some_and(|path| scope.contains(path, &CanonicalFolders::default()));
+            if !named {
+                issue.edits.clear();
+            }
+            issue
+        })
+        .collect()
 }
 
 /// Decodes the embedded prelude's codebase and symbol references.

@@ -112,7 +112,7 @@ Within one plugin callback, the plugin's after-file hooks run first and its targ
 
 ## Checks of named paths
 
-`mago analyze <paths>` analyzes the whole project and reports only the issues in the named paths. Targeted hooks report in the file they inspect, so that check runs them only in the named files. Every other hook and provider still runs in every file. A reference that a targeted hook adds in an unnamed file is missing from that check, so add references that other files' issues depend on from an after-file hook.
+`mago analyze <paths>` analyzes the whole project with the named paths and reports the whole project's issues, as `mago analyze` does. Every hook, targeted hooks included, runs in every file, so an edit that breaks a file reading a named file fails the check.
 
 ## Example
 
