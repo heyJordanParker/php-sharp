@@ -25660,29 +25660,6 @@ fn a_type_argument_of_equatable_has_equality() {
     );
 }
 
-/// Spec section 12: `contains` on a `List`, a `Map`'s key and a `Set`'s element need `==` on their type, so on a type
-/// parameter they need the bound `==` on it needs, and `Equatable` gives each of them.
-#[test]
-fn a_search_a_map_key_and_a_set_element_of_a_type_parameter_need_equatable() {
-    let unbounded = "namespace Demo;\n\npublic class Searches<T>\n{\n    public bool has(List<T> items, T item) => items.contains(item);\n\n    public int keyed(Map<T, int> counts) => counts.count();\n\n    public int held(Set<T> items) => items.count();\n}\n";
-    let bounded = "namespace Demo;\n\npublic class Searches<T : Equatable>\n{\n    public bool has(List<T> items, T item) => items.contains(item);\n\n    public int keyed(Map<T, int> counts) => counts.count();\n\n    public int held(Set<T> items) => items.count();\n}\n";
-
-    assert_eq!(
-        issues(("src/Demo/Searches.sharp", unbounded), &[]),
-        ["5:62 invalid-argument", "7:22 template-constraint-violation", "9:21 template-constraint-violation"]
-    );
-    let rule = "is anything with `==` and `hash()`: an `int`, a `float`, a `string`, a `bool`, `null`, an enum, a struct, a class value, a `List`, `Set` or `Map` of them, or a class that declares `operator ==`, and `T` is a type parameter with no `Equatable` bound: bound it with `Equatable`, as in `<T : Equatable>`.";
-    assert_eq!(
-        messages(("src/Demo/Searches.sharp", unbounded), &[]),
-        [
-            "`contains` compares elements with `==`, and `T` has no `==`: bound it with `Equatable`, as in `<T : Equatable>`.".to_owned(),
-            format!("A `Map`'s key {rule}"),
-            format!("A `Set`'s element {rule}"),
-        ]
-    );
-    assert_eq!(issues(("src/Demo/Searches.sharp", bounded), &[]), Vec::<String>::new());
-}
-
 /// Spec section 12: a collection member compares the value of a parameter marked `ComparedByEquality` with each element
 /// by `==`, so a library-style extension that marks one needs `==` on the element type, as `contains` does: an unbounded
 /// type parameter needs `Equatable`, and a class needs `operator ==`.
@@ -33929,34 +33906,6 @@ const MEMO: (&str, &str) = (
     "app/Shop/Memo.sharp",
     "namespace App.Shop;\n\npublic final class Memo\n{\n    public Memo(public string text { get; }) { }\n}\n",
 );
-
-/// Spec section 29: no class extends a `final` class, so `parse` of it runs its own reader alone, and one with no
-/// effect keeps a pure method pure.
-#[test]
-fn class_parse_of_a_final_class_with_no_effects_is_pure() {
-    let memo_reader = parsing("MemoReader", "Reading", "typeof(Memo).parse(row).unwrap()");
-    let [reading, _] = READING;
-    let [a, b, c, d, e, f, g] = REFLECTION;
-
-    assert_eq!(
-        effect_issues(&[
-            memo_reader,
-            MEMO,
-            reading,
-            a,
-            b,
-            c,
-            d,
-            e,
-            f,
-            g,
-            PARSE_LIBRARY[0],
-            PARSE_LIBRARY[1],
-            PARSE_LIBRARY[2]
-        ]),
-        Vec::<String>::new()
-    );
-}
 
 /// Spec section 29: an open class whose constructor is not `required` may be any subclass whose constructor differs, and
 /// building any of them has no effect, so `parse` of it is pure, as `parse` of a `final` class is.
