@@ -469,9 +469,11 @@ queue_lost_runner() {
 # sharp/bin/network runs a command again when its output shows the network failed it, and keeps its standard output
 # apart, so a caller reads the counted try's: PUBLISH's read of the release's tree got gh's "Server Error (HTTP 502)"
 # on run 46074219253, wrote the error into its output and left v0.8.55 a draft (#1111). The command here counts its
-# tries in a file and prints its try on its standard output.
+# tries in a file and prints its try on its standard output. The waits between tries are 0 here, so the check takes no
+# longer, as Cargo's tests set __CARGO_TEST_FIXED_RETRY_SLEEP_MS (#2105).
 network_retries() {
   local tries="$TMPDIR/network-tries" printed status
+  export __SHARP_TEST_FIXED_RETRY_SLEEP_MS=0
   # shellcheck disable=SC2016 # The program is the command's own, whose $1 and $n the shell must not expand.
   local command='n=$(($(< "$1") + 1)); echo "$n" > "$1"; echo "try $n"; if ((n <= $2)); then echo "$3" >&2; exit $4; fi'
   echo 0 > "$tries"
@@ -508,9 +510,17 @@ network_retries() {
   fi
   echo 0 > "$tries"
   status=0
-  "$root/sharp/bin/network" bash -c "$command" _ "$tries" 3 'connection reset by peer' 4 > /dev/null 2>&1 || status=$?
-  if ((status != 4)) || [[ $(< "$tries") != 3 ]]; then
-    echo "sharp/bin/network exited $status after $(< "$tries") tries of a command the network failed every time, not 4 after 3." >&2
+  "$root/sharp/bin/network" bash -c "$command" _ "$tries" 4 'connection reset by peer' 4 > /dev/null 2>&1 || status=$?
+  if ((status != 4)) || [[ $(< "$tries") != 4 ]]; then
+    echo "sharp/bin/network exited $status after $(< "$tries") tries of a command the network failed every time, not 4 after 4." >&2
+    return 1
+  fi
+  # SPEED's download on staging run 47907999149, which a 503 failed on 3 tries in 1.5 s: the fourth try succeeds.
+  echo 0 > "$tries"
+  status=0
+  "$root/sharp/bin/network" bash -c "$command" _ "$tries" 3 'curl: (22) The requested URL returned error: 503' 22 > /dev/null 2>&1 || status=$?
+  if ((status != 0)) || [[ $(< "$tries") != 4 ]]; then
+    echo "sharp/bin/network exited $status after $(< "$tries") tries of a download a 503 failed 3 times, not 0 after 4." >&2
     return 1
   fi
 }
@@ -555,7 +565,7 @@ network_reads() {
         logical = ""
       }'))"
   for line in $refused; do
-    echo "$line reads the network without sharp/bin/network. Run the read as sharp/bin/network <command>, which tries it 3 times." >&2
+    echo "$line reads the network without sharp/bin/network. Run the read as sharp/bin/network <command>, which tries it 4 times." >&2
   done
   [[ -z $refused ]]
 }
