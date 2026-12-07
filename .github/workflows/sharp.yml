@@ -377,13 +377,22 @@ jobs:
         with:
           end: true
 
-  # The engine MAGO_CHECKS's test-run mago links, which sharp/bin/build-mago --engine builds at -O2 from the static
-  # archives of the packages .github/actions/engine-packages installs, so SPEED counts a mago on the engine users run.
-  # It builds on Ubuntu 24.04, whose glibc 2.39 is older than the image's 2.41, so that mago runs in the image, where
-  # SPEED counts it, and on PLAIN_PHP's runner (#853). BUILD_LINUX's mago links BUILD_LINUX's own engine (#955).
+  # The engine of each platform, which sharp/bin/build-mago --engine builds with the runtime image's flags from the
+  # static archives of the packages .github/actions/engine-packages installs. MAGO_CHECKS's test-run mago links the
+  # x86_64 engine, so SPEED counts a mago on the engine users run, and IMAGE ships each platform's engine as built, so
+  # the image compiles no PHP. It builds on Ubuntu 24.04, whose glibc 2.39 is older than the image's 2.41, so that mago
+  # and the engine's bin/php run in the image, where SPEED counts it, and on PLAIN_PHP's runner (#853). BUILD_LINUX's
+  # mago links BUILD_LINUX's own engine (#955).
   BUILD_MAGO_ENGINE:
     needs: [CHANGES, PACKAGES]
-    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            architecture: x86_64
+          - runner: ubuntu-24.04-arm
+            architecture: aarch64
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     # contents: write publishes each library package the engine's build makes, as sharp/bin/build-mago explains.
     permissions:
@@ -427,22 +436,26 @@ jobs:
         uses: ./.github/actions/usage
       - name: Install what the PHP# engine builds with
         uses: ./.github/actions/engine-packages
-      # The engine compiles at autoconf's -O2 without its -g, since no job reads the debug info of mago's engine:
-      # configure.ac's non-debug build adds only -DNDEBUG to the CFLAGS it finds (#911). Each library installs from its
-      # package, and a staging run publishes the package of each one it built, as MAC_TESTS's engine step does (#1568).
+      # The engine reports the version of the commit's Version trailer, as the image's php did when the image built it.
+      # A commit with none, as a pull request's own head, reports the tree's 0.0.0.
+      - name: Name the release the engine reports
+        run: echo "MAGO_RELEASE=$(git log -1 --format='%(trailers:key=Version,valueonly)' "$GITHUB_SHA")" >> "$GITHUB_ENV"
+      # The engine compiles with build-mago's flags, the image's -O2 among them, without autoconf's -g, since no job
+      # reads the debug info of mago's engine. Each library installs from its package, and a staging run publishes the
+      # package of each one it built, as MAC_TESTS's engine step does (#1568).
       - name: Build the engine mago links
         env:
-          CFLAGS: -O2
           GH_TOKEN: ${{ github.token }}
           MAGO_DEPS_PUBLISH: ${{ github.event_name == 'push' && '1' || '' }}
         run: sharp/bin/build-mago --engine
-      # An artifact keeps no file's mode, so the engine travels in a tar.
+      # An artifact keeps no file's mode, so the engine travels in a tar, which holds the install's files, since
+      # build-mago's install folder is a link to them.
       - name: Pack the engine mago links
-        run: tar --zstd -cf "$RUNNER_TEMP/mago-engine.tar.zst" sharp/build/linux-x86_64-engine/install
+        run: tar --zstd --dereference -cf "$RUNNER_TEMP/mago-engine.tar.zst" sharp/build/linux-${{ matrix.architecture }}-engine/install
       - name: Upload the engine mago links
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: mago-engine-linux
+          name: mago-engine-linux-${{ matrix.architecture }}
           path: ${{ runner.temp }}/mago-engine.tar.zst
           compression-level: 0
           retention-days: 1
@@ -522,7 +535,7 @@ jobs:
       - name: Download the engine mago links
         env:
           GH_TOKEN: ${{ github.token }}
-        run: sharp/bin/download-artifact mago-engine-linux "$RUNNER_TEMP"
+        run: sharp/bin/download-artifact mago-engine-linux-x86_64 "$RUNNER_TEMP"
       - name: Unpack the engine mago links
         run: tar --zstd -xf "$RUNNER_TEMP/mago-engine.tar.zst"
       # The pinned Lean, whose lake sharp-lean's build script builds the law checker mago embeds with.
@@ -1374,7 +1387,7 @@ jobs:
   # and calls into each one, at the version of the commit's Version trailer, and release.yml's PUBLISH tags the images
   # it built.
   IMAGE:
-    needs: CHANGES
+    needs: [CHANGES, BUILD_MAGO_ENGINE]
     if: github.event_name == 'push'
     uses: ./.github/workflows/image.yml
     permissions:

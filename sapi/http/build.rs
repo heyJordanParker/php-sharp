@@ -21,12 +21,14 @@ fn main() {
     });
     assert!(output.status.success(), "php-config --includes failed: {}", String::from_utf8_lossy(&output.stderr));
     let includes = String::from_utf8(output.stdout).expect("php-config prints its include folders in UTF-8");
+    let prefix = Command::new(engine.join("bin/php-config")).arg("--prefix").output().expect("php-config --prefix runs");
+    let prefix = String::from_utf8(prefix.stdout).expect("php-config prints its prefix in UTF-8");
     let mut build = cc::Build::new();
     // The SAPI reads the engine's thread-local globals through the engine's own static cache, `_tsrm_ls_cache`, which
     // zend.c defines and exports, so each global it reads is a thread-local load rather than a `tsrm_get_ls_cache` call.
     build.file("http_sapi.c").define("ZEND_ENABLE_STATIC_TSRMLS_CACHE", "1").warnings_into_errors(true);
     for include in includes.split_whitespace() {
-        build.include(include.trim_start_matches("-I"));
+        build.include(sysroot(&engine, prefix.trim(), include.trim_start_matches("-I")));
     }
     // make installs no header of ext/sharp, so php_sharp.h, which declares the engine's calls the SAPI makes, comes from
     // the source tree the engine built from.
@@ -65,6 +67,16 @@ fn main() {
                 println!("cargo:rustc-link-lib=framework={framework}");
             }
         }
+    }
+}
+
+/// The path under the installed engine's folder that `php-config` prints under its prefix: an engine installed for
+/// `/usr/local` is read as a sysroot, so each path it prints under its prefix is the same path under the folder
+/// `MAGO_ENGINE` names, as pkg-config's `PKG_CONFIG_SYSROOT_DIR` does.
+fn sysroot(engine: &Path, prefix: &str, path: &str) -> PathBuf {
+    match Path::new(path).strip_prefix(prefix) {
+        Ok(rest) => engine.join(rest),
+        Err(_) => PathBuf::from(path),
     }
 }
 

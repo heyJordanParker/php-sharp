@@ -433,15 +433,18 @@ pub(crate) fn runner(library: &Path) -> PathBuf {
 }
 
 /// A command that runs the runner of `library` with the search path `lake env` gives it: the library's build and the
-/// Lean that built it, which [`build_in`] records, so no `lake` starts for a compile. On Windows the runner links Lean's
-/// shared libraries from that Lean's `bin` folder.
-pub(crate) fn runner_command(library: &Path) -> io::Result<Command> {
+/// Lean that built it, which [`build_in`] records, so no `lake` starts for a compile, and with Lean's task pool held to
+/// `threads` threads. On Windows the runner links Lean's shared libraries from that Lean's `bin` folder.
+pub(crate) fn runner_command(library: &Path, threads: usize) -> io::Result<Command> {
     let recorded = library.join(SYSROOT);
     let sysroot =
         fs::read_to_string(&recorded).map_err(|error| DatabaseError::io(IOAction::ReadFile, &recorded, error))?;
     let sysroot = PathBuf::from(sysroot.trim());
     let mut command = Command::new(runner(library));
-    command.env("LEAN_SYSROOT", &sysroot).env("LEAN_PATH", library.join(".lake/build/lib/lean"));
+    command
+        .env("LEAN_SYSROOT", &sysroot)
+        .env("LEAN_PATH", library.join(".lake/build/lib/lean"))
+        .env("LEAN_NUM_THREADS", threads.max(1).to_string());
     if cfg!(windows) {
         let path = std::env::var_os("PATH").unwrap_or_default();
         let folders = std::iter::once(sysroot.join("bin")).chain(std::env::split_paths(&path));
