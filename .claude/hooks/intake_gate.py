@@ -89,16 +89,19 @@ def require_fresh_ruling(issue: str, within: int = 70) -> None:
 def require_ruling_after_last_post(issue: str) -> None:
     """Each post rests on a ruling written after the post before it, a builder's question or report included: on 12-05
     #1859's 12:26 Brief update went out on the 12:1x ruling of its research brief, and #1841's 13:52 answer to the
-    builder's 13:25 question on the 13:1x ruling of its brief."""
+    builder's 13:25 question on the 13:1x ruling of its brief. A stamp holds only the time of day, so each is compared by
+    its age from now: on 12-07 #2011's 00:5x ruling read as older than its 23:04 post of the day before."""
     entry = entry_for(issue) or ""
-    stamps = [int(hour) * 60 + int(tens) * 10 for hour, tens in re.findall(r"\bruling (\d\d):(\d)x\b", entry)]
+    now = datetime.datetime.now(datetime.timezone.utc)
+    minutes = now.hour * 60 + now.minute
+    ages = [(minutes - (int(hour) * 60 + int(tens) * 10)) % 1440 for hour, tens in re.findall(r"\bruling (\d\d):(\d)x\b", entry)]
     out = subprocess.run(["gh", "issue", "view", issue, "--repo", "heyJordanParker/php-sharp", "--json", "comments"],
                          capture_output=True, text=True, timeout=30)
     posts = [comment["createdAt"] for comment in json.loads(out.stdout or "{}").get("comments", [])]
-    if not posts or not stamps:
+    if not posts or not ages:
         return
     at = datetime.datetime.fromisoformat(posts[-1].replace("Z", "+00:00"))
-    if max(stamps) < at.hour * 60 + at.minute // 10 * 10:
+    if min(ages) > (minutes - (at.hour * 60 + at.minute // 10 * 10)) % 1440:
         deny(f"#{issue}'s newest ruling is older than its last post at {at:%H:%M}Z. Write this post's own ruling first, "
              "in a call of its own (TRIAGE.md).")
 
