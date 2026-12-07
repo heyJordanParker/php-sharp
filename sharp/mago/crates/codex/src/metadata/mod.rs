@@ -377,6 +377,39 @@ impl CodebaseEntries {
     }
 }
 
+/// The bytes of a part's blob: the table of the distinct words `part` holds, then `part` with each word as its index in
+/// that table, so a restore interns each word of a part once.
+///
+/// # Errors
+///
+/// Returns bincode's error when `part` does not encode.
+#[cfg(feature = "serde")]
+pub fn encode_part(part: &impl serde::Serialize) -> Result<Vec<u8>, bincode::error::EncodeError> {
+    let config = bincode::config::standard();
+    let (contents, words) = Word::with_indexes(|| bincode::serde::encode_to_vec(part, config));
+    let mut bytes = bincode::serde::encode_to_vec(&words, config)?;
+    bytes.extend(contents?);
+
+    Ok(bytes)
+}
+
+/// The value at the start of a part's blob that [`encode_part`] wrote as `bytes`.
+///
+/// # Errors
+///
+/// Returns bincode's error when the table or the value does not decode.
+#[cfg(feature = "serde")]
+pub fn decode_part<T>(bytes: &[u8]) -> Result<T, bincode::error::DecodeError>
+where
+    T: serde::de::DeserializeOwned,
+{
+    let config = bincode::config::standard();
+    let (words, read) = bincode::serde::decode_from_slice::<Vec<Word>, _>(bytes, config)?;
+    let (value, _) = Word::with_table(words, || bincode::serde::decode_from_slice::<T, _>(&bytes[read..], config))?;
+
+    Ok(value)
+}
+
 /// The parts [`CodebaseMetadata::parts`] divides a codebase into by its files' keys.
 ///
 /// One part is for each file and one for the rest, which [`CodebaseMetadata::join`] puts back together. It finds each
@@ -3556,6 +3589,17 @@ impl CodebaseMetadata {
             function_likes: std::mem::take(&mut self.function_likes),
             ..CodebaseMetadata::default()
         }
+    }
+
+    /// Removes each class-like, scan and function-like that is the same copy as the entry `entries` holds under its key,
+    /// so what stays is what a write changed since `entries` were cloned from a codebase.
+    pub fn remove_entries_shared_with(&mut self, entries: &CodebaseEntries) {
+        self.class_likes
+            .retain(|name, entry| !entries.class_likes.get(name).is_some_and(|own| Shared::ptr_eq(entry, own)));
+        self.scanned_class_likes
+            .retain(|name, entry| !entries.scanned_class_likes.get(name).is_some_and(|own| Shared::ptr_eq(entry, own)));
+        self.function_likes
+            .retain(|key, entry| !entries.function_likes.get(key).is_some_and(|own| Shared::ptr_eq(entry, own)));
     }
 
     /// This codebase's class-likes, their scans and function-likes, each shared with this one.

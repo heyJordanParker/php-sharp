@@ -54,6 +54,9 @@ mod templates;
 /// - Calculate inheritance hierarchies (parent classes, interfaces, traits).
 /// - Determine method and property origins (declaring vs. appearing).
 /// - Build descendant maps for efficient lookup.
+///
+/// An entry population writes and leaves equal to what it was keeps the copy it had, as in
+/// [`populate_codebase_targeted`].
 #[allow(clippy::implicit_hasher)]
 pub fn populate_codebase(
     codebase: &mut CodebaseMetadata,
@@ -61,7 +64,7 @@ pub fn populate_codebase(
     safe_symbols: WordSet,
     safe_symbol_members: HashSet<SymbolIdentifier>,
 ) {
-    populate_codebase_inner(codebase, symbol_references, safe_symbols, safe_symbol_members, None)
+    populate_keeping_unchanged(codebase, symbol_references, safe_symbols, safe_symbol_members, None);
 }
 
 /// Populates the codebase with an optional set of dirty (invalidated) symbols for targeted iteration.
@@ -80,10 +83,20 @@ pub fn populate_codebase_targeted(
     safe_symbol_members: HashSet<SymbolIdentifier>,
     dirty_symbols: HashSet<SymbolIdentifier>,
 ) {
+    populate_keeping_unchanged(codebase, symbol_references, safe_symbols, safe_symbol_members, Some(dirty_symbols));
+}
+
+fn populate_keeping_unchanged(
+    codebase: &mut CodebaseMetadata,
+    symbol_references: &mut SymbolReferences,
+    safe_symbols: WordSet,
+    safe_symbol_members: HashSet<SymbolIdentifier>,
+    dirty_symbols: Option<HashSet<SymbolIdentifier>>,
+) {
     let class_likes = copies(&codebase.class_likes);
     let scanned_class_likes = copies(&codebase.scanned_class_likes);
     let function_likes = copies(&codebase.function_likes);
-    populate_codebase_inner(codebase, symbol_references, safe_symbols, safe_symbol_members, Some(dirty_symbols));
+    populate_codebase_inner(codebase, symbol_references, safe_symbols, safe_symbol_members, dirty_symbols);
     keep_unchanged(&mut codebase.class_likes, class_likes);
     keep_unchanged(&mut codebase.scanned_class_likes, scanned_class_likes);
     keep_unchanged(&mut codebase.function_likes, function_likes);
