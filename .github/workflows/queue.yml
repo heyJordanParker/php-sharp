@@ -113,7 +113,7 @@ jobs:
           }
           # The newest version whose GitHub release is public. A tag whose release stayed a draft never shipped.
           public_version() {
-            gh release list --limit 1000 --json tagName,isDraft --jq '.[] | select(.isDraft | not) | .tagName' \
+            sharp/bin/network gh release list --limit 1000 --json tagName,isDraft --jq '.[] | select(.isDraft | not) | .tagName' \
               | sed -n 's#^v\([0-9]*\.[0-9]*\.[0-9]*\)$#\1#p' | sort -t . -k 1,1n -k 2,2n -k 3,3n | tail -n 1
           }
           # Starts release.yml's run of master's tip once $1 landings since the base below are unreleased.
@@ -133,14 +133,15 @@ jobs:
               echo "A tag names master's tip $master, so it is released."
               return
             fi
-            if (($(gh run list --workflow release.yml --commit "$master" --limit 5 --json status \
+            if (($(sharp/bin/network gh run list --workflow release.yml --commit "$master" --limit 5 --json status \
               --jq '[.[] | select(.status != "completed")] | length') > 0)); then
               echo "release.yml's run of master's tip $master hasn't ended, so it releases it."
               return
             fi
             # A release run of master's tip that failed failed on the tip itself, so the red-master issue it opened
             # takes it, and a release run ending never starts the same failed release again.
-            failed=$(gh run list --workflow release.yml --commit "$master" --limit 5 --json databaseId,conclusion \
+            failed=$(sharp/bin/network gh run list --workflow release.yml --commit "$master" --limit 5 \
+              --json databaseId,conclusion \
               --jq '[.[] | select(.conclusion == "failure") | .databaseId][0] // empty')
             if [[ -n $failed ]]; then
               echo "release.yml's run $failed of master's tip $master failed, so its red-master issue takes it, and no release starts."
@@ -155,20 +156,23 @@ jobs:
             # alone, which changed nothing users see (#1461).
             since="v$newest"
             while read -r run head; do
-              if [[ $(gh api "repos/$GITHUB_REPOSITORY/compare/$commit...$head" --jq .status) == ahead ]]; then
+              if [[ $(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/compare/$commit...$head" --jq .status) == ahead ]]
+              then
                 commit=$head
                 since="release run $run's ${head:0:11}"
               fi
-            done < <(gh run list --workflow release.yml --limit 20 --json databaseId,headSha,status \
+            done < <(sharp/bin/network gh run list --workflow release.yml --limit 20 --json databaseId,headSha,status \
               --jq '.[] | select(.status != "completed") | "\(.databaseId) \(.headSha)"')
             landings=$(comm -12 \
-              <(gh api --paginate "repos/$GITHUB_REPOSITORY/compare/$commit...$master" --jq '.commits[].sha' | sort -u) \
-              <(gh run list --workflow sharp.yml --branch staging --event push --limit 100 --json headSha \
+              <(sharp/bin/network gh api --paginate "repos/$GITHUB_REPOSITORY/compare/$commit...$master" \
+                --jq '.commits[].sha' | sort -u) \
+              <(sharp/bin/network gh run list --workflow sharp.yml --branch staging --event push --limit 100 --json headSha \
                 --jq '.[].headSha' | sort -u) | wc -l)
             # A landing that merged a blocking/ pull request releases at once, whatever waits, as a fix that blocks a
             # consumer ships the moment it lands. The queue's merge commit names the branch it merged (#1264).
             needed=$1
-            if gh api --paginate "repos/$GITHUB_REPOSITORY/compare/$commit...$master" --jq '.commits[].commit.message' \
+            if sharp/bin/network gh api --paginate "repos/$GITHUB_REPOSITORY/compare/$commit...$master" \
+              --jq '.commits[].commit.message' \
               | grep -qE '^Merge pull request #[0-9]+ from [^/[:space:]]+/blocking/'; then
               needed=1
               echo "master holds a blocking/ pull request since $since, so its first landing releases."
@@ -198,7 +202,8 @@ jobs:
             echo "master holds $landings landings since $since, so release.yml releases its tip $master."
             gh workflow run release.yml --ref master
           }
-          for run in $(gh run list --workflow sharp.yml --branch staging --event push --limit 20 --json databaseId,status \
+          for run in $(sharp/bin/network gh run list --workflow sharp.yml --branch staging --event push --limit 20 \
+            --json databaseId,status \
             --jq '.[] | select(.status != "completed") | .databaseId'); do
             if ! landed "$run"; then
               echo "Staging run $run hasn't landed, so the next batch waits for it."
@@ -216,10 +221,11 @@ jobs:
           only=
           retry=false
           if [[ -n $staging ]]; then
-            compare=$(gh api "repos/$GITHUB_REPOSITORY/compare/$master...$staging")
+            compare=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/compare/$master...$staging")
             if [[ $(jq -r .status <<< "$compare") == ahead || $(jq -r .status <<< "$compare") == diverged ]]; then
               # GitHub creates a push's run seconds after the push, so a staging commit with no ended run yet waits.
-              read -r status run < <(gh run list --workflow sharp.yml --branch staging --event push --commit "$staging" \
+              read -r status run < <(sharp/bin/network gh run list --workflow sharp.yml --branch staging --event push \
+                --commit "$staging" \
                 --limit 1 --json status,url --jq '.[0] | "\(.status) \(.url)"')
               if [[ $status != completed ]] && ! landed "${run##*/}"; then
                 echo "staging's run of $staging hasn't landed, so the next batch waits for it."
@@ -240,11 +246,12 @@ jobs:
               done | jq -s '[{jobs: .}]' > jobs.json
               mkdir -p annotations
               for job in $(jq -r '.[].jobs[] | select(.conclusion == "failure") | .id' jobs.json); do
-                gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/$job/annotations" > "annotations/$job.json"
+                sharp/bin/network gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/$job/annotations" \
+                  > "annotations/$job.json"
               done
               retried=false
               while read -r number head _; do
-                if gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" --paginate --jq '.[].body' \
+                if sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" --paginate --jq '.[].body' \
                   | grep -qF "<!-- queue: retried at $head -->"; then
                   retried=true
                 fi
@@ -262,7 +269,8 @@ jobs:
               elif (($(wc -l < failed-batch.tsv) == 1)); then
                 read -r number head base < failed-batch.tsv
                 marker="<!-- queue: failed alone at $head on $base -->"
-                if ! gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" --paginate --jq '.[].body' | grep -qF "$marker"; then
+                if ! sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" --paginate \
+                  --jq '.[].body' | grep -qF "$marker"; then
                   gh pr comment "$number" --body "$run failed with only this pull request in its batch, at $head on master's $base, so master stays where it was. The queue leaves this pull request out until its head moves or a reviewer reviews this head again: push the fix to its branch, merge the master that fixes it, or, when master's own bug failed it, post REVIEW at success on $head again.
           $marker"
                 fi
@@ -270,7 +278,8 @@ jobs:
                 members=$(cut -f 1 failed-batch.tsv | paste -sd ' ' -)
                 while read -r number head _; do
                   marker="<!-- queue: failed in a batch at $head -->"
-                  if ! gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" --paginate --jq '.[].body' | grep -qF "$marker"; then
+                  if ! sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" --paginate \
+                    --jq '.[].body' | grep -qF "$marker"; then
                     gh pr comment "$number" --body "$run failed with pull requests $members in its batch, so the queue tests this pull request alone, at $head, before it joins a batch with others again.
           $marker"
                   fi
@@ -279,13 +288,13 @@ jobs:
               fi
             fi
           fi
-          mapfile -t required < <(gh api "repos/$GITHUB_REPOSITORY/rules/branches/master" \
+          mapfile -t required < <(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/rules/branches/master" \
             --jq '.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context | select(. != "QUEUE")')
           # A pull request whose required checks passed lands once its head also carries the commit status REVIEW at
           # success, which its reviewer posts after reading the diff, as bors-ng lands a pull request on its reviewer's
           # r+. A push makes a new head with no REVIEW, so each head is reviewed. The ruleset doesn't require REVIEW,
           # since the merge commit that lands is never reviewed again: only the queue reads it (#1328).
-          gh pr list --base master --state open --limit 200 \
+          sharp/bin/network gh pr list --base master --state open --limit 200 \
             --json number,headRefOid,headRefName,headRepositoryOwner,title,isDraft,autoMergeRequest,statusCheckRollup \
             > pulls.json
           # A check run not yet completed has an empty conclusion, so its status names its state.
@@ -334,7 +343,8 @@ jobs:
             # a reviewer re-added, and that isn't left out, is a batch alone, the oldest first, ahead of every other ready
             # pull request but a blocking/ one, so it never rejoins a batch untested (#1947, #1958).
             while IFS=$'\t' read -r number head _; do
-              comments=$(gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" --paginate --jq '.[].body')
+              comments=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" --paginate \
+                --jq '.[].body')
               if grep -qF -e "<!-- queue: failed in a batch at $head -->" -e "<!-- queue: failed alone at $head on " \
                 <<< "$comments" && ! left_out "$number" "$head"; then
                 only=$number
@@ -360,7 +370,7 @@ jobs:
             # a pull request merged ahead of it brought in hid that one base was an ancestor of the other: #1008's
             # merge in the 03:27 batch found 8255a3ea51f and 59d1d960acb, where full history has 8255a3ea51f alone,
             # and it conflicted in files no other pull request of the batch changed (#1002).
-            base=$(gh api "repos/$GITHUB_REPOSITORY/compare/$master...$head" --jq .merge_base_commit.sha)
+            base=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/compare/$master...$head" --jq .merge_base_commit.sha)
             git fetch --quiet --no-tags --depth=1 origin "+$master:refs/remotes/origin/master" \
               "+refs/pull/$number/head:refs/queue/$number" "$base"
             if [[ $(git rev-parse "refs/queue/$number") != "$head" ]]; then
@@ -401,7 +411,8 @@ jobs:
             fi
             leaves_out "#$number conflicts at $head with master or a pull request merged ahead of it, so this batch leaves it out."
             marker="<!-- queue: conflicts at $head -->"
-            if ! gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" --paginate --jq '.[].body' | grep -qF "$marker"; then
+            if ! sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" --paginate --jq '.[].body' \
+              | grep -qF "$marker"; then
               gh pr comment "$number" --body "This pull request conflicts with master or with a pull request merged ahead of it in the queue's batch, so the queue left it out. Make it again on master.
           $marker"
             fi

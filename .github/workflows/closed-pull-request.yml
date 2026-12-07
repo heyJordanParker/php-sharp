@@ -27,13 +27,22 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
+      # Each read of GitHub's API runs through master's sharp/bin/network, which reads again on a server error (#2063).
+      - name: git checkout of sharp/bin/network
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: master
+          sparse-checkout: sharp/bin/network
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       # A run's pull requests empty once it merges, so its runs are the pull_request runs of its head branch.
       - name: Cancel every run of the pull request that hasn't ended
         env:
           BRANCH: ${{ github.event.pull_request.head.ref }}
         run: |
           for status in requested waiting pending queued in_progress; do
-            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs?event=pull_request&branch=$BRANCH&status=$status&per_page=100" \
+            sharp/bin/network gh api --paginate \
+              "repos/$GITHUB_REPOSITORY/actions/runs?event=pull_request&branch=$BRANCH&status=$status&per_page=100" \
               --jq '.workflow_runs[] | select(.head_repository.full_name == env.GITHUB_REPOSITORY) | "\(.id)\t\(.name)"'
           done | sort -u > "$RUNNER_TEMP/runs"
           echo "$(wc -l < "$RUNNER_TEMP/runs") runs of $BRANCH haven't ended."
@@ -47,12 +56,13 @@ jobs:
           NUMBER: ${{ github.event.pull_request.number }}
         run: |
           for status in requested waiting pending queued in_progress; do
-            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs?event=push&branch=staging&status=$status&per_page=100" \
+            sharp/bin/network gh api --paginate \
+              "repos/$GITHUB_REPOSITORY/actions/runs?event=push&branch=staging&status=$status&per_page=100" \
               --jq '.workflow_runs[] | "\(.id)\t\(.head_sha)\t\(.name)"'
           done | sort -u > "$RUNNER_TEMP/staging-runs"
           echo "$(wc -l < "$RUNNER_TEMP/staging-runs") runs of staging haven't ended."
           while IFS=$'\t' read -r id sha name; do
-            if gh api "repos/$GITHUB_REPOSITORY/compare/master...$sha" --jq '.commits[].commit.message' \
+            if sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/compare/master...$sha" --jq '.commits[].commit.message' \
               | grep "^Merge pull request #$NUMBER from " > /dev/null; then
               gh api --method POST "repos/$GITHUB_REPOSITORY/actions/runs/$id/cancel" --silent
               echo "Cancelled $name run $id, whose batch merges pull request #$NUMBER."
