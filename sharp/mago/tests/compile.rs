@@ -473,9 +473,8 @@ fn compile_leaves_every_other_error_in_a_plain_php_file_to_mago_analyze() {
     compile_succeeds(root);
 }
 
-/// An extension host that reads the compiled file of `app/Word.sharp` its engine would load, from the folder mago names
-/// in `SHARP_COMPILED`, as its hooks run, and appends which word the file holds to `host.log`, as a host that loads a
-/// project class runs that file.
+/// An extension host that loads `App\Word` as its hooks run, from the compile mago names in `SHARP_COMPILED`, and appends
+/// the word it gives to `host.log`, or `nothing` when the engine refuses the file.
 const HOST_READING_THE_COMPILED_FILE: &str = r#"<?php
 
 declare(strict_types=1);
@@ -502,12 +501,11 @@ final class ReadsTheCompiledFile implements Plugin, BeforeAnalysisHook
 
     public function beforeAnalysis(BeforeAnalysisContext $context): void
     {
-        $compiled = @file_get_contents(getenv('SHARP_COMPILED') . '/app/Word.sharpc');
-        $seen = match (true) {
-            $compiled === false => 'nothing',
-            str_contains($compiled, 'second') => 'second',
-            str_contains($compiled, 'first') => 'first',
-        };
+        try {
+            $seen = (require_once 'app/Word.sharp') ? \App\Word::text() : 'nothing';
+        } catch (\Throwable) {
+            $seen = 'nothing';
+        }
         file_put_contents('host.log', "{$seen}\n", FILE_APPEND);
     }
 }
@@ -560,6 +558,63 @@ fn a_host_sees_each_php_sharp_file_compiled_from_its_current_source() {
     .unwrap();
     assert!(without_hosts.status.success(), "{}", printed(&without_hosts));
     assert_eq!(generation_file(&compiled(root, "app/Word.sharp")).unwrap(), compiled_by_analyze);
+}
+
+/// A host's worker loads each PHP# file from the generation the hosts' compile published, and the hosts' folder holds
+/// its compiled files only in its store, as the `.sharp` folder does.
+#[test]
+fn a_host_loads_the_generation_its_compile_published() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    write(
+        root,
+        "app/Word.sharp",
+        "namespace App;\n\npublic class Word\n{\n    public static string text() => \"first\";\n}\n",
+    );
+    write(root, "tools/host.php", HOST_READING_THE_COMPILED_FILE);
+    write(
+        root,
+        "mago.toml",
+        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.reader]\nfile = \"tools/host.php\"\n",
+    );
+    let cache = tempfile::tempdir().unwrap();
+
+    let analyzed = process::output(
+        Command::new(env!("CARGO_BIN_EXE_mago"))
+            .args(["--no-version-check", "--colors", "never", "--threads", "8", "analyze"])
+            .env("XDG_CACHE_HOME", cache.path())
+            .current_dir(root),
+    )
+    .unwrap();
+
+    assert!(analyzed.status.success(), "{}", printed(&analyzed));
+    assert_eq!(std::fs::read_to_string(root.join("host.log")).unwrap(), "first\n");
+    let folder = hosts_folder(cache.path());
+    assert!(folder.join("generations").is_dir(), "the hosts' compile published no generation");
+    assert_eq!(sharpc_files(&folder), 0, "the hosts' folder holds compiled files outside its store");
+}
+
+/// The hosts' folder of the one project a test compiled with `cache` as `XDG_CACHE_HOME`.
+fn hosts_folder(cache: &Path) -> PathBuf {
+    std::fs::read_dir(cache.join("mago/hosts"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.is_dir())
+        .expect("the hosts' compile wrote its folder")
+}
+
+/// How many `.sharpc` files are under `folder`.
+fn sharpc_files(folder: &Path) -> usize {
+    std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .map(|path| match path.is_dir() {
+            true => sharpc_files(&path),
+            false => usize::from(path.extension().is_some_and(|extension| extension == "sharpc")),
+        })
+        .sum()
 }
 
 /// An extension host whose after-file hook appends each file it sees to `host.log`, and in `app/Caller.sharp` reads
@@ -2155,9 +2210,11 @@ final class ReadsTheCompiledFileTwice implements Plugin, BeforeAnalysisHook
 
     private function word(): string
     {
-        $compiled = (string) @file_get_contents(getenv('SHARP_COMPILED') . '/app/Word.sharpc');
-
-        return str_contains($compiled, 'second') ? 'second' : (str_contains($compiled, 'first') ? 'first' : 'nothing');
+        try {
+            return (require_once 'app/Word.sharp') ? \App\Word::text() : 'nothing';
+        } catch (\Throwable) {
+            return 'nothing';
+        }
     }
 }
 
@@ -2381,8 +2438,12 @@ final class ReadsTheCompiledFile implements Rule
 
     public function lint(LintContext $context): void
     {
-        $compiled = (string) @file_get_contents(getenv('SHARP_COMPILED') . '/app/Word.sharpc');
-        file_put_contents('host.log', (str_contains($compiled, 'first') ? 'first' : 'nothing') . "\n", FILE_APPEND);
+        try {
+            $seen = (require_once 'app/Word.sharp') ? \App\Word::text() : 'nothing';
+        } catch (\Throwable) {
+            $seen = 'nothing';
+        }
+        file_put_contents('host.log', "{$seen}\n", FILE_APPEND);
     }
 }
 
@@ -2549,9 +2610,11 @@ final class LogsItsProcess implements Plugin, BeforeAnalysisHook
 
     public function beforeAnalysis(BeforeAnalysisContext $context): void
     {
-        class_exists('App\Word');
-        $compiled = (string) @file_get_contents(getenv('SHARP_COMPILED') . '/app/Word.sharpc');
-        $word = str_contains($compiled, 'second') ? 'second' : (str_contains($compiled, 'first') ? 'first' : 'nothing');
+        try {
+            $word = (require_once 'app/Word.sharp') ? \App\Word::text() : 'nothing';
+        } catch (\Throwable) {
+            $word = 'nothing';
+        }
         file_put_contents('host.log', MAGO_TEST_WORKER . ' ' . posix_getppid() . " {$word}\n", FILE_APPEND);
     }
 }
@@ -3377,7 +3440,11 @@ final class LooksForTheCompiledRunner implements Plugin, BeforeAnalysisHook
 
     public function beforeAnalysis(BeforeAnalysisContext $context): void
     {
-        $compiled = is_file(getenv('SHARP_COMPILED') . '/app/Runner.sharpc') ? 'compiled' : 'not compiled';
+        try {
+            $compiled = (require_once 'app/Runner.sharp') && class_exists('App\Runner') ? 'compiled' : 'not compiled';
+        } catch (\Throwable) {
+            $compiled = 'not compiled';
+        }
         file_put_contents('host.log', "{$compiled}\n", FILE_APPEND);
     }
 }
@@ -3515,7 +3582,12 @@ final class Typing implements Plugin, BeforeAnalysisHook
 
     public function beforeAnalysis(BeforeAnalysisContext $context): void
     {
-        if (!is_file(getenv('SHARP_COMPILED') . '/app/Greeting.sharpc')) {
+        try {
+            $loaded = (require_once 'app/Greeting.sharp') && class_exists('App\Greeting');
+        } catch (\Throwable) {
+            $loaded = false;
+        }
+        if (!$loaded) {
             throw new RuntimeException('App\Greeting isn\'t compiled for the hosts.');
         }
     }
@@ -6519,7 +6591,7 @@ fn a_compile_after_a_damaged_analysis_analyzes_from_scratch() {
             let root = std::fs::canonicalize(root).unwrap();
             let project: String =
                 source_hash(root.as_os_str().as_encoded_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
-            let store = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache/mago/hosts").join(project).join("objects");
+            let store = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache/mago/hosts").join(project).join("analysis");
             let objects = files_under(&store);
             assert!(!objects.is_empty(), "the analysis is in {}", store.display());
             for object in objects {

@@ -148,7 +148,12 @@ impl Hosts {
     pub fn new(hosts: Vec<HostFile>, directory: PathBuf, cache: &Path) -> Result<Arc<Self>, WorkerError> {
         let id = NEXT_HOSTS.fetch_add(1, Ordering::Relaxed);
         let variables = shared(&hosts, Shared::Variable)?;
-        let settings = shared(&hosts, Shared::Setting)?;
+        let mut settings = shared(&hosts, Shared::Setting)?;
+        // The watch starts an interpreter again when a class it loaded changed, and that interpreter must compile the
+        // changed file: opcache checks each included file's timestamp on every include, never trusting a cached script
+        // for `opcache.revalidate_freq` seconds. Set last, so no host's setting undoes it.
+        settings.retain(|(name, _)| name.as_bytes() != b"opcache.revalidate_freq");
+        settings.push((c"opcache.revalidate_freq".to_owned(), c"0".to_owned()));
         let preload = write_sdk(cache, id).map_err(WorkerError::Sdk)?;
         let engine = Engine::new(vec![preload], variables, settings).map_err(WorkerError::Start)?;
         let reducing = hosts.iter().map(|_| AtomicBool::new(false)).collect();

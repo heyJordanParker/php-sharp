@@ -11,10 +11,11 @@ set -euo pipefail
 #
 # Usage: sharp/bin/release-notes [<pull request>...]
 
+root="$(cd "$(dirname "$0")/../.." && pwd)"
 notes="$(mktemp)"
 trap 'rm -f "$notes"' EXIT
 for pull in "$@"; do
-  gh pr view "$pull" --json body --jq .body | tr -d '\r' | awk -v pull="$pull" '
+  "$root/sharp/bin/network" gh pr view "$pull" --json body --jq .body | tr -d '\r' | awk -v pull="$pull" '
     /<!--/ { comment = 1 }
     comment { if (/-->/) { comment = 0 }; next }
     /^## / { on = $0 == "## Changelog"; next }

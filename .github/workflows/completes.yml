@@ -76,5 +76,5 @@ jobs:
             exit 0
           fi
           git show "$BASE:sharp/bin/spec" > "$RUNNER_TEMP/spec"
-          gh api --paginate "repos/$GITHUB_REPOSITORY/compare/$BASE...$HEAD?per_page=100" --jq '.commits[].commit.message' \
-            | php "$RUNNER_TEMP/spec" --completes
+          sharp/bin/network gh api --paginate "repos/$GITHUB_REPOSITORY/compare/$BASE...$HEAD?per_page=100" \
+            --jq '.commits[].commit.message' | php "$RUNNER_TEMP/spec" --completes
