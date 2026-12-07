@@ -915,3 +915,77 @@ fn a_hook_reads_a_class_its_properties_and_its_methods_with_every_field() {
         ]
     );
 }
+
+/// The bytes of each PHP# file `server` compiles into a folder whose last compile kept `last` and wrote `previous`, by
+/// file name, and the record this compile keeps.
+fn compiled_keeping(
+    server: &mut Server,
+    last: CompiledFiles,
+    previous: &BTreeMap<String, Vec<u8>>,
+) -> (BTreeMap<String, Vec<u8>>, CompiledFiles) {
+    let database = server.database().read_only();
+    let name = |file_id: &FileId| {
+        String::from_utf8_lossy(&database.get(file_id).expect("a compiled file exists").name).into_owned()
+    };
+    let ((compiled, kept), _) = server
+        .compile(
+            Folder {
+                last,
+                compiled: &|file| Ok(previous.get(String::from_utf8_lossy(&file.name).as_ref()).cloned()),
+                intact: &mut |_| false,
+                write: &|_, bytes| bytes,
+            },
+            None,
+            |_| Ok(None),
+            |_, _, _| Ok(Default::default()),
+            &Library::default(),
+            |issues| issues,
+        )
+        .expect("the compile runs");
+    let compiled = compiled
+        .into_iter()
+        .map(|(file_id, compilation)| match compilation {
+            Compilation::Accepted(bytes) => (name(&file_id), bytes),
+            other => panic!("{} is not accepted: {other:?}", name(&file_id)),
+        })
+        .collect();
+    let kept = CompiledFiles::decode(&kept.encode([7; 16], [0; 16]).expect("the record encodes"), [7; 16], [0; 16]);
+
+    (compiled, kept)
+}
+
+/// Every PHP# file reads what a host's hooks read, spec section 24, so an edit to the signature of a class a hook
+/// read gives a PHP# interface that never names the class a new key, though the edit analyzes no PHP# file again and
+/// the interface declares no function type, whose key reads the solved effects. A compile that keeps each file whose
+/// key holds then writes what a clean compile of the edited tree writes.
+#[test]
+fn a_compile_after_an_edit_to_a_declaration_an_extension_reads_matches_a_clean_compile() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+
+    let ledger = "namespace App;\n\npublic interface Ledger\n{\n}\n";
+    let extended = "<?php\nfinal class Box extends Base { public function value(): int { return 1; } }\n";
+    let tree = |boxed: &str| {
+        database(&[
+            ("src/reader.php", "<?php\n// reads: Box::value\n"),
+            ("src/base.php", "<?php\nclass Base {}\n"),
+            ("src/box.php", boxed),
+            ("src/Ledger.sharp", ledger),
+        ])
+    };
+    let mut warm = server(repository, tree(BOX));
+    warm.analyze().expect("initial analysis");
+    let (before, last) = compiled_keeping(&mut warm, CompiledFiles::default(), &BTreeMap::new());
+
+    let box_file = FileId::new(b"src/box.php");
+    warm.database_mut().update(box_file, Cow::Borrowed(extended.as_bytes()));
+    warm.analyze_incremental(&[box_file]).expect("analysis after a parent change");
+    let (after, _) = compiled_keeping(&mut warm, last, &before);
+
+    let mut clean = server(repository, tree(extended));
+    clean.analyze().expect("clean analysis");
+    let (clean, _) = compiled_keeping(&mut clean, CompiledFiles::default(), &BTreeMap::new());
+    let key = |compiled: &BTreeMap<String, Vec<u8>>| header(&compiled["src/Ledger.sharp"]).expect("a header").key;
+    assert_ne!(key(&before), key(&clean), "the edit changed what the hook read");
+    assert_eq!(after, clean);
+}
