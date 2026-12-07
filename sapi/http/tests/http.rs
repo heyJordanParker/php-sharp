@@ -841,6 +841,18 @@ fn a_front_controller_answers_through_its_http_context_and_prints_to_the_log() {
     assert!(server.writes_to_stderr("logged"), "{}", server.stderr.lock().expect("the stderr buffer"));
 }
 
+/// RFC 9112 section 3.3: an HTTP/1.0 request with no `Host` field reaches the front controller with the server's own
+/// address as its url's authority, so `Url.parse` takes it.
+#[test]
+fn an_http_1_0_request_without_a_host_has_the_servers_address_in_its_url() {
+    let project = Project::new("no-host", &[("app/Index.sharp", ECHOING)]);
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+
+    let reply = read_reply(&mut send(&server, b"GET /orders?id=7 HTTP/1.0\r\n\r\n"));
+
+    assert_eq!((reply.status, reply.body), (200, format!("http://{}/orders?id=7", server.address)));
+}
+
 /// RFC 9110: a method with no `HttpMethod` case, such as PROPFIND, gets 501 with no body, and the front controller
 /// never runs: only the GET after it prints to the log.
 #[test]
@@ -1653,6 +1665,20 @@ fn a_malformed_request_gets_400_and_the_connection_closes() {
 
     assert_eq!(reply.status, 400);
     assert!(closed(&mut reader), "the connection stays open");
+}
+
+/// RFC 9112 section 3.2: an HTTP/1.1 request with no `Host` field, or with two, gets 400, and its connection closes.
+#[test]
+fn an_http_1_1_request_without_one_host_gets_400() {
+    let server = Server::start();
+    let mut none = send(&server, b"GET / HTTP/1.1\r\n\r\n");
+    let mut two = send(&server, b"GET / HTTP/1.1\r\nHost: localhost\r\nHost: localhost\r\n\r\n");
+
+    let replies = (read_reply(&mut none).status, read_reply(&mut two).status);
+
+    assert_eq!(replies, (400, 400));
+    assert!(closed(&mut none), "the connection without a Host stays open");
+    assert!(closed(&mut two), "the connection with two Hosts stays open");
 }
 
 /// The front controller starts a session before it reads `$_COOKIE`, and the session takes the id the cookie names.
