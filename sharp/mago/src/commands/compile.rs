@@ -3686,7 +3686,9 @@ type Outputs = BTreeMap<String, (Status, [u8; 16])>;
 struct Record {
     /// The build ID of the checker that wrote it.
     build: [u8; 16],
-    /// The project's canonical root.
+    /// The root of the project this compile runs in, which no record stores, so a project moved with its `.sharp`
+    /// folder finds its record current.
+    #[serde(skip)]
     root: PathBuf,
     /// The hash of the configuration, as [`configuration_hash`] gives it.
     configuration: [u8; 16],
@@ -3789,7 +3791,7 @@ impl Record {
             }
         }
         if let Some(baseline) = &configuration.analyzer.baseline {
-            inputs.push(stamp(baseline.as_os_str().as_encoded_bytes())?);
+            inputs.push(stamp(&File::logical_name(&configuration.source.workspace, baseline))?);
         }
 
         Some(Self {
@@ -3952,7 +3954,7 @@ fn every_input_is_current(
 }
 
 /// Whether `record` stands for a compile of the project at `root` with `configuration` now in all but its source
-/// files: its header names this checker build, `root` and `configuration`, each output is unchanged, as the run's
+/// files: its header names this checker build and `configuration`, each output is unchanged, as the run's
 /// `verdicts` find it, and each other input's stamp in the run's `stamps` is the one it holds, as
 /// [`every_input_is_current`] checks them. A compile whose record holds this rechecks the sources from the analysis
 /// that record's compile left in [`ANALYSIS`].
@@ -3966,7 +3968,6 @@ fn every_input_but_the_sources_is_current(
     let generation = stamps.generation();
 
     record.build == BUILD_ID
-        && record.root == root
         && record.configuration == configuration_hash(configuration)
         && record.outputs.iter().all(|(name, output)| {
             let path = output_path(root, &generation, name);
@@ -4124,12 +4125,22 @@ struct Found(Status, Option<String>);
 
 /// The hash of the settings of `configuration` that change what a compile writes: the PHP version, the sources, and the
 /// parser's and the analyzer's settings, from their debug form, which holds every field, the ones serde skips included,
-/// as the deprecated `perform-heuristic-checks`. The extension hosts, the threads, the stack size, the version checks,
+/// as the deprecated `perform-heuristic-checks`. The hash holds no path of the project's own folder, so a copy of the
+/// project shares its compile: the sources' workspace is left empty, and the baseline is its path below the workspace,
+/// or its absolute path when it lies outside it. The baseline's bytes are an input of the record, so its content stays
+/// checked. The extension hosts, the threads, the stack size, the version checks,
 /// the linter's, the formatter's and the guard's settings, the editor URL, the configuration file and the command-line
 /// flags change nothing a compile writes, since every compile lowers from the analysis without the hosts, and the hosts'
 /// analysis after it only reports, so runs that differ only there share one compile. [`hosts_key`] keys the hosts'.
 fn configuration_hash(configuration: &Configuration) -> [u8; 16] {
     let Configuration { php_version, source, parser, analyzer, .. } = configuration;
+    let mut analyzer = analyzer.clone();
+    analyzer.baseline = analyzer.baseline.map(|baseline| match baseline.strip_prefix(&source.workspace) {
+        Ok(below) => below.to_path_buf(),
+        Err(_) => baseline,
+    });
+    let mut source = source.clone();
+    source.workspace = PathBuf::new();
 
     unit::source_hash(format!("{php_version:?}{source:?}{parser:?}{analyzer:?}").as_bytes())
 }

@@ -145,6 +145,17 @@ impl Autoloader {
         &self.vendor
     }
 
+    /// The name of the file at `path` in the project: its path below the workspace, or `path` itself for a file outside
+    /// it, as [`File::logical_name`] names a file.
+    pub(crate) fn name_of(&self, path: &Path) -> PathBuf {
+        path.strip_prefix(&self.workspace).unwrap_or(path).to_path_buf()
+    }
+
+    /// The path of the file named `name` in the workspace, which [`Self::name_of`] gave.
+    pub(crate) fn path_of(&self, name: &Path) -> PathBuf {
+        self.workspace.join(name)
+    }
+
     /// Whether the file at `path` is one only the maps serve, a plain PHP file of a served folder, which the database
     /// leaves out.
     #[must_use]
@@ -1146,5 +1157,27 @@ mod tests {
         assert_eq!(read, 1, "a restore read other vendor files than the rewritten one");
         assert!(after.iter().any(|issue| issue.starts_with("non-existent-method")), "{after:?}");
         assert_eq!(after, analyzed(root.path()).2);
+    }
+
+    /// The project moves to another folder after its analysis is stored.
+    #[test]
+    fn a_restore_in_a_moved_project_reads_the_vendor_files_served_there() {
+        let root = project();
+        let marker = marker(root.path());
+        let (_, mut first) = service(root.path());
+        first.analyze().unwrap();
+        let store = tempfile::tempdir().unwrap();
+        let objects = mago_objects::Objects::at(store.path());
+        let tree = first.persist(b"key", marker, &objects).unwrap().unwrap();
+        let moved = tempfile::tempdir().unwrap();
+        std::fs::rename(root.path(), moved.path()).unwrap();
+
+        let (service, _) = restored(moved.path(), &objects, tree);
+
+        let served = moved.path().canonicalize().unwrap();
+        assert!(!service.autoloaded().is_empty());
+        assert!(
+            service.autoloaded().iter().all(|file| file.path.as_deref().is_some_and(|path| path.starts_with(&served)))
+        );
     }
 }

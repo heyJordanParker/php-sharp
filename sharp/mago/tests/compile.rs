@@ -4128,6 +4128,42 @@ fn a_compile_with_nothing_to_do_writes_nothing_and_prints_what_the_last_compile_
     assert_eq!(compiled_bytes(root, "app/Order.sharp"), written, "the compile wrote nothing");
 }
 
+/// A project copied with its `.sharp` folder has nothing to do in its new folder when nothing in it changed, since the
+/// record names each file by its path in the project.
+#[cfg(unix)]
+#[test]
+fn a_project_copied_with_its_sharp_folder_has_nothing_to_do_in_its_new_folder() {
+    let directory = project(ORDER, MONEY);
+    write(directory.path(), "baseline.toml", "variant = \"loose\"\nissues = []\n");
+    write(
+        directory.path(),
+        "mago.toml",
+        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[analyzer]\nbaseline = \"baseline.toml\"\n",
+    );
+    let counting = |root: &Path| {
+        process::output(command(root, "never").env("MAGO_LOG", "debug").env("MAGO_REPORTING_FORMAT", "emacs")).unwrap()
+    };
+    let phases = |output: &Output| {
+        String::from_utf8_lossy(&output.stderr).lines().filter(|line| line.contains("Phase ")).count()
+    };
+    let full = counting(directory.path());
+    assert!(full.status.success(), "{}", printed(&full));
+    assert_ne!(phases(&full), 0, "the first compile runs its phases");
+    let written = compiled_bytes(directory.path(), "app/Order.sharp");
+    let copy = tempfile::tempdir().unwrap();
+    let copied =
+        process::output(Command::new("cp").arg("-a").arg(directory.path().join(".")).arg(copy.path())).unwrap();
+    assert!(copied.status.success(), "{}", printed(&copied));
+    drop(directory);
+
+    let in_the_copy = counting(copy.path());
+
+    assert_eq!(in_the_copy.status.code(), full.status.code());
+    assert_eq!(in_the_copy.stdout, full.stdout);
+    assert_eq!(phases(&in_the_copy), 0, "the compile in the copy ran its phases: {}", printed(&in_the_copy));
+    assert_eq!(compiled_bytes(copy.path(), "app/Order.sharp"), written, "the compile wrote nothing");
+}
+
 /// The number of threads changes nothing a compile writes, so runs with their own `--threads`, as an editor's and a
 /// terminal's, share one compile: the second has nothing to do.
 #[test]
