@@ -702,7 +702,13 @@ def require_listed_precedent(issue: str, lines: list) -> None:
     """The precedent box and the newest ruling, which the brief rests on, name the system's own precedent. Every clause
     written since 12-03 is checked as it is written, in require_one_in_progress."""
     box = next(line for line in lines if line.startswith("- [x] precedent:"))
-    newest = [line for line in lines if line.startswith("- [x] ruling ")][-1:]
+    # The newest ruling by its stamp, as require_ran_brief reads it: an entry lists its rulings newest first or last, and
+    # on 12-08 #2095's list-order last was its 18:3x ruling, older than the whole-line rule, so its 23:0x brief was refused.
+    now = datetime.datetime.now(datetime.timezone.utc)
+    stamped = [(line, re.match(r"- \[x\] ruling (\d\d):(\d)x\b", line)) for line in lines if line.startswith("- [x] ruling ")]
+    newest = [min(((line, found) for line, found in stamped if found),
+                  key=lambda pair: (now.hour * 60 + now.minute - int(pair[1][1]) * 60 - int(pair[1][2]) * 10) % 1440,
+                  default=("", None))[0]]
     for clause in misnamed_precedents("\n".join([box] + newest)):
         deny(f"#{issue}: " + precedent_refusal(clause))
 
