@@ -25,3 +25,14 @@ export function started(program: string, args: readonly string[], argv: readonly
   }
   return { argv: rest, utility }
 }
+
+// The argv the chain finally runs, past a `timeout` and its limit as well, which require-bounded-scripts puts in front
+// of every script, so a rule about what runs still sees it.
+export function runs(program: string, args: readonly string[], argv: readonly string[]): string[] {
+  const outer = started(program, args, argv).argv
+  if (outer[0]?.split('/').pop() !== 'timeout') return outer
+  let at = 1
+  while (at < outer.length && outer[at]!.startsWith('-')) at += ['-s', '-k'].includes(outer[at]!) ? 2 : 1
+  const rest = outer.slice(at + 1)
+  return started(rest[0] ?? '', rest.slice(1), rest).argv
+}
