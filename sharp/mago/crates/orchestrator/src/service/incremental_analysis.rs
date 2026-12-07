@@ -134,6 +134,12 @@ pub mod compile;
 /// reached.
 type IncrementalScan<Snapshot> = ((FileId, CodebaseMetadata, Snapshot, Vec<mago_word::Word>), WordSet);
 
+/// The first field of a [`FileState`], which is all [`saved_call_targets`] reads of the state a part stores.
+#[derive(serde::Deserialize)]
+struct StateHead {
+    content_hash: [u8; 16],
+}
+
 /// Per-file cached state for incremental analysis, which the service holds as a [`Shared`] entry, so a store sees which
 /// file's state a write replaced, as it sees a codebase entry's.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -511,11 +517,11 @@ pub fn saved_call_targets(
         return Ok(None);
     };
     let bytes = objects.read_blob(id).map_err(not_read)?;
-    let owner = decode_part::<Option<(FileId, SavedCallTargets, [u8; 16])>>(&bytes).map_err(|error| {
+    let owner = decode_part::<Option<(FileId, SavedCallTargets, Shared<StateHead>)>>(&bytes).map_err(|error| {
         OrchestratorError::General(format!("The analysis's part of {file} does not decode: {error}."))
     })?;
 
-    Ok(owner.map(|(_, call_targets, content_hash)| (content_hash, call_targets)))
+    Ok(owner.map(|(_, call_targets, state)| (state.content_hash, call_targets)))
 }
 
 /// The bytes of `value`, as an analysis's tree stores it.
@@ -776,7 +782,8 @@ fn kept_when_equal(previous: Shared<SymbolReferences>, references: SymbolReferen
 /// What a codebase part's blob holds: the ID of the file that owns the part, the call targets and the state of the file,
 /// with what the analysis with the extension hosts gave the file apart from that state, or none for the [`SHARED`]
 /// part, then the part itself, and the part as the analysis with the hosts holds it, where it holds anything else. The
-/// file's state starts with its `content_hash`, so [`saved_call_targets`] decodes the call targets and that hash alone.
+/// file's state starts with its `content_hash`, which a [`StateHead`] reads from the state's stored bytes, so
+/// [`saved_call_targets`] decodes the call targets and that hash alone.
 type PartBlob = (
     Option<(FileId, CallTargets, Shared<FileState>, Option<Shared<HostedFile>>)>,
     CodebaseMetadata,
