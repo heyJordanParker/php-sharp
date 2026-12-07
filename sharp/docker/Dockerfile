@@ -27,7 +27,8 @@ FROM ${BASE_IMAGE} AS base
 # engine runs readline on libedit and links libxml2's archive, which needs liblzma's. valgrind counts what SPEED
 # measures. actionlint checks each workflow's scripts with shellcheck when it finds one. time is GNU time, which gives
 # sharp/bin/record the peak memory the kernel counted of each command it records. gh publishes each library package
-# sharp/bin/build-mago builds, as BUILD_LINUX's staging runs do (#1568).
+# sharp/bin/build-mago builds, as BUILD_LINUX's staging runs do (#1568). sharp/bin/build-mago packs and
+# extracts the third-party crates' package with zstd, in the image as on MAGO_CHECKS' runner (#2041).
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       autoconf \
@@ -52,6 +53,7 @@ RUN apt-get update \
       time \
       unzip \
       valgrind \
+      zstd \
       libargon2-dev \
       libcurl4-openssl-dev \
       libedit-dev \
