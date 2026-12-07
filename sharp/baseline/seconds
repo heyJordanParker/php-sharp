@@ -165,7 +165,7 @@
 7	sharp/mago/tests/laws.rs::a_law_reaching_a_named_constructor_is_refused
 7	sharp/mago/tests/laws.rs::a_law_reaching_a_try_catch_is_refused
 7	sharp/mago/tests/laws.rs::a_law_reaching_a_type_that_holds_itself_is_refused
-7	sharp/mago/tests/laws.rs::a_law_the_fixed_steps_leave_unproven_goes_on_to_lean_s_search
+7	sharp/mago/tests/laws.rs::a_law_the_fixed_steps_leave_unproven_goes_on_to_lean_s_search_in_the_same_runner
 7	sharp/mago/tests/laws.rs::a_trace_takes_only_values_of_a_machine_that_keep_its_invariants
 7	sharp/mago/tests/laws.rs::compile_proves_a_law_over_a_state_beside_one_that_holds_an_instant
 7	sharp/mago/tests/laws.rs::compile_proves_a_law_whose_body_tests_its_bound_with_a_comparison_arm
