@@ -882,7 +882,9 @@ struct ServedFiles {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct ServedFile {
-    path: PathBuf,
+    /// The file's name in the project, as [`Autoloader::name_of`] gives it, so a stored analysis restores in a copy of the
+    /// project.
+    name: PathBuf,
     status: Status,
     source_hash: [u8; 16],
 }
@@ -1503,10 +1505,11 @@ impl IncrementalAnalysisService {
         let files = files
             .iter()
             .map(|file| {
-                let path = file.path.clone()?;
-                let status = autoloader?.status(&path)?;
+                let autoloader = autoloader?;
+                let path = file.path.as_deref()?;
+                let status = autoloader.status(path)?;
 
-                Some(ServedFile { path, status, source_hash: file.source_hash() })
+                Some(ServedFile { name: autoloader.name_of(path), status, source_hash: file.source_hash() })
             })
             .collect::<Option<Vec<_>>>()?;
 
@@ -1933,7 +1936,9 @@ impl IncrementalAnalysisService {
             let Some(file) = self
                 .autoloader
                 .as_ref()
-                .map(|autoloader| autoloader.read(&served.path, folders, |id| self.database.get(&id).ok(), recorded))
+                .map(|autoloader| {
+                    autoloader.read(&autoloader.path_of(&served.name), folders, |id| self.database.get(&id).ok(), recorded)
+                })
                 .transpose()?
                 .flatten()
             else {
@@ -2080,7 +2085,9 @@ impl IncrementalAnalysisService {
             match self
                 .autoloader
                 .as_ref()
-                .map(|autoloader| autoloader.read(&entry.path, folders, |id| self.database.get(&id).ok(), recorded))
+                .map(|autoloader| {
+                    autoloader.read(&autoloader.path_of(&entry.name), folders, |id| self.database.get(&id).ok(), recorded)
+                })
                 .transpose()?
                 .flatten()
             {

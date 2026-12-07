@@ -3686,7 +3686,9 @@ type Outputs = BTreeMap<String, (Status, [u8; 16])>;
 struct Record {
     /// The build ID of the checker that wrote it.
     build: [u8; 16],
-    /// The project's canonical root.
+    /// The root of the project this compile runs in, which no record stores, so a project moved with its `.sharp`
+    /// folder finds its record current.
+    #[serde(skip)]
     root: PathBuf,
     /// The hash of the configuration, as [`configuration_hash`] gives it.
     configuration: [u8; 16],
@@ -3952,7 +3954,7 @@ fn every_input_is_current(
 }
 
 /// Whether `record` stands for a compile of the project at `root` with `configuration` now in all but its source
-/// files: its header names this checker build, `root` and `configuration`, each output is unchanged, as the run's
+/// files: its header names this checker build and `configuration`, each output is unchanged, as the run's
 /// `verdicts` find it, and each other input's stamp in the run's `stamps` is the one it holds, as
 /// [`every_input_is_current`] checks them. A compile whose record holds this rechecks the sources from the analysis
 /// that record's compile left in [`ANALYSIS`].
@@ -3966,7 +3968,6 @@ fn every_input_but_the_sources_is_current(
     let generation = stamps.generation();
 
     record.build == BUILD_ID
-        && record.root == root
         && record.configuration == configuration_hash(configuration)
         && record.outputs.iter().all(|(name, output)| {
             let path = output_path(root, &generation, name);
