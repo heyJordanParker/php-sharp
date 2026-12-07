@@ -2283,6 +2283,11 @@ fn status_path(path: &Path) -> &Path {
     generation_of(path).unwrap_or(path)
 }
 
+/// The status of the file at `path`, read with `filesystems`, or none when it can't be read.
+fn status_of(path: &Path, filesystems: &mut Filesystems) -> Option<Status> {
+    std::fs::metadata(path).ok().map(|metadata| Status::of(path, &metadata, filesystems))
+}
+
 /// The bytes of the file at `path`, an output of a compile: read through its generation's ref when it is a file of one,
 /// or else from the disk, or none when it can't be read.
 fn read_output(path: &Path) -> Option<Vec<u8>> {
@@ -3274,9 +3279,7 @@ fn compiled(
     }
     if let Some(record) = record.as_mut() {
         let newest = unit::newest_generation(&compiled_folder);
-        for (path, hash) in &published {
-            record.output(&in_generation(&root, &newest, path), *hash);
-        }
+        record.generation(&newest, &published);
     }
     if compiled_folder.is_dir() {
         let bytes = compiled_files.encode(BUILD_ID, configuration_hash(configuration))?;
@@ -3793,6 +3796,24 @@ impl Record {
         }
     }
 
+    /// Keeps each file of `published`, which the compile published in the generation whose ref is `newest`, with the
+    /// hash of its bytes, as an output at its path in that generation, with the status of the ref, taken once: a
+    /// generation's files never change while its ref is there.
+    fn generation(&mut self, newest: &Path, published: &[(PathBuf, [u8; 16])]) {
+        if published.is_empty() {
+            return;
+        }
+        let Some(status) = status_of(newest, &mut self.filesystems) else {
+            self.lost = true;
+            return;
+        };
+        for (path, hash) in published {
+            let name = output_name(&self.root, &in_generation(&self.root, newest, path));
+            self.files.remove(&name);
+            self.outputs.insert(name, (status, *hash));
+        }
+    }
+
     /// Keeps the file at `path`, which the compile kept unread, as an output with `output`, the status and hash the last
     /// compile recorded for it, which [`is_unchanged`] found it still has.
     fn unchanged_output(&mut self, path: &Path, output: (Status, [u8; 16])) {
@@ -4002,7 +4023,7 @@ fn is_unchanged(path: &Path, output: Option<&(Status, [u8; 16])>, verdicts: &Ver
 struct Verdicts {
     /// Which filesystems record every write, for the outputs' statuses.
     filesystems: Mutex<Filesystems>,
-    /// Whether the status of each output the run checked was the recorded one, by the bytes of its path.
+    /// Whether the status of each output the run checked was the recorded one, by the bytes of its status path.
     held: Mutex<HashMap<Vec<u8>, bool>>,
 }
 
@@ -4013,13 +4034,13 @@ impl Verdicts {
     }
 
     /// Whether the status of the output at `path`, the status of its [`status_path`], is `recorded`, read once in the
-    /// run.
+    /// run for each status path.
     fn held(&self, path: &Path, recorded: Status) -> bool {
-        let key = path.as_os_str().as_encoded_bytes();
+        let on_disk = status_path(path);
+        let key = on_disk.as_os_str().as_encoded_bytes();
         if let Some(held) = self.held.lock().unwrap_or_else(PoisonError::into_inner).get(key) {
             return *held;
         }
-        let on_disk = status_path(path);
         let held = std::fs::metadata(on_disk).is_ok_and(|metadata| {
             let mut filesystems = self.filesystems.lock().unwrap_or_else(PoisonError::into_inner);
             Status::of(on_disk, &metadata, &mut filesystems) == recorded
