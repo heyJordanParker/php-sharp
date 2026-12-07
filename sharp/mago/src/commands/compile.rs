@@ -3279,9 +3279,7 @@ fn compiled(
     }
     if let Some(record) = record.as_mut() {
         let newest = unit::newest_generation(&compiled_folder);
-        for (path, hash) in &published {
-            record.output(&in_generation(&root, &newest, path), *hash);
-        }
+        record.generation(&newest, &published);
     }
     if compiled_folder.is_dir() {
         let bytes = compiled_files.encode(BUILD_ID, configuration_hash(configuration))?;
@@ -3673,9 +3671,6 @@ struct Record {
     /// Whether each filesystem's change time records writes, for the outputs' statuses.
     #[serde(skip)]
     filesystems: Filesystems,
-    /// The status of the ref of each generation an output is a file of, by the ref's bytes, or none when it had none.
-    #[serde(skip)]
-    statuses: HashMap<Vec<u8>, Option<Status>>,
 }
 
 impl Record {
@@ -3768,7 +3763,6 @@ impl Record {
             outputs: BTreeMap::new(),
             marker_file: Some(marker_file),
             lost: false,
-            statuses: HashMap::default(),
             filesystems,
         })
     }
@@ -3790,27 +3784,33 @@ impl Record {
     /// Keeps the file at `path`, which the compile wrote or kept with bytes whose [`unit::source_hash`] is `hash`, as an
     /// output with its status now.
     fn output(&mut self, path: &Path, hash: [u8; 16]) {
-        let status = match generation_of(path) {
-            Some(generation) => {
-                let key = generation.as_os_str().as_encoded_bytes();
-                match self.statuses.get(key) {
-                    Some(status) => *status,
-                    None => {
-                        let status = status_of(generation, &mut self.filesystems);
-                        self.statuses.insert(key.to_vec(), status);
-                        status
-                    }
-                }
-            }
-            None => status_of(path, &mut self.filesystems),
-        };
-        match status {
-            Some(status) => {
+        let on_disk = status_path(path);
+        match std::fs::metadata(on_disk) {
+            Ok(metadata) => {
                 let name = output_name(&self.root, path);
+                let status = Status::of(on_disk, &metadata, &mut self.filesystems);
                 self.files.remove(&name);
                 self.outputs.insert(name, (status, hash));
             }
-            None => self.lost = true,
+            Err(_) => self.lost = true,
+        }
+    }
+
+    /// Keeps each file of `published`, which the compile published in the generation whose ref is `newest`, with the
+    /// hash of its bytes, as an output at its path in that generation, with the status of the ref, taken once: a
+    /// generation's files never change while its ref is there.
+    fn generation(&mut self, newest: &Path, published: &[(PathBuf, [u8; 16])]) {
+        if published.is_empty() {
+            return;
+        }
+        let Some(status) = status_of(newest, &mut self.filesystems) else {
+            self.lost = true;
+            return;
+        };
+        for (path, hash) in published {
+            let name = output_name(&self.root, &in_generation(&self.root, newest, path));
+            self.files.remove(&name);
+            self.outputs.insert(name, (status, *hash));
         }
     }
 
