@@ -1,4 +1,9 @@
 import Sharp.Lean.Int
+import Std.Data.HashMap.Iterator
+import Std.Data.HashSet.Basic
+import Std.Data.TreeMap.AdditionalOperations
+import Std.Data.TreeSet.Basic
+import Std.Internal.Parsec
 
 /-!
 The statement of a PHP# law.
@@ -8,10 +13,10 @@ it, so it does not break the law: `a.add(b)` throws `ArithmeticError` on overflo
 
 The law's claim and its condition compute ints exactly (decision 057).
 
-A law's statement is the one definition of the project's code whose type is a `Prop`. This module imports only `Init`'s
-modules and the library's own, so a runner that imports it loads no Lean module beyond `Init`'s: the simp sets this
-module's end tags the fixed steps' lemmas with are built into the law checker (`Sharp/Lean/Steps.lean`), and the library
-compiles with them as a plugin.
+A law's statement is the one definition of the project's code whose type is a `Prop`. This module imports `Init`'s
+modules, the `Std.` modules a law's search reads, which the five it imports bring whole, and the library's own, and no
+`Lean.` module: the simp sets this module's end tags the fixed steps' lemmas with are built into the law checker
+(`Sharp/Lean/Steps.lean`), and the library compiles with them as a plugin.
 -/
 
 namespace Sharp
