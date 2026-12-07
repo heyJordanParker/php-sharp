@@ -151,7 +151,7 @@ pub type Compiled<Written = Vec<u8>> = (Vec<(FileId, Compilation<Written>)>, Com
 #[cfg(test)]
 thread_local! {
     /// How many keys [`IncrementalAnalysisService::current_key`] computed on this thread.
-    static CURRENT_KEYS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static CURRENT_KEYS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// A `.sharp` file lowered, or the errors that refused it, and its Lean translation until the laws' check takes it.
@@ -376,10 +376,10 @@ enum Record {
 struct CompiledFile {
     key: [u8; 16],
     /// Each library method whose body the file inlines, named as the library names the form it inlined, as
-    /// `Reads::inlined` names it.
-    inlined: Vec<Word>,
-    /// Each method and lambda the file declares whose function type its key reads.
-    function_types: Vec<Word>,
+    /// `Reads::inlined` names it, with the fingerprint of the form the key read.
+    inlined: Vec<Read>,
+    /// Each method and lambda the file declares whose function type its key reads, with the fingerprint it read.
+    function_types: Vec<Read>,
     forms: Vec<(Vec<u8>, InlineForm)>,
     namespace_classes: Vec<Word>,
     reaches_extension: bool,
@@ -443,13 +443,11 @@ impl ProjectReads {
     }
 }
 
-/// The fingerprint of each input that every file's key reads beside its own, as a compile into a folder computed its
-/// keys against: the folder's library forms, the solved effects and what the extensions read. A compile computes the
-/// key of a file only when the analysis ran it again or one of these it reads changed.
+/// The fingerprint of what every PHP# file's key reads beside its own reads, as a compile into a folder computed its
+/// keys against: what the extensions read. A compile computes the key of a file only when the analysis ran it again,
+/// this changed, or a library form or function type its record names changed.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 struct KeyInputs {
-    forms: u64,
-    effects: [u8; 32],
     shared: u64,
 }
 
@@ -467,19 +465,9 @@ fn origin_file(declarations: &HashMap<SymbolIdentifier, (FileId, u64)>, origin: 
     }
 }
 
-/// The fingerprint of `forms`, each library form's fingerprint by its name.
-#[allow(clippy::little_endian_bytes)]
-fn forms_fingerprint(forms: &HashMap<Vec<u8>, u64>) -> u64 {
-    let mut forms: Vec<_> = forms.iter().collect();
-    forms.sort_unstable();
-    let mut bytes = Vec::new();
-    for (name, fingerprint) in forms {
-        bytes.extend((name.len() as u64).to_le_bytes());
-        bytes.extend(name);
-        bytes.extend(fingerprint.to_le_bytes());
-    }
-
-    xxh3_64(&bytes)
+/// The read of the library form `name`, fingerprinted as `forms` holds it now.
+fn form_read(forms: &HashMap<Vec<u8>, u64>, name: Word) -> Read {
+    Read { name, fingerprint: forms.get(name.as_bytes()).copied().unwrap_or(0) }
 }
 
 impl CompiledFiles {
@@ -1474,17 +1462,13 @@ impl IncrementalAnalysisService {
         forms: &HashMap<Vec<u8>, u64>,
         effects: &Effects,
     ) -> Result<(), OrchestratorError> {
-        let now = KeyInputs {
-            forms: forms_fingerprint(forms),
-            effects: self.effects.get().map_or([0; 32], |(name, _)| *name.as_bytes()),
-            shared: reads.shared(),
-        };
+        let now = KeyInputs { shared: reads.shared() };
         let last = target.folder.last.key_inputs;
         let changed = |file: &File, record: &CompiledFile| {
             self.analyzed_files.contains(&file.id)
-                || (now.forms != last.forms && !record.inlined.is_empty())
-                || (now.effects != last.effects && !record.function_types.is_empty())
                 || now.shared != last.shared
+                || record.inlined.iter().any(|read| form_read(forms, read.name) != *read)
+                || record.function_types.iter().any(|read| self.function_type_read(effects, read.name) != *read)
         };
         let recorded = |file: &File| match target.folder.last.refused.get(file.name.as_ref()) {
             Some(RefusedFile::Laws(record, _)) => Some(record.as_ref()),
@@ -1903,8 +1887,8 @@ impl IncrementalAnalysisService {
                 let key = key(file.source_hash(), &reads);
                 let next = CompiledFile {
                     key,
-                    inlined: reads.inlined.into_iter().map(|read| read.name).collect(),
-                    function_types: reads.function_types.into_iter().map(|read| read.name).collect(),
+                    inlined: reads.inlined,
+                    function_types: reads.function_types,
                     forms: forms.clone(),
                     namespace_classes: namespace_classes.clone(),
                     reaches_extension: *reaches_extension,
@@ -2009,23 +1993,18 @@ impl IncrementalAnalysisService {
         effects: &Effects,
     ) -> [u8; 16] {
         #[cfg(test)]
-        CURRENT_KEYS.with(|keys| keys.set(keys.get() + 1));
+        CURRENT_KEYS.with(|keys| keys.borrow_mut().push(String::from_utf8_lossy(&file.name).into_owned()));
         let mut current = reads.of(file);
-        current.inlined = record
-            .inlined
-            .iter()
-            .map(|name| Read { name: *name, fingerprint: forms.get(name.as_bytes()).copied().unwrap_or(0) })
-            .collect();
-        current.function_types = record
-            .function_types
-            .iter()
-            .map(|name| Read {
-                name: *name,
-                fingerprint: function_type_fingerprint(&self.codebase, effects, name.as_bytes()),
-            })
-            .collect();
+        current.inlined = record.inlined.iter().map(|read| form_read(forms, read.name)).collect();
+        current.function_types =
+            record.function_types.iter().map(|read| self.function_type_read(effects, read.name)).collect();
 
         key(file.source_hash(), &current)
+    }
+
+    /// The read of the function type `name`, fingerprinted as `effects` solve it now.
+    fn function_type_read(&self, effects: &Effects, name: Word) -> Read {
+        Read { name, fingerprint: function_type_fingerprint(&self.codebase, effects, name.as_bytes()) }
     }
 
     /// Refuses each plain PHP file that declares a class extending or implementing a PHP# type that it doesn't satisfy,
@@ -5538,9 +5517,9 @@ mod tests {
         warm.update_database(edited.read_only());
         warm.analyze_incremental(None).expect("the warm path runs");
 
-        let keys_before = CURRENT_KEYS.with(std::cell::Cell::get);
+        CURRENT_KEYS.with(|keys| keys.borrow_mut().clear());
         let (kept_compiled, _, _) = compile_keeping(&mut warm, last, &before, empty_stamp, |_| false);
-        let keys = CURRENT_KEYS.with(std::cell::Cell::get) - keys_before;
+        let keys = CURRENT_KEYS.with(|keys| keys.borrow().len());
 
         assert_eq!(whole(&kept_compiled), whole(&compile(&mut analyzed(&edited), empty_stamp)));
         assert_eq!(keys, 1, "the compile computes the key of the edited file alone");
@@ -5565,6 +5544,47 @@ mod tests {
         let compiled = accepted(&first, "app/Title.sharp");
         assert!(compiled.windows(b"ucfirst".len()).any(|window| window == b"ucfirst"), "the form is inlined");
         assert!(kept.contains("app/Title.sharp"), "{kept:?}");
+    }
+
+    /// `Desk`'s lambda names a function type whose effects come from `Ledger`'s body, two calls away. An edit of that
+    /// body that changes no effect keeps `Desk`'s key without computing it, and one that gives it an effect computes it.
+    /// Each compile writes what a clean compile of the edited tree writes.
+    #[test]
+    fn a_body_edit_that_changes_no_effect_computes_no_function_type_reader_s_key() {
+        let meter = "namespace App;\n\npublic effect abstract class Meter\n{\n    public abstract int now();\n}\n";
+        let clerk = "namespace App;\n\npublic class Clerk\n{\n    public int count(Meter meter) => new Ledger().tally(meter);\n}\n";
+        let ledger = |tally: &str| {
+            format!("namespace App;\n\npublic class Ledger\n{{\n    public int tally(Meter meter) => {tally};\n}}\n")
+        };
+        let desk = "namespace App;\n\npublic class Desk\n{\n    public Any? counter(Clerk clerk, Meter meter) => () => clerk.count(meter);\n}\n";
+        let files = |tally: &str| {
+            let ledger = ledger(tally);
+
+            project(&[
+                ("app/Meter.sharp", meter),
+                ("app/Clerk.sharp", clerk),
+                ("app/Ledger.sharp", ledger.as_str()),
+                ("app/Desk.sharp", desk),
+            ])
+        };
+
+        for (base, edit, computed) in [("meter.now() + 1", "1 + meter.now()", false), ("1", "meter.now()", true)] {
+            let mut warm = analyzed(&files(base));
+            let (before, last, _) =
+                compile_keeping(&mut warm, CompiledFiles::default(), &BTreeMap::new(), empty_stamp, |_| false);
+            let last =
+                CompiledFiles::decode(&last.encode(CHECKER, [0; 16]).expect("the record encodes"), CHECKER, [0; 16]);
+            let edited = files(edit);
+            warm.update_database(edited.read_only());
+            warm.analyze_incremental(None).expect("the warm path runs");
+
+            CURRENT_KEYS.with(|keys| keys.borrow_mut().clear());
+            let (kept_compiled, _, _) = compile_keeping(&mut warm, last, &before, empty_stamp, |_| false);
+            let keys = CURRENT_KEYS.with(|keys| keys.borrow().clone());
+
+            assert_eq!(whole(&kept_compiled), whole(&compile(&mut analyzed(&edited), empty_stamp)), "{edit}");
+            assert_eq!(keys.contains(&"app/Desk.sharp".to_string()), computed, "{edit}: {keys:?}");
+        }
     }
 
     /// The lowering reads the configuration, which no key holds, so the record of another configuration's compile
