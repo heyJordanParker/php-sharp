@@ -656,8 +656,9 @@ third_party_crates() {
         exit 1
       fi
     done < <(sed -nE 's/^error: (could not compile|failed to run custom build command for) `([^` ]+).*/\2/p' "$errors")
-    # On every core, as sharp.yml packs BUILD_LINUX's test binaries.
-    (cd "$staging" && tar -I 'zstd -3 --long=30 -T0' -cf "$file.part.$$" test-run)
+    # On every core, with sharp.yml's zstd options for BUILD_LINUX's test binaries. tar pipes through zstd, since GNU
+    # tar splits -I's argument into words and macOS's bsdtar opens it as one program name (#2041).
+    (cd "$staging" && tar -cf - test-run) | zstd -q -3 --long=30 -T0 -o "$file.part.$$"
     mv "$file.part.$$" "$file"
     rm -rf "$staging"
     echo "The third-party crates built and packed into their package $package"
@@ -671,7 +672,7 @@ third_party_crates() {
     fi
   fi
   mkdir -p "$target"
-  tar -I 'zstd -d --long=30' -xf "$file" -C "$target"
+  zstd -q -d --long=30 -c "$file" | tar -xf - -C "$target"
   printf '%s\n' "$package" > "$built"
 }
 # Every git a test starts reads no system or global git config, as sharp/bin/test runs the tests (#1067).
