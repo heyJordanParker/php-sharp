@@ -6,6 +6,7 @@ use mago_hash::HashMap;
 use mago_hash::HashSet;
 use mago_word::StableMap;
 use mago_word::StableSet;
+use smallvec::SmallVec;
 
 use mago_database::file::DevPackage;
 use mago_database::file::File;
@@ -126,25 +127,60 @@ pub struct ClassLikeRow {
     pub flags: MetadataFlags,
     /// The file that declares the class-like.
     pub file_id: FileId,
-    /// The key `[Tag("…")]` names, as [`ClassLikeMetadata::tag_key`] reads it.
-    pub tag_key: Option<Word>,
-    /// Whether the class-like is a machine that stores as its case's value, as
-    /// [`CodebaseMetadata::stores_as_value`] answers.
-    pub stores_as_value: bool,
-    /// The name the class-like goes by as a variant, as [`CodebaseMetadata::variant_name`] gives it.
-    pub variant_name: Option<Word>,
     /// Whether the class-like is a variant a family's `parse` can build, as [`ClassLikeMetadata::is_variant_kind`]
     /// answers.
     pub is_variant_kind: bool,
-    /// The properties of a PHP# class-like that declare an initial value, by name.
-    pub initial_values: Vec<Word>,
     /// Whether the class-like counts toward its short name, as [`CodebaseMetadata::shares_short_name`] counts.
     pub counts_short_name: bool,
     /// Whether the class-like keys its methods by their exact names, as [`ClassLikeMetadata::exact_names`] says.
     pub exact_names: bool,
+    /// What only a PHP# family, machine, variant or class with initial values has, which most class-likes have none of.
+    sharp: Option<Box<SharpRow>>,
+}
+
+impl ClassLikeRow {
+    /// The key `[Tag("…")]` names, as [`ClassLikeMetadata::tag_key`] reads it.
+    #[must_use]
+    pub fn tag_key(&self) -> Option<Word> {
+        self.sharp.as_ref().and_then(|sharp| sharp.tag_key)
+    }
+
+    /// Whether the class-like is a machine that stores as its case's value, as [`CodebaseMetadata::stores_as_value`]
+    /// answers.
+    #[must_use]
+    pub fn stores_as_value(&self) -> bool {
+        self.sharp.as_ref().is_some_and(|sharp| sharp.stores_as_value)
+    }
+
+    /// The name the class-like goes by as a variant, as [`CodebaseMetadata::variant_name`] gives it.
+    #[must_use]
+    pub fn variant_name(&self) -> Option<Word> {
+        self.sharp.as_ref().and_then(|sharp| sharp.variant_name)
+    }
+
+    /// The properties of a PHP# class-like that declare an initial value, by name.
+    #[must_use]
+    pub fn initial_values(&self) -> &[Word] {
+        self.sharp.as_ref().map_or(&[], |sharp| &sharp.initial_values)
+    }
+
     /// Whether the class-like is a PHP# class, not a struct, that declares the program's entry method, so its file builds
     /// the program.
-    pub declares_program_entry: bool,
+    #[must_use]
+    pub fn declares_program_entry(&self) -> bool {
+        self.sharp.as_ref().is_some_and(|sharp| sharp.declares_program_entry)
+    }
+}
+
+/// The parts of a [`ClassLikeRow`] that most class-likes leave at their defaults, so a row holds them only when one is set.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+struct SharpRow {
+    tag_key: Option<Word>,
+    stores_as_value: bool,
+    variant_name: Option<Word>,
+    initial_values: Box<[Word]>,
+    declares_program_entry: bool,
 }
 
 /// What a listener of the codebase reads of a method that listens, spec section 21, which population makes each time it
@@ -167,9 +203,9 @@ pub struct ListenerRow {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 struct ClassLikeParents {
     /// The class and interfaces it names directly, as `direct_classlike_descendants` holds it under them.
-    direct: Vec<Word>,
+    direct: SmallVec<[Word; 2]>,
     /// Every class, interface and trait above it, as `all_class_like_descendants` holds it under them.
-    all: Vec<Word>,
+    all: Box<[Word]>,
 }
 
 /// Holds all analyzed information about the symbols, structures, and relationships within a codebase.
@@ -848,16 +884,10 @@ impl CodebaseMetadata {
         let name = class_like.name.as_bytes();
         let sharp = class_like.flags.is_sharp();
 
-        ClassLikeRow {
-            name: class_like.name,
-            original_name: class_like.original_name,
-            kind: class_like.kind,
-            flags: class_like.flags,
-            file_id: class_like.span.file_id,
+        let sharp_row = SharpRow {
             tag_key: class_like.tag_key(self).map(word),
             stores_as_value: self.machine_stores_as_value(class_like),
             variant_name: self.variant_name(class_like).map(word),
-            is_variant_kind: class_like.is_variant_kind(),
             initial_values: if sharp {
                 class_like
                     .properties
@@ -866,15 +896,25 @@ impl CodebaseMetadata {
                     .map(|(property, _)| *property)
                     .collect()
             } else {
-                Vec::new()
+                Box::default()
             },
-            counts_short_name: !class_like.flags.is_built_in()
-                || (name.len() > 6 && name[..6].eq_ignore_ascii_case(b"Sharp\\")),
-            exact_names: class_like.exact_names,
             declares_program_entry: sharp
                 && class_like.kind.is_class()
                 && !class_like.flags.is_struct()
                 && class_like.methods.contains(&word(mago_names::PROGRAM_ENTRY)),
+        };
+
+        ClassLikeRow {
+            name: class_like.name,
+            original_name: class_like.original_name,
+            kind: class_like.kind,
+            flags: class_like.flags,
+            file_id: class_like.span.file_id,
+            is_variant_kind: class_like.is_variant_kind(),
+            counts_short_name: !class_like.flags.is_built_in()
+                || (name.len() > 6 && name[..6].eq_ignore_ascii_case(b"Sharp\\")),
+            exact_names: class_like.exact_names,
+            sharp: (sharp_row != SharpRow::default()).then(|| Box::new(sharp_row)),
         }
     }
 
@@ -953,7 +993,7 @@ impl CodebaseMetadata {
                 })
                 .unwrap_or_default();
             let before = self.class_like_parents.get(&name).map(|parents| parents.direct.clone()).unwrap_or_default();
-            if before == direct {
+            if before.as_slice() == direct.as_slice() {
                 continue;
             }
             for parent in &before {
@@ -969,7 +1009,7 @@ impl CodebaseMetadata {
                 self.direct_classlike_descendants.entry(*parent).or_default().insert(name);
                 changed.insert(*parent);
             }
-            self.class_like_parents.entry(name).or_default().direct = direct;
+            self.class_like_parents.entry(name).or_default().direct = SmallVec::from_slice(&direct);
         }
         self.give_children(&changed);
     }
@@ -993,7 +1033,7 @@ impl CodebaseMetadata {
                 })
                 .unwrap_or_default();
             let before = self.class_like_parents.get(&name).map(|parents| parents.all.clone()).unwrap_or_default();
-            if before == all {
+            if *before == *all {
                 continue;
             }
             for parent in &before {
@@ -1007,7 +1047,7 @@ impl CodebaseMetadata {
             for parent in &all {
                 self.all_class_like_descendants.entry(*parent).or_default().insert(name);
             }
-            self.class_like_parents.entry(name).or_default().all = all;
+            self.class_like_parents.entry(name).or_default().all = all.into_boxed_slice();
         }
         let gone: Vec<Word> =
             self.written_class_likes.iter().copied().filter(|name| !self.class_likes.contains_key(name)).collect();
@@ -2010,7 +2050,7 @@ impl CodebaseMetadata {
     /// family.
     #[must_use]
     pub fn stores_as_value(&self, class: Word) -> bool {
-        self.class_like_row(class).is_some_and(|row| row.stores_as_value)
+        self.class_like_row(class).is_some_and(|row| row.stores_as_value())
     }
 
     /// Whether the class-like `metadata` is a machine that stores as its case's value, for its row.

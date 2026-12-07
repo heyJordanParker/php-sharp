@@ -6,6 +6,7 @@ use mago_hash::HashMap;
 use mago_hash::HashSet;
 use mago_word::ascii_lowercase_word;
 use mago_word::empty_word;
+use smallvec::SmallVec;
 
 use mago_word::StableMap;
 use mago_word::StableSet;
@@ -392,8 +393,11 @@ pub struct SymbolReferences {
 
     /// The parents each class-like inherits from, its direct parent class, its direct parent interfaces and its used
     /// traits, by the class-like, under the logical name of the file that declares it, as population records them.
-    class_like_parents: StableMap<Word, StableMap<Word, Vec<Word>>>,
+    class_like_parents: StableMap<Word, SmallVec<[(Word, ClassLikeParents); 1]>>,
 }
+
+/// The parents one class-like inherits from, which a class-like with at most three holds inline.
+type ClassLikeParents = SmallVec<[Word; 3]>;
 
 /// Each source's targets, as every map of [`SymbolReferences`] holds them: a [`References`]'s sorted lists, or a set.
 type Targets<K, S> = StableMap<K, S>;
@@ -1191,23 +1195,33 @@ impl SymbolReferences {
             self.file_property_read_references.entry(k).or_default().extend(v);
         }
 
-        for (k, v) in other.class_like_parents {
-            self.class_like_parents.entry(k).or_default().extend(v);
+        for (file, classes) in other.class_like_parents {
+            for (class, parents) in classes {
+                self.insert_class_like_parents(file, class, parents);
+            }
         }
     }
 
     /// Forgets the parents each of `classes` inherits from, as a file that declared them changes, so population records
     /// the parents of the class-likes the file declares now.
     pub fn remove_inherits_of_class_likes(&mut self, classes: &[Word]) {
-        for parents in self.class_like_parents.values_mut() {
-            parents.retain(|class, _| !classes.contains(class));
+        for declared in self.class_like_parents.values_mut() {
+            declared.retain(|(class, _)| !classes.contains(class));
         }
-        self.class_like_parents.retain(|_, parents| !parents.is_empty());
+        self.class_like_parents.retain(|_, declared| !declared.is_empty());
     }
 
     /// Records the parents `class`, declared in the file named `file`, inherits from, in place of any it held.
     pub fn add_class_like_parents(&mut self, file: Word, class: Word, parents: Vec<Word>) {
-        self.class_like_parents.entry(file).or_default().insert(class, parents);
+        self.insert_class_like_parents(file, class, SmallVec::from_slice(&parents));
+    }
+
+    fn insert_class_like_parents(&mut self, file: Word, class: Word, parents: ClassLikeParents) {
+        let declared = self.class_like_parents.entry(file).or_default();
+        match declared.iter_mut().find(|(declared_class, _)| *declared_class == class) {
+            Some((_, held)) => *held = parents,
+            None => declared.push((class, parents)),
+        }
     }
 
     /// Visits every recorded reference without materializing a copy of the graph.

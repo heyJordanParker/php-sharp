@@ -543,7 +543,7 @@ pub(crate) fn initial_values(codebase: &CodebaseMetadata) -> Vec<(Word, Word)> {
     codebase
         .class_like_rows()
         .values()
-        .flat_map(|row| row.initial_values.iter().map(|property| (row.name, *property)))
+        .flat_map(|row| row.initial_values().iter().map(|property| (row.name, *property)))
         .collect()
 }
 

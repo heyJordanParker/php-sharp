@@ -964,7 +964,7 @@ impl IncrementalAnalysisService {
             .iter()
             .filter(|(_, row)| row.flags.is_sharp())
             .filter_map(|(name, family)| {
-                let key = family.tag_key.or_else(|| family.stores_as_value.then(mago_word::empty_word))?;
+                let key = family.tag_key().or_else(|| family.stores_as_value().then(mago_word::empty_word))?;
                 let mut variants: Vec<(Option<Word>, Word, Word)> = self
                     .codebase
                     .all_class_like_descendants
@@ -973,7 +973,7 @@ impl IncrementalAnalysisService {
                     .flatten()
                     .filter_map(|descendant| rows.get(descendant))
                     .filter(|variant| variant.flags.is_sharp() && variant.is_variant_kind)
-                    .map(|variant| (variant.variant_name, variant.name, variant.original_name))
+                    .map(|variant| (variant.variant_name(), variant.name, variant.original_name))
                     .collect();
                 variants.sort_by(|(a, a_class, _), (b, b_class, _)| {
                     a.as_ref()
@@ -2325,7 +2325,7 @@ impl IncrementalAnalysisService {
 
             true
         });
-        let programs = rows.values().filter(|row| row.declares_program_entry).map(|row| row.file_id);
+        let programs = rows.values().filter(|row| row.declares_program_entry()).map(|row| row.file_id);
         let built =
             self.codebase.listener_rows().values().map(|listener| listener.span.file_id).chain(programs).collect();
 
