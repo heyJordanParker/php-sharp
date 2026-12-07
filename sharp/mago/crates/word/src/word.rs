@@ -179,7 +179,7 @@ enum Table {
     /// Each `Word` serializes as its index among the distinct words met so far, in the order first met.
     Written { indexes: mago_hash::HashMap<Word, usize>, words: Vec<Word> },
     /// Each `Word` deserializes from its index among these words.
-    Read(Vec<Word>),
+    Read(std::sync::Arc<[Word]>),
 }
 
 #[cfg(feature = "serde")]
@@ -187,27 +187,34 @@ std::thread_local! {
     static TABLE: std::cell::RefCell<Option<Table>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Takes the thread's table down when the closure it serves returns or unwinds.
+/// Puts back the table the thread had before, when the closure it serves returns or unwinds, so a decode that runs
+/// inside an encode, or inside another decode, leaves that one's table in place.
 #[cfg(feature = "serde")]
-struct Installed;
+struct Installed {
+    previous: Option<Option<Table>>,
+}
 
 #[cfg(feature = "serde")]
 impl Installed {
-    fn new(table: Table) -> Installed {
-        TABLE.with_borrow_mut(|installed| *installed = Some(table));
+    fn new(table: Option<Table>) -> Installed {
+        let previous = TABLE.with_borrow_mut(|installed| std::mem::replace(installed, table));
 
-        Installed
+        Installed { previous: Some(previous) }
     }
 
-    fn take(self) -> Option<Table> {
-        TABLE.with_borrow_mut(Option::take)
+    fn take(mut self) -> Option<Table> {
+        let previous = self.previous.take().flatten();
+
+        TABLE.with_borrow_mut(|installed| std::mem::replace(installed, previous))
     }
 }
 
 #[cfg(feature = "serde")]
 impl Drop for Installed {
     fn drop(&mut self) {
-        TABLE.with_borrow_mut(|installed| *installed = None);
+        if let Some(previous) = self.previous.take() {
+            TABLE.with_borrow_mut(|installed| *installed = previous);
+        }
     }
 }
 
@@ -216,7 +223,8 @@ impl Word {
     /// Runs `encode`, in which each `Word` serializes as its index in a table of the distinct words it met, in the
     /// order first met, and returns what `encode` returned with that table. [`Word::with_table`] reads it back.
     pub fn with_indexes<T>(encode: impl FnOnce() -> T) -> (T, Vec<Word>) {
-        let installed = Installed::new(Table::Written { indexes: mago_hash::HashMap::default(), words: Vec::new() });
+        let installed =
+            Installed::new(Some(Table::Written { indexes: mago_hash::HashMap::default(), words: Vec::new() }));
         let value = encode();
         let words = match installed.take() {
             Some(Table::Written { words, .. }) => words,
@@ -228,12 +236,32 @@ impl Word {
 
     /// Runs `decode`, in which each `Word` deserializes from its index in `words`, the table
     /// [`Word::with_indexes`] gave.
-    pub fn with_table<T>(words: Vec<Word>, decode: impl FnOnce() -> T) -> T {
-        let installed = Installed::new(Table::Read(words));
+    pub fn with_table<T>(words: impl Into<std::sync::Arc<[Word]>>, decode: impl FnOnce() -> T) -> T {
+        let installed = Installed::new(Some(Table::Read(words.into())));
         let value = decode();
         drop(installed);
 
         value
+    }
+
+    /// Runs `decode`, in which each `Word` deserializes from its bytes, as no table was installed, and leaves the
+    /// thread's table as it was.
+    pub fn without_table<T>(decode: impl FnOnce() -> T) -> T {
+        let installed = Installed::new(None);
+        let value = decode();
+        drop(installed);
+
+        value
+    }
+
+    /// The table [`Word::with_table`] installed on this thread, which a later decode of what was read under it reads
+    /// again, or none when no table is installed or the thread is encoding.
+    #[must_use]
+    pub fn current_table() -> Option<std::sync::Arc<[Word]>> {
+        TABLE.with_borrow(|installed| match installed {
+            Some(Table::Read(words)) => Some(std::sync::Arc::clone(words)),
+            _ => None,
+        })
     }
 }
 
