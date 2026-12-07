@@ -99,7 +99,7 @@ fn reports_the_duplicate_route_in(issues: &[Value], file: &str) -> bool {
     issues.iter().any(|issue| issue["code"] == "server-proof/duplicate-route" && primary_file(issue) == Some(file))
 }
 
-fn the_scoped_check_is_the_whole_check_filtered(source: &str) {
+fn the_named_check_is_the_whole_check(source: &str) {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
     common::require_php_sdk(repository);
 
@@ -127,13 +127,13 @@ fn the_scoped_check_is_the_whole_check_filtered(source: &str) {
 }
 
 #[test]
-fn a_scoped_check_reports_what_a_whole_check_reports_in_the_named_file() {
-    the_scoped_check_is_the_whole_check_filtered(SOURCE_PATHS);
+fn a_named_check_reports_every_issue_the_whole_check_reports() {
+    the_named_check_is_the_whole_check(SOURCE_PATHS);
 }
 
 #[test]
 fn a_project_with_no_source_paths_is_checked_whole_around_the_named_file() {
-    the_scoped_check_is_the_whole_check_filtered("");
+    the_named_check_is_the_whole_check("");
 }
 
 #[test]

@@ -778,7 +778,6 @@ fn scope_to(
     Ok(scope)
 }
 
-/// Whether `scope`, the paths `mago analyze` names, names `file`, each file's real path resolved for its own check.
 /// `issues`, each one reported outside `scope` without its edits, so `--fix` writes only the named files.
 fn fixes_only_in(scope: &WorkspaceMatcher, database: &Database<'_>, issues: IssueCollection) -> IssueCollection {
     issues
