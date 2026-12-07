@@ -265,6 +265,13 @@ def require_boxes_in_order(event: dict, added: str, kept: str) -> None:
     box = new_boxes[0]
     if not re.match(r"- \[x\] (?:verified|root cause|consistent|design|cheaper|diff )", box):
         return
+    # A verified or root cause box records what a run showed: on 12-07 #2057's `verified:` held a lane's claim and
+    # #2058's `root cause:` an inference, and each design built on them was redone (retros 06:24Z finding 7, 09:25Z
+    # finding 3).
+    if re.match(r"- \[x\] (?:verified|root cause):", box) and re.search(
+            r"\b(?:claims?|claimed|probabl[ey]|likely|presumably|unmeasured|not measured)\b", box, re.IGNORECASE):
+        deny("A `verified:` or `root cause:` box records what your own run showed, never a claim, a likelihood or a "
+             "number still unmeasured. Run the repro or the profile, then write what it printed.")
     command = re.search(r"`([^`]+)`", box)
     if not command:
         deny("This box records a run: write the command you ran, in backticks, and what it printed.")
