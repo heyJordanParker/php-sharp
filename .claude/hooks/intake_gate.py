@@ -162,7 +162,7 @@ def require_one_in_progress(event: dict) -> None:
     for ruling in re.findall(r"^- \[x\] ruling [^(\n]*\([^)\n]*red check[^\n]*", given.get("new_string", "") if tool == "Edit" else after, re.M):
         if ruling not in (given.get("old_string", "") if tool == "Edit" else before) and " log" not in ruling.split("options:")[0]:
             deny("A red check's ruling reads the failed job's log first: name it in `read:` (`gh run view <run> --log-failed`, "
-                 "or the job's log saved in the scratchpad) with the failed test's own line, before naming a cause.")
+                 "or the job's log saved in docs/agents/) with the failed test's own line, before naming a cause.")
     require_whole_repository(given.get("new_string", "") if tool == "Edit" else after,
                              given.get("old_string", "") if tool == "Edit" else before)
     require_ran_reads(event, given.get("new_string", "") if tool == "Edit" else after,
@@ -306,6 +306,15 @@ def main(event: dict) -> None:
     if "/memory/" in path and "/.claude/projects/" in path:
         deny("Nothing goes in memory. Write the rule into the SOP file that governs it (.claude/skills/maintain/*.md), "
              "or the record into intake.md, state.md, log.md or the rulings record, and commit it this turn.")
+        return
+    # A file goes in the repository, its ignored `docs/agents/<YYYYMMDD>-<slug>/` holding a task's probes and
+    # downloads, or the loop's own folder: the language owner, 12-07, "please stop using random garbage folders on my
+    # machine", after 2.5 GB of briefs, probes and downloads piled up in ~/maint-scratch.
+    places = (Path(__file__).resolve().parents[2], INTAKE.parent)
+    if path and not any(Path(path).resolve().is_relative_to(place) for place in places):
+        deny(f"{path} is outside the repository and ~/.claude/orchestrate/php-sharp. Post a brief or comment from "
+             "stdin (`gh issue comment <n> --body-file -`), write a design in proposals/, and put a probe or download "
+             "in docs/agents/<YYYYMMDD>-<slug>/.")
         return
     if path == str(INTAKE):
         require_one_in_progress(event)
