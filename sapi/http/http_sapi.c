@@ -941,8 +941,10 @@ static void keep_classes(void) {
 }
 
 /* Starts the worker's PHP request on the build the server took last: the front controller loaded, and its services
- * built, spec section 27, so no request pays for them. A start whose load or build fails ends the PHP request it
- * started, so the next one starts from nothing. The startup arms PHP's own timer for the limit EG(timeout_seconds)
+ * built, spec section 27, so no request pays for them. The build's request state then ends as each HTTP request's
+ * does, through worker_request_shutdown, as frankenphp_handle_request ends a worker's first request before it handles
+ * one, so the headers its output sent are freed and each request's startup activates a SAPI the last one deactivated.
+ * A start whose load or build fails ends the PHP request it started, so the next one starts from nothing. The startup arms PHP's own timer for the limit EG(timeout_seconds)
  * holds, which is set to 0 before it, so PHP's timer stays off: the heartbeat's http_time_out alone ends a request past
  * request-timeout, which a timer PHP armed would end first, with no 504. request-timeout's seconds go in after the
  * startup, so the error that ends such a request names them. */
@@ -960,6 +962,7 @@ static bool open_request(void) {
   }
   if (opened) {
     keep_classes();
+    worker_request_shutdown();
   }
   return opened;
 }
