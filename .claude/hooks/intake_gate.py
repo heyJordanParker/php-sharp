@@ -54,8 +54,8 @@ def body_of(command: str) -> str:
     except ValueError:
         return text
     for flag, path in zip(words, words[1:]):
-        if flag in ("--body-file", "-F") and Path(path).is_file():
-            text += "\n" + Path(path).read_text(errors="replace")
+        if flag in ("--body-file", "-F") and Path(path).expanduser().is_file():
+            text += "\n" + Path(path).expanduser().read_text(errors="replace")
     return text
 
 

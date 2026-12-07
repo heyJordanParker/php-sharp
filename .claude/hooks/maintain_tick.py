@@ -532,10 +532,16 @@ def retro():
     # over 30 minutes ago needs a `## Retro MM-DD HH:` entry from its start hour or the next. Every retro of the last
     # day is checked, since the 12-05 22:2xZ retro's 10 findings stayed out of intake for 3.8 h while only the newest
     # start was checked, and the 02:3xZ start hid it (retro 12-06 02:3xZ, finding 6).
-    with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/log.md"), encoding="utf-8") as fh:
-        started = re.findall(r"^\s*- (\d\d)-(\d\d) (\d\d):(\d\d)Z retro (?:agent )?started\b", fh.read(), re.MULTILINE)
-    for month, day, hour, minute in (tuple(map(int, stamp)) for stamp in started):
-        at = now.replace(month=month, day=day, hour=hour, minute=minute, second=0, microsecond=0)
+    # The starts come from the maintainer session's own Agent calls, since a start the maintainer had to log by hand
+    # went unlogged or unmatched twice on 12-07: retros 63f10008 (06:24Z) and bfc32e6d (09:25Z) reported and neither
+    # report reached intake (retro 12-07 10:3xZ, finding 1).
+    with open(STATE, encoding="utf-8") as fh:
+        maintainer = re.search(r"^- maintainer: session ([0-9a-f]{8})", fh.read(), re.M)
+    tasks = subprocess.run(["cmod", "sessions", "read", "tasks", maintainer.group(1), "--json"],
+                           capture_output=True, text=True, timeout=30, check=True).stdout
+    starts = [datetime.datetime.fromisoformat(task["openedAt"].replace("Z", "+00:00")) for task in json.loads(tasks)
+              if re.search(r"\bretro\b", task.get("title", ""), re.IGNORECASE)]
+    for at in starts:
         hours = {(at + datetime.timedelta(hours=offset)).strftime("%m-%d %H") for offset in (0, 1)}
         headings = re.findall(r"(?m)^## Retro .*$", intake)
         if 1800 < (now - at).total_seconds() < 86400 and not any(stamp in h for h in headings for stamp in hours):
