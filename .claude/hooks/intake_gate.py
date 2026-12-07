@@ -147,6 +147,12 @@ def require_one_in_progress(event: dict) -> None:
         if behind >= 20:
             deny(f"The ruling stamp {hour}:{tens}x is not now: `date -u` is {now:%H:%M}Z. Read the time from `date -u` "
                  "before you write it.")
+    # A ruling stamped with its exact minutes passed the check above unread, and the dispatch gate, which reads only
+    # `HH:Mx`, then found no ruling: 12-07 10:1xZ, #2057's and #2074's.
+    unread = r"^- \[x\] ruling (?!\d\d:\dx\b).*$"
+    if set(re.findall(unread, given.get("new_string", "") if tool == "Edit" else after, re.MULTILINE)) - set(
+            re.findall(unread, given.get("old_string", "") if tool == "Edit" else before, re.MULTILINE)):
+        deny("Stamp a ruling box `ruling HH:Mx`, the ten minutes it was written in, as `ruling 10:1x`.")
     for clause in misnamed_precedents(given.get("new_string", "") if tool == "Edit" else after):
         if clause not in (given.get("old_string", "") if tool == "Edit" else before):
             deny(precedent_refusal(clause))
