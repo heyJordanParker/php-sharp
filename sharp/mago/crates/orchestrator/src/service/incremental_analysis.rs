@@ -41,9 +41,10 @@ use mago_analyzer::external::FileReads;
 use mago_analyzer::external::Listing;
 use mago_analyzer::external::SessionReads;
 use mago_analyzer::external::StoredCodebaseScanFile;
+use mago_analyzer::external::SymbolRead;
 use mago_analyzer::external::apply_refinements;
 use mago_analyzer::external::change_fingerprint;
-use mago_analyzer::external::symbol_answer;
+use mago_analyzer::external::read_answer;
 use mago_analyzer::is_collection_member;
 use mago_analyzer::plugin::PluginRegistry;
 use mago_analyzer::settings::Settings;
@@ -4092,9 +4093,9 @@ impl IncrementalAnalysisService {
             .map(|listing| (listing, listing.answer(&merged_codebase, &session)))
             .collect();
         let answered_apart = |(listing, answer): (&Listing, &u64)| answers.get(listing) != Some(answer);
-        // Each symbol read records the answer it got too, the symbol as the worker received it, so a read of a class
-        // two signature links from an edit runs nothing again while that class's own written form stays the same.
-        let symbol_answers: HashMap<SymbolIdentifier, u64> = unchanged_file_ids
+        // Each symbol read records the answer it got too, the one value the worker received for its query, so a read of
+        // a class two signature links from an edit runs nothing again while that class's own written form stays the same.
+        let symbol_answers: HashMap<SymbolRead, u64> = unchanged_file_ids
             .iter()
             .filter_map(|file_id| self.file_states.get(file_id))
             .flat_map(|state| {
@@ -4104,10 +4105,9 @@ impl IncrementalAnalysisService {
             .copied()
             .collect::<HashSet<_>>()
             .into_iter()
-            .map(|symbol| (symbol, symbol_answer(symbol, &merged_codebase, &session)))
+            .map(|read| (read, read_answer(read, &merged_codebase, &session)))
             .collect();
-        let symbol_answered_apart =
-            |(symbol, answer): (&SymbolIdentifier, &u64)| symbol_answers.get(symbol) != Some(answer);
+        let symbol_answered_apart = |(read, answer): (&SymbolRead, &u64)| symbol_answers.get(read) != Some(answer);
         // Every file counts the before-analysis hooks' reads as its own, so a change to one runs every file again.
         let extension_read_changed =
             pass_reads.symbols.iter().any(symbol_answered_apart) || pass_reads.listings.iter().any(answered_apart);

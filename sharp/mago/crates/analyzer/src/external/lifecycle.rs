@@ -1937,7 +1937,8 @@ mod tests {
     use mago_word::empty_word;
     use mago_word::word;
 
-    use crate::external::symbol_answer;
+    use crate::external::SymbolRead;
+    use crate::external::read_answer;
 
     use super::AFTER_ANALYSIS_REQUEST;
     use super::AFTER_ANALYSIS_RESPONSE;
@@ -2305,9 +2306,9 @@ mod tests {
         // A class-like read stays as written, for the codebase to key, with the answer of a name the codebase lacks.
         let session = ExternalAnalysisSession::from_files([]);
         let class = |name: &[u8]| {
-            let symbol = (word(name), empty_word());
+            let read = SymbolRead::new(GET_CLASS_LIKES, name);
             FileReads {
-                symbols: StableMap::from_iter([(symbol, symbol_answer(symbol, &CodebaseMetadata::new(), &session))]),
+                symbols: StableMap::from_iter([(read, read_answer(read, &CodebaseMetadata::new(), &session))]),
                 listings: StableMap::default(),
             }
         };

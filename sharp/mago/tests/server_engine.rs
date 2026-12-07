@@ -319,6 +319,39 @@ fn a_hook_that_read_a_class_runs_again_when_the_class_signature_changes_and_not_
 }
 
 #[test]
+fn a_hook_that_read_a_class_runs_again_when_the_class_changes_and_not_for_a_function_of_its_name() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+
+    let mut server = server(
+        repository,
+        database(&[
+            ("src/finder.php", "<?php\n// finds: Foo\n"),
+            ("src/foo_class.php", "<?php\nfinal class Foo {}\n"),
+            ("src/foo_function.php", "<?php\nfunction foo(): int { return 1; }\n"),
+        ]),
+    );
+    let first = server.analyze().expect("initial analysis").issues;
+    assert_eq!(reads(&first, "find"), ["Run 1: `Foo` is found."]);
+
+    let function_file = FileId::new(b"src/foo_function.php");
+    server.database_mut().update(function_file, Cow::Borrowed(b"<?php\nfunction foo(): string { return ''; }\n"));
+    let function = server.analyze_incremental(&[function_file]).expect("analysis after the function changed").issues;
+    assert_eq!(
+        reads(&function, "find"),
+        ["Run 1: `Foo` is found."],
+        "a function of the class's name leaves the read alone"
+    );
+
+    let class_file = FileId::new(b"src/foo_class.php");
+    server
+        .database_mut()
+        .update(class_file, Cow::Borrowed(b"<?php\nfinal class Foo { public function size(): int { return 0; } }\n"));
+    let class = server.analyze_incremental(&[class_file]).expect("analysis after the class changed").issues;
+    assert_eq!(reads(&class, "find"), ["Run 2: `Foo` is found."]);
+}
+
+#[test]
 fn a_hook_that_read_a_method_as_a_function_like_runs_again_when_its_return_type_changes_and_not_for_another_method() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
     common::require_php_sdk(repository);
