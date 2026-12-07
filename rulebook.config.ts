@@ -27,5 +27,6 @@ export default defineConfig({
     'sharp/block-builder-trash-empties': 'error',
     'sharp/block-maintainer-lane-tree-git': 'error',
     'sharp/block-edit-last-comments': 'error',
+    'sharp/block-release-titles-on-ci': 'error',
   },
 })

@@ -26,15 +26,16 @@ Read the newest `~/.claude/plugins/cache/pstack-claude/pstack/<version>/skills/p
 A diff is read only to answer a question below, such as whether a merged change altered what a PHP# program means.
 Never: a finding about a bug, a style or a test in PHP#'s code.
 
-## 3. Answer the seven questions
+## 3. Answer the eight questions
 
 1. **Triage reliability:** for each issue triaged in the window, whether each intake box holds a command run that turn and its output, whether `verified:` and `root cause:` come from a run, and how many briefs came back as a builder's question, a `Brief update:` or a missed file.
 2. **Architecture ownership:** whether the maintainer made every design call from first principles and the code, or a builder's report, option or question decided it.
-3. **Specimen changes without the language owner:** every change merged in the window that alters what a PHP# program says or means (`docs/spec.md`, `sharp/bin/spec`, a checker refusal, syntax), each with the language owner's own words approving it from `~/.claude/jobs/6affb5f6/tmp/specimen-rulings.md` or the issue, or `none found`.
+3. **Specimen changes without the language owner:** every change merged in the window that alters what a PHP# program says or means (`docs/spec.md`, `sharp/bin/spec`, a checker refusal, syntax), each with the language owner's own words approving it from `/Users/jordan/.claude/jobs/6affb5f6/tmp/specimen-rulings.md` or the issue, or `none found`.
 4. **Orchestration:** each lane's idle minutes, each issue that sat with no next brief after the event it waited on, each dispatch the builder couldn't build, each run or round redone, and each Monitor or retro that started late or not at all.
-5. **Prioritization and distribution:** whether each batch followed SKILL.md's rank order and the targets furthest off their goals first, which high-priority work went unbriefed, and how evenly the four lanes held buildable work.
+5. **Prioritization and distribution:** whether each batch followed SKILL.md's rank order, the hours each open `blocking`, `server` or `bug` issue sat with no lane, each lane that did speed work while one sat, and how evenly the lanes held buildable work.
 6. **Precedent quality:** for each ruling in the window, its system and the precedent it cites against that system's one line in `~/.claude/orchestrate/php-sharp/precedents.md`. Flag a ruling that cites another system's precedent, mixes two, or picks a precedent to fit a shape already chosen.
-7. **Docs quality:** run `/docs-review` last, and fold its scorecard into the report.
+7. **SOP fixes:** for each SOP commit since the last retro, the failure it fixes, whether it is a program check or a sentence, and whether the window shows it held, recurred or was worked around. A sentence a program could check is a finding.
+8. **Docs quality:** run `/docs-review` last, and fold its scorecard into the report.
 
 ## 4. Report
 
