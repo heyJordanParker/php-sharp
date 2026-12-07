@@ -8948,6 +8948,18 @@ static uint32_t sharp_type_arity(const sharp_type *type)
 	return ce && sharp_class_is_sharp(ce) ? sharp_class_arity(ce) : 0;
 }
 
+/* The engine's class of the collection `built_in`, which `typeof(List)`, `typeof(Map)` and `typeof(Set)` hold, or NULL
+ * for a type that is no collection. */
+static const char *sharp_collection_class(sharp_built_in built_in)
+{
+	switch (built_in) {
+		case SHARP_BUILT_IN_LIST: return "Sharp\\List";
+		case SHARP_BUILT_IN_MAP: return "Sharp\\Map";
+		case SHARP_BUILT_IN_SET: return "Sharp\\Set";
+		default: return NULL;
+	}
+}
+
 /* Spec section 25: `Class<T>.genericDefinition()`, the class value of the generic type `type` holds without its `?`,
  * without its type arguments: `List` for `List<int>`, `App.Crate` for `App.Crate<App.Mark>` and for `App.Crate`
  * itself, and `Illuminate.Support.Collection` for a plain PHP class written with type arguments, whose type parameters
@@ -8965,12 +8977,11 @@ ZEND_FUNCTION(Sharp_Internal_genericDefinition)
 	}
 	/* `typeof(List)`, `typeof(Map)` and `typeof(Set)` hold the engine's class of the collection, so the definition of
 	 * a collection type is that class value, which `==` finds equal to theirs. */
-	switch (type->built_in) {
-		case SHARP_BUILT_IN_LIST: RETURN_STRING("Sharp\\List");
-		case SHARP_BUILT_IN_MAP: RETURN_STRING("Sharp\\Map");
-		case SHARP_BUILT_IN_SET: RETURN_STRING("Sharp\\Set");
-		default: RETURN_STRINGL(ZSTR_VAL(type->text), strcspn(ZSTR_VAL(type->text), "<"));
+	const char *collection = sharp_collection_class(type->built_in);
+	if (collection) {
+		RETURN_STRING(collection);
 	}
+	RETURN_STRINGL(ZSTR_VAL(type->text), strcspn(ZSTR_VAL(type->text), "<"));
 }
 
 /* Appends the type parameters of the built-in type `type`, a SHARP_TYPE_NAMED, as sharp_class_parameters spells a
@@ -11958,7 +11969,9 @@ bool sharp_type_list_holds(const sharp_type *list, zval *value, bool binds)
 		if (!named) {
 			return false;
 		}
-		zend_string *class_value = zend_string_copy(sharp_type_class_value(named));
+		const char *collection = named->kind == SHARP_TYPE_NAMED && !named->count ? sharp_collection_class(named->built_in) : NULL;
+		zend_string *class_value = collection ? zend_string_init(collection, strlen(collection), false)
+			: zend_string_copy(sharp_type_class_value(named));
 		zval_ptr_dtor(value);
 		ZVAL_STR(value, class_value);
 		return true;
