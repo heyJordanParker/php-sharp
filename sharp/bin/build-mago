@@ -634,7 +634,9 @@ messages_to_file() {
 # compiled from source on every CI run, 391 compiles and 65 build-script runs, 234.0 of a clean test-run build's
 # 1,023.5 CPU-seconds on the Studio (#2041, #1802). It takes the mode's profile folder and a cargo build of
 # the mode's profile, features and targets, since cargo test has no --keep-going, so the package holds exactly the
-# third-party units that mode's build reads. The package's name
+# third-party units that mode's build reads. It takes none of the arguments build-mago passes on to cargo, so every
+# build of one mode installs one package, whatever it passes, as --timings or --quiet: the package holds the mode's
+# whole graph, and a target selection such as --test syntax builds a subset of those units. The package's name
 # holds a hash of what their build reads beside their sources, that command, each workspace manifest, Cargo.lock,
 # rust-toolchain.toml, each cargo configuration file cargo reads from the folder it runs in and from CARGO_HOME, and
 # RUSTFLAGS, and the platform, with the macOS it targets on a Mac and the system it was built on on Linux. A run that
@@ -770,17 +772,17 @@ case $mode in
     # build compiles every target a clippy of --all-targets reaches. mago-allocator's rayon and mago-prelude's build are
     # the gated features whose code the tests leave off, so it turns them on. mago's dhat-heap swaps the allocator, and
     # no CI build turns it on.
-    third_party_crates debug build --workspace --all-targets --features mago-allocator/rayon,mago-prelude/build "$@"
+    third_party_crates debug build --workspace --all-targets --features mago-allocator/rayon,mago-prelude/build
     RUSTC_WORKSPACE_WRAPPER="$(dirname "$cargo")/clippy-driver" CARGO_BUILD_WARNINGS=deny \
       cargo_in_target test --workspace --no-run --features mago-allocator/rayon,mago-prelude/build "$@" \
       > "$messages.part.$$"
     ;;
   bin)
-    third_party_crates debug build --workspace --test suite "$@"
+    third_party_crates debug build --workspace --test suite
     cargo_in_target test --workspace --no-run --test suite "$@" > "$messages.part.$$"
     ;;
   test-run)
-    third_party_crates test-run build --profile test-run --bin mago "$@"
+    third_party_crates test-run build --profile test-run --bin mago
     cargo_in_target build --profile test-run --bin mago "$@" > "$messages.part.$$"
     ;;
   profiling)
