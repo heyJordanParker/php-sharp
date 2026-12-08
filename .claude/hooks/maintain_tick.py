@@ -656,14 +656,19 @@ def report(measured=None, lane_rows=None):
     if drafts and failed:
         box = f"RELEASE BLOCKED: {', '.join(drafts)} drafts, release run {failed[0]} failed"
     studio = studio_gb()
-    block = [f"Disk  {free_gb()} GB free here, {studio if studio is not None else 'unknown'} GB on the Studio", "", "Progress"]
+    block = [f"Disk  {free_gb()} GB free here, {studio if studio is not None else 'unknown'} GB on the Studio"]
+    # The bars print as the reply's own lines, each a `<progress>` the reply draws, never inside the code block, where
+    # they showed as text (the language owner, 12-08: "why the fuck is are the bars aren't printed normally in a
+    # MESSAGE?").
+    progress = []
     for line in lines:
-        found = re.match(r"\s+(ALL|\S+) (\[[^\]]+\])\s+(.*)", line)
+        found = re.match(r"\s+(ALL|\S+) \[([█░]+)\]\s+(.*)", line)
         if found and not line.strip().startswith("#"):
             label = "All issues" if found.group(1) == "ALL" else found.group(1)
-            note = re.sub(r"(\d+) of (\d+) issues closed, ETA", r"\1 of \2 closed, done by", found.group(3))
-            note = re.sub(r"\b1 issues", "1 issue", note)
-            block.append(f"  {label:<11} {found.group(2)}  {note}")
+            note = re.sub(r"(\d+) of (\d+) issues closed", r"\1 of \2 closed", found.group(3))
+            note = re.sub(r"\b1 issues", "1 issue", note.replace(", ETA ", ", done by "))
+            share = found.group(2).count("█") * 2
+            progress.append(f"**{label}** <progress value=\"{share}\" max=\"100\"></progress> {share}%: {note}")
     start = next(i for i, line in enumerate(lines) if line.startswith("TARGETS"))
     # Each target's value 24 hours ago, from the TREND lines, so a target that rose shows beside its number.
     trend = {m.group(1): (m.group(2), m.group(3)) for m in
@@ -741,11 +746,12 @@ def report(measured=None, lane_rows=None):
     block = [f"REPORT PRINTS A REFERENCE, FIX maintain_tick.py: {line}" for line in references] + block
     # A discussion the language owner asked to be reminded of heads every report until he replies (12-05): each
     # `- waiting: <what>` line of state.md, which the maintainer deletes once he has answered.
+    # Each waiting item is the reply's own first lines, outside every code block, so it reads first in every reply.
     waiting = re.findall(r"^- waiting: (.+)$", open(STATE, encoding="utf-8").read(), re.M)
-    block = [f"Waiting on you: {item}" for item in waiting] + ([""] if waiting else []) + block
+    asks = [f"**Waiting on you:** {item}" for item in waiting]
     width = len(box) + 2
-    return "\n".join(["```text", "╔" + "═" * width + "╗", f"║ {box} ║", "╚" + "═" * width + "╝", "```", "",
-                      "```text", *block, "", "Now   ", "Next  ", "```"])
+    return "\n\n".join([*asks, "\n".join(["```text", "╔" + "═" * width + "╗", f"║ {box} ║", "╚" + "═" * width + "╝", "```"]),
+                        *progress, "\n".join(["```text", *block, "", "Now   ", "Next  ", "```"])])
 
 
 def status(event, hook, prompt):
