@@ -824,7 +824,9 @@ def require_ran_brief(issue: str, text: str) -> None:
     # `trace grep`, and only the first command was read.
     ran = " ".join(span for span in re.findall(r"`([^`\n]+)`", newest[newest.index("ran: `"):])
                    if not span.startswith("trace "))
-    for tool in ("speed.php", "cachegrind", "callgrind", "dhat", "sharp/docker/run"):
+    # A profiler is a tool the image may lack: on 12-08 #1935 part 6 asked for `perf record` in the php-sharp-linux image,
+    # which has no perf, and its steps 2 and 3 came back blocked.
+    for tool in ("speed.php", "cachegrind", "callgrind", "dhat", "sharp/docker/run", "perf record", "perf stat", "samply"):
         if tool in text and tool not in ran:
             deny(f"#{issue}'s post asks for a run of `{tool}`, and its newest ruling's `ran:` never ran it. Run the "
                  "count the brief asks for, on the machine and in the image it names, then write that run as `ran:`.")
