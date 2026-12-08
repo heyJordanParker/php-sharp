@@ -333,6 +333,20 @@ def lanes():
         if kind != "php-sharp-builder":
             stalled.append(f"{lane} runs {kind}, not php-sharp-builder")
     stalled += [f"{' and '.join(held)} both hold {path}" for path, held in owners.items() if len(held) > 1]
+    # state.md holds three lane lines, each `open:` naming only open pull requests: on 12-07 four slips fired SPLIT and
+    # the laws line's `open:` still named PR #2088 after it merged (retro 18:4xZ, finding 9).
+    builders = [line for line in lines if re.search(r"\bagent \w+ php-sharp-builder\b", line)]
+    if len(builders) < 3:
+        stalled.append(f"state.md holds {len(builders)} lane lines, not 3: write each lane's line back")
+    named = {number for line in builders for field in re.findall(r"\| open: ([^|]*)", line)
+             for number in re.findall(r"PR #(\d+)", field)}
+    if named:
+        still = subprocess.run(["gh", "pr", "list", "--repo", "heyJordanParker/php-sharp", "--state", "open", "--limit",
+                                "100", "--json", "number", "--jq", ".[].number"],
+                               capture_output=True, text=True, timeout=30).stdout.split()
+        if still:
+            stalled += [f"state.md's open: names PR #{number}, which is no longer open: move it to log.md"
+                        for number in sorted(named - set(still))]
     # Each tick updates state.md (SKILL.md 1.8), and a tick comes every 30 minutes: on 11-30 it went unwritten from
     # 15:41Z to 18:4xZ through six ticks while four issues were filed and briefed (retro, 18:3xZ).
     unchanged = int((time.time() - os.path.getmtime(STATE)) // 60)
@@ -802,10 +816,33 @@ def main():
             for lane, what in re.findall(r"(\w+) has no (builder|work|next batch briefed)", stalled)]
         # A turn doesn't end while a blocking, server or bug issue has no builder (retro 10:3xZ, finding 1).
         held = unowned()
+        # Nor while the maintainer's process files differ from master's with no sop/ pull request carrying them: each lane
+        # works from origin/master, and from 12-06 01:23Z to 12-08 the SOP commits stayed on this checkout, so the 12-07
+        # rule to count speed in sharp/docker's image never reached a builder (retros 12-07 02:3xZ finding 3, 15:2xZ
+        # finding 2).
+        repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        subprocess.run(["git", "-C", repo, "fetch", "-q", "origin", "master"], capture_output=True, timeout=60)
+        drift = subprocess.run(["git", "-C", repo, "diff", "--name-only", "origin/master", "HEAD", "--", ".claude",
+                                "rulebook.config.ts"], capture_output=True, text=True, timeout=30).stdout.split()
+        carried = subprocess.run(["gh", "pr", "list", "--repo", "heyJordanParker/php-sharp", "--state", "open", "--search",
+                                  "head:sop/", "--json", "number", "--jq", "length"],
+                                 capture_output=True, text=True, timeout=60).stdout.strip()
+        if drift and carried == "0":
+            held = (f"SOP NOT LANDED: {len(drift)} process files differ from origin/master ({', '.join(drift[:4])}) and no "
+                    "sop/ pull request carries them. Open one from worktrees/maintainer-1683, branched from origin/master, "
+                    "with auto-merge on, so every builder reads them.\n" + held)
         # Nor while a retro's finding sits open past two ticks: printed as ACT FIRST lines and never held, 180 boxes sat
         # unworked across 30 retros from 12-02 to 12-07 (retro 18:4xZ, finding 1).
         with open(os.path.expanduser("~/.claude/orchestrate/php-sharp/intake.md"), encoding="utf-8") as fh:
             entries = re.split(r"(?m)^(?=## )", fh.read())
+        # Nor while a consumer's report sits unfiled: the migrator's request of 07:24Z on 12-07 sat with every box open for
+        # 3.2 h while two lanes built speed work (retro 10:3xZ, finding 9).
+        for entry in entries:
+            source = re.search(r"(?m)^source: (.*)$", entry)
+            if (source and re.search(r"\bmigrator|\bconsumer", source.group(1), re.I)
+                    and re.search(r"(?m)^- \[ \] issue:", entry) and not re.search(r"(?m)^- \[x\] outcome:", entry)):
+                held = (f"CONSUMER, ACT FIRST: `{entry.split(chr(10), 1)[0][3:70]}` is a consumer's report with no issue: "
+                        "file and triage it before speed work.\n" + held)
         now = datetime.datetime.now(datetime.timezone.utc)
         for entry in entries:
             stamp = re.match(r"## Retro (\d\d)-(\d\d) (\d\d):(\d)", entry)
@@ -910,7 +947,7 @@ def main():
 
 
 # Every file of the maintain Skill, in the order a tick follows them.
-SOP_FILES = ("SKILL.md", "TRIAGE.md", "PROPOSE.md", "AGENT-BRIEF.md", "SHIP.md")
+SOP_FILES = ("SKILL.md", "BUILDERS.md", "TRIAGE.md", "PROPOSE.md", "SYNTAX-PROPOSAL.md", "AGENT-BRIEF.md", "SHIP.md")
 # Claude Code swaps a hook string over 10,000 characters for a file path and a 2,000-character preview, so the SOP goes
 # in as parts under that size, one hook command each, and settings.json runs SOP_PARTS of them on each event.
 PART_LIMIT = 9_000
