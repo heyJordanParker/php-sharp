@@ -916,9 +916,11 @@ def check(event: dict, verb: str, issue: str | None, text: str) -> None:
     require_experiments_searched(issue, entry)
     # SPEED gates every count `benchmark/speed.php` takes, Lean's heartbeats among them, so a speed brief that changes the
     # compiler, the laws or the engine is judged by all of them: on 12-07 #2023's brief named instructions alone, and SPEED
-    # failed its pull request on +9 to +25 thousand heartbeats (retro 02:3xZ, finding 1).
-    if ("## Agent Brief" in text and entry.startswith("Speed:") and re.search(r"`(?:sharp/mago|ext/sharp|Zend|sapi)/", text)
-            and "benchmark/speed.php" not in text):
+    # failed its pull request on +9 to +25 thousand heartbeats (retro 02:3xZ, finding 1). A test file is no code SPEED
+    # measures: on 12-08 #2095's cut 6, which only deletes tests of two crates, was refused for naming no count.
+    measured = [path for path in re.findall(r"`((?:sharp/mago|ext/sharp|Zend|sapi)/[^`\s]*)`", text)
+                if "/tests/" not in path and not path.endswith(".phpt")]
+    if "## Agent Brief" in text and entry.startswith("Speed:") and measured and "benchmark/speed.php" not in text:
         deny(f"#{issue}'s brief changes code SPEED measures and names no `benchmark/speed.php` criterion. Add one comparing "
              "every count it prints, before and after, as SPEED does (AGENT-BRIEF.md, a speed criterion).")
     require_newest_release(issue, lines)
