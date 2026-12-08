@@ -947,7 +947,7 @@ def main():
 
 
 # Every file of the maintain Skill, in the order a tick follows them.
-SOP_FILES = ("SKILL.md", "TRIAGE.md", "PROPOSE.md", "AGENT-BRIEF.md", "SHIP.md")
+SOP_FILES = ("SKILL.md", "BUILDERS.md", "TRIAGE.md", "PROPOSE.md", "SYNTAX-PROPOSAL.md", "AGENT-BRIEF.md", "SHIP.md")
 # Claude Code swaps a hook string over 10,000 characters for a file path and a 2,000-character preview, so the SOP goes
 # in as parts under that size, one hook command each, and settings.json runs SOP_PARTS of them on each event.
 PART_LIMIT = 9_000
