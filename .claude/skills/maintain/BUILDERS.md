@@ -24,7 +24,7 @@ At most 3 builders run at once, subagents included, and the retro agent beside t
 ### Run a process retro every 4 hours, and triage what it finds
 Each `Maintainer retro` starts one `Agent` (`model: "opus"`) the turn its cron fires, whose prompt is `/process-retro` and the window. Each finding enters intake and is fixed that turn; one whose SOP sentence exists closes only when why it was ignored is fixed, as a program check where one can catch it.
 ### Dispatch `/implement #<issue>@<its newest comment's HH:MM> …` once per batch, and nothing else
-The batch is every ready issue in the lane in rank order, a red check its own commit caused first; a `blocking` issue goes alone when briefed. A lane's next batch is briefed before its current one returns, so its report gets a dispatch that turn. Read each issue's thread first: no dispatch breaks its rulings. A correction is a `Brief update:`, then the same dispatch. Check a builder's question with your own command; the answer is your design.
+The batch is every ready issue in the lane in rank order, a red check its own commit caused first; a `blocking` issue goes alone when briefed. A lane building an Agent Brief has its next batch briefed before it returns, so its report gets a dispatch that turn; a lane on research gets its next brief from its results, the turn they arrive. Read each issue's thread first: no dispatch breaks its rulings. A correction is a `Brief update:`, then the same dispatch. Check a builder's question with your own command; the answer is your design.
 Never: a message that carries instructions, rulings or context. A change to how builders work goes into `.claude/skills/implement/SKILL.md`, then the dispatch.
 
 ## 2. Verify what a builder returns
