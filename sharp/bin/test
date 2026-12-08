@@ -761,7 +761,7 @@ if $mago; then
   # Adds the units of the slice'th of count slices of the tests, each binary's tests the binaries that weigh most
   # first, as the part that runs that slice alone.
   add_workspace_slice() {
-    local slice=$1 count=$2 test
+    local slice=$1 count=$2 test b name
     local -A chosen=()
     while IFS= read -r test; do
       chosen[$test]=1
