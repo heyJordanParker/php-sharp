@@ -3,9 +3,14 @@ name = "php-http"
 version = "0.0.0"
 edition = "2024"
 publish = false
-description = "Serves a PHP# app over HTTP/1.1 from inside the engine's process, one PHP request per worker thread."
+description = "Serves a PHP# app over HTTP/1.1, and HTTP/2 over TLS, from inside the engine's process, one PHP request per worker thread."
 
 [dependencies]
+# The byte buffers h2 sends and receives its frames' data in.
+bytes = "1"
+# HTTP/2 over TLS, which a connection serves when its client's ALPN offers `h2`: the frames, the streams' flow control and
+# the connection's GOAWAY, with each request's own head and body the same `respond` runs.
+h2 = "0.4"
 # The status codes and their reasons a response's head writes.
 http = "1"
 # The HTTP/1.1 request parser hyper uses, which the connection loop runs itself.
@@ -19,9 +24,12 @@ rustls = { version = "0.23.46", default-features = false, features = ["ring", "s
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 socket2 = "0.6"
+# The TLS handshake of each HTTPS connection, whose ALPN choice sends it to HTTP/2 or, with its session and its socket,
+# to the HTTP/1.1 loop. It is also the tests' HTTP/2 client over TLS.
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 # sync for the Notify that ends the accept loop on a stop signal, and time for each read's and write's deadline and
-# for the read of the build a second.
-tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time"] }
+# for the read of the build a second. io-util is what h2 and tokio-rustls read and write a stream through.
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "io-util"] }
 # The engine's ext/sharp calls Rust functions this rlib holds, so the binary links one Rust standard library, its own,
 # as mago-engine links it, where the libsharp.a a static libphp.a holds would bring a second.
 sharp = { path = "../../ext/sharp" }
