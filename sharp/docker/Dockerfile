@@ -97,5 +97,12 @@ RUN "$ELAN_HOME"/toolchains/*/bin/lake --version \
 
 # rustc links aarch64-unknown-linux-gnu through cc and GNU ld.bfd, and x86_64-unknown-linux-gnu through its own rust-lld,
 # so the arm64 build links with that lld too, through the toolchain's gcc-ld wrapper: the mago bin's link took 24.7 s
-# with ld.bfd and 2.4 s with lld, medians of 3 rounds (#1612, #1669).
-ENV CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-Clink-arg=-B$RUSTUP_HOME/toolchains/$RUST_TOOLCHAIN-aarch64-unknown-linux-gnu/lib/rustlib/aarch64-unknown-linux-gnu/bin/gcc-ld -Clink-arg=-fuse-ld=lld"
+# with ld.bfd and 2.4 s with lld, medians of 3 rounds (#1612, #1669). Cargo takes a target's rustflags from one source
+# only, and the CARGO_TARGET_<triple>_RUSTFLAGS variable comes before every config file's, so a variable here left out the
+# rpath sharp/docker/run's config names. Each part of the link is a Cargo config file's instead, which Cargo joins as one
+# array: this file for the folder /, which every build under /src reads, and the run's for its target.
+RUN if [ "$(uname -m)" = aarch64 ]; then \
+      mkdir -p /.cargo \
+      && printf '[target.aarch64-unknown-linux-gnu]\nrustflags = ["-Clink-arg=-B%s/toolchains/%s-aarch64-unknown-linux-gnu/lib/rustlib/aarch64-unknown-linux-gnu/bin/gcc-ld", "-Clink-arg=-fuse-ld=lld"]\n' \
+        "$RUSTUP_HOME" "$RUST_TOOLCHAIN" > /.cargo/config.toml; \
+    fi

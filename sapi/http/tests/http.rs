@@ -10,6 +10,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+use bytes::Bytes;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
 
@@ -760,30 +761,105 @@ const KEY: &str = include_str!("fixtures/site.key");
 /// A project whose front controller's `main` runs `statement`, served over HTTPS with the test certificate, which its
 /// `[server.certificate]` names by paths relative to the project.
 fn https_project(name: &str, statement: &str) -> Project {
+    https_project_with(name, statement, "")
+}
+
+/// https_project with `limits`, keys of mago.toml's `[server]` table, set beside its certificate.
+fn https_project_with(name: &str, statement: &str, limits: &str) -> Project {
     let project = project_running(
         name,
         statement,
-        "[server.certificate]\npath = \"certs/site.pem\"\nkey-path = \"certs/site.key\"\n",
+        &format!("{limits}\n[server.certificate]\npath = \"certs/site.pem\"\nkey-path = \"certs/site.key\"\n"),
     );
     project.write("certs/site.pem", CERTIFICATE);
     project.write("certs/site.key", KEY);
     project
 }
 
-/// A TLS connection to `server` that trusts the test certificate alone, for 127.0.0.1.
-fn tls_connection(server: &Server) -> rustls::StreamOwned<rustls::ClientConnection, TcpStream> {
+/// A TLS client configuration that trusts the test certificate alone and offers `protocols` by ALPN.
+fn tls_client_config(protocols: &[&[u8]]) -> Arc<rustls::ClientConfig> {
     let mut roots = rustls::RootCertStore::empty();
     for certificate in CertificateDer::pem_slice_iter(CERTIFICATE.as_bytes()) {
         roots.add(certificate.expect("the test certificate")).expect("the test certificate is trusted");
     }
-    let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+    let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
         .with_safe_default_protocol_versions()
         .expect("TLS 1.2 and 1.3")
         .with_root_certificates(roots)
         .with_no_client_auth();
+    config.alpn_protocols = protocols.iter().map(|protocol| protocol.to_vec()).collect();
+    Arc::new(config)
+}
+
+/// A TLS connection to `server` that trusts the test certificate alone, for 127.0.0.1, and offers HTTP/1.1 alone.
+fn tls_connection(server: &Server) -> rustls::StreamOwned<rustls::ClientConnection, TcpStream> {
     let name = ServerName::try_from("127.0.0.1").expect("an IP address");
-    let client = rustls::ClientConnection::new(Arc::new(config), name).expect("a TLS client");
+    let client = rustls::ClientConnection::new(tls_client_config(&[b"http/1.1"]), name).expect("a TLS client");
     rustls::StreamOwned::new(client, server.connection())
+}
+
+fn http2_runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime")
+}
+
+/// An HTTP/2 connection over TLS to `server`, which offers ALPN `h2` then `http/1.1` and trusts the test certificate
+/// alone, once php-http has chosen `h2`: the client that sends requests, and the connection, which runs its frames and
+/// ends with the server's GOAWAY.
+async fn http2_connect(
+    server: &Server,
+) -> (h2::client::SendRequest<Bytes>, h2::client::Connection<tokio_rustls::client::TlsStream<tokio::net::TcpStream>>) {
+    let stream = tokio::net::TcpStream::connect(&server.address).await.expect("php-http accepts the connection");
+    let name = ServerName::try_from("127.0.0.1").expect("an IP address");
+    let connector = tokio_rustls::TlsConnector::from(tls_client_config(&[b"h2", b"http/1.1"]));
+    let tls = connector.connect(name, stream).await.expect("the TLS handshake completes");
+    assert_eq!(tls.get_ref().1.alpn_protocol(), Some(&b"h2"[..]), "php-http chose h2 by ALPN");
+    h2::client::handshake(tls).await.expect("the HTTP/2 handshake completes")
+}
+
+/// An HTTP/2 client over TLS to `server`, whose connection runs on its own task.
+async fn http2_client(server: &Server) -> h2::client::SendRequest<Bytes> {
+    let (client, connection) = http2_connect(server).await;
+    tokio::spawn(connection);
+    client
+}
+
+/// One request on an HTTP/2 `client`, its `body` sent in the frames the stream's window grants, and its response once
+/// its head arrives. A body the server stopped reading, as it does after a refusal, is sent no further.
+async fn http2_send(
+    client: &h2::client::SendRequest<Bytes>,
+    method: &str,
+    target: &str,
+    body: &[u8],
+) -> http::Response<h2::RecvStream> {
+    let mut builder = http::Request::builder().method(method).uri(format!("https://localhost{target}"));
+    if !body.is_empty() {
+        builder = builder.header("content-length", body.len());
+    }
+    let request = builder.body(()).expect("a request");
+    let mut ready = client.clone().ready().await.expect("the connection takes a stream");
+    let (response, mut stream) = ready.send_request(request, body.is_empty()).expect("the request is sent");
+    let mut remaining = Bytes::copy_from_slice(body);
+    while !remaining.is_empty() {
+        stream.reserve_capacity(remaining.len());
+        let Some(Ok(granted)) = std::future::poll_fn(|context| stream.poll_capacity(context)).await else { break };
+        let chunk = remaining.split_to(granted.min(remaining.len()));
+        if stream.send_data(chunk, remaining.is_empty()).is_err() {
+            break;
+        }
+    }
+    response.await.expect("a response")
+}
+
+/// What a response's body holds, read to its end, each frame's window released once read.
+async fn http2_body(response: http::Response<h2::RecvStream>) -> Vec<u8> {
+    let mut body = response.into_body();
+    let mut bytes = Vec::new();
+    while let Some(data) = body.data().await {
+        let data = data.expect("a data frame");
+        body.flow_control().release_capacity(data.len()).expect("the window is released");
+        bytes.extend_from_slice(&data);
+    }
+    bytes
 }
 
 #[test]
@@ -891,6 +967,137 @@ fn a_large_response_over_https_arrives_whole() {
 
     assert_eq!(reply.status, 200);
     assert!(reply.body == "0123456789".repeat(1_000_000), "a body of {} bytes", reply.body.len());
+}
+
+#[test]
+fn a_client_offering_h2_over_tls_gets_http2() {
+    let project = https_project("h2", "context.response.write(\"Hello\");");
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+
+    let (status, version, body) = http2_runtime().block_on(async {
+        let response = http2_send(&http2_client(&server).await, "GET", "/", &[]).await;
+        let (status, version) = (response.status().as_u16(), response.version());
+        (status, version, http2_body(response).await)
+    });
+
+    assert_eq!((status, version, body.as_slice()), (200, http::Version::HTTP_2, &b"Hello"[..]));
+}
+
+#[test]
+fn two_streams_on_one_connection_each_get_their_own_response() {
+    let project = https_project("h2-streams", "context.response.write(context.request.url);");
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+
+    let bodies = http2_runtime().block_on(async {
+        let client = http2_client(&server).await;
+        let streams = ["/first", "/second"].map(|target| {
+            let client = client.clone();
+            tokio::spawn(async move { http2_body(http2_send(&client, "GET", target, &[]).await).await })
+        });
+        let mut bodies = Vec::new();
+        for stream in streams {
+            bodies.push(String::from_utf8(stream.await.expect("the stream's task")).expect("a UTF-8 body"));
+        }
+        bodies
+    });
+
+    assert_eq!(bodies, ["https://localhost/first", "https://localhost/second"]);
+}
+
+#[test]
+fn a_request_body_past_the_stream_window_arrives_whole() {
+    let project = https_project_with(
+        "h2-body",
+        "context.response.write(context.request.body?.toText() ?? \"-\");",
+        "max-request-body-size = 3000000\n",
+    );
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+    let body = "0123456789abcdef".repeat(2 * 1024 * 1024 / 16);
+
+    let (whole, refused) = http2_runtime().block_on(async {
+        let client = http2_client(&server).await;
+        let whole = http2_send(&client, "POST", "/", body.as_bytes()).await;
+        let whole = (whole.status().as_u16(), http2_body(whole).await);
+        let refused = http2_send(&client, "POST", "/", &vec![b'a'; 3_000_001]).await;
+        (whole, refused.status().as_u16())
+    });
+
+    assert_eq!(whole.0, 200);
+    assert!(whole.1 == body.as_bytes(), "a body of {} bytes", whole.1.len());
+    assert_eq!(refused, 413);
+}
+
+/// The front controller writes "first\n", flushes, sleeps 1 s and writes "second\n": the flushed text arrives in a frame
+/// that doesn't end the stream, and the rest follows.
+#[test]
+fn a_flushed_response_streams_on_http2() {
+    let php = "namespace App;\n\nimport Sharp.Interop.Import;\n\ninternal static class Php\n{\n    \
+               [Import(\"sleep\")]\n    internal static int sleep(int seconds);\n}\n";
+    let index = "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Index\n{\n    \
+                 public void main(HttpContext context)\n    {\n        context.response.write(\"first\\n\");\n        \
+                 context.response.flush();\n        Php.sleep(1);\n        context.response.write(\"second\\n\");\n    }\n}\n";
+    let project = Project::new("h2-flush", &[("app/Php.sharp", php), ("app/Index.sharp", index)]);
+    project.write(
+        "mago.toml",
+        "[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[server.certificate]\npath = \"certs/site.pem\"\n\
+         key-path = \"certs/site.key\"\n",
+    );
+    project.write("certs/site.pem", CERTIFICATE);
+    project.write("certs/site.key", KEY);
+    project.compile();
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+
+    let (first, first_ended, rest) = http2_runtime().block_on(async {
+        let response = http2_send(&http2_client(&server).await, "GET", "/", &[]).await;
+        let mut body = response.into_body();
+        let first = body.data().await.expect("a first frame").expect("a data frame");
+        let first_ended = body.is_end_stream();
+        let mut rest = Vec::new();
+        while let Some(data) = body.data().await {
+            rest.extend_from_slice(&data.expect("a data frame"));
+        }
+        (first, first_ended, rest)
+    });
+
+    assert_eq!((&first[..], first_ended, rest.as_slice()), (&b"first\n"[..], false, &b"second\n"[..]));
+}
+
+/// Kestrel's `MinRequestBodyDataRate` on HTTP/2: a stream whose body arrives at 1 byte a second, below 240 bytes a
+/// second once the 5 s grace is past, ends the connection by a GOAWAY with `INTERNAL_ERROR`, where it would stay open.
+/// Each second the client waits for the connection to end, and sends its next byte when it hasn't.
+#[test]
+fn an_http2_body_slower_than_the_minimum_rate_ends_the_connection() {
+    let project = https_project("h2-slow-body", "context.response.write(\"Hello\");");
+    let server = Server::serving(&project.root.join("app/Index.sharp"), &[]);
+
+    let ended = http2_runtime().block_on(async {
+        let (client, connection) = http2_connect(&server).await;
+        let mut connection = tokio::spawn(connection);
+        let request = http::Request::builder()
+            .method("POST")
+            .uri("https://localhost/")
+            .header("content-length", 1000)
+            .body(())
+            .expect("a request");
+        let mut ready = client.ready().await.expect("the connection takes a stream");
+        let (_response, mut stream) = ready.send_request(request, false).expect("the request is sent");
+        let limit = Instant::now() + Duration::from_secs(5 + 2);
+        loop {
+            stream.reserve_capacity(1);
+            let granted = std::future::poll_fn(|context| stream.poll_capacity(context)).await;
+            let sent = matches!(granted, Some(Ok(_))) && stream.send_data(Bytes::from_static(b"a"), false).is_ok();
+            if let Ok(joined) = tokio::time::timeout(Duration::from_secs(1), &mut connection).await {
+                break Some(joined.expect("the connection's task"));
+            }
+            if !sent || Instant::now() >= limit {
+                break None;
+            }
+        }
+    });
+
+    let ended = ended.expect("the connection ends within the grace and 2 s, with a byte a second sent");
+    let error = ended.expect_err("the connection ends with the server's GOAWAY");
+    assert!(error.is_go_away() && error.reason() == Some(h2::Reason::INTERNAL_ERROR), "{error}");
 }
 
 #[test]
@@ -1173,6 +1380,22 @@ fn the_response_has_the_status_headers_and_body_the_request_set() {
     assert_eq!(made.body, "made");
     assert_eq!(coded.status, 500, "a status outside 100 to 999 gives 500");
     assert_eq!(coded.body, "coded");
+}
+
+#[test]
+fn a_worker_s_first_response_carries_only_the_content_type_its_handler_set() {
+    let server = Server::start();
+
+    let reply = server.get("/?do=json", &[]);
+
+    let types: Vec<&str> = reply
+        .headers
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        .map(|(_, value)| value.as_str())
+        .collect();
+    assert_eq!(types, ["application/json"]);
+    assert_eq!(reply.body, "{\"id\":7}");
 }
 
 /// Each way a request ends early ends only that request: the next request on the same connection, which the same

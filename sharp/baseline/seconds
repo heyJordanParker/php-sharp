@@ -87,7 +87,6 @@
 12	sharp/mago/tests/laws.rs::a_law_follows_an_enum_s_case_a_move_copies_through_a_test_that_names_one_case
 12	sharp/mago/tests/laws.rs::compile_proves_a_law_over_map_filter_and_count
 12	sharp/mago/tests/main.rs::compile::a_later_run_rewrites_the_hosts_folder_only_once_the_hosts_reading_it_are_done
-12	sharp/mago/tests/main.rs::sharp::compile_accepts_a_project_call_of_an_extern_method_its_library_package_compiled
 11	sharp/mago/tests/laws.rs::a_claim_true_only_because_its_own_arithmetic_overflows_is_not_proven
 11	sharp/mago/tests/laws.rs::a_false_law_over_a_chain_of_tests_on_one_value_is_not_proven
 11	sharp/mago/tests/laws.rs::a_false_law_over_a_nullable_field_a_move_copies_is_not_proven
@@ -117,7 +116,6 @@
 9	sharp/mago/tests/laws.rs::compile_proves_a_law_over_an_is_test
 9	sharp/mago/tests/laws.rs::compile_proves_a_law_over_mutual_recursion
 9	sharp/mago/tests/main.rs::compile::a_host_that_constructs_a_standard_library_class_starts_on_a_clean_tree_and_the_next_compile_writes_nothing
-9	sharp/mago/tests/main.rs::sharp::analyze_types_the_parse_calls_of_the_standard_library_from_the_vendored_package
 8	sharp/mago/crates/sharp-lean/src/lib.rs::runner::tests::a_module_that_lost_an_import_is_rejected_alone_and_beside_the_module_it_needs
 8	sharp/mago/tests/laws.rs::a_law_reaching_a_pattern_that_names_a_value_outside_an_if_or_a_conditional_is_refused
 8	sharp/mago/tests/laws.rs::a_law_reaching_a_state_of_two_sealed_interfaces_is_refused
@@ -142,7 +140,6 @@
 7	sharp/mago/tests/main.rs::compile::an_extern_parameter_takes_the_functions_whose_effects_its_function_type_lists
 6	sharp/mago/crates/analyzer/tests/main.rs::sharp::an_event_or_a_class_gives_every_property_its_interfaces_state
 6	sharp/mago/crates/sharp-bridge/tests/main.rs::lower::a_call_the_inlining_rule_does_not_take_keeps_its_call
-6	sharp/mago/crates/sharp-bridge/tests/main.rs::lower::a_word_php_sharp_does_not_reserve_names_a_property_a_local_and_a_parameter
 6	sharp/mago/crates/sharp-bridge/tests/main.rs::lower::the_deepest_file_the_checker_accepts_lowers_from_a_small_stack
 6	sharp/mago/tests/laws.rs::a_false_law_over_two_maps_equality_is_not_proven
 6	sharp/mago/tests/laws.rs::a_law_builds_takes_and_reads_a_struct_that_holds_a_map
@@ -233,7 +230,6 @@
 4	sharp/mago/tests/main.rs::sharp::analyze_reports_a_written_call_and_not_the_type_tests_of_is_as_and_match
 4	sharp/mago/tests/main.rs::sharp::analyze_skips_a_member_whose_vendored_attribute_is_dynamically_accessed
 4	sharp/mago/tests/main.rs::sharp::analyze_skips_the_code_after_a_throw_in_a_php_file
-4	sharp/mago/tests/main.rs::sharp::analyze_trusts_a_vendored_file_of_another_package_under_sharp_that_its_compile_refuses
 4	sharp/mago/tests/main.rs::sharp::compile_takes_a_function_value_for_an_extern_callable_parameter_and_refuses_callable_anywhere_else
 4	sharp/mago/tests/main.rs::sharp::compile_writes_a_read_of_a_plain_php_constant_and_refuses_a_read_that_reaches_none
 3	sharp/mago/crates/analyzer/tests/main.rs::cases::array_type_combination_threshold
@@ -344,17 +340,9 @@
 2	sharp/mago/tests/main.rs::compile::compiles_of_one_tree_write_the_same_record_on_any_number_of_threads
 2	sharp/mago/tests/main.rs::scoped_check::a_project_with_no_source_paths_is_checked_whole_around_the_named_file
 2	sharp/mago/tests/main.rs::scoped_check::a_named_check_reports_every_issue_the_whole_check_reports
-2	sharp/mago/tests/main.rs::sharp::a_generated_baseline_leaves_out_a_sharp_error_and_keeps_a_php_error
-2	sharp/mago/tests/main.rs::sharp::a_mixin_method_that_returns_this_gives_the_receivers_type
-2	sharp/mago/tests/main.rs::sharp::an_ignore_entry_and_a_baseline_entry_still_hide_a_php_error
-2	sharp/mago/tests/main.rs::sharp::an_ignore_entry_and_a_baseline_entry_still_hide_a_sharp_warning
-2	sharp/mago/tests/main.rs::sharp::analyze_never_takes_the_standard_library_module_for_the_app_dispatcher
 2	sharp/mago/tests/main.rs::sharp::analyze_reports_a_bare_call_of_a_php_function_in_a_sharp_file_and_not_in_a_php_file
-2	sharp/mago/tests/main.rs::sharp::analyze_reports_a_sharp_error_an_ignore_entry_targets_and_points_at_the_error
 2	sharp/mago/tests/main.rs::sharp::analyze_reports_new_on_a_static_class
 2	sharp/mago/tests/main.rs::sharp::compile_accepts_the_code_the_help_for_a_condition_that_never_finishes_names
-2	sharp/mago/tests/main.rs::sharp::compile_refuses_a_sharp_file_whose_error_an_ignore_entry_or_a_baseline_entry_targets
-2	sharp/mago/tests/main.rs::sharp::compile_treats_the_repository_of_the_standard_library_as_the_library
 2	sharp/mago/tests/main.rs::sharp::compile_writes_a_list_property_whose_set_empties_and_refills_it
 2	sharp/mago/tests/main.rs::sharp::fix_formats_the_php_file_and_skips_the_sharp_file
 2	sharp/mago/tests/main.rs::sharp::move_puts_a_class_in_its_new_namespace_and_rewrites_every_file_that_names_it
