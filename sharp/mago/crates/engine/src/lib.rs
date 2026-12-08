@@ -7,8 +7,11 @@
 
 use std::cell::Cell;
 use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::ffi::CStr;
 use std::ffi::CString;
+use std::ffi::OsString;
 use std::ffi::c_char;
 use std::ffi::c_void;
 use std::fmt;
@@ -38,6 +41,18 @@ use value::engine_value_release;
 /// What a call's `answer` gives the PHP that asked: a value, or a message the PHP receives as a `\RuntimeException`.
 pub type Answer = Result<Value, String>;
 
+/// What the scripts of an engine read from outside it.
+///
+/// It holds each path they opened, listed or checked, as an absolute path, and each environment variable they read from
+/// the process's own, with its value, or none when it was unset.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Reads {
+    /// Each path, as an absolute path.
+    pub paths: BTreeSet<PathBuf>,
+    /// Each variable's name and its value, or none when it was unset.
+    pub variables: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
+}
+
 /// The scripts each thread's interpreter runs when it starts, before it serves any call, the environment variables it
 /// reads, and the PHP settings it runs with.
 #[derive(Debug)]
@@ -47,6 +62,7 @@ pub struct Engine {
     variables: Arc<[(CString, CString)]>,
     settings: Vec<(CString, CString)>,
     reset: Mutex<Vec<u64>>,
+    reads: Arc<Mutex<Reads>>,
 }
 
 /// Why a call into the engine failed.
@@ -221,6 +237,8 @@ struct Interpreter {
         reason = "holding it keeps the variables `VARIABLES` points to until the interpreter has stopped"
     )]
     variables: Arc<[(CString, CString)]>,
+    #[allow(dead_code, reason = "holding it keeps the reads `READS` points to until the interpreter has stopped")]
+    reads: Arc<Mutex<Reads>>,
 }
 
 impl Drop for Interpreter {
@@ -228,6 +246,7 @@ impl Drop for Interpreter {
         // SAFETY: an interpreter is dropped on the thread that started it, which no call runs on meanwhile.
         unsafe { engine_interpreter_stop() };
         VARIABLES.set(NO_VARIABLES);
+        READS.set(std::ptr::null());
     }
 }
 
@@ -261,6 +280,8 @@ thread_local! {
     static ANSWERING: Cell<Option<Answering>> = const { Cell::new(None) };
     /// A pointer with no destructor, so the engine reads it while the thread ends too, as its interpreter stops then.
     static VARIABLES: Cell<Variables> = const { Cell::new(NO_VARIABLES) };
+    /// The reads the calling thread's interpreter reports, as a pointer with no destructor for the same reason.
+    static READS: Cell<*const Mutex<Reads>> = const { Cell::new(std::ptr::null()) };
     static SLOT: Arc<Slot> = Deadlines::get().register();
 }
 
@@ -289,7 +310,14 @@ impl Engine {
             variables: Arc::from(variables),
             settings,
             reset: Mutex::default(),
+            reads: Arc::default(),
         })
+    }
+
+    /// What the scripts of this engine read from outside it, on every thread, since the engine started.
+    #[must_use]
+    pub fn reads(&self) -> Reads {
+        self.reads.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// The id of the calling thread's interpreter, while it runs this engine's scripts.
@@ -470,9 +498,12 @@ impl Engine {
         // SAFETY: the thread runs no interpreter, so it starts one, and it stops it when the start fails.
         unsafe {
             let variables = Arc::clone(&self.variables);
+            let reads = Arc::clone(&self.reads);
             VARIABLES.set(Arc::as_ptr(&variables));
+            READS.set(Arc::as_ptr(&reads));
             if engine_interpreter_start() != 0 {
                 VARIABLES.set(NO_VARIABLES);
+                READS.set(std::ptr::null());
                 return Err(EngineError::Interpreter);
             }
 
@@ -481,6 +512,7 @@ impl Engine {
                 id: NEXT_INTERPRETER.fetch_add(1, Ordering::Relaxed),
                 globals: engine_executor_globals(),
                 variables,
+                reads,
             };
             for (name, value) in &self.settings {
                 let (name, value) = (name.as_bytes(), value.as_bytes());
@@ -566,6 +598,32 @@ unsafe extern "C" fn mago_engine_output(bytes: *const c_char, length: usize) {
     // SAFETY: the engine gives `length` readable bytes.
     let bytes = unsafe { std::slice::from_raw_parts(bytes.cast::<u8>(), length) };
     let _ = OUTPUT.try_with(|output| output.borrow_mut().extend_from_slice(bytes));
+}
+
+/// Keeps what the calling thread's interpreter read: a path when `kind` is 0, and otherwise the environment variable
+/// `name`, of `length` bytes, with `value`, a C string, or null when the variable is unset.
+///
+/// # Safety
+///
+/// The engine calls it with `length` readable bytes at `name`, and `value` null or a C string.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mago_engine_read(kind: u8, name: *const c_char, length: usize, value: *const c_char) {
+    let reads = READS.get();
+    if reads.is_null() {
+        return;
+    }
+    // SAFETY: the engine gives `length` readable bytes.
+    let name = unsafe { std::slice::from_raw_parts(name.cast::<u8>(), length) };
+    // SAFETY: the engine asks while the calling thread's interpreter runs, which holds the reads until it stops.
+    let mut reads = unsafe { &*reads }.lock().unwrap_or_else(PoisonError::into_inner);
+    if kind == 0 {
+        // SAFETY: the bytes are a path the engine took from the operating system's own strings.
+        reads.paths.insert(PathBuf::from(unsafe { OsString::from_encoded_bytes_unchecked(name.to_vec()) }));
+    } else {
+        // SAFETY: the engine gives a C string for a set variable.
+        let value = (!value.is_null()).then(|| unsafe { CStr::from_ptr(value) }.to_bytes().to_vec());
+        reads.variables.insert(name.to_vec(), value);
+    }
 }
 
 /// The value of the environment variable `name`, of `length` bytes, that the calling thread's engine sets, or null.
