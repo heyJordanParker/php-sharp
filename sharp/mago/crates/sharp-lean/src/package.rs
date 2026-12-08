@@ -273,7 +273,7 @@ impl<'program> Program<'program> {
             for import in &imports {
                 let _ = writeln!(text, "import {import}");
             }
-            text.push_str("open Sharp\n");
+            text.push_str("@[expose] public section\nopen Sharp\n");
             text.push_str(OPTIONS);
             for group in self.ordered(members.iter().map(|(_, position)| named[*position]), &sound) {
                 text.push('\n');

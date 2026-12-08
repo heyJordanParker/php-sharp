@@ -1,3 +1,7 @@
+module
+
+@[expose] public section
+
 /-!
 PHP# `int`, and the monad translated code runs in.
 

@@ -1,5 +1,9 @@
-import Sharp.Lean.Int
-import Sharp.Lean.Steps
+module
+
+public import Sharp.Lean.Int
+public import Sharp.Lean.Steps
+
+@[expose] public section
 
 /-!
 The statement of a PHP# law.

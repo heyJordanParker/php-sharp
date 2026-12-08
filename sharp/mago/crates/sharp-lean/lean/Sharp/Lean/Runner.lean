@@ -244,7 +244,7 @@ the environment with its theorem and what elaborating it gave. The steps `Sharp/
 so a theorem that runs out of it fails alone, and the other checks of the runner go on. -/
 def elaborate (env : Environment) (statement : Name) (text : String) (heartbeats : Nat) :
     IO (Environment × Elaborated) := do
-  let input := Parser.mkInputContext s!"open Sharp\n{text}" "<law>"
+  let input := Parser.mkInputContext s!"open Sharp\npublic section\n{text}" "<law>"
   -- Each command elaborates on this thread, so the thread's heartbeats count the theorem's own work, where
   -- `IO.processCommands` elaborates it in tasks on other threads.
   let started ← IO.getNumHeartbeats
@@ -477,7 +477,7 @@ unsafe def evalBreaking (env : Environment) (name : Name) : Except String (Optio
 which it elaborates in `env`, when Lean elaborates it and it runs only code Lean compiled. -/
 def search (env : Environment) (statement : Name) (text : String) : IO Search := do
   if text.isEmpty then return .skipped
-  let input := Parser.mkInputContext s!"open Sharp\n{text}" "<search>"
+  let input := Parser.mkInputContext s!"open Sharp\npublic section\n{text}" "<search>"
   let state ← IO.processCommands input {} (Command.mkState env {} unlinted)
   if state.commandState.messages.hasErrors then return .skipped
   let env := state.commandState.env
@@ -596,7 +596,7 @@ def respond : IO Unit := do
     for module in request.modules do
       unless isGenerated module || wanted.contains module do wanted := wanted.push module
   let library ← wanted.filterM found
-  let env ← importModules (library.map ({ module := · })) {} (leakEnv := true) (loadExts := true)
+  let env ← importModules (library.map ({ module := · })) {} (leakEnv := true) (loadExts := true) (level := .exported)
   let shared : Shared := {
     sources := sources.foldl (fun sources source => sources.insert (nameOf source.name) source) {}
     library := env

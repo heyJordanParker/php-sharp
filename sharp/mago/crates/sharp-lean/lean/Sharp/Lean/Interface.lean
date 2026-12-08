@@ -1,3 +1,7 @@
+module
+
+@[expose] public section
+
 /-!
 A PHP# interface: the type of the objects that implement it.
 

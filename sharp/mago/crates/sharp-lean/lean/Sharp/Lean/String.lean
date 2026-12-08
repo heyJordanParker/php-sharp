@@ -1,4 +1,8 @@
-import Sharp.Lean.Int
+module
+
+public import Sharp.Lean.Int
+
+@[expose] public section
 
 /-!
 PHP# `string`: the bytes it holds.
