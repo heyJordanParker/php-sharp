@@ -2670,6 +2670,7 @@ fn hosted(
         server.analyze_with_hosts(orchestrator.get_analyzer_plugin_registry(), hosts.to_vec(), folders)?.issues;
     if let Some(Kept { marker, analysis, .. }) = kept {
         let key = analysis_key(configuration, marker);
+        let _writing = mago_database::lock::exclusive(&compiled_folder.join(WRITE_LOCK))?;
         store_analysis(&server, &hosts_folder, &root, &compiled_folder, &key, marker, analysis)?;
     }
 
