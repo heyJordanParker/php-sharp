@@ -170,10 +170,8 @@
 6	sharp/mago/tests/laws.rs::compile_refuses_a_law_an_edit_of_an_operator_it_applies_breaks
 6	sharp/mago/tests/main.rs::compile::a_call_of_a_method_that_gives_string_int_float_or_bool_keeps_the_four_types
 6	sharp/mago/tests/main.rs::compile::an_extern_property_whose_attribute_holds_a_new_of_constants_compiles
-5	sharp/mago/crates/analyzer/tests/main.rs::sharp::a_bound_that_names_a_missing_type_gives_one_error
 5	sharp/mago/crates/analyzer/tests/main.rs::sharp::a_class_whose_header_names_iterable_is_one_and_declares_its_elements
 5	sharp/mago/crates/analyzer/tests/main.rs::sharp::a_parameter_default_read_is_pure_and_an_initial_value_read_has_the_effects_it_can_run
-5	sharp/mago/crates/analyzer/tests/main.rs::sharp::every_parameter_of_a_bound_class_or_a_binding_needs_a_binding
 5	sharp/mago/crates/orchestrator/src/lib.rs::service::incremental_analysis::compile::tests::a_compile_after_a_class_an_extension_receiver_is_gains_or_loses_its_member_matches_a_clean_compile
 5	sharp/mago/crates/orchestrator/src/lib.rs::service::incremental_analysis::compile::tests::a_compile_after_each_edit_matches_a_clean_compile
 5	sharp/mago/crates/sharp-lean/src/lib.rs::runner::tests::a_theorem_past_its_heartbeats_is_out_of_time_and_the_others_still_prove
@@ -200,7 +198,6 @@
 4	sharp/mago/crates/analyzer/tests/main.rs::sharp::a_law_that_calls_itself_on_a_value_no_smaller_is_refused
 4	sharp/mago/crates/analyzer/tests/main.rs::sharp::an_effect_name_a_file_imports_or_declares_is_that_class
 4	sharp/mago/crates/analyzer/tests/main.rs::sharp::closure_gets_what_an_unknown_class_name_gets
-4	sharp/mago/crates/analyzer/tests/main.rs::sharp::every_struct_parses
 4	sharp/mago/crates/analyzer/tests/main.rs::sharp::the_declared_type_a_call_goes_into_fixes_its_type_arguments
 4	sharp/mago/src/lib.rs::commands::compile::tests::each_watch_round_of_the_hosts_compile_writes_what_a_fresh_compile_of_the_tree_writes
 4	sharp/mago/src/lib.rs::commands::convert::tests::each_proof_stops_its_hosts_before_the_next_proof_starts_its_own
@@ -246,7 +243,6 @@
 3	sharp/mago/crates/analyzer/tests/main.rs::sharp::a_constructor_without_super_under_a_base_class_constructor_is_missing_super_call
 3	sharp/mago/crates/analyzer/tests/main.rs::sharp::a_full_name_anywhere_in_code_names_the_import_to_add
 3	sharp/mago/crates/analyzer/tests/main.rs::sharp::a_generic_interface_reached_twice_with_other_type_arguments_is_one_error
-3	sharp/mago/crates/analyzer/tests/main.rs::sharp::a_struct_keys_a_map_unless_it_holds_a_class_instance
 3	sharp/mago/crates/analyzer/tests/main.rs::sharp::a_uses_in_a_file_that_imports_a_class_named_like_the_effect_lists_the_effect_by_its_import
 3	sharp/mago/crates/analyzer/tests/main.rs::sharp::a_variance_breaking_private_member_is_reachable_only_through_this
 3	sharp/mago/crates/analyzer/tests/main.rs::sharp::each_refused_bound_gives_one_error
@@ -293,7 +289,6 @@
 3	sharp/mago/tests/main.rs::sharp::compile_and_analyze_print_json_under_mago_reporting_format_in_github_actions
 3	sharp/mago/tests/main.rs::sharp::move_takes_a_namespace_with_its_module_and_deletes_the_folder_it_empties
 2	sharp/mago/crates/analyzer/tests/main.rs::sharp::a_binding_that_needs_itself_or_holds_a_scoped_service_in_a_singleton_is_refused
-2	sharp/mago/crates/analyzer/tests/main.rs::sharp::a_bound_that_names_another_type_parameter_holds_values_of_that_type_parameter
 2	sharp/mago/crates/analyzer/tests/main.rs::sharp::a_class_parses_as_a_struct_does
 2	sharp/mago/crates/analyzer/tests/main.rs::sharp::a_class_plain_php_names_is_used_whichever_class_declares_the_member_it_reaches
 2	sharp/mago/crates/analyzer/tests/main.rs::sharp::a_member_named_as_an_inherited_member_is_an_error
@@ -301,13 +296,9 @@
 2	sharp/mago/crates/analyzer/tests/main.rs::sharp::a_module_binding_or_a_class_constant_is_checked_for_effects_as_a_method_is
 2	sharp/mago/crates/analyzer/tests/main.rs::sharp::a_plain_php_function_called_through_global_narrows_as_in_php
 2	sharp/mago/crates/analyzer/tests/main.rs::sharp::a_plain_php_function_called_through_its_library_s_namespace_is_checked_as_in_php
-2	sharp/mago/crates/analyzer/tests/main.rs::sharp::a_struct_compares_by_value
 2	sharp/mago/crates/analyzer/tests/main.rs::sharp::a_sub_interface_replaces_its_parents_default_body_with_override
-2	sharp/mago/crates/analyzer/tests/main.rs::sharp::a_type_in_parentheses_gives_one_error_that_names_the_type_to_write
 2	sharp/mago/crates/analyzer/tests/main.rs::sharp::an_override_takes_on_effects_wherever_the_method_it_overrides_does
-2	sharp/mago/crates/analyzer/tests/main.rs::sharp::an_unchecked_any_compares_with_a_string_or_a_number_but_not_with_another_value
 2	sharp/mago/crates/analyzer/tests/main.rs::sharp::generic_declarations_add_no_issue
-2	sharp/mago/crates/analyzer/tests/main.rs::sharp::initial_values_in_the_constructor_under_a_base_class_constructor_with_parameters_need_a_constructor
 2	sharp/mago/crates/analyzer/tests/main.rs::sharp::interop_matrix_plain_php_reaches_each_php_sharp_method_only_by_its_exact_name
 2	sharp/mago/crates/analyzer/tests/main.rs::sharp::only_the_apps_top_module_binds_the_dispatcher
 2	sharp/mago/crates/analyzer/tests/main.rs::sharp::replacing_a_php_method_follows_php_rules_with_override_required
