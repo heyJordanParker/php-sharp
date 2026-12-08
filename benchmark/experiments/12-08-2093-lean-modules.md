@@ -1,0 +1,1 @@
+- 12-08 law checker: the law library as Lean modules, loaded at the exported level (#2093, cc6b1e605a0): crafted `Sharp.Lean.Proof` request under callgrind, `importModules` inclusive instructions on the Studio in the `php-sharp-linux` image: 1,179,058,034 -> 549,258,817 (-53.4%); kept: each law check loads 1,045 modules where it loaded 1,856
